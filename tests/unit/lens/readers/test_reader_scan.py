@@ -27,11 +27,17 @@ def world(tmp_path: Path) -> dict:
     home = tmp_path / "home"
     system = tmp_path / "ProgramData"
     (project / ".git").mkdir(parents=True)
-    _write(project / ".agents" / "skills" / "shared" / "SKILL.md", "---\ndescription: shared skill\n---\n")
+    _write(
+        project / ".agents" / "skills" / "shared" / "SKILL.md",
+        "---\ndescription: shared skill\n---\n",
+    )
     _write(project / ".claude" / "skills" / "only-claude" / "SKILL.md")
     _write(project / ".mcp.json", json.dumps({"mcpServers": {"github": {"command": "secret-cmd"}}}))
     _write(project / ".cursor" / "mcp.json", "{broken")
-    _write(project / ".codex" / "config.toml", '[mcp_servers.docs]\nurl = "https://docs.example.com/mcp"\n')
+    _write(
+        project / ".codex" / "config.toml",
+        '[mcp_servers.docs]\nurl = "https://docs.example.com/mcp"\n',
+    )
     _write(
         home / ".claude" / "plugins" / "installed_plugins.json",
         json.dumps({"version": 2, "plugins": {"review@market": []}}),
@@ -75,7 +81,9 @@ def test_scan_lists_native_items_once_with_their_readers(world: dict, tmp_path: 
     assert shared.description == "shared skill"
     assert len(shared.locations) == 1
     readers = [ref.harness for ref in shared.locations[0].harnesses]
-    assert "claude" not in readers and {"codex", "copilot", "cursor", "gemini", "hermes"} <= set(readers)
+    assert "claude" not in readers and {"codex", "copilot", "cursor", "gemini", "hermes"} <= set(
+        readers
+    )
     assert [ref.harness for ref in items["only-claude"].locations[0].harnesses] == [
         "claude",
         "copilot",
@@ -97,10 +105,16 @@ def test_scan_sources_carry_the_render_contract(world: dict) -> None:
     assert items["ext-one"].source.record_kind == "gemini extension"
     org = items["org-skill"]
     assert (org.scope, org.source.layer, org.source.owner) == ("system", "org-file", "org")
-    assert org.source.where == os.path.normpath(os.path.join(world["env"]["ProgramData"], "opencode", "skills"))
+    assert org.source.where == os.path.normpath(
+        os.path.join(world["env"]["ProgramData"], "opencode", "skills")
+    )
     github = items["github"]
     location = github.locations[0]
-    assert (github.kind, location.entry, location.evidence.configured) == ("mcp", "mcpServers.github", "declared")
+    assert (github.kind, location.entry, location.evidence.configured) == (
+        "mcp",
+        "mcpServers.github",
+        "declared",
+    )
     assert github.mcp == {"transport": "stdio", "arg_count": 0, "env_keys": []}
     assert "secret-cmd" not in repr(scan(world))
 
@@ -137,13 +151,17 @@ def test_not_visible_comes_from_records_for_the_running_os(world: dict, platform
 
 
 def test_targets_narrow_the_scan_and_name_skipped_harnesses(world: dict) -> None:
-    no_sources = sorted(name for name, record in READERS.items() if record.is_harness and not record.sources)
-    result = scan({**world, "targets": ["codex", *no_sources]})
+    no_sources = sorted(
+        name for name, record in READERS.items() if record.is_harness and not record.sources
+    )
+    result = scan({**world, "harnesses": ["codex", *no_sources]})
     assert result.skipped == tuple(no_sources)
     assert {cell.harness for cell in result.coverage} == {"codex"}
     assert set(result.order_rules) == {"codex"}
     assert result.order_rules["codex"]["skill"]["url"].startswith("https://")
-    assert {ref.detected for item in result.items for loc in item.locations for ref in loc.harnesses} == {
+    assert {
+        ref.detected for item in result.items for loc in item.locations for ref in loc.harnesses
+    } == {
         True,
         False,
     }

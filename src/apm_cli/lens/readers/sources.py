@@ -65,11 +65,8 @@ class ScanContext:
         cwd = get("cwd")
         home = get("home") or os.path.expanduser("~")
         scopes = tuple(get("scopes") or ("project", "user", "system"))
-        targets = get("targets")
         harnesses = get("harnesses")
-        names = (
-            tuple(targets) if targets else tuple(harnesses) if harnesses else tuple(sorted(READERS))
-        )
+        names = tuple(harnesses) if harnesses else tuple(sorted(READERS))
         return cls(
             cwd=os.path.abspath(cwd) if cwd else None,
             home=os.path.abspath(home),
@@ -150,7 +147,7 @@ def _native(path: str) -> str:
 
 
 def _display_user(path: str, ctx: ScanContext) -> str:
-    home = ctx.home.rstrip("/\\")
+    home = ctx.home
     if path == home:
         return "~"
     if path.startswith(home + os.sep) or path.startswith(home + "/"):
@@ -252,10 +249,17 @@ def _strip_jsonc(text: str) -> str:
     return re.sub(r",(\s*[}\]])", r"\1", "".join(out))
 
 
+def _yaml_load(text: str) -> Any:
+    """Safe YAML load, through libyaml when it is available."""
+    import yaml
+
+    return yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))  # noqa: S506
+
+
 def parse_document(data: bytes, fmt: str) -> Any:
     """Parse a settings document; raises ``ValueError`` on any malformed input."""
     try:
-        text = data.decode("utf-8-sig")
+        text = data.removeprefix(b"\xef\xbb\xbf").decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ValueError("not UTF-8") from exc
     try:
@@ -268,9 +272,7 @@ def parse_document(data: bytes, fmt: str) -> Any:
 
             return tomllib.loads(text)
         if fmt == "yaml":
-            import yaml
-
-            return yaml.safe_load(text)
+            return _yaml_load(text)
     except Exception as exc:
         raise ValueError(f"invalid {fmt.upper() if fmt != 'plugin-json' else 'JSON'}") from exc
     raise ValueError(f"unsupported format {fmt}")
@@ -458,9 +460,7 @@ def _skill_metadata(
     if block is None:
         return None, None, None, None
     try:
-        import yaml
-
-        parsed = yaml.safe_load(block)
+        parsed = _yaml_load(block)
     except Exception:
         return None, None, None, None
     if not isinstance(parsed, dict):

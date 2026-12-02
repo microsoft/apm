@@ -74,10 +74,10 @@ def test_linked_root_is_followed_only_when_user_owned(tmp_path: Path, monkeypatc
     (real / "a").mkdir()
     link = tmp_path / "link"
     link.symlink_to(real)
-    monkeypatch.setattr(walk_module, "_user_owned_link", lambda path: False)
+    monkeypatch.setattr(walk_module, "user_owned_link", lambda path: False)
     assert walk(str(link), 1, follow_user_link=True).status == "unreadable"
     assert walk(str(link), 1, follow_user_link=True).reason == "link not followed"
-    monkeypatch.setattr(walk_module, "_user_owned_link", lambda path: True)
+    monkeypatch.setattr(walk_module, "user_owned_link", lambda path: True)
     assert walk(str(link), 1, follow_user_link=False).reason == "link not followed"
     followed = walk(str(link), 1, follow_user_link=True)
     assert (followed.status, [entry.name for entry in followed.entries]) == ("read", ["a"])

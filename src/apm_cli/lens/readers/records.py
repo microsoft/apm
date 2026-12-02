@@ -5,7 +5,7 @@ plus reader-only harnesses (``pi``). Every ``ReaderSource`` cites the vendor pag
 that documents it (``doc_url``) and the date it was checked (``doc_checked``). A
 location no vendor documents has NO row, so it is never read.
 
-This module is registry data: stdlib only, no I/O, no harness-specific code. The
+This module is registry data: no I/O, no harness-specific code. The
 scanner (``lens.readers.sources``) and the renderer read these rows generically.
 
 Path templates:
@@ -25,6 +25,9 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Literal
 
+# The native plugin activation keys are spelled once, by their settings owner.
+from apm_cli.native_plugins.settings import ENABLED_KEY, MARKETPLACES_KEY
+
 DOC_CHECKED = "2026-12-02"
 
 Scope = Literal["project", "user", "system"]
@@ -38,8 +41,8 @@ POSIX_OS: tuple[OsName, ...] = ("linux", "darwin")
 # emitted; only key names, entry names and counts.
 ABSORB_KEYS: frozenset[str] = frozenset(
     {
-        "enabledPlugins",
-        "extraKnownMarketplaces",
+        ENABLED_KEY,
+        MARKETPLACES_KEY,
         "strictKnownMarketplaces",
         "mcpServers",
         "allowedMcpServers",
@@ -57,7 +60,7 @@ ITEM_KEYS: Mapping[str, str] = MappingProxyType(
         "mcp_servers": "mcp",
         "mcp.servers": "mcp",
         "mcp": "mcp",
-        "enabledPlugins": "plugin",
+        ENABLED_KEY: "plugin",
     }
 )
 
@@ -209,8 +212,8 @@ _U: Scope = "user"
 _S: Scope = "system"
 
 _ABSORB5 = (
-    "enabledPlugins",
-    "extraKnownMarketplaces",
+    ENABLED_KEY,
+    MARKETPLACES_KEY,
     "strictKnownMarketplaces",
     "allowedMcpServers",
     "deniedMcpServers",
@@ -436,6 +439,8 @@ _GH_SERVER = (
 )
 _VSC_PROMPTS = "https://code.visualstudio.com/docs/copilot/customization/prompt-files"
 _CPH = "${COPILOT_HOME:-~/.copilot}"
+_GH_PROJECT_MCP = ".github/mcp.json"  # architecture-authority-exempt: read-only reader record
+_GH_USER_MCP = f"{_CPH}/mcp-config.json"  # architecture-authority-exempt: read-only reader record
 
 _COPILOT = ReaderRecord(
     target="copilot",
@@ -471,7 +476,7 @@ _COPILOT = ReaderRecord(
         ReaderSource(_P, "settings", ".claude/settings.json", "json", _GH_CLI, keys=_ABSORB5),
         ReaderSource(_P, "settings", ".claude/settings.local.json", "json", _GH_CLI, keys=_ABSORB5),
         ReaderSource(_P, "mcp", ".mcp.json", "json", _GH_CLI, keys=("mcpServers",)),
-        ReaderSource(_P, "mcp", ".github/mcp.json", "json", _GH_CLI, keys=("mcpServers",)),
+        ReaderSource(_P, "mcp", _GH_PROJECT_MCP, "json", _GH_CLI, keys=("mcpServers",)),
         ReaderSource(_U, "skills", f"{_CPH}/skills", "skill-dirs", _GH_SKILLS),
         ReaderSource(_U, "skills", "~/.agents/skills", "skill-dirs", _GH_SKILLS),
         ReaderSource(_U, "agents", f"{_CPH}/agents", "md-files", _GH_CLI, suffixes=(".agent.md",)),
@@ -487,7 +492,7 @@ _COPILOT = ReaderRecord(
         ),
         ReaderSource(_U, "hooks", f"{_CPH}/hooks", "json-files", _GH_CLI),
         ReaderSource(_U, "settings", f"{_CPH}/settings.json", "json", _GH_CLI, keys=_ABSORB5),
-        ReaderSource(_U, "mcp", f"{_CPH}/mcp-config.json", "json", _GH_CLI, keys=("mcpServers",)),
+        ReaderSource(_U, "mcp", _GH_USER_MCP, "json", _GH_CLI, keys=("mcpServers",)),
         ReaderSource(
             _U,
             "plugins",

@@ -19,7 +19,10 @@ import os
 import stat
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Literal
+
+from apm_cli.utils.path_security import open_regular_file, user_owned_link
 
 MAX_ENTRIES = 2000
 FRONTMATTER_FIRST_READ = 8 * 1024
@@ -54,7 +57,7 @@ class FileResult:
     is_link: bool = False
 
 
-def _reason(exc: OSError) -> str:
+def _os_reason(exc: OSError) -> str:
     if exc.errno in (errno.EACCES, errno.EPERM):
         return "permission denied"
     if exc.errno == errno.ELOOP:
@@ -62,19 +65,12 @@ def _reason(exc: OSError) -> str:
     return (exc.strerror or type(exc).__name__).lower()
 
 
-def _user_owned_link(path: str) -> bool:
+def _owned(path: str) -> bool:
+    """Whether the current user owns the link *path* (judged by path_security)."""
     try:
-        from apm_cli.utils.path_security import user_owned_link
-
-        return bool(user_owned_link(_as_path(path)))
+        return bool(user_owned_link(Path(path)))
     except Exception:
         return False
-
-
-def _as_path(path: str):
-    from pathlib import Path
-
-    return Path(path)
 
 
 def _absent(exc: OSError) -> bool:
@@ -94,14 +90,14 @@ def root_status(path: str, *, follow_user_link: bool) -> tuple[WalkStatus | None
     try:
         st = os.lstat(path)
     except OSError as exc:
-        return ("absent", "") if _absent(exc) else ("unreadable", _reason(exc))
+        return ("absent", "") if _absent(exc) else ("unreadable", _os_reason(exc))
     if stat.S_ISLNK(st.st_mode):
-        if not (follow_user_link and _user_owned_link(path)):
+        if not (follow_user_link and _owned(path)):
             return "unreadable", "link not followed"
         try:
             st = os.stat(path)
         except OSError as exc:
-            return ("absent", "") if _absent(exc) else ("unreadable", _reason(exc))
+            return ("absent", "") if _absent(exc) else ("unreadable", _os_reason(exc))
     if not stat.S_ISDIR(st.st_mode):
         return "unreadable", "not a directory"
     return None, ""
@@ -133,8 +129,8 @@ def walk(
                 children = list(iterator)
         except OSError as exc:
             if directory == root:
-                return WalkResult("unreadable", _reason(exc))
-            partial = partial or f"{prefix}: {_reason(exc)}"
+                return WalkResult("unreadable", _os_reason(exc))
+            partial = partial or f"{prefix}: {_os_reason(exc)}"
             continue
         for child in sorted(children, key=lambda item: item.name):
             if len(entries) >= max_entries:
@@ -155,9 +151,7 @@ def walk(
 
 
 def _open_regular(path: str, *, follow_links: bool):
-    from apm_cli.utils.path_security import open_regular_file
-
-    return open_regular_file(_as_path(path), follow_links=follow_links)
+    return open_regular_file(Path(path), follow_links=follow_links)
 
 
 def read_file(
@@ -168,29 +162,42 @@ def read_file(
     root_owned: bool = False,
 ) -> FileResult:
     """Read a whole small regular file, or report why not. Never blocks or raises."""
+    judged = _judge_file(path, follow_user_link=follow_user_link, root_owned=root_owned)
+    if isinstance(judged, FileResult):
+        return judged
+    return _read_regular(path, max_bytes, is_link=judged)
+
+
+def _judge_file(path: str, *, follow_user_link: bool, root_owned: bool) -> FileResult | bool:
+    """A ``FileResult`` when *path* must not be read, else whether it is a link to follow."""
     try:
         st = os.lstat(path)
     except OSError as exc:
-        return FileResult("absent") if _absent(exc) else FileResult("unreadable", _reason(exc))
+        return FileResult("absent") if _absent(exc) else FileResult("unreadable", _os_reason(exc))
     is_link = stat.S_ISLNK(st.st_mode)
-    if is_link and not (follow_user_link and not root_owned and _user_owned_link(path)):
+    if is_link and not (follow_user_link and not root_owned and _owned(path)):
         return FileResult("unreadable", "link not followed", is_link=True)
     if root_owned and os.name == "posix" and (st.st_uid != 0 or st.st_mode & stat.S_IWOTH):
         return FileResult("unreadable", "not root-owned or world-writable")
+    return is_link
+
+
+def _read_regular(path: str, max_bytes: int, *, is_link: bool) -> FileResult:
+    too_large = FileResult("unreadable", f"larger than {max_bytes} bytes", is_link=is_link)
     try:
         with _open_regular(path, follow_links=is_link) as handle:
-            size = os.fstat(handle.fileno()).st_size
-            if size > max_bytes:
-                return FileResult("unreadable", f"larger than {max_bytes} bytes", is_link=is_link)
+            if os.fstat(handle.fileno()).st_size > max_bytes:
+                return too_large
             data = handle.read(max_bytes + 1)
     except OSError as exc:
-        if type(exc).__name__ == "NotRegularFileError":
-            return FileResult("unreadable", "not a regular file", is_link=is_link)
-        return FileResult("unreadable", _reason(exc), is_link=is_link)
+        reason = (
+            "not a regular file" if type(exc).__name__ == "NotRegularFileError" else _os_reason(exc)
+        )
+        return FileResult("unreadable", reason, is_link=is_link)
     except Exception as exc:
         return FileResult("unreadable", type(exc).__name__, is_link=is_link)
     if len(data) > max_bytes:
-        return FileResult("unreadable", f"larger than {max_bytes} bytes", is_link=is_link)
+        return too_large
     return FileResult("read", "", data, is_link=is_link)
 
 

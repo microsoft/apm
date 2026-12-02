@@ -7,8 +7,10 @@ Public surface (the ``apm list`` interface contract):
 * ``harnesses_for(path, scope, ctx=None) -> tuple[str, ...]``;
 * ``tier_of(harness, path, scope, ctx=None) -> str | None`` (for ORDER).
 
-``ctx`` is the ``build(ctx)`` input dict (``cwd``, ``home``, ``scopes``,
-``targets``) plus optional ``harnesses`` (detected), ``env``, ``platform`` and
+``ctx`` is a mapping (or object) with ``cwd``, ``home`` and ``scopes``, plus
+optional ``harnesses`` (the harnesses to read: the ``-t`` selection or the
+detected set; default every record), ``detected`` (the detected set, for
+``HarnessRef.detected``; default ``harnesses``), ``env``, ``platform`` and
 ``frontmatter``. Every read is bounded and offline; nothing here writes,
 spawns, or raises for anything found on disk.
 """
@@ -21,7 +23,16 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .records import READERS, ReaderRecord, ReaderSource
-from .sources import Observation, Root, ScanContext, read_source, repo_root, resolve
+from .sources import (
+    _ENV_PREFIX,
+    _WIN_PREFIX,
+    Observation,
+    Root,
+    ScanContext,
+    read_source,
+    repo_root,
+    resolve,
+)
 
 __all__ = [
     "READERS",
@@ -104,11 +115,14 @@ def _readers(table, path: str, scope: str) -> list[tuple[str, ReaderSource]]:
 _ENV_NAMES = tuple(
     sorted(
         {
-            part.split(":-")[0].lstrip("${").strip("%")
+            match.group(1)
             for record in READERS.values()
             for source in record.sources
-            for part in (source.path_template.split("/")[0],)
-            if part.startswith("${") or part.startswith("%")
+            for match in (
+                _ENV_PREFIX.match(source.path_template),
+                _WIN_PREFIX.match(source.path_template),
+            )
+            if match is not None
         }
     )
 )
@@ -178,10 +192,8 @@ def scan(ctx: Any) -> NativeScan:
 
     scan_ctx = _context(ctx)
     repo, rows = _table_for(scan_ctx)
-    detected = set(
-        (ctx.get("harnesses") if isinstance(ctx, Mapping) else getattr(ctx, "harnesses", None))
-        or scan_ctx.harnesses
-    )
+    chosen = ctx.get("detected") if isinstance(ctx, Mapping) else getattr(ctx, "detected", None)
+    detected = set(chosen if chosen is not None else scan_ctx.harnesses)
     records = [READERS[name] for name in scan_ctx.harnesses]
     memo: dict[tuple, Any] = {}
     observations: dict[tuple, Observation] = {}
