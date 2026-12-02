@@ -737,17 +737,25 @@ class TestAmendment6Warning:
         assert "commands" not in msg
 
 
-@pytest.mark.parametrize(
-    ("target_name", "expected"),
-    [
-        # Prompts deploy as commands and instructions compile into AGENTS.md.
-        ("pi", "pi target does not support these primitives; pkg (agents, hooks)"),
-        ("copilot-cowork", "copilot-cowork target does not support these primitives; pkg"),
-    ],
-)
-def test_unsupported_primitive_warning_names_only_what_the_target_cannot_carry(
-    tmp_path: Path, target_name: str, expected: str
-) -> None:
+# Golden warning per target whose profile sets warn_unsupported_primitives, for a
+# package shipping agents, prompts, instructions, hooks and skills. Pi lists only
+# agents and hooks: its prompts deploy as commands and its instructions compile.
+_UNSUPPORTED_PRIMITIVE_GOLDENS = {
+    "copilot-cowork": (
+        "copilot-cowork target does not support these primitives; "
+        "pkg (agents, hooks, instructions, prompts) will not deploy them"
+    ),
+    "pi": "pi target does not support these primitives; pkg (agents, hooks) will not deploy them",
+}
+
+
+def test_unsupported_primitive_goldens_cover_every_flagged_target() -> None:
+    flagged = {name for name, p in KNOWN_TARGETS.items() if p.warn_unsupported_primitives}
+    assert flagged == set(_UNSUPPORTED_PRIMITIVE_GOLDENS)
+
+
+@pytest.mark.parametrize("target_name", sorted(_UNSUPPORTED_PRIMITIVE_GOLDENS))
+def test_unsupported_primitive_warning_golden(tmp_path: Path, target_name: str) -> None:
     from apm_cli.install.target_warnings import warn_unsupported_primitives
     from apm_cli.utils.diagnostics import DiagnosticCollector
 
@@ -763,7 +771,5 @@ def test_unsupported_primitive_warning_names_only_what_the_target_cannot_carry(
         pkg, "pkg", [KNOWN_TARGETS[target_name]], ctx, DiagnosticCollector(), logger
     )
 
-    (message,) = [c.args[0] for c in logger.warning.call_args_list]
-    assert message.startswith(expected), message
-    if target_name == "copilot-cowork":
-        assert "(agents, hooks, instructions, prompts)" in message, message
+    messages = [c.args[0] for c in logger.warning.call_args_list]
+    assert messages == [_UNSUPPORTED_PRIMITIVE_GOLDENS[target_name]]
