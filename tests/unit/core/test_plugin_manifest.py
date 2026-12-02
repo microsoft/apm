@@ -667,9 +667,7 @@ class TestApmManagedMcpExcludedFromPack:
         assert "Secrets withheld" in warning and "clientSecret" in warning
         assert "s3cr3t-5730" not in json.dumps(manifest)
 
-    def test_root_manifest_passthrough_never_overrides_modeled_fields(
-        self, tmp_path: Path
-    ) -> None:
+    def test_root_manifest_passthrough_never_overrides_modeled_fields(self, tmp_path: Path) -> None:
         """#5730: extra fills only absent keys and never names a modeled field."""
         from apm_cli.models.apm_package import APMPackage, MCPDependency
 
