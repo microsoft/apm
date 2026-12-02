@@ -193,7 +193,8 @@ plugin keeps its previous lock entry and deployed root, with a note.
 At project scope a plugin without `.claude-plugin/plugin.json` or with a
 `skills:` selection deploys loose instead. A plugin APM cannot install intact
 (unapproved executables, declared plugin `dependencies`, symlinks, `monitors/`
-or `workflows/`; with `-g`, also a skill subset or no
+or `workflows/`, an effect-bearing `plugin.json` key such as `settings`,
+`userConfig` or `outputStyles`, or a key Claude Code does not document; with `-g`, also a skill subset or no
 `.claude-plugin/plugin.json`) is parked: not deployed or declared, a warning
 names the package and the next step, and the install continues (exit 0). Loose
 files an earlier install deployed for that harness stay as they were and are
