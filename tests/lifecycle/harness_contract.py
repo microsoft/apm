@@ -6,6 +6,9 @@ scope)``, with three verdicts: APPLIES, NOT_APPLICABLE (naming the field read)
 and UNKNOWN. A predicate never compares a target name; the harness-literal guard
 in ``tests/quality/test_harness_conformance.py`` scans this module for one.
 
+A promise may cover one scope only (``scopes``), for every target alike, when
+its command has no other scope; such a restriction cites ``scope_source``.
+
 Every APPLIES cell becomes one generated obligation ``<promise>|<target>|<scope>``
 (``harness_obligations``), wired into the promise engine through
 ``tests/lifecycle/obligation_space.py``. ``tests/quality/harness_conformance.json``
@@ -363,6 +366,17 @@ class Promise:
     # An open issue that owns a feature the promise measures; a cell of such a
     # promise may be exempt from a harness zero baseline (see ``exemption_allowed``).
     feature_issue: str | None = None
+    # Scopes the promise itself covers, for every target alike. A restriction is a
+    # property of the command, never of a harness, so it must cite its source.
+    scopes: tuple[str, ...] = SCOPES
+    scope_source: str = ""
+
+    def __post_init__(self) -> None:
+        unknown = set(self.scopes) - set(SCOPES)
+        if unknown or not self.scopes:
+            raise ValueError(f"{self.id}: scopes {self.scopes!r} must be a subset of {SCOPES}")
+        if set(self.scopes) != set(SCOPES) and not self.scope_source.strip():
+            raise ValueError(f"{self.id}: a scope restriction needs a scope_source citation")
 
     @property
     def fields(self) -> tuple[str, ...]:
@@ -592,10 +606,12 @@ PROMISES: tuple[Promise, ...] = (
     Promise(
         "HC-TARGETS-01",
         "targets",
-        "apm targets lists the target with its status and deploy directories.",
+        "apm targets lists the target with its status and project deploy directory.",
         listed,
         f"{_CLI}/targets.md; J09",
         "--json row status and deploy_dir equal the profile root",
+        scopes=(PROJECT,),
+        scope_source=f"{_CLI}/targets.md: apm targets resolves the current project; no -g form",
     ),
     Promise(
         "HC-INIT-01",
@@ -741,6 +757,8 @@ def applies(item: Promise, profile: Any, scope: str) -> Result:
     """The three-state applicability verdict of *item* for *profile* at *scope*."""
     if item.applies_when is None:
         return (Verdict.UNKNOWN, "no predicate")
+    if scope not in item.scopes:
+        return _na(f"promise covers {', '.join(item.scopes)} scope only ({item.scope_source})")
     try:
         return item.applies_when(profile, scope)
     except Exception as exc:  # a predicate that cannot read its data is UNKNOWN

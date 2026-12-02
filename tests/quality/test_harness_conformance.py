@@ -61,6 +61,30 @@ def test_the_hc_discover_scan_sees_a_workflow_env(tmp_path: Path) -> None:
     assert _workflows_setting_discover(tmp_path / ".github") == [".github/workflows/lifecycle.yml"]
 
 
+def test_a_promise_scope_restriction_is_uniform_and_cited() -> None:
+    """A promise-level scope restriction covers every target alike and names its source."""
+    restricted = [
+        p for p in contract.promises(status=contract.LIVE) if set(p.scopes) != set(contract.SCOPES)
+    ]
+    assert restricted, "no promise declares a scope restriction; the guard checks nothing"
+    for item in restricted:
+        assert item.scope_source.strip(), f"{item.id}: scope restriction without a citation"
+        for scope in set(contract.SCOPES) - set(item.scopes):
+            verdicts = {
+                name: contract.applies(item, profile, scope)[0]
+                for name, profile in KNOWN_TARGETS.items()
+            }
+            assert set(verdicts.values()) == {contract.Verdict.NOT_APPLICABLE}, (item.id, scope)
+
+
+def test_a_scope_restriction_without_a_citation_is_refused() -> None:
+    template = contract.promise("HC-TARGETS-01")
+    with pytest.raises(ValueError, match="scope_source citation"):
+        dataclasses.replace(template, scope_source="  ")
+    with pytest.raises(ValueError, match="must be a subset"):
+        dataclasses.replace(template, scopes=("galaxy",))
+
+
 def test_every_live_cell_has_a_known_verdict() -> None:
     unknown = {k: v for k, v in contract.verdicts().items() if v[0] is contract.Verdict.UNKNOWN}
     assert not unknown, f"UNKNOWN verdicts fail the contract: {sorted(unknown)[:10]}"
