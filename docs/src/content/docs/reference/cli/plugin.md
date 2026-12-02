@@ -8,7 +8,7 @@ sidebar:
 ## Synopsis
 
 ```bash
-apm plugin init [PROJECT_NAME] [-y] [--target TARGETS] [--format FORMAT | --claude-plugin] [-v]
+apm plugin init [PROJECT_NAME] [-y] [--name NAME] [--target TARGETS] [--format FORMAT | --claude-plugin] [-v]
 
 # Example
 apm plugin init my-skill --yes
@@ -45,6 +45,7 @@ apm plugin init my-skill --target copilot,claude --yes
 | `--target` | Comma-separated target list (e.g. `copilot,claude,codex`). Skips the target prompt and writes selections directly. |
 | `--claude-plugin` | Scaffold the Claude-compatible layout. This is what `apm plugin init` writes with zero flags. |
 | `--format [plugin\|agent-plugin\|claude\|claude-plugin]` | `agent-plugin` scaffolds a portable [Agent Plugins v1](../pack/#agent-plugin-bundle---format-agent-plugin) manifest instead; `plugin`, `claude`, and `claude-plugin` all select the current Claude-compatible default. Mutually exclusive with `--claude-plugin`. |
+| `--name` | Plugin name written to `apm.yml` and `plugin.json` when scaffolding in the current directory (default: directory name). Same rules as `PROJECT_NAME`. Ignored, with a warning, when `PROJECT_NAME` is given. |
 | `--version` | Plugin version written to `apm.yml` and `plugin.json` (default `1.0.0`, or `0.1.0` with `--yes`). |
 | `--author` | Plugin author (default: `git config user.name`). |
 | `--description` | Plugin description (default: auto-detected). |
