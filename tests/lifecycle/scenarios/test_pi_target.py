@@ -786,6 +786,26 @@ def test_pi_mcp_refuses_shell_exec_values_and_writes_nothing(
 
 
 @pytest.mark.parametrize("scope", sorted(LAYOUT))
+def test_pi_mcp_frozen_install_keeps_refusing_a_shell_exec_server(
+    lifecycle_world: World, scope: str
+) -> None:
+    """SECURITY: under --frozen, a "!" server the Pi row refuses is a refused pair
+    (mcp_env_reference.refused_pairs), not a claim the lockfile lacks: the install
+    succeeds, names the refusal again, and the scope's mcp.json stays byte-unchanged."""
+    overrides, key = SHELL_EXEC["env"]
+    seed_hash = hashlib.sha256(USER_MCP_TEXT.encode("utf-8")).hexdigest()
+    first, config, name = _install_server(lifecycle_world, overrides, scope)
+    assert first.returncode == 0, f"{first.stdout}\n{first.stderr}"
+
+    frozen = driver.run(lifecycle_world, ("install", "--frozen"), scope=scope)
+
+    output = " ".join(f"{frozen.stdout}\n{frozen.stderr}".split())
+    assert frozen.returncode == 0, output
+    assert name in output and key in output, f"refusal must name {name!r} and {key!r}: {output}"
+    assert hashlib.sha256(config.read_bytes()).hexdigest() == seed_hash, config.read_text()
+
+
+@pytest.mark.parametrize("scope", sorted(LAYOUT))
 def test_pi_mcp_env_literals_become_placeholders(lifecycle_world: World, scope: str) -> None:
     """SECURITY: Pi uses placeholder env values. A literal env value from apm.yml is
     written as a ${NAME} placeholder the install tells the user to export (an [i]
