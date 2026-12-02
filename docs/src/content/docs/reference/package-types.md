@@ -321,15 +321,15 @@ of that type.
 
 | Class | Fields | Rule |
 |---|---|---|
-| Descriptive | `$schema`, `name`, `version`, `description`, `author`, `homepage`, `repository`, `license`, `keywords` | Admitted |
+| Descriptive | `$schema`, `name`, `version`, `description`, `author`, `homepage`, `repository`, `license`, `keywords`, `icon`, `types`, `metadata`, `engines`, `network`, `defaultEnabled` | Admitted; Claude Code validates the `icon` and `types` paths itself |
 | Descriptive text | `displayName`, `documentationUrl`, `supportUrl`, `privacyPolicyUrl`, `termsOfServiceUrl` | Admitted when the value is a string |
-| Component | `commands`, `agents`, `skills`, `hooks`, `mcpServers`, `lspServers` | Admitted when every path stays inside the plugin |
-| Component | `icon` | Admitted when it is a relative path to a regular file inside the plugin (no symlink) |
-| Capability, or not vetted yet | `dependencies`, `outputStyles`, `settings`, `monitors`, `workflows`, `userConfig`, `channels`, `metadata`, `defaultEnabled`, `engines`, `network`, `types`, `experimental` | Parks the plugin |
+| Component | `commands`, `agents`, `skills`, `hooks`, `mcpServers`, `lspServers` | Admitted when every path stays inside the plugin; executables still need approval |
+| Effect-bearing | `dependencies`, `outputStyles`, `settings`, `monitors`, `workflows`, `userConfig`, `channels`, `experimental` | Parks the plugin |
 
-Any other key parks the plugin. The warning names each field, and the same
-rules apply to every harness that reads the plugin root (Claude Code and, at
-project scope, Copilot).
+Effect-bearing keys make Claude Code run or change something your org policy
+must control, so they park. Any other key Claude Code does not document parks
+too. The warning names each field, and the same rules apply to every harness
+that reads the plugin root (Claude Code and, at project scope, Copilot).
 
 **When to choose:** you already have a Claude plugin and want APM to
 consume it without restructuring. This is still the no-flag default output

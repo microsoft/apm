@@ -419,11 +419,14 @@ def test_unmodeled_auto_loaded_roots_park(tmp_path: Path, entry: str) -> None:
     _assert_parked(_plan(info), entry)
 
 
-@pytest.mark.parametrize("key", ["monitors", "workflows", "outputStyles", "settings"])
+@pytest.mark.parametrize(
+    "key",
+    ["channels", "experimental", "monitors", "outputStyles", "settings", "userConfig", "workflows"],
+)
 def test_unmodeled_manifest_capabilities_park(tmp_path: Path, key: str) -> None:
     info = _plugin(tmp_path)
     write_json(info.install_path / ".claude-plugin/plugin.json", {"name": "owned", key: "./x"})
-    _assert_parked(_plan(info), key)
+    _assert_parked(_plan(info), f"ships {key},")
 
 
 def test_bin_deploys_under_the_whole_plugin_approval_and_bin_policy(tmp_path: Path) -> None:
@@ -535,6 +538,18 @@ _REPORTED = {
         "mcpServers": "./mcp/claude.json",
         "hooks": "./hooks/claude.json",
     },
+    # #5732: max-sixty/worktrunk plugins/worktrunk, a Claude Code mod with `types`.
+    "worktrunk": {
+        "name": "worktrunk",
+        "description": "Worktrunk is a CLI for Git worktree management.",
+        "author": {"name": "Worktrunk", "url": "https://github.com/max-sixty/worktrunk"},
+        "homepage": "https://worktrunk.dev",
+        "repository": "https://github.com/max-sixty/worktrunk",
+        "license": "MIT OR Apache-2.0",
+        "keywords": ["git", "worktree", "claude-code", "agent"],
+        "icon": "./assets/icon.png",
+        "types": "./types/index.d.ts",
+    },
 }
 
 
@@ -546,7 +561,17 @@ def _reported(tmp_path: Path, plugin: str) -> PackageInfo:
     for agent in manifest.get("agents", []):
         (root / agent).parent.mkdir(parents=True, exist_ok=True)
         (root / agent).write_text("---\nname: a\n---\nbody\n", encoding="utf-8")
-    if "icon" in manifest:
+    if plugin == "worktrunk":
+        for rel, text in {
+            "assets/icon.png": "png",
+            "types/index.d.ts": "export type Seen = { dir: string }\n",
+            "hooks/register.tsx": "export default {}\n",
+            "skills/worktrunk/SKILL.md": "---\nname: worktrunk\ndescription: d\n---\nbody\n",
+        }.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text, encoding="utf-8")
+        write_json(root / "hooks/hooks.json", {"modules": ["./register.tsx"], "hooks": {}})
+    elif "icon" in manifest:
         (root / "assets").mkdir()
         (root / "assets/logo.png").write_bytes(b"\x89PNG\r\n\x1a\n")
         (root / "mcp").mkdir()
@@ -587,85 +612,34 @@ def test_descriptive_fields_are_admitted_only_as_strings(tmp_path: Path, field: 
         )
 
 
-def test_icon_naming_a_regular_file_in_the_plugin_is_admitted(tmp_path: Path) -> None:
+@pytest.mark.parametrize("field", ["icon", "types"])
+@pytest.mark.parametrize(
+    "value",
+    ["./assets/logo.png", "missing.d.ts", "../outside.png", "/etc/passwd", "C:\\x.png", ""],
+)
+def test_inert_path_fields_are_left_to_claude_code(tmp_path: Path, field: str, value) -> None:
+    """#5732: Claude Code validates icon and types paths itself; APM does not vet them."""
     info = _plugin(tmp_path)
     (info.install_path / "assets").mkdir()
     (info.install_path / "assets/logo.png").write_bytes(b"png")
-    _assert_admitted(_plan(_manifest(info, icon="./assets/logo.png")))
+    _assert_admitted(_plan(_manifest(info, **{field: value})))
 
 
-@pytest.mark.parametrize(
-    ("icon", "reason"),
-    [
-        ("/etc/passwd", "must be a relative path"),
-        ("C:\\x.png", "must be a relative path"),
-        ("C:x.png", "must be a relative path"),
-        ("\\\\srv\\share\\x.png", "must be a relative path"),
-        ("\\x.png", "must be a relative path"),
-        ("../outside.png", "points outside the plugin"),
-        ("assets/../../outside.png", "points outside the plugin"),
-        ("assets", "does not name a regular file"),
-        ("assets/missing.png", "does not name a regular file"),
-        ("a\x00b.png", "does not name a regular file"),
-        ("", "must be a relative path"),
-        (["assets/logo.png"], "must be a relative path"),
-    ],
-)
-def test_icon_that_is_not_a_contained_regular_file_parks(tmp_path: Path, icon, reason) -> None:
-    info = _plugin(tmp_path)
-    (info.install_path / "assets").mkdir()
-    (tmp_path / "outside.png").write_bytes(b"png")
-    _assert_parked(
-        _plan(_manifest(info, icon=icon)), "manifest field 'icon'", reason, "fix the manifest"
-    )
-
-
-@pytest.mark.parametrize("link", ["assets/logo.png", "linked/logo.png"])
-def test_icon_through_a_symlink_parks_with_the_field_named(tmp_path: Path, link: str) -> None:
-    """A link to a file inside the plugin still parks: the intact copy carries no links."""
-    info = _plugin(tmp_path)
-    root = info.install_path
-    (root / "real").mkdir()
-    (root / "real/logo.png").write_bytes(b"png")
-    (root / "assets").mkdir()
-    try:
-        (root / "assets/logo.png").symlink_to(root / "real/logo.png")
-        (root / "linked").symlink_to(root / "real", target_is_directory=True)
-    except OSError:
-        pytest.skip("symlinks unavailable")
-    _assert_parked(_plan(_manifest(info, icon=link)), "manifest field 'icon'", "is a symlink")
-
-
-@pytest.mark.parametrize(
-    "icon", [".apm/logo.png", "apm.yml", ".git/logo.png", "assets/../.apm/logo.png"]
-)
-def test_icon_outside_the_deployed_payload_parks(tmp_path: Path, icon: str) -> None:
-    """A regular file the native copy never deploys (APM's .apm/, apm.yml, .git/) parks."""
-    info = _plugin(tmp_path)
-    root = info.install_path
-    for rel in (".apm/logo.png", "apm.yml", ".git/logo.png", "assets/logo.png"):
-        (root / rel).parent.mkdir(parents=True, exist_ok=True)
-        (root / rel).write_bytes(b"png")
-    reason = "does not name a regular file in the plugin"
-    _assert_parked(_plan(_manifest(info, icon=icon)), "manifest field 'icon'", reason)
-
-
-def test_icon_through_a_symlink_loop_parks_with_the_field_named(tmp_path: Path) -> None:
-    from apm_cli.claude_plugins.admission import _icon_refusal
-
-    info = _plugin(tmp_path)
-    root = info.install_path
-    try:
-        (root / "loop").symlink_to(root / "loop")
-    except OSError:
-        pytest.skip("symlinks unavailable")
-    refusal = _icon_refusal(root, {"icon": "loop/logo.png"})
-    assert refusal is not None and refusal.startswith("manifest field 'icon'"), refusal
-    _assert_parked(_plan(_manifest(info, icon="loop/logo.png")), "manifest field 'icon'")
+# Keys that make Claude Code run or change something org policy must control (#5732).
+_EFFECT_BEARING = {
+    "channels",
+    "dependencies",
+    "experimental",
+    "monitors",
+    "outputStyles",
+    "settings",
+    "userConfig",
+    "workflows",
+}
 
 
 def test_manifest_field_registry_decides_admission(tmp_path: Path) -> None:
-    """Every registered field parks or not by its class; unregistered keys park."""
+    """Only effect-bearing fields and unregistered keys park; every other field is admitted."""
     from apm_cli.claude_plugins.admission import (
         CAPABILITY,
         COMPONENT,
@@ -674,10 +648,14 @@ def test_manifest_field_registry_decides_admission(tmp_path: Path) -> None:
     )
 
     assert set(MANIFEST_FIELD_CLASSES.values()) == {INERT, COMPONENT, CAPABILITY}
+    classes = MANIFEST_FIELD_CLASSES
+    assert {field for field, kind in classes.items() if kind == CAPABILITY} == _EFFECT_BEARING
+    documented_inert = {"types", "metadata", "engines", "network", "defaultEnabled", "icon"}
+    assert all(classes[field] == INERT for field in documented_inert)
     info = _plugin(tmp_path)
     for field, kind in MANIFEST_FIELD_CLASSES.items():
         if kind == COMPONENT:
-            continue  # vetted by containment: see the component and icon cells
+            continue  # vetted by containment: see the component cells
         plan = _plan(_manifest(info, **{field: "x"}))
         if kind == INERT:
             _assert_admitted(plan)
