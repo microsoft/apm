@@ -2,7 +2,7 @@
 
 PROMISE: P-LAW-routing.authorized_targets_only -- ``apm install`` with the
 ``pi`` target delivers a package's skill and command to Pi's standard dirs,
-and only there: no other harness root changes (source: #2908 apm-scope:v1
+and only there: no other target root changes (source: #2908 apm-scope:v1
 record; CEO decision 2026-12-02 "Pi harness 0.40").
 PROMISE: P-LAW-ownership.preserve_unowned -- APM never writes Pi's own
 settings.json or trust.json; the user's settings survive every command.
@@ -131,10 +131,16 @@ BOOKKEEPING = (
 USER_SETTINGS = '{\n  "theme": "dark",\n  "packages": ["npm:@example/user-owned@1.0.0"]\n}\n'
 
 
+def status_blocks(output: str) -> list[str]:
+    """Status blocks (``[i]``, ``[!]``, ...) with their wrapped lines, left-stripped."""
+    return [b.lstrip() for b in re.split(r"(?m)^(?=\s*\[[a-z!*+>]\])", output)]
+
+
 def trust_hints(output: str) -> list[str]:
     """``[i]`` status blocks (wrapped lines included) that mention trust."""
-    blocks = re.split(r"(?m)^(?=\s*\[[a-z!*+>]\])", output)
-    return [b for b in blocks if b.lstrip().startswith("[i]") and re.search(r"\btrust", b, re.I)]
+    return [
+        b for b in status_blocks(output) if b.startswith("[i]") and re.search(r"\btrust", b, re.I)
+    ]
 
 
 @dataclass
@@ -605,17 +611,24 @@ def test_pi_mcp_refuses_shell_exec_values_and_writes_nothing(
     assert hashlib.sha256(config.read_bytes()).hexdigest() == seed_hash, config.read_text()
 
 
-def test_pi_mcp_env_literals_become_placeholders(lifecycle_world: World) -> None:
-    """SECURITY (ruling: APM's secret posture): literal env values from apm.yml never
-    reach disk; each becomes a ${NAME} placeholder, and an APM ${VAR} is unchanged."""
+@pytest.mark.parametrize("scope", sorted(LAYOUT))
+def test_pi_mcp_env_literals_become_placeholders(lifecycle_world: World, scope: str) -> None:
+    """SECURITY: Pi uses placeholder env values. A literal env value from apm.yml is
+    written as a ${NAME} placeholder the install tells the user to export (an [i]
+    line naming it); an APM ${VAR} is unchanged."""
     env = {"PRICE": "costs $5", "BARE": "a$HOME_LITERAL", "TOKEN": "${PI_KIT_TOKEN}"}
-    result, config, name = _install_server(lifecycle_world, {"env": env})
+    result, config, name = _install_server(lifecycle_world, {"env": env}, scope)
 
     _assert_ok(result, "install")
     text = config.read_text(encoding="utf-8")
     assert "costs" not in text and "HOME_LITERAL" not in text, f"a literal reached disk: {text}"
     written = json.loads(text)["mcpServers"][name].get("env")
     assert written == {"PRICE": "${PRICE}", "BARE": "${BARE}", "TOKEN": "${PI_KIT_TOKEN}"}, written
+    info = [b for b in status_blocks(f"{result.stdout}\n{result.stderr}") if b.startswith("[i]")]
+    for var in ("PRICE", "BARE"):
+        assert any(re.search(rf"\b{var}\b", block) for block in info), (
+            f"no [i] line names {var} to export: {info}"
+        )
     _assert_user_kept(config, "env-placeholders")
 
 
