@@ -558,7 +558,6 @@ def _decide_installed_paths(
     settled = bool(removed_keys) and not unverified and not anchors
     reparented = _reparented_survivors(lockfile, removed_keys, retained, walk, settled=settled)
     repaired = _repaired_survivors(lockfile, retained, walk, reparented) if settled else []
-    direct = _direct_rows(lockfile, walk, repaired) if settled else []
     return OrphanRemovalDecision(
         operation=operation,
         candidate_keys=frozenset(removed_keys),
@@ -578,9 +577,25 @@ def _decide_installed_paths(
             if walk
             else {}
         ),
-        rescued_dev=MappingProxyType({key: key in walk.dev_only for key in (*repaired, *direct)}),
+        rescued_dev=MappingProxyType(_walked_dev_status(lockfile, walk, removed_keys)),
         reachability=walk,
     )
+
+
+def _walked_dev_status(lockfile, walk, removed_keys) -> dict[str, bool]:
+    """Dev status of every surviving row the complete walk reached (#5126, #5776).
+
+    Reachability alone decides it, as a fresh install records it, so a row
+    left reachable only through dev declarations is dev-only even while prune
+    keeps a chain fail-closed and re-parents nothing.
+    """
+    if walk is None or lockfile is None or not removed_keys:
+        return {}
+    return {
+        key: key in walk.dev_only
+        for key in walk.reachable
+        if key in lockfile.dependencies and key not in removed_keys
+    }
 
 
 def _reparented_survivors(lockfile, removed_keys, retained, walk, *, settled: bool) -> list[str]:
@@ -666,23 +681,6 @@ def _repaired_survivors(lockfile, retained, walk, reparented) -> list[str]:
         ):
             repaired.append(key)
     return repaired
-
-
-def _direct_rows(lockfile, walk, repaired) -> list[str]:
-    """Declared rows the walk reached: their dev status is re-derived too (#5126).
-
-    A dev declaration that lost its last production path records ``is_dev``,
-    as a fresh install does. Only alongside a transitive repair's gate.
-    """
-    if walk is None or lockfile is None:
-        return []
-    return sorted(
-        key
-        for key in walk.reachable
-        if key in lockfile.dependencies
-        and key not in repaired
-        and (lockfile.dependencies[key].depth or 1) < 2
-    )
 
 
 def _lock_keys_by_install_path(
