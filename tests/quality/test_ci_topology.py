@@ -56,6 +56,7 @@ RATCHET_SCALING_JOB = "test-architecture-scaling"
 RATCHET_EXECUTION_JOBS = (RATCHET_CONTRACT_JOB, RATCHET_SCALING_JOB)
 # A job that hits its cap ends "cancelled", which hides the ratchet result.
 RATCHET_TIMEOUT_MINUTES = {RATCHET_CONTRACT_JOB: 15, RATCHET_SCALING_JOB: 10}
+RATCHET_CONTRACT_WORKERS = ("-n", "4", "--dist", "loadgroup")
 RATCHET_AGGREGATE_STEP = "Require the architecture contracts"
 RATCHET_SCALING_CHECK = "Architecture Scaling (Linux)"
 ARCHITECTURE_SCALING_TARGETS = (
@@ -359,7 +360,9 @@ def _assert_ratchet_execution(ci: WorkflowNode, job_id: str) -> None:
     assert all(step.get("env", {}) == {} for step in steps[:4])
     prefix = ["uv", "run", "--frozen", "--extra", "dev", "pytest", "-p", "no:cacheprovider", "-q"]
     if job_id == RATCHET_CONTRACT_JOB:
-        expected_command = [*prefix, *_pytest_targets(job)]
+        # Four bounded workers keep the serial contracts under the 15-minute cap;
+        # loadgroup keeps xdist_group serialization.
+        expected_command = [*prefix, *RATCHET_CONTRACT_WORKERS, *_pytest_targets(job)]
         expected_env = {ALLOW_PROVISIONAL_KEY: DRAFT_PROVISIONAL_GUARD}
     else:
         assert job_id == RATCHET_SCALING_JOB
