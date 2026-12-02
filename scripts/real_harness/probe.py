@@ -71,10 +71,13 @@ HARNESSES = ("claude", "copilot", "pi")
 # Pi (#2908): the oracle is Pi's own RPC `get_commands` listing; no model, no network.
 PI_ENVS = ("normal", "worktree")
 PI_PROMPT = "rh-pi-prompt"
-# Pi tags a resource loaded from a package in settings.json `packages` with
-# origin "package"; loose files load as "top-level". The native path is the
-# delivery (CEO native-first constraint, #2908 gate N).
-PI_NATIVE_ORIGIN = "package"
+# Where Pi must report loading each resource from, per scope: relative to the
+# session cwd (project) or to PI_CODING_AGENT_DIR (user). Pi's standard dirs
+# (docs/skills.md, docs/prompt-templates.md); APM writes no Pi package.
+PI_DIRS = {
+    "project": {"skill": f".agents/skills/{SKILL}/", "prompt": ".pi/prompts/"},
+    "user": {"skill": f"skills/{SKILL}/", "prompt": "prompts/"},
+}
 # #1120: two packages whose native plugins share a skill (and command) name.
 # "distinct": different plugin names; "same": one plugin name from two packages.
 COLLISION_ENVS = ("collision-distinct", "collision-same")
@@ -994,12 +997,19 @@ class PiCell(Cell):
     The fixture is a plain APM package (one skill, one command). After
     ``apm install --target pi``, Pi's RPC ``get_commands`` (no model, no
     credential, ``--offline``) must list ``skill:<skill>`` and the prompt at the
-    cell's scope, loaded from a Pi package (sourceInfo.origin). ``--approve``
-    grants Pi project trust for this run only; project skills and prompts sit
-    behind it.
+    cell's scope, loaded from Pi's standard dirs (``PI_DIRS``). ``--approve``
+    grants Pi project trust for this run only; apm must never write Pi's
+    ``trust.json``. User scope is sandboxed in ``PI_CODING_AGENT_DIR``.
     """
 
     fixture = "apm-package"
+
+    @property
+    def agent_dir(self) -> Path:
+        return self.root / "pi-agent"
+
+    def base_env(self) -> dict[str, str]:
+        return {**super().base_env(), "PI_CODING_AGENT_DIR": str(self.agent_dir)}
 
     def write_fixture(self) -> Path:
         source = self.root / "src" / PLUGIN
@@ -1015,7 +1025,12 @@ class PiCell(Cell):
         return source
 
     def seed_harness(self) -> None:
-        """Pi needs no seed: HOME is empty and trust comes from ``--approve``."""
+        """Pi needs no seed: its config dir is empty and trust comes from ``--approve``."""
+
+    def apm_install(self, plugin: Path) -> bool:
+        ok = super().apm_install(plugin)
+        self.evidence["trust_json_after_apm"] = (self.agent_dir / "trust.json").exists()
+        return ok
 
     def list_probes(self, cwd: Path) -> None:
         argv = ["pi", "--mode", "rpc", "--no-session", "--offline", "--approve"]
@@ -1035,33 +1050,43 @@ class PiCell(Cell):
             if c.get("source") != "extension"
         ]
         self.evidence["get_commands_stderr"] = _tail(proc.stderr, 1500)
-        pi_list = self.run("list-pi", ["pi", "list"], cwd, timeout=90)
-        self.evidence["lists"] = {"pi_list": _tail(_ANSI.sub("", pi_list.stdout), 2500)}
 
     def interactive(self, cwd: Path) -> None:
         """The RPC listing in ``list_probes`` is Pi's own discovery; no TUI is needed."""
 
-    def _listed(self, name: str, kind: str) -> dict | None:
-        for command in self.evidence.get("get_commands", []):
-            info = command.get("sourceInfo") or {}
-            if (
-                command["name"] == name
-                and command["source"] == kind
-                and info.get("scope") == self.scope
-            ):
-                return info
-        return None
+    def _listed(self, name: str, kind: str) -> list[dict]:
+        base = self.run_dir() if self.scope == "project" else self.agent_dir
+        root = os.path.realpath(base)
+        want = f"{root}/{PI_DIRS[self.scope][kind]}"
+        return [
+            command
+            for command in self.evidence.get("get_commands", [])
+            if command["name"] == name
+            and command["source"] == kind
+            and (command.get("sourceInfo") or {}).get("scope") == self.scope
+            and os.path.realpath((command.get("sourceInfo") or {}).get("path", "")).startswith(want)
+        ]
 
     def signals(self) -> dict:
-        skill = self._listed(f"skill:{SKILL}", "skill")
-        prompt = self._listed(PI_PROMPT, "prompt")
-        found = [info for info in (skill, prompt) if info]
+        skills = self._listed(f"skill:{SKILL}", "skill")
+        prompts = self._listed(PI_PROMPT, "prompt")
         return {
-            "skill_listed": skill is not None,
-            "prompt_listed": prompt is not None,
-            "native_package": bool(found)
-            and all(info.get("origin") == PI_NATIVE_ORIGIN for info in found),
+            "skill_listed": len(skills) == 1,
+            "prompt_listed": len(prompts) == 1,
+            "no_trust_json": self.evidence.get("trust_json_after_apm") is False,
         }
+
+    def contract(self) -> tuple[str, str]:
+        """Pi's side alone: list hand-placed files in its standard dirs (no apm)."""
+        base = self.project if self.scope == "project" else self.agent_dir
+        dirs = PI_DIRS[self.scope]
+        skill = "---\nname: " + SKILL + "\ndescription: RH_PROBE_SKILL marker skill\n---\n\nx\n"
+        _write(base / dirs["skill"] / "SKILL.md", skill)
+        _write(base / dirs["prompt"] / f"{PI_PROMPT}.md", "---\ndescription: RH\n---\n\nx\n")
+        self.git("init", "-q")
+        self.evidence["trust_json_after_apm"] = False
+        self.list_probes(self.project)
+        return self.verdict(self.signals())
 
     def verdict(self, sig: dict) -> tuple[str, str]:
         error = self.evidence.get("apm_error")
@@ -1162,6 +1187,8 @@ def main() -> int:
     chk = sub.add_parser("check")
     chk.add_argument("out", type=Path)
     chk.add_argument("--expected", type=Path, default=Path(__file__).with_name("expected.json"))
+    ctr = sub.add_parser("pi-contract", help="Pi lists hand-placed files (no apm)")
+    ctr.add_argument("--out", type=Path, required=True)
     scn = sub.add_parser("scan", help="fail if $COPILOT_TOKEN appears in the files")
     scn.add_argument("paths", type=Path, nargs="+")
     args = parser.parse_args()
@@ -1175,6 +1202,11 @@ def main() -> int:
         for problem in problems:
             print(f"[x] {problem}")
         return 1 if problems else 0
+    if args.command == "pi-contract":
+        verdicts = [PiCell(args.out, "pi", "contract", scope).contract() for scope in SCOPES]
+        for scope, (verdict, reason) in zip(SCOPES, verdicts, strict=True):
+            print(f"pi-contract-{scope}: {verdict} ({reason})")
+        return 0 if all(v == "LOADS" for v, _ in verdicts) else 1
     if args.command == "summarize":
         sys.stdout.write(summarize(args.out))
         return 0
