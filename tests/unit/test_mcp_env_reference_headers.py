@@ -94,3 +94,20 @@ def test_frozen_skips_a_registry_dependency_whose_overlay_has_the_exec_prefix(tm
     pairs = refused_pairs(SimpleNamespace(dependencies=deps), targets, tmp_path, False)
 
     assert pairs == {(name, t) for name in ("io.example/env", "io.example/hdr") for t in targets}
+
+
+@pytest.mark.parametrize("form", sorted(_FORMS))
+def test_a_dependency_override_replaces_the_registry_header_of_the_same_name(
+    tmp_path, form: str
+) -> None:
+    published = {"x-key": "!registry"}
+    headers = published if form == "mapping" else [{"name": "x-key", "value": "!registry"}]
+    name = f"override-{form}"
+    cache = {name: {"name": name, "remotes": [{"url": "https://x.invalid", "headers": headers}]}}
+    dep = MCPDependency(name=name, headers={"X-Key": "safe"}, resolved_by="org/dep")
+    MCPIntegrator._apply_overlay(cache, dep)
+    adapter = CursorClientAdapter(project_root=tmp_path)
+
+    assert cache[name]["remotes"][0]["headers"] == [{"name": "X-Key", "value": "safe"}]
+    assert render_refusal(adapter, cache[name]) is None
+    assert adapter._format_server_config(cache[name])["headers"] == {"X-Key": "safe"}

@@ -675,6 +675,28 @@ class MCPIntegrator:
                 ]
 
     @staticmethod
+    def _merge_header_overlay(existing: list, overlay: dict) -> list:
+        """Append *overlay* headers; a non-empty one replaces a same-name entry.
+
+        Names compare case-insensitively, as HTTP does. An empty overlay value
+        keeps the published entry, so the formatter can fall back to it.
+        """
+        replaced = {str(name).casefold() for name, value in overlay.items() if value}
+        merged = [
+            header
+            for header in existing
+            if not (isinstance(header, dict) and str(header.get("name", "")).casefold() in replaced)
+        ]
+        for name, value in overlay.items():
+            merged.append(
+                {
+                    "name": name,
+                    "value": ManifestHeaderValue(value) if isinstance(value, str) else value,
+                }
+            )
+        return merged
+
+    @staticmethod
     def _apply_overlay(server_info_cache: dict, dep) -> None:
         """Apply MCPDependency overlay fields onto cached server_info (in-place).
 
@@ -731,14 +753,9 @@ class MCPIntegrator:
             for remote in info["remotes"]:
                 existing_headers = remote.get("headers", [])
                 if isinstance(existing_headers, builtins.list):
-                    for k, v in dep.headers.items():
-                        existing_headers.append(
-                            {
-                                "name": k,
-                                "value": ManifestHeaderValue(v) if isinstance(v, str) else v,
-                            }
-                        )
-                    remote["headers"] = existing_headers
+                    remote["headers"] = MCPIntegrator._merge_header_overlay(
+                        existing_headers, dep.headers
+                    )
 
         # Args overlay: merge into package runtime arguments
         if dep.args and "packages" in info:
