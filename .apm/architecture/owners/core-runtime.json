@@ -6,7 +6,10 @@
       "decision": "Accepted target vocabulary",
       "owner": "core/target_catalog.py",
       "selectors": ["src/apm_cli/core/target_catalog.py"],
-      "guards": ["registry-delegation-target-vocabulary"]
+      "guards": [
+        "registry-delegation-target-vocabulary",
+        "registry-delegation-harness-name-literals"
+      ]
     },
     {
       "id": "manifest-target-declaration",
