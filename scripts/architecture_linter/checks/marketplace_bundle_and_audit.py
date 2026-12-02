@@ -102,8 +102,10 @@ _REMOVED_SYMBOLS: tuple[str, ...] = (
 )
 
 
+# A vendor file name (Claude's documented ``installed_plugins.json`` install
+# record, read by lens/readers) is not the removed symbol.
 _REMOVED_SYMBOL_RE = re.compile(
-    r"\b(" + "|".join(re.escape(sym) for sym in _REMOVED_SYMBOLS) + r")\b"
+    r"\b(" + "|".join(re.escape(sym) for sym in _REMOVED_SYMBOLS) + r")\b(?!\.json)"
 )
 
 
