@@ -181,3 +181,51 @@ def test_hostile_skill_md_does_not_abort_the_scan(world: dict) -> None:
     items = _by_name(scan(world))
     assert items["fifo"].description is None
     assert "shared" in items
+
+
+def _count_fs_calls(monkeypatch, ctx: dict) -> int:
+    calls = {"n": 0}
+    for name in ("lstat", "stat", "scandir", "open"):
+        real = getattr(os, name)
+
+        def counted(*args, _real=real, **kwargs):
+            calls["n"] += 1
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(os, name, counted)
+    scan(ctx)
+    monkeypatch.undo()
+    return calls["n"]
+
+
+def test_filesystem_calls_scale_linearly_with_skills(tmp_path: Path, monkeypatch) -> None:
+    def world_with(count: int) -> dict:
+        root = tmp_path / str(count)
+        for index in range(count):
+            _write(
+                root / "proj" / ".agents" / "skills" / f"s{index}" / "SKILL.md",
+                "---\nname: s\n---\n",
+            )
+        (root / "home").mkdir(parents=True)
+        return {
+            "cwd": str(root / "proj"),
+            "home": str(root / "home"),
+            "env": {},
+            "platform": "linux",
+        }
+
+    small = _count_fs_calls(monkeypatch, world_with(20))
+    large = _count_fs_calls(monkeypatch, world_with(200))
+    assert large / small <= 10.5
+
+
+def test_scan_opens_no_socket(world: dict, monkeypatch) -> None:
+    import socket
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("apm list readers must stay offline")
+
+    monkeypatch.setattr(socket, "socket", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    assert scan(world).items
