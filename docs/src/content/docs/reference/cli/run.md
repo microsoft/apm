@@ -137,5 +137,5 @@ Anything beyond `--param`-style substitution belongs in the script body itself, 
 
 ## Related
 
-- [`apm list`](../list/) -- show the agent configuration installed here.
+- [`apm list`](../list/) -- list the scripts in `apm.yml`.
 - [`apm preview`](../preview/) -- render the compiled command and prompt files without executing.

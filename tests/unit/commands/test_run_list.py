@@ -14,7 +14,7 @@ from click.testing import CliRunner
 
 from apm_cli.commands.run import run
 
-pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I8")]
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-INV-I8")]
 
 _SCRIPTS_MANIFEST = "name: x\nversion: 0.0.1\nscripts:\n  start: touch RAN\n  review: cat r.md\n"
 
