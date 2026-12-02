@@ -206,7 +206,7 @@ def check_native_settings_writer(provider: FactsProvider) -> Iterable[Violation]
 
 _MCP_JSON_OWNER = "src/apm_cli/adapters/client/mcp_json_values.py"
 _MCP_JSON_WRITER = "src/apm_cli/adapters/client/kiro.py"
-_MCP_JSON_DEFS = ("encode_mcp_server", "declared_refusal")
+_MCP_JSON_DEFS = ("encode_mcp_server", "declared_refusal", "name_collision")
 
 
 def check_mcp_json_value_encoding(provider: FactsProvider) -> tuple[Violation, ...]:

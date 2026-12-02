@@ -354,7 +354,7 @@ Kiro IDE and CLI V3 target layout.
     exists) or `~/.pi/agent/mcp.json` (user). Env values are written as
     `${VAR}` placeholders; define them in your environment. APM refuses a
     server whose env or header value starts with `!`, whose name has
-    characters other than letters, digits, `_` and `-`, or that needs SSE.
+    characters other than letters, digits, `_` and `-`, that needs SSE, or whose name differs from an existing server's only in `-` and `_` (Pi treats those as one server).
 - **Project trust.** Pi loads project skills, prompts and MCP servers only after you trust
   the project (`pi --approve`, or a saved decision). A project install prints
   one `[i]` reminder; APM never writes Pi's `trust.json` or `settings.json`.

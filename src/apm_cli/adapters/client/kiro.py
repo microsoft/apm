@@ -105,7 +105,25 @@ class KiroClientAdapter(CopilotClientAdapter):
 
         name = self.determine_config_key(server_info.get("name", ""), None, server_info)
         row = adapter_env_reference(self)
-        return declared_refusal(spec, row, name, self._self_defined_stdio(server_info), server_info)
+        # Judge values in the spelling the formatter writes (<VAR>, ${env:VAR} -> ${VAR}).
+        translate = self._translate_env_placeholder_for_runtime
+        stdio = {
+            key: [translate(v) for v in value] if isinstance(value, list) else translate(value)
+            for key, value in (self._self_defined_stdio(server_info) or {}).items()
+        }
+        remotes = [
+            {**r, "url": translate(r.get("url"))}
+            for r in server_info.get("remotes") or ()
+            if isinstance(r, dict)
+        ]
+        reason = declared_refusal(spec, row, name, stdio, {**server_info, "remotes": remotes})
+        if reason is None and spec.name_equivalent:
+            from ...core.conflict_detector import object_server_table
+            from .mcp_json_values import name_collision
+
+            existing = object_server_table(self.get_current_config(), self.mcp_servers_key)
+            reason = name_collision(spec, name, existing or {})
+        return reason
 
     def _format_server_config(
         self,

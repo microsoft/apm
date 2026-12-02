@@ -1356,6 +1356,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
             label="Pi",
             evidence_url=_PI_DOCS + "mcp.md",
             allowed_keys=("command", "args", "env", "cwd", "type", "url", "headers"),
+            name_equivalent=("-", "_"),
         ),
         warn_unsupported_primitives=True,
     ),

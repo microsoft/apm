@@ -746,6 +746,8 @@ SHELL_EXEC = {
 SECURITY = {
     "url-placeholder": {"transport": "http", "url": "http://127.0.0.1:9/${PI_KIT_PATH}"},
     "args-placeholder": {"args": ["--root", "${PI_KIT_PATH}"]},
+    "args-env-alias": {"args": ["--root", "${env:PI_KIT_PATH}"]},
+    "args-angle-alias": {"args": ["--root", "<PI_KIT_PATH>"]},
     "cwd-placeholder": {"cwd": "${PI_KIT_PATH}"},
     "dotted-name": {"name": "pi.kit.mcp"},
 }
@@ -941,6 +943,53 @@ def test_pi_mcp_uninstall_keeps_a_server_the_user_edited(
     output = " ".join(f"{result.stdout}\n{result.stderr}".split())
     assert config.read_bytes() == edited, config.read_text(encoding="utf-8")
     assert "Preserved MCP connection" in output and MCP_SERVER in output, output
+
+
+@pytest.mark.parametrize("scope", sorted(LAYOUT))
+def test_pi_mcp_name_that_pi_treats_as_an_existing_server_is_refused(
+    lifecycle_world: World, scope: str
+) -> None:
+    """Pi treats names differing only in "-" and "_" as one server: with the user's
+    "tools_db" present, a package's "tools-db" is skipped with a [!] line naming
+    both, nothing is written or claimed, and the user's file keeps its bytes."""
+    scene, roots = _mcp_scene(lifecycle_world, scope)
+    config = _mcp_path(roots, scope)
+    document = json.loads(USER_MCP_TEXT)
+    document["mcpServers"]["tools_db"] = {"command": "user-db"}
+    _seed(config, json.dumps(document, indent=2) + "\n")
+    seeded = config.read_bytes()
+    _with_server(scene, {"name": "tools-db"})
+
+    result = _approved(scene, "install", scene.spec)
+
+    output = " ".join(f"{result.stdout}\n{result.stderr}".split())
+    assert result.returncode == 0, output
+    assert "Skipping MCP server 'tools-db'" in output and "'tools_db'" in output, output
+    assert "(configured)" not in output, output
+    assert config.read_bytes() == seeded, config.read_text(encoding="utf-8")
+    assert "tools-db" not in _pi_claims(scene), _pi_claims(scene)
+
+
+@pytest.mark.parametrize("scope", sorted(LAYOUT))
+def test_pi_mcp_frozen_replay_skips_an_sse_server_again(lifecycle_world: World, scope: str) -> None:
+    """An SSE server Pi skipped is not a claim the lockfile lacks: install --frozen
+    skips it again and exits 0, and the scope's mcp.json keeps its bytes."""
+    scene, roots = _mcp_scene(lifecycle_world, scope)
+    config = _mcp_path(roots, scope)
+    _seed(config)
+    _with_server(
+        scene,
+        {"name": "sse-srv", "transport": "sse", "url": "http://127.0.0.1:9/sse"},
+    )
+    _assert_ok(_approved(scene, "install", scene.spec), "install")
+    before = config.read_bytes()
+
+    frozen = driver.run(lifecycle_world, ("install", "--frozen"), scope=scope)
+
+    output = " ".join(f"{frozen.stdout}\n{frozen.stderr}".split())
+    assert frozen.returncode == 0, output
+    assert "sse-srv" in output and "SSE" in output, output
+    assert config.read_bytes() == before, config.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("scope", sorted(LAYOUT))

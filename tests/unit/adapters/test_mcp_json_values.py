@@ -8,6 +8,7 @@ from apm_cli.adapters.client.mcp_json_values import (
     McpJsonSpec,
     declared_refusal,
     encode_mcp_server,
+    name_collision,
 )
 from apm_cli.mcp_env_reference import EnvKind, EnvReference
 
@@ -101,6 +102,24 @@ def test_declared_values_the_harness_can_hold_pass() -> None:
     assert declared_refusal(SPEC, SHELL, "ok_name-1", stdio, info) is None
 
 
+@pytest.mark.parametrize(
+    ("name", "existing", "other"),
+    [
+        ("tools-db", ["tools_db", "x"], "tools_db"),
+        ("tools_db", ["tools-db"], "tools-db"),
+        ("tools-db", ["tools-db"], None),  # the same server, not a collision
+        ("tools-db", ["toolsdb", "tools.db"], None),
+    ],
+)
+def test_names_the_harness_treats_as_one_collide(name, existing, other) -> None:
+    spec = McpJsonSpec("m:C", "mcp.json", "Harness", "u", name_equivalent=("-", "_"))
+    reason = name_collision(spec, name, existing)
+    assert (reason is None) == (other is None)
+    if other:
+        assert f"same server as '{other}'" in reason
+    assert name_collision(SPEC, name, existing) is None, "no rule, no collision"
+
+
 def _declared_adapters() -> list[str]:
     from apm_cli.integration.targets import KNOWN_TARGETS
 
@@ -151,11 +170,33 @@ def test_every_declaring_target_keeps_the_proven_row(target: str, user_scope: bo
     assert env_reference(target, user_scope) == SHELL
 
 
+_EXEC_VALUES = {
+    "env": {"_raw_stdio": {"command": "c", "env": {"K": "!touch x"}}},
+    "header-list": {"remotes": [{"url": "u", "headers": [{"name": "H", "value": "!echo x"}]}]},
+}
+
+
+@pytest.mark.parametrize("arg", ["${P}", "${env:P}", "<P>"])
 @pytest.mark.parametrize("target", _declaring_targets())
-def test_a_declared_value_the_harness_would_run_is_refused_before_render(target: str) -> None:
+def test_an_args_placeholder_in_any_spelling_is_refused_before_render(
+    target: str, arg: str
+) -> None:
     from apm_cli.factory import ClientFactory
     from apm_cli.mcp_env_reference import render_refusal
 
     client = ClientFactory.create_client(target, project_root=None, user_scope=False)
-    info = {"name": "s", "_raw_stdio": {"command": "c", "env": {"K": "!touch x"}}}
+    info = {"name": "s", "_raw_stdio": {"command": "c", "args": ["--r", arg]}}
+    assert "'args' holds a ${VAR} placeholder" in (render_refusal(client, info) or "")
+
+
+@pytest.mark.parametrize("shape", sorted(_EXEC_VALUES))
+@pytest.mark.parametrize("target", _declaring_targets())
+def test_a_declared_value_the_harness_would_run_is_refused_before_render(
+    target: str, shape: str
+) -> None:
+    from apm_cli.factory import ClientFactory
+    from apm_cli.mcp_env_reference import render_refusal
+
+    client = ClientFactory.create_client(target, project_root=None, user_scope=False)
+    info = {"name": "s", **_EXEC_VALUES[shape]}
     assert "starts with '!'" in (render_refusal(client, info) or "")

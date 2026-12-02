@@ -14,7 +14,7 @@ comparisons see one entry.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -34,6 +34,8 @@ class McpJsonSpec:
     evidence_url: str
     allowed_keys: tuple[str, ...] = ()
     """Server keys the harness reads; others are not written (empty: all)."""
+    name_equivalent: tuple[str, ...] = ()
+    """Name characters the harness treats as one: names differing only in them collide."""
 
 
 def _refusal(spec: McpJsonSpec, row: EnvReference, name: str, entry: Mapping) -> str | None:
@@ -45,6 +47,22 @@ def _refusal(spec: McpJsonSpec, row: EnvReference, name: str, entry: Mapping) ->
         if written and row.fields and key not in row.fields and _PLACEHOLDER.search(str(value)):
             return f"'{key}' holds a ${{VAR}} placeholder {spec.label} does not expand"
     return None
+
+
+def name_collision(spec: McpJsonSpec, name: str, existing: Iterable[str]) -> str | None:
+    """Reason *name* collides with another server name the harness treats as the same."""
+    if len(spec.name_equivalent) < 2:
+        return None
+
+    def fold(text: str) -> str:
+        for char in spec.name_equivalent[1:]:
+            text = text.replace(char, spec.name_equivalent[0])
+        return text
+
+    other = next((key for key in existing if key != name and fold(key) == fold(name)), None)
+    if other is None:
+        return None
+    return f"{spec.label} treats it as the same server as '{other}'"
 
 
 def declared_refusal(
