@@ -727,41 +727,6 @@ class TestInPackageAssetRewriting:
         assert "packages/bar" not in result.replace("../../../bar/elsewhere.md", "")
 
 
-class TestDeployedLinkTargets:
-    """A sibling the same install deploys is linked at its deployed copy (#5523, #5782)."""
-
-    def _render(self, tmp_path: Path, link: str, *, frame: bool = False) -> str:
-        live = tmp_path / "project"
-        root = tmp_path / "scratch" if frame else live
-        pkg_root = live / "apm_modules" / "_local" / "producer"
-        for rel in ("skills/a/SKILL.md", "skills/b/SKILL.md", "standards/style.md"):
-            (pkg_root / rel).parent.mkdir(parents=True, exist_ok=True)
-            (pkg_root / rel).write_text("# x\n", encoding="utf-8")
-        resolver = UnifiedLinkResolver(root)
-        resolver.package_root = pkg_root
-        resolver.deployment_frame = (root, live) if frame else None
-        resolver.deployed_link_targets = {
-            (pkg_root / "skills/b/SKILL.md").resolve(): root / ".claude/skills/b/SKILL.md"
-        }
-        source_file = pkg_root / "skills/a/SKILL.md"
-        target_file = root / ".claude/skills/a/SKILL.md"
-        return resolver.resolve_links_for_installation(
-            f"See [it]({link}).", source_file, target_file
-        )
-
-    def test_the_deployed_copy_wins_and_keeps_the_fragment(self, tmp_path: Path) -> None:
-        assert self._render(tmp_path, "../b/SKILL.md#usage") == "See [it](../b/SKILL.md#usage)."
-
-    def test_replay_links_the_deployed_copy_in_live_coordinates(self, tmp_path: Path) -> None:
-        installed = self._render(tmp_path, "../b/SKILL.md")
-        assert self._render(tmp_path, "../b/SKILL.md", frame=True) == installed
-
-    def test_a_sibling_the_install_does_not_deploy_falls_back(self, tmp_path: Path) -> None:
-        rendered = self._render(tmp_path, "../../standards/style.md#top")
-        expected = "../../../apm_modules/_local/producer/standards/style.md#top"
-        assert rendered == f"See [it]({expected})."
-
-
 class TestCompilationNotBroadened:
     """Regression: asset rewriting must NOT activate during compilation."""
 

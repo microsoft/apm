@@ -700,6 +700,7 @@ def test_the_checked_in_baseline_is_valid_and_floors_every_owner(pilot: ModuleTy
             assert entry["accepted_survivors"] == [], key
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="mutmut 3.6 exits on Windows")
 def test_conftest_pins_mutmut_source_paths_for_a_test_that_changes_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
