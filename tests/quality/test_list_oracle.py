@@ -26,7 +26,7 @@ pytestmark = [
 ]
 
 _FIXTURES = Path(__file__).resolve().parents[1] / "lifecycle/list_contract/fixtures"
-_CELL = "HC-LIST-01|t|project"
+_CELL = "LIST-ORACLE-UNIT|t|project"
 
 TEXT = """\
 Agent config for ~/src/payments (project + user + system scope)
