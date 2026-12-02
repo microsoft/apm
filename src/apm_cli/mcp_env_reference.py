@@ -212,8 +212,11 @@ def _exec_refusal(row: EnvReference, server_info: Mapping[str, Any]) -> tuple[st
     return None
 
 
-def _forward_refusal(server_info: Mapping[str, Any]) -> str | None:
-    raw = server_info.get("_raw_stdio") or {}
+def _forward_refusal(adapter: Any, server_info: Mapping[str, Any]) -> str | None:
+    # Judge the values the formatter writes: APM's own ${CLAUDE_PLUGIN_ROOT}
+    # is rendered to a path first and is not an environment reference.
+    render = getattr(adapter, "_self_defined_stdio", None)
+    raw = (render(server_info) if callable(render) else server_info.get("_raw_stdio")) or {}
     keys = []
     for name, value in (raw.get("env") or {}).items():
         if not isinstance(value, str) or not _ANY_REFERENCE_RE.search(value):
@@ -239,7 +242,7 @@ def _refusal(adapter: Any, server_info: Any) -> tuple[str, bool] | None:
         return exec_refusal
     reason = None
     if row.kind is EnvKind.FORWARD_BY_NAME:
-        reason = _forward_refusal(server_info)
+        reason = _forward_refusal(adapter, server_info)
     return (reason, False) if reason else None
 
 

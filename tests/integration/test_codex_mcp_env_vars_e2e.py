@@ -1,4 +1,10 @@
-"""E2E guard for Codex project-scope MCP env forwarding through ``env_vars`` (#3393)."""
+"""E2E guard for Codex MCP env forwarding through ``env_vars`` (#3393, #5773).
+
+Codex has no interpolation: a variable is forwarded by name, at project and
+user scope. A reference Codex cannot forward (another variable's name, or a
+reference inside text) skips the server for Codex; no value is resolved into
+config.toml.
+"""
 
 from __future__ import annotations
 
@@ -32,6 +38,7 @@ ENV_BLOCK = {
     "STATIC_VALUE": "static-value",
     "MISMATCH": "${E2E_OTHER}",
 }
+FORWARDABLE_BLOCK = {name: value for name, value in ENV_BLOCK.items() if name != "MISMATCH"}
 
 
 def _declaration(env: dict[str, str] | None = None, **extra: object) -> dict:
@@ -116,7 +123,7 @@ def _secret_values_set(tmp_path: Path) -> dict[str, str]:
 def test_references_are_forwarded_for_set_and_unset_variables(
     tmp_path: Path, apm_binary_path: str
 ) -> None:
-    project = _project(tmp_path)
+    project = _project(tmp_path, _declaration(FORWARDABLE_BLOCK))
     (project / ".codex" / "config.toml").write_text(
         '[mcp_servers.other]\ncommand = "other-cmd"\nargs = ["--keep"]\n', encoding="utf-8"
     )
@@ -132,8 +139,8 @@ def test_references_are_forwarded_for_set_and_unset_variables(
         "E2E_SET",
         "E2E_UNSET",
     ]
-    # Static values and mismatched references keep today's install-time handling.
-    assert server["env"] == {"STATIC_VALUE": "static-value", "MISMATCH": MISMATCH_SECRET}
+    # Static values stay as authored.
+    assert server["env"] == {"STATIC_VALUE": "static-value"}
     # An args placeholder is left exactly as declared.
     assert server["args"] == ["-y", "example-mcp", "--region", "<E2E_REGION>"]
     assert server["cwd"] == "./tools"
@@ -153,7 +160,7 @@ def test_references_are_forwarded_for_set_and_unset_variables(
 def test_extra_env_vars_passthrough(
     tmp_path: Path, apm_binary_path: str, scope_flags: tuple[str, ...]
 ) -> None:
-    """Modeled names win at project scope; user-scope passthrough is unchanged."""
+    """Forwarded names win over an extra ``env_vars`` at both scopes."""
     declaration = _declaration({"E2E_SET": "${E2E_SET}"}, extra={"env_vars": ["E2E_PRIVATE_TOKEN"]})
     if scope_flags:
         _write_manifest(tmp_path / "home" / ".apm", declaration)
@@ -169,13 +176,11 @@ def test_extra_env_vars_passthrough(
 
     assert result.returncode == 0, _output(result)
     server = toml.load(config_path)["mcp_servers"]["env-demo"]
-    expected = ["E2E_PRIVATE_TOKEN"] if scope_flags else ["E2E_SET"]
-    assert server["env_vars"] == expected
-    if not scope_flags:
-        assert SET_SECRET not in config_path.read_text(encoding="utf-8")
+    assert server["env_vars"] == ["E2E_SET"]
+    assert SET_SECRET not in config_path.read_text(encoding="utf-8")
 
 
-def test_unforwardable_references_warn_with_names_only(
+def test_unforwardable_reference_skips_the_server_with_names_only(
     tmp_path: Path, apm_binary_path: str
 ) -> None:
     project = _project(tmp_path)
@@ -184,29 +189,29 @@ def test_unforwardable_references_warn_with_names_only(
 
     assert result.returncode == 0, _output(result)
     warning = _flat(_output(result))
-    assert "Codex cannot forward env MISMATCH" in warning
+    assert "Skipping MCP server 'env-demo' for codex: env MISMATCH cannot be forwarded" in warning
     assert "KEY: ${KEY}" in warning
-    assert "E2E_SET" not in warning.split("Codex cannot forward")[1].split(".codex")[0]
+    assert "E2E_SET" not in warning.split("cannot be forwarded")[0].split("env-demo")[-1]
     assert MISMATCH_SECRET not in warning
-    assert _server(project)["env"]["MISMATCH"] == MISMATCH_SECRET
+    config = project / ".codex" / "config.toml"
+    assert not config.exists() or "env-demo" not in toml.load(config).get("mcp_servers", {})
 
 
-def test_embedded_reference_is_resolved_and_named_in_warning(
-    tmp_path: Path, apm_binary_path: str
-) -> None:
+def test_embedded_reference_skips_the_server(tmp_path: Path, apm_binary_path: str) -> None:
     project = _project(tmp_path, _declaration({"AUTH": "Bearer ${E2E_OTHER}"}))
     result = _install(apm_binary_path, project, _secret_values_set(tmp_path))
 
     assert result.returncode == 0, _output(result)
-    assert _server(project)["env"] == {"AUTH": f"Bearer {MISMATCH_SECRET}"}
-    assert "Codex cannot forward env AUTH" in _flat(_output(result))
+    assert "env AUTH cannot be forwarded" in _flat(_output(result))
     assert MISMATCH_SECRET not in _output(result)
+    config = project / ".codex" / "config.toml"
+    assert not config.exists() or MISMATCH_SECRET not in config.read_text(encoding="utf-8")
 
 
-def test_user_scope_install_still_resolves_values(tmp_path: Path, apm_binary_path: str) -> None:
+def test_user_scope_install_forwards_by_name(tmp_path: Path, apm_binary_path: str) -> None:
     env = _secret_values_set(tmp_path)
     home = tmp_path / "home"
-    _write_manifest(home / ".apm", _declaration())
+    _write_manifest(home / ".apm", _declaration(FORWARDABLE_BLOCK))
     project = tmp_path / "project"
     project.mkdir()
     (tmp_path / "codex-home").mkdir()
@@ -214,15 +219,13 @@ def test_user_scope_install_still_resolves_values(tmp_path: Path, apm_binary_pat
     result = _install(apm_binary_path, project, env, "--global")
 
     assert result.returncode == 0, _output(result)
-    config = toml.load(tmp_path / "codex-home" / "config.toml")["mcp_servers"]["env-demo"]
-    assert "env_vars" not in config
-    assert config["env"]["E2E_SET"] == SET_SECRET
-    assert config["env"]["E2E_ENV_SET"] == ENV_SET_SECRET
-    assert config["env"]["E2E_UNSET"] == "${E2E_UNSET}"
-    assert config["env"]["E2E_ENV_UNSET"] == "${env:E2E_ENV_UNSET}"
-    assert config["env"]["MISMATCH"] == MISMATCH_SECRET
-    assert "Codex cannot forward" not in _flat(_output(result))
-    assert SET_SECRET not in _output(result)
+    config_text = (tmp_path / "codex-home" / "config.toml").read_text(encoding="utf-8")
+    config = toml.loads(config_text)["mcp_servers"]["env-demo"]
+    assert sorted(config["env_vars"]) == ["E2E_ENV_SET", "E2E_ENV_UNSET", "E2E_SET", "E2E_UNSET"]
+    assert config["env"] == {"STATIC_VALUE": "static-value"}
+    for secret in (SET_SECRET, ENV_SET_SECRET):
+        assert secret not in config_text
+        assert secret not in _output(result)
 
 
 # --- Reinstall migration ---------------------------------------------------
