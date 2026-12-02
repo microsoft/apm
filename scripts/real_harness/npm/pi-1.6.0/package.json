@@ -3,5 +3,8 @@
   "private": true,
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.6.0"
+  },
+  "overrides": {
+    "cross-spawn": "7.1.2"
   }
 }
