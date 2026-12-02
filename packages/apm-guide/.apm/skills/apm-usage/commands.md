@@ -479,7 +479,7 @@ A missing required value declines that target configuration.
 1. `--target` flag (highest; CSV form: `--target claude,cursor`).
 2. `apm.yml` `targets:` list (the singular `target:` key is deprecated: it still works but warns once per run on stderr, naming the exact `targets:` replacement; `vscode` is a deprecated alias of `copilot` and warns too).
 3. `apm config set target <value>` default.
-4. Auto-detect file-primitive targets from project signals (`.github/copilot-instructions.md` or any of `.github/instructions/`, `.github/agents/`, `.github/prompts/`, `.github/hooks/` -> copilot, `.claude/` or `CLAUDE.md` -> claude, `.grok/` -> grok-build, `.cursor/` or legacy `.cursorrules` -> cursor, `.codex/` -> codex, `.gemini/` or `GEMINI.md` -> gemini, `.opencode/` -> opencode, `.windsurf/` -> windsurf, `.kiro/` -> kiro).
+4. Auto-detect file-primitive targets from project signals (`.github/copilot-instructions.md` or any of `.github/instructions/`, `.github/agents/`, `.github/prompts/`, `.github/hooks/` -> copilot, `.claude/` or `CLAUDE.md` -> claude, `.grok/` -> grok-build, `.cursor/` or legacy `.cursorrules` -> cursor, `.codex/` -> codex, `.gemini/` or `GEMINI.md` -> gemini, `.opencode/` -> opencode, `.windsurf/` -> windsurf, `.kiro/` -> kiro, `.pi/` -> pi).
 
 MCP runtime discovery separately recognizes the user-scope JetBrains Copilot
 config directory (`github-copilot/intellij/`). That machine-global signal can
