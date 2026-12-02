@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
 pytestmark = [
@@ -101,7 +101,7 @@ def _harness_of(relative: str) -> str:
     return "other"
 
 
-def _install(tmp_path: Path, binary: Path, case: str) -> dict[str, str]:
+def _install(tmp_path: Path, binary: Path, case: str) -> tuple[CommandResult, dict[str, str]]:
     isolated = IsolatedApmEnvironment.create(tmp_path / case, base_env=dict(os.environ))
     home = isolated.home
     project = isolated.work_root / "consumer"
@@ -125,7 +125,6 @@ def _install(tmp_path: Path, binary: Path, case: str) -> dict[str, str]:
     env["HOME_VAR"] = HOST_VALUE
     runner = ApmLifecycleRunner((str(binary),), timeout_seconds=180)
     result = runner.run(("install", *_CASES[case]), cwd=project, env=env, scenario_id=case)
-    assert result.returncode == 0, result.stdout + result.stderr
     written: dict[str, str] = {}
     xdg = Path(env["XDG_CONFIG_HOME"])
     for root, label in ((project, "PROJECT"), (home, "HOME"), (xdg, "XDG")):
@@ -147,7 +146,20 @@ def _install(tmp_path: Path, binary: Path, case: str) -> dict[str, str]:
             ):
                 text = text.replace(real, token)
             written[f"{label}/{path.relative_to(root).as_posix()}"] = text
-    return written
+    return result, written
+
+
+def _encode(relative: str) -> str:
+    """Spell dot-directories as ``_dot_<name>`` so no golden matches .gitignore."""
+    return "/".join(
+        f"_dot_{part[1:]}" if part.startswith(".") else part for part in relative.split("/")
+    )
+
+
+def _decode(relative: str) -> str:
+    return "/".join(
+        f".{part[5:]}" if part.startswith("_dot_") else part for part in relative.split("/")
+    )
 
 
 def _golden_dir(side: str, case: str) -> Path:
@@ -157,7 +169,7 @@ def _golden_dir(side: str, case: str) -> Path:
 def _read_goldens(side: str, case: str) -> dict[str, str]:
     root = _golden_dir(side, case)
     return {
-        path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
+        _decode(path.relative_to(root).as_posix()): path.read_text(encoding="utf-8")
         for path in sorted(root.rglob("*"))
         if path.is_file()
     }
@@ -167,12 +179,13 @@ def _read_goldens(side: str, case: str) -> dict[str, str]:
 def test_written_mcp_configs_match_goldens(
     tmp_path: Path, apm_binary_path: Path, case: str
 ) -> None:
-    written = _install(tmp_path, apm_binary_path, case)
+    result, written = _install(tmp_path, apm_binary_path, case)
+    assert result.returncode == 0, result.stdout + result.stderr
     side = os.environ.get("APM_MCP_GOLDEN_WRITE")
     if side in ("parent", "head"):
         target = _golden_dir(side, case)
         for relative, text in written.items():
-            out = target / relative
+            out = target / _encode(relative)
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(text, encoding="utf-8")
         pytest.skip(f"wrote {side} goldens for {case}")
