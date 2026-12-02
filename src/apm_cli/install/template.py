@@ -265,7 +265,7 @@ def preflight_agent_plugin_dry_run(
 ) -> dict[str, tuple[str, str]]:
     """Reject a cached or local native package without mutating its source.
 
-    Returns ``{dependency identity: (package key, diagnostic)}`` for each
+    Returns ``{dependency unique key: (package key, diagnostic)}`` for each
     dependency a real install skips under req-tg-011, so the preview reports
     the same decision and the same diagnostic (#5781).
 
@@ -309,7 +309,9 @@ def preflight_agent_plugin_dry_run(
                 # Not resolved by the offline preview: nothing materialized to inspect.
                 continue
             if dependency.is_local and dependency.local_path:
-                package_path = Path(dependency.local_path).expanduser()
+                # A transitive path is anchored where the resolver found it (#5781).
+                local = dependency.anchored_local_path or dependency.local_path
+                package_path = Path(local).expanduser()
                 if not package_path.is_absolute():
                     package_path = (source_root / package_path).resolve()
             else:
@@ -342,7 +344,7 @@ def preflight_agent_plugin_dry_run(
                 try:
                     enforce_agent_plugin_deployment_boundary(package_info)
                 except AgentPluginTargetExcludedError as exc:
-                    skips[dependency.get_identity()] = (
+                    skips[dependency.get_unique_key()] = (
                         agent_plugin_skip_package_key(dependency),
                         agent_plugin_target_skip_message(
                             dependency,

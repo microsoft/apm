@@ -62,7 +62,7 @@ class ProspectiveInstallPlan:
     mcp_target_runtimes: tuple[str, ...] | None = None
     # Recorded root servers a named install keeps as recorded: never healed (#5555).
     mcp_kept_roots: frozenset[str] = frozenset()
-    # Identity -> (package key, diagnostic) of each dependency install skips (req-tg-011).
+    # Unique key -> (package key, diagnostic) of each dependency install skips (req-tg-011).
     agent_plugin_skips: Mapping[str, tuple[str, str]] = field(default_factory=dict)
 
     @classmethod
@@ -254,7 +254,20 @@ class ProspectiveInstallPlan:
 
     def skips(self, dependency: DependencyReference) -> tuple[str, str] | None:
         """Return ``(package key, diagnostic)`` when install skips *dependency*."""
-        return self.agent_plugin_skips.get(dependency.get_identity())
+        if not self.agent_plugin_skips:
+            return None
+        return self.agent_plugin_skips.get(dependency.get_unique_key())
+
+    @property
+    def updated_apm_dependency_count(self) -> int:
+        """Updated identities the preview would apply: a skipped package is not one."""
+        kept = {
+            dep.get_identity() for dep in self.selected_apm_dependencies if self.skips(dep) is None
+        }
+        skipped = {
+            dep.get_identity() for dep in self.selected_apm_dependencies if self.skips(dep)
+        } - kept
+        return len(self.updated_apm_identities - skipped)
 
     @property
     def apm_dependency_count(self) -> int:
