@@ -261,11 +261,6 @@
         "PLR0911"
       ]
     },
-    "src/apm_cli/core/target_detection.py": {
-      "detect_target": [
-        "PLR0911"
-      ]
-    },
     "src/apm_cli/deps/apm_resolver.py": {
       "APMDependencyResolver.__init__": [
         "PLR0913"
