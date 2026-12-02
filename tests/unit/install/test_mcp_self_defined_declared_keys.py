@@ -31,18 +31,6 @@ LEGACY_RUNTIMES = [rt for rt in ALL_RUNTIMES if rt not in {"vscode", "opencode"}
 # ``vscode`` stays registered only to clean its retired destination; install
 # never selects it (#3866).
 INSTALL_RUNTIMES = [rt for rt in ALL_RUNTIMES if rt != "vscode"]
-# Runtimes whose registry spec constrains server names refuse a declared key
-# outside the pattern (never renamed), so they are not part of the declared-key
-# contract below; test_name_constrained_runtime_refuses_declared_keys covers them.
-NAME_CONSTRAINED = sorted(
-    rt
-    for rt in ALL_RUNTIMES
-    if getattr(
-        getattr(ClientFactory.adapter_class(rt), "mcp_json_spec", None), "name_pattern", None
-    )
-)
-DECLARED_KEY_RUNTIMES = [rt for rt in INSTALL_RUNTIMES if rt not in NAME_CONSTRAINED]
-LEGACY_KEY_RUNTIMES = [rt for rt in LEGACY_RUNTIMES if rt not in NAME_CONSTRAINED]
 SIGNAL_DIRS = (
     ".agent",
     ".agents",
@@ -54,7 +42,6 @@ SIGNAL_DIRS = (
     ".idea",
     ".kiro",
     ".opencode",
-    ".pi",
     ".vscode",
     ".windsurf",
 )
@@ -129,7 +116,7 @@ def _install(deps, runtime, project_root, managed=None, logger=None, stored=None
 
 
 @pytest.mark.parametrize("transport", ["http", "stdio"])
-@pytest.mark.parametrize("runtime", DECLARED_KEY_RUNTIMES)
+@pytest.mark.parametrize("runtime", INSTALL_RUNTIMES)
 def test_reverse_dns_name_is_written_and_owned_under_declared_key(project, runtime, transport):
     managed: dict[str, set[str]] = {}
 
@@ -141,7 +128,7 @@ def test_reverse_dns_name_is_written_and_owned_under_declared_key(project, runti
     assert managed == {runtime: {REVERSE_DNS}}
 
 
-@pytest.mark.parametrize("runtime", DECLARED_KEY_RUNTIMES)
+@pytest.mark.parametrize("runtime", INSTALL_RUNTIMES)
 def test_declared_names_sharing_final_segment_do_not_collide(project, runtime):
     deps = [_dep(REVERSE_DNS, "http"), _dep(SAME_SEGMENT, "stdio")]
     managed: dict[str, set[str]] = {}
@@ -152,24 +139,13 @@ def test_declared_names_sharing_final_segment_do_not_collide(project, runtime):
     assert managed == {runtime: {REVERSE_DNS, SAME_SEGMENT}}
 
 
-@pytest.mark.parametrize("runtime", DECLARED_KEY_RUNTIMES)
+@pytest.mark.parametrize("runtime", INSTALL_RUNTIMES)
 def test_scoped_and_plain_self_defined_names_keep_their_keys(project, runtime):
     deps = [_dep("@scope/server", "stdio"), _dep("plain-server", "http")]
 
     assert _install(deps, runtime, project) == 2
 
     assert {"@scope/server", "plain-server"} <= _written_keys(runtime, project)
-
-
-@pytest.mark.parametrize("runtime", NAME_CONSTRAINED)
-def test_name_constrained_runtime_refuses_declared_keys(project, runtime):
-    deps = [_dep(REVERSE_DNS, "http"), _dep("@scope/server", "stdio"), _dep("plain-server", "http")]
-
-    _install(deps, runtime, project, {})
-
-    config = ClientFactory.create_client(runtime, project_root=project).get_config_path()
-    with open(config, encoding="utf-8") as handle:
-        assert set(json.load(handle)["mcpServers"]) == {"plain-server"}
 
 
 @pytest.mark.parametrize("runtime", ALL_RUNTIMES)
@@ -215,7 +191,7 @@ def test_adapter_fetch_failure_returns_false(project, runtime):
         assert adapter.configure_mcp_server(REVERSE_DNS) is False
 
 
-@pytest.mark.parametrize("runtime", LEGACY_KEY_RUNTIMES)
+@pytest.mark.parametrize("runtime", LEGACY_RUNTIMES)
 def test_owned_truncated_entry_is_replaced_by_declared_key(project, runtime):
     dep = _dep(REVERSE_DNS, "http")
     _seed_legacy_entry(runtime, project, dep)
@@ -228,7 +204,7 @@ def test_owned_truncated_entry_is_replaced_by_declared_key(project, runtime):
     assert LEGACY_KEY not in keys
 
 
-@pytest.mark.parametrize("runtime", LEGACY_KEY_RUNTIMES)
+@pytest.mark.parametrize("runtime", LEGACY_RUNTIMES)
 def test_unowned_truncated_entry_is_left_with_names_only_guidance(project, runtime):
     _seed_legacy_entry(runtime, project)
     logger = MagicMock()

@@ -750,8 +750,6 @@ dependencies:
         #                            JetBrains: rewritten to ${env:VAR}
         #                            and resolved at runtime.
         #                            Kiro: preserved as ${VAR} and resolved at runtime.
-        #                            Pi: env values are written as ${VAR} placeholders;
-        #                            define them in your environment.
         #                            Cursor: translated to ${env:VAR} and resolved at runtime.
         #                            OpenCode: translated to {env:VAR}; export variables at runtime.
         #                            Claude Code project .mcp.json: kept as ${VAR}

@@ -43,27 +43,13 @@ _MCP_CLIENT_REGISTRY: dict[str, type] = {
 }
 
 
-def _mcp_registry() -> dict[str, type]:
-    """Static adapters plus the ones target-registry profiles declare (``mcp_json``)."""
-    import importlib
-
-    from .integration.targets import KNOWN_TARGETS
-
-    declared = {}
-    for name, profile in KNOWN_TARGETS.items():
-        if profile.mcp_json is not None:
-            module, _, attr = profile.mcp_json.adapter.partition(":")
-            declared[name] = getattr(importlib.import_module(module), attr).for_target(name)
-    return {**_MCP_CLIENT_REGISTRY, **declared}
-
-
 class ClientFactory:
     """Factory for creating MCP client adapters."""
 
     @staticmethod
     def adapter_class(client_type: str) -> type | None:
         """Return the adapter class registered for *client_type*, or None if unsupported."""
-        return _mcp_registry().get(client_type.lower())
+        return _MCP_CLIENT_REGISTRY.get(client_type.lower())
 
     @staticmethod
     def create_client(
@@ -86,14 +72,13 @@ class ClientFactory:
             ValueError: If the client type is not supported.
         """
         key = client_type.lower()
-        registry = _mcp_registry()
-        if key not in registry:
+        if key not in _MCP_CLIENT_REGISTRY:
             raise ValueError(f"Unsupported client type: {client_type}")
         if key == "copilot" and not user_scope:
             # Project MCP destination owner: workspace-root .mcp.json (#3866).
             return CopilotProjectClientAdapter(project_root=project_root)
 
-        return registry[key](
+        return _MCP_CLIENT_REGISTRY[key](
             project_root=project_root,
             user_scope=user_scope,
         )
@@ -108,7 +93,7 @@ class ClientFactory:
         file; every other runtime keeps its own native config.
         """
         key = client_type.lower()
-        if key not in _mcp_registry():
+        if key not in _MCP_CLIENT_REGISTRY:
             return None
         return key in _ROOT_MCP_JSON_CLIENTS
 
@@ -119,7 +104,7 @@ class ClientFactory:
         Read-only: no adapter is built. ``None`` when the runtime keeps a
         workspace config or APM does not know it.
         """
-        adapter = _mcp_registry().get(client_type.lower())
+        adapter = _MCP_CLIENT_REGISTRY.get(client_type.lower())
         return getattr(adapter, "user_wide_config_display", None)
 
     @staticmethod
@@ -131,7 +116,7 @@ class ClientFactory:
         targets (e.g. cleanup loops, availability probes) instead of
         hand-maintaining a parallel list.
         """
-        return frozenset(_mcp_registry())
+        return frozenset(_MCP_CLIENT_REGISTRY.keys())
 
 
 class PackageManagerFactory:

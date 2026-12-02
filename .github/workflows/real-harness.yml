@@ -48,10 +48,6 @@ on:
       - src/apm_cli/core/target_catalog.py
       - src/apm_cli/install/phases/finalize.py
       - src/apm_cli/integration/base_integrator.py
-      - src/apm_cli/adapters/client/pi.py
-      - src/apm_cli/adapters/client/kiro.py
-      - src/apm_cli/adapters/client/mcp_json_values.py
-      - src/apm_cli/factory.py
 
 permissions:
   contents: read

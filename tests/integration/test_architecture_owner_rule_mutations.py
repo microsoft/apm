@@ -4293,14 +4293,6 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Package-target authorization re-reads the raw manifest targets field.",
     ),
     MutationCase(
-        guard_id="registry-delegation-mcp-json-value-encoding",
-        rule_id="registry_delegation.mcp_json_value_encoding",
-        path="src/apm_cli/adapters/client/kiro.py",
-        old="if (reason := exec_refusal(spec, server_info)) is not None:",
-        new="if (reason := None) is not None:",
-        intent="The shared MCP JSON writer stops refusing values the harness would execute.",
-    ),
-    MutationCase(
         guard_id="registry-delegation-module-ownership",
         rule_id="registry_delegation.module_ownership",
         path=".apm/architecture/unowned-modules.json",

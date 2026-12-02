@@ -1026,16 +1026,7 @@ class PiCell(Cell):
 
     def write_fixture(self) -> Path:
         source = self.root / "src" / PLUGIN
-        probe_js = self.root / "mcp" / "probe.js"
-        _write(probe_js, _PROBE_JS)
-        server = {
-            "name": MCP,
-            "registry": False,
-            "transport": "stdio",
-            "command": "node",
-            "args": [str(probe_js), str(self.mcp_marker)],
-        }
-        manifest = {"name": PLUGIN, "version": "1.0.0", "dependencies": {"mcp": [server]}}
+        manifest = {"name": PLUGIN, "version": "1.0.0"}
         _write(source / "apm.yml", json.dumps(manifest, indent=2) + "\n")
         _write(
             source / ".apm" / "skills" / SKILL / "SKILL.md",
@@ -1127,12 +1118,9 @@ class PiCell(Cell):
     def signals(self) -> dict:
         skills = self._listed(f"skill:{SKILL}", "skill")
         prompts = self._listed(PI_PROMPT, "prompt")
-        handshake = self.evidence.get("list_mcp_marker", _read(self.mcp_marker)).split()
         return {
             "skill_listed": len(skills) == 1,
             "prompt_listed": len(prompts) == 1,
-            "mcp_listed": self._mcp_listed(),
-            "mcp_handshake": "initialize" in handshake and "tools/list" in handshake,
             "no_trust_json": self.evidence.get("trust_json_after_apm") is False,
         }
 
@@ -1163,7 +1151,7 @@ class PiCell(Cell):
         if all(sig.values()):
             return "LOADS", listed
         missing = "missing: " + ", ".join(k for k, v in sig.items() if not v)
-        if any(sig[k] for k in ("skill_listed", "prompt_listed", "mcp_listed")):
+        if any(sig.get(k) for k in ("skill_listed", "prompt_listed", "mcp_listed")):
             return "PARTIAL", missing
         return "DOES NOT LOAD", missing
 

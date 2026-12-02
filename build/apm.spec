@@ -237,9 +237,6 @@ hiddenimports.extend(collect_submodules('rich._unicode_data'))
 # Lazy Click dispatch uses importlib.import_module; PyInstaller cannot follow
 # those string paths, so freeze every commands.* module into the PYZ.
 hiddenimports.extend(collect_submodules('apm_cli.commands'))
-# The MCP client factory imports registry-declared adapters by their
-# TargetProfile.mcp_json module path; freeze every client adapter module.
-hiddenimports.extend(collect_submodules('apm_cli.adapters.client'))
 
 # Modules to exclude to reduce binary size
 excludes = [

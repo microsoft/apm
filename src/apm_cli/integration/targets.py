@@ -29,7 +29,6 @@ if TYPE_CHECKING:
 
 from click import ClickException
 
-from apm_cli.adapters.client.mcp_json_values import McpJsonSpec
 from apm_cli.core.remediation import AUDIT_TARGET_FLAG_DISABLED
 from apm_cli.core.target_catalog import (
     TARGET_CAPABILITIES,
@@ -528,9 +527,6 @@ class TargetProfile:
 
     trust_hint: str | None = None
     """``[i]`` line a project install prints when the harness requires project trust."""
-
-    mcp_json: McpJsonSpec | None = None
-    """MCP config written as a JSON ``mcpServers`` file at the scope root, if any."""
 
     hosts_agent_plugins: bool = False
     """Whether this target natively registers Agent Plugins v1 packages (OpenAPM 8.5.7)."""
@@ -1330,11 +1326,9 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
     # Skills: Agent Skills .agents/skills/ (user: <agent-dir>/skills/). Prompt
     # templates share Claude command frontmatter and $1/$@ substitution, so
     # commands reuse claude_command into .pi/prompts/. Instructions compile to
-    # AGENTS.md. MCP: .pi/mcp.json / <agent-dir>/mcp.json; Pi runs a "!" value as a
-    # shell command, expands $NAME/${NAME} only in env and headers ("$$" is a
-    # literal "$"), and rejects SSE. Project files load only after Pi's project
-    # trust; APM never writes trust state. Ref (Pi v1.6.0, faac5858):
-    # packages/coding-agent/docs/{skills,prompt-templates,configuration,security,mcp}.md
+    # AGENTS.md. Project files load only after Pi's project trust; APM never
+    # writes trust state. Ref (Pi v1.6.0, faac5858):
+    # packages/coding-agent/docs/{skills,prompt-templates,configuration,security}.md
     "pi": TargetProfile(
         capability=TARGET_CAPABILITIES["pi"],
         root_dir=".pi",
@@ -1353,22 +1347,8 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         },
         pack_cross_map=((".github/skills/", ".agents/skills/"),),
         trust_hint=(
-            "Pi loads .agents/skills, .pi/prompts and .pi/mcp.json only after you "
-            "trust this project (pi --approve, or accept Pi's trust prompt)."
-        ),
-        mcp_json=McpJsonSpec(
-            adapter="apm_cli.adapters.client.pi:PiClientAdapter",
-            config_file="mcp.json",
-            label="Pi",
-            evidence_url=(
-                "https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/"
-                "packages/coding-agent/docs/mcp.md"
-            ),
-            allowed_keys=("command", "args", "env", "cwd", "type", "url", "headers"),
-            interpolated_fields=("env", "headers"),
-            exec_prefix="!",
-            literal_dollar="$$",
-            name_pattern=r"[A-Za-z0-9_-]+",
+            "Pi loads .agents/skills and .pi/prompts only after you trust this "
+            "project (pi --approve, or accept Pi's trust prompt)."
         ),
     ),
     # Windsurf/Cascade (now Devin Desktop) -- .windsurf/ is the workspace
