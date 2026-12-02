@@ -262,8 +262,12 @@ def preflight_agent_plugin_dry_run(
     dependencies: list,
     *,
     apm_package,
-) -> None:
+) -> dict[str, tuple[str, str]]:
     """Reject a cached or local native package without mutating its source.
+
+    Returns ``{dependency identity: (package key, diagnostic)}`` for each
+    dependency a real install skips under req-tg-011, so the preview reports
+    the same decision and the same diagnostic (#5781).
 
     The native-registration capability is published for the duration of the
     preview so a project whose effective targets exclude ``copilot`` yields
@@ -298,6 +302,7 @@ def preflight_agent_plugin_dry_run(
         )
     except Exception:
         targets = getattr(ctx, "targets", None)
+    skips: dict[str, tuple[str, str]] = {}
     with native_registration_scope(targets):
         for dependency in dependencies:
             if dependency.is_marketplace:
@@ -328,17 +333,26 @@ def preflight_agent_plugin_dry_run(
                     read_only=True,
                 )
             if validation.is_valid and validation.package is not None:
+                package_info = PackageInfo(
+                    package=validation.package,
+                    install_path=package_path,
+                    dependency_ref=dependency,
+                    package_type=validation.package_type,
+                )
                 try:
-                    enforce_agent_plugin_deployment_boundary(
-                        PackageInfo(
-                            package=validation.package,
-                            install_path=package_path,
-                            dependency_ref=dependency,
-                            package_type=validation.package_type,
-                        )
+                    enforce_agent_plugin_deployment_boundary(package_info)
+                except AgentPluginTargetExcludedError as exc:
+                    skips[dependency.get_identity()] = (
+                        agent_plugin_skip_package_key(dependency),
+                        agent_plugin_target_skip_message(
+                            dependency,
+                            package_info,
+                            exc,
+                            targets=targets,
+                            skill_subset=getattr(ctx, "skill_subset", None),
+                        ),
                     )
-                except AgentPluginTargetExcludedError:
-                    continue
+    return skips
 
 
 def _record_agent_plugin_boundary_diagnostic(
@@ -374,10 +388,10 @@ def _record_agent_plugin_boundary_failure(
     return deltas
 
 
-def _target_names_for_hint(ctx: InstallContext) -> str:
+def _target_names_for_hint(targets) -> str:
     """Return the target argument to use in a recovery command."""
     names: list[str] = []
-    for target in getattr(ctx, "targets", None) or ():
+    for target in targets or ():
         name = getattr(target, "name", target)
         if isinstance(name, str) and name:
             names.append(name)
@@ -417,38 +431,49 @@ def _retry_scope_args(ctx) -> tuple[str, ...]:
     return tuple(args)
 
 
-def _agent_plugin_skill_name_for_hint(
-    source: DependencySource,
-    materialization: Materialization,
-) -> str | None:
+def _agent_plugin_skill_name_for_hint(package_info, skill_subset) -> str | None:
     """Return one skill name that can be installed through the subpath route."""
-    package = getattr(materialization.package_info, "package", None)
+    package = getattr(package_info, "package", None)
     plugin = getattr(package, "agent_plugin", None)
     if plugin is None or not plugin.components.skills:
         return None
-    requested = frozenset(getattr(source.ctx, "skill_subset", None) or ())
+    requested = frozenset(skill_subset or ())
     for skill in plugin.components.skills:
         if skill.directory_name in requested or skill.name in requested:
             return skill.directory_name
     return plugin.components.skills[0].directory_name
 
 
-def _agent_plugin_target_skip_message(
-    source: DependencySource,
-    materialization: Materialization,
+def agent_plugin_skip_package_key(dep_ref) -> str:
+    """The package a target-exclusion diagnostic names, as install records it."""
+    if dep_ref.is_local and dep_ref.local_path:
+        return dep_ref.local_path
+    return dep_ref.get_unique_key()
+
+
+def agent_plugin_target_skip_message(
+    dep_ref,
+    package_info,
     error: AgentPluginTargetExcludedError,
+    *,
+    targets,
+    skill_subset,
 ) -> str:
-    """Return the actionable target-exclusion diagnostic for one package."""
+    """Return the actionable target-exclusion diagnostic for one package.
+
+    The one message both a real install and its ``--dry-run`` preview report
+    for an Agent Plugin the selected targets exclude (req-tg-011, #5781).
+    """
     message = str(error)
-    skill_name = _agent_plugin_skill_name_for_hint(source, materialization)
+    skill_name = _agent_plugin_skill_name_for_hint(package_info, skill_subset)
     if skill_name is None:
         return (
             f"{message} No selected target received this package. "
             "Select --target copilot or install a target-compatible package."
         )
 
-    dep_base, ref_suffix = _dependency_parts_for_skill_subpath(source.dep_ref)
-    target_arg = _target_names_for_hint(source.ctx)
+    dep_base, ref_suffix = _dependency_parts_for_skill_subpath(dep_ref)
+    target_arg = _target_names_for_hint(targets)
     dependency = f"{dep_base}/skills/{skill_name}{ref_suffix}"
     command = f"apm install {shlex.quote(dependency)} --target {shlex.quote(target_arg)}"
     shell_note = " (POSIX shell)" if shlex.quote(dependency) != dependency else ""
@@ -456,6 +481,22 @@ def _agent_plugin_target_skip_message(
         f"{message} No selected target received this package. "
         f"To install available skill '{skill_name}' as a plain skill bundle, "
         f"use{shell_note}: {command}"
+    )
+
+
+def _agent_plugin_target_skip_message(
+    source: DependencySource,
+    materialization: Materialization,
+    error: AgentPluginTargetExcludedError,
+) -> str:
+    """Return the diagnostic for one materialized package a real install skips."""
+    ctx = source.ctx
+    return agent_plugin_target_skip_message(
+        source.dep_ref,
+        materialization.package_info,
+        error,
+        targets=getattr(ctx, "targets", None),
+        skill_subset=getattr(ctx, "skill_subset", None),
     )
 
 

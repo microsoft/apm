@@ -145,7 +145,9 @@ def test_transitive_native_preview_preflight_preserves_state(
     )
     assert not plan.dependency_preview_errors
     assert len(plan.selected_apm_dependencies) == 2
-    preflight_agent_plugin_dry_run(ctx, list(plan.selected_apm_dependencies), apm_package=package)
+    # copilot hosts the plugin: the preview skips nothing.
+    selected = list(plan.selected_apm_dependencies)
+    assert preflight_agent_plugin_dry_run(ctx, selected, apm_package=package) == {}
     assert ArtifactSnapshot.capture(tmp_path / "sources") == before
     assert not (home / ".apm" / "config.json").exists()
 

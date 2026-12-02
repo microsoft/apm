@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.deps.lockfile import LockFile, get_lockfile_path
@@ -61,6 +62,8 @@ class ProspectiveInstallPlan:
     mcp_target_runtimes: tuple[str, ...] | None = None
     # Recorded root servers a named install keeps as recorded: never healed (#5555).
     mcp_kept_roots: frozenset[str] = frozenset()
+    # Identity -> (package key, diagnostic) of each dependency install skips (req-tg-011).
+    agent_plugin_skips: Mapping[str, tuple[str, str]] = field(default_factory=dict)
 
     @classmethod
     def from_apm_package(
@@ -243,10 +246,22 @@ class ProspectiveInstallPlan:
         )
         return replace(self, lsp_dependencies=filtered_lsp)
 
+    def with_agent_plugin_skips(
+        self, skips: Mapping[str, tuple[str, str]]
+    ) -> ProspectiveInstallPlan:
+        """Record the dependencies a real install skips for its targets (#5781)."""
+        return replace(self, agent_plugin_skips=MappingProxyType(dict(skips))) if skips else self
+
+    def skips(self, dependency: DependencyReference) -> tuple[str, str] | None:
+        """Return ``(package key, diagnostic)`` when install skips *dependency*."""
+        return self.agent_plugin_skips.get(dependency.get_identity())
+
     @property
     def apm_dependency_count(self) -> int:
-        """Return the number of APM dependencies selected for preview."""
-        return len(self.selected_apm_dependencies) if self.should_install_apm else 0
+        """Return the number of APM dependencies the preview would install."""
+        if not self.should_install_apm:
+            return 0
+        return sum(1 for dep in self.selected_apm_dependencies if self.skips(dep) is None)
 
     @property
     def mcp_dependency_count(self) -> int:
