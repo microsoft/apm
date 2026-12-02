@@ -27,6 +27,10 @@
     "copilot-headless-user": {"verdict": "LOADS"},
     "copilot-normal-project": {"verdict": "LOADS"},
     "copilot-worktree-project": {"verdict": "LOADS"},
-    "copilot-headless-project": {"verdict": "LOADS"}
+    "copilot-headless-project": {"verdict": "LOADS"},
+    "pi-normal-project": {"verdict": "LOADS"},
+    "pi-normal-user": {"verdict": "LOADS"},
+    "pi-worktree-project": {"verdict": "LOADS"},
+    "pi-worktree-user": {"verdict": "LOADS"}
   }
 }

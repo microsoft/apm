@@ -95,7 +95,7 @@ def finalize_native_plugin(
     """Admit or refuse a native Agent Plugin after the shared gates ran."""
     from pathlib import Path
 
-    from apm_cli.copilot_plugins.constants import COPILOT_TARGET_NAME
+    from apm_cli.integration.targets import agent_plugin_host_names
     from apm_cli.security.executables import (
         EXEC_TYPE_BIN,
         EXEC_TYPE_CANVAS,
@@ -105,10 +105,10 @@ def finalize_native_plugin(
     )
     from apm_cli.security.trust import agent_plugin_exec_types, native_plugin_exec_types
 
-    # SECURITY: a per-dependency or package target subset that excludes copilot
-    # drops native registration; the plugin is not deployable to any other
-    # target, so nothing is written.
-    if COPILOT_TARGET_NAME not in {getattr(t, "name", t) for t in targets}:
+    # SECURITY: a per-dependency or package target subset that excludes every
+    # Agent Plugins host drops native registration; the plugin is not
+    # deployable to any other target, so nothing is written.
+    if not set(agent_plugin_host_names()) & {getattr(t, "name", t) for t in targets}:
         return result
 
     install_path = getattr(package_info, "install_path", None)
@@ -153,6 +153,14 @@ def finalize_native_plugin(
 
     result["native_plugin"] = True
     queue_native_agent_plugin(ctx, package_name, package_info, diagnostics)
+    hosts = agent_plugin_host_names()
+    skipped = sorted({getattr(t, "name", t) for t in targets} - set(hosts))
+    if skipped:
+        diagnostics.warn(
+            f"Agent Plugin registered natively with {', '.join(hosts)} only; not deployed "
+            f"to {', '.join(skipped)} (no native Agent Plugins host).",
+            package=package_name,
+        )
     return result
 
 

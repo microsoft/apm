@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.remediation import HOOKS_SKIPPED_UNAPPROVED
 from apm_cli.integration.targets import (
+    target_compile_family,
     target_supports_primitive,
     target_warns_unsupported_primitives,
 )
@@ -84,24 +85,31 @@ def warn_unsupported_primitives(
     targets: Any,
     ctx: InstallContext | None,
     diagnostics: DiagnosticCollector,
-    logger: InstallLogger | None,
 ) -> None:
-    """Warn once for profiles that intentionally omit package primitives."""
+    """Warn once for profiles that intentionally omit package primitives.
+
+    The warning goes through *diagnostics* only; the install summary renders
+    it once. Instructions are not named for a target with a compile family: they
+    reach it through ``apm compile``.
+    """
     limited_targets = [target for target in targets if target_warns_unsupported_primitives(target)]
     if not limited_targets or ctx is None or ctx.cowork_nonsupported_warned:
         return
     apm_dir = Path(package_info.install_path) / ".apm"
+    # Each package dir and the target primitives that can carry it: prompts
+    # deploy as commands where a target declares them.
     primitive_dirs = {
-        "agents": "agents",
-        "prompts": "prompts",
-        "instructions": "instructions",
-        "hooks": "hooks",
+        "agents": ("agents",),
+        "prompts": ("prompts", "commands"),
+        "instructions": ("instructions",),
+        "hooks": ("hooks",),
     }
     for target in limited_targets:
         found_types = [
-            primitive
-            for primitive, subdir in primitive_dirs.items()
-            if not target_supports_primitive(target, primitive)
+            subdir
+            for subdir, carriers in primitive_dirs.items()
+            if not any(target_supports_primitive(target, carrier) for carrier in carriers)
+            and not (subdir == "instructions" and target_compile_family(target))
             and (apm_dir / subdir).is_dir()
             and any((apm_dir / subdir).iterdir())
         ]
@@ -113,7 +121,5 @@ def warn_unsupported_primitives(
             f"{target.name} target does not support these primitives; "
             f"{package_label} ({types_text}) will not deploy them"
         )
-        if logger:
-            logger.warning(message, symbol="warning")
         diagnostics.warn(message)
         ctx.cowork_nonsupported_warned = True

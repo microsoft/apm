@@ -27,8 +27,6 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from .constants import COPILOT_TARGET_NAME
-
 _ACTIVE: contextvars.ContextVar[NativeRegistrationCapability | None] = contextvars.ContextVar(
     "apm_copilot_native_registration", default=None
 )
@@ -63,13 +61,21 @@ def _target_names(targets: Iterable[Any] | None) -> tuple[str, ...]:
     return tuple(names)
 
 
+def _host_names() -> tuple[str, ...]:
+    """Targets whose registry profile declares a native Agent Plugins host."""
+    from apm_cli.integration.targets import agent_plugin_host_names
+
+    return agent_plugin_host_names()
+
+
 def unsupported_target_reason(target_names: Iterable[str]) -> str:
-    """Return the precise error text for a non-Copilot target selection."""
+    """Return the precise error text for a selection without a plugin host."""
     selected = ", ".join(sorted(set(target_names))) or "none"
+    hosts = _host_names()
     return (
         "Agent Plugins v1.0.0 packages install natively only for the "
-        f"'{COPILOT_TARGET_NAME}' target; selected target(s): {selected}. "
-        "Re-run with --target copilot."
+        f"{' or '.join(repr(name) for name in hosts)} target; selected target(s): {selected}. "
+        f"Re-run with --target {hosts[0]}."
     )
 
 
@@ -85,12 +91,13 @@ def resolve_native_registration_capability(
     and reads no environment override.
     """
     names = _target_names(targets)
-    if COPILOT_TARGET_NAME not in names:
+    hosts = [name for name in _host_names() if name in names]
+    if not hosts:
         return NativeRegistrationCapability(
             supported=False,
             reason=unsupported_target_reason(names),
         )
-    return NativeRegistrationCapability(supported=True, target=COPILOT_TARGET_NAME)
+    return NativeRegistrationCapability(supported=True, target=hosts[0])
 
 
 def activate_native_registration(
