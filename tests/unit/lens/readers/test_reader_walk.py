@@ -125,7 +125,7 @@ def test_huge_unclosed_frontmatter_reads_at_most_the_cap(tmp_path: Path, monkeyp
         handle.write(b"---\ndescription: x\n")
         handle.write(b"k: v\n" * (10 * 1024 * 1024 // 5))
     read_sizes: list[int] = []
-    real_open = walk_module._open_regular
+    real_open = walk_module.open_regular_file
 
     class Counting:
         def __init__(self, handle) -> None:
@@ -142,10 +142,11 @@ def test_huge_unclosed_frontmatter_reads_at_most_the_cap(tmp_path: Path, monkeyp
             read_sizes.append(len(data))
             return data
 
-    def counting_open(path, *, follow_links):
+    def counting_open(path, *, follow_links=False):
         return Counting(real_open(path, follow_links=follow_links))
 
-    monkeypatch.setattr(walk_module, "_open_regular", counting_open)
+    # The I/O boundary (path_security.open_regular_file), not the reader itself.
+    monkeypatch.setattr(walk_module, "open_regular_file", counting_open)
     assert read_frontmatter_block(str(skill)) is None
     assert sum(read_sizes) == FRONTMATTER_CAP
 
@@ -166,8 +167,18 @@ def test_document_without_frontmatter_returns_none(tmp_path: Path) -> None:
 def test_root_owned_gate_is_rejudged_on_the_opened_file(tmp_path: Path, monkeypatch) -> None:
     managed = tmp_path / "managed-settings.json"
     managed.write_text("{}", encoding="utf-8")
-    verdicts = iter([False, True])
-    monkeypatch.setattr(walk_module, "_not_root_owned", lambda st: next(verdicts))
+    real_lstat = os.lstat
+
+    def root_owned_lstat(path, *args, **kwargs):
+        # The path judged before the open looks root-owned; the opened file is not.
+        found = real_lstat(path, *args, **kwargs)
+        if os.fspath(path) != str(managed):
+            return found
+        values = list(found)
+        values[4] = 0
+        return os.stat_result(values)
+
+    monkeypatch.setattr(os, "lstat", root_owned_lstat)
     result = read_file(str(managed), 1024, root_owned=True)
     assert (result.status, result.reason) == ("unreadable", "not root-owned or world-writable")
 
