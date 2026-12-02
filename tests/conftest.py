@@ -515,6 +515,35 @@ def pytest_testnodedown(node, error) -> None:
     node.config._apm_worker_mock_globals = collected
 
 
+_MUTMUT_SOURCE_PATHS = pytest.StashKey[list]()
+
+
+def _pin_mutmut_source_paths(config: pytest.Config) -> None:
+    """Make mutmut's source_paths absolute for this in-process pytest run (#5782).
+
+    mutmut 3.6 resolves its relative ``source_paths`` against the working
+    directory on every trampoline hit, so a test that changes directory and
+    reaches mutated code fails with ENOENT. mutmut runs pytest in-process, so
+    :func:`pytest_unconfigure` restores the original paths afterwards.
+    """
+    if "MUTANT_UNDER_TEST" not in os.environ:
+        return
+    from mutmut.configuration import Config
+
+    mutmut_config = Config.get()
+    config.stash[_MUTMUT_SOURCE_PATHS] = mutmut_config.source_paths
+    mutmut_config.source_paths = [Path(path).resolve() for path in mutmut_config.source_paths]
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    """Restore the mutmut source paths :func:`_pin_mutmut_source_paths` replaced."""
+    saved = config.stash.get(_MUTMUT_SOURCE_PATHS, None)
+    if saved is not None:
+        from mutmut.configuration import Config
+
+        Config.get().source_paths = saved
+
+
 _KNOWN_CELLS_PLUGIN = "apm-known-cells"
 _REAL_HOME_GUARD_PLUGIN = "apm-real-home-guard"
 
@@ -530,3 +559,4 @@ def pytest_configure(config: pytest.Config) -> None:
             RealHomeGuard(_REAL_HOME, root_env=_REAL_ROOT_ENV), _REAL_HOME_GUARD_PLUGIN
         )
     _credential_helpers.register(config)
+    _pin_mutmut_source_paths(config)
