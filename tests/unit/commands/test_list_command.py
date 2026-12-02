@@ -543,3 +543,33 @@ def test_undocumented_reader_target_is_named_once_and_listed_from_the_ledger():
     assert out[-1] == "[i] Not read: grok-cloud (no documented sources yet)"
     verbose = render.text(inv, _opts(verbose=True)).splitlines()
     assert verbose[6] == "      .grok/skills/pr-review/  deployed for: grok-cloud"
+
+
+@pytest.mark.parametrize("fmt", ["text", "json"])
+def test_newer_lockfile_warning_goes_to_stderr(tmp_path, monkeypatch, fmt):
+    from apm_cli.deps import lockfile_generator
+
+    monkeypatch.setattr(lockfile_generator, "_warned", set())
+    home = tmp_path / "home"
+    home.mkdir()
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "apm.yml").write_text("name: p\nversion: 1.0.0\n", encoding="utf-8")
+    (proj / "apm.lock.yaml").write_text(
+        'lockfile_version: "1"\ngenerated_at: "2026-01-01T00:00:00Z"\n'
+        "apm_version: 99.0.0\ndependencies: []\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    for var in ("CI", "GITHUB_ACTIONS"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.chdir(proj)
+    result = _invoke("-f", fmt)
+    assert result.exit_code == 0
+    warning = [line for line in result.stderr.splitlines() if line.startswith("[!]")]
+    assert len(warning) == 1
+    assert warning[0].split(" newer than ")[0] == ("[!] apm.lock.yaml was written by APM 99.0.0,")
+    assert all(not line.startswith("[!]") for line in result.stdout.splitlines())
+    if fmt == "json":
+        assert json.loads(result.stdout)["ok"] is True
