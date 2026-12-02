@@ -7,10 +7,24 @@ import traceback
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any
 
 import click
 
+from apm_cli.commands.uninstall.local_reanchor import (
+    _plan_reanchor_or_exit as _plan_reanchor_or_exit,
+)
+from apm_cli.commands.uninstall.local_reanchor import (
+    _refuse_unverifiable_local_survivors as _refuse_unverifiable_local_survivors,
+)
+from apm_cli.commands.uninstall.still_needed import (
+    _NO_STILL_NEEDED_REPAIR,
+    _split_removals,
+    _StillNeededRepair,
+)
+from apm_cli.commands.uninstall.still_needed import (
+    _locked_parent_label as _locked_parent_label,
+)
 from apm_cli.core.remediation import (
     CLAUDE_PLUGIN_REGISTRATION_STALE,
     INTEGRATIONS_UNSYNCED,
@@ -20,11 +34,11 @@ from apm_cli.core.remediation import (
     MCP_ENTRY_STALE,
     PROJECT_MANIFEST_MISSING,
 )
+from apm_cli.deps.lockfile import lockfile_parent_identity as lockfile_parent_identity
 
 from ...codex_plugins.client import CodexNativeError
 from ...constants import APM_YML_FILENAME
 from ...core.command_logger import CommandLogger
-from ...deps.lockfile import lockfile_parent_identity
 from ...deps.lockfile_generator import require_current_cli
 from ...deps.lockfile_write_authority import (
     LockfileWriter,
@@ -38,7 +52,7 @@ from ...install.locking import serialized_lifecycle
 from ...install.phases.finalize import hint_compile_after_removal, snapshot_compile_inputs
 from ...models.apm_package import APMPackage
 from ...models.dependency.selection import manifest_declarations_of
-from ...utils.path_security import PathTraversalError
+from ...utils.path_security import PathTraversalError, foreign_link_refusal
 from .engine import (
     IntegrationCleanupOutcome,
     LocalSurvivorRefreshError,
@@ -57,25 +71,24 @@ from .engine import (
     _removed_lock_key,
     _stage_shared_local_survivors,
     _sync_integrations_after_uninstall,
-    _uninstall_orphan_decision,
     _validate_uninstall_packages,
     gate_retired_hook_survivors,
     manifest_dependency_entries,
     project_shrunk_selections,
+    retire_dropped_approvals,
 )
-from .hook_absence import absence_proven, root_identity
+from .hook_absence import absence_proven, held_hook_scripts, root_identity
 from .local_bundle import uninstall_selected_local_bundles
 from .local_reanchor import (
     _UNSAVED_LOCK,
     _abort_unsaved_reanchor,
     _move_reanchored_dirs,
-    _plan_reanchor_or_exit,
     _refuse_reanchor_refresh,
-    _refuse_unverifiable_local_survivors,
     _rename_reanchored_receipts,
     _undo_reanchor,
     discard_set_aside_copies,
 )
+from .profile_scope import report_selected_profile_packages as _report_selected_profile_packages
 from .selection_shrink import (
     _shrink_surviving_selections,
     shrink_retired_paths,
@@ -120,153 +133,12 @@ def _manifest_declarations_to_drop(declarations: list, packages_to_remove: list)
     return list(manifest_declarations_of(declarations, packages_to_remove))
 
 
-class _StillNeededRepair(NamedTuple):
-    """Orphan-owner repair: parent, depth and dev status for every affected row.
-
-    ``roots`` are the still-needed rows whose own declaration goes.
-    """
-
-    parents: dict
-    depths: dict
-    dev: dict
-    roots: frozenset = frozenset()
-    reanchor: Any = None
-
-
-_NO_STILL_NEEDED_REPAIR = _StillNeededRepair({}, {}, {})
-
-
-def _split_still_needed_packages(
-    lockfile,
-    packages_to_remove: list,
-    modules_dir,
-    apm_yml_path,
-    logger,
-    *,
-    user_scope=False,
-    dry_run=False,
-    quiet=False,
-) -> tuple[list, list, _StillNeededRepair]:
-    """Split removals into full removals and declarations a survivor still needs.
-
-    A removed direct dependency that a surviving package still declares keeps
-    its lock row, ``apm_modules`` copy and deployed files; only its manifest
-    declaration goes, and the orphan owner's repair re-parents the row
-    (#4749). Returns ``(removed, still_needed, repair)``.
-    """
-    if lockfile and packages_to_remove and not modules_dir.exists():
-        kept = _refuse_unverifiable_local_survivors(
-            lockfile, packages_to_remove, apm_yml_path, logger, dry_run=dry_run, quiet=quiet
-        )
-        packages_to_remove = [package for package in packages_to_remove if package not in kept]
-    if not lockfile or not packages_to_remove or not modules_dir.exists():
-        return packages_to_remove, [], _NO_STILL_NEEDED_REPAIR
-    decision = _uninstall_orphan_decision(
-        lockfile, packages_to_remove, modules_dir, apm_yml_path, logger, warn_on_incomplete=False
-    )
-    if not decision.rescued_roots:
-        return packages_to_remove, [], _NO_STILL_NEEDED_REPAIR
-    still_needed = [
-        package
-        for package in packages_to_remove
-        if _removed_lock_key(package, lockfile) in decision.rescued_roots
-    ]
-    if user_scope:
-        _refuse_still_needed_local(still_needed, decision.rescued_parents, lockfile, logger)
-    removed = [package for package in packages_to_remove if package not in still_needed]
-    reanchor = _plan_reanchor_or_exit(
-        lockfile,
-        decision,
-        still_needed,
-        apm_yml_path,
-        logger,
-        others=removed,
-        shrinks=lambda: project_shrunk_selections(
-            lockfile, packages_to_remove, modules_dir, apm_yml_path
-        ),
-    )
-    repair = _StillNeededRepair(
-        dict(decision.rescued_parents),
-        dict(decision.rescued_depths),
-        dict(decision.rescued_dev),
-        frozenset(decision.rescued_roots),
-        reanchor,
-    )
-    return removed, still_needed, repair
-
-
 def _cleanup_state_unless_reanchor_refreshes(lockfile, removed_keys, refreshed, repair, logger):
     """Snapshot the files cleanup may touch; a re-anchor refuses any survivor refresh first."""
     _refuse_reanchor_refresh(repair, refreshed, logger)
     if not lockfile:
         return set(), {}
     return _collect_deployed_cleanup_state(lockfile, removed_keys | refreshed)
-
-
-def _locked_parent_label(lockfile, parent_identity: str | None) -> str:
-    """Name a lock parent the way the user declared it (``./vendor/d``)."""
-    for dep in lockfile.get_package_dependencies():
-        if lockfile_parent_identity(dep, lockfile.replacements) == parent_identity:
-            if dep.source == "local" and dep.local_path:
-                # Portable: an absolute or home path prints as _local/<name>.
-                return _dependency_public_label(dep.local_path)
-            return dep.repo_url
-    return parent_identity or "another dependency"
-
-
-def _refuse_still_needed_local(still_needed: list, parents, lockfile, logger) -> None:
-    """Refuse before any write when a still-needed package is a local one (#4882).
-
-    Keeping a local package under its new parent changes its lock identity
-    (the anchored key), which uninstall cannot re-key yet, so it would leave
-    a lockfile ``apm install --frozen`` rejects. Remote packages keep the
-    declaration-only removal (#4749).
-    """
-    local = []
-    for package in still_needed:
-        key = _removed_lock_key(package, lockfile)
-        row = lockfile.get_dependency(key)
-        if row is not None and row.source == "local":
-            parent = _locked_parent_label(lockfile, parents.get(key, (None,))[0])
-            local.append((_dependency_public_label(package), parent))
-    if not local:
-        return
-    for label, parent in local:
-        logger.error(
-            f"{label} stays: {parent} still needs it; apm.yml and apm.lock.yaml were not changed."
-        )
-    logger.progress(
-        "Uninstall the package that still needs it first, or keep the local declaration in apm.yml."
-    )
-    sys.exit(1)
-
-
-def _split_removals(
-    packages_to_remove: list,
-    lockfile,
-    paths: tuple,
-    logger,
-    *,
-    user_scope: bool,
-    dry_run=False,
-    quiet=False,
-) -> tuple[list, list, list, _StillNeededRepair]:
-    """Split the selection into full, selected-profile and declaration-only removals."""
-    removed, retained = _split_selected_profile_packages(
-        packages_to_remove, lockfile, user_scope=user_scope
-    )
-    modules_dir, apm_yml_path = paths
-    removed, still_needed, repairs = _split_still_needed_packages(
-        lockfile,
-        removed,
-        modules_dir,
-        apm_yml_path,
-        logger,
-        user_scope=user_scope,
-        dry_run=dry_run,
-        quiet=quiet,
-    )
-    return removed, retained, still_needed, repairs
 
 
 def _reparent_still_needed(lockfile, repair: _StillNeededRepair) -> bool:
@@ -586,6 +458,8 @@ def _preflight_uninstall_writes(
     lockfile,
     removed_keys,
     kept_paths=frozenset(),
+    packages=(),
+    trust_lockfile=False,
 ):
     """Refuse before the first write; return the survivors' trust context (#4185).
 
@@ -594,11 +468,28 @@ def _preflight_uninstall_writes(
     command while apm.yml, the lockfile and deployed files are untouched.
     """
     from ...core.scope import InstallScope
+    from ...integration.hook_shared_scope import refuse_unreadable_shared_lockfile
     from ...security.executables import resolve_project_exec_allow_map
+    from .recorded_targets import cleanup_target_names, refuse_refused_hook_cleanup
 
+    user_scope = scope is InstallScope.USER
+    refusal_scope = {"user_scope": user_scope, "packages": packages, "dry_run": dry_run}
+    refusal_scope |= {"kept_paths": kept_paths, "trust_lockfile": trust_lockfile}  # (#5677)
+    # One owner names every refused config, a non-regular one included (R1).
+    refuse_refused_hook_cleanup(  # dry run included (#5593)
+        deploy_root, manifest_path, lockfile, removed_keys, logger, **refusal_scope
+    )
     if dry_run:
         return (None, False)
     _refuse_unvalidated_paths(lockfile, removed_keys, deploy_root, scope, logger, kept_paths)
+    # The targets cleanup touches, dropped ones included (R149); a non-regular,
+    # linked or unparseable config is named by refuse_refused_hook_cleanup above,
+    # the one owner (R1), on those same targets.
+    names = cleanup_target_names(
+        deploy_root, manifest_path, lockfile, user_scope=user_scope, removed_keys=removed_keys
+    )
+    if refuse_unreadable_shared_lockfile(deploy_root, logger, user_scope=user_scope, targets=names):
+        sys.exit(1)
     if not surviving_deps:
         return (None, False)
     try:
@@ -626,6 +517,11 @@ def _refuse_unvalidated_paths(
     """
     from ...core.scope import InstallScope
 
+    if refusal := _pin_recorded_links(
+        lockfile, dependency_keys, deploy_root, kept_paths, user_scope=scope is InstallScope.USER
+    ):
+        logger.error(f"Uninstall stopped: {refusal} No APM writes were made.")  # named once
+        sys.exit(1)
     rejected = uninstall_unvalidated_paths(
         lockfile,
         dependency_keys,
@@ -635,6 +531,9 @@ def _refuse_unvalidated_paths(
     )
     if not rejected:
         return
+    if refusal := foreign_link_refusal(Path(deploy_root) / path for path in rejected):
+        logger.error(f"Uninstall stopped: {refusal} No APM writes were made.")  # named once
+        sys.exit(1)
     logger.error("Uninstall stopped: apm.lock.yaml records paths APM does not manage:")
     for path in rejected:
         logger.error(f"  - {path}")
@@ -643,6 +542,33 @@ def _refuse_unvalidated_paths(
         f"{LOCKFILE_UNMANAGED_PATHS.clause()}; no APM writes were made."
     )
     sys.exit(1)
+
+
+def _enter_user_link_policy(ctx, global_: bool) -> None:
+    """Enter the -g link policy for the command; its preflight pins close at its end (R-5720)."""
+    from ...integration.targets import user_scope_link_policy
+    from ...utils.path_security import close_preflight_link_pins
+
+    ctx.with_resource(user_scope_link_policy(global_))
+    ctx.call_on_close(close_preflight_link_pins)
+
+
+def _pin_recorded_links(
+    lockfile, dependency_keys, deploy_root, kept_paths, *, user_scope: bool
+) -> str | None:
+    """R-5720-preflight: judge every link on the paths this uninstall removes, before any
+    change. -g pins the user-owned ones; a project refuses any link below its root (A2)."""
+    from ...core.deployment_ledger import DeploymentLedgerCodec
+    from ...utils.path_security import link_below_root_refusal, pin_user_links_before_changes
+
+    if lockfile is None or not dependency_keys:
+        return None
+    paths = DeploymentLedgerCodec.cleanup_snapshot(lockfile, dependency_keys).paths
+    paths = [path for path in paths if "://" not in path and path not in kept_paths]
+    root = Path(deploy_root)
+    if not user_scope:
+        return link_below_root_refusal(root, (p for p in paths if not Path(p).is_absolute()))
+    return pin_user_links_before_changes(root / path for path in paths)
 
 
 def _sync_integrations_for_manifest(
@@ -941,7 +867,13 @@ def _abort_if_retained_target_cleanup_paths(
         "Uninstall could not remove tracked target files; apm.yml still declares the "
         f"package and {lock_state}. Package directories may already have been removed."
     )
+    from ...integration.cleanup import refused_link_names
+
+    links = refused_link_names()
     for path in sorted(outcome.retained_paths):
+        key = path.rstrip("/")
+        if any(key == link or key.startswith(f"{link}/") for link in links):
+            continue  # its refused link is named once above (R-198u, B-LS2)
         reason = rejected.get(path)
         logger.error(f"  - {path}: refused, {reason}" if reason else f"  - {path}")
     logger.error("Resolve or remove the listed files, then retry uninstall.")
@@ -1137,24 +1069,6 @@ def _split_selected_profile_packages(
     )
 
 
-def _report_selected_profile_packages(
-    retained_packages: list, logger: CommandLogger, *, dry_run: bool
-) -> None:
-    """Explain why packages removed from the selected profile stay declared."""
-    for package in retained_packages:
-        label = _dependency_public_label(package)
-        if dry_run:
-            logger.progress(
-                f"Dry run: Would remove {label} from the selected profile only; "
-                "another profile still uses it"
-            )
-        else:
-            logger.progress(
-                f"Removed {label} from the selected profile; kept in apm.yml "
-                "because another profile still uses it"
-            )
-
-
 def _dry_run_with_selected_profile(
     packages_to_remove: list,
     retained_packages: list,
@@ -1337,6 +1251,7 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
     )
 
     scope = InstallScope.USER if global_ else InstallScope.PROJECT
+    _enter_user_link_policy(ctx, global_)
 
     manifest_path = get_manifest_path(scope)
     apm_dir = require_current_cli(get_apm_dir(scope), command="apm uninstall")
@@ -1553,6 +1468,8 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
             lockfile=lockfile,
             removed_keys=removed_keys | builtins.set(projected_orphans) | profile_keys,
             kept_paths=profile_survivors,
+            packages=tuple(packages),
+            trust_lockfile=trust_lockfile,
         )
         if not dry_run:
             staged_local_refreshes = _stage_shared_local_survivors(
@@ -1633,6 +1550,7 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
         # Step 3: Remove target-scoped files while their lockfile ownership is
         # still recoverable. The post-removal manifest can omit a removed
         # package's target, so its target must not be reconstructed from it.
+        held_scripts: frozenset[str] = frozenset()
         if lockfile and (removed_keys or profile_keys):
             from ...install.manifest_reconcile import (
                 SelectedCleanupOutcome,
@@ -1651,7 +1569,6 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
                 recorded_paths=recorded_deployed_paths(lockfile),
             )
             cleanup_keys = removed_keys | builtins.set(projected_orphans) | profile_keys
-            cleanup_outcome = SelectedCleanupOutcome()
             reconcile_target_deployed_files(
                 project_root=deploy_root,
                 lockfile=lockfile,
@@ -1661,10 +1578,20 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
                 evidence=deletion_evidence,
                 dependency_keys=cleanup_keys,
                 remove_selected_ownership=True,
-                selected_outcome=cleanup_outcome,
+                selected_outcome=(cleanup_outcome := SelectedCleanupOutcome()),
                 user_scope=scope is InstallScope.USER,
                 logger=logger,
-                preserved_selected_values=profile_survivors,
+                preserved_selected_values=profile_survivors  # + a user entry's script (R189c)
+                | (
+                    held_scripts := held_hook_scripts(
+                        deploy_root,
+                        cleanup_targets,
+                        lockfile,
+                        cleanup_keys,
+                        logger,
+                        user_scope=scope is InstallScope.USER,
+                    )
+                ),
             )
             _abort_if_retained_target_cleanup_paths(
                 cleanup_outcome, lockfile, lockfile_path, logger, consent_kept, deletion_evidence
@@ -1688,8 +1615,9 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
             )
             return
 
-        # Step 4: Remove from apm.yml
+        # Step 4: Remove from apm.yml, with each dropped package's own approval (#5694)
         printed: builtins.set[str] = builtins.set()
+        dropped: list = []
         for section, declarations in (
             ("dependencies.apm", prod_deps),
             ("devDependencies.apm", dev_deps),
@@ -1698,12 +1626,15 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
                 declarations, [*packages_to_remove, *still_needed_packages]
             ):
                 declarations.remove(declaration)
+                dropped.append(declaration)
                 package_label = _dependency_public_label(declaration)
                 _progress_once(
                     logger, printed, f"Removed {package_label} from {section} in apm.yml"
                 )
         data["dependencies"]["apm"] = prod_deps
         data["devDependencies"]["apm"] = dev_deps
+        survivors = [*prod_deps, *dev_deps]
+        retire_dropped_approvals(data, dropped, packages_to_remove, survivors, logger, lockfile)
         # Drop empty devDependencies wrappers so the manifest stays clean
         # for projects that never used --dev.
         if not data["devDependencies"]["apm"]:
@@ -1738,6 +1669,8 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
         all_deployed_files, all_deployed_file_hashes = _cleanup_state_unless_reanchor_refreshes(
             lockfile, removed_keys, refreshed_survivor_keys, still_needed_repairs, logger
         )
+        # A kept hook entry's script also outlives the hook sync's sweep (R161a, R189c).
+        all_deployed_files = all_deployed_files - held_scripts
 
         # Step 9: Mutate dependency state in memory. Persistence happens once
         # after survivor ownership, hashes, ledger, and MCP state agree.
@@ -1994,10 +1927,11 @@ class _NativeBefore:
 def _native_ownership_before(lockfile, lockfile_path) -> _NativeBefore:
     """Snapshot what a failed native reconcile must restore (req-na-004)."""
     from ...claude_plugins.registrar import native_ownership
+    from ...deps.lockfile_regular import read_lockfile_bytes
 
     if lockfile is None:
         return _NativeBefore({}, None)
-    return _NativeBefore(native_ownership(lockfile), lockfile_path.read_bytes())
+    return _NativeBefore(native_ownership(lockfile), read_lockfile_bytes(lockfile_path))
 
 
 def _resync_native_registration_after_uninstall(

@@ -190,36 +190,32 @@ def test_install_with_mcp_and_lsp_persists_the_lockfile_once(
     assert _persisted(writes) in (None, 1), writes
 
 
-def test_newer_generator_lockfile_is_refused_before_any_writer_scope_opens(
+def test_newer_generator_lockfile_runs_through_every_writer_scope(
     tmp_path: Path, recorder: LockfileWriterObservation
 ) -> None:
-    world = _world(tmp_path / "refusal")
+    """A newer-stamped lock in a readable format blocks no writer (#5549).
+
+    Each command exits 0 through its registered writer and persists at most
+    once; a write stamps the running APM. The warning is one per process, so
+    in-process runs cannot each show it: the installed-CLI tests pin it.
+    """
+    world = _world(tmp_path / "newer")
     bundle = _bundle(world)
     apm_bundle = _apm_bundle(world)
     _ok(world.project.root, world.environment, "install", *_NO_POLICY)
     world.packages.set_targets(world.project, ("copilot",))
-    for root in (world.project.root, world.consumer.root):
-        path = root / _LOCKFILE
+
+    for args, cwd, writer in _writer_steps(world, bundle, apm_bundle):
+        # A write stamps the running APM, so each writer meets a fresh newer stamp.
+        path = cwd / _LOCKFILE
         lock = load_yaml(path) if path.exists() else {"lockfile_version": "1", "dependencies": []}
         lock["apm_version"] = "99.0.0"
         dump_yaml(lock, path)
-
-    for args, cwd, writer in _writer_steps(world, bundle, apm_bundle):
-        before = _tree(cwd)
-        lock_before = (cwd / _LOCKFILE).read_bytes()
+        stamped = path.read_bytes()
         recorder.clear()
         with _lock_writes(cwd) as writes:
-            assert _invoke(cwd, world.environment, *args) != 0, args
-        assert (cwd / _LOCKFILE).read_bytes() == lock_before, writer
-        assert recorder.opened == [], (writer, recorder.opened)
-        assert _persisted(writes) in (None, 0), (writer, writes)
-        assert _tree(cwd) == before, writer
-
-
-def _tree(root: Path) -> dict[str, bytes]:
-    """Every file APM could change under *root*, excluding the module store."""
-    return {
-        path.relative_to(root).as_posix(): path.read_bytes()
-        for path in sorted(root.rglob("*"))
-        if path.is_file() and "apm_modules" not in path.relative_to(root).parts
-    }
+            _ok(cwd, world.environment, *args)
+        assert recorder.declared == [writer], (args, recorder.declared)
+        assert _persisted(writes) in (None, 0, 1), (writer, writes)
+        # Durable state: untouched, or rewritten with the running APM's stamp.
+        assert path.read_bytes() == stamped or load_yaml(path)["apm_version"] != "99.0.0", writer

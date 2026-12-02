@@ -330,10 +330,13 @@ def _authored_manifest_mcp_servers(project_root: Path) -> dict[str, dict]:
     renders into ``.mcp.json``, so pack output is identical before and after
     install. Registry-resolved declarations need network resolution and are
     not projected, nor are servers whose ``targets:`` exclude Claude, the
-    only ecosystem that embeds them. Credential-bearing keys are removed later by
-    :func:`_sanitize_mcp_servers`.
+    only ecosystem that embeds them. Passthrough keys (``extra``) merge through
+    :func:`~apm_cli.models.dependency.mcp.merge_passthrough_extra`, the same
+    guarded merge ``apm install`` uses. Credential-bearing keys are removed later
+    by :func:`_sanitize_mcp_servers`.
     """
     from ..models.apm_package import APMPackage
+    from ..models.dependency.mcp import merge_passthrough_extra
 
     manifest = manifest_file(project_root)
     if not manifest.is_file():
@@ -365,7 +368,8 @@ def _authored_manifest_mcp_servers(project_root: Path) -> dict[str, dict]:
                 entry["url"] = dep.url
             if dep.headers:
                 entry["headers"] = dict(dep.headers)
-        servers[dep.name] = entry
+        # Passthrough keys (e.g. oauth) ship as `apm install` renders them (#5730).
+        servers[dep.name] = merge_passthrough_extra(entry, dep.extra)
     return servers
 
 

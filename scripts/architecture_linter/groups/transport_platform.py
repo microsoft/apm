@@ -37,8 +37,17 @@ from scripts.architecture_linter.checks.transport_egress_route import (
 from scripts.architecture_linter.checks.transport_external_executables import (
     RULES as _EXTERNAL_EXECUTABLE_RULES,
 )
+from scripts.architecture_linter.checks.transport_git_credential_origin import (
+    RULES as _GIT_CREDENTIAL_ORIGIN_RULES,
+)
+from scripts.architecture_linter.checks.transport_github_api_base import (
+    RULES as _GITHUB_API_BASE_RULES,
+)
 from scripts.architecture_linter.checks.transport_github_credential_class import (
     RULES as _GITHUB_CREDENTIAL_CLASS_RULES,
+)
+from scripts.architecture_linter.checks.transport_github_host_env import (
+    RULES as _GITHUB_HOST_ENV_RULES,
 )
 from scripts.architecture_linter.checks.transport_gitlab_sparse import (
     RULES as _GITLAB_SPARSE_RULES,
@@ -63,6 +72,9 @@ from scripts.architecture_linter.checks.transport_network_and_runtime import (
 )
 from scripts.architecture_linter.checks.transport_origin_bounded_redirect import (
     RULES as _REDIRECT_RULES,
+)
+from scripts.architecture_linter.checks.transport_private_not_found import (
+    RULES as _PRIVATE_NOT_FOUND_RULES,
 )
 from scripts.architecture_linter.checks.transport_proxy_http_token import (
     RULES as _PROXY_HTTP_TOKEN_RULES,
@@ -101,12 +113,16 @@ RULES = (
     + _LS_REMOTE_TAG_RULES
     + _NETWORK_RULES
     + _REDIRECT_RULES
+    + _GIT_CREDENTIAL_ORIGIN_RULES
     + _CREDENTIAL_RENDERING_RULES
     + _ARCHIVE_LIMIT_RULES
+    + _GITHUB_API_BASE_RULES
     + _GITHUB_CREDENTIAL_CLASS_RULES
+    + _GITHUB_HOST_ENV_RULES
     + _PROXY_HTTP_TOKEN_RULES
     + _CATALOG_CREDENTIAL_RULES
     + _EXTERNAL_EXECUTABLE_RULES
+    + _PRIVATE_NOT_FOUND_RULES
 )
 COLLECTORS = (
     _AUTH_COLLECTORS

@@ -248,7 +248,7 @@ RULES: Mapping[str, tuple[str, tuple[Ev, ...]]] = {
                 "No marketplace.json found",
             ),
             Ev(
-                "src/apm_cli/commands/uninstall/engine.py",
+                "src/apm_cli/commands/uninstall/engine_support.py",
                 "_mcp_server_hint",
                 "is an MCP server, not a package",
             ),

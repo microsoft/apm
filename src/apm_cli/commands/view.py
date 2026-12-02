@@ -20,6 +20,7 @@ from ..constants import APM_MODULES_DIR, SKILL_MD_FILENAME
 from ..core.auth import AuthResolver
 from ..core.command_logger import CommandLogger
 from ..deps.github_downloader import GitHubPackageDownloader
+from ..deps.lockfile_regular import LockfileNotRegularError
 from ..models.dependency.reference import DependencyReference
 from ..models.dependency.types import RemoteRef
 from ..utils.path_security import PathTraversalError, ensure_path_within, validate_path_segments
@@ -115,6 +116,8 @@ def _lookup_lockfile_ref(package: str, project_root: Path) -> tuple[str, str, st
 
         if dep is not None:
             return dep.resolved_ref or "", dep.resolved_commit or "", dep.source or ""
+    except LockfileNotRegularError:
+        raise  # a FIFO lockfile is refused by name, not read as absent (#5666)
     except Exception:
         pass
     return "", "", ""
@@ -429,6 +432,8 @@ def _display_registry_versions(
                     idx = locked.resolved_url.find(sep)
                     if idx != -1:
                         registry_url = locked.resolved_url[:idx]
+        except LockfileNotRegularError:
+            raise
         except Exception:
             pass
 

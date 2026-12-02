@@ -15,8 +15,8 @@ pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-remediation-advice")]
 
 _STALE = SimpleNamespace(describe=lambda: "hooky: recorded deployed, now denied")
 _CLAUSE = (
-    "run 'apm install' to record the executables decisions the gate makes now "
-    "(without --frozen, keeping --root DIR or --global if specified), then commit apm.lock.yaml"
+    "run 'apm install --no-frozen' to record the executables decisions the gate makes now "
+    "(keeping --root DIR or --global if specified), then commit apm.lock.yaml"
 )
 
 

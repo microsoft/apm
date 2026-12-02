@@ -6,7 +6,11 @@
       "decision": "User-facing remediation advice: the command to run and the reported state it clears",
       "owner": "core/remediation.py (Remediation catalog and renderers); policy/allowlist_remedy.py proves when the dependency-allowlist uninstall advice applies",
       "selectors": ["src/apm_cli/core/remediation.py", "src/apm_cli/policy/allowlist_remedy.py"],
-      "guards": ["contracts-tooling-remediation-advice", "contracts-tooling-remediation-drift-kinds"]
+      "guards": [
+        "contracts-tooling-kept-note-owner",
+        "contracts-tooling-remediation-advice",
+        "contracts-tooling-remediation-drift-kinds"
+      ]
     },
     {
       "id": "human-scope-evidence",
@@ -48,12 +52,13 @@
     {
       "id": "dependency-identity-materialization",
       "decision": "Dependency comparison identity and policy casing vs display-cased materialization path; host-bound exact policy require identity (required_package_policy_hosts), resolved once by policy/matcher.py DependencyPolicyIndex.find for the manifest and, via the matched dependency's unique key, the lockfile; distinct remote packages never share one materialization directory (MaterializationSlots, before fetch); root-owned exact source replacement and original ownership; embedded git URL subpath validation; the anchor a relative local_path resolves against (the declaring package at every scope; a root-declared relative path at user scope is refused)",
-      "owner": "models/dependency/identity.py + materialization.py + replacement.py (typed root binding and clean selected-source projection) + object_fields.py (alias validation) + deps/apm_resolver.py (remote source-coordinate anchoring; a same-repository path child is fetched at its parent's resolved commit through deps/same_repo_pin.py, #5525) + DependencyReference (_check_no_embedded_subpath consumes core/host_providers.py) + install/plan.py (root intent comparison; update plans compare the ref the lockfile records) + install/phases/lockfile.py (including empty-graph root intent persistence) + deps/path_anchoring.py local_dep_base_dir (local_path anchor: it decides which directory a relative dependency path names, so it is the local half of materialization identity) + deps/local_identity.py transitive_local_identity (one anchored directory is one dependency: the node key of a declared local edge for install, the --frozen verdict and the reachability walk, #4731; a pre-#5418 absolute local identity is re-keyed once by install/phases/lockfile_rekey.py)",
+      "owner": "models/dependency/identity.py + materialization.py + replacement.py (typed root binding and clean selected-source projection) + object_fields.py (alias validation) + deps/apm_resolver.py (remote source-coordinate anchoring; a same-repository path child is fetched at its parent's resolved commit through deps/same_repo_pin.py, #5525) + DependencyReference (_check_no_embedded_subpath consumes core/host_providers.py) + install/plan.py (root intent comparison; update plans compare the ref the lockfile records) + install/phases/lockfile.py (including empty-graph root intent persistence) + deps/path_anchoring.py local_dep_base_dir (local_path anchor: it decides which directory a relative dependency path names, so it is the local half of materialization identity) + deps/local_identity.py transitive_local_identity (one anchored directory is one dependency: the node key of a declared local edge for install, the --frozen verdict and the reachability walk, #4731; a pre-#5418 absolute local identity is re-keyed once by install/phases/lockfile_rekey.py) + install/phases/lockfile_commit_guard.py (no remote row is written without resolved_commit after an indeterminate commit resolution, #5552)",
       "selectors": [
         "src/apm_cli/models/dependency/identity.py",
         "src/apm_cli/models/dependency/materialization.py",
         "src/apm_cli/models/dependency/object_fields.py",
         "src/apm_cli/models/dependency/reference.py",
+        "src/apm_cli/models/dependency/reference_support.py",
         "src/apm_cli/models/dependency/replacement.py",
         "src/apm_cli/primitives/discovery.py",
         "src/apm_cli/deps/apm_resolver.py",
@@ -68,9 +73,10 @@
         "src/apm_cli/install/plan.py",
         "src/apm_cli/deps/path_anchoring.py",
         "src/apm_cli/deps/local_identity.py",
-        "src/apm_cli/install/phases/lockfile_rekey.py"
+        "src/apm_cli/install/phases/lockfile_rekey.py",
+        "src/apm_cli/install/phases/lockfile_commit_guard.py"
       ],
-      "guards": ["contracts-tooling-dependency-identity", "contracts-tooling-local-identity", "contracts-tooling-local-path-anchor", "contracts-tooling-policy-identity", "contracts-tooling-source-replacements", "contracts-tooling-update-plan-recorded-ref"]
+      "guards": ["contracts-tooling-dependency-identity", "contracts-tooling-local-identity", "contracts-tooling-local-path-anchor", "contracts-tooling-policy-identity", "contracts-tooling-source-replacements", "contracts-tooling-update-plan-recorded-ref", "contracts-tooling-lock-commit-backstop"]
     },
     {
       "id": "native-lifecycle-evidence",
@@ -105,6 +111,7 @@
       "selectors": [
         "src/apm_cli/core/invocation_memo.py",
         "src/apm_cli/policy/discovery.py",
+        "src/apm_cli/policy/discovery_support.py",
         "src/apm_cli/policy/_cache_verify.py",
         "src/apm_cli/policy/_cached_candidates.py",
         "src/apm_cli/core/policy_fetch_ledger.py"
@@ -177,6 +184,7 @@
         "src/apm_cli/deps/lockfile_write_authority.py",
         "src/apm_cli/install/phases/services.py",
         "src/apm_cli/deps/lockfile_extensions.py",
+        "src/apm_cli/deps/lockfile_fields.py",
         "src/apm_cli/models/extension_keys.py",
         "src/apm_cli/deps/lockfile_container.py",
         "src/apm_cli/deps/lockfile_document.py"
@@ -186,10 +194,19 @@
     {
       "id": "read-only-lockfile-path",
       "decision": "Lockfile read path, timestamp emission, reproducible fallback, and marketplace declaration association",
-      "owner": "deps/lockfile.py (resolve_lockfile_path_for_read, LockFile.write, resolve_reproducible_timestamp, LockedDependency alias projection, LockFile.get_dependency; deps/lockfile_lookup.py locked_row_for reads the row from_dependency_ref wrote)",
-      "selectors": ["src/apm_cli/deps/lockfile.py", "src/apm_cli/deps/lockfile_lookup.py"],
+      "owner": "deps/lockfile.py (resolve_lockfile_path_for_read, LockFile.write, resolve_reproducible_timestamp, LockedDependency alias projection, LockFile.get_dependency; deps/lockfile_lookup.py locked_row_for reads the row from_dependency_ref wrote; deps/lockfile_support.py holds the helpers the length-cap extraction moved beside the owner; deps/lockfile_regular.py read_lockfile_bytes (and read_lockfile_text over it) is the one lockfile reader, refusing a FIFO, socket, device or directory without blocking; no other module reads a lockfile raw, #5666)",
+      "selectors": [
+        "src/apm_cli/deps/lockfile.py",
+        "src/apm_cli/deps/lockfile_lookup.py",
+        "src/apm_cli/deps/lockfile_support.py",
+        "src/apm_cli/deps/lockfile_regular.py"
+      ],
       "guards": [
         "contracts-tooling-lockfile-read",
+        "contracts-tooling-lockfile-regular-read",
+        "contracts-tooling-lockfile-regular-routes",
+        "contracts-tooling-lockfile-regular-scan",
+        "contracts-tooling-lockfile-regular-write",
         "contracts-tooling-lockfile-symlink-write-guard",
         "contracts-tooling-lockfile-timestamp",
         "contracts-tooling-lockfile-timestamp-constructor",

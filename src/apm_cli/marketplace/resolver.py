@@ -524,21 +524,9 @@ def _extract_in_repo_path_and_ref(
     ref_val = _source_pin(src)
     ref: str | None = ref_val.strip() if isinstance(ref_val, str) and ref_val.strip() else None
 
-    if source_type == "github":
-        path = src.get("path", "")
-        path = path.strip("/") if isinstance(path, str) else ""
-        if not path:
-            return None, ref
-        validate_path_segments(path, context="github source path")
-        return path, ref
-
-    if source_type in ("git-subdir", "gitlab"):
-        sub = (src.get("subdir", "") or src.get("path", "")) or ""
-        sub = sub.strip("/") if isinstance(sub, str) else ""
-        if not sub:
-            return None, ref
-        validate_path_segments(sub, context="git-subdir source path")
-        return sub, ref
+    if source_type in ("github", "git-subdir", "gitlab"):
+        path = _source_subdirectory(src, source_type, plugin.name)
+        return (path or None), ref
 
     return None, None
 
@@ -613,32 +601,25 @@ def _source_pin(source: dict) -> str:
     return sha.strip()
 
 
-def _resolve_github_source(source: dict) -> str:
+def _resolve_github_source(source: dict, plugin_name: str | None = None) -> str:
     """Resolve a ``github`` source type to ``owner/repo[/path][#ref]``.
 
     Accepts ``path`` field (Copilot CLI format) as a virtual subdirectory.
     """
     repo = source.get("repo", "") or source.get("repository", "")
     ref = _source_pin(source)
-    path = source.get("path", "").strip("/")
     if not repo or "/" not in repo:
         raise ValueError(
             f"Invalid github source: 'repo' (or 'repository') field must be 'owner/repo', got '{repo}'"
         )
-    if path:
-        try:
-            validate_path_segments(path, context="github source path")
-        except PathTraversalError as exc:
-            raise ValueError(str(exc)) from exc
-        base = f"{repo}/{path}"
-    else:
-        base = repo
+    path = _source_subdirectory(source, "github", plugin_name)
+    base = f"{repo}/{path}" if path else repo
     if ref:
         return f"{base}#{ref}"
     return base
 
 
-def _resolve_url_source(source: dict) -> str:
+def _resolve_url_source(source: dict, plugin_name: str | None = None) -> str:
     """Resolve a ``url`` source type.
 
     Delegates to ``DependencyReference.parse()`` to extract the
@@ -657,12 +638,99 @@ def _resolve_url_source(source: dict) -> str:
     if dep.is_local:
         raise ValueError(f"URL source '{url}' resolves to a local path, not a Git coordinate.")
     pin = _source_pin({"sha": source.get("sha"), "ref": dep.reference or ""})
+    path = _source_subdirectory(source, "url", plugin_name)
+    base = f"{dep.repo_url}/{path}" if path else dep.repo_url
     if pin:
-        return f"{dep.repo_url}#{pin}"
-    return dep.repo_url
+        return f"{base}#{pin}"
+    return base
 
 
-def _resolve_git_subdir_source(source: dict) -> str:
+def _source_subdirectory(source: dict, source_type: str, plugin_name: str | None = None) -> str:
+    """Return the validated repository subdirectory a remote source names, or "".
+
+    The one validator for every remote source type and route, packed and
+    legacy (#5635). ``url`` sources carry the subdirectory in ``path``, as
+    ``apm pack`` emits for the Copilot marketplace (#5582); the other types
+    read ``subdir`` first, then ``path``. An absent, null, empty or blank
+    (whitespace-only) value is absent and names the repository root, as in
+    v0.39.2; :func:`_warn_blank_source_fields` names a blank field once. Any
+    value that is not a string (``0``, ``false``, ``[]``, ``{}``), a control
+    character, or a dot or traversal segment (also percent-encoded) is refused,
+    so a malformed entry never
+    installs the repository root. Empty segments collapse (``a//b`` is
+    ``a/b``), so one subdirectory has exactly one lock key and a path that
+    installed before still installs.
+
+    Raises:
+        ValueError: The value is refused; the message names the plugin.
+    """
+    if source_type not in {"github", "git-subdir", "gitlab", "url"}:
+        return ""
+    keys = ("path",) if source_type == "url" else ("subdir", "path")
+    owner = f"Plugin '{plugin_name}' has an invalid" if plugin_name else "Invalid"
+    for key in keys:
+        raw = source.get(key)
+        if raw is None or raw == "":
+            continue
+        if not isinstance(raw, str):
+            raise ValueError(
+                f"{owner} {source_type} source: '{key}' must be a non-empty string, "
+                f"got {type(raw).__name__} {raw!r}"
+            )
+        if not raw.strip():
+            continue  # blank is absent, as in v0.39.2 (#5635 ruling); warned once
+        if any(ord(char) < 0x20 or ord(char) == 0x7F for char in raw):
+            raise ValueError(f"{owner} {source_type} source path {raw!r}: control character")
+        path = "/".join(part for part in raw.replace("\\", "/").strip().split("/") if part)
+        if not path or (path == "." and source_type == "url"):
+            # Only separators is the root. A url source's "." stays the root as in
+            # v0.39.2 (which ignored url paths); the legacy routes refused "." then
+            # and the validator still does (#5676 review).
+            return ""
+        try:
+            validate_path_segments(path, context=f"{source_type} source path", reject_empty=True)
+        except PathTraversalError as exc:
+            detail = str(exc).removeprefix("Invalid ")
+            raise ValueError(f"{owner} {detail}") from exc
+        return path
+    return ""
+
+
+def _warn_blank_source_fields(plugin: MarketplacePlugin, emit: Callable[[str], None]) -> None:
+    """Name a blank ``path``/``subdir`` that is ignored (#5635 ruling).
+
+    v0.39.2 installed the repository root for a blank or whitespace-only value;
+    it still does, and the field is named so the author can remove or fill it.
+    The console prints one line per message (install's resolve phase skips a
+    warning this command already printed).
+    """
+    source = plugin.source
+    if not isinstance(source, dict):
+        return
+    source_type = _coerce_dict_plugin_type(source)
+    keys = ("path",) if source_type == "url" else ("subdir", "path")
+    blank = [k for k in keys if isinstance(source.get(k), str) and not source[k].strip()]
+    if source_type not in {"github", "git-subdir", "gitlab", "url"} or not blank:
+        return
+    fields = " and ".join(f"'{key}'" for key in blank)
+    try:
+        selected = _source_subdirectory(source, source_type, plugin.name)
+    except ValueError:
+        return  # the refusal names the plugin instead
+    destination = (
+        f"subdirectory '{selected}' is installed"
+        if selected
+        else "the repository root is installed"
+    )
+    emit(
+        f"Plugin '{plugin.name}' has a blank {source_type} source {fields}; it is "
+        f"ignored and {destination}. Remove it, or set the plugin's subdirectory."
+    )
+
+
+def _resolve_git_subdir_source(
+    source: dict, plugin_name: str | None = None, source_type: str = "git-subdir"
+) -> str:
     """Resolve a ``git-subdir`` source type to ``owner/repo[/subdir][#ref]``."""
     repo = source.get("repo", "") or source.get("url", "")
     # Reject full URLs -- the url fallback accepts owner/repo strings only
@@ -672,19 +740,12 @@ def _resolve_git_subdir_source(source: dict) -> str:
             f"Use source type 'url' for full URL references."
         )
     ref = _source_pin(source)
-    subdir = (source.get("subdir", "") or source.get("path", "")).strip("/")
     if not repo or "/" not in repo:
         raise ValueError(
             f"Invalid git-subdir source: 'repo' (or 'url') must be 'owner/repo', got '{repo}'"
         )
-    if subdir:
-        try:
-            validate_path_segments(subdir, context="git-subdir source path")
-        except PathTraversalError as exc:
-            raise ValueError(str(exc)) from exc
-        base = f"{repo}/{subdir}"
-    else:
-        base = repo
+    subdir = _source_subdirectory(source, source_type, plugin_name)
+    base = f"{repo}/{subdir}" if subdir else repo
     if ref:
         return f"{base}#{ref}"
     return base
@@ -726,10 +787,9 @@ def _dependency_reference_from_packed_source(
         return None
 
     entry: dict[str, object] = {"git": remote.strip()}
-    if source_type in {"github", "git-subdir", "gitlab"}:
-        path = source.get("subdir", "") or source.get("path", "")
-        if path:
-            entry["path"] = path
+    path = _source_subdirectory(source, source_type, plugin.name)
+    if path:
+        entry["path"] = path
     declared_ref = _source_pin(source)
     if declared_ref:
         entry["ref"] = declared_ref
@@ -876,14 +936,14 @@ def resolve_plugin_source(
         )
 
     if source_type == "github":
-        return _resolve_github_source(source)
+        return _resolve_github_source(source, plugin.name)
     elif source_type == "url":
-        return _resolve_url_source(source)
+        return _resolve_url_source(source, plugin.name)
     elif source_type == "git-subdir":
-        return _resolve_git_subdir_source(source)
+        return _resolve_git_subdir_source(source, plugin.name)
     elif source_type == "gitlab":
         # GitLab-native marketplace entries mirror git-subdir (repo + path/subdir).
-        return _resolve_git_subdir_source(source)
+        return _resolve_git_subdir_source(source, plugin.name, "gitlab")
     elif source_type == "npm":
         raise ValueError(
             f"Plugin '{plugin.name}' uses npm source type which is not supported by APM. "
@@ -1198,6 +1258,8 @@ def resolve_marketplace_plugin(
             marketplace_repo=source.repo,
             plugin_root=manifest.plugin_root,
         )
+    if warning_handler is not None:  # a read-only lookup stays silent
+        _warn_blank_source_fields(plugin, warning_handler)
 
     if dep_ref is None and _is_in_marketplace_source(plugin, source):
         in_repo_path, path_ref = _extract_in_repo_path_and_ref(

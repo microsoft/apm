@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-import tempfile
 import threading
 import weakref
 from collections.abc import Callable, Iterator, Sequence
@@ -15,6 +14,13 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from apm_cli.cache.commit_reachability import open_verdict_stage
 from apm_cli.core.scope import manifest_file
 from apm_cli.install.locking import acquire_lifecycle_lock
+from apm_cli.install.manifest_journal import manifest_link_identity, register_manifest_owner
+from apm_cli.install.manifest_journal import (  # noqa: F401 -- historical import path
+    restore_manifest_from_snapshot as _restore_manifest_from_snapshot,
+)
+from apm_cli.install.manifest_journal import (
+    rollback_manifest as _maybe_rollback_manifest,
+)
 from apm_cli.install.resolution_staging import ResolutionStagingSession
 from apm_cli.marketplace.version_pins import open_ref_pin_stage
 from apm_cli.models.results import InstallDisposition, InstallResult
@@ -143,66 +149,6 @@ def _local_bundle_journal(*, user_scope: bool) -> Iterator[None]:
         after_lockfile_commit(settle, first=True)
 
 
-def _restore_manifest_from_snapshot(manifest_path: Path, snapshot: bytes) -> None:
-    """Atomically replace *manifest_path* with byte-exact *snapshot*."""
-    fd, temporary_name = tempfile.mkstemp(
-        prefix="apm-restore-",
-        dir=str(manifest_path.parent),
-    )
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(snapshot)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(temporary_name)
-        raise
-    try:
-        os.replace(temporary_name, manifest_path)
-    except OSError as exc:
-        raise OSError(
-            f"Could not restore {manifest_path}: {exc}. "
-            f"Prior manifest snapshot retained at {temporary_name} for recovery."
-        ) from exc
-
-
-def _maybe_rollback_manifest(
-    manifest_path: Path,
-    snapshot: bytes | None,
-    logger: InstallLogger,
-    manifest_existed: bool | None = None,
-) -> None:
-    """Best-effort restore or removal of the attempt's manifest."""
-    if manifest_existed is None:
-        manifest_existed = snapshot is not None or manifest_path.exists()
-    if not manifest_existed:
-        if not manifest_path.exists():
-            return
-        try:
-            manifest_path.unlink()
-            if logger is not None:
-                logger.progress("Removed apm.yml created by the failed install.")
-        except Exception as exc:
-            if logger is not None:
-                logger.warning(
-                    f"Failed to remove {manifest_path} created by this install: {exc}. "
-                    "Inspect and remove that new manifest before retrying."
-                )
-        return
-    try:
-        if snapshot is None:
-            return
-        if manifest_path.exists() and manifest_path.read_bytes() == snapshot:
-            return
-        _restore_manifest_from_snapshot(manifest_path, snapshot)
-        if logger is not None:
-            logger.progress("apm.yml restored to its previous state.")
-    except Exception as exc:
-        if logger is not None:
-            logger.warning(
-                f"Failed to restore apm.yml: {exc}. Inspect the recovery data before retrying."
-            )
-
-
 def _deploy_root_of(apm_modules_dir: Path) -> Path:
     """The deploy root of the workspace whose ``apm_modules`` is *apm_modules_dir*."""
     from apm_cli.core.scope import get_workspace_deploy_root
@@ -221,10 +167,11 @@ def _receipts_directory(root: Path) -> Path:
 def _committed_lockfile(apm_dir: Path) -> str | None:
     """The identity of the lockfile on disk in *apm_dir*, or ``None``."""
     from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.deps.lockfile_regular import read_lockfile_text
     from apm_cli.install.deploy_snapshot import lockfile_identity
 
     try:
-        return lockfile_identity(get_lockfile_path(apm_dir).read_text(encoding="utf-8"))
+        return lockfile_identity(read_lockfile_text(get_lockfile_path(apm_dir)))
     except (OSError, UnicodeDecodeError):
         return None
 
@@ -328,9 +275,21 @@ def _report_kept_journal(exc: Any, logger: Any) -> None:
         )
     for path, reason in exc.issues:
         logger.error(f"  {path}: {reason}")
-    logger.error(
-        f"The journal is kept at {exc.store}. Restore or remove the listed paths "
-        "by hand, then run the command again."
+    logger.error(kept_journal_remedy(exc.store))
+
+
+def kept_journal_remedy(store: Path, *, windows: bool = os.name == "nt") -> str:
+    """The one next step after a kept journal: review, remove the journal, rerun (#5648)."""
+    import shlex
+
+    if windows:  # PowerShell: a literal path, single quotes doubled
+        quoted = "'" + str(store).replace("'", "''") + "'"
+        remove = f"Remove-Item -Recurse -LiteralPath {quoted}"
+    else:
+        remove = f"rm -r {shlex.quote(str(store))}"
+    return (
+        f"Review the listed paths against their pre-install copies in {store}, then run "
+        f'"{remove}" and run the command again.'
     )
 
 
@@ -404,12 +363,14 @@ class InstallTransaction:
             else None
         )
         self._manifest_journal: ManifestJournal | None = None
+        self._rolled_back = False
         try:
             if self._workspace_lock is not None and recover_deploys:
                 # Under the lifecycle lock, before this attempt reads or changes anything.
                 self._replay_abandoned_deploys()
             self._manifest_existed = manifest_path.exists()
             self._manifest_snapshot = manifest_path.read_bytes() if self._manifest_existed else None
+            self._manifest_link = manifest_link_identity(manifest_path)
             self._resolution = ResolutionStagingSession(apm_modules_dir)
             # Marketplace ref pins resolved by this attempt; written on commit only.
             self._ref_pins = open_ref_pin_stage(accept_changes=accept_ref_changes)
@@ -429,15 +390,21 @@ class InstallTransaction:
         self._materialization_moves: tuple[tuple[Path, Path, tuple[Path, ...]], ...] = ()
         self.committed = False
         self._completed = False
-        self._rolled_back = False
         self._deploy_evidence: StagedEvidence = ([], [])
+        if self._workspace_lock is not None:
+            register_manifest_owner(self)  # held weakly: abandonment still releases the lock
 
     @property
     def resolution(self) -> ResolutionStagingSession:
         """Return the single resolution journal owned by this attempt."""
         return self._resolution
 
-    def _journal_manifest(self, packages: list[str], options: tuple[list[str], list[str]]) -> None:
+    def _journal_manifest(
+        self,
+        packages: list[str],
+        options: tuple[list[str], list[str]],
+        command: str = "install",
+    ) -> None:
         """Keep the pre-install apm.yml on disk until the lockfile commits (#5454).
 
         A process killed before then leaves it for the next install entry,
@@ -451,8 +418,30 @@ class InstallTransaction:
             return
         workspace = Path(os.path.abspath(self.apm_modules_dir)).parent
         self._manifest_journal = ManifestJournal(
-            self.manifest_path, workspace, self._manifest_snapshot, packages, options
+            self.manifest_path, workspace, self._manifest_snapshot, packages, options, command
         )
+
+    def journal_manifest_write(self, text: str) -> bool:
+        """Publish *text* as apm.yml under this attempt's crash journal (#5454, #5676).
+
+        A command that rewrites apm.yml after consent (``apm update`` migrating
+        a marketplace root) keeps the pre-attempt bytes on disk until the lock
+        commits, and rollback restores them. Returns ``False`` without the
+        lifecycle lock, where nothing can be journaled.
+        """
+        if self._manifest_journal is None and not self._rolled_back:
+            # Only `apm update` rewrites apm.yml: replay repeats that update (#5676).
+            from apm_cli.install.manifest_journal import journaled_command_args
+
+            command, packages, options = journaled_command_args()
+            self._journal_manifest(packages, (options, []), command=command)
+        if self._manifest_journal is None:
+            return False
+        self._manifest_journal.publish(text, exact=True)
+        self._manifest_journal.seal()
+        if self.committed:
+            self._settle_manifest_journal()
+        return True
 
     def publish_manifest(self, text: str) -> None:
         """Publish a bootstrapped apm.yml: journaled and atomic under an add (#5454)."""
@@ -474,6 +463,7 @@ class InstallTransaction:
             after_lockfile_commit,
             before_lockfile_commit,
             staged_lockfile_text,
+            unless_lockfile_commits,
         )
         from apm_cli.install.deploy_snapshot import lockfile_identity
 
@@ -486,7 +476,13 @@ class InstallTransaction:
             if text is not None:
                 journal.mark_commit(lockfile_identity(text))
 
+        def abandoned() -> None:  # the lock this attempt staged never reached disk (#5676)
+            self._restore_manifest()
+            if self._manifest_restored():
+                journal.discard()
+
         before_lockfile_commit(mark)
+        unless_lockfile_commits(abandoned)
         after_lockfile_commit(journal.discard, first=True)
 
     def _manifest_restored(self) -> bool:
@@ -679,11 +675,12 @@ class InstallTransaction:
     def undo_lockfile_migration_on_rollback(self, apm_dir: Path) -> None:
         """A rollback moves the ``apm.lock.yaml`` just migrated back to ``apm.lock`` (#4826)."""
         from apm_cli.deps.lockfile import LEGACY_LOCKFILE_NAME, get_lockfile_path
+        from apm_cli.deps.lockfile_regular import read_lockfile_bytes
 
         current = get_lockfile_path(apm_dir)
         with contextlib.suppress(OSError):
             legacy = Path(apm_dir) / LEGACY_LOCKFILE_NAME
-            self._migrated_lockfile = (current, legacy, current.read_bytes())
+            self._migrated_lockfile = (current, legacy, read_lockfile_bytes(current))
 
     def _undo_lockfile_migration(self) -> None:
         """Put the legacy lockfile back when this attempt left its bytes unchanged."""
@@ -691,8 +688,10 @@ class InstallTransaction:
         if migrated is None:
             return
         current, legacy, snapshot = migrated
+        from apm_cli.deps.lockfile_regular import read_lockfile_bytes
+
         with contextlib.suppress(OSError):
-            if not legacy.exists() and current.read_bytes() == snapshot:
+            if not legacy.exists() and read_lockfile_bytes(current) == snapshot:
                 current.rename(legacy)
 
     def journal_materialization_moves(
@@ -712,8 +711,7 @@ class InstallTransaction:
         if not moved:
             return
         if not self._lock_keeps_legacy_keys():
-            # Native registration flushed the re-keyed lock before this attempt
-            # ended: the slots stay where the lock on disk names them.
+            # Native registration flushed the re-keyed lock: slots stay where it names them.
             self._remove_emptied_parents(moved)
             return
         from apm_cli.core.deployment_reanchor import restore_materializations
@@ -752,10 +750,11 @@ class InstallTransaction:
     def _lock_keeps_legacy_keys(self) -> bool:
         """Whether the lockfile on disk still records the re-keyed rows by legacy keys."""
         from apm_cli.deps.lockfile import get_lockfile_path
+        from apm_cli.deps.lockfile_regular import read_lockfile_bytes
         from apm_cli.install.phases.lockfile_rekey import legacy_local_keys
 
         try:
-            data = get_lockfile_path(self.apm_modules_dir.parent).read_bytes()
+            data = read_lockfile_bytes(get_lockfile_path(self.apm_modules_dir.parent))
         except OSError:
             return True
         return legacy_local_keys(data, self.manifest_path.parent) != set()
@@ -789,11 +788,9 @@ class InstallTransaction:
             self._journal_released = True
             if self._journal_held_until_commit:
                 return
-        # Mark the journal with the lockfile about to commit, so a kill after
-        # the write settles it instead of rolling it back (#4863).
+        # Mark the journal with the lockfile about to commit: a kill then settles (#4863).
         before_lockfile_commit(self._mark_deploy_commit)
-        # Settle at the durable commit, before receipt binding or any other
-        # fallible post-commit action: the lockfile then records the deploys.
+        # Settle at the durable commit, before any fallible post-commit action.
         after_lockfile_commit(self._settle_deploy_journal, first=True)
 
     def _settle_at_lockfile_commit(self) -> bool:
@@ -850,8 +847,7 @@ class InstallTransaction:
         journal = self._take_deploy_journal()
         if journal is None:
             return
-        # Even with nothing deployed (a lockfile-only attempt) the staged
-        # lockfile of a rolled-back attempt must not be published.
+        # A rolled-back attempt never publishes its staged lockfile, even lockfile-only.
         discard_staged_lockfile_writes()
         if not journal.units:
             journal.discard()
@@ -921,10 +917,12 @@ class InstallTransaction:
             self._manifest_snapshot,
             self._logger,
             self._manifest_existed,
+            link=getattr(self, "_manifest_link", None),
         )
 
     def _release_workspace_lock(self) -> None:
         """Release this transaction's nested lifecycle acquisition once."""
+        register_manifest_owner(self, live=False)
         if self._workspace_lock_finalizer is not None:
             self._workspace_lock_finalizer()
 

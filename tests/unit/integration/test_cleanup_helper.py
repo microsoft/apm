@@ -22,6 +22,7 @@ from apm_cli.integration.cleanup import (
     CleanupResult,
     remove_stale_deployed_files,
 )
+from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.content_hash import compute_file_hash
 from apm_cli.utils.diagnostics import DiagnosticCollector
 from tests.utils.deployment_evidence import no_evidence, receipted_evidence
@@ -1236,3 +1237,89 @@ def test_in_project_final_link_is_kept_as_replaced_by_link(project_root, diagnos
     assert rel in result.skipped_user_edit
     msgs = [d.message for d in diagnostics._diagnostics]
     assert any(rel in m and "replaced by a symlink" in m for m in msgs), msgs
+
+
+@pytest.mark.parametrize("other_claims", [True, False], ids=["other-scope-claims", "control"])
+def test_a_stale_skill_dir_keeps_the_member_the_other_home_scope_records(
+    project_root, diagnostics, monkeypatch, other_claims: bool
+) -> None:
+    """#5674 review (red at 90615bc8): a HOME-rooted project's stale skill-directory claim
+    never rmtrees a member user scope still records (#5595); without that claim the same
+    directory is removed, so the cell reaches the deletion path."""
+    from apm_cli.deps.lockfile import LockFile
+
+    member = ".claude/skills/demo/SKILL.md"
+    skill = _make_managed_file(project_root, member, "demo\n")
+    monkeypatch.setenv("HOME", str(project_root))
+    monkeypatch.setenv("USERPROFILE", str(project_root))
+    monkeypatch.setenv("APM_HOME", str(project_root / ".apm"))
+    # User scope's lockfile, sharing HOME with this project.
+    user_lock = LockFile(lockfile_version="1", generated_at="2025-01-01T00:00:00+00:00")
+    user_lock.local_deployed_files = [member] if other_claims else []
+    (project_root / ".apm").mkdir()
+    (project_root / ".apm" / "apm.lock.yaml").write_text(
+        user_lock.to_yaml(user_scope=True), encoding="utf-8"
+    )
+
+    result = remove_stale_deployed_files(
+        [".claude/skills/demo/", member],
+        project_root,
+        dep_key="pkg",
+        targets=None,
+        diagnostics=diagnostics,
+        evidence=receipted_evidence(project_root),
+        recorded_hashes=_recorded(project_root, member),
+        user_scope=False,
+    )
+
+    if other_claims:
+        assert skill.read_text(encoding="utf-8") == "demo\n"
+        assert ".claude/skills/demo/" not in result.deleted, result.deleted
+    else:
+        assert not skill.exists()
+        assert ".claude/skills/demo/" in result.deleted, result.deleted
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize(
+    "target", sorted(n for n, t in KNOWN_TARGETS.items() if "hooks" in t.primitives)
+)
+def test_a_hook_script_the_user_linked_out_is_kept_and_named_once(
+    project_root, diagnostics, tmp_path, target
+):
+    """R132r class 3 (#5604): a stale hook script the user replaced with a link to a file
+    outside the project fails the path gate; it is kept, retained, and named once with
+    the link target and a remedy on every hook target, instead of kept silently."""
+    from apm_cli.integration.hook_command_paths import hook_scripts_parent
+
+    rel = f"{hook_scripts_parent(target, KNOWN_TARGETS[target].root_dir)}p/x.sh"
+    outside = tmp_path.parent / f"{tmp_path.name}-mine.sh"
+    outside.write_text("#!/bin/sh\necho mine\n", encoding="utf-8")
+    script = project_root / rel
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.symlink_to(outside)
+
+    result = remove_stale_deployed_files(
+        [rel],
+        project_root,
+        dep_key="p",
+        targets=[KNOWN_TARGETS[target]],
+        diagnostics=diagnostics,
+        evidence=receipted_evidence(project_root),
+        recorded_hashes={rel: "sha256:" + "0" * 64},
+    )
+
+    assert script.is_symlink() and outside.read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
+    assert rel in result.retained  # the claim stays (R134)
+    named = [d.message for d in diagnostics.by_category().get("warning", []) if rel in d.message]
+    assert len(named) == 1, named
+    assert named[0] == (  # R143 shape: Kept <path>: <reason>. <next step>
+        f"Kept {rel}: it is a link to {outside} that APM did not create. "
+        "Remove the link yourself if it is no longer needed."
+    ), named
+
+
+@pytest.fixture(autouse=True)
+def _path_operation_deletes(monkeypatch):
+    """These cells patch Path.unlink/rmdir, as on Windows: no dir_fd, so no pinned deletes."""
+    monkeypatch.setattr("os.supports_dir_fd", set())

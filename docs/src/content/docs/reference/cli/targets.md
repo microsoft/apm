@@ -27,6 +27,9 @@ Resolution order matches `apm compile`:
    `apm targets` itself, but reflected by `compile` and `install`).
 2. `targets:` field in `apm.yml`.
 3. Auto-detection via filesystem signals (see [Detection signals](#detection-signals)).
+4. When nothing is detected, the targets `apm.lock.yaml` recorded (source
+   `apm.lock.yaml recorded targets`), for example on a clone whose harness
+   folders are gitignored.
 
 Use this command before `apm compile` or `apm install` to confirm
 what auto-detection resolves to. If APM lists a target you do not

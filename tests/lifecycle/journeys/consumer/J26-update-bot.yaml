@@ -1,0 +1,218 @@
+# J26 Update bot on a lockfile a newer APM wrote, golden, PR tier (#5549). Schema: test_journeys.py.
+# Twins (twins_consumer_a.py): acme/bot-kit has tags v1.0.0 and v1.1.0 (content only);
+# acme/live-kit tracks #main. Every bot run starts from a fresh clone with an
+# empty package cache and APM_HOME (no receipts) and CI=true, as Dependabot
+# (#16792) and Renovate run. Part 1 commits the deployed files and declares
+# targets; part 2 gitignores them and declares no targets (recorded-target
+# fallback). Each bot commit is then verified by a fresh-clone consumer.
+# Limitations (hermetic world): no bump here deletes a file. On a cold runner with no
+# receipts, proving a stale file is APM's renders the old locked version from the
+# network, and a moved branch pin's reachability check needs the network too; the
+# world routes neither, so acme/bot-kit's bump only changes content and live-kit
+# moves only under 'apm install --update'. T5 (test_dependency_bot_update_lifecycle)
+# covers the full bot matrix.
+schema: 1
+id: J26
+persona: consumer
+title: Update bot on a lockfile a newer APM wrote
+docs: [consumer/update-and-refresh.mdx, reference/compatibility.md]
+world:
+  project: empty
+  git: init
+  setup:
+    - "apm init -y --target copilot,claude"
+    - apm install acme/bot-kit#v1.0.0
+    - apm install acme/live-kit#main
+    - git add -A
+    - git -c maintenance.auto=false -c gc.auto=0 commit -qm base
+steps:
+  - n: 1
+    edit:
+      - lockfile: apm.lock.yaml
+        apm_version: 99.0.0
+        top: {future_top_field: {kept: true}, x-future-vendor: vendor}
+        dependencies: {future_dep_field: kept, x-future-entry: kept}
+    run: [git -c maintenance.auto=false -c gc.auto=0 commit -qam "lock written by APM 99.0.0"]
+    exit: 0
+    files: []
+    note: a teammate on a newer APM committed the lockfile, with fields this APM does not know
+  - n: 2
+    run: [git clone -q . ../dependabot]
+    exit: 0
+    chdir: ../dependabot
+    fresh_home: true
+    cold_cache: true
+    note: Dependabot checks the repository out on a fresh runner (no cache, no receipts)
+  - n: 3
+    edit:
+      - {replace: apm.yml, old: "acme/bot-kit#v1.0.0", new: "acme/bot-kit#v1.1.0"}
+    run: [apm install --no-frozen]
+    exit: 0
+    env: {CI: "true"}
+    promises:
+      - P-COMPAT-bot-B1-bundle-keeps-working
+      - P-COMPAT-bot-B2-install-no-frozen
+      - P-COMPAT-newer-writer-warns-once
+      - P-COMPAT-format-decides
+      - P-COMPAT-vendor-keys-always-kept
+      - P-COMPAT-stale-derived-fields-dropped
+      - P-COMPAT-rewrite-stamps-running-version
+    files: [apm.lock.yaml, apm_modules/, .agents/skills/*, .claude/skills/*]
+    key_lines:
+      - "[!] apm.lock.yaml was written by APM 99.0.0, newer than this APM <VER>."
+    file_lines:
+      apm.lock.yaml: [x-future-vendor, x-future-entry, "future_dep_field: kept"]
+    forbidden_lines: ["Refusing", "No harness detected"]
+  - n: 4
+    run: ["apm update --yes --target copilot,claude acme/live-kit"]
+    exit: 0
+    env: {CI: "true"}
+    converged: true
+    promises:
+      - P-COMPAT-bot-B3-update-branch-pin
+      - P-COMPAT-newer-writer-warns-once
+      - P-COMPAT-noop-never-restamps
+    files: []
+    forbidden_lines: ["Refusing"]
+    note: >-
+      Dependabot's branch-pin update; acme/live-kit has not moved, so it is a byte
+      no-op (an input-mutation partner: step 12 moves the branch and must rewrite)
+  - n: 5
+    run:
+      - git add -A
+      - 'git -c maintenance.auto=false -c gc.auto=0 commit -qm "dependabot: bump acme/bot-kit and acme/live-kit"'
+      - git status --porcelain
+    exit: 0
+    git_clean: true
+    promises: [P-COMPAT-bot-B6-commit-deployed-files]
+    forbidden_lines: ["?? apm_modules/", "?? .apm-local/"]
+    note: the bot commits apm.yml, apm.lock.yaml and every tracked deployed file the run changed
+  - n: 6
+    run: [git clone -q . ../consumer]
+    exit: 0
+    chdir: ../consumer
+    cold_cache: true
+    fresh_home: true
+  - n: 7
+    run: [apm install --frozen]
+    exit: 0
+    env: {CI: "true"}
+    promises: [P-COMPAT-bot-B6-commit-deployed-files]
+    files: [apm_modules/]
+    key_lines: ["[i] Deployed files verified against apm.lock.yaml."]
+    forbidden_lines: ["newer than this APM"]
+    note: a fresh clone of the bot commit verifies under --frozen
+  - n: 8
+    run: [apm audit --ci]
+    exit: 1
+    env: {CI: "true"}
+    promises:
+      - P-COMPAT-audit-ci-refuses-unknown-fields
+      - P-COMPAT-vendor-keys-always-kept
+    files: []
+    key_lines: ["records fields this APM does not know: dependencies[].future_dep_field"]
+    forbidden_lines: [x-future-entry, x-future-vendor]
+    note: >-
+      acme/live-kit's row did not move, so it keeps a field this APM does not know and
+      audit --ci refuses to certify it while install --frozen passes: designed I3-X2
+      (ruling D1; --frozen verifies install state, audit --ci certifies content; remedy
+      'apm self-update'). x- vendor keys are never named.
+  - n: 9
+    run: [apm install --frozen]
+    exit: 0
+    env: {CI: "true"}
+    converged: true
+    promises: [P-COMPAT-noop-never-restamps]
+    files: []
+  - n: 10
+    run: [git clone -q ../project ../renovate]
+    exit: 0
+    chdir: ../renovate
+    cold_cache: true
+    fresh_home: true
+    note: part 2, Renovate on the author's commit (still written by APM 99.0.0)
+  - n: 11
+    edit:
+      - {replace: apm.yml, old: "targets:\n  - claude\n  - copilot\n", new: ""}
+      - {append: .gitignore, text: ".agents/\n.claude/\n.github/\nAGENTS.md\nCLAUDE.md\n"}
+    run:
+      - git rm -rq --cached .agents .claude .github
+      - git -c maintenance.auto=false -c gc.auto=0 commit -qam "gitignore the deployed files"
+      - rm -rf .agents .claude .github apm_modules
+    exit: 0
+    files: [.agents/, .claude/, .github/]
+    note: this repository gitignores its harness directories and declares no targets
+  - n: 12
+    edit:
+      - {replace: apm.yml, old: "acme/bot-kit#v1.0.0", new: "acme/bot-kit#v1.1.0"}
+    run: [apm install]
+    exit: 1
+    env: {CI: "true"}
+    drift: true
+    promises: [P-COMPAT-frozen-tips-name-no-frozen, P-COMPAT-newer-writer-warns-once]
+    files: []
+    key_lines:
+      - "--frozen: apm.lock.yaml is out of sync with apm.yml."
+      - "Run 'apm install --no-frozen'"
+    forbidden_lines: ["Run 'apm install' to create or repair"]
+    remediate:
+      - {advice: apm install --no-frozen}
+    rerun: ["apm install --frozen --target claude,copilot"]
+    note: Renovate's stock plain install is frozen under CI=true; the printed tip is the fix
+  - n: 13
+    edit:
+      - {serve: acme/live-kit, path: .apm/instructions/live.instructions.md, text: "---\napplyTo: '**'\n---\nlive kit, maintenance\n"}
+    run: [apm install --update]
+    exit: 0
+    env: {CI: "true"}
+    promises:
+      - P-COMPAT-bot-B4-lock-maintenance
+      - P-COMPAT-bot-B5-no-targets-needed
+      - P-COMPAT-recorded-target-fallback
+    files: [apm.lock.yaml, apm_modules/, .agents/*, .claude/*, .github/*]
+    key_lines: ["No harness detected; using targets recorded in apm.lock.yaml: claude, copilot."]
+  - n: 14
+    run:
+      - git add -A
+      - 'git -c maintenance.auto=false -c gc.auto=0 commit -qm "renovate: lock maintenance"'
+      - git clone -q . ../consumer2
+    exit: 0
+    chdir: ../consumer2
+    cold_cache: true
+    fresh_home: true
+  - n: 15
+    run: [apm install --frozen]
+    exit: 0
+    env: {CI: "true"}
+    promises:
+      - P-COMPAT-bot-B5-no-targets-needed
+      - P-COMPAT-bot-B6-commit-deployed-files
+      - P-COMPAT-recorded-target-fallback
+    files: [apm_modules/, .agents/*, .claude/*, .github/*]
+    key_lines: ["No harness detected; using targets recorded in apm.lock.yaml: claude, copilot."]
+    docs:
+      page: reference/compatibility.md
+      output: ["[i] No harness detected; using targets recorded in apm.lock.yaml: claude, copilot."]
+  - n: 16
+    run: [apm audit --ci]
+    exit: 0
+    env: {CI: "true"}
+    promises:
+      - P-COMPAT-bot-B6-commit-deployed-files
+      - P-COMPAT-audit-ci-refuses-unknown-fields
+      - P-COMPAT-recorded-target-fallback
+    files: []
+    forbidden_lines: ["records fields this APM does not know"]
+    note: >-
+      both rows moved under --update, so no field is left to certify. The paired
+      install --frozen in this same checkout sees both deployed harness dirs and exits 2:
+      designed I3-X3 (promise 6; remedy: declare targets: in apm.yml). A fresh clone
+      falls back again and passes (step 15).
+  - n: 17
+    run: ["apm install --frozen --target claude,copilot"]
+    exit: 0
+    env: {CI: "true"}
+    converged: true
+    promises: [P-COMPAT-noop-never-restamps]
+    files: []
+    note: the deployed dirs are two harnesses now, so a same-checkout rerun names the targets

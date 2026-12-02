@@ -59,6 +59,8 @@ class ProspectiveInstallPlan:
     dependency_declaration_errors: tuple[str, ...] = ()
     # Project-scope MCP runtimes the install would select (None: not resolved).
     mcp_target_runtimes: tuple[str, ...] | None = None
+    # Recorded root servers a named install keeps as recorded: never healed (#5555).
+    mcp_kept_roots: frozenset[str] = frozenset()
 
     @classmethod
     def from_apm_package(
@@ -144,7 +146,11 @@ class ProspectiveInstallPlan:
             return self
         plan = self
         if preview.mcp_dependencies is not None and self.should_install_mcp:
-            plan = replace(plan, mcp_dependencies=preview.mcp_dependencies)
+            plan = replace(
+                plan,
+                mcp_dependencies=preview.mcp_dependencies,
+                mcp_kept_roots=preview.mcp_kept_roots,
+            )
         if not self.should_install_apm:
             return plan
         try:

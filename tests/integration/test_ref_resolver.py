@@ -15,7 +15,7 @@ from apm_cli.marketplace.errors import GitLsRemoteError, OfflineMissError
 from apm_cli.marketplace.ref_resolver import (
     RefResolver,
 )
-from apm_cli.utils.git_env import get_git_executable
+from apm_cli.utils.git_env import get_git_executable, non_answering_askpass
 
 pytestmark = [
     pytest.mark.component,
@@ -580,7 +580,7 @@ class TestResolveRefSha:
         _, kwargs = mock_run.call_args
         env = kwargs.get("env", {})
         assert env.get("GIT_TERMINAL_PROMPT") == "0"
-        assert env.get("GIT_ASKPASS") == "echo"
+        assert env.get("GIT_ASKPASS") == non_answering_askpass()
         resolver.close()
 
     @patch("subprocess.run")
@@ -630,7 +630,9 @@ class TestGitTerminalPromptSuppression:
 
         _, kwargs = mock_run.call_args
         env = kwargs.get("env", {})
-        assert env.get("GIT_ASKPASS") == "echo", "subprocess.run must pass GIT_ASKPASS=echo in env"
+        assert env.get("GIT_ASKPASS") == non_answering_askpass(), (
+            "subprocess.run must pass GIT_ASKPASS=echo in env"
+        )
         resolver.close()
 
 

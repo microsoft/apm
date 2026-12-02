@@ -1124,10 +1124,9 @@ def integrate_local_bundle(
                     skipped += 1
                     if _staged:  # an edited, unrestaged file stays drift (#3718)
                         staged_fallback_hashes[record] = f"sha256:{desired_hash}"
-                    msg = (
-                        f"Skipped {record}: file exists with different "
-                        "content. Re-run with --force to overwrite."
-                    )
+                    from .local_bundle_paths import skipped_bundle_file_message
+
+                    msg = skipped_bundle_file_message(record, project_root, scope)
                     if diagnostics is not None:
                         diagnostics.warn(msg)
                     elif logger is not None:
@@ -1163,7 +1162,6 @@ def integrate_local_bundle(
         )
 
     _record_md_hooks(scope, project_root, targets, str(slug), approval_key, deployed_files, dry_run)
-    from .local_bundle_hooks import hooks_denied_bundle as _hooks_denied_bundle
     from .local_bundle_hooks import integrate_local_bundle_hooks
 
     hook_result = integrate_local_bundle_hooks(
@@ -1172,11 +1170,7 @@ def integrate_local_bundle(
         project_root,
         targets=targets,
         slug=str(slug),
-        hooks_approved=(
-            None
-            if not _hooks_approved_bundle and _hooks_denied_bundle(allow_executables, approval_key)
-            else _hooks_approved_bundle
-        ),
+        allow_executables=allow_executables,
         approval_key=approval_key,
         force=force,
         dry_run=dry_run,

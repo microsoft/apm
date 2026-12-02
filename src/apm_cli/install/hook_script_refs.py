@@ -134,6 +134,126 @@ def runs_script(
     return _runs(text, pattern, paths, tuple(bases), moved=False, from_cwd=from_cwd)
 
 
+def resolves_to_script(command: str, scripts: Collection[Path], bases: Collection[Path]) -> bool:
+    """Whether *command* certainly executes one of *scripts*, links followed (#5667).
+
+    The positive counterpart of :func:`runs_script`. The rule: an entry runs a
+    script when a word the shell executes (a command word, or the script operand
+    of a shell, an interpreter or ``source``), or any word inside a command
+    substitution, is the same file as a bundle script. A data argument
+    (``echo <path>``) does not count. Words are plain paths after the
+    ``${CLAUDE_PROJECT_DIR}``, ``$HOME`` and ``~`` anchors; identity is
+    (device, inode), so ``../x.sh``, a same-named sibling, a case-distinct file
+    or a byte-identical copy never matches, while a link or hard link does.
+    """
+    identities = {_identity(Path(path)) for path in scripts} - {None}
+    if not identities:
+        return False
+    text = _anchored(command, Path(next(iter(bases), Path.cwd())))
+    inner = [
+        m.group(0)[2:-1] if m.group(0).startswith("$(") else m.group(0)[1:-1]
+        for m in _SUBSTITUTIONS.finditer(text)
+    ]
+    outer = _SUBSTITUTIONS.sub(" ", text)
+    if "$(" in outer or "`" in outer:
+        # Nested or unbalanced: any word naming the script may run it.
+        return _names_identity(_words(outer) or [], identities, bases)
+    return _names_identity(_executed_words(_words(outer) or []), identities, bases) or any(
+        _names_identity(_words(part) or [], identities, bases) for part in inner
+    )
+
+
+def _anchored(command: str, project_root: Path) -> str:
+    """*command* with ``${CLAUDE_PROJECT_DIR}`` and ``$HOME`` spelled out, unless assigned."""
+    if _ASSIGNED_ANCHOR.search(command):
+        return command
+    home = Path.home().as_posix()
+    project = project_root.as_posix()
+    return _ANCHOR_VARIABLES.sub(lambda m: home if "HOME" in m.groups() else project, command)
+
+
+def _names_identity(words, identities: set, bases: Collection[Path]) -> bool:
+    for word in words:
+        if word.startswith("~/"):
+            word = Path.home().as_posix() + word[1:]
+        if word in _SEPARATORS or _NOT_PLAIN.search(word.replace(" ", "")):
+            continue
+        anchored = word.startswith("/") or _DRIVE.match(word)
+        candidates = [Path(word)] if anchored else [Path(base) / word for base in bases]
+        if any(_identity(candidate) in identities for candidate in candidates):
+            return True
+    return False
+
+
+# One level of command substitution: set aside, the words around it still count.
+_SUBSTITUTIONS = re.compile(r"\$\([^()`]*\)|`[^`]*`")
+_INTERPRETERS = frozenset(
+    {*_SHELLS, "python", "python3", "node", "ruby", "perl", "pwsh", "powershell", "source", "."}
+)
+
+
+# An interpreter or launcher runs anyone's script: never provenance by itself.
+_LAUNCHERS = frozenset({*_INTERPRETERS, "env"})
+
+
+def _executed_words(words: list[str]) -> Iterator[str]:
+    """The words a shell executes: each command word and an interpreter's script operand."""
+    start = True
+    interpreter = False
+    for word in words:
+        if word in _SEPARATORS:
+            start, interpreter = True, False
+            continue
+        if start and "=" in word and not word.startswith(("/", ".", "~")):
+            continue  # an assignment before the command word
+        if start:
+            start = False
+            interpreter = posixpath.basename(word) in _INTERPRETERS
+            yield word
+        elif interpreter and not word.startswith(("-", "+")):
+            interpreter = False
+            yield word
+
+
+def executed_paths(command: str) -> frozenset[str]:
+    """The scripts *command* executes (a command word or script operand with a ``/``).
+
+    Provenance for an edited entry (R151): an added argument keeps the script it
+    runs, while a bare command word (``echo``, ``bash``) is anyone's. An
+    interpreter or launcher (``/bin/bash``, ``/usr/bin/env``) is anyone's too,
+    even spelled as a path: only the script it runs counts.
+    """
+    return frozenset(_normalized(word) for word in executed_script_words(command))
+
+
+def executed_script_words(command: str) -> tuple[str, ...]:
+    """:func:`executed_paths` as spelled (``/`` separators, case kept), for a resolver.
+
+    On Windows a backslash is a path separator, never a shell escape: it becomes
+    ``/`` before splitting, so ``C:\\Users\\...`` stays one absolute path.
+    """
+    import os
+
+    words = _words(command.replace("\\", "/") if os.name == "nt" else command) or ()
+    return tuple(
+        word.replace("\\", "/")
+        for word in _executed_words(list(words))
+        if "/" in word.replace("\\", "/")
+        and posixpath.basename(word.replace("\\", "/")) not in _LAUNCHERS
+    )
+
+
+def _identity(path: Path) -> tuple[int, int] | None:
+    """The file *path* names, links followed, as (device, inode); ``None`` when absent."""
+    import os
+
+    try:
+        stat = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return (stat.st_dev, stat.st_ino)
+
+
 def _runs(
     text: str,
     pattern: re.Pattern[str],

@@ -84,6 +84,8 @@ class InstallContext:
     preview_errors: list[str] = field(default_factory=list)
     preview_declaration_errors: list[str] = field(default_factory=list)
     preview_mcp_dependencies: tuple[Any, ...] | None = None
+    # Recorded root servers a named install keeps as recorded (#5555).
+    preview_mcp_kept_roots: frozenset[str] = frozenset()
     transaction: Any = None  # InstallTransaction
     claude_native_plugins: dict[str, ClaudeNativePlugin] = field(default_factory=dict)
     # Dependency keys routed to native Claude this run, admitted or parked.
@@ -96,6 +98,9 @@ class InstallContext:
     # The caller's MCP/LSP reconciliation, run before native Claude
     # registration commits the lockfile (install/phases/services.py, #4329).
     reconcile_services: Any = None
+    # apm install <pkg>: preflight, preview and the MCP stage integrate only the
+    # named packages' servers (service_integration.named_install, #5555).
+    named_install: bool = False
     service_failure: Exception | None = None
 
     dry_run: bool = False
@@ -129,6 +134,8 @@ class InstallContext:
     # (rescued). See package_selection.previous_selected_subtree_keys (#3502).
     partial_dropped_dep_keys: frozenset[str] = frozenset()  # resolve
     partial_rescued_dep_keys: frozenset[str] = frozenset()  # resolve
+    # Roots `apm update` migrated to a subdirectory (#5669): dropped like those.
+    retired_dep_keys: frozenset[str] = frozenset()  # update
     # Dropped entries kept for retry: undeleted files or their dropped ancestors.
     partial_pinned_dep_keys: frozenset[str] = frozenset()  # cleanup
     dependency_graph: Any = None  # resolve

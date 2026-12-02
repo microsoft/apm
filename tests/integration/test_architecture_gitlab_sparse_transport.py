@@ -49,8 +49,8 @@ def test_gitlab_sparse_plan_is_registered_and_compliant() -> None:
             "selector plan execution",
         ),
         (
-            "anonymous_plan = self._host._transport_selector.select(",
-            "anonymous_plan = bypass_selector(",
+            "has_token=env_token_first,",
+            "has_token=bool(resolver.resolve_for_remote(host, candidate_url).token),",
             "selector plan execution",
         ),
         (
@@ -64,9 +64,14 @@ def test_gitlab_sparse_plan_is_registered_and_compliant() -> None:
             "AuthResolver routing",
         ),
         (
-            "attempt_ctx = resolver.resolve_for_remote(",
-            "attempt_ctx = bypass_auth(",
-            "AuthResolver routing",
+            "attempt_ctx = (\n                resolver.resolve_for_remote(",
+            "attempt_ctx = (\n                bypass_auth(",
+            "lazy token-attempt credential",
+        ),
+        (
+            "                if attempt.use_token\n                else None\n",
+            "",
+            "lazy token-attempt credential",
         ),
         (
             "resolver.git_env_for_remote(attempt_ctx, effective_url)",
@@ -113,14 +118,61 @@ def test_gitlab_sparse_plan_is_registered_and_compliant() -> None:
             "candidate_url, host_info.api_base",
             "executed HTTPS REST gate",
         ),
+        (
+            "if outcome.kind is AuthOutcomeKind.THROTTLED or not outcome.is_auth_failure:",
+            "if outcome.kind is AuthOutcomeKind.NOT_FOUND:",
+            "throttle-exempt challenge escalation",
+        ),
+        (
+            "if not escalated and not attempt.use_token:",
+            "if not attempt.use_token:",
+            "throttle-exempt challenge escalation",
+        ),
+        (
+            "plan.attempts.extend(",
+            "token_plan.attempts.extend(",
+            "throttle-exempt challenge escalation",
+        ),
+        (
+            "token=rest_token",
+            "token=None",
+            "REST attempt credential",
+        ),
+        (
+            "rest_token = attempt_ctx.token",
+            "rest_token = None",
+            "REST attempt credential",
+        ),
+        (
+            "and self._gitlab_rest_challenged(response, host_info)",
+            "and response.status_code != 200",
+            "REST attempt credential",
+        ),
+        (
+            "else partial(self._gitlab_rest_credential, dep_ref, rest_remote),",
+            "else partial(self._gitlab_rest_credential, dep_ref, candidate_url),",
+            "REST attempt credential",
+        ),
+        (
+            "env_token_first = resolver.has_env_credential(",
+            "env_token_first = not not resolver.resolve(",
+            "selector plan execution",
+        ),
+        (
+            "headers = AuthResolver.gitlab_rest_headers(token)",
+            "headers = AuthResolver.gitlab_rest_headers("
+            "token or self._host.auth_resolver.resolve(host, org).token)",
+            "REST attempt credential",
+        ),
     ],
     ids=[
         "initial-scheme",
         "selector",
-        "initial-selector",
+        "eager-selector",
         "executed-plan",
         "auth-owner",
         "auth-resolution",
+        "eager-attempt-credential",
         "managed-env",
         "native-env",
         "prepared-arguments",
@@ -130,20 +182,29 @@ def test_gitlab_sparse_plan_is_registered_and_compliant() -> None:
         "preauthorized-rest",
         "rest-predicate",
         "requested-not-effective-origin",
+        "throttle-escalates",
+        "repeat-escalation",
+        "detached-token-plan",
+        "rest-drops-credential",
+        "rest-drops-attempt-credential",
+        "rest-escalates-without-challenge",
+        "rest-escalates-another-origin",
+        "eager-env-probe",
+        "rest-resolves",
     ],
 )
 def test_gitlab_sparse_guard_rejects_executable_edge_bypass(old: str, new: str, edge: str) -> None:
     """Each syntactically valid bypass fails even with owner names in comments."""
     source = (ROOT / CONSUMER).read_text(encoding="utf-8")
     start = source.index("    def _download_gitlab_file_via_git(")
-    end = source.index("    def _download_gitlab_file_via_rest(")
+    end = source.index("\n    def ", source.index("    def _download_gitlab_file_via_rest(") + 1)
     bounded = source[start:end]
     assert old in bounded, f"Mutation seam changed: {old}"
     mutated = (
         source[:start]
         + bounded.replace(old, new, 1)
         + source[end:]
-        + f"\n# Retained ownership evidence: {old}\n"
+        + f"\n# Retained ownership evidence: {old!r}\n"
     )
     ast.parse(mutated)
     rule_ids = (RULE_ID, AUTH_RULE_ID) if edge == "prepared URL callback" else (RULE_ID,)

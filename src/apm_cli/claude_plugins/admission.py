@@ -134,24 +134,56 @@ def pin_native_claude_source(root: Path) -> str:
         ) from exc
 
 
-_MANIFEST_FIELDS = frozenset(
-    {
-        "$schema",  # an inert JSON Schema annotation Claude ignores
-        "name",
-        "version",
-        "description",
-        "author",
-        "homepage",
-        "repository",
-        "license",
-        "keywords",
-        "commands",
-        "agents",
-        "skills",
-        "hooks",
-        "mcpServers",
-        "lspServers",
-    }
+INERT, COMPONENT, CAPABILITY = "inert", "component", "capability"
+# Every Claude plugin.json field this route knows, by what it can do (#5701).
+# inert: a field Claude Code documents and runs nothing from; it validates
+# inert paths (icon, types) itself. component: a path inside the plugin root,
+# vetted for containment. capability: a key that makes Claude Code run or
+# change something org policy must control, so the plugin parks (#5732).
+# A key outside the registry parks too.
+MANIFEST_FIELD_CLASSES: dict[str, str] = {
+    "$schema": INERT,  # a JSON Schema annotation Claude ignores
+    "name": INERT,
+    "version": INERT,
+    "description": INERT,
+    "author": INERT,
+    "homepage": INERT,
+    "repository": INERT,
+    "license": INERT,
+    "keywords": INERT,
+    "displayName": INERT,
+    "documentationUrl": INERT,
+    "supportUrl": INERT,
+    "privacyPolicyUrl": INERT,
+    "termsOfServiceUrl": INERT,
+    "icon": INERT,
+    "types": INERT,
+    "metadata": INERT,
+    "engines": INERT,
+    "network": INERT,
+    "defaultEnabled": INERT,
+    "commands": COMPONENT,
+    "agents": COMPONENT,
+    "skills": COMPONENT,
+    "hooks": COMPONENT,
+    "mcpServers": COMPONENT,
+    "lspServers": COMPONENT,
+    "dependencies": CAPABILITY,
+    "outputStyles": CAPABILITY,
+    "settings": CAPABILITY,
+    "monitors": CAPABILITY,
+    "workflows": CAPABILITY,
+    "userConfig": CAPABILITY,
+    "channels": CAPABILITY,
+    "experimental": CAPABILITY,  # carries monitors
+}
+# Inert fields Claude reads only as text: any other JSON type parks.
+_STRING_ONLY_FIELDS = (
+    "displayName",
+    "documentationUrl",
+    "supportUrl",
+    "privacyPolicyUrl",
+    "termsOfServiceUrl",
 )
 _COMPONENT_PATH_FIELDS = ("commands", "agents", "skills", "hooks", "mcpServers", "lspServers")
 # Plugin-root entries Claude loads as a capability that this route does not
@@ -460,7 +492,11 @@ def _unsupported_capability(root: Path, manifest: dict[str, Any]) -> _Ineligible
             "it declares plugin dependencies, which APM cannot resolve yet",
             f"Install each required plugin as its own dependency, {_EXCLUDE_CLAUDE}",
         )
-    unknown = set(manifest) - _MANIFEST_FIELDS - {"dependencies"}
+    unknown = [
+        key
+        for key in manifest
+        if key != "dependencies" and MANIFEST_FIELD_CLASSES.get(key) not in (INERT, COMPONENT)
+    ]
     unsupported = [entry for entry in _UNSUPPORTED_ROOTS if (root / entry).exists()]
     if unknown or unsupported:
         return _Ineligible(
@@ -468,7 +504,14 @@ def _unsupported_capability(root: Path, manifest: dict[str, Any]) -> _Ineligible
             "for Claude (supported: commands, skills, agents, hooks, bin/, MCP and LSP servers)",
             f"Ask the publisher to drop them, {_EXCLUDE_CLAUDE}",
         )
-    escaping = _escaping_component_path(root, manifest)
+    malformed = next(
+        (f for f in _STRING_ONLY_FIELDS if not isinstance(manifest.get(f, ""), str)), None
+    )
+    escaping = (
+        f"manifest field '{malformed}' must be a string"
+        if malformed is not None
+        else _escaping_component_path(root, manifest)
+    )
     if escaping is not None:
         return _Ineligible(escaping, f"Ask the publisher to fix the manifest, {_EXCLUDE_CLAUDE}")
     reserved = _reserved_server_name(root, manifest)

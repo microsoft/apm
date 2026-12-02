@@ -6,7 +6,6 @@ https://code.visualstudio.com/docs/copilot/chat/mcp-servers
 """
 
 import hashlib
-import json
 import re
 from pathlib import Path
 from typing import ClassVar
@@ -130,14 +129,19 @@ class VSCodeClientAdapter(MCPClientAdapter):
         """
         config_path = self.get_config_path(logger=logger)
 
+        def report(error: Exception) -> None:
+            # A read error the shared reader turns into {} still reaches the logger;
+            # a parse refusal is named by the reader itself (#5596).
+            (logger or library_logger()).error(f"Error reading VSCode MCP configuration: {error}")
+
         try:
-            try:
-                with open(config_path, encoding="utf-8") as f:
-                    return json.load(f)
-            except (FileNotFoundError, json.JSONDecodeError):
-                return {}
+            from ...integration.user_config_reader import read_user_json_view
+
+            return read_user_json_view(
+                Path(config_path), None if self.user_scope else self.project_root, report
+            )
         except Exception as e:
-            (logger or library_logger()).error(f"Error reading VSCode MCP configuration: {e}")
+            report(e)
             return {}
 
     def configure_mcp_server(

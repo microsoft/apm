@@ -79,10 +79,10 @@ _ADO_POLICY_REPOS = {("apm", "apm-policy"), ("_apm", "_apm")}
 # API base per GitHub-family host: GHE Cloud uses an api. subdomain, GHES /api/v3.
 _API_HOSTS = {API_HOST: "", f"api.{HOST_ALIASES['ghe'][0]}": ""}
 _GHES_API_PREFIX = "/api/v3"
-# Hosts that also answer ``https://<host>/api/v3``: GHES, and GHE Cloud, whose
-# contents and commits APM reads there (deps/download_strategies.py,
-# policy/discovery.py).
-_V3_API_HOSTS = frozenset({HOST_ALIASES["ghes"][0], HOST_ALIASES["ghe"][0]})
+# Hosts that answer ``https://<host>/api/v3``: GHES only. GHE Cloud serves its
+# API only at ``api.<subdomain>.ghe.com`` (#5575), so a request APM sends to
+# ``<subdomain>.ghe.com/api/v3`` is not answered.
+_V3_API_HOSTS = frozenset({HOST_ALIASES["ghes"][0]})
 _GITLAB_HOST = HOST_ALIASES["gitlab"][0]
 _GITLAB_API_PREFIX = "/api/v4/projects/"
 _GENERIC_HOST = HOST_ALIASES["generic"][0]
@@ -648,6 +648,18 @@ class WorldServices:
         )
         return result.stdout.strip() if result.returncode == 0 else None
 
+    def _head_branch(self, repository: Path) -> str:
+        """The branch the bare repository's HEAD names (the served default branch)."""
+        git = shutil.which("git") or "git"
+        result = subprocess.run(
+            (git, "--git-dir", str(repository), "symbolic-ref", "--short", "HEAD"),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        return result.stdout.strip() if result.returncode == 0 else "main"
+
     def _api(self, request: ScriptedRequest, path: str | None = None) -> ScriptedResponse:
         parts = unquote(path or request.path).lstrip("/").split("/", 4)
         if len(parts) < 3 or parts[0] != "repos":
@@ -659,7 +671,10 @@ class WorldServices:
         if repository is None:
             return _not_found()
         if len(parts) == 3:
-            return _json(200, {"full_name": f"{owner}/{repo}", "default_branch": "main"})
+            return _json(
+                200,
+                {"full_name": f"{owner}/{repo}", "default_branch": self._head_branch(repository)},
+            )
         if len(parts) == 5 and parts[3] == "commits":
             return self._api_commit(request, repository, parts[4])
         if len(parts) == 5 and parts[3] == "contents":

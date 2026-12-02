@@ -1,5 +1,6 @@
 """Unit tests for ``apm_cli.commands.uninstall.engine`` helper functions (filesystem, process and CLI boundary cases)."""
 
+import contextlib
 import errno
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -25,6 +26,17 @@ pytestmark = [
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def _patched_mcp():
+    """One MCPIntegrator mock for cleanup and the shared stale plan it reads."""
+    mock = MagicMock()
+    with (
+        patch("apm_cli.commands.uninstall.engine.MCPIntegrator", mock),
+        patch("apm_cli.commands.uninstall.mcp_plan.MCPIntegrator", mock),
+    ):
+        yield mock
 
 
 def _make_logger():
@@ -374,7 +386,7 @@ class TestCleanupStaleMcp:
         lockfile_path = tmp_path / "apm.lock.yaml"
         old_servers = {"stale-server"}
 
-        with patch("apm_cli.commands.uninstall.engine.MCPIntegrator") as mock_mcp:
+        with _patched_mcp() as mock_mcp:
             mock_mcp.collect_transitive.return_value = []
             mock_mcp.deduplicate.return_value = []
             mock_mcp.get_server_names.return_value = set()
@@ -409,7 +421,7 @@ class TestCleanupStaleMcp:
         lockfile_path = tmp_path / "apm.lock.yaml"
         old_servers = {"live-server"}
 
-        with patch("apm_cli.commands.uninstall.engine.MCPIntegrator") as mock_mcp:
+        with _patched_mcp() as mock_mcp:
             mock_mcp.collect_transitive.return_value = []
             mock_mcp.deduplicate.return_value = []
             mock_mcp.get_server_names.return_value = {"live-server"}
@@ -436,7 +448,7 @@ class TestCleanupStaleMcp:
         lockfile_path = tmp_path / "apm.lock.yaml"
         old_servers = {"stale"}
 
-        with patch("apm_cli.commands.uninstall.engine.MCPIntegrator") as mock_mcp:
+        with _patched_mcp() as mock_mcp:
             mock_mcp.collect_transitive.return_value = []
             mock_mcp.deduplicate.return_value = []
             mock_mcp.get_server_names.return_value = set()
@@ -469,7 +481,7 @@ class TestCleanupStaleMcp:
             mcp_target_servers={"hermes": ["shared-name"]},
         )
 
-        with patch("apm_cli.commands.uninstall.engine.MCPIntegrator") as mock_mcp:
+        with _patched_mcp() as mock_mcp:
             mock_mcp.get_server_names.return_value = set()
             _cleanup_stale_mcp(
                 MagicMock(),
@@ -498,7 +510,7 @@ class TestCleanupStaleMcp:
             mcp_target_servers={"hermes": ["mapped"]},
         )
 
-        with patch("apm_cli.commands.uninstall.engine.MCPIntegrator") as mock_mcp:
+        with _patched_mcp() as mock_mcp:
             mock_mcp.get_server_names.return_value = set()
             _cleanup_stale_mcp(
                 MagicMock(),
@@ -535,7 +547,7 @@ class TestCleanupStaleMcp:
         before_servers = list(lockfile.mcp_servers)
         before_targets = dict(lockfile.mcp_target_servers)
 
-        with patch("apm_cli.commands.uninstall.engine.MCPIntegrator") as mock_mcp:
+        with _patched_mcp() as mock_mcp:
             mock_mcp.get_server_names.return_value = set()
             mock_mcp.remove_stale.side_effect = RequiredIntegrationError("cleanup failed")
             with pytest.raises(
@@ -617,7 +629,7 @@ class TestCleanupStaleMcp:
         lockfile_path = tmp_path / "apm.lock.yaml"
         old_servers = {"stale"}
 
-        with patch("apm_cli.commands.uninstall.engine.MCPIntegrator") as mock_mcp:
+        with _patched_mcp() as mock_mcp:
             mock_mcp.collect_transitive.return_value = []
             mock_mcp.deduplicate.return_value = []
             mock_mcp.get_server_names.return_value = set()

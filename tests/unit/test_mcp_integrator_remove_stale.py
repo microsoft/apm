@@ -689,3 +689,49 @@ def test_remove_stale_rejects_symlinked_claude_config(tmp_path, monkeypatch):
 
     assert config_path.is_symlink()
     assert target.read_bytes() == original
+
+
+def test_a_null_server_table_cleans_as_empty_in_the_json_cleaner(tmp_path: Path) -> None:
+    """#5653 G7: preflight reads an explicit null table as empty; cleanup must agree."""
+    from apm_cli.integration.mcp_integrator import _clean_json_mcp_config
+
+    config_path = tmp_path / "mcp.json"
+    before = '{"mcpServers": null, "other": 1}'
+    config_path.write_text(before, encoding="utf-8")
+
+    removed = _clean_json_mcp_config(
+        config_path, {"stale-server"}, MagicMock(), "test MCP config", fail_on_write_error=True
+    )
+
+    assert removed == 0
+    assert config_path.read_text(encoding="utf-8") == before
+
+
+def test_a_null_server_table_cleans_as_empty_in_the_hermes_cleaner(tmp_path: Path) -> None:
+    """#5653 G7: Hermes cleanup reads ``mcp_servers: null`` as an empty table."""
+    from apm_cli.integration.mcp_integrator import _clean_hermes_mcp_config
+
+    config_path = tmp_path / "config.yaml"
+    before = "model: x\nmcp_servers: null\n"
+    config_path.write_text(before, encoding="utf-8")
+
+    removed = _clean_hermes_mcp_config(
+        config_path, {"stale-server"}, MagicMock(), fail_on_write_error=True
+    )
+
+    assert removed == 0
+    assert config_path.read_text(encoding="utf-8") == before
+
+
+def test_a_list_server_table_still_fails_the_hermes_cleaner(tmp_path: Path) -> None:
+    from apm_cli.install.errors import RequiredIntegrationError
+    from apm_cli.integration.mcp_integrator import _clean_hermes_mcp_config
+
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("mcp_servers:\n- [stale-server, {}]\n", encoding="utf-8")
+
+    with pytest.raises(RequiredIntegrationError):
+        _clean_hermes_mcp_config(
+            config_path, {"stale-server"}, MagicMock(), fail_on_write_error=True
+        )
+    assert "stale-server" in config_path.read_text(encoding="utf-8")

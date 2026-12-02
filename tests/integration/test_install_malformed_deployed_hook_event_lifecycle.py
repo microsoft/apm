@@ -149,5 +149,7 @@ def test_install_never_prints_control_bytes_from_an_event_name(
     output = result.stdout + result.stderr
     assert "\x1b" not in output, repr(output)
     text = " ".join(output.split())
-    assert "hook event 'X?Evt' is not a list of hook entries" in text, text
+    # The malformed name is refused up front by the Claude event preflight, before the
+    # malformed config is read or anything is retired (#5584 review, I7).
+    assert "no documented Claude Code name (h.json: X?Evt)" in text, text
     assert json.loads(settings.read_text(encoding="utf-8")) == {"hooks": {event: None}}

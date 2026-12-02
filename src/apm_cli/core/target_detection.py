@@ -1233,6 +1233,104 @@ def _validate_canonical_v2(tokens: list[str]) -> None:
             )
 
 
+#: Provenance label when install falls back to the lockfile's recorded targets.
+RECORDED_TARGETS_SOURCE = "apm.lock.yaml recorded targets"
+
+# Service and unattributed ledger rows are not harness targets.
+_NON_HARNESS_LEDGER_TARGETS = frozenset({"mcp", "lsp", "legacy"})
+
+# Projects whose recorded-target fallback was already announced in this process.
+_recorded_fallback_announced: set[str] = set()
+
+# (lockfile path, mtime_ns, size) -> recorded harness targets, one parse per state.
+_recorded_targets_cache: dict[tuple[str, int, int], tuple[str, ...]] = {}
+
+
+def _recorded_lockfile_targets(project_root: Path) -> tuple[str, ...]:
+    """Return the harness targets the project lockfile recorded, or ``()``.
+
+    Used only when no harness is detected and apm.yml declares no targets.
+    Names are validated like ``--target``: a name this APM does not accept
+    (for example one a newer APM added) raises ``UnknownTargetError``.
+    A lockfile this APM must refuse (unsupported format, unknown ``kind`` or
+    enum value, duplicated format key, unreadable YAML) raises the same exit-1
+    refusal as the command gate. An absent lockfile yields ``()`` so the
+    caller keeps today's ``NoHarnessError``. One parse per lockfile state.
+    """
+    from apm_cli.deps.lockfile import get_lockfile_path
+
+    path = get_lockfile_path(project_root)
+    try:
+        stat = path.stat()
+    except OSError:
+        return ()
+    key = (str(path.absolute()), stat.st_mtime_ns, stat.st_size)
+    if key not in _recorded_targets_cache:
+        _recorded_targets_cache[key] = _read_recorded_targets(path)
+    return _recorded_targets_cache[key]
+
+
+def _read_recorded_targets(path: Path) -> tuple[str, ...]:
+    """Parse *path* once and project its recorded harness targets."""
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.deps.lockfile import LockFile, LockfileFormatError, LockfileRefusal
+    from apm_cli.deps.lockfile_generator import (
+        _require_parseable,
+        assert_writable,
+        refusal_exit,
+    )
+
+    action = "read recorded targets from"
+    try:
+        # The parser accepts a duplicated format key; the gate does not.
+        assert_writable(path, action=action)
+        lock = LockFile.read(path)
+    except LockfileRefusal as exc:
+        raise refusal_exit(exc) from exc
+    except LockfileFormatError as exc:
+        try:
+            _require_parseable(path, action=action)  # renders the gate's refusal
+        except LockfileRefusal as refusal:
+            raise refusal_exit(refusal) from exc
+        raise
+    except OSError:
+        return ()
+    if lock is None:
+        return ()
+    # Keep every recorded name, not only the ones this APM knows, so a target
+    # a newer APM added is refused below instead of being silently skipped.
+    names = {record.locator.target for record in lock.deployment_ledger.records.values()}
+    recorded = DeploymentLedgerCodec.recorded_target_names(
+        lock, scope="project", supported_targets=names - _NON_HARNESS_LEDGER_TARGETS
+    )
+    # Validated like --target: a recorded alias such as "vscode" selects "copilot".
+    recorded = tuple(sorted(dict.fromkeys(canonical_target_token(t) for t in recorded)))
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    # The lockfile is untrusted: an unknown name is echoed in the error, so a
+    # newline or control byte must not reach the terminal or a CI log.
+    _validate_canonical_v2([printable_ascii_text(target) for target in recorded])
+    return recorded
+
+
+def _announce_recorded_fallback(project_root: Path, targets: Iterable[str]) -> None:
+    """Say once per process and project that install uses the recorded targets."""
+    key = str(project_root.absolute())
+    if key in _recorded_fallback_announced:
+        return
+    _recorded_fallback_announced.add(key)
+    from apm_cli.utils.console import _rich_echo
+
+    # stderr keeps machine-readable stdout (for example ``--json``) intact.
+    _rich_echo(
+        "No harness detected; using targets recorded in apm.lock.yaml: "
+        f"{', '.join(sorted(targets))}.",
+        color="blue",
+        symbol="info",
+        err=True,
+    )
+
+
 def resolve_targets(
     project_root: Path,
     *,
@@ -1242,7 +1340,8 @@ def resolve_targets(
 ) -> ResolvedTargets:
     """Resolve effective targets. Raises on error.
 
-    Priority: flag > yaml_targets > auto-detect signals.
+    Priority: flag > yaml_targets > auto-detect signals > targets recorded
+    in apm.lock.yaml (only when no harness signal is detected).
 
     ``flag_source`` labels the provenance reported when ``flag`` wins. It
     defaults to ``"--target flag"`` (an explicit CLI selector) but callers
@@ -1284,7 +1383,15 @@ def resolve_targets(
     signal_sources = sorted({s.source for s in signals})
 
     if len(target_set) == 0:
-        raise NoHarnessError(render_no_harness_error(project_root))
+        recorded = _recorded_lockfile_targets(project_root)
+        if not recorded:
+            raise NoHarnessError(render_no_harness_error(project_root))
+        _announce_recorded_fallback(project_root, recorded)
+        return ResolvedTargets(
+            targets=list(recorded),
+            source=RECORDED_TARGETS_SOURCE,
+            auto_create=True,
+        )
 
     if len(target_set) >= 2:
         raise AmbiguousHarnessError(render_ambiguous_error(project_root, target_set))

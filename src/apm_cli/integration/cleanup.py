@@ -44,8 +44,6 @@ import copy
 import errno
 import io
 import os
-import posixpath
-import shlex
 import stat
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -56,28 +54,42 @@ from typing import TYPE_CHECKING
 from apm_cli.core.remediation import (
     COWORK_SKILLS_DIR_UNDETECTED,
     KEPT_DELETE_MANUALLY,
-    UNINSTALL_EVIDENCE_REINSTALL,
-    UNINSTALL_EVIDENCE_REMOVE,
-    UNINSTALL_EVIDENCE_TRUST_LOCKFILE,
     kept_note,
 )
 from apm_cli.integration import write_seam
 from apm_cli.security.gate import is_python_bytecode_cache_path
-from apm_cli.utils.file_ops import retry_on_sharing_violation
 from apm_cli.utils.paths import SpellingAliasIndex
 
 from .base_integrator import BaseIntegrator
+from .cleanup_kept_links import keep_rejected_path
 
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.integration.targets import TargetProfile
+from apm_cli.integration.cleanup_support import (
+    EDITED,
+    SYMLINKED,
+    UNPROVEN,
+    UNREADABLE,
+    _claim_key,
+    _cowork_gate_passes,
+    _emit_dir_failure,
+    _GateChanged,
+    _is_skill_directory_entry,
+    _locked_subset,
+    _member_parents_safe,
+    _member_still_safe,
+    _recorded_owner_hashes,
+    _unlink_rechecked,
+)
+from apm_cli.integration.cleanup_support import (
+    refusal_reason as refusal_reason,
+)
+from apm_cli.integration.cleanup_support import (
+    uninstall_evidence_remedies as uninstall_evidence_remedies,
+)
 
 AUTHORIZED = "authorized"
-EDITED = "edited"
-UNPROVEN = "unproven"
-UNREADABLE = "unreadable"
-# A member of a claimed directory replaced by a symlink: cleanup keeps the directory (#4451).
-SYMLINKED = "symlinked"
 
 # Reasons a path-safety gate refuses a path at cleanup time (#4815).
 REJECTED_TRAVERSAL = "its path contains a '..' component"
@@ -758,49 +770,6 @@ def _hash_envelope(value: str) -> str:
     return value if ":" in value else f"sha256:{value}"
 
 
-def _claim_key(path: str) -> str:
-    """One spelling per claimed file for consent's hash, owner and refusal keys (#4295).
-
-    Backslashes become ``/`` and ``.`` segments and trailing slashes go, so
-    every spelling the cleanup validation accepts for a file shares one key.
-    """
-    scheme, sep, rest = path.replace("\\", "/").rpartition("://")
-    normalized = posixpath.normpath(rest) if rest else rest
-    return f"{scheme}{sep}{'' if normalized == '.' else normalized}"
-
-
-def _recorded_owner_hashes(lockfile: LockFile) -> dict[str, frozenset[str]]:
-    """Map each owned path to every hash apm.lock.yaml records for it under its owners."""
-    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
-
-    owners = set(lockfile.dependencies)
-    hashes: dict[str, set[str]] = {}
-    for record in DeploymentLedgerCodec.from_lockfile(lockfile).records.values():
-        if record.content_hash and owners.intersection(record.owners):
-            hashes.setdefault(_claim_key(record.locator.value), set()).add(record.content_hash)
-    for dependency in lockfile.dependencies.values():
-        for path, content_hash in dependency.deployed_file_hashes.items():
-            if content_hash:
-                # One spelling per file, as cleanup looks it up (#4295).
-                hashes.setdefault(_claim_key(path), set()).add(content_hash)
-    return {path: frozenset(values) for path, values in hashes.items()}
-
-
-def _locked_subset(lockfile: LockFile, owner: str) -> LockFile:
-    """Return *lockfile* narrowed to *owner* and the local parents anchoring it."""
-    subset = copy.deepcopy(lockfile)
-    keep = {owner}
-    by_url = {dependency.repo_url: key for key, dependency in subset.dependencies.items()}
-    parent = subset.dependencies[owner].resolved_by if owner in subset.dependencies else None
-    while parent and by_url.get(parent) not in (None, *keep):
-        keep.add(by_url[parent])
-        parent = subset.dependencies[by_url[parent]].resolved_by
-    for key in list(subset.dependencies):
-        if key not in keep:
-            del subset.dependencies[key]
-    return subset
-
-
 def _render_locked(
     lockfile: LockFile,
     owner: str | None,
@@ -868,6 +837,9 @@ class CleanupResult:
     deleted: list[str] = field(default_factory=list)
     """Workspace-relative paths actually removed from disk."""
 
+    refused_links: list[str] = field(default_factory=list)
+    """Links (HOME- or root-relative) a delete was refused through: cleanup is incomplete."""
+
     failed: list[str] = field(default_factory=list)
     """Paths that raised during ``unlink``/``rmtree`` and should be
     retained in ``deployed_files`` for retry on the next install."""
@@ -892,6 +864,10 @@ class CleanupResult:
     unproven: list[str] = field(default_factory=list)
     """Files kept because no deployment evidence proves APM wrote them (#3701);
     also listed in ``skipped_unmanaged``. Callers name them to the user."""
+
+    linked_out: list[str] = field(default_factory=list)
+    """Deployed directories the user replaced with a link -g follows (B-LS2); also in
+    ``released`` once their files went through it, else in ``failed``."""
 
     released: list[str] = field(default_factory=list)
     """Skill directories of a departing owner (orphan cleanup) kept on disk
@@ -957,35 +933,6 @@ class CleanupResult:
         )
 
 
-def _is_skill_directory_entry(rel_path: str) -> bool:
-    """Return True when *rel_path* matches a skill directory pattern.
-
-    Skill directories are deployed under ``<skills root>/<name>`` where the
-    skills root is a target's ``<root>/<subdir>`` (e.g. ``.github/skills``,
-    ``agent-data/workflows``).  The path must have exactly one component after
-    the skills root (the skill name) to qualify -- deeper entries or the
-    skills root itself do not match.
-    """
-    from apm_cli.integration.targets import skills_root_prefixes
-
-    # Legacy ``deployed_skills`` migrations record directories with a trailing slash.
-    normalized = rel_path.replace("\\", "/").rstrip("/")
-    parent, _, name = normalized.rpartition("/")
-    if not name:
-        return False
-    if parent in skills_root_prefixes():
-        return True
-    # Legacy/foreign roots (cowork URIs, bespoke prefixes): ``<prefix>/skills/<name>``.
-    parts = Path(rel_path).parts
-    if len(parts) < 3:
-        return False
-    try:
-        skills_idx = parts.index("skills")
-    except ValueError:
-        return False
-    return skills_idx == len(parts) - 2 and skills_idx >= 1
-
-
 def _safe_remove_skill_directory(
     skill_dir: Path,
     rel_path: str,
@@ -998,6 +945,7 @@ def _safe_remove_skill_directory(
     failed_path_retained: bool,
     protected: Callable[[str], bool] = lambda _rel: False,
     path_gate: Callable[[str, bool], bool] = lambda _rel, _final_link: False,
+    edited: frozenset[str] = frozenset(),
 ) -> None:
     """Attempt safe removal of an APM-deployed skill directory.
 
@@ -1009,12 +957,11 @@ def _safe_remove_skill_directory(
     - Every remaining file is tracked by the lockfile and *evidence*
       authorizes its bytes (APM-deployed, unmodified).
 
-    When the directory contains user-created or user-edited files, removal
-    is skipped with a diagnostic listing the blocking entries. A member in
-    *protected* (a surviving dependency still deploys it, in any spelling
-    naming the same file) is never removed:
-    the directory's other proven members are removed one by one and the
-    directory stays (#4750).
+    When the directory contains user-created or user-edited files, removal is
+    skipped with one diagnostic naming the blockers *edited* (this run's kept
+    lines) has not. A member in *protected* (a surviving dependency deploys it,
+    in any spelling) is never removed: the other proven members go one by one
+    and the directory stays (#4750).
     """
     if not skill_dir.exists():
         return
@@ -1047,9 +994,9 @@ def _safe_remove_skill_directory(
     blocking: list[str] = []
     proven: list[tuple[str, Path]] = []
     shared: list[str] = []
-    # True while every blocking entry is user content (untracked and never
-    # deployed); then nothing APM-owned remains and ownership is released.
+    # True while every blocking entry is user content: nothing APM-owned remains, so release.
     user_content_only = True
+    linked_members = False
 
     for child in skill_dir.rglob("*"):
         relative_child = child.relative_to(skill_dir)
@@ -1057,6 +1004,12 @@ def _safe_remove_skill_directory(
         # Symlinks are treated as unmanaged -- APM does not deploy
         # symlinks, so any symlink is user-created content.
         if child.is_symlink():
+            tracked = (*recorded_hashes, *all_stale)
+            if _tracks_below(child_rel, tracked):
+                # A deployed subdirectory now a link: released or refused, named once (B-LS2).
+                _linked_outcome(child, child_rel, result, diagnostics, dep_key)()
+                linked_members = True
+                continue
             blocking.append(child_rel)
             continue
         if is_python_bytecode_cache_path(relative_child):
@@ -1078,34 +1031,43 @@ def _safe_remove_skill_directory(
         else:
             proven.append((child_rel, child))
 
+    if linked_members and not blocking:
+        if proven:
+            _remove_proven_members(
+                skill_dir, proven, evidence, result, diagnostics, dep_key, path_gate
+            )
+        result.released.append(rel_path)
+        return
     if blocking and evidence.lockfile_consent:
         # Consent decides per file (#4295): proven members go, the rest stay named.
         _remove_proven_members(skill_dir, proven, evidence, result, diagnostics, dep_key, path_gate)
     if blocking:
-        # Show up to 5 blocking paths so the user knows which files
-        # prevented cleanup (reviewer feedback on PR #1767).
-        # Under consent every kept member is named: it decides per file (#4815).
-        cap = len(blocking) if evidence.lockfile_consent else 5
-        preview = blocking[:cap]
-        suffix = f" (and {len(blocking) - cap} more)" if len(blocking) > cap else ""
+        # Name 5 blockers (PR #1767; all under consent, #4815), none a kept line named (I9);
+        # an unproven file is named once with its remedy too (R137b).
+        named = {*edited, *result.unproven}
+        unnamed = [path for path in blocking if path not in named]
+        cap = len(unnamed) if evidence.lockfile_consent else 5
+        preview = unnamed[:cap]
+        suffix = f" (and {len(unnamed) - cap} more)" if len(unnamed) > cap else ""
         file_list = ", ".join(preview) + suffix
         release = user_content_only and not failed_path_retained
         if release:
             from apm_cli.core.remediation import kept_note
 
             message = kept_note(
-                f"skill directory {rel_path} for {len(blocking)} file(s) not owned by APM",
+                f"skill directory {rel_path} for {len(unnamed)} file(s) not owned by APM",
                 file_list,
                 "APM no longer manages it; remove it manually if no longer needed.",
             )
         else:
             message = (
                 f"Skipped removing skill directory {rel_path}: "
-                f"{len(blocking)} file(s) not owned by APM or "
+                f"{len(unnamed)} file(s) not owned by APM or "
                 f"modified since deployment: {file_list}. "
                 "Remove manually if no longer needed."
             )
-        diagnostics.warn(message, package=dep_key)
+        if unnamed:
+            diagnostics.warn(message, package=dep_key)
         (result.released if release else result.skipped_unmanaged).append(rel_path)
         return
 
@@ -1364,152 +1326,21 @@ def _record_unsafe_member(
     )
 
 
-class _GateChanged(Exception):
-    """A deletion gate failed on a retry; ``record`` writes the kept/rejected outcome."""
-
-    def __init__(self, record: Callable[[], None]) -> None:
-        super().__init__("deletion gate changed during retry")
-        self.record = record
-
-
-def _unlink_rechecked(target: Path, recheck: Callable[[], Callable[[], None] | None]) -> None:
-    """Unlink *target*, re-running the deletion gates before every retry (#5441).
-
-    A held file may be rewritten while the retry waits, so the same gates that
-    authorized the first attempt must authorize each later one. *recheck*
-    returns None while they pass, else the callable recording the outcome.
-    """
-    attempts = 0
-
-    def attempt() -> None:
-        nonlocal attempts
-        if attempts:
-            record = recheck()
-            if record is not None:
-                raise _GateChanged(record)
-        attempts += 1
-        write_seam.unlink(target)
-
-    retry_on_sharing_violation(attempt, "unlink")
-
-
-def _member_still_safe(skill_dir: Path, member: Path) -> bool:
-    """Return whether *member* is still a regular file inside *skill_dir*, via no link."""
-    from apm_cli.utils.path_security import PathTraversalError, ensure_path_within
-
-    try:
-        if member.is_symlink() or not member.is_file():
-            return False
-        if not _member_parents_safe(skill_dir, member):
-            return False
-        ensure_path_within(member, skill_dir)
-    except (OSError, PathTraversalError):
-        return False
-    return True
-
-
-def _member_parents_safe(skill_dir: Path, member: Path) -> bool:
-    """Return whether *member* is reached from *skill_dir* through no symlinked directory."""
-    try:
-        if skill_dir.is_symlink():
-            return False
-        parent = member.parent
-        while parent != skill_dir:
-            if parent.is_symlink() or parent == parent.parent:
-                return False
-            parent = parent.parent
-    except OSError:
-        return False
-    return True
-
-
-def _emit_dir_failure(diagnostics, rel_path, exc, dep_key, failed_path_retained):
-    """Emit a diagnostic for a failed directory removal."""
-    if failed_path_retained:
-        diagnostics.warn(
-            (
-                f"Could not remove skill directory {rel_path}: {exc}. "
-                "Path retained in lockfile; will retry on next "
-                "'apm install'."
-            ),
-            package=dep_key,
-        )
-    else:
-        diagnostics.warn(
-            (
-                f"Could not remove skill directory {rel_path}: {exc}. "
-                "The owning package is no longer in apm.yml -- "
-                "remove the directory manually."
-            ),
-            package=dep_key,
-        )
-
-
-_REFUSAL_REASONS = {
-    UNPROVEN: "no local deployment receipt or render of the locked package version",
-    EDITED: "edited since APM deployed it",
-    UNREADABLE: "its content could not be read to verify it",
-    SYMLINKED: "replaced by a symbolic link, so its directory cannot be removed",
-}
-
-
-def refusal_reason(verdict: str) -> str:
-    """Name why deployment evidence does not authorize deleting a file."""
-    return _REFUSAL_REASONS.get(verdict, _REFUSAL_REASONS[UNPROVEN])
-
-
-def uninstall_evidence_remedies(
-    *, user_scope: bool, trust_lockfile: bool = False, packages: Iterable[str] = ()
-) -> tuple[str, ...]:
-    """Return the runnable remedies when uninstall lacks deletion evidence.
-
-    The ``--trust-lockfile`` remedy is offered only when *trust_lockfile*: at
-    least one refused file is deletable under that consent (#4295). It reruns
-    the uninstall of *packages*, the identifiers the user passed.
-    """
-    remove = UNINSTALL_EVIDENCE_REMOVE
-    reinstall = UNINSTALL_EVIDENCE_REINSTALL
-    trust = UNINSTALL_EVIDENCE_TRUST_LOCKFILE
-    if user_scope:
-        reinstall = reinstall.with_command("apm install -g")
-        remove = remove.with_command("apm uninstall -g")
-        trust = trust.with_command("apm uninstall -g {packages} --trust-lockfile")
-    trust = trust.bind(packages=" ".join(shlex.quote(package) for package in packages))
-    reinstall = reinstall.bind(uninstall=remove.command)
-    remedies = (reinstall.sentence(), remove.sentence())
-    return (*remedies, trust.sentence()) if trust_lockfile else remedies
-
-
 def _keep_without_evidence(
     result: CleanupResult, diagnostics, stale_path: str, verdict: str, dep_key: str
 ) -> None:
-    """Keep a file whose deployment evidence does not authorize deletion."""
+    """Keep a file whose deployment evidence does not authorize deletion, named once."""
+    from apm_cli.integration.cleanup_verdict import kept_file_line
+
     if verdict == UNPROVEN:
         result.skipped_unmanaged.append(stale_path)
         result.unproven.append(stale_path)
-        from apm_cli.core.remediation import (
-            KEPT_DELETE_MANUALLY,
-            KEPT_UNPROVEN_REASON,
-            kept_note,
-        )
-
-        message = kept_note(stale_path, KEPT_UNPROVEN_REASON, KEPT_DELETE_MANUALLY)
-    elif verdict == UNREADABLE:
-        result.skipped_user_edit.append(stale_path)
-        message = (
-            f"Skipped removing {stale_path}: could not verify file content. "
-            "Inspect the file and delete it manually if no longer needed."
-        )
     else:
         result.skipped_user_edit.append(stale_path)
-        message = (
-            f"Skipped removing {stale_path}: file has been edited since APM "
-            "deployed it. Delete it manually if you no longer need it, or "
-            "ignore this warning to keep your changes."
-        )
-    diagnostics.warn(message, package=dep_key)
+    diagnostics.warn(kept_file_line(stale_path, verdict), package=dep_key)
 
 
+@write_seam.pinning_deletes
 def remove_stale_deployed_files(
     stale_paths: Iterable[str],
     project_root: Path,
@@ -1571,26 +1402,24 @@ def remove_stale_deployed_files(
         responsible for any post-deletion bookkeeping (extending the
         new ``deployed_files`` list with ``failed`` so they are retried,
         invoking :meth:`BaseIntegrator.cleanup_empty_parents` on
-        ``deleted_targets``, calling
-        :meth:`InstallLogger.cleanup_skipped_user_edit` for each entry
-        in ``skipped_user_edit`` so the inline yellow warning renders,
-        and naming ``announced_paths`` to the user via
+        ``deleted_targets`` (each kept file is already named once,
+        R143), and naming ``announced_paths`` to the user via
         :meth:`CommandLogger.stale_cleanup` /
         :meth:`InstallLogger.orphan_cleanup`).
     """
+    stale_paths = list(stale_paths)
     result = CleanupResult(user_scope=user_scope)
     # Callers may key hashes with native Windows separators; lookups are POSIX.
     recorded_hashes = {
         path.replace("\\", "/"): content_hash
         for path, content_hash in (recorded_hashes or {}).items()
     }
+    from apm_cli.integration.hook_shared_scope import drop_other_scope_files, other_scope_claim
 
-    # Materialise stale_paths so we can iterate twice: once for the main
-    # file-deletion loop and once as a lookup set for the deferred
-    # directory pass.
-    _stale_list = sorted(stale_paths)
+    other = other_scope_claim(project_root, user_scope=user_scope)  # HOME-shared claims (#5595)
+    # The same claims; an unreadable other lock names each file it keeps once (I7, #5622).
+    _stale_list = sorted(drop_other_scope_files(stale_paths, project_root, user_scope=user_scope))
     _stale_set: set[str] = set(_stale_list)
-
     # Skill directory entries are deferred to a second pass so individual
     # files are removed first. After files are deleted the directory is
     # either empty (safe rmdir) or contains only verified APM-tracked
@@ -1612,8 +1441,8 @@ def remove_stale_deployed_files(
         )
 
     def protected(rel_path: str) -> bool:
-        # A survivor's claim may spell the same file differently on this filesystem.
-        return rel_path in live_set or live_index.alias(rel_path, project_root) is not None
+        live = rel_path in live_set or live_index.alias(rel_path, project_root) is not None
+        return live or other(rel_path)  # a survivor's claim, any spelling; the other scope's
 
     # Lazy-resolve cowork root at most once per invocation (same
     # pattern as sync_remove_files in base_integrator.py -- PR #926 P4).
@@ -1622,7 +1451,6 @@ def remove_stale_deployed_files(
     _cowork_root_real: Path | None = None
     _cowork_orphans_skipped: int = 0
     _cowork_resolve_errors: int = 0
-
     for stale_path in _stale_list:
         # A member this install declares but did not rewrite is not stale.
         if evidence.kept(stale_path):
@@ -1695,12 +1523,10 @@ def remove_stale_deployed_files(
                 recorded_failure()
                 continue
             stale_target = project_root / stale_path
-
         if _stale_target_absent(stale_target, allow_final_symlink=allow_final_symlink):
             # File already gone -- treat as cleaned (no-op success).
             absent_targets.append(stale_target)
             continue
-
         # A case/normalization-only rename upstream makes the old and new
         # spellings one entry on macOS and Windows: adopt the live spelling
         # on disk instead of deleting the file this install just wrote.
@@ -1717,7 +1543,6 @@ def remove_stale_deployed_files(
                     package=dep_key,
                 )
             continue
-
         # Gate 2: directory handling. APM-managed primitives are
         # file-keyed; a directory entry under an integration prefix is
         # normally treated as untrusted. However, skill directories are
@@ -1740,7 +1565,6 @@ def remove_stale_deployed_files(
                     package=dep_key,
                 )
             continue
-
         # Gate 3: deployment evidence (#3701). Only a matching local receipt
         # or byte equality with the locked render proves APM deployed these
         # bytes; a lockfile hash alone never authorizes deletion. Fails
@@ -1776,6 +1600,15 @@ def remove_stale_deployed_files(
             changed.record()
         except Exception as exc:
             result.failed.append(stale_path)
+            link_rel = refused_link(exc)
+            if link_rel and link_rel not in result.refused_links:
+                result.refused_links.append(link_rel)
+            if not name_refused_link_once(link_rel):
+                continue  # this link is already named in this command (R-198u)
+            if link_rel:
+                # One line per refused link, never per file under it (R-198u, B-LS2).
+                diagnostics.warn(removal_refusal_text(exc), package=dep_key)
+                continue
             if failed_path_retained:
                 diagnostics.warn(
                     (
@@ -1794,10 +1627,8 @@ def remove_stale_deployed_files(
                     ),
                     package=dep_key,
                 )
-
-    # -- Second pass: deferred skill directories -------------------
-    # Individual files have been deleted above. Now attempt safe removal
-    # of skill directories that APM itself created.
+    # -- Second pass: skill directories APM created, after their files (one edited set, I9) --
+    edited = frozenset(result.skipped_user_edit)
     for _dir_path, _dir_target in _deferred_dirs:
         _safe_remove_skill_directory(
             _dir_target,
@@ -1811,8 +1642,8 @@ def remove_stale_deployed_files(
             failed_path_retained,
             protected,
             path_gate,
+            edited,
         )
-
     # One-time warnings for cowork edge cases (mirrors sync_remove_files).
     if _cowork_orphans_skipped > 0:
         diagnostics.warn(
@@ -1834,7 +1665,7 @@ def remove_stale_deployed_files(
             ),
             package=dep_key,
         )
-
+    _name_released_links(result, diagnostics, dep_key)
     from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
 
     retired = [*result.deleted_targets, *absent_targets]
@@ -1892,19 +1723,6 @@ def remove_synced_files(
     return result
 
 
-def _cowork_gate_passes(stale_path: str, cowork_root: Path, resolved_root: Path) -> bool:
-    """Whether a cowork entry still resolves inside its (originally resolved) cowork root."""
-    from ..utils.path_security import ensure_path_within_resolved
-    from .copilot_cowork_paths import cowork_locator
-
-    try:
-        locator = cowork_locator(stale_path, cowork_root, reject_linked_ancestors=True)
-        ensure_path_within_resolved(locator.parent, resolved_root)
-    except Exception:
-        return False
-    return True
-
-
 def _cowork_path_outcome(
     stale_path: str, cowork_root: Path, result: CleanupResult, resolved_root: Path
 ) -> Callable[[], None] | None:
@@ -1946,7 +1764,8 @@ def _stale_path_outcome(
         stale_path, project_root, evidence, targets=targets, user_scope=user_scope
     ):
         return lambda: _keep_noncanonical(result, diagnostics, stale_path, dep_key)
-    return lambda: result.reject(stale_path, REJECTED_UNSAFE_PATH)
+    keep = (result, diagnostics, stale_path, dep_key, project_root, user_scope)
+    return lambda: keep_rejected_path(*keep)
 
 
 def _stale_content_outcome(
@@ -1970,9 +1789,14 @@ def _stale_content_outcome(
     # Unlinking a managed final symlink removes no file content, so it
     # keeps its own rule (callers opt in via allow_final_symlink).
     if allow_final_symlink and stale_target.is_symlink():
-        if _managed_link_unlinkable(recorded_hashes.get(stale_path.replace("\\", "/"))):
+        linked = _dir_link_outcome(
+            stale_target, stale_path, recorded_hashes, result, diagnostics, dep_key
+        )
+        if linked is None and _managed_link_unlinkable(
+            recorded_hashes.get(stale_path.replace("\\", "/"))
+        ):
             return None
-        return lambda: _keep_replaced_by_link(result, diagnostics, stale_path, dep_key)
+        return linked or (lambda: _keep_replaced_by_link(result, diagnostics, stale_path, dep_key))
     # A hash of a link is its target's and of a non-file the empty hash: never proof.
     try:
         mode = os.lstat(stale_target).st_mode
@@ -1981,7 +1805,10 @@ def _stale_content_outcome(
     except OSError:
         mode = None
     if mode is not None and stat.S_ISLNK(mode):
-        return lambda: _keep_replaced_by_link(result, diagnostics, stale_path, dep_key)
+        linked = _dir_link_outcome(
+            stale_target, stale_path, recorded_hashes, result, diagnostics, dep_key
+        )
+        return linked or (lambda: _keep_replaced_by_link(result, diagnostics, stale_path, dep_key))
     verdict = evidence.verdict(stale_path, stale_target)
     if verdict == AUTHORIZED and (mode is None or not stat.S_ISREG(mode)):
         verdict = UNREADABLE
@@ -1990,11 +1817,181 @@ def _stale_content_outcome(
     return lambda: _keep_without_evidence(result, diagnostics, stale_path, verdict, dep_key)
 
 
+_LINK_REFUSAL = "Refusing deployment through a symlinked path component: "
+
+
+def refused_link(exc: BaseException) -> str | None:
+    """The symlinked component a link refusal names, relative to its root, else None."""
+    link = getattr(exc, "link_rel", None) or getattr(exc, "link", None)
+    if isinstance(link, str) and link:
+        return link
+    text = str(exc)
+    if not text.startswith(_LINK_REFUSAL):
+        return None
+    named = text[len(_LINK_REFUSAL) :].split(". ", 1)[0].rstrip(".")
+    return named or None
+
+
+def removal_refusal_text(exc: BaseException) -> str:
+    """A link refusal raised during cleanup, worded for a removal (no double period)."""
+    text = str(exc).strip()
+    return text.replace("Refusing deployment through", "Refusing to remove through", 1)
+
+
+def refused_link_names() -> frozenset[str]:
+    """The links this command already named as refused (cleanup.name_refused_link_once)."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    named = invocation_memo("cleanup-refused-links")
+    return frozenset(named or ())
+
+
+def name_refused_link_once(link_rel: str | None) -> bool:
+    """Whether a refusal naming the link *link_rel* is the first in this command."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    named = invocation_memo("cleanup-refused-links") if link_rel else None
+    if named is None:
+        return True
+    key = link_rel.rstrip("/")
+    first = key not in named
+    named[key] = True
+    return first
+
+
+def _followed_user_dir_link(stale_target: Path) -> bool:
+    """Whether a -g deployed path already known to be a link is a user-owned dir link.
+
+    Callers reach this only after their own lstat saw a link, so ordinary paths
+    pay no extra filesystem call.
+
+    Its APM files were removed through it like any followed link (#5578); the link
+    itself is the user's, so it stays and is never reported as a skipped file (B-LS2).
+    """
+    from apm_cli.utils.path_security import followed_user_link
+
+    try:
+        return stale_target.is_dir() and followed_user_link(stale_target)
+    except OSError:
+        return False
+
+
+def _tracks_below(rel: str, tracked) -> bool:
+    """Whether APM recorded a file below *rel* (a deployed directory, not a file)."""
+    prefix = rel.replace("\\", "/").rstrip("/") + "/"
+    return any(path.replace("\\", "/").startswith(prefix) for path in tracked)
+
+
+def _dir_link_outcome(
+    target: Path, rel: str, recorded_hashes, result: CleanupResult, diagnostics, dep_key: str
+) -> Callable[[], None] | None:
+    """The outcome of a stale path already known to be a link to a deployed directory."""
+    if _tracks_below(rel, recorded_hashes) or target.is_dir():
+        return _linked_outcome(target, rel, result, diagnostics, dep_key)
+    return None
+
+
+def _linked_outcome(
+    target: Path, rel: str, result: CleanupResult, diagnostics, dep_key: str
+) -> Callable[[], None]:
+    """A deployed directory now a link: -g follows a user-owned one, else it is refused.
+
+    The target is already known to be a link, so no extra filesystem call is paid
+    on ordinary paths (R198). A refusal leaves APM files behind: named once, failed.
+    """
+    if result.user_scope and _followed_user_dir_link(target):
+        return lambda: _release_followed_link(result, diagnostics, rel, dep_key)
+    return lambda: _refuse_linked_dir(result, diagnostics, rel, dep_key)
+
+
+def _refuse_linked_dir(result: CleanupResult, diagnostics, rel: str, dep_key: str) -> None:
+    """Fail a deployed directory replaced by a link APM does not remove through; name it once."""
+    key = rel.rstrip("/")
+    result.failed.append(rel)
+    if not name_refused_link_once(key):
+        return
+    diagnostics.warn(
+        f"Refusing to remove through a symlinked path component: {key}. "
+        "Replace the link with a real directory, or delete it, then retry.",
+        package=dep_key,
+    )
+
+
+def _release_followed_link(
+    result: CleanupResult, diagnostics, stale_path: str, dep_key: str
+) -> None:
+    """Keep the user's linked directory; it is named after its files' outcome is known."""
+    result.linked_out.append(stale_path)
+
+
+def _name_released_link_once(key: str) -> bool:
+    """Whether this command has not yet named the kept user-linked directory *key*."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    named = invocation_memo("cleanup-released-links")
+    if named is None:
+        return True
+    first = key not in named
+    named[key] = True
+    return first
+
+
+def _pinned_links_removed_through(result: CleanupResult) -> list[str]:
+    """HOME-relative user links below a harness root that a -g delete went through.
+
+    Read from the preflight pins already held for this command, so naming them
+    costs no filesystem call (R198); a harness root itself is never named.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.utils import path_security
+
+    pins = invocation_memo("preflight-link-pins") or {}
+    roots = set(path_security._USER_LINK_ROOTS.get() or ())
+    home = os.path.abspath(Path.home())
+    deleted = [os.path.abspath(target) for target in result.deleted_targets]
+    links = []
+    for link in pins:
+        if link in roots or not link.startswith(home + os.sep):
+            continue
+        if any(path.startswith(link + os.sep) for path in deleted):
+            links.append(os.path.relpath(link, home).replace(os.sep, "/"))
+    return links
+
+
+def _name_released_links(result: CleanupResult, diagnostics, dep_key: str) -> None:
+    """Name each kept user-linked directory once, unless a delete through it was refused.
+
+    A refused link is already named once (:func:`name_refused_link_once`) and nothing
+    went through it, so no "Kept" line contradicts that refusal (B-LS2).
+    """
+    refused = refused_link_names()
+    if result.user_scope:
+        result.linked_out.extend(_pinned_links_removed_through(result))
+    for stale_path in result.linked_out:
+        key = stale_path.rstrip("/")
+        if any(key == link or key.endswith(f"/{link}") or link.endswith(key) for link in refused):
+            result.failed.append(stale_path)
+            continue
+        result.released.append(stale_path)
+        if not _name_released_link_once(key):
+            continue
+        diagnostics.warn(
+            kept_note(
+                key,
+                "it is a link you own; APM removed only its own files through it",
+                KEPT_DELETE_MANUALLY,
+            ),
+            package=dep_key,
+        )
+
+
 def _keep_replaced_by_link(
     result: CleanupResult, diagnostics, stale_path: str, dep_key: str
 ) -> None:
-    """Keep a deployed file that was replaced by a managed symlink and name it."""
+    """Keep a deployed file that was replaced by a managed symlink and name it once."""
     result.skipped_user_edit.append(stale_path)
+    if not name_refused_link_once(stale_path):
+        return
     diagnostics.warn(
         (
             f"Skipped removing {stale_path}: the deployed file was "

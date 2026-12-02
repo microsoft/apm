@@ -301,3 +301,220 @@ def test_a_dangling_link_bootstrap_removes_the_created_file_not_the_link(
     assert os.readlink(workspace / "apm.yml") == "created.yml"
     assert not (workspace / "created.yml").exists()
     assert not journal.path.exists()
+
+
+_ROOT_MANIFEST = (
+    b"name: proj\nversion: 1.0.0\ndependencies:\n  apm:\n    - git.example.invalid/acme/market\n"
+)
+
+
+def _subdir_migration():
+    from apm_cli.marketplace.subdir_migration import SubdirMigration
+
+    return SubdirMigration(
+        old_key="git.example.invalid/acme/market",
+        subdir="packages/tool",
+        plugin="tool",
+        marketplace="mk",
+        locked_commit=None,
+    )
+
+
+def _live_update(workspace: Path):
+    from apm_cli.install.transaction import InstallTransaction
+
+    return InstallTransaction(
+        manifest_path=workspace / "apm.yml",
+        apm_modules_dir=workspace / "apm_modules",
+        validation=None,
+        logger=None,
+    )
+
+
+def test_a_migration_written_under_a_live_update_is_restored_after_a_kill(
+    workspace: Path,
+) -> None:
+    """#5676 review (G6, red at 9e507644: no record, apm.yml stayed migrated): the
+    migrating update's apm.yml write goes through the transaction's journal, so a kill
+    before the lock commits leaves a record the next entry replays."""
+    from apm_cli.marketplace.subdir_migration import rewrite_manifest
+
+    manifest = workspace / "apm.yml"
+    manifest.write_bytes(_ROOT_MANIFEST)
+    transaction = _live_update(workspace)
+    try:
+        rewrite_manifest(manifest, [_subdir_migration()])
+        assert b'path: "packages/tool"' in manifest.read_bytes()
+        # killed here: the lock never committed; the next entry replays the record
+        logger = MagicMock()
+        replay_abandoned_manifest(workspace, logger, manifest)
+        assert manifest.read_bytes() == _ROOT_MANIFEST
+        # The advice repeats the interrupted update, never a blank install (#5676).
+        message = logger.warning.call_args.args[0]
+        assert message.startswith("An interrupted 'apm update' never locked what it changed in")
+        assert "restored to its state before that update." in message
+        assert message.endswith("Run 'apm update' to apply it again.")
+        assert "apm install" not in message
+    finally:
+        transaction.rollback()
+    assert manifest.read_bytes() == _ROOT_MANIFEST
+
+
+def test_a_failed_migrating_update_rolls_back_through_a_linked_manifest(
+    workspace: Path, tmp_path: Path
+) -> None:
+    """#5676 review (R105, red at 9e507644: rollback replaced the link with a regular
+    file and the referent stayed migrated): the full rollback sequence keeps the link
+    and restores the file it names."""
+    from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.marketplace.subdir_migration import (
+        lock_bytes,
+        read_manifest_text,
+        restore_manifest,
+        rewrite_manifest,
+    )
+
+    referent = tmp_path / "dotfiles" / "apm.yml"
+    referent.parent.mkdir()
+    referent.write_bytes(_ROOT_MANIFEST)
+    manifest = workspace / "apm.yml"
+    manifest.unlink()
+    manifest.symlink_to(referent)
+    pointer = os.readlink(manifest)
+    original = read_manifest_text(manifest)
+    lock_before = lock_bytes(get_lockfile_path(workspace))
+    transaction = _live_update(workspace)
+
+    rewrite_manifest(manifest, [_subdir_migration()])
+    assert b'path: "packages/tool"' in referent.read_bytes()
+    transaction.rollback()  # the pipeline's rollback, then the update's own restore
+    restore_manifest(
+        manifest,
+        original,
+        lock_path=get_lockfile_path(workspace),
+        lock_before=lock_before,
+        new_keys=[_subdir_migration().new_key],
+    )
+
+    assert manifest.is_symlink() and os.readlink(manifest) == pointer
+    assert referent.read_bytes() == _ROOT_MANIFEST
+
+
+@pytest.mark.parametrize("abandon", ["interrupt", "lock-write-fails"])
+def test_a_migration_is_restored_when_the_update_lock_never_commits(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, abandon: str
+) -> None:
+    """#5676 review (transaction.py:485, red at 18e5e5e5: apm.yml kept the subdirectory
+    over the old root lock): after the transaction commits, an outer lockfile writer
+    that never commits (interrupt in post-pipeline reconciliation, or a failed final
+    lock write) restores apm.yml and settles its record."""
+    from apm_cli.deps.lockfile_write_authority import (
+        LockfileWriter,
+        lockfile_write_scope,
+        stage_lockfile,
+    )
+    from apm_cli.marketplace.subdir_migration import rewrite_manifest
+    from apm_cli.models.results import InstallResult
+
+    manifest, lock = workspace / "apm.yml", workspace / "apm.lock.yaml"
+    manifest.write_bytes(_ROOT_MANIFEST)
+    transaction = _live_update(workspace)
+
+    def refuse(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    with pytest.raises((KeyboardInterrupt, OSError)), monkeypatch.context() as patched:
+        with lockfile_write_scope(LockfileWriter.UPDATE):
+            rewrite_manifest(manifest, [_subdir_migration()])
+            assert b'path: "packages/tool"' in manifest.read_bytes()
+            stage_lockfile(lock, "lockfile_version: '1'\n")
+            transaction.commit(InstallResult())
+            if abandon == "interrupt":
+                raise KeyboardInterrupt  # during post-pipeline reconciliation
+            # the final lockfile rename fails
+            patched.setattr("apm_cli.utils.atomic_io.atomic_write_text", refuse)
+
+    assert manifest.read_bytes() == _ROOT_MANIFEST
+    assert not lock.exists()
+    replay_abandoned_manifest(workspace, MagicMock(), manifest)  # nothing left to replay
+    assert manifest.read_bytes() == _ROOT_MANIFEST
+
+
+def test_a_retried_update_recovers_the_killed_migration_before_reading_apm_yml(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5676 review (update.py:1364, red at 18e5e5e5: the retry parsed the migrated
+    manifest, so planning chose no migration over a restored root): `apm update`
+    replays the recovery owner before it parses apm.yml."""
+    from apm_cli.commands import update
+
+    manifest = workspace / "apm.yml"
+    killed = ManifestJournal(manifest, workspace, _ROOT_MANIFEST, [], command="update")
+    manifest.write_bytes(_ROOT_MANIFEST.replace(b"market\n", b"market/packages/tool\n"))
+    killed.seal()  # the update was killed here, before its lock committed
+    seen: list[bytes] = []
+
+    def parse(path):
+        seen.append(Path(path).read_bytes())
+        raise ValueError("stop after the parse")
+
+    monkeypatch.chdir(workspace)
+    monkeypatch.setattr("apm_cli.models.apm_package.APMPackage.from_apm_yml", parse)
+
+    with pytest.raises(SystemExit):
+        update._run_dep_update_locked(assume_yes=True, dry_run=False, verbose=False)
+
+    assert seen == [_ROOT_MANIFEST]
+    assert not killed.path.exists()
+
+
+def test_a_pin_written_after_the_migration_is_journaled_too(workspace: Path) -> None:
+    """#5676 review (update.py:1245, red at 5702aef4: the pin writer's bytes were not in
+    the record, so replay kept the migrated manifest as a user edit): one update that
+    migrates A and moves B's SHA pin is undone whole after a kill."""
+    from apm_cli.deps.revision_pins import RevisionPinUpdate, apply_revision_pin_updates
+    from apm_cli.marketplace.subdir_migration import rewrite_manifest
+
+    old, new = "a" * 40, "b" * 40
+    manifest = workspace / "apm.yml"
+    before = _ROOT_MANIFEST + f"    - org/pkg#{old}\n".encode()
+    manifest.write_bytes(before)
+    transaction = _live_update(workspace)
+    try:
+        rewrite_manifest(manifest, [_subdir_migration()])
+        apply_revision_pin_updates(
+            manifest, [RevisionPinUpdate("org/pkg", old, new, "v2.0.0", "org/pkg")]
+        )
+        assert new.encode() in manifest.read_bytes()
+        # killed here: the lock never committed; the next entry replays the record
+        logger = MagicMock()
+        replay_abandoned_manifest(workspace, logger, manifest)
+        assert manifest.read_bytes() == before
+        assert "was restored to its state before that update" in logger.warning.call_args.args[0]
+    finally:
+        transaction.rollback()
+
+
+def test_a_killed_update_s_advice_repeats_its_scope_and_packages(workspace: Path) -> None:
+    """#5676 review (transaction.py:435, red at 5702aef4: the advice was a bare
+    `apm update`): the record names the update's scope options and packages."""
+    from apm_cli.install.manifest_journal import journaled_command
+    from apm_cli.marketplace.subdir_migration import rewrite_manifest
+
+    manifest = workspace / "apm.yml"
+    manifest.write_bytes(_ROOT_MANIFEST)
+    with journaled_command("update", ["tool@mk"], ["--global"]):
+        transaction = _live_update(workspace)
+        try:
+            rewrite_manifest(manifest, [_subdir_migration()])
+            logger = MagicMock()
+            replay_abandoned_manifest(workspace, logger, manifest)
+        finally:
+            transaction.rollback()
+
+    assert manifest.read_bytes() == _ROOT_MANIFEST
+    message = logger.warning.call_args.args[0]
+    # The words as this platform's shell takes them: cmd/PowerShell quote "tool@mk".
+    command = f"apm update {shell_words(['--global', 'tool@mk'])}"
+    assert message.startswith(f"An interrupted '{command}' never locked"), message
+    assert message.endswith(f"Run '{command}' to apply it again."), message

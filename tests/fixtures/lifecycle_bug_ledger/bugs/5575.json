@@ -1,0 +1,21 @@
+{
+  "issue": 5575,
+  "fixed_in": "Unreleased",
+  "summary": "APM sent GHE.com (*.ghe.com) REST requests to https://<subdomain>.ghe.com/api/v3, an endpoint GitHub does not document; every GitHub-family API base now comes from one owner that returns https://api.<subdomain>.ghe.com, fails closed for non-tenant names, and keeps GHES on /api/v3.",
+  "failure_modes": [
+    "routing",
+    "auth"
+  ],
+  "properties": [
+    "routing.authorized_targets_only",
+    "auth.credentials_isolated"
+  ],
+  "regression_tests": [
+    "tests/unit/core/test_github_api_base_owner.py::test_github_api_base_per_host_kind",
+    "tests/unit/core/test_github_api_base_guard.py::test_no_inline_github_family_api_base_outside_the_owner",
+    "tests/unit/core/test_github_api_base_owner.py::test_ghe_cloud_requests_and_token_reach_only_the_tenant_hosts",
+    "tests/unit/core/test_github_api_base_owner.py::test_non_tenant_ghe_host_fails_closed_without_sending_a_token",
+    "tests/unit/core/test_github_api_base_owner.py::test_version_check_on_ghe_cloud_resolves_the_git_host_and_calls_its_api",
+    "tests/lifecycle/world/test_world.py::test_ghe_cloud_policy_is_read_through_the_api_subdomain"
+  ]
+}

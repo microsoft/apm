@@ -1,6 +1,6 @@
 """The stable journey catalogue: tests/lifecycle/journeys/index.yaml (refs #4110).
 
-The index names all 25 consumer, producer and enterprise journeys, their
+The index names all 27 consumer, producer and enterprise journeys, their
 steps and the output oracles (O1-O13, O8 split into O8a and O8b) and normalizers (N1-N7) they use. The
 release-acceptance skill and the journey runner both read it, so its ids,
 step numbers and oracle ids are pinned here.
@@ -31,10 +31,10 @@ _ROOT = Path(__file__).parents[2]
 INDEX = _ROOT / "tests" / "lifecycle" / "journeys" / "index.yaml"
 DOCS = _ROOT / "docs" / "src" / "content" / "docs"
 PERSONA_DIRS = ("consumer", "producer", "enterprise")
-_ID = re.compile(r"^(J0[1-9]|J1[0-5]|P0[1-4]|E0[1-6])$")
+_ID = re.compile(r"^(J0[1-9]|J1[0-5]|J2[67]|P0[1-4]|E0[1-6])$")
 _ORACLE_ID = re.compile(r"^O([1-9]|1[0-3])$")
 _NORMALIZER_ID = re.compile(r"^N[1-7]$")
-GOLDEN = frozenset({"J01", "J02", "J03", "J05", "J06", "J07", "P01", "E01"})
+GOLDEN = frozenset({"J01", "J02", "J03", "J05", "J06", "J07", "J26", "J27", "P01", "E01"})
 KINDS = frozenset({"apm", "shell", "edit", "manual"})
 _JOURNEY_KEYS = {"id", "persona", "title", "golden", "tier", "docs", "fixtures", "steps"}
 _STEP_KEYS = {"n", "cmd", "kind", "exit", "key_lines", "forbidden_lines", "files", "oracles"}
@@ -65,8 +65,8 @@ def check_index(index: dict, docs_root: Path = DOCS) -> list[str]:
         problems.append(f"normalizers must be exactly N1-N7, got {sorted(normalizers)}")
     journeys = index.get("journeys") or []
     ids = [journey.get("id") for journey in journeys]
-    if len(ids) != 25 or len(set(ids)) != 25:
-        problems.append(f"expected 25 unique journey ids, got {len(set(ids))} of {len(ids)}")
+    if len(ids) != 27 or len(set(ids)) != 27:
+        problems.append(f"expected 27 unique journey ids, got {len(set(ids))} of {len(ids)}")
     problems.extend(f"bad journey id {jid!r}" for jid in ids if not _ID.match(str(jid)))
     golden = {journey.get("id") for journey in journeys if journey.get("golden") is True}
     if golden != GOLDEN:
@@ -139,7 +139,7 @@ def test_index_matches_the_pinned_schema() -> None:
     ("mutation", "expected"),
     [
         (lambda idx: idx["journeys"][0].update(id="J16"), "bad journey id"),
-        (lambda idx: idx["journeys"][1].update(id=idx["journeys"][0]["id"]), "25 unique"),
+        (lambda idx: idx["journeys"][1].update(id=idx["journeys"][0]["id"]), "27 unique"),
         (lambda idx: idx["journeys"][0]["steps"].pop(0), "steps must number"),
         (lambda idx: idx["journeys"][0]["steps"][0].update(oracles=["O99"]), "undefined"),
         (lambda idx: idx["oracles"].pop("O13"), "exactly O1-O13"),

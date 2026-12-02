@@ -23,6 +23,7 @@ import re
 import stat
 import subprocess
 import threading
+import urllib.parse
 from pathlib import Path
 
 _COMMIT_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
@@ -233,6 +234,109 @@ class _Unverified(CommitNotReachableError):
     def __init__(self, message: str, git_error: Exception | None = None) -> None:
         super().__init__(message)
         self.git_error = git_error
+
+
+def _throttled_listing(
+    sha: str,
+    where: str,
+    url: str,
+    failure: subprocess.CalledProcessError,
+    env: dict[str, str] | None = None,
+) -> str | None:
+    """The D1(b) message when a GitHub listing failed on a rate limit (#5643).
+
+    A throttle git printed (``remote: ...``) is classified by the throttle
+    owner; a 403 whose body git hid is typed by one anonymous probe. Nothing
+    here ever sends a credential. The probe asks the URL git contacted: *url*
+    after the ``url.insteadOf`` rewrites of *env* (R160). ``None`` keeps the
+    generic unverifiable message.
+    """
+    from ..core.auth_outcome import hides_forbidden_body
+    from ..core.host_providers import classify_host_provider
+    from ..deps.github_rate_limit import (
+        ListingProbe,
+        is_rate_limited,
+        listing_throttle_error,
+        non_auth_failure_advice,
+        probe_listing_url,
+    )
+    from ..utils.git_env import effective_git_url
+
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname or ""
+    except ValueError:
+        return None
+    if parts.scheme != "https" or classify_host_provider(host).kind not in {
+        "github",
+        "ghe_cloud",
+        "ghes",
+    }:
+        return None
+    subject = f" while verifying that commit {sha} of {where} is reachable"
+    if is_rate_limited(failure):  # git printed the throttle text
+        return non_auth_failure_advice(failure, host, subject=subject)
+    if not hides_forbidden_body(failure):
+        return None
+    try:
+        effective = effective_git_url(url, env)
+    except Exception:  # an unreadable config never unlocks a credential
+        effective = None
+    probe = probe_listing_url(effective) if effective else ListingProbe.UNKNOWN
+    if probe is ListingProbe.CHALLENGE:
+        return None
+    # The server that refused: a url.insteadOf mirror is named, not the host it serves.
+    answered = urllib.parse.urlsplit(effective).netloc if effective else host
+    return non_auth_failure_advice(
+        listing_throttle_error(probe, answered), answered, subject=subject
+    )
+
+
+def _challenged_listing(
+    sha: str, where: str, url: str, failure: BaseException, env: dict[str, str] | None = None
+) -> str | None:
+    """The auth message when the origin asked for credentials and got none it accepted.
+
+    A 401 (or git's "could not read Username") is an auth condition, never a
+    network one (#5643 F-LF1); the classifier owner decides. ``None`` otherwise.
+    """
+    from ..core.auth_outcome import AuthOutcomeKind, classify_auth_outcome
+    from ..core.host_providers import classify_host_provider
+    from ..core.token_manager import credential_sources_hint
+    from ..utils.git_env import effective_git_url
+
+    try:
+        host = urllib.parse.urlsplit(url).hostname or ""
+    except ValueError:
+        return None
+    provider = classify_host_provider(host)
+    if classify_auth_outcome(host_kind=provider.kind, error=failure).kind is not (
+        AuthOutcomeKind.AUTH_REQUIRED
+    ):
+        return None
+    try:
+        effective = effective_git_url(url, env)
+    except Exception:  # an unreadable config names the declared host
+        effective = None
+    answered = (urllib.parse.urlsplit(effective).hostname if effective else None) or host
+    return (
+        f"Cannot verify that commit {sha} of {where} is reachable from a branch or tag: "
+        f"{answered} requires authentication and no credential was accepted. "
+        f"Provide a token for {answered} ({credential_sources_hint(provider.credential_purpose)}), "
+        "then re-run."
+    )
+
+
+def _unreachable_cause(
+    sha: str, where: str, url: str, failure: BaseException, env: dict[str, str] | None
+) -> str | None:
+    """A throttle is named first, then a challenge; ``None`` means a network failure."""
+    throttled = (
+        _throttled_listing(sha, where, url, failure, env)
+        if isinstance(failure, subprocess.CalledProcessError)
+        else None
+    )
+    return throttled or _challenged_listing(sha, where, url, failure, env)
 
 
 def _git_failure(listing, url: str) -> subprocess.CalledProcessError:
@@ -458,6 +562,14 @@ def _url_only_env(env) -> dict[str, str]:
     return scrubbed
 
 
+def _listed_this_run(downloader, dep_ref, commit: str) -> bool:
+    """Whether this run's commit-resolution listing of *dep_ref*'s origin named *commit*."""
+    from ..deps.git_reference_resolver import listed_origin_commits
+
+    protocol_pref = getattr(downloader, "_protocol_pref", None)
+    return commit.lower() in listed_origin_commits(dep_ref, protocol_pref)
+
+
 def admit_pinned_commit(downloader, dep_ref, sha: str | None, resolved=None) -> None:
     """Admit a dependency's commit before any cache, bare or clone fetch.
 
@@ -485,10 +597,29 @@ def admit_pinned_commit(downloader, dep_ref, sha: str | None, resolved=None) -> 
         return
     # A hex-like name may have been expanded by the hosting service's commits API,
     # which observes no Git destination: its commit is verified where Git fetches.
-    if fresh_tip and not hex_name:
+    # A tip this run's ref listing of the same origin named is fresh too, so one
+    # run lists one origin once (#5552).
+    if not sha and not fresh_tip:
+        # A commit this run cloned (no declared ref): list its origin once
+        # through the run's listing memo, in place of admission's own listing,
+        # so a file of the same repository resolved later lists nothing (#5552).
+        # A commit replayed from the lockfile never lists here.
+        _list_origin_once(downloader, dep_ref)
+    if not hex_name and (fresh_tip or _listed_this_run(downloader, dep_ref, commit)):
         _record_tip(downloader, dep_ref, commit)
         return
     _require_at_origin(downloader, dep_ref, commit.lower())
+
+
+def _list_origin_once(downloader, dep_ref) -> None:
+    """Fill the run's listing memo for *dep_ref*'s origin; a failure leaves it to admission."""
+    listing = getattr(getattr(downloader, "_refs", None), "memoized_remote_refs", None)
+    if listing is None:
+        return
+    try:
+        listing(dep_ref)
+    except Exception:
+        return
 
 
 def admit_fetch_ref(downloader, dep_ref, ref: str | None) -> str | None:
@@ -744,6 +875,33 @@ def admit_and_resolve(downloader, dep_ref):
     return resolved
 
 
+# The branch an unpinned Artifactory route serves: it has no Git HEAD to read (#5560).
+def _full_commit(sha) -> str | None:
+    if isinstance(sha, str) and len(sha) in (40, 64) and _COMMIT_RE.match(sha.lower()):
+        return sha.lower()
+    return None
+
+
+def _unresolved_commit(downloader, dep_ref, ref: str) -> CommitNotReachableError:
+    """D1: a ref that resolves to no commit is never fetched by name, nor locked."""
+    from ..deps.git_reference_resolver import throttle_repository_key
+
+    unresolved = getattr(downloader, "unresolved_commit_repositories", None)
+    remedy = (unresolved() if callable(unresolved) else {}).get(throttle_repository_key(dep_ref))
+    return CommitNotReachableError(
+        f"Could not resolve {ref!r} of {dep_ref} to a commit, so it cannot be locked: "
+        + (remedy or "check that the repository exists and is readable, or pin a commit")
+    )
+
+
+def by_name_route(downloader, dep_ref) -> bool:
+    """Whether *dep_ref* is served by an Artifactory route (fetched by name, no Git origin)."""
+    return dep_ref.is_artifactory() or bool(
+        downloader._parse_artifactory_base_url()
+        and downloader._should_use_artifactory_proxy(dep_ref)
+    )
+
+
 def admit_ref_commit(downloader, dep_ref, ref: str) -> tuple[str, str | None]:
     """Return ``(fetch_ref, resolved_commit)`` for a single-file dependency.
 
@@ -752,27 +910,31 @@ def admit_ref_commit(downloader, dep_ref, ref: str) -> tuple[str, str | None]:
     by ``git ls-remote`` over the dependency's own transport. An abbreviated
     commit resolves through the commits API and is then admitted as a pin.
 
-    An undeclared ref (the default branch), an Azure DevOps branch name
-    (resolved exactly by the items API) and an Artifactory route (no Git
-    origin) keep fetching by name.
+    An undeclared ref (the origin's default branch, ``HEAD``) and an Azure
+    DevOps branch or tag name are fetched by the commit they resolve to, so a
+    branch that moves before the fetch cannot install other bytes than the
+    recorded commit (#5583); one that resolves to no commit is refused, never
+    fetched by name (D1). An unpinned Artifactory route resolves through the same
+    owner and names its branch assumption when it cannot
+    (``GitReferenceResolver.unpinned_artifactory_ref``).
 
     Raises:
         CommitNotReachableError: The ref names no origin branch or tag, its
             commit is not admitted, or it cannot be resolved.
     """
+    from ..deps.github_rate_limit import CommitResolutionThrottledError
     from ..deps.tiered_ref_resolver import _ABBREVIATED_COMMIT_RE, _exact_ref_queries
 
     full = len(ref) in (40, 64) and bool(_COMMIT_RE.match(ref))
-    if (
-        not dep_ref.reference
-        or (dep_ref.is_azure_devops() and not full)
-        or dep_ref.is_artifactory()
-        or (
-            downloader._parse_artifactory_base_url()
-            and downloader._should_use_artifactory_proxy(dep_ref)
-        )
-    ):
+    if by_name_route(downloader, dep_ref):
+        if not dep_ref.reference:
+            return downloader._refs.unpinned_artifactory_ref(dep_ref)
         return ref, downloader._resolve_commit_sha_for_ref(dep_ref, ref)
+    if not dep_ref.reference or (dep_ref.is_azure_devops() and not full):
+        commit = _full_commit(downloader._resolve_commit_sha_for_ref(dep_ref, ref))
+        if commit is None:
+            raise _unresolved_commit(downloader, dep_ref, ref)
+        return commit, commit
     if full:
         _require_at_origin(downloader, dep_ref, ref.lower())
         return ref.lower(), ref.lower()
@@ -787,12 +949,33 @@ def admit_ref_commit(downloader, dep_ref, ref: str) -> tuple[str, str | None]:
         for query in _exact_ref_queries(ref):
             try:
                 sha = downloader._resolve_commit_sha_for_ref(dep_ref, query)
+            except CommitResolutionThrottledError:
+                raise
             except Exception:
                 sha = None
             if sha and len(sha) == 40 and _COMMIT_RE.match(sha):
                 _require_at_origin(downloader, dep_ref, sha.lower())
                 return sha.lower(), sha.lower()
         raise
+
+
+def fetched_at_commit(dep_ref, fetch_ref: str, resolved: str | None, fetched: str | None):
+    """The commit a fallback fetch installed: the resolved one, or what it observed.
+
+    A file fetched by name records the commit the fetch observed. A file
+    fetched at its resolved commit must have landed on that commit (#5583).
+
+    Raises:
+        RuntimeError: The fetch landed on another commit than the resolved one.
+    """
+    if not resolved or fetch_ref != resolved:
+        return fetched
+    if (fetched or "").lower() != resolved.lower():
+        raise RuntimeError(
+            f"Failed to download virtual package {dep_ref}: the fetch returned commit "
+            f"{fetched or 'unknown'}, not the resolved commit {resolved}"
+        )
+    return resolved.lower()
 
 
 class _NoSuchRef(CommitNotReachableError):
@@ -1030,9 +1213,14 @@ def require_reachable_commit(
             url, env=env, timeout=60, git_args=_safe_git_args(), memo=_attempt_listings()
         )
     except (subprocess.SubprocessError, OSError) as exc:
-        raise _Unverified(unverifiable, exc) from exc
+        raise _Unverified(
+            _unreachable_cause(sha, where, url, exc, env) or unverifiable, exc
+        ) from exc
     if listing.returncode != 0:
-        raise _Unverified(unverifiable, _git_failure(listing, url))
+        failure = _git_failure(listing, url)
+        raise _Unverified(
+            _unreachable_cause(sha, where, url, failure, env) or unverifiable, failure
+        )
     records = []
     for line in (listing.stdout or "").splitlines():
         tip, _, name = line.partition("\t")
@@ -1083,6 +1271,7 @@ def _reached_by_refs(
     """
     from ..utils.file_ops import robust_rmtree
     from ..utils.git_config_memo import invalidate as invalidate_git_config
+    from ..utils.git_credential_origin import run_moved_once
     from ..utils.git_env import get_git_executable, git_network_env, run_git_text
     from .cached_repo import cached_repo_env, cached_repo_is_trusted, inert_git_args
     from .git_cache import _safe_git_args, _sanitize_url
@@ -1118,21 +1307,34 @@ def _reached_by_refs(
                     stdin=subprocess.DEVNULL,
                     check=True,
                 )
-            run_git_text(
-                [*git, "config", "remote.origin.url", url],
-                capture_output=True,
-                env=child_env,
-                stdin=subprocess.DEVNULL,
-                check=True,
-            )
-            invalidate_git_config(repo)
-            run_git_text(
-                [*git, "fetch", "-q", "--filter=tree:0", "--prune", "origin", *_REACH_REFSPECS],
-                capture_output=True,
-                timeout=600,
-                env=child_env,
-                stdin=subprocess.DEVNULL,
-                check=True,
+
+            def _fetch(remote_url: str) -> dict[str, str]:
+                fetch_env = (
+                    child_env
+                    if remote_url == url
+                    else cached_repo_env(git_network_env(remote_url, env, git_dir=repo), repo)
+                )
+                run_git_text(
+                    [*git, "config", "remote.origin.url", remote_url],
+                    capture_output=True,
+                    env=fetch_env,
+                    stdin=subprocess.DEVNULL,
+                    check=True,
+                )
+                invalidate_git_config(repo)
+                run_git_text(
+                    [*git, "fetch", "-q", "--filter=tree:0", "--prune", "origin", *_REACH_REFSPECS],
+                    capture_output=True,
+                    timeout=600,
+                    env=fetch_env,
+                    stdin=subprocess.DEVNULL,
+                    check=True,
+                )
+                return fetch_env
+
+            # A credentialed move on the same host is fetched once at its new URL.
+            child_env = run_moved_once(
+                _fetch, url, lambda moved: git_network_env(moved, env, git_dir=repo)
             )
             _drop_promisor(git, child_env)
             invalidate_git_config(repo)
@@ -1148,8 +1350,11 @@ def _reached_by_refs(
                 stdin=subprocess.DEVNULL,
             )
     except (subprocess.SubprocessError, OSError) as exc:
+        # A reachability fetch git refused on a rate limit or a challenge is named
+        # like the listing.
         raise _Unverified(
-            f"Cannot verify that commit {sha} of {_sanitize_url(url)} is reachable from a "
+            _unreachable_cause(sha, _sanitize_url(url), url, exc, env)
+            or f"Cannot verify that commit {sha} of {_sanitize_url(url)} is reachable from a "
             "branch or tag: the first install of a pinned commit needs network access once. "
             "Re-run with network access, or pin a branch or tag instead.",
             exc,

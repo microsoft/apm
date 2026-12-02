@@ -160,7 +160,13 @@ def test_each_kept_reason_is_named_with_a_next_step(
     )
     assert refusal_tip({}) == (
         "Tip: the unrecorded files were removed again and apm.lock.yaml is unchanged. "
-        "Run 'apm install' to record what this install deployed in apm.lock.yaml "
-        "(without --frozen, keeping --root DIR or --global if specified), then commit "
+        "Run 'apm install --no-frozen' to record what this install deployed in apm.lock.yaml "
+        "(keeping --root DIR or --global if specified), then commit "
         "the deployed files and apm.lock.yaml."
     )
+
+
+@pytest.fixture(autouse=True)
+def _path_operation_deletes(monkeypatch):
+    """These cells patch Path.unlink/rmdir, as on Windows: no dir_fd, so no pinned deletes."""
+    monkeypatch.setattr("os.supports_dir_fd", set())

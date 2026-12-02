@@ -70,6 +70,9 @@ ENV_ALLOWLIST = (
     "APM_REPO",
     "APM_RESOLVE_PARALLEL",
     "APM_TEMP_DIR",
+    # Test seam (path_security._owner_uid): only adds -g link refusals; keyed so a
+    # run with it never replays a verdict recorded without it.
+    "APM_TEST_FOREIGN_OWNED",
     "APM_TIERED_RESOLVER",
     "APM_VERBOSE",
     "APPDATA",
@@ -119,6 +122,7 @@ ENV_ALLOWLIST = (
 ENV_NOT_VERDICT = (
     "APM_INSTALL_FAST_PATH",
     "APM_TEST_FAIL_LOCK_REPLACE",
+    "APM_TEST_FOREIGN_OWNED",
     "APM_TEST_LOCK_COMMIT",
     # CI detection for the record only: CI never hits or records (QL D2).
     "TF_BUILD",

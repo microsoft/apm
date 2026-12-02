@@ -93,8 +93,8 @@ _LOCK_MOVE_ASIDE = re.compile(rf"\bmove\b[^,;]*{_LOCK}[^,;]*\baside\b", re.I)
 _MOVE_ASIDE_ALLOWED = frozenset(
     {
         "claude-plugin-binding-moved",
+        "hook-shared-lockfile-unreadable",
         "lockfile-unreadable",
-        "lockfile-version-unsupported",
         "plugin-mcp-ownership-unknown",
     }
 )

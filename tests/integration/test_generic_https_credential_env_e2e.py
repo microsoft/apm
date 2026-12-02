@@ -31,7 +31,7 @@ from apm_cli.deps.github_downloader import GitHubPackageDownloader
 from apm_cli.deps.github_downloader_validation import _build_validation_attempts
 from apm_cli.install import validation
 from apm_cli.models.apm_package import DependencyReference
-from apm_cli.utils.git_env import git_network_env
+from apm_cli.utils.git_env import git_network_env, non_answering_askpass
 
 pytestmark = [pytest.mark.integration]
 
@@ -180,7 +180,7 @@ class TestHttpInsecureGenericHostEnv:
             "GIT_CONFIG_NOSYSTEM must be 1 for insecure HTTP"
         )
         # GIT_ASKPASS must be set to suppress credential helpers.
-        assert captured_env.get("GIT_ASKPASS") == "echo", (
+        assert captured_env.get("GIT_ASKPASS") == non_answering_askpass(), (
             "GIT_ASKPASS must be 'echo' for insecure HTTP"
         )
         helper_values = {

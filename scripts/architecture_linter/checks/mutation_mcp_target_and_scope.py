@@ -64,8 +64,9 @@ _MCP_SCOPE_OWNER = "src/apm_cli/integration/mcp_config_view.py"
 # LSP owns its own ``bundle:`` provenance namespace.
 _LSP_BUNDLE_OWNER = "src/apm_cli/install/lsp/integration.py"
 _EXECUTABLES_OWNER = "src/apm_cli/security/executables.py"
-# Uninstall only intersects with managed servers and never admits one.
-_MCP_RAW_VIEW_CONSUMER = "src/apm_cli/commands/uninstall/engine.py"
+# Uninstall only intersects with managed servers and never admits one; its one
+# post-removal plan (cleanup and the preflight both read it) derives the view.
+_MCP_RAW_VIEW_CONSUMER = "src/apm_cli/commands/uninstall/mcp_plan.py"
 _MCP_AUDIT_CONSUMER = "src/apm_cli/policy/ci_checks.py"
 # Audit's org-policy wrapper judges the MCP servers the audit view keeps.
 _MCP_POLICY_AUDIT = "src/apm_cli/policy/policy_checks.py"
@@ -78,6 +79,9 @@ _MCP_MODEL = "src/apm_cli/models/dependency/mcp.py"
 
 
 _MCP_OPENCODE = "src/apm_cli/adapters/client/opencode.py"
+
+
+_PACK_PLUGIN_MANIFEST = "src/apm_cli/core/plugin_manifest.py"
 
 
 _MCP_CONTAINER_CONSUMERS: tuple[str, ...] = (
@@ -947,12 +951,12 @@ def _mpl_runtime_variables(
 
 
 def _check_mcp_passthrough_denylist(provider: FactsProvider) -> Iterable[Violation]:
-    """MCP passthrough filtering must route through the base adapter denylist."""
+    """MCP passthrough filtering and merging must route through the model owner."""
     rule_id = "mutation_writes.mcp_passthrough_denylist"
     facts_by_path, failures = _read_required(
         provider,
         rule_id,
-        (_MCP_MODEL, _MCP_ADAPTER_BASE, _MCP_OPENCODE),
+        (_MCP_MODEL, _MCP_ADAPTER_BASE, _MCP_OPENCODE, _PACK_PLUGIN_MANIFEST),
     )
     findings: list[Violation] = list(failures)
     if failures:
@@ -962,11 +966,33 @@ def _check_mcp_passthrough_denylist(provider: FactsProvider) -> Iterable[Violati
         _require(
             _has_fixed(
                 facts_by_path[_MCP_ADAPTER_BASE],
-                "from ...models.dependency.mcp import _EXTRA_DENYLIST, TrustedEnvLiteral",
+                "from ...models.dependency.mcp import TrustedEnvLiteral, merge_passthrough_extra",
             ),
             rule_id,
             _MCP_ADAPTER_BASE,
-            "base adapter must import the canonical passthrough denylist",
+            "base adapter must import the canonical passthrough merge",
+        )
+    )
+    findings.extend(
+        _require(
+            _has_fixed(
+                facts_by_path[_MCP_ADAPTER_BASE],
+                'return merge_passthrough_extra(config, server_info.get("_extra"))',
+            ),
+            rule_id,
+            _MCP_ADAPTER_BASE,
+            "base adapter _merge_extra must delegate to the canonical passthrough merge",
+        )
+    )
+    findings.extend(
+        _require(
+            _has_fixed(
+                facts_by_path[_PACK_PLUGIN_MANIFEST],
+                "servers[dep.name] = merge_passthrough_extra(entry, dep.extra)",
+            ),
+            rule_id,
+            _PACK_PLUGIN_MANIFEST,
+            "pack must merge apm.yml MCP passthrough keys through the canonical merge (#5730)",
         )
     )
     findings.extend(
@@ -1000,6 +1026,20 @@ def _check_mcp_passthrough_denylist(provider: FactsProvider) -> Iterable[Violati
             rule_id,
             _MCP_MODEL,
             "MCP model must combine modeled fields and harness aliases",
+        )
+    )
+    findings.extend(
+        _require(
+            _has_fixed(
+                facts_by_path[_MCP_MODEL],
+                "            if k in _EXTRA_DENYLIST:\n"
+                "                continue\n"
+                "            if k not in config:\n"
+                "                config[k] = v",
+            ),
+            rule_id,
+            _MCP_MODEL,
+            "MCP model passthrough merge must skip denylisted keys and fill only absent ones",
         )
     )
     findings.extend(
@@ -1347,7 +1387,7 @@ RULES: tuple[Rule, ...] = (
         id="mutation_writes.mcp_passthrough_denylist",
         group=GROUP,
         guard_ids=("hooks-integrations-mcp-passthrough-denylist",),
-        description="MCP passthrough filtering must route through the base adapter denylist.",
+        description="MCP passthrough filtering and merging must route through the MCP model.",
         check=_check_mcp_passthrough_denylist,
     ),
     Rule(

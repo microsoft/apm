@@ -36,6 +36,7 @@
       "owner": "integration/mcp_integrator_install.py (_resolve_target_runtimes; mcp_dependency_runtimes narrows each dependency by its targets: for writes, claim pruning and --frozen claims)",
       "selectors": [
         "src/apm_cli/integration/mcp_integrator_install.py",
+        "src/apm_cli/integration/mcp_install_support.py",
         "src/apm_cli/integration/mcp_registry_hints.py",
         "src/apm_cli/install/mcp/entry_integration.py"
       ],
@@ -44,7 +45,7 @@
     {
       "id": "neutral-hook-contract",
       "decision": "Neutral hook source grammar, per-target native shape, shared-config APM-owned drift projection, ownership-sidecar comparison, and local-bundle hook ownership markers",
-      "owner": "hook_contract.py (HOOK_COMMAND_KEYS, parse_hook_source, _entries_to_ir), per-target renderers, hook_ownership.py (project_apm_owned_hook_entries, canonicalize_hook_sidecar, local_bundle_hook_source_marker); local bundle hooks register through HookIntegrator via install/local_bundle_hooks.py; Copilot hook file names come from integration/copilot_hook_paths.py (copilot_hook_target)",
+      "owner": "hook_contract.py (HOOK_COMMAND_KEYS, parse_hook_source, _entries_to_ir), per-target renderers, hook_ownership.py (project_apm_owned_hook_entries, canonicalize_hook_sidecar, local_bundle_hook_source_marker); which entries of a merged config two install scopes share belong to the other scope is integration/hook_shared_scope.py (other_scope_owner, #5595); local bundle hooks register through HookIntegrator via install/local_bundle_hooks.py; Copilot hook file names come from integration/copilot_hook_paths.py (copilot_hook_target); whether an install or update merge adopts an exact unrecorded twin (R135) is integration/hook_merge_keeps.py (name_merge_kept_entries; an edited entry a merge keeps, merge_edited_keeps), which names what it keeps only through hook_ownership.unrecorded_entry_notices; whose retirement candidate an unmarked entry is when another owner's record in its slot runs its deployed script is integration/hook_candidate_scope.py (runs_another_owners_script, R179); which owners' identical records each prove an entry is integration/hook_live_owners.py (live_hook_owners, proving_owners, R163b)",
       "selectors": [
         "src/apm_cli/hook_contract.py",
         "src/apm_cli/integration/hook_ir.py",
@@ -53,16 +54,31 @@
         "src/apm_cli/integration/hook_integrator.py",
         "src/apm_cli/integration/copilot_hook_paths.py",
         "src/apm_cli/integration/hook_ownership.py",
+        "src/apm_cli/integration/hook_config_io.py",
+        "src/apm_cli/integration/hook_config_ownership.py",
+        "src/apm_cli/integration/hook_exact_twin.py",
+        "src/apm_cli/integration/hook_merge_keeps.py",
+        "src/apm_cli/commands/uninstall/hook_keeps.py",
+        "src/apm_cli/integration/hook_live_owners.py",
+        "src/apm_cli/integration/hook_reserved_container.py",
+        "src/apm_cli/integration/hook_source_cleanup.py",
+        "src/apm_cli/integration/hook_shared_scope.py",
+        "src/apm_cli/integration/hook_candidate_scope.py",
         "src/apm_cli/install/local_bundle_hooks.py"
       ],
-      "guards": ["hooks-integrations-neutral-hook-contract"]
+      "guards": [
+        "contracts-tooling-hook-target-regular-read",
+        "hooks-integrations-neutral-hook-contract",
+        "hooks-integrations-sidecar-rebuild-owner"
+      ]
     },
     {
       "id": "plugin-root-hook-command-vocabulary",
-      "decision": "Plugin-root hook command vocabulary, parsing and contained source resolution",
+      "decision": "Plugin-root hook command vocabulary, parsing and contained source resolution, and which script a hook command runs (hook_script_operands.py)",
       "owner": "integration/hook_command_paths.py; integration/hook_source_selection.py (resolve_plugin_root_hook_script)",
       "selectors": [
         "src/apm_cli/integration/hook_command_paths.py",
+        "src/apm_cli/integration/hook_script_operands.py",
         "src/apm_cli/integration/hook_source_selection.py",
         "src/apm_cli/bundle/plugin_hooks.py"
       ],
@@ -91,8 +107,8 @@
     },
     {
       "id": "mcp-passthrough-denylist",
-      "decision": "MCP passthrough denylist and OpenCode enabled manifest intent",
-      "owner": "models/dependency/mcp.py (_EXTRA_DENYLIST, OpenCodeEnabled, opencode_enabled_value, opencode_enabled_matches)",
+      "decision": "MCP passthrough denylist and guarded passthrough merge (shared by install adapters and pack), and OpenCode enabled manifest intent",
+      "owner": "models/dependency/mcp.py (_EXTRA_DENYLIST, merge_passthrough_extra, OpenCodeEnabled, opencode_enabled_value, opencode_enabled_matches)",
       "selectors": [
         "src/apm_cli/models/dependency/mcp.py",
         "src/apm_cli/integration/mcp_integrator.py",
@@ -116,6 +132,13 @@
       "owner": "utils/json_config.py (write_json_config, detect_json_config_style, render_json_config)",
       "selectors": ["src/apm_cli/utils/json_config.py"],
       "guards": ["hooks-integrations-mcp-json-config-writer"]
+    },
+    {
+      "id": "mcp-server-table-shape",
+      "decision": "Whether an MCP config's server table is an object: a missing or null table holds no servers, and a non-object table (a list) is never coerced into entries, so it proves, removes and names nothing; the receipt cleanup proof, the profile proof, the retired-destination proofs and every adapter read share the rule (#5653)",
+      "owner": "core/conflict_detector.py (object_server_table, MCPConflictDetector.server_table)",
+      "selectors": ["src/apm_cli/core/conflict_detector.py"],
+      "guards": ["hooks-integrations-mcp-server-table-shape"]
     },
     {
       "id": "mcp-remote-shape-table",

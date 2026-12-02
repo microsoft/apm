@@ -193,12 +193,17 @@ def get_deploy_root(scope: InstallScope) -> Path:
     return Path.cwd()
 
 
+def is_user_workspace(workspace_root: Path) -> bool:
+    """Whether *workspace_root* is the user metadata workspace (``$APM_HOME``), even at HOME."""
+    return workspace_root.resolve() == get_apm_dir(InstallScope.USER).resolve()
+
+
 def get_workspace_deploy_root(workspace_root: Path) -> Path:
     """Return the live deployment root for an APM metadata workspace."""
-    workspace_root = workspace_root.resolve()
-    if workspace_root == get_apm_dir(InstallScope.USER).resolve():
+    resolved = workspace_root.resolve()
+    if resolved == get_apm_dir(InstallScope.USER).resolve():
         return get_deploy_root(InstallScope.USER).resolve()
-    return workspace_root
+    return resolved
 
 
 def get_apm_dir(scope: InstallScope) -> Path:
@@ -238,6 +243,25 @@ def scope_manifest_path(project_root: Path, *, user_scope: bool) -> Path:
     return manifest_file(manifest_root(project_root, user_scope=user_scope))
 
 
+def home_project_owns_root_local(scope: object) -> bool:
+    """Whether a user-scope command must leave ``~/.apm/`` primitives to a HOME project (#5646).
+
+    User scope reads its root-local primitives from ``$HOME/.apm/``. When HOME
+    is also a project root (``~/apm.yml`` beside it, distinct from the user
+    manifest), that directory is the project's ``.apm/``: its content belongs
+    to project scope only, so ``-g`` neither duplicates nor replaces it.
+    """
+    if not is_user_scope(scope):
+        return False
+    home = Path.home()
+    try:
+        if get_apm_home().resolve() == home.resolve():
+            return False  # ~/apm.yml is the user manifest itself
+        return manifest_file(home).is_file()
+    except (OSError, ValueError):
+        return False
+
+
 def is_user_scope_root(root: Path) -> bool:
     """Return whether *root* is the user-scope manifest directory (``$APM_HOME``).
 
@@ -245,9 +269,24 @@ def is_user_scope_root(root: Path) -> bool:
     facts (such as an org from a git remote) skip this root.
     """
     try:
-        return Path(root).resolve() == get_apm_home().resolve()
-    except (OSError, ValueError):
+        home = get_apm_home()
+    except ValueError:
         return False
+    from .invocation_memo import invocation_memo
+
+    # A classification, never a write decision: answered once per command per
+    # (root, APM_HOME) spelling (R-198u; uninstall -g asked it 11 times).
+    memo = invocation_memo("is-user-scope-root")
+    key = (os.fspath(root), os.fspath(home))
+    if memo is not None and key in memo:
+        return memo[key]
+    try:
+        verdict = Path(root).resolve() == home.resolve()
+    except (OSError, ValueError):
+        verdict = False
+    if memo is not None:
+        memo[key] = verdict
+    return verdict
 
 
 def policy_discovery_uses_git_remote(root: Path) -> bool:

@@ -33,7 +33,8 @@ from apm_cli.core.scope import manifest_file
 if TYPE_CHECKING:
     from ..core.auth import AuthContext, HostInfo
 
-from ..utils.github_host import default_host, is_azure_devops_hostname
+from ..core.host_providers import github_api_base
+from ..utils.github_host import InvalidGitHubHostError, default_host, is_azure_devops_hostname
 from ..utils.http_credentials import (
     CredentialScopedSession,
     RedirectRefusedError,
@@ -1228,6 +1229,8 @@ class MarketplaceBuilder:
             else:
                 try:
                     host_info = AuthResolver.classify_host(effective_host)
+                except InvalidGitHubHostError:
+                    raise
                 except Exception:
                     host_info = None
 
@@ -1300,10 +1303,8 @@ class MarketplaceBuilder:
 
                 def _rest_url(file_path: str) -> str:
                     """Build a Contents API URL for the resolved package path."""
-                    api_base = (host_info.api_base if host_info else None) or (
-                        "https://api.github.com"
-                        if effective_host == "github.com"
-                        else f"https://{effective_host}/api/v3"
+                    api_base = (host_info.api_base if host_info else None) or github_api_base(
+                        effective_host
                     )
                     return f"{api_base}/repos/{pkg.source_repo}/contents/{file_path}?ref={pkg.sha}"
 
@@ -1427,6 +1428,8 @@ class MarketplaceBuilder:
             if ctx.token:
                 logger.debug("Resolved GitHub token for metadata fetch (source=%s)", ctx.source)
                 return ctx.token
+        except InvalidGitHubHostError:
+            raise
         except Exception:
             logger.debug("Could not resolve GitHub token for metadata fetch", exc_info=True)
         return None

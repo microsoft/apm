@@ -106,6 +106,39 @@ def test_interrupt_at_the_commit_point_restores_deploys_and_discards_the_lock(
     world.assert_converges()
 
 
+@pytest.mark.parametrize("interrupt", ["SIGINT", "SIGTERM"])
+def test_interrupt_restores_a_symlinked_manifest_through_its_link(
+    tmp_path: Path, apm_binary_path: Path, interrupt: str
+) -> None:
+    """#5498: rollback restores the referent's bytes and keeps ``apm.yml`` a link to it."""
+    world = build_world(tmp_path, apm_binary_path)
+    manifest, shared = world.project / "apm.yml", world.project / "shared.yml"
+    manifest.rename(shared)
+    manifest.symlink_to("shared.yml")
+    delta = world.write_package("delta")
+    pre_bytes, link_text, resolved = shared.read_bytes(), os.readlink(manifest), manifest.resolve()
+    lock = world.lockfile_bytes()
+
+    process = _held_at_commit(
+        world, apm_binary_path, tmp_path / "held", "install", "--no-policy", delta
+    )
+    # Held before the lockfile commits, after the install wrote through the link.
+    assert world.lockfile_bytes() == lock
+    assert manifest.is_symlink() and os.readlink(manifest) == link_text
+    assert shared.read_bytes() != pre_bytes and b"delta" in shared.read_bytes()
+    os.killpg(process.pid, getattr(signal, interrupt))
+    output, _ = process.communicate(timeout=120)
+
+    assert process.returncode != 0, output
+    assert "interrupted" in output.lower(), output
+    assert manifest.is_symlink(), output
+    assert os.readlink(manifest) == link_text, output
+    assert manifest.resolve() == resolved, output
+    assert shared.read_bytes() == pre_bytes, output
+    assert world.lockfile_bytes() == lock, output
+    world.assert_user_file_intact()
+
+
 def _target_state(world: FaultWorld) -> list[ArtifactSnapshot]:
     return [world.snapshot(root) for root in _TARGET_ROOTS]
 

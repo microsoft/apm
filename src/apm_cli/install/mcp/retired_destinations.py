@@ -283,6 +283,7 @@ def preview_retired_mcp_moves(
     *,
     declared: Collection[Any] = (),
     target_runtimes: Collection[str] | None = None,
+    kept: Collection[str] = frozenset(),
 ) -> RetiredMcpPreview:
     """Preview what the next project install heals out of the retired files.
 
@@ -290,7 +291,8 @@ def preview_retired_mcp_moves(
     through :func:`split_mcp_claims`, applies the heal's own proof and splits
     the result with :func:`healable_names`, the install's own rule, given the
     *declared* MCP dependencies and the MCP *target_runtimes* the install
-    would select.
+    would select. *kept* names (root servers a named install retains, #5555)
+    never move, as in the install.
     """
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
     from apm_cli.integration.mcp_integrator import MCPIntegrator
@@ -331,6 +333,7 @@ def preview_retired_mcp_moves(
         provable,
         declared=set(MCPIntegrator.get_server_names(declared_deps)),
         copilot_claims=copilot_claims,
+        kept=kept,
     )
     preview = RetiredMcpPreview()
     for runtime, names in healable.items():
@@ -354,7 +357,7 @@ def _read_retired(
         return None
     try:
         raw = path.read_text(encoding="utf-8")
-        data = json.loads(raw)
+        data = json.loads(raw.removeprefix("\ufeff"))  # a BOM is valid input (#5596)
     except (OSError, UnicodeError, ValueError):
         _log.debug("Skipping unreadable retired MCP file %s", path, exc_info=True)
         return None
@@ -553,7 +556,11 @@ def moved_root_entry_fingerprints(
     path = Path(client.get_config_path())
     if has_symlink_component(project_root, path) or not path.is_file():
         return {}
-    servers = client.get_current_config().get(client.mcp_servers_key) or {}
+    from apm_cli.core.conflict_detector import object_server_table
+
+    servers = object_server_table(client.get_current_config(), client.mcp_servers_key)
+    if servers is None:
+        return {}  # a non-object server table proves nothing (#5653)
     proven: dict[str, str] = {}
     for name in sorted(names):
         stored = stored_configs.get(name)
@@ -649,7 +656,11 @@ def _settled_in_root_mcp_json(
     path = Path(client.get_config_path())
     if has_symlink_component(project_root, path) or not path.is_file():
         return set()
-    servers = client.get_current_config().get(client.mcp_servers_key) or {}
+    from apm_cli.core.conflict_detector import object_server_table
+
+    servers = object_server_table(client.get_current_config(), client.mcp_servers_key)
+    if servers is None:
+        return set()  # a non-object server table settles nothing (#5653)
     settled = set()
     for name, recorded in hashes.items():
         key = _native_config_key(client, name, stored_config=stored_configs.get(name))
@@ -667,22 +678,55 @@ def healable_names(
     *,
     declared: set[str],
     copilot_claims: set[str] | None,
+    kept: Collection[str] = frozenset(),
 ) -> dict[str, set[str]]:
     """Names whose retired entries may go once this install has settled.
 
     An entry moves only after Copilot owns its replacement in ``.mcp.json``;
     an entry no longer declared, or left behind because ``copilot`` is no
     longer selected, is simply stale. A declared name Copilot failed to write
-    keeps its old entry until a later install succeeds.
+    keeps its old entry until a later install succeeds. A *kept* name (a root
+    server a named install leaves as recorded, #5555) never moves.
     """
     return {
         runtime: {
             name
             for name in names
-            if copilot_claims is None or name not in declared or name in copilot_claims
+            if name not in kept
+            and (copilot_claims is None or name not in declared or name in copilot_claims)
         }
         for runtime, names in retired.items()
     }
+
+
+def heal_retired_claims(
+    retired: RetiredMcpClaims,
+    selection: tuple[set[str], set[str] | None, Collection[str]],
+    *,
+    stored_configs: dict[str, Any],
+    project_root: Path,
+    keep_signal_files: bool,
+    logger: Any,
+) -> dict[str, set[str]]:
+    """Heal the retired entries *selection* (declared, copilot claims, kept) allows; report.
+
+    Returns the names chosen for healing, which the caller restores claims around.
+    """
+    if not retired.names:
+        return {}
+    declared, copilot_claims, kept = selection
+    healable = healable_names(
+        retired.names, declared=declared, copilot_claims=copilot_claims, kept=kept
+    )
+    heal = heal_retired_project_mcp_destinations(
+        healable,
+        stored_configs=stored_configs,
+        native_hashes=retired.hashes,
+        project_root=project_root,
+        keep_signal_files=keep_signal_files,
+    )
+    report_retired_mcp_heal(heal, logger)
+    return healable
 
 
 def report_retired_mcp_heal(heal: RetiredMcpHeal, logger: Any) -> None:

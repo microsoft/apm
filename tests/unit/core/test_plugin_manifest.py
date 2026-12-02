@@ -630,6 +630,41 @@ class TestApmManagedMcpExcludedFromPack:
         for leaked in ("Authorization", "live-token", "secret-value", "MY_TOKEN"):
             assert leaked not in raw
 
+    @pytest.mark.parametrize(
+        "passthrough",
+        [
+            "      oauth:\n        clientId: abc\n        callbackPort: 3118\n"
+            "        clientSecret: s3cr3t-5730\n",
+            "      extra:\n        oauth:\n          clientId: abc\n          callbackPort: 3118\n"
+            "          clientSecret: s3cr3t-5730\n",
+        ],
+        ids=["bare", "explicit-extra"],
+    )
+    def test_root_manifest_passthrough_keys_ship_with_credentials_stripped(
+        self, tmp_path: Path, passthrough: str, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """#5730: dep.extra (bare or extra:) reaches the plugin; the sanitizer still runs."""
+        apm = tmp_path / "apm.yml"
+        _write(
+            apm,
+            "name: p\nversion: 1.0.0\ndescription: d\n"
+            "dependencies:\n  mcp:\n"
+            "    - name: example\n      registry: false\n      transport: http\n"
+            "      url: https://mcp.example.com/\n" + passthrough,
+        )
+        manifest = build_plugin_manifest(tmp_path, apm, "claude")
+
+        assert manifest["mcpServers"] == {
+            "example": {
+                "type": "http",
+                "url": "https://mcp.example.com/",
+                "oauth": {"clientId": "abc", "callbackPort": 3118},
+            }
+        }
+        printed = capsys.readouterr().out
+        assert "Secrets withheld" in printed and "clientSecret" in printed
+        assert "s3cr3t-5730" not in json.dumps(manifest)
+
     def test_root_manifest_server_targeted_away_from_claude_is_not_shipped(
         self, tmp_path: Path
     ) -> None:

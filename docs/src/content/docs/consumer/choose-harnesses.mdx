@@ -34,7 +34,9 @@ apm install --target claude
 ```
 
 APM picks targets in this order: `--target`, then `targets:` in `apm.yml`,
-then a saved default (`apm config set target claude`), then detection.
+then a saved default (`apm config set target claude`), then detection. When
+nothing is detected, `apm install` uses the targets `apm.lock.yaml` recorded and
+says so.
 
 :::caution[Replace `target:` with `targets:`]
 The singular `target:` key is deprecated. APM warns once per run and prints
@@ -46,7 +48,8 @@ the exact replacement, for example `Replace 'target: claude' with 'targets:
 
 With no `targets:`, APM looks for folders a harness already created
 (`.claude/`, `.cursor/`, `.codex/`, `.github/instructions/` and so on). A new
-repository has none, so `apm install` stops before writing anything:
+repository has none and no `apm.lock.yaml`, so `apm install` stops before
+writing anything:
 
 ```text frame="none"
 Error: No harness detected

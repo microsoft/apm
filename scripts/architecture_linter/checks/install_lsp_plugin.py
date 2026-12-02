@@ -451,6 +451,8 @@ def _trust_owner_closed_world(provider: FactsProvider) -> list[Violation]:
     return findings
 
 
+_TARGET_READ = "data = load_manifest(manifest_path)"
+_TARGET_READER = "read_manifest_target_declaration"
 _CONSUMER_MANIFEST_TOKENS: dict[str, tuple[str, ...]] = {
     _MANIFEST_IO: (
         "def reject_duplicate_manifest_keys(",
@@ -502,6 +504,19 @@ def check_consumer_manifest_rewrite(provider: FactsProvider) -> tuple[Violation,
             _CONSUMER_MANIFEST_TOKENS,
         )
     )
+    # Each branch (optional and strict) of the target-declaration read uses the owner (G2).
+    facts, failures = _facts_for(provider, _MANIFEST_TARGETS, GUARD_CONSUMER_MANIFEST_REWRITE)
+    reader = [d for d in getattr(facts, "definitions", ()) if d.name == _TARGET_READER]
+    body = _lines(facts)[reader[0].line - 1 : reader[0].end_line] if len(reader) == 1 else []
+    reads = sum(_TARGET_READ in line for line in body)
+    if not failures and reads < 2:
+        findings.append(
+            _summary(
+                GUARD_CONSUMER_MANIFEST_REWRITE,
+                _MANIFEST_TARGETS,
+                f"both branches of {_TARGET_READER} must use {_TARGET_READ} ({reads} found)",
+            )
+        )
     for path in _TARGET_REWRITE_PATHS:
         facts, failures = _facts_for(provider, path, GUARD_CONSUMER_MANIFEST_REWRITE)
         findings.extend(failures)

@@ -40,8 +40,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal
 
+from apm_cli.install import deploy_replay_state as _links
 from apm_cli.install import journal_modes as _modes
-from apm_cli.install.deploy_replay_state import _holds_apm_state
 from apm_cli.install.deploy_state import ABSENT as _ABSENT
 from apm_cli.install.deploy_state import entry_state as _entry
 from apm_cli.install.deploy_state import path_state as _state
@@ -65,6 +65,7 @@ _FORMAT = "apm-deploy-journal"
 _VERSION = 2  # 2 records modes (#5111); version 1 readers refuse it
 _KINDS = ("absent", "file", "dir", "symlink")
 _COPY_NAME = re.compile(r"[0-9]+")
+_CROSSES = "kept: a parent directory is a symbolic link"
 # APM-home metadata the journal may restore: deployment receipts, files only.
 _RECEIPT_KINDS = frozenset(_KINDS[:2])
 
@@ -78,6 +79,7 @@ class _Unit:
     copy: Path | None
     link: str | None
     absent_ancestors: tuple[Path, ...]
+    resolved: str | None = None  # where a -g write through a link landed (#5648)
 
 
 def _absent_ancestors(path: Path) -> tuple[Path, ...]:
@@ -124,7 +126,7 @@ class DeployJournal:
         self.store: Path | None = None
         # Names this journal in the config file records' first-touch digests (#5051).
         self.token = secrets.token_hex(16)
-        self._units: list[_Unit] = []
+        self._units, self._links = [], []  # every unit; the symlink ones (O(1) link lookup)
         self._recorded: dict[Path, int] = {}
         self._lock = threading.Lock()
 
@@ -158,19 +160,14 @@ class DeployJournal:
         _modes.append_held(self, self.store / _MANIFEST, json.dumps(line, sort_keys=True) + "\n")
 
     def _relative(self, path: Path) -> tuple[str, str]:
-        """``(base, path)``: *path* as POSIX under APM home or the deploy root.
+        """``(base, path)``: under APM home or the deploy root, else via a journaled link (#5578)."""
+        return _links.journal_relative(path, *self._bases(), self._links)
 
-        A path under neither is kept absolute, and replay refuses it.
-        """
-        root = self.root if self.root is not None else self.store_parent.parent
-        for base, directory in (("apm_home", self.store_parent.parent), ("root", root)):
-            for candidate, anchor in (
-                (path, directory),
-                (Path(os.path.realpath(path)), Path(os.path.realpath(directory))),
-            ):
-                with contextlib.suppress(ValueError):
-                    return base, candidate.relative_to(anchor).as_posix()
-        return "root", str(path)
+    def _bases(self) -> tuple[Path, Path]:
+        return (
+            self.store_parent.parent,
+            self.root if self.root is not None else self.store_parent.parent,
+        )
 
     def _persist(self, unit: _Unit, expected: str | None = None, size: int | None = None) -> None:
         """Write *unit* to the manifest before the install changes its path."""
@@ -183,7 +180,7 @@ class DeployJournal:
             "path": rel,
             "kind": unit.kind,
             "copy": unit.copy.name if unit.copy is not None else None,
-            "link": unit.link,
+            **_links.link_fields(self._links, unit, base, *self._bases()),
             # Only directories strictly inside the base; never the base itself.
             "ancestors": [
                 a for b, a in map(self._relative, unit.absent_ancestors) if b == base and a != "."
@@ -243,7 +240,8 @@ class DeployJournal:
                     unit = _Unit(path, "file", copy, None, ancestors)
             self._persist(unit, expected, size)
             self._recorded[path] = len(self._units)
-            self._units.append(unit)
+            self._units.append(_links.resolved_unit(unit, self.root))
+            self._links += self._units[-1:] if unit.kind == "symlink" else []
 
     def _unit_of(self, path: Path) -> tuple[int, str] | None:
         """``(unit index, path below the unit)`` of the unit that journals *path*."""
@@ -298,16 +296,15 @@ class DeployJournal:
         with self._lock:
             units = list(reversed(self._units))
         for unit in units:
-            if self._crosses_link(unit.path):
-                issues.append((unit.path, "kept: a parent directory is a symbolic link"))
+            kept = _links.repointed(unit) or (self._crosses_link(unit.path) and _CROSSES)
+            if kept:  # never written through a link re-pointed since the write (#5648)
+                issues.append((unit.path, kept))
                 continue
             try:
                 self._restore_unit(unit)
             except OSError as exc:
                 issues.append((unit.path, f"could not restore: {exc}"))
-        remove_empty_directories(
-            a for unit in units for a in unit.absent_ancestors if not self._crosses_link(a)
-        )
+        remove_empty_directories(_links.vacated_ancestors(units, self._crosses_link))
         if issues and self.store is not None:
             issues.append((self._retain(), "pre-install copies retained here for recovery"))
         else:
@@ -586,19 +583,21 @@ def _validate_unit(
     """
     if not isinstance(line, dict) or line.get("kind") not in _KINDS:
         raise _Unproven(store, "journal manifest holds a malformed unit")
-    if line.get("base") not in ("root", "apm_home"):
+    if line.get("base") not in ("root", "apm_home", "link"):
         raise _Unproven(store, "journal manifest holds a malformed unit")
     metadata = line["base"] == "apm_home"
     rel = line.get("path")
     try:
         path, ancestors = _unit_paths(line, store, bases, metadata=metadata)
-    except PathTraversalError:
-        raise _Unproven(rel, "journal path escapes the deploy root") from None
+    except PathTraversalError as exc:  # a re-pointed link is named as one (#5648)
+        reason = str(exc) if isinstance(exc, _links.LinkRepointed) else None
+        raise _Unproven(rel, reason or "journal path escapes the deploy root") from None
     kind = line["kind"]
     if metadata:
         _check_receipt(rel, path, kind)
     if kind == "symlink":
-        raise _Unproven(rel, "the deployment ledger cannot vouch for a symbolic link")
+        _links.settle_link(path, line, metadata)  # a -g link, unchanged: nothing to restore
+        raise _Unproven(rel, _links.unvouched_link_reason(path, metadata))
     if kind == "absent":
         if not metadata and (rel in ledger or any(k.startswith(f"{rel}/") for k in ledger)):
             raise _Unproven(rel, "the deployment ledger records a file the journal says was absent")
@@ -714,11 +713,16 @@ def _unit_paths(
         paths = [_inside(rest, bases.receipts) if rest else bases.receipts for rest in rests]
         if any(has_symlink_component(home, path) for path in paths):
             raise PathTraversalError("a deployment receipt path crosses a symbolic link")
+    elif line.get("base") == "link":
+        return _links.link_unit_target(line, bases.root, _inside), ()
     else:
-        paths = [_inside(rel, bases.root) for rel in rels]
+        inside = _links.link_inside(_inside) if line.get("kind") == "symlink" else _inside
+        paths = [inside(rel, bases.root) for rel in rels]
         # A link inside the root is another spelling of a path the ledger keys.
-        if any(has_symlink_component(bases.root, path) for path in paths):
+        last = paths[0].parent if line.get("kind") == "symlink" else paths[0]
+        if any(has_symlink_component(bases.root, path) for path in (last, *paths[1:])):
             raise PathTraversalError("a journal path crosses a symbolic link")
+        _links.require_same_resolution(line, paths[0], bases.root)
     for path in paths:
         if path == snapshots or snapshots in path.parents:
             raise PathTraversalError(f"journal path {path} names the journal stores")
@@ -805,7 +809,7 @@ def _decide(units: list[_Replay]) -> tuple[list[_Replay], list[tuple[str, str]]]
     kept: list[tuple[str, str]] = []
     for unit in units:
         try:
-            ours = _holds_apm_state(unit)
+            ours = _links._holds_apm_state(unit)
         except OSError:
             ours = False  # unreadable now: never destroy what cannot be inspected
         if not ours:
@@ -897,8 +901,10 @@ def _validated(
         try:
             unit = _validate_unit(line, store, bases, ledger, seals.get(index))
             events = {"": _pending(line), **seals.get(index, {})}
-        except _Unproven as exc:
-            issues.append(exc.issue)
+        except _links.LinkSettled:
+            continue
+        except _Unproven as exc:  # a link and the file through it: named once (I9)
+            issues += [exc.issue] if all(exc.issue[0] != i[0] for i in issues) else []
             continue
         except (TypeError, ValueError, AttributeError, KeyError):
             issues.append((str(store), "journal manifest holds a malformed unit"))

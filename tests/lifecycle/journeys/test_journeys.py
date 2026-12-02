@@ -34,9 +34,13 @@ Journey YAML schema (``schema: 1``)
           - {append: <path>, text: <text>}     # creates a missing file
           - {replace: <path>, old: <text>, new: <text>}
           - {serve: <owner/repo>, path: <file>, text: <text>}  # commit upstream
+          - {lockfile: apm.lock.yaml, apm_version: 99.0.0, top: {k: v},
+             dependencies: {k: v}, deployments: {k: v}}  # restamp / add fields to every row
           - {unreachable: <owner/repo>}  # that repo answers 503 ...
           - {reachable: <owner/repo>}    # ... until this edit or the journey's end
         cold_cache: true         # empty APM_CACHE_DIR before run (a fresh machine)
+        fresh_home: true         # empty APM_HOME before run: no receipts (a bot's runner)
+        promises: [P-COMPAT-..]  # catalog ids the step proves (tests/quality/promise-catalog.json)
         chdir: ../teammate       # after run the project is this directory ("cd")
         converged: true          # I2: the step starts converged, so it is a byte no-op
         drift: true              # a user edit of a deployed file is pending: I1 n/a
@@ -155,7 +159,8 @@ _JOURNEY_KEYS = {"schema", "id", "persona", "title", "docs", "steps"}
 _STEP_KEYS = {
     "n", "run", "exit", "edit", "cold_cache", "chdir", "converged", "drift", "git_clean",
     "files", "key_lines", "forbidden_lines", "docs", "help_docs", "remediate", "rerun",
-    "remediate_from", "note", "scope", "env", "file_lines", "diagnose",
+    "remediate_from", "note", "scope", "env", "file_lines", "diagnose", "fresh_home",
+    "promises",
 }  # fmt: skip
 # O8 is split (#4571): O8a remediation advice, O8b diagnostic advice.
 _O_IDS = frozenset({*(f"O{i}" for i in range(1, 14) if i != 8), "O8a", "O8b"})
@@ -245,10 +250,16 @@ def check_journey_file(path: Path, index: dict) -> list[str]:
     if numbers != [step["n"] for step in entry["steps"]]:
         problems.append(f"{jid}: steps {numbers} differ from the index's {len(entry['steps'])}")
     oracles = {spec["n"]: set(spec.get("oracles") or ()) for spec in entry["steps"]}
+    catalog = _promise_catalog()
     for step in data.get("steps") or []:
         unknown = set(step) - _STEP_KEYS
         if unknown:
             problems.append(f"{jid} step {step.get('n')}: unknown keys {sorted(unknown)}")
+        problems += [
+            f"{jid} step {step.get('n')}: promise {promise!r} is not in the promise catalog"
+            for promise in step.get("promises") or ()
+            if promise not in catalog
+        ]
         problems += [f"{jid} step {step.get('n')}: {p}" for p in _advice_problems(step, oracles)]
     for cell in data.get("known_cells") or []:
         if not re.fullmatch(r"#\d+", str(cell.get("tracking"))):
@@ -258,6 +269,11 @@ def check_journey_file(path: Path, index: dict) -> list[str]:
         if cell.get("step") not in numbers:
             problems.append(f"{jid}: known cell {cell.get('id')} names no step")
     return problems
+
+
+def _promise_catalog() -> frozenset[str]:
+    catalog = HERE.parents[1] / "quality" / "promise-catalog.json"
+    return frozenset(json.loads(catalog.read_text(encoding="utf-8"))["promises"])
 
 
 def _advice_problems(step: dict, oracles: Mapping[int, set[str]]) -> list[str]:
@@ -497,7 +513,13 @@ class JourneyRun:
             cache = Path(self.world.env["APM_CACHE_DIR"])
             remove_tree(cache)
             cache.mkdir(parents=True)
+        if step.get("fresh_home"):
+            remove_tree(self.world.apm_home)
+            self.world.apm_home.mkdir(parents=True)
         for edit in step.get("edit") or ():
+            if "lockfile" in edit:
+                _edit_lockfile(self.world.project / edit["lockfile"], edit)
+                continue
             if "serve" in edit:
                 self._serve(edit["serve"], edit["path"], _sub(edit["text"]), step["n"])
                 continue
@@ -682,6 +704,9 @@ class JourneyRun:
             mutating=mutating,
             read_only=not mutating and not writes,
             paired={"audit": paired.result.returncode} if paired else {},
+            paired_output=(
+                {"audit": paired.result.stdout + paired.result.stderr} if paired else {}
+            ),
         )
         check_cross_cutting(before, after, command.result, model, op)
         return command
@@ -1152,7 +1177,8 @@ class JourneyRun:
                     found.append(f"advice '{advice}' is not printed")
                 result = self._execute(advice, world).result
                 if result.returncode != 0:
-                    found.append(f"advice {advice!r} exited {result.returncode}")
+                    tail = "\n".join((result.stdout + result.stderr).strip().splitlines()[-6:])
+                    found.append(f"advice {advice!r} exited {result.returncode}:\n{tail}")
         return found
 
     def _o9(self, facts: _StepFacts) -> list[str]:
@@ -1389,6 +1415,24 @@ def _unreachable(services) -> set[str]:
 
 def _label(cell: Mapping) -> str:
     return f"{cell['id']} (tracking {cell['tracking']})"
+
+
+def _edit_lockfile(path: Path, edit: Mapping) -> None:
+    """Restamp a lockfile and add fields to it and to every row (a newer writer's file)."""
+    from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+
+    data = load_yaml(path)
+    assert isinstance(data, dict), path
+    if "apm_version" in edit:
+        assert "apm_version" in data, f"edit: {path.name} records no apm_version"
+        data["apm_version"] = str(edit["apm_version"])
+    data.update(edit.get("top") or {})
+    for section in ("dependencies", "deployments"):
+        rows = data.get(section) or []
+        assert rows or not edit.get(section), f"edit: {path.name} has no {section} rows"
+        for row in rows:
+            row.update(edit.get(section) or {})
+    dump_yaml(data, path)
 
 
 def _sub(text: str) -> str:

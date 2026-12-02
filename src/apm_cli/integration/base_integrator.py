@@ -20,6 +20,7 @@ from apm_cli.utils.console import _rich_warning
 from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
+    escapes_through_user_link,
     has_symlink_component,
 )
 from apm_cli.utils.paths import is_within, relative_to, stored_alias
@@ -146,39 +147,24 @@ class IntegrationResult:
 
 
 def _read_bytes_no_follow(path: Path) -> bytes:
-    """Read *path* with ``O_NOFOLLOW`` semantics where supported.
+    """Read *path* as a regular file, never through a final-component link.
 
-    On POSIX, opens the file with ``os.O_NOFOLLOW`` so the kernel
-    rejects the open atomically if the final path component is a
-    symlink. This closes the TOCTOU race between
-    ``Path.is_symlink()`` and ``Path.read_bytes()`` exploited by a
-    co-tenant who can swap files for symlinks.
-
-    On Windows (no ``O_NOFOLLOW``), falls back to a plain read; the
-    caller's upfront ``is_symlink()`` check plus ``ensure_path_within``
-    at the integrator call sites provide the containment guarantee.
+    Read through the one non-blocking opener (``path_security.open_regular_file``,
+    R122): a FIFO or device raises ``NotRegularFileError`` instead of blocking
+    (#5626), and a link swapped in after the caller's ``is_symlink()`` check is
+    refused atomically (``O_NOFOLLOW``; ``lstat`` first on Windows).
     """
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
-    nofollow = getattr(os, "O_NOFOLLOW", 0)
-    flags |= nofollow
+    from apm_cli.utils.path_security import open_regular_file
+
     try:
-        fd = os.open(str(path), flags)
+        with open_regular_file(path) as handle:
+            return handle.read()
     except OSError as exc:
         # ELOOP is the canonical errno for "O_NOFOLLOW refused to open
         # a symlink"; some Linux kernels return EMLINK or ELOOP-equivalent.
-        if nofollow and exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", -1)):
+        if exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", -1)):
             raise _SymlinkRaceError(exc.errno, f"Refused to follow symlink at {path}") from exc
         raise
-    try:
-        chunks: list[bytes] = []
-        while True:
-            chunk = os.read(fd, 65536)
-            if not chunk:
-                break
-            chunks.append(chunk)
-        return b"".join(chunks)
-    finally:
-        os.close(fd)
 
 
 def recovery_directory(entry: str, destination: Path, *, user_scope: bool) -> str:
@@ -1139,7 +1125,10 @@ class BaseIntegrator:
                 return False
             root = resolved_project_root or resolve_path(project_root)
             containment_target = target.parent if allow_final_symlink else target
-            if not is_within(resolve_path(containment_target), root):
+            resolved = resolve_path(containment_target)
+            if not is_within(resolved, root) and not escapes_through_user_link(
+                containment_target, resolved, root
+            ):
                 return False
         except (ValueError, OSError):
             return False
@@ -1330,6 +1319,7 @@ class BaseIntegrator:
         return buckets
 
     @staticmethod
+    @write_seam.pinning_deletes
     def cleanup_empty_parents(
         deleted_paths: list[Path],
         stop_at: Path,

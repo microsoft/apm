@@ -51,17 +51,26 @@ def _nested_entries() -> list[dict[str, Any]]:
 
 
 @pytest.mark.parametrize(
-    ("render", "timeout"),
-    list(zip(_NESTED_RENDERERS, [5, 5, 5000, 5], strict=True)),
+    ("render", "timeout", "matcher"),
+    list(
+        zip(
+            _NESTED_RENDERERS,
+            [5, 5, 5000, 5],
+            # Antigravity names the Bash tool run_command (#5551).
+            ["Bash", "Bash", "Bash", "run_command"],
+            strict=True,
+        )
+    ),
     ids=["claude", "codex", "gemini", "antigravity-nested"],
 )
 def test_nested_targets_preserve_binding_metadata_and_provenance(
-    render: Callable[[list], list], timeout: int
+    render: Callable[[list], list], timeout: int, matcher: str
 ) -> None:
     """Nested native groups keep metadata and existing binding provenance."""
     entries = _nested_entries()
     expected = copy.deepcopy(entries)
     expected[0]["hooks"][0]["timeout"] = timeout
+    expected[0]["matcher"] = matcher
 
     assert json.loads(json.dumps(render(entries))) == expected
 
@@ -120,3 +129,13 @@ def test_rendered_binding_handler_and_raw_output_are_independent_of_ir_and_sourc
         json.loads(json.dumps(_render_nested_document(document, timeout_milliseconds=False)))
         == source
     )
+
+
+def test_antigravity_legacy_keys_match_v0392_untranslated_matchers() -> None:
+    """Thread hook_native_formats.py:835: a run_.* entry v0.39.2 deployed keeps a key."""
+    from apm_cli.integration.hook_native_formats import _legacy_hook_entries
+
+    entry = {"matcher": "run_.*", "hooks": [{"type": "command", "command": "x"}]}
+
+    assert _legacy_hook_entries([entry], "antigravity", "PreToolUse") == [entry]
+    assert _legacy_hook_entries([entry], "antigravity", "SessionStart") == []

@@ -11,7 +11,7 @@ from typing import Any, ClassVar
 
 from ...core.command_logger import library_logger
 from ...core.remediation import MCP_ENV_VARS_UNRESOLVED
-from ...models.dependency.mcp import _EXTRA_DENYLIST, TrustedEnvLiteral
+from ...models.dependency.mcp import TrustedEnvLiteral, merge_passthrough_extra
 from ...utils.atomic_io import umask_file_mode
 from ...utils.json_config import json_config_text, write_json_config
 from ...utils.path_security import has_symlink_component, user_config_crosses_link
@@ -289,8 +289,15 @@ def warn_unreadable_config_once(logger, config_path: Path, exc: Exception) -> No
     logger.warning("Could not read %s: %s", config_path, exc)
 
 
+def symlinked_mcp_config_refusal(config_path: Path) -> str:
+    """The MCP link refusal, naming ``link -> target`` when the config itself is a link."""
+    from ...integration.hook_ownership import named_link
+
+    return _SYMLINKED_MCP_CONFIG.format(path=named_link(config_path, str(config_path)))
+
+
 def _warn_symlinked_mcp_config(config_path: Path) -> None:
-    library_logger().warning(_SYMLINKED_MCP_CONFIG.format(path=config_path), symbol="warning")
+    library_logger().warning(symlinked_mcp_config_refusal(config_path), symbol="warning")
 
 
 class MCPClientAdapter(ABC):
@@ -340,7 +347,8 @@ class MCPClientAdapter(ABC):
     def _merge_extra(config: dict, server_info: dict) -> dict:
         """Merge harness-specific ``_extra`` keys from server_info into config.
 
-        Two guards apply:
+        Two guards apply (see :func:`merge_passthrough_extra`, shared with
+        ``apm pack``):
 
         * Denylist (unconditional): a key naming a modeled MCP field -- or a
           harness alias of one (see ``_EXTRA_DENYLIST``) -- is dropped on EVERY
@@ -350,14 +358,7 @@ class MCPClientAdapter(ABC):
         * Shadow guard: a non-reserved key is appended only when absent, so it
           never overwrites a value the adapter set itself.
         """
-        extra = server_info.get("_extra")
-        if extra and isinstance(extra, dict):
-            for k, v in extra.items():
-                if k in _EXTRA_DENYLIST:
-                    continue
-                if k not in config:
-                    config[k] = v
-        return config
+        return merge_passthrough_extra(config, server_info.get("_extra"))
 
     # Whether this adapter's config path is user/global-scoped (e.g.
     # ``~/.copilot/``) rather than workspace-scoped (e.g. ``.vscode/``).
@@ -642,12 +643,14 @@ class MCPClientAdapter(ABC):
                     symbol="warning",
                 )
             return None
-        if not raw.strip():
+        if not raw.lstrip("\ufeff").strip():
             return {}
-        try:
-            config = json.loads(raw)
-        except json.JSONDecodeError:
-            config = None
+        from ...integration.user_config_reader import REFUSED, parse_mcp_json_or_warn
+
+        root = None if self.user_scope else self.project_root
+        config = parse_mcp_json_or_warn(raw, config_path, root)
+        if config is REFUSED:
+            return None
         if not isinstance(config, dict):
             library_logger().warning(
                 f"Could not parse {config_path} as a JSON object -- skipping config "
@@ -703,7 +706,7 @@ class MCPClientAdapter(ABC):
         through, a symbolic link is refused with ``OSError``.
         """
         if self._is_linked_project_config(config_path):
-            raise OSError(_SYMLINKED_MCP_CONFIG.format(path=config_path))
+            raise OSError(symlinked_mcp_config_refusal(config_path))
         trailing_newline = self.json_config_trailing_newline
         journal_config_write(
             config_path,

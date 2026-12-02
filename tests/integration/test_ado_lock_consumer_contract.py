@@ -167,14 +167,19 @@ def test_ado_lock_replay_drives_outdated_update_audit_and_convergence(
     assert "git tags" in outdated_output
     assert "unknown" not in outdated_output
 
+    # CEO ruling D1 (#5549): audit --ci never certifies a field it does not know,
+    # whatever wrote it; the JSON report fails and names it.
     before_update_audit = runner.run(
         _AUDIT_ARGS,
         scenario_id="ado-lock-audit-before-update",
         cwd=consumer.root,
         env=environment,
     )
-    _assert_success(before_update_audit)
-    _audit_payload(before_update_audit)
+    assert before_update_audit.returncode == 1, before_update_audit
+    refused = json.loads(before_update_audit.stdout)
+    assert refused["passed"] is False, refused
+    assert refused["summary"]["failed"] >= 1, refused
+    assert "dependencies[].future_ado_metadata" in json.dumps(refused), refused
 
     manifest = load_yaml(consumer.root / "apm.yml")
     manifest["dependencies"]["apm"][0]["ref"] = "^1.0.0"
@@ -195,6 +200,8 @@ def test_ado_lock_replay_drives_outdated_update_audit_and_convergence(
     assert updated_lock["resolved_ref"] == "v1.1.0"
     assert updated_lock["constraint"] == "^1.0.0"
     assert updated_lock["resolved_tag"] == "v1.1.0"
+    # The row's commit moved, so the unknown field that described it is dropped.
+    assert "future_ado_metadata" not in updated_lock, updated_lock
     assert (consumer.root / _SKILL_PATH).read_bytes() == _skill_document("version two").encode()
     after_update = ArtifactSnapshot.capture(consumer.root)
 

@@ -5,20 +5,24 @@ writes each active target's user-scope root context file:
   claude  -> ~/.claude/CLAUDE.md  (or $CLAUDE_CONFIG_DIR/CLAUDE.md)
   codex   -> ~/.codex/AGENTS.md  (or $CODEX_HOME/AGENTS.md)
   gemini  -> ~/.gemini/GEMINI.md
-  copilot -> ~/.copilot/AGENTS.md
-  vscode  -> ~/.copilot/AGENTS.md (same deploy root at user scope)
   cursor  -> ~/.cursor/AGENTS.md
   opencode -> ~/.config/opencode/AGENTS.md
+
+Copilot (compile_family ``vscode``) writes no user root: global instructions
+deploy natively to ~/.copilot/instructions/ and no supported reader loads
+~/.copilot/AGENTS.md. Its filename stays mapped only so explicit cleanup can
+retire a legacy generated copy (#5553).
 
 Files are ONLY written when:
 1. The target supports user scope (for_scope returns non-None)
 2. The target has a recognised compile_family with a root-file mapping
-3. Global instructions exist in the module tree
-4. The existing file either does not exist OR carries the generated marker
+3. The family has a user-scope root-context reader
+4. Global instructions exist in the module tree
+5. The existing file either does not exist OR carries the generated marker
 
 Hand-authored files (no marker) are left untouched. Claude omits individually
 verified native rules and protects edited generated roots. Explicit cleanup
-removes only an unchanged, fully redundant generated Claude root.
+removes only an unchanged, fully redundant generated Claude or Copilot root.
 """
 
 from __future__ import annotations
@@ -44,6 +48,43 @@ _ROOT_FILENAME: dict[str, str] = {
     "gemini": "GEMINI.md",
 }
 
+# Families whose user-scope readers load global instructions only from native
+# files (Copilot CLI and VS Code read ~/.copilot/copilot-instructions.md and
+# ~/.copilot/instructions/**, never ~/.copilot/AGENTS.md). A compiled root is
+# always redundant there: compile never writes it, and --clean retires an
+# unchanged generated legacy copy under the Claude root-ownership rules.
+_NATIVE_ONLY_USER_ROOT_FAMILIES = frozenset({"vscode"})
+
+# Copilot CLI also loads AGENTS.md from every directory this comma-separated
+# variable lists. When it lists the Copilot root, that root has a reader, so
+# cleanup keeps it (compile still never writes it: the same instructions are
+# already loaded from ~/.copilot/instructions/).
+# Ref: https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-custom-instructions
+COPILOT_CUSTOM_INSTRUCTIONS_DIRS = "COPILOT_CUSTOM_INSTRUCTIONS_DIRS"
+
+
+def _custom_instruction_dirs_list(deploy_root: Path) -> bool:
+    """Return whether COPILOT_CUSTOM_INSTRUCTIONS_DIRS lists *deploy_root*."""
+    import os
+
+    raw = os.environ.get(COPILOT_CUSTOM_INSTRUCTIONS_DIRS, "")
+    if not raw.strip():
+        return False
+    try:
+        root = deploy_root.resolve()
+    except (OSError, RuntimeError):
+        root = deploy_root
+    for entry in raw.split(","):
+        entry = entry.strip()
+        if not entry:
+            continue
+        try:
+            if Path(entry).expanduser().resolve() == root:
+                return True
+        except (OSError, RuntimeError):
+            continue
+    return False
+
 
 @dataclass(frozen=True)
 class UserRootCompileResult:
@@ -53,6 +94,20 @@ class UserRootCompileResult:
     path: Path | None
     status: str
     has_critical_security: bool = False
+
+
+def _contained_output_path(output_path: Path, deploy_root: Path) -> Path:
+    """*output_path* resolved inside *deploy_root*; a ``-g`` foreign link is refused too.
+
+    The logical path is judged, since the resolved one would hide a link above the
+    root (``~/.config`` above ``~/.config/opencode``), by the same owner as
+    every other ``-g`` write (#5578).
+    """
+    from ..utils.path_security import ensure_path_within, refuse_foreign_user_link
+
+    resolved = ensure_path_within(output_path, deploy_root)
+    refuse_foreign_user_link(output_path)
+    return resolved
 
 
 def _resolve_deploy_root(profile: TargetProfile) -> Path:
@@ -152,6 +207,80 @@ def discover_global_instructions(
     )
 
 
+def _special_root_refusals(
+    scoped_targets: list[TargetProfile | None], all_instructions: list, global_instructions: list
+) -> list[UserRootCompileResult]:
+    """Each selected root context file that is not a regular file (#5627).
+
+    Checked before any root is written or cleaned: one FIFO, socket, device or
+    directory at any selected root stops the whole compile, so a healthy
+    sibling root is never changed by a command that exits 1 (fail closed).
+    """
+    import stat
+
+    from .output_writer import special_file_refusal
+    from .root_context_protection import _user_display
+
+    refused: list[UserRootCompileResult] = []
+    for scoped in scoped_targets:
+        family = scoped.compile_family if scoped is not None else None
+        if scoped is None or family not in _ROOT_FILENAME:
+            continue
+        scoped_too = scoped.include_scoped_in_user_root_context
+        if not (all_instructions if scoped_too else global_instructions):
+            continue
+        path = _resolve_deploy_root(scoped) / _ROOT_FILENAME[family]
+        if (family == "claude" or family in _NATIVE_ONLY_USER_ROOT_FAMILIES) and path.is_symlink():
+            continue  # a linked root of these families is retained unread
+        try:
+            mode = path.stat().st_mode
+        except OSError:
+            continue
+        if not stat.S_ISREG(mode):
+            message = special_file_refusal(_user_display(path))
+            refused.append(UserRootCompileResult(scoped.name, path, f"error:{message}"))
+    return refused
+
+
+def _write_pending(
+    pending: list[tuple[int, str, Path, str]],
+    results: list[UserRootCompileResult],
+    log: _logging_module.Logger,
+) -> None:
+    """Write every pending root in one validated batch and record each outcome."""
+    from .output_writer import CompiledOutputPolicyError, CompiledOutputWriter
+
+    try:
+        verdict = CompiledOutputWriter().write_many(
+            {path: content for _, _, path, content in pending}
+        )
+    except CompiledOutputPolicyError:
+        for index, name, path, _ in pending:
+            results[index] = UserRootCompileResult(
+                name,
+                path,
+                "error:critical hidden characters in compiled output",
+                has_critical_security=True,
+            )
+    except OSError as exc:
+        log.warning("user_root_context: failed to write output batch: %s", exc)
+        for index, name, path, _ in pending:
+            results[index] = UserRootCompileResult(name, path, f"error:{exc}")
+    else:
+        for index, name, path, _ in pending:
+            findings = verdict.findings_by_file.get(str(path), [])
+            if findings:
+                log.warning(
+                    "user_root_context: %s contains %s hidden character(s) "
+                    "-- run 'apm audit --file %s' to inspect",
+                    path,
+                    len(findings),
+                    path,
+                )
+            log.debug("user_root_context: wrote %s", path)
+            results[index] = UserRootCompileResult(name, path, "written")
+
+
 def compile_user_root_contexts(
     targets: Iterable[TargetProfile],
     source_root: Path,
@@ -176,7 +305,7 @@ def compile_user_root_contexts(
             e.g. ``Path.home() / ".apm"``.
         dry_run: When True, no files are written or directories created.
             The returned status values reflect what *would* happen.
-        clean: Remove a redundant, unchanged generated Claude user root.
+        clean: Remove a redundant, unchanged generated Claude or Copilot user root.
         logger: Optional logger.  Falls back to ``logging.getLogger(__name__)``.
 
     Returns:
@@ -191,6 +320,7 @@ def compile_user_root_contexts(
         * ``"skipped-hand-authored"`` -- existing file has no APM marker
         * ``"skipped-native-rules"`` -- equivalent native rules cover all instructions
         * ``"skipped-redundant"`` -- existing redundant root requires explicit clean
+        * ``"skipped-env-reader"`` -- COPILOT_CUSTOM_INSTRUCTIONS_DIRS reads the root
         * ``"skipped-modified"`` / ``"skipped-symlink"`` -- protected existing root
         * ``"removed"`` / ``"would-remove"`` -- explicit redundant-root cleanup
         * ``"error:<msg>"``          -- OS error during read or write
@@ -198,10 +328,14 @@ def compile_user_root_contexts(
     import yaml
 
     from ..integration.instruction_integrator import InstructionIntegrator
-    from ..utils.path_security import PathTraversalError, ensure_path_within
+    from ..utils.path_security import PathTraversalError
     from .constants import AGENTS_MD_GENERATED_MARKER
     from .output_writer import CompiledOutputPolicyError, CompiledOutputWriter
-    from .root_context_protection import clean_redundant_user_root, protected_user_root_status
+    from .root_context_protection import (
+        clean_redundant_user_root,
+        protected_user_root_status,
+        read_compiled_root,
+    )
 
     log = logger or logging.getLogger(__name__)
 
@@ -220,9 +354,16 @@ def compile_user_root_contexts(
     global_instructions = [instr for instr in all_instructions if not instr.apply_to]
     integrator = InstructionIntegrator()
 
-    for target in targets:
+    # Each target resolves its user scope once; the preflight and the loop share it.
+    resolved = [(target, target.for_scope(user_scope=True)) for target in targets]
+    refused = _special_root_refusals(
+        [scoped for _, scoped in resolved], all_instructions, global_instructions
+    )
+    if refused:
+        return refused
+
+    for target, scoped in resolved:
         # Resolve to user scope; None == target does not support user scope
-        scoped = target.for_scope(user_scope=True)
         if scoped is None:
             log.debug("user_root_context: %s does not support user scope -- skipping", target.name)
             continue
@@ -251,20 +392,24 @@ def compile_user_root_contexts(
         root_filename = _ROOT_FILENAME[family]
         output_path = deploy_root / root_filename
         try:
-            resolved_output_path = ensure_path_within(output_path, deploy_root)
+            resolved_output_path = _contained_output_path(output_path, deploy_root)
         except PathTraversalError as exc:
-            log.warning("user_root_context: unsafe output path for %s: %s", scoped.name, exc)
+            # The error result names it to the user once (I9); this is a debug trace.
+            log.debug("user_root_context: unsafe output path for %s: %s", scoped.name, exc)
             results.append(
                 UserRootCompileResult(scoped.name, deploy_root / root_filename, f"error:{exc}")
             )
             continue
-        if family == "claude" and output_path.is_symlink():
+        native_only = family in _NATIVE_ONLY_USER_ROOT_FAMILIES
+        if (family == "claude" or native_only) and output_path.is_symlink():
             results.append(UserRootCompileResult(scoped.name, output_path, "skipped-symlink"))
             continue
         output_path = resolved_output_path
 
         unfiltered_instructions = target_instructions
-        if family == "claude":
+        if native_only:
+            target_instructions = []
+        elif family == "claude":
             try:
                 _, coverage_verdict = CompiledOutputWriter().prepare(
                     {output_path: _generate_content(unfiltered_instructions)}
@@ -303,7 +448,9 @@ def compile_user_root_contexts(
 
         if not target_instructions:
             status = "skipped-native-rules"
-            if output_path.exists():
+            if native_only and output_path.exists() and _custom_instruction_dirs_list(deploy_root):
+                status = "skipped-env-reader"
+            elif output_path.exists():
                 try:
                     status = clean_redundant_user_root(
                         output_path,
@@ -328,7 +475,7 @@ def compile_user_root_contexts(
         # -- overwrite protection --
         if output_path.exists():
             try:
-                existing = output_path.read_text(encoding="utf-8")
+                existing = read_compiled_root(output_path)
             except (OSError, UnicodeError) as exc:
                 log.warning("user_root_context: cannot read %s: %s", output_path, exc)
                 results.append(UserRootCompileResult(scoped.name, output_path, f"error:{exc}"))
@@ -365,34 +512,6 @@ def compile_user_root_contexts(
         pending.append((index, scoped.name, output_path, content))
 
     if pending:
-        try:
-            verdict = CompiledOutputWriter().write_many(
-                {path: content for _, _, path, content in pending}
-            )
-        except CompiledOutputPolicyError:
-            for index, name, path, _ in pending:
-                results[index] = UserRootCompileResult(
-                    name,
-                    path,
-                    "error:critical hidden characters in compiled output",
-                    has_critical_security=True,
-                )
-        except OSError as exc:
-            log.warning("user_root_context: failed to write output batch: %s", exc)
-            for index, name, path, _ in pending:
-                results[index] = UserRootCompileResult(name, path, f"error:{exc}")
-        else:
-            for index, name, path, _ in pending:
-                findings = verdict.findings_by_file.get(str(path), [])
-                if findings:
-                    log.warning(
-                        "user_root_context: %s contains %s hidden character(s) "
-                        "-- run 'apm audit --file %s' to inspect",
-                        path,
-                        len(findings),
-                        path,
-                    )
-                log.debug("user_root_context: wrote %s", path)
-                results[index] = UserRootCompileResult(name, path, "written")
+        _write_pending(pending, results, log)
 
     return results

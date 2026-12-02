@@ -32,6 +32,7 @@ from ..agent_plugins.constants import COM_MICROSOFT_APM_NAMESPACE
 from ..bundle.formats import BundleFormat
 from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED
 from .deployed_paths import log_bundle_deployed
+from .local_bundle_paths import home_relative_claims as _home_relative_claims
 
 if TYPE_CHECKING:
     from apm_cli.models.dependency.mcp import MCPDependency
@@ -40,7 +41,7 @@ if TYPE_CHECKING:
     from .local_bundle_pending import BundleRecordStage
 
 
-def install_local_bundle(
+def install_local_bundle(  # noqa: PLR0913
     *,
     bundle_info,
     bundle_arg: str,
@@ -57,6 +58,7 @@ def install_local_bundle(
     allow_executables: dict | None = None,
     create_config: bool = True,
     policy_fetch_result=None,
+    before_deploy=lambda: None,
 ) -> None:
     """Deploy a local bundle into project / user scope.
 
@@ -77,8 +79,7 @@ def install_local_bundle(
     )
     from ..integration.targets import resolve_targets
 
-    # Reject incompatible flags in one consolidated error, in dict insertion
-    # order (the CLI declaration order), not alphabetised -- M-cli-3.
+    # One consolidated error, in CLI declaration order (not alphabetised) -- M-cli-3.
     bad = [name for name, value in rejected_flags.items() if value]
     if bad:
         raise click.UsageError(
@@ -89,8 +90,7 @@ def install_local_bundle(
             "bundle .mcp.json metadata is handled separately."
         )
 
-    # ``verbose`` reaches the InstallLogger at construction (the CLI seam wires
-    # it in); logger.verbose_detail self-gates, so the handler never checks it.
+    # ``verbose`` reaches the InstallLogger at construction; the handler never checks it.
     del verbose
 
     scope = InstallScope.USER if global_ else InstallScope.PROJECT
@@ -172,6 +172,7 @@ def install_local_bundle(
             # tampered one before the executables gate offers to approve it (RA-035).
             # admit_bundle reuses this verdict.
             integrity_check(False)
+        _refuse_corrupt_bundle_hashes(global_, logger)
 
         from ..bundle.local_bundle import bundle_declares_mcp
 
@@ -274,10 +275,13 @@ def install_local_bundle(
             dry_run=dry_run,
             mcp_writes=(bundle_mcp_deps, [t.name for t in targets]),
         )
+        before_deploy()  # validated and admitted: only now may the scope re-check write
         result = deploy(dry_run=dry_run, logger=logger, create_config=create_config)
 
-        deployed = result.get("deployed_files", [])
-        deployed_hashes = result.get("deployed_file_hashes", {})
+        deployed, deployed_hashes = (
+            result.get("deployed_files", []),
+            result.get("deployed_file_hashes", {}),
+        )
         if global_:
             # The user lock resolves bundle claims against $HOME, as audit and
             # --frozen replay read them; absolute claims never resolve there.
@@ -515,6 +519,23 @@ def _migrate_legacy_skills(
             return _mig_result.failed
 
     return []
+
+
+def _refuse_corrupt_bundle_hashes(global_: bool, logger) -> None:
+    """A malformed recorded bundle hash refuses first (R140); v0.39.2 failed later."""
+    from ..core.deployment_ledger import DeploymentLedgerCodec
+    from ..core.deployment_state import MalformedBundleHashError
+    from ..deps.lockfile import LockFile, get_lockfile_path
+    from .errors import InstallFailureAlreadyRendered
+
+    lock_path = get_lockfile_path(_bundle_lock_root(global_))
+    try:
+        lockfile = LockFile.read(lock_path)
+        if lockfile is not None:
+            DeploymentLedgerCodec.local_bundle_paths(lockfile)
+    except MalformedBundleHashError as exc:
+        logger.error(exc.at(lock_path))
+        raise InstallFailureAlreadyRendered("corrupt local bundle hash") from None
 
 
 def _refuse_unproven_legacy(kept: list[str], logger, *, user_scope: bool) -> None:
@@ -764,27 +785,6 @@ def _require_legacy_bundle_mcp_format(bundle_format: str) -> None:
         )
     if bundle_format != BundleFormat.CLAUDE_PLUGIN.value:
         raise ValueError("Legacy MCP helpers require a Claude plugin bundle format")
-
-
-def _home_relative_claims(
-    deployed: list[str], hashes: dict[str, str], home: Path
-) -> tuple[list[str], dict[str, str]]:
-    """Encode user-scope bundle claims relative to the home deploy root."""
-    from ..utils.paths import portable_relpath
-
-    def _relative(path: str) -> str:
-        candidate = Path(path)
-        if not candidate.is_absolute():
-            return path
-        try:
-            candidate.resolve().relative_to(home.resolve())
-        except ValueError:
-            return path
-        return portable_relpath(candidate.resolve(), home.resolve())
-
-    return [_relative(path) for path in deployed], {
-        _relative(path): digest for path, digest in hashes.items()
-    }
 
 
 def _external_claim_targets(deployed: list[str], targets: Any) -> dict[str, str]:

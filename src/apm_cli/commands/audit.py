@@ -9,6 +9,7 @@ Exit codes:
     2 -- warnings only (no critical)
 """
 
+import contextlib
 import dataclasses
 import functools
 import os
@@ -523,6 +524,59 @@ def _report_passed(ci_result: "CIAuditResult", total: int) -> None:
     )
 
 
+def _ci_report_format(cfg: _AuditConfig) -> str:
+    """The format a CI report is written in: ``--format``, else the output file's extension."""
+    if cfg.output_path and cfg.output_format == "text":
+        from ..security.audit_report import detect_format_from_extension
+
+        return detect_format_from_extension(Path(cfg.output_path))
+    return cfg.output_format
+
+
+def _write_ci_report(cfg: _AuditConfig, output: str) -> None:
+    if cfg.output_path:
+        Path(cfg.output_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(cfg.output_path).write_text(output, encoding="utf-8")
+        cfg.logger.success(f"CI audit report written to {cfg.output_path}")
+    else:
+        click.echo(output)
+
+
+def _refuse_uncertifiable_fields(cfg: _AuditConfig) -> None:
+    """Exit 1 when the lockfile records fields this APM cannot certify (#5549, ruling D1).
+
+    A structured report still prints its document, one failed check naming
+    the fields, so stdout stays machine-readable; the verdict goes to stderr.
+    """
+    from ..deps.lockfile_generator import certification_refusal, refusal_exit
+
+    refused = certification_refusal(cfg.project_root, command="apm audit --ci")
+    if refused is None:
+        return
+    error, unknown = refused
+    report_format = _ci_report_format(cfg)
+    if report_format not in ("json", "sarif"):
+        raise refusal_exit(error) from error
+    import json as _json
+
+    from ..policy.models import CheckResult, CIAuditResult
+
+    ci_result = CIAuditResult(
+        checks=[
+            CheckResult(
+                name="lockfile-fields-certifiable",
+                passed=False,
+                message=str(error).split("\n", 1)[0],
+                details=list(unknown),
+            )
+        ]
+    )
+    payload = ci_result.to_sarif() if report_format == "sarif" else ci_result.to_json()
+    _write_ci_report(cfg, _json.dumps(payload, indent=2))
+    _render_ci_failures_to_stderr(ci_result)
+    sys.exit(1)
+
+
 def _render_ci_failures_to_stderr(ci_result: "CIAuditResult") -> None:
     """Name each failed check and its details on stderr (#4224).
 
@@ -761,6 +815,27 @@ def _echo_replay_summary(verbose: bool) -> None:
         )
 
 
+@contextlib.contextmanager
+def _json_error_envelope(output_format: str):
+    """In ``--format json`` an unexpected error is a JSON document on stdout, exit 1 (I6).
+
+    The top-level handler would print plain text with an empty stdout, which no
+    JSON consumer can parse. Click's own exits and usage errors pass through.
+    """
+    try:
+        yield
+    except (click.exceptions.Exit, click.ClickException, KeyboardInterrupt):
+        raise
+    except Exception as exc:
+        if output_format != "json":
+            raise
+        import json
+
+        error = {"code": type(exc).__name__, "message": printable_ascii_text(str(exc))}
+        click.echo(json.dumps({"ok": False, "errors": [error]}, indent=2))
+        sys.exit(1)
+
+
 def _audit_ci_gate(
     cfg: _AuditConfig,
     policy_source: str | None,
@@ -775,7 +850,7 @@ def _audit_ci_gate(
     and (optionally) org-policy checks, then emits a structured report
     and exits with 0 (clean) or 1 (violations).
     """
-    logger = cfg.logger
+    _refuse_uncertifiable_fields(cfg)
 
     from ..install.audit_replay import resolve_ci_audit_materialization
     from ..install.exec_gate import exec_policy_from_discovery
@@ -929,7 +1004,11 @@ def _audit_ci_gate(
                 lockfile = LockFile.read(lockfile_path)
             except UnsupportedLockfileVersionError:
                 lockfile = None  # the lockfile-exists check already failed with both remedies
-            if lockfile is not None:
+            # A lockfile the gate already failed (R140) is not read for drift.
+            lock_failed = any(
+                c.name == "lockfile-exists" and not c.passed for c in ci_result.checks
+            )
+            if lockfile is not None and not lock_failed:
                 if prepared_replay_error is not None:
                     drift_check = replay_failure_check(
                         "drift", prepared_replay_error, label="drift replay failed"
@@ -956,13 +1035,7 @@ def _audit_ci_gate(
             err=True,
         )
 
-    # Resolve effective format
-    effective_format = cfg.output_format
-    if cfg.output_path and effective_format == "text":
-        from ..security.audit_report import detect_format_from_extension
-
-        effective_format = detect_format_from_extension(Path(cfg.output_path))
-
+    effective_format = _ci_report_format(cfg)
     if effective_format in ("json", "sarif"):
         import json as _json
 
@@ -982,13 +1055,7 @@ def _audit_ci_gate(
                 payload["drift"] = render_drift_json(drift_findings)
             payload["policy"] = policy_report
 
-        output = _json.dumps(payload, indent=2)
-        if cfg.output_path:
-            Path(cfg.output_path).parent.mkdir(parents=True, exist_ok=True)
-            Path(cfg.output_path).write_text(output, encoding="utf-8")
-            logger.success(f"CI audit report written to {cfg.output_path}")
-        else:
-            click.echo(output)
+        _write_ci_report(cfg, _json.dumps(payload, indent=2))
         _render_ci_failures_to_stderr(ci_result)
     else:
         policy_report = _policy_enforcement_report(fetch_result)
@@ -1661,7 +1728,8 @@ def audit(  # noqa: PLR0913 -- Click handler
         0  Clean, info-only findings, or drift-only (advisory) in bare
            audit, or successful strip
         1  Critical findings detected, or --ci with violations
-           (including drift in --ci mode)
+           (including drift in --ci mode), or an unexpected error
+           (with --format json: a JSON error document on stdout)
         2  Warning-only findings (suspicious but not critical), or
            usage error (mutually exclusive flags)
         3  Configuration or infrastructure error (experimental feature
@@ -1684,11 +1752,17 @@ def audit(  # noqa: PLR0913 -- Click handler
         apm audit --external sarif --external-sarif r.sarif  # Any SARIF
     """
     project_root = Path.cwd()
+    from ..core.scope import is_user_workspace
+    from ..integration.targets import user_scope_link_policy
+
+    # A user-scope audit reads through the links -g writes through, as -g does (#5578).
+    ctx.with_resource(user_scope_link_policy(is_user_workspace(project_root)))
     if not file_path:
-        # Lockfile-backed audits must not certify a newer generator's lockfile.
+        # Lockfile-backed audits refuse a format this APM cannot read; --ci also
+        # refuses to certify fields a newer APM wrote that it does not know (#5549).
         from ..deps.lockfile_generator import require_current_cli
 
-        require_current_cli(project_root, command="apm audit")
+        require_current_cli(project_root, command="apm audit", readable=False)
     logger = CommandLogger("audit", verbose=verbose)
 
     cfg = _AuditConfig(
@@ -1725,7 +1799,8 @@ def audit(  # noqa: PLR0913 -- Click handler
                 "Run external scanners in bare 'apm audit' mode."
             )
 
-        _audit_ci_gate(cfg, policy_source, no_cache, no_policy, no_fail_fast, no_drift)
+        with _json_error_envelope(output_format):
+            _audit_ci_gate(cfg, policy_source, no_cache, no_policy, no_fail_fast, no_drift)
         return  # _audit_ci_gate calls sys.exit; return guards against fall-through
 
     # -- External scanners are an additive, opt-in content-scan source.
@@ -1752,15 +1827,16 @@ def audit(  # noqa: PLR0913 -- Click handler
     if not file_path:
         _reject_invalid_manifest(project_root, logger)
 
-    _audit_content_scan(
-        cfg,
-        package,
-        file_path,
-        strip,
-        dry_run,
-        no_drift,
-        external,
-        external_sarif,
-        external_llm,
-        external_args,
-    )
+    with _json_error_envelope(output_format):
+        _audit_content_scan(
+            cfg,
+            package,
+            file_path,
+            strip,
+            dry_run,
+            no_drift,
+            external,
+            external_sarif,
+            external_llm,
+            external_args,
+        )

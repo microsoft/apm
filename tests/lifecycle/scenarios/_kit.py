@@ -50,6 +50,8 @@ from tests.lifecycle.oracles import (
     Operation,
     check_cross_cutting,
     check_obligation,
+    newer_writer_problems,
+    newer_writer_says,
     operation_for,
     user_kept_cells,
 )
@@ -766,6 +768,7 @@ class Scenario:
         root that must be present and byte-unchanged across the step.
         *refusal* credits a declared refusal (``EXPECTED_REFUSALS``) instead.
         *says* lists patterns the output must match; they join the evidence.
+        On a model lock a newer APM stamped, the step must also say so once (#5549).
         Extra *fields* go to ``operation_for`` (``forbidden``, ``cells``, ...).
         """
         args = self._args(line)
@@ -787,10 +790,16 @@ class Scenario:
             self.expected_all.add(label)
         converged = self.model.converged and requested == self.model
         model = StepModel(requested, self.kinds, converged, cells, self.expected_seen)
+        newer = self.model.lock == "newer-generator"
         before = self.observe()
         result = self._drive(args, output_cells=bool(set(cells) & _OUTPUT_LAWS))
         after = self._detect_user_keeps(self.observe(), result, model, op)
         self._check_exit(args, result, allowed_exit, exit_cell)
+        if newer:
+            # #5549: the command ran on the newer lock and said so once, on stderr.
+            problems = newer_writer_problems(result, NEWER_LOCK_VERSION)
+            assert not problems, f"{' '.join(args)}: {problems}\n{result.stdout}\n{result.stderr}"
+            says = (*says, NEWER_LOCK_SAYS)
         check_cross_cutting(before, after, result, model, op)
         self._advance(op, args, requested, result)
         if self._reconciled(op, result) and not (known or exit_cell):
@@ -1133,48 +1142,19 @@ POLICY_REFUSALS = (
     "pair|SRC=mcp-registry|GATE=denied-dependency",
     "pair|SRC=inline-mcp|GATE=denied-dependency",
     # T-3: whatever the lockfile says, a deny refuses before anything is written,
-    # and so does a deployed set the user deleted (a lock older than this APM
-    # refuses first: NEWER_LOCK_REFUSALS).
-    *(f"pair|LOCK={lock}|GATE=denied-dependency" for lock in ("absent", "consistent", "stale")),
+    # and so does a deployed set the user deleted. A lock a newer APM stamped only
+    # warns (#5549), so the deny is what refuses it too.
+    *(
+        f"pair|LOCK={lock}|GATE=denied-dependency"
+        for lock in ("absent", "consistent", "stale", "newer-generator")
+    ),
     "pair|DEPLOYED=absent|GATE=denied-dependency",
 )
-# T-3 (#4097): a lockfile a newer APM wrote is refused by every command that
-# resolves, writes or packs it, before any other check (deps/lockfile_generator.py).
-NEWER_LOCK = ExpectedRefusal(
-    1,
-    # A command that resolves nothing new reaches the lock write before it refuses
-    # (install/helpers/plan_inputs.py); the oracle's unchanged state is the evidence.
-    r"apm\.lock\.yaml: it was written by APM \S+, newer than this APM",
-    "P-OWN-lockfile-generator-compatibility",
-    "deps/lockfile_generator.py: a newer generator's lock refuses every writer (M-SCOPE-LOCK)",
-)
-_NEWER_PARTNERS = (
-    "OP=pack",
-    *(f"SRC={src}" for src in ("git", "marketplace-git", "marketplace-local", "marketplace-file")),
-    *(f"SRC={src}" for src in ("pkg-registry", "inline-mcp", "native-plugin")),
-    *(f"PRIM={prim}" for prim in ("hook", "bin", "canvas")),
-    "SCOPE=project",
-)
-_NEWER_AFTER = (
-    *(f"DEPLOYED={state}" for state in ("absent", "edited", "unowned")),
-    *(f"GATE={gate}" for gate in ("allowed", "denied-executable", "denied-dependency")),
-    "GATE=revoked-after-deploy",
-    *(
-        f"TGT={shape}-{change}"
-        for shape in ("single", "multi")
-        for change in ("unchanged", "widened", "narrowed")
-    ),
-    "NET=offline",
-    *(f"{modifier}=on" for modifier in ("DRYRUN", "FORCE", "UPDATE", "NOPOLICY")),
-)
-NEWER_LOCK_REFUSALS = (
-    *(f"pair|{partner}|LOCK=newer-generator" for partner in _NEWER_PARTNERS),
-    *(f"pair|LOCK=newer-generator|{partner}" for partner in _NEWER_AFTER),
-    "T4|OP=pack|SCOPE=project|LOCK=newer-generator",
-    "pair|LOCK=newer-generator|HOSTID=bare-default",
-    "pair|LOCK=newer-generator|HOSTID=proxy-logical",
-    "pair|LOCK=newer-generator|HOSTID=qualified-host-port",
-)
+# T-3 (#4097, #5549): a lockfile a newer APM stamped in a format this APM reads
+# is no refusal. Every command runs with its normal outcome and says so once, on
+# stderr (deps/lockfile_generator.py); its pairs credit as successes.
+NEWER_LOCK_VERSION = "99.0.0"
+NEWER_LOCK_SAYS = newer_writer_says(NEWER_LOCK_VERSION)
 
 # A local bundle meets dependencies.deny by its own name and every package it
 # records, before any file is written (install/bundle_admission.py, #4646). The
@@ -1189,7 +1169,6 @@ BUNDLE_POLICY_BLOCK = ExpectedRefusal(
 
 EXPECTED_REFUSALS: Mapping[str, ExpectedRefusal] = {
     **dict.fromkeys(POLICY_REFUSALS, POLICY_BLOCK),
-    **dict.fromkeys(NEWER_LOCK_REFUSALS, NEWER_LOCK),
     "pair|LOCK=stale|FROZEN=on": ExpectedRefusal(
         1,
         r"--frozen: apm\.lock\.yaml is out of sync with apm\.yml\.",
@@ -1258,7 +1237,11 @@ EXPECTED_REFUSALS: Mapping[str, ExpectedRefusal] = {
         "claude_plugins/registrar.py: a plugin root APM did not deploy is never replaced",
     ),
     **dict.fromkeys(
-        ("pair|LOCK=stale|DEPLOYED=unowned", "pair|LOCK=absent|DEPLOYED=unowned"),
+        (
+            "pair|LOCK=stale|DEPLOYED=unowned",
+            "pair|LOCK=absent|DEPLOYED=unowned",
+            "pair|LOCK=newer-generator|DEPLOYED=unowned",
+        ),
         ExpectedRefusal(
             1,
             r"Installation refused: skill 'p-skill'",

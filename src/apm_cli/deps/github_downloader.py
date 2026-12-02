@@ -1,6 +1,5 @@
 """GitHub package downloader for APM dependencies."""
 
-import contextlib
 import logging
 import os
 import re
@@ -48,6 +47,7 @@ from ..utils.git_sparse import (
     sparse_checkout_active,
 )
 from ..utils.github_host import (
+    InvalidGitHubHostError,
     default_host,
     is_github_hostname,
 )
@@ -60,7 +60,7 @@ from .bare_cache import (
 )
 from .carried_license import carry_licenses, checked_license
 from .download_strategies import DownloadDelegate
-from .git_lazy import bind_git_name, git_command_error
+from .git_lazy import bind_git_name, close_repo, git_command_error
 from .git_remote_ops import (
     parse_ls_remote_output,
     semver_sort_key,
@@ -94,14 +94,8 @@ def _debug(message: str) -> None:
         print(f"[DEBUG] {redact_git_diagnostic(message)}", file=sys.stderr)
 
 
-def _close_repo(repo) -> None:
-    """Release GitPython handles so directories can be deleted on Windows."""
-    if repo is None:
-        return
-    with contextlib.suppress(Exception):
-        repo.git.clear_cache()
-    with contextlib.suppress(Exception):
-        repo.close()
+# Moved to git_lazy.close_repo; the name stays for importers and patch targets.
+_close_repo = close_repo
 
 
 def _rmtree(path) -> None:
@@ -859,12 +853,12 @@ class GitHubPackageDownloader:
         return self._refs.resolve(repo_ref)
 
     def _resolve_commit_sha_for_ref(self, dep_ref: DependencyReference, ref: str) -> str | None:
-        """Resolve a Git ref to its 40-char commit SHA via the cheap commits API.
-
-        Delegates to :class:`GitReferenceResolver`. Stub kept on the
-        downloader for backward compatibility with internal callers.
-        """
+        """Resolve *ref* via the commits API (delegates to :class:`GitReferenceResolver`)."""
         return self._refs.resolve_commit_sha_for_ref(dep_ref, ref)
+
+    def unresolved_commit_repositories(self):
+        """Repository -> remedy for commits this run could not resolve (#5552)."""
+        return self._refs.unresolved_commit_repositories()
 
     def download_raw_file(
         self,
@@ -1070,17 +1064,15 @@ class GitHubPackageDownloader:
                 f"Must end with one of: {', '.join(DependencyReference.VIRTUAL_FILE_EXTENSIONS)}"
             )
 
-        # Determine the ref to use
-        ref = dep_ref.reference or "main"
+        # No declared ref: the origin's default branch (HEAD), never a guessed name (#5560).
+        ref = dep_ref.reference or "HEAD"
 
-        # Resolve and admit the commit BEFORE the file download. A declared
-        # ref is fetched by its admitted commit, never by name, and the commit
+        # Resolve and admit the commit BEFORE the file download. A ref is
+        # fetched by its resolved commit, never by name (#5583), and the commit
         # is propagated into PackageInfo so the lockfile records it. A ref
         # that names no origin branch or tag, or an unreachable commit,
-        # raises CommitNotReachableError. An undeclared ref keeps the
-        # default-branch fallback and records the commit when the cheap
-        # commits API returns one.
-        from ..cache.commit_reachability import admit_ref_commit
+        # raises CommitNotReachableError.
+        from ..cache.commit_reachability import admit_ref_commit, fetched_at_commit
 
         fetch_ref, resolved_commit = admit_ref_commit(self, dep_ref, ref)
 
@@ -1109,7 +1101,9 @@ class GitHubPackageDownloader:
                 api_throttle,
             )
             file_content = fetched.content
-            resolved_commit = fetched.resolved_commit
+            resolved_commit = fetched_at_commit(
+                dep_ref, fetch_ref, resolved_commit, fetched.resolved_commit
+            )
 
         # Update progress - processing
         if progress_obj and progress_task_id is not None:
@@ -1204,6 +1198,7 @@ class GitHubPackageDownloader:
                 )
 
                 def _fetch(token: str | None, git_env: dict[str, str]) -> None:
+                    from ..utils.git_credential_origin import run_origin_moved_once
                     from ..utils.git_env import git_network_env
 
                     winning_url = anonymous_url
@@ -1240,11 +1235,11 @@ class GitHubPackageDownloader:
                                 output=remote_result.stdout,
                                 stderr=remote_result.stderr,
                             )
-                    fetch_result = run_git_text(
+                    fetch_result = run_origin_moved_once(
                         [get_git_executable(), "fetch", "origin", ref or "HEAD", "--depth=1"],
                         cwd=str(temp_clone_path),
                         env=git_env,
-                        capture_output=True,
+                        remote_url=winning_url,
                         timeout=120,
                     )
                     if fetch_result.returncode != 0:
@@ -1300,6 +1295,7 @@ class GitHubPackageDownloader:
                 )
                 env = self.auth_resolver.git_env_for_remote(generic_ctx, auth_url)
 
+            from ..utils.git_credential_origin import run_origin_moved_once
             from ..utils.git_env import init_git_remote_worktree
 
             env = init_git_remote_worktree(
@@ -1327,11 +1323,11 @@ class GitHubPackageDownloader:
             ]
 
             for step_name, cmd in checkout_steps:
-                result = run_git_text(
+                result = run_origin_moved_once(
                     cmd,
                     cwd=str(temp_clone_path),
                     env=env,
-                    capture_output=True,
+                    remote_url=auth_url,
                     timeout=120,
                 )
                 if result.returncode != 0:
@@ -1342,6 +1338,8 @@ class GitHubPackageDownloader:
                     return False
 
             return _repair(env)
+        except InvalidGitHubHostError:
+            raise
         except Exception as e:
             _debug(f"Sparse-checkout failed: {git_subprocess_error_text(e)}")
             return False

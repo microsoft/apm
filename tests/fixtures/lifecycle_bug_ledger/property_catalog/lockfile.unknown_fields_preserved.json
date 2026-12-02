@@ -1,0 +1,6 @@
+{
+  "id": "lockfile.unknown_fields_preserved",
+  "phase": 0,
+  "oracle_tier": "semantic",
+  "law": "A rewrite of a lockfile in a supported format keeps every field this APM does not know (top level, dependency rows, deployment rows) unless the row's content moved, and a newer writer only warns (#5549)."
+}

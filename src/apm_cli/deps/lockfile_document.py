@@ -58,6 +58,21 @@ def holds_document(current: str | None, plain: object, parsed_current: object = 
         return False
 
 
+def canonical_twin(existing: Any, *, user_scope: bool) -> dict[str, Any] | None:
+    """The document *existing* re-emits after load canonicalisation, or None.
+
+    A lockfile written before host normalisation (#5608) loads under the
+    canonical host; when re-emitting it equals the new document, the write is
+    a no-op that keeps the file's own bytes and older spelling.
+    """
+    if existing is None:
+        return None
+    try:
+        return copy.deepcopy(existing)._document(user_scope=user_scope)
+    except RecursionError:
+        return None
+
+
 def read_destination(
     text: str | None, staged: dict[str, Any] | None, *, parse: bool
 ) -> tuple[Any, dict[str, Any] | None]:

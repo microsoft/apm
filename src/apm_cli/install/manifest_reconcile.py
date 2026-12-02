@@ -9,9 +9,8 @@ prior install for OTHER targets must be PRESERVED rather than clobbered.
 Without this symmetry a multi-target deploy (e.g. the ``copilot`` target
 writing ``.github/`` + ``.agents/skills/`` files, then a later
 ``copilot-app`` install writing DB-URI rows) leaves the committed lockfile
-single-target: the surviving on-disk files become orphaned from the
-manifest and escape every manifest-driven audit gate -- deployed-files-
-present, content-integrity, and drift (issue #1716).
+single-target: the surviving files escape every manifest-driven audit
+gate -- deployed-files-present, content-integrity, and drift (#1716).
 
 Two manifest blocks need this reconciliation:
 
@@ -44,7 +43,7 @@ from .helpers.reconciliation_scope import (
 )
 from .presentation import surface_target_cleanup
 from .selected_cleanup import SelectedCleanupOutcome
-from .target_governance import install_governance, is_governed_by_install
+from .target_governance import install_governance, is_governed_by_install, own_hook_script_rows
 
 if TYPE_CHECKING:
     from apm_cli.core.command_logger import InstallLogger
@@ -133,14 +132,13 @@ def union_preserving(
     ``declared_targets`` is the consumer's legitimate target universe --
     apm.yml-declared canonical targets plus gated/dynamic target metadata
     that can be included without probing inactive roots -- independent of any
-    ``--target`` narrowing (see
-    ``phases.targets.declared_target_profiles``). When provided, a prior entry
-    that belongs to NEITHER this install's targets NOR any of those targets is
-    an inactive-target *ghost* (e.g. a dependency's
+    ``--target`` narrowing (see ``phases.targets.declared_target_profiles``).
+    When provided, a prior entry that belongs to NEITHER this install's targets
+    NOR any of those targets is an inactive-target *ghost* (e.g. a dependency's
     package-declared ``windsurf`` paths the consumer never activates) and is
     DROPPED -- it can never be written on disk, so re-preserving it fails
-    ``deployed-files-present`` forever on fresh checkouts (issue #2059). When
-    An entry matching no registered target pattern is indeterminate and is
+    ``deployed-files-present`` forever on fresh checkouts (issue #2059). An
+    entry matching no registered target pattern is indeterminate and is
     preserved. When ``declared_targets`` is ``None`` (auto-detect or
     ``--target``-only consumers -- no declared universe to check against), the
     legacy preserve-all behaviour is kept so a genuine multi-target deploy is
@@ -150,12 +148,11 @@ def union_preserving(
     target scope must match the supplied profiles. Omitted intent preserves
     the default trusted-run behavior without granting absence authority.
 
-    Unattributed historical rows require explicit ``intent.generic_governed_values``
-    or completed, source-backed skill evidence plus safe absence observations.
-    The latter retires only dependency metadata within the proven skill domain.
-    A path partition and saved hash cannot distinguish old project-local output
-    from imperative bundles. Local installation persists its concrete locators
-    instead of expanding this compatibility cleanup policy (#3179).
+    Unattributed historical rows need explicit ``intent.generic_governed_values``
+    or completed, source-backed skill evidence plus safe absence observations,
+    which retires only dependency metadata within the proven skill domain: a
+    path partition and saved hash cannot tell old project-local output from
+    imperative bundles (#3179).
     """
     from apm_cli.core.deployment_ledger import UNATTRIBUTED_TARGET, DeploymentLedgerCodec
     from apm_cli.core.deployment_state import (
@@ -224,6 +221,7 @@ def union_preserving(
         if record.locator.value not in prior_values:
             continue
         prior_records[key] = record
+    prior_records = own_hook_script_rows(prior_records, owner, attribution_profiles, intent)
     prior_record_values = {record.locator.value for record in prior_records.values()}
     for path in prior_files or ():
         if path in prior_record_values:
@@ -238,8 +236,7 @@ def union_preserving(
         prior_record_values.add(path)
     sweep = intent.generic_governed_values
     if sweep and prior_ledger is not None:
-        # Imperative bundle output is never re-produced by an install, so its
-        # absence from this run is not evidence that a generic row is stale.
+        # An install never re-produces imperative bundle output: absence is no staleness.
         sweep -= DeploymentLedgerCodec.local_bundle_scope(
             sweep, DeploymentLedgerCodec.local_bundle_values(prior_ledger)
         )
@@ -419,10 +416,8 @@ def reconcile_dropped_merge_hook_targets(
     set is a candidate drop; this function only computes WHICH names
     dropped -- exactly as :func:`reconcile_deployed_state` already does for
     file-based state -- and delegates ALL merge-hook JSON/sidecar mutation
-    to ``HookIntegrator.reconcile_dropped_targets``, the sole owner of that
-    state. Names that are not merge-hook targets at all (e.g. ``copilot``,
-    already correctly cleaned via the generic ``deployed_files``
-    reconciliation) are silently skipped by that owner.
+    to ``HookIntegrator.reconcile_dropped_targets``, its sole owner, which
+    skips names that are not merge-hook targets (e.g. ``copilot``).
     """
     if declared_targets is None:
         return {"files_removed": 0, "errors": 0}
@@ -458,6 +453,7 @@ def surviving_deployed_paths(
         DeploymentLedger,
         DeploymentReconciler,
     )
+    from apm_cli.install.target_governance import hook_script_dir
 
     ledger = DeploymentLedgerCodec.from_lockfile(lockfile)
     records_by_path = defaultdict(dict)
@@ -496,6 +492,7 @@ def surviving_deployed_paths(
                 ),
                 desired_owners=None,
                 authoritative_targets=owner not in failed_owners,
+                hook_script_dir=hook_script_dir(lockfile.dependencies[owner]),
             ),
             owner=owner,
             user_scope=user_scope,
@@ -541,16 +538,16 @@ def reconcile_deployed_block(  # noqa: PLR0913 -- deployed-state chokepoint wrap
     completed_reintegration: CompletedReintegration | None = None,
     retained_values: frozenset[str] = frozenset(),
     protected_values: frozenset[str] = frozenset(),
+    script_dir: str | None = None,
 ) -> tuple[list[str], dict[str, str]] | tuple[list[str], dict[str, str], DeploymentLedger]:
     """Reconcile one deployed-state block and safely remove dropped paths.
 
     When *apply_disk_deletion* is ``False`` (``apm lock`` / ``lockfile_only``)
-    the block is reconciled without touching the working tree: every path that
-    would otherwise be pruned is retained in the returned rows/hashes/ledger so
-    the lockfile keeps mirroring on-disk reality and the drop signal survives to
-    the next ``apm install``, which performs the physical prune through the
-    ``remove_stale_deployed_files`` chokepoint (issue #2296).
-    ``user_scope`` permits cleanup of registered user-root compatibility paths.
+    nothing on disk changes: every path that would be pruned stays in the
+    returned rows/hashes/ledger, so the next ``apm install`` prunes it through
+    ``remove_stale_deployed_files`` (#2296). ``user_scope`` permits cleanup of
+    registered user-root compatibility paths; *script_dir* names the owner's
+    hook-scripts directory (``target_governance.hook_script_dir``).
     """
     from apm_cli.core.deployment_state import DeploymentIntent
     from apm_cli.install.helpers.absence_observation import verified_absent_dependency_values
@@ -597,6 +594,7 @@ def reconcile_deployed_block(  # noqa: PLR0913 -- deployed-state chokepoint wrap
             generic_governed_values=generic_governed_values,
             completed_reintegration=completed_reintegration,
             verified_absent_values=verified_absent,
+            hook_script_dir=script_dir,
             retained_values=retained_values,
         ),
         project_root=project_root,
@@ -939,12 +937,14 @@ def reconcile_deployed_state(
         evidence=evidence,
         user_scope=user_scope,
     )
-    reconcile_dropped_merge_hook_targets(
+    stats = reconcile_dropped_merge_hook_targets(
         project_root,
         active_targets=active_targets,
         declared_targets=declared_targets,
         user_scope=user_scope,
     )
+    for refusal in stats.get("refusals", []):  # kept, named once (#5596)
+        diagnostics.warn(refusal)
     return changed
 
 
@@ -955,19 +955,20 @@ def reconcile_project_deployed_state(
     deploy_root: Path | None = None,
     lock_root: Path | None = None,
     user_scope: bool = False,
-    verbose: bool = False,
+    diagnostics: DiagnosticCollector,
 ) -> bool:
-    """Reconcile and persist a project's deployed state after a command."""
+    """Reconcile and persist a project's deployed state after a command.
+
+    It only records into *diagnostics*; the command renders them once (R3).
+    """
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
     from apm_cli.integration.targets import active_targets, active_targets_user_scope
-    from apm_cli.utils.diagnostics import DiagnosticCollector
 
     deploy_root = deploy_root or manifest_root
     lock_path = get_lockfile_path(lock_root or manifest_root)
     lockfile = LockFile.read(lock_path)
     if lockfile is None:
         return False
-    diagnostics = DiagnosticCollector(verbose=verbose)
     declared = declared_target_profiles(
         manifest_root,
         user_scope=user_scope,

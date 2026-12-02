@@ -10,6 +10,37 @@ from collections.abc import Iterable
 
 from ..models.apm_package import GitReferenceType, RemoteRef
 
+_DUMB_HTTP_REFUSAL = "is this a git repository?"
+
+
+def is_not_git_endpoint_error(text: str) -> bool:
+    """Whether a git failure says the server's ``info/refs`` was no ref listing (#5620)."""
+    return _DUMB_HTTP_REFUSAL in (text or "")
+
+
+def not_git_endpoint_message(
+    dependency: str, host: str, repo_url: str, *, empty_clone: bool = False
+) -> str:
+    """The named error for a Git host that answered without a ref listing (#5620).
+
+    An *empty_clone* may also be a repository without commits, so it says so.
+    """
+    if empty_clone:
+        what = (
+            f"{host} returned no commits for {repo_url} (empty repository or not a Git "
+            "endpoint): the repository is empty, or the server did not answer as a Git "
+            "smart-HTTP endpoint (for example an HTML login or proxy page)"
+        )
+    else:
+        what = (
+            f"{host} returned no Git refs for {repo_url}; the server did not answer as a "
+            "Git smart-HTTP endpoint (for example an HTML login or proxy page)"
+        )
+    return (
+        f"Could not resolve {dependency}: {what}. Check the repository URL and any "
+        f"proxy in front of {host}."
+    )
+
 
 class RemoteRefParseError(RuntimeError):
     """Raised when git ls-remote output cannot be safely interpreted."""
@@ -187,6 +218,45 @@ def exact_branch_or_tag_sha(records: Iterable[tuple[str, str]], ref: str, where:
             "of the origin. Use a branch, a tag, or a commit SHA reachable from one."
         )
     return next(iter(matches.values()))
+
+
+_FULL_COMMIT_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+# ``git ls-remote --symref <url> HEAD_LISTING_PATTERNS``: branches, tags and HEAD.
+HEAD_LISTING_PATTERNS = ("HEAD", "refs/heads/*", "refs/tags/*")
+
+
+class RefListing(list):
+    """Branch and tag refs of one listing, plus the default branch tip it named."""
+
+    def __init__(self, refs: Iterable[RemoteRef], default_branch_commit: str | None) -> None:
+        super().__init__(refs)
+        self.default_branch_commit = default_branch_commit
+
+
+def default_branch_commit(output: str) -> str | None:
+    """The tip of the branch ``HEAD`` names in ``git ls-remote --symref`` output.
+
+    ``None`` when ``HEAD`` is not a symref to a listed branch at the commit
+    ``HEAD`` itself is listed at (an empty or detached origin).
+    """
+    target = head = None
+    tips: dict[str, str] = {}
+    for line in output.splitlines():
+        left, sep, name = line.partition("\t")
+        if not sep:
+            continue
+        left, name = left.strip(), name.strip()
+        if name == "HEAD" and left.startswith("ref: "):
+            target = left[len("ref: ") :].strip()
+        elif name == "HEAD":
+            head = left.lower()
+        elif name.startswith("refs/heads/"):
+            tips[name] = left.lower()
+    if not target or not target.startswith("refs/heads/") or not head:
+        return None
+    if tips.get(target) != head or not _FULL_COMMIT_RE.match(head):
+        return None
+    return head
 
 
 def parse_ls_remote_output(output: str) -> list[RemoteRef]:

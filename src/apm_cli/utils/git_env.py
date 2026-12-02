@@ -24,15 +24,33 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol, overload
+from typing import Any, overload
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 from apm_cli.utils import executable_exclusion as _exclusion
 from apm_cli.utils import git_config_once as _config_once
+from apm_cli.utils.git_credential_origin import git_remote_refs as git_remote_refs
 from apm_cli.utils.path_security import filesystem_containment
 from apm_cli.utils.subprocess_env import external_process_env
+
+from .git_env_support import (
+    GitConfigEntry,
+    _append_git_config_entry,
+    _GitAuthFence,
+    _GitConfigSnapshot,
+    _GitProgress,
+    _has_scope_sensitive_network_config,
+    _is_credential_helper_key,
+    _is_http_extraheader_key,
+    _is_scope_sensitive_network_config,
+    _run_git_config,
+    _url_origin,
+    git_long_paths_args,  # noqa: F401
+    remove_no_answer_askpass,
+    without_askpass_noise,
+    write_no_answer_askpass,
+)
 
 # Module-level cached git executable path (successful resolutions only).
 _git_executable: str | None = None
@@ -89,6 +107,7 @@ _GIT_CHILD_TOKEN_ENV_PREFIXES = (
     "GITHUB_APM_PAT_",
 )
 _MANAGED_GIT_AUTH_INTENT_ENV = "APM_GIT_MANAGED_AUTH_INTENT"
+_NO_REDIRECTS = ("http.followRedirects", "false")  # a managed credential stays on its origin
 _AUTH_HEADER_RE = re.compile(r"(?im)(authorization:\s*)[^\r\n]+")
 _DIAGNOSTIC_GIT_URL_RE = re.compile(r"(?i)\b(?:https?|ssh|git)://[^\s'\"<>]+")
 _URL_USERINFO_RE = re.compile(r"(https?://)[^/@\s]+@")
@@ -221,33 +240,6 @@ class GitUrlRewriteProbeError(ValueError):
                 f"{_CONFIG_ORIGIN_COMMAND}; {_URL_REWRITE_INSPECTION}"
             )
         super().__init__(message)
-
-
-def _run_git_config(
-    command: Sequence[str],
-    *,
-    capture_output: bool,
-    check: bool,
-    cwd: str | None,
-    env: dict[str, str],
-    timeout: int,
-) -> subprocess.CompletedProcess[bytes]:
-    """Run config inspection independently from mocked network subprocesses."""
-    del capture_output, check
-    process = subprocess.Popen(
-        command,
-        cwd=cwd,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    try:
-        stdout, stderr = process.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.communicate()
-        raise
-    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
 _git_config_run = _run_git_config
@@ -494,6 +486,52 @@ def get_gh_executable() -> str:
     return _gh_executable
 
 
+_NO_ANSWER_ASKPASS: str | None = None
+_NO_ANSWER_LOCK = threading.Lock()
+
+
+def non_answering_askpass() -> str:
+    """Path of an askpass program that prints nothing and exits 1 (R177c).
+
+    A 401 is then never answered with prompt text as credentials, and git
+    fails with "could not read Username". Never empty: Windows drops an
+    empty variable and git would fall back to ``core.askPass``. The script is
+    a shell script (``.cmd`` on Windows), never ``sys.executable`` (the apm
+    binary under PyInstaller). It lives in one private (0700) directory per
+    process, outside every project and APM's durable state (no command, not
+    even a dry run, writes it there), verified before first use and removed
+    at exit. A script that vanishes fails closed: git cannot run it and asks
+    nothing.
+    """
+    global _NO_ANSWER_ASKPASS
+    with _NO_ANSWER_LOCK:
+        if _NO_ANSWER_ASKPASS is None:
+            import atexit
+            import tempfile
+
+            directory = tempfile.mkdtemp(prefix="apm-askpass-")
+            atexit.register(remove_no_answer_askpass, directory)
+            _NO_ANSWER_ASKPASS = write_no_answer_askpass(directory, fresh=True)
+        return _NO_ANSWER_ASKPASS
+
+
+def set_non_answering_prompts(env: dict[str, str]) -> None:
+    """No terminal prompt and no askpass answer, for git and for ssh, in *env*."""
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_ASKPASS"] = env["SSH_ASKPASS"] = non_answering_askpass()
+    env["SSH_ASKPASS_REQUIRE"] = "never"
+
+
+def offline_git_env(overrides: dict[str, object] | None = None) -> dict[str, str]:
+    """A local git child that may only read what is on disk: no transport, no lazy
+    fetch from a promisor remote, and no prompt answered (#5643 R185f)."""
+    env = git_subprocess_env(overrides)
+    set_non_answering_prompts(env)
+    env["GIT_ALLOW_PROTOCOL"] = "none"
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    return env
+
+
 def git_subprocess_env(overrides: dict[str, object] | None = None) -> dict[str, str]:
     """Return a sanitized environment dict for git subprocesses.
 
@@ -517,6 +555,14 @@ def git_subprocess_env(overrides: dict[str, object] | None = None) -> dict[str, 
         if key not in _STRIP_GIT_VARS
     }
     env["GIT_TRACE_REDACT"] = "1"
+    if "GIT_ASKPASS" in env or "SSH_ASKPASS" in env:
+        # Never an answering askpass ("echo", or one inherited): R177c. With no
+        # terminal prompt too: git falls back to /dev/tty if the askpass cannot run.
+        # APM's own askpass is left as it is, so an env that dropped GIT_ASKPASS on
+        # purpose (native helpers) does not get it back.
+        ours = non_answering_askpass()
+        if any(env.get(name, ours) != ours for name in ("GIT_ASKPASS", "SSH_ASKPASS")):
+            set_non_answering_prompts(env)
     return env
 
 
@@ -529,7 +575,7 @@ def redact_git_diagnostic(text: str) -> str:
     without_env = _SECRET_ENV_ASSIGNMENT_RE.sub(r"\1=***", without_headers)
     without_tokens = _BARE_PLATFORM_TOKEN_RE.sub("***", without_env)
     without_labelled = _LABELLED_SECRET_RE.sub(r"\1\2***", without_tokens)
-    return _SSH_KEY_PATH_RE.sub(r"\1'[REDACTED]'", without_labelled)
+    return without_askpass_noise(_SSH_KEY_PATH_RE.sub(r"\1'[REDACTED]'", without_labelled))
 
 
 def _redact_git_diagnostic_url(match: re.Match[str]) -> str:
@@ -581,22 +627,6 @@ def _is_valid_http_extraheader_value(value: str) -> bool:
         return False
     name, separator, _field_value = value.partition(":")
     return bool(separator and _HTTP_HEADER_NAME_RE.fullmatch(name))
-
-
-def _is_http_extraheader_key(key: str) -> bool:
-    """Return whether *key* is an unscoped or URL-scoped extraHeader."""
-    normalized = key.lower()
-    return normalized == "http.extraheader" or (
-        normalized.startswith("http.") and normalized.endswith(".extraheader")
-    )
-
-
-def _is_credential_helper_key(key: str) -> bool:
-    """Return whether *key* configures a native Git credential helper."""
-    normalized = key.lower()
-    return normalized == "credential.helper" or (
-        normalized.startswith("credential.") and normalized.endswith(".helper")
-    )
 
 
 def git_subprocess_error_text(exc: BaseException) -> str:
@@ -733,42 +763,6 @@ def git_line_ending_pin_args() -> tuple[str, ...]:
     materialized bytes match on every host.
     """
     return tuple(arg for key, value in _LINE_ENDING_PIN_ENTRIES for arg in ("-c", f"{key}={value}"))
-
-
-class _GitProgress(Protocol):
-    """Git progress callback consumed by the clone subprocess adapter."""
-
-    def new_message_handler(self) -> Callable[[str], None]:
-        """Return a callback that parses one Git progress line."""
-
-
-@dataclass(frozen=True)
-class GitConfigEntry:
-    """One flattened effective Git configuration entry."""
-
-    scope: str
-    key: str
-    value: str = field(repr=False)  # may carry an extraheader credential
-
-
-@dataclass(frozen=True)
-class _GitConfigSnapshot:
-    """Configuration facts validated for one Git child."""
-
-    entries: tuple[GitConfigEntry, ...] = field(repr=False)
-    rewrites: tuple[tuple[str, str], ...] = field(repr=False)
-    http_headers: tuple[GitConfigEntry, ...] = field(repr=False)
-
-
-@dataclass(frozen=True)
-class _GitAuthFence:
-    """Auth config selected by APM for one effective HTTP remote."""
-
-    remote_url: str
-    reset_headers: bool
-    suppress_helpers: bool
-    safe_headers: tuple[str, ...]
-    managed_header: str | None
 
 
 def _read_effective_git_config(
@@ -967,16 +961,6 @@ def git_url_has_authorization(
 ) -> bool:
     """Return whether flattened Git config sends an HTTP header to a URL."""
     return _has_applicable_http_authorization(remote_url, headers, env or {})
-
-
-def _url_origin(url: str) -> tuple[str, str, int | None]:
-    """Return a normalized HTTP(S) origin tuple."""
-    parsed = urlsplit(url)
-    scheme = parsed.scheme.lower()
-    port = parsed.port
-    if port is None:
-        port = {"http": 80, "https": 443}.get(scheme)
-    return scheme, (parsed.hostname or "").lower(), port
 
 
 def _url_contains_credentials(parsed: SplitResult) -> bool:
@@ -1193,8 +1177,15 @@ def validate_resolved_git_url_rewrite(
     if source_host and target_is_network and source_host != target_host:
         raise GitUrlRewriteError(
             "cross-host",
-            "Git remote must not rewrite to a different network host",
+            f"{_rewrite_source_label(remote_url, source_host)}: Git remote must not rewrite to "
+            f"a different network host ({target_host})",
         )
+
+
+def _rewrite_source_label(remote_url: str, host: str) -> str:
+    """``host/owner/repo`` of a remote URL, without userinfo, query or ``.git``."""
+    path = urlsplit(remote_url).path.strip("/").removesuffix(".git")
+    return f"{host}/{path}" if path else host
 
 
 def _validated_git_url_rewrite_policy(
@@ -1307,17 +1298,6 @@ def set_git_authorization_header(
     env[_MANAGED_GIT_AUTH_INTENT_ENV] = "1"
 
 
-def _append_git_config_entry(env: dict[str, str], key: str, value: str) -> None:
-    """Append one process-scoped Git config entry."""
-    try:
-        count = max(0, int(env.get("GIT_CONFIG_COUNT", "0") or "0"))
-    except ValueError:
-        count = 0
-    env["GIT_CONFIG_COUNT"] = str(count + 1)
-    env[f"GIT_CONFIG_KEY_{count}"] = key
-    env[f"GIT_CONFIG_VALUE_{count}"] = value
-
-
 def _append_parent_git_config(
     env: dict[str, str],
     *,
@@ -1373,20 +1353,15 @@ def _materialize_git_config_snapshot(
         if key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")):
             env.pop(key, None)
 
-    header_key = (
-        f"http.{_http_config_scope(auth_fence.remote_url)}.extraheader"
-        if auth_fence is not None
-        else None
-    )
+    scope = _http_config_scope(auth_fence.remote_url) if auth_fence is not None else None
+    header_key = f"http.{scope}.extraheader" if scope is not None else None
     pinned = (git_symlink_pin_entry(), *git_line_ending_pin_entries())
     pinned_keys = {key for key, _value in pinned}
     retained: list[tuple[str, str]] = []
     for entry in snapshot.entries:
         normalized = entry.key.lower()
         if normalized in pinned_keys:
-            # Replaced by the pins below: every host writes link text that
-            # the Git-object link resolver can replace (#3457), and inherited
-            # host line-ending values must not change package bytes (#3270).
+            # Replaced by the pins below: link text (#3457) and line endings (#3270).
             continue
         if entry.scope in {"local", "worktree"} and not _is_scope_sensitive_network_config(entry):
             continue
@@ -1394,11 +1369,9 @@ def _materialize_git_config_snapshot(
             normalized.startswith("includeif.") and normalized.endswith(".path")
         ):
             continue
-        if _is_http_extraheader_key(normalized) and not _is_valid_http_extraheader_value(
-            entry.value
+        if _is_http_extraheader_key(normalized) and (
+            not retain_auth or not _is_valid_http_extraheader_value(entry.value)
         ):
-            continue
-        if not retain_auth and _is_http_extraheader_key(normalized):
             continue
         if auth_fence is not None:
             if header_key is not None and normalized == header_key.lower():
@@ -1407,7 +1380,11 @@ def _materialize_git_config_snapshot(
                 not entry.value.strip() or _is_credential_bearing_http_header(entry.value)
             ):
                 continue
-            if auth_fence.suppress_helpers and _is_credential_helper_key(normalized):
+            if (auth_fence.suppress_helpers and _is_credential_helper_key(normalized)) or (
+                auth_fence.managed_header is not None  # no inherited followRedirects survives
+                and normalized.startswith("http.")
+                and normalized.endswith(".followredirects")
+            ):
                 continue
         retained.append((entry.key, entry.value))
 
@@ -1422,8 +1399,8 @@ def _materialize_git_config_snapshot(
             retained.append((header_key, ""))
         retained.extend((header_key, value) for value in auth_fence.safe_headers)
         if auth_fence.managed_header is not None:
-            retained.append((header_key, auth_fence.managed_header))
-
+            scoped = (header_key.removesuffix("extraheader") + "followRedirects", "false")
+            retained.extend(((header_key, auth_fence.managed_header), _NO_REDIRECTS, scoped))
     retained = list(dict.fromkeys(retained))
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_SYSTEM"] = os.devnull
@@ -1510,22 +1487,6 @@ def _build_git_auth_fence(
         suppress_helpers=helper_reset or bool(managed),
         safe_headers=safe_headers,
         managed_header=managed[-1] if managed else None,
-    )
-
-
-def _is_scope_sensitive_network_config(entry: GitConfigEntry) -> bool:
-    """Return whether one local entry can affect the validated network child."""
-    normalized = entry.key.lower()
-    return normalized.startswith("http.") or (
-        normalized.startswith("url.") and normalized.endswith(".insteadof")
-    )
-
-
-def _has_scope_sensitive_network_config(snapshot: _GitConfigSnapshot) -> bool:
-    """Return whether materialization must be revalidated with repository config."""
-    return any(
-        entry.scope in {"local", "worktree"} and _is_scope_sensitive_network_config(entry)
-        for entry in snapshot.entries
     )
 
 
@@ -1753,7 +1714,7 @@ def run_git_text(command: Sequence[str], **kwargs: Any) -> subprocess.CompletedP
     return result
 
 
-def git_remote_refs(
+def _git_remote_refs_once(
     remote_url: str,
     *patterns: str,
     env: dict[str, object] | None = None,
@@ -1763,6 +1724,9 @@ def git_remote_refs(
     git_args: Sequence[str] = (),
 ) -> subprocess.CompletedProcess[str]:
     """Run ``git ls-remote`` with the canonical validated child environment."""
+    advertised = _advertised_listing(remote_url, env, options, patterns, git_args)
+    if advertised is not None:
+        return advertised
     child_env = git_network_env(remote_url, env)
     # auth-delegated: callers resolve credential and bearer policy before this executor.
     git_executable = get_git_executable()
@@ -1789,6 +1753,57 @@ def git_remote_refs(
     except subprocess.TimeoutExpired:
         # auth-delegated: callers resolve credential and bearer policy before this executor.
         raise subprocess.TimeoutExpired([git_executable, "ls-remote"], timeout) from None
+
+
+_LISTED_PREFIXES = {"refs/heads/*": "refs/heads/", "refs/tags/*": "refs/tags/"}
+
+
+def _advertised_listing(
+    remote_url: str,
+    env: dict[str, object] | None,
+    options: Sequence[str],
+    patterns: Sequence[str],
+    git_args: Sequence[str],
+) -> subprocess.CompletedProcess[str] | None:
+    """The anonymous listing an OPEN probe already read for this URL, or ``None``.
+
+    A hidden 403 is typed by one anonymous probe of the URL git contacts; when
+    the repository answered it with its ref advertisement, the listing that
+    follows is that advertisement (#5691): no second request. Only for an
+    anonymous listing of branches, tags and HEAD with inert git args; anything
+    else runs git as before.
+    """
+    if env is None:
+        return None
+    head = tuple(options) == ("--symref",) and tuple(patterns[:1]) == ("HEAD",)
+    wanted = tuple(patterns[1:] if head else patterns)
+    if not head and options:
+        if set(options) - {"--tags", "--heads"} or wanted:
+            return None
+        wanted = ("refs/tags/*", "refs/heads/*") if "--heads" in options else ("refs/tags/*",)
+    if not wanted or any(pattern not in _LISTED_PREFIXES for pattern in wanted):
+        return None
+    values = [str(value) for key, value in env.items() if key.startswith("GIT_CONFIG_")]
+    if any("authorization" in value.lower() for value in values):
+        return None  # a credentialed listing is never answered from an anonymous one
+    try:
+        from apm_cli.deps.anonymous_ref_listing import _inert, parse_advertisement
+        from apm_cli.deps.github_rate_limit import probed_advertisement
+
+        if not _inert(git_args):
+            return None
+        effective = effective_git_url(remote_url, dict(env))
+        data = probed_advertisement(effective) if effective else None
+        if data is None:
+            return None
+        listed = parse_advertisement(
+            data, tuple(_LISTED_PREFIXES[pattern] for pattern in wanted), head=head
+        )
+    except Exception:  # any doubt: git answers
+        return None
+    return subprocess.CompletedProcess(
+        ["git", "ls-remote", *options, remote_url, *patterns], 0, listed, ""
+    )
 
 
 def init_git_remote_worktree(
@@ -2081,20 +2096,3 @@ def reset_git_cache() -> None:
     from apm_cli.utils import git_config_memo
 
     git_config_memo.forget()
-
-
-def git_long_paths_args() -> list[str]:
-    """Return ``-c core.longpaths=true`` on Windows, ``[]`` elsewhere.
-
-    Windows enforces a 260-character ``MAX_PATH`` limit by default,
-    which the GitCache's deeply-nested ``checkouts_v1/<shard>/<sha>/
-    <variant>.incomplete.<pid>.<ns>/`` layout can exceed during
-    ``git clone`` -- git fails with ``Filename too long`` while
-    creating ``.git/hooks/`` files. Setting ``core.longpaths=true``
-    via ``-c`` opts that single subprocess into the long-path API
-    without mutating the user's global gitconfig. The flag is a
-    no-op on POSIX so callers can prepend it unconditionally.
-    """
-    if os.name == "nt":
-        return ["-c", "core.longpaths=true"]
-    return []

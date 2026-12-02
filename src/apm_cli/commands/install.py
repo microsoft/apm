@@ -157,6 +157,7 @@ from apm_cli.models.results import InstallDisposition, InstallResult
 from apm_cli.policy.install_preflight import identity_policy_refuses, identity_policy_scope
 from apm_cli.policy.outcome_routing import discover_trust_policy
 from apm_cli.utils.diagnostics import DiagnosticCollector  # noqa: F401
+from apm_cli.utils.github_host import refuse_unusable_github_host
 
 from ..constants import (
     APM_YML_FILENAME,
@@ -1105,6 +1106,7 @@ def _handle_mcp_install(  # noqa: PLR0913
     ),
 )
 @click.pass_context
+@refuse_unusable_github_host  # before the lifecycle lock: a refusal writes nothing
 @serialized_lifecycle_unless_fresh_preview("dry_run")
 def install(  # noqa: PLR0913
     ctx,
@@ -1194,6 +1196,9 @@ def install(  # noqa: PLR0913
     ctx.with_resource(
         InstallService.catalog_freshness(update_refs=update, refresh=refresh, frozen=frozen)
     )
+    from ..integration.targets import user_scope_link_policy
+
+    ctx.with_resource(user_scope_link_policy(global_))
     try:
         if mcp_name is not None:
             InstallService.reject_frozen_mutation(frozen, "--mcp")
@@ -1230,6 +1235,7 @@ def install(  # noqa: PLR0913
         check_current_cli(
             _get_apm_dir(_InstallScope.USER if global_ else _InstallScope.PROJECT),
             command="apm install",
+            readable=not dry_run,  # before --mcp or a bundle writes anything (#5549)
         )
         is_partial = bool(packages)
         logger = InstallLogger(verbose=verbose, dry_run=dry_run, partial=is_partial)
@@ -1255,22 +1261,31 @@ def install(  # noqa: PLR0913
         )
 
         if len(packages) == 1 and not mcp_name and (_probe := Path(packages[0])).exists():
-            from ..bundle.local_bundle import detect_local_bundle as _detect_lb
+            from ..bundle.local_bundle import clean_up_on_exit, detect_local_bundle
 
             try:
-                _bundle_info = _detect_lb(_probe)
+                _bundle_info = detect_local_bundle(_probe)
             except AgentPluginError:
                 raise
             except ValueError as exc:
                 raise click.UsageError(f"Bundle security check failed: {exc}") from exc
             if _bundle_info is not None:
+                clean_up_on_exit(ctx, _bundle_info)  # every exit, a refusal before the handler too
                 enforce_agent_plugin_deployment_boundary(bundle_info=_bundle_info)
                 from ..install.local_bundle_handler import (
                     effective_bundle_allow_map as _effective_bundle_allow_map,
                 )
                 from ..install.local_bundle_handler import install_local_bundle as _install_lb
+                from ..install.local_bundle_hooks import (
+                    preflight_scope_manifest,
+                    recheck_scope_bundle_hooks,
+                )
 
-                _bundle_project_root = _source_root
+                # The scope manifest is parsed (or refused) before policy discovery reads it.
+                _bundle_project_root, _scope_package = (
+                    _source_root,
+                    preflight_scope_manifest(user_scope=global_, logger=logger),
+                )
                 # One policy discovery, at the scope manifest root, serves the
                 # trust map and the bundle policy preflight.
                 _allow_execs_for_bundle = _effective_bundle_allow_map(
@@ -1303,6 +1318,14 @@ def install(  # noqa: PLR0913
                     allow_executables=_allow_execs_for_bundle,
                     create_config=create_user_config,
                     policy_fetch_result=None if global_ else _bundle_policy,
+                    # An explicit bundle install skips the pipeline's trust re-check (#5667).
+                    before_deploy=lambda: recheck_scope_bundle_hooks(
+                        _scope_package,
+                        user_scope=global_,
+                        no_policy=no_policy,
+                        logger=logger,
+                        dry_run=dry_run,
+                    ),
                     # Rejected-flag context for consolidated UsageError:
                     rejected_flags={
                         "--update": update,
