@@ -15,7 +15,7 @@ from scripts.architecture_linter.checks.registry_harness_literals import (
 from scripts.architecture_linter.models import Violation
 from scripts.architecture_linter.runner import run_selected_rules
 
-pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-accepted-target-vocabulary")]
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-accepted-target-vocabulary")]
 
 ROOT = Path(__file__).resolve().parents[3]
 _CATALOG = "src/apm_cli/core/target_catalog.py"

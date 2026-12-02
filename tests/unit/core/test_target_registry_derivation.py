@@ -24,7 +24,7 @@ from apm_cli.core.target_catalog import (
 from apm_cli.integration.targets import agent_plugin_host_names
 from apm_cli.native_plugins import scopes
 
-pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-accepted-target-vocabulary")]
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-accepted-target-vocabulary")]
 
 _SIGNAL_WHITELIST = [
     ("claude", "dir", ".claude"),
@@ -274,3 +274,24 @@ def test_detection_orders_cover_exactly_the_declaring_targets() -> None:
     assert set(AUTO_DETECT_ORDER) == {c.name for c in caps if c.detection.detect_root}
     assert set(SIGNAL_SCAN_ORDER) == {c.name for c in caps if c.detection.detection_signals}
     assert set(TARGET_DISPLAY_ORDER) == {c.name for c in caps if c.detection.display_signal}
+
+
+def test_apply_to_placement_walks_the_grok_root(tmp_path: Path) -> None:
+    """An applyTo naming .grok/ reaches its files (red before .grok was registry-derived)."""
+    from apm_cli.compilation.context_optimizer import ContextOptimizer
+    from apm_cli.primitives.models import Instruction
+
+    rules = tmp_path / ".grok" / "rules"
+    rules.mkdir(parents=True)
+    (rules / "style.md").write_text("x")
+    instruction = Instruction(
+        name="grok",
+        file_path=tmp_path / "grok.instructions.md",
+        description="d",
+        apply_to=".grok/**/*.md",
+        content="c",
+    )
+    optimizer = ContextOptimizer(base_dir=str(tmp_path))
+    optimizer.optimize_instruction_placement([instruction])
+
+    assert rules / "style.md" in optimizer._file_list_cache
