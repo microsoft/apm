@@ -17,7 +17,11 @@
     "tests/lifecycle/scenarios/test_pi_target.py::test_pi_leaves_a_non_pi_target_untouched",
     "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_server_install_update_uninstall",
     "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_leaves_a_non_pi_target_untouched",
-    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_env_values_never_reach_pi_as_shell_or_variable_syntax",
-    "tests/lifecycle/scenarios/test_pi_target.py::test_agent_plugins_dependency_is_refused_for_pi_with_a_visible_hint"
+    "tests/lifecycle/scenarios/test_pi_target.py::test_agent_plugins_dependency_is_refused_for_pi_with_a_visible_hint",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_file_is_deleted_only_when_apm_created_it",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_refuses_a_malformed_user_file",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_refuses_values_pi_would_execute_or_rename",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_escapes_literal_dollars_and_keeps_placeholders",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_refuses_shell_exec_values_and_writes_nothing"
   ]
 }
