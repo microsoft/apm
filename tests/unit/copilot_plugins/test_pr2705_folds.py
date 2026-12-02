@@ -115,6 +115,28 @@ def test_dependency_target_restriction_excludes_native_registration(
     _assert_no_native_state(project)
 
 
+@pytest.mark.parametrize("other", ["pi", "codex"])
+def test_native_registration_names_a_hostless_target_in_default_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, other: str
+) -> None:
+    """With copilot and a target without a plugin host, the skip is printed, not silent."""
+    project = tmp_path / "project"
+    source = tmp_path / "source" / "sentinel"
+    write_agent_plugin(source, name="sentinel")
+    _write_project(project, [str(source)])
+    (project / f".{other}").mkdir()
+
+    monkeypatch.chdir(project)
+    result = CliRunner().invoke(
+        cli,
+        ["install", "--no-policy", "--target", f"copilot,{other}"],
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 0, result.output
+    assert f"not deployed to {other} (no native Agent Plugins host)" in _flat(result.output)
+
+
 def test_project_target_excluding_copilot_skips_plugin_and_installs_the_rest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

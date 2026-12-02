@@ -404,6 +404,15 @@ class TestCleanupEmptyParents:
         assert (self.root / ".codex").is_dir()
         assert not (self.root / ".agents").exists()
 
+    @pytest.mark.parametrize("kept", [".agents/notes.md", ".agents/skills/mine/SKILL.md"])
+    def test_shared_agents_root_with_a_user_file_stays(self, kept):
+        """Only an empty .agents/ goes; a non-APM file at any depth keeps it."""
+        (self.root / ".agents" / "skills").mkdir(parents=True)
+        (self.root / kept).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / kept).write_text("user-owned")
+        BaseIntegrator.cleanup_empty_parents([self.root / ".agents/skills/apm-skill"], self.root)
+        assert (self.root / kept).is_file()
+
     def test_does_not_remove_non_empty_parent(self):
         subdir = self.root / "a" / "b"
         subdir.mkdir(parents=True)

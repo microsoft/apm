@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 
 from click import ClickException
 
+from apm_cli.adapters.client.mcp_json_values import McpJsonSpec
 from apm_cli.core.remediation import AUDIT_TARGET_FLAG_DISABLED
 from apm_cli.core.target_catalog import (
     TARGET_CAPABILITIES,
@@ -523,28 +524,19 @@ class TargetProfile:
     """Warn when a package contains primitives omitted by this profile."""
 
     native_plugin_settings: str | None = None
-    """Project settings file (relative) that natively activates plugins (OpenAPM 8.5.11).
-
-    Set only for targets that qualify under criteria A1 to A5; the native
-    plugin layer derives its harness set from this field.
-    """
+    """Project settings file that natively activates plugins (OpenAPM 8.5.11 A1-A5)."""
 
     trust_hint: str | None = None
-    """One ``[i]`` line a project-scope install prints when the harness loads
-    project files only after the user trusts the project."""
+    """``[i]`` line a project install prints when the harness requires project trust."""
+
+    mcp_json: McpJsonSpec | None = None
+    """MCP config written as a JSON ``mcpServers`` file at the scope root, if any."""
 
     hosts_agent_plugins: bool = False
     """Whether this target natively registers Agent Plugins v1 packages (OpenAPM 8.5.7)."""
 
     pack_cross_map: tuple[tuple[str, str], ...] = ()
-    """Pack-time ``(source prefix, target prefix)`` equivalences for skills and agents.
-
-    Only skills/ and agents/ are semantically identical across targets;
-    commands, instructions and hooks are target-specific and never mapped.
-    ``.github/`` is the canonical interop prefix (install always creates it),
-    so targets map FROM ``.github/``; Copilot maps FROM ``.claude/`` for
-    Claude-first projects. Read through ``bundle.lockfile_enrichment``.
-    """
+    """Pack-time ``(from, to)`` prefix equivalences for skills and agents (from ``.github/``)."""
 
     @property
     def name(self) -> str:
@@ -1334,17 +1326,15 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
             (".github/agents/", ".opencode/agents/"),
         ),
     ),
-    # Pi coding agent (@earendil-works/pi-coding-agent) -- project config is
-    # .pi/, the agent dir is ~/.pi/agent ($PI_CODING_AGENT_DIR overrides it).
-    # Skills use the Agent Skills standard: .agents/skills/ at project scope
-    # (Pi reads it from the cwd up to the repo root), <agent-dir>/skills/ at
-    # user scope. Prompt templates share Claude commands' description /
-    # argument-hint frontmatter and $1/$@/$ARGUMENTS substitution, so the APM
-    # commands primitive reuses claude_command into .pi/prompts/. Instructions
-    # are compile-only (AGENTS.md). No agents, hooks or MCP. Project resources
-    # load only after Pi's project trust; APM never writes Pi's trust state.
-    # Ref (Pi v1.6.0, faac5858): packages/coding-agent/docs/{skills,
-    #   prompt-templates,configuration,security}.md
+    # Pi coding agent: .pi/ project root, agent dir ~/.pi/agent ($PI_CODING_AGENT_DIR).
+    # Skills: Agent Skills .agents/skills/ (user: <agent-dir>/skills/). Prompt
+    # templates share Claude command frontmatter and $1/$@ substitution, so
+    # commands reuse claude_command into .pi/prompts/. Instructions compile to
+    # AGENTS.md. MCP: .pi/mcp.json / <agent-dir>/mcp.json; Pi runs a "!" value as a
+    # shell command, expands $NAME/${NAME} only in env and headers ("$$" is a
+    # literal "$"), and rejects SSE. Project files load only after Pi's project
+    # trust; APM never writes trust state. Ref (Pi v1.6.0, faac5858):
+    # packages/coding-agent/docs/{skills,prompt-templates,configuration,security,mcp}.md
     "pi": TargetProfile(
         capability=TARGET_CAPABILITIES["pi"],
         root_dir=".pi",
@@ -1363,8 +1353,22 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         },
         pack_cross_map=((".github/skills/", ".agents/skills/"),),
         trust_hint=(
-            "Pi loads .agents/skills and .pi/prompts only after you trust this "
-            "project (pi --approve, or accept Pi's trust prompt)."
+            "Pi loads .agents/skills, .pi/prompts and .pi/mcp.json only after you "
+            "trust this project (pi --approve, or accept Pi's trust prompt)."
+        ),
+        mcp_json=McpJsonSpec(
+            adapter="apm_cli.adapters.client.pi:PiClientAdapter",
+            config_file="mcp.json",
+            label="Pi",
+            evidence_url=(
+                "https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/"
+                "packages/coding-agent/docs/mcp.md"
+            ),
+            allowed_keys=("command", "args", "env", "cwd", "type", "url", "headers"),
+            interpolated_fields=("env", "headers"),
+            exec_prefix="!",
+            literal_dollar="$$",
+            name_pattern=r"[A-Za-z0-9_-]+",
         ),
     ),
     # Windsurf/Cascade (now Devin Desktop) -- .windsurf/ is the workspace

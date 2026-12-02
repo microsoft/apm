@@ -67,6 +67,13 @@ class KiroClientAdapter(CopilotClientAdapter):
             logger.debug("Skipping Kiro project-scope write -- %s does not exist", kiro_root)
             return None
 
+        spec = getattr(self, "mcp_json_spec", None)
+        if spec is not None:
+            from .mcp_json_values import encode_mcp_updates
+
+            config_updates = encode_mcp_updates(spec, config_updates, library_logger().warning)
+            if not config_updates:
+                return True
         config_path = Path(self.get_config_path())
         current_config = self._parse_json_config_for_update(config_path)
         if current_config is None:
@@ -117,7 +124,9 @@ class KiroClientAdapter(CopilotClientAdapter):
                     raw["env"], env_overrides=env_overrides
                 )
                 config["env"] = resolved_env_for_args
-                self._warn_input_variables(raw["env"], server_info.get("name", ""), "Kiro")
+                self._warn_input_variables(
+                    raw["env"], server_info.get("name", ""), self._client_label
+                )
             config["args"] = [
                 self._resolve_variable_placeholders(arg, resolved_env_for_args, runtime_vars)
                 if isinstance(arg, str)
@@ -133,7 +142,7 @@ class KiroClientAdapter(CopilotClientAdapter):
             remote = self._select_remote_with_url(remotes) or remotes[0]
             server_name = server_info.get("name", "unknown")
             transport = canonical_remote_transport(
-                remote, runtime_label="Kiro", server_name=server_name
+                remote, runtime_label=self._client_label, server_name=server_name
             )
             shape = active_remote_shape(self)
             if not shape.supports(transport):
@@ -148,7 +157,7 @@ class KiroClientAdapter(CopilotClientAdapter):
             }
             if headers:
                 config["headers"] = headers
-                self._warn_input_variables(headers, server_info.get("name", ""), "Kiro")
+                self._warn_input_variables(headers, server_info.get("name", ""), self._client_label)
             self._copy_kiro_extensions(config, server_info)
             self._merge_extra(config, server_info)
             return config
@@ -170,7 +179,7 @@ class KiroClientAdapter(CopilotClientAdapter):
         )
         if not package:
             raise ValueError(
-                f"No supported package type found for Kiro. "
+                f"No supported package type found for {self._client_label}. "
                 f"Server: {server_info.get('name', 'unknown')}."
             )
         self._copy_kiro_extensions(config, server_info)
@@ -207,6 +216,13 @@ class KiroClientAdapter(CopilotClientAdapter):
                 return False
 
             config_key = self.determine_config_key(server_url, server_name, server_info)
+            spec = getattr(self, "mcp_json_spec", None)
+            if spec is not None:
+                from .mcp_json_values import exec_refusal, refusal_message
+
+                if (reason := exec_refusal(spec, server_info)) is not None:
+                    library_logger().warning(refusal_message(spec, config_key, reason))
+                    return True
 
             self._last_env_placeholder_keys = set()
             self._last_legacy_angle_vars = set()
@@ -219,6 +235,7 @@ class KiroClientAdapter(CopilotClientAdapter):
         except Exception as exc:
             logger.debug("Kiro MCP configuration failed: %s", exc)
             library_logger().error(
-                f"Failed to configure MCP server '{config_key}' for Kiro", symbol="error"
+                f"Failed to configure MCP server '{config_key}' for {self._client_label}",
+                symbol="error",
             )
             return False

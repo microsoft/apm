@@ -29,6 +29,8 @@ from scripts.architecture_linter.models import Rule, Violation
 
 RULE_HARNESS_LITERALS = "registry_delegation.harness_name_literals"
 GUARD_HARNESS_LITERALS = "registry-delegation-harness-name-literals"
+RULE_MCP_JSON_VALUES = "registry_delegation.mcp_json_value_encoding"
+GUARD_MCP_JSON_VALUES = "registry-delegation-mcp-json-value-encoding"
 RULE_NATIVE_SETTINGS = "registry_delegation.native_settings_writer"
 GUARD_NATIVE_SETTINGS = "registry-delegation-native-settings-writer"
 
@@ -201,7 +203,41 @@ def check_native_settings_writer(provider: FactsProvider) -> Iterable[Violation]
     return tuple(findings)
 
 
+_MCP_JSON_OWNER = "src/apm_cli/adapters/client/mcp_json_values.py"
+_MCP_JSON_WRITER = "src/apm_cli/adapters/client/kiro.py"
+_MCP_JSON_DEFS = ("encode_mcp_server", "exec_refusal")
+
+
+def check_mcp_json_value_encoding(provider: FactsProvider) -> tuple[Violation, ...]:
+    """One owner encodes registry-declared MCP JSON values; the shared writer applies it."""
+    findings: list[Violation] = []
+    for path in _python_paths(provider, under=_SRC):
+        facts, read_failures = checked_facts(provider, path, RULE_MCP_JSON_VALUES)
+        findings.extend(read_failures)
+        findings.extend(
+            violation(RULE_MCP_JSON_VALUES, path, f"{d.name} is owned by {_MCP_JSON_OWNER}")
+            for d in facts.definitions
+            if d.name in _MCP_JSON_DEFS and path != _MCP_JSON_OWNER
+        )
+    writer, read_failures = checked_facts(provider, _MCP_JSON_WRITER, RULE_MCP_JSON_VALUES)
+    called = {call.qualname.split(".")[-1] for call in writer.calls}
+    findings.extend(read_failures)
+    findings.extend(
+        violation(RULE_MCP_JSON_VALUES, _MCP_JSON_WRITER, f"the MCP JSON writer must call {name}")
+        for name in ("encode_mcp_updates", "exec_refusal")
+        if name not in called
+    )
+    return tuple(findings)
+
+
 RULES: tuple[Rule, ...] = (
+    Rule(
+        id=RULE_MCP_JSON_VALUES,
+        group=GROUP,
+        guard_ids=(GUARD_MCP_JSON_VALUES,),
+        description="MCP JSON value encoding has one owner and the shared writer applies it.",
+        check=check_mcp_json_value_encoding,
+    ),
     Rule(
         id=RULE_HARNESS_LITERALS,
         group=GROUP,

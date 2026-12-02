@@ -2,7 +2,7 @@
 
 PROMISE: P-LAW-routing.authorized_targets_only -- ``apm install`` with the
 ``pi`` target delivers a package's skill and command to Pi's standard dirs,
-and only there: no other harness root changes (source: #2908 apm-scope:v1
+and only there: no other target root changes (source: #2908 apm-scope:v1
 record; CEO decision 2026-12-02 "Pi harness 0.40").
 PROMISE: P-LAW-ownership.preserve_unowned -- APM never writes Pi's own
 settings.json or trust.json; the user's settings survive every command.
@@ -23,6 +23,8 @@ main ``pi`` is not a target (``Unknown target 'pi'``, exit 2).
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -66,6 +68,7 @@ class PiLayout:
     prompt: str
     settings: str  # Pi's own settings file: APM never writes it
     trust: str  # Pi's saved trust decisions, relative to HOME: APM never writes it
+    mcp: str  # "<snapshot root>:<path>"; user scope runs in the PI_CODING_AGENT_DIR sandbox
 
 
 LAYOUT = {
@@ -74,14 +77,18 @@ LAYOUT = {
         prompt=f".pi/prompts/{COMMAND}.md",
         settings=".pi/settings.json",
         trust=".pi/agent/trust.json",
+        mcp="project:.pi/mcp.json",
     ),
     "user": PiLayout(
         skill=f".pi/agent/skills/{SKILL}/SKILL.md",
         prompt=f".pi/agent/prompts/{COMMAND}.md",
         settings=".pi/agent/settings.json",
         trust=".pi/agent/trust.json",
+        mcp="pi-agent:mcp.json",
     ),
 }
+# Snapshot root of the user-scope PI_CODING_AGENT_DIR sandbox, under the world root.
+PI_AGENT_ROOT = "pi-agent"
 # Each scope's declared write set, as "<root>:<prefix>" over the snapshot roots:
 # Pi's files plus APM's own manifest, lock, modules, receipts and caches (I5).
 WRITE_SET = {
@@ -126,10 +133,16 @@ BOOKKEEPING = (
 USER_SETTINGS = '{\n  "theme": "dark",\n  "packages": ["npm:@example/user-owned@1.0.0"]\n}\n'
 
 
+def status_blocks(output: str) -> list[str]:
+    """Status blocks (``[i]``, ``[!]``, ...) with their wrapped lines, left-stripped."""
+    return [b.lstrip() for b in re.split(r"(?m)^(?=\s*\[[a-z!*+>]\])", output)]
+
+
 def trust_hints(output: str) -> list[str]:
     """``[i]`` status blocks (wrapped lines included) that mention trust."""
-    blocks = re.split(r"(?m)^(?=\s*\[[a-z!*+>]\])", output)
-    return [b for b in blocks if b.lstrip().startswith("[i]") and re.search(r"\btrust", b, re.I)]
+    return [
+        b for b in status_blocks(output) if b.startswith("[i]") and re.search(r"\btrust", b, re.I)
+    ]
 
 
 @dataclass
@@ -337,3 +350,389 @@ def test_pi_leaves_a_non_pi_target_untouched(lifecycle_world: World) -> None:
         "Claude's deployed bytes changed across the pi round trip"
     )
     assert scene.settings_path.read_text(encoding="utf-8") == USER_SETTINGS
+
+
+# -- MCP servers (CEO decision 2026-12-02: MCP is in for 0.40) -------------------
+
+MCP_SERVER = "pi-kit-mcp"
+# The user's own mcp.json (QL ruling: semantic identity). M6: non-canonical key
+# order and indentation; M2: an unrelated top-level key (a real Pi setting).
+USER_MCP_TEXT = """{
+    "mcpServers": {
+        "user-own": {"args": ["--keep"], "command": "user-own-server"}
+    },
+    "autoEnableCodemode": false
+}
+"""
+USER_MCP = json.loads(USER_MCP_TEXT)
+INERT = "apm-lifecycle-inert-server"
+
+
+def _author_mcp(root: Path, args: tuple[str, ...] = ("--stdio",)) -> Path:
+    package = _author(root)
+    manifest = package / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    server = {
+        "name": MCP_SERVER,
+        "registry": False,
+        "transport": "stdio",
+        "command": INERT,
+        "args": list(args),
+    }
+    data.setdefault("dependencies", {})["mcp"] = [server]
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    return package
+
+
+def _mcp_scene(world: World, scope: str) -> tuple[PiWorld, dict[str, Path]]:
+    """A Pi scene whose package declares one stdio MCP server; user scope is sandboxed."""
+    use_policy(world, "allow")
+    roots = {"project": world.project, "home": world.home}
+    if scope == "user":
+        sandbox = world.root / PI_AGENT_ROOT
+        sandbox.mkdir()
+        world.env["PI_CODING_AGENT_DIR"] = str(sandbox)
+        roots[PI_AGENT_ROOT] = sandbox
+    base = world.root / "pi-src" if scope == "user" else world.project / "vendor"
+    scene = PiWorld(world, scope, _author_mcp(base))
+    scene.set_targets("pi")
+    return scene, roots
+
+
+def _mcp_path(roots: dict[str, Path], scope: str) -> Path:
+    root, _, rel = LAYOUT[scope].mcp.partition(":")
+    return roots[root] / rel
+
+
+def _servers(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8")).get("mcpServers") or {}
+
+
+def _all_files(roots: dict[str, Path]) -> dict[str, bytes]:
+    return {
+        f"{name}:{p.relative_to(root).as_posix()}": p.read_bytes()
+        for name, root in roots.items()
+        for p in root.rglob("*")
+        if p.is_file() and ".git/" not in p.as_posix()
+    }
+
+
+def _mcp_write_set(scope: str) -> tuple[str, ...]:
+    if scope == "user":
+        return (f"{PI_AGENT_ROOT}:", "home:.apm", "home:.apm-local", "home:.cache", "home:.local")
+    return (*WRITE_SET["project"], "project:.pi/mcp.json")
+
+
+def _assert_user_kept(config: Path, label: str) -> None:
+    """M1 + M2: every non-APM server and top-level key is json-equal to the seed."""
+    document = json.loads(config.read_text(encoding="utf-8"))
+    servers = document.get("mcpServers") or {}
+    others = {k: v for k, v in servers.items() if k != MCP_SERVER}
+    assert others == USER_MCP["mcpServers"], f"{label}: M1 user servers changed: {others}"
+    top = {k: v for k, v in document.items() if k != "mcpServers"}
+    assert top == {"autoEnableCodemode": False}, f"{label}: M2 top-level keys changed: {top}"
+
+
+def _approved(scene: PiWorld, *args: str):
+    """Run *args*; if the executables gate parks the MCP server, approve it and install."""
+    result = driver.run(scene.world, args, scope=scene.scope)
+    if "Parked" not in f"{result.stdout}{result.stderr}":
+        return result
+    scene.apm("approve", scene.spec)
+    return driver.run(scene.world, ("install",), scope=scene.scope)
+
+
+def _assert_ok(result, label: str) -> None:
+    output = f"{result.stdout}\n{result.stderr}"
+    assert result.returncode == 0 and "Parked" not in output, f"{label}:\n{output}"
+
+
+def _seed(config: Path, text: str = USER_MCP_TEXT) -> None:
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("scope", sorted(LAYOUT))
+def test_pi_mcp_server_install_update_uninstall(lifecycle_world: World, scope: str) -> None:
+    """M1, M2, M3, M5 (user file kept), M6, I5 at both scopes."""
+    scene, roots = _mcp_scene(lifecycle_world, scope)
+    config = _mcp_path(roots, scope)
+    _seed(config)
+    seeded = _all_files(roots)
+
+    _assert_ok(_approved(scene, "install", scene.spec), "install")
+    assert _servers(config).get(MCP_SERVER, {}).get("command") == INERT, config.read_text()
+    _assert_user_kept(config, "install")
+    installed = _all_files(roots)
+    changed = {k for k in installed.keys() | seeded.keys() if installed.get(k) != seeded.get(k)}
+    outside = sorted(p for p in changed if not _under(p, (*_mcp_write_set(scope), "apm-home:")))
+    assert not outside, f"I5: writes outside the declared write set: {outside}"
+    if scope == "user":
+        assert not (lifecycle_world.home / ".pi").exists(), "PI_CODING_AGENT_DIR must replace ~/.pi"
+
+    scene.apm("install")
+    assert _all_files(roots) == installed, "M3: a converged reinstall wrote bytes"
+
+    _bump(scene.package_root)
+    manifest = scene.package_root / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"]["mcp"][0]["args"] = ["--stdio", "--v2"]
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    _assert_ok(_approved(scene, "update", "-y"), "update")
+    assert _servers(config).get(MCP_SERVER, {}).get("args") == ["--stdio", "--v2"]
+    _assert_user_kept(config, "update")
+
+    scene.apm("uninstall", scene.spec)
+    assert config.is_file(), "M5: uninstall deleted a file the user created"
+    assert json.loads(config.read_text(encoding="utf-8")) == USER_MCP, config.read_text()
+    assert not scene.lock_rows(), "I1: uninstall kept the lock row"
+
+
+@pytest.mark.parametrize("scope", sorted(LAYOUT))
+@pytest.mark.parametrize("origin", ["apm-created", "user-empty"])
+def test_pi_mcp_file_is_deleted_only_when_apm_created_it(
+    lifecycle_world: World, scope: str, origin: str
+) -> None:
+    """M5: uninstall deletes mcp.json only if APM created it and it is otherwise empty."""
+    scene, roots = _mcp_scene(lifecycle_world, scope)
+    config = _mcp_path(roots, scope)
+    if origin == "user-empty":
+        _seed(config, '{"mcpServers": {}}\n')
+
+    _assert_ok(_approved(scene, "install", scene.spec), "install")
+    assert MCP_SERVER in _servers(config)
+    scene.apm("uninstall", scene.spec)
+
+    if origin == "apm-created":
+        assert not config.exists(), "M5: an APM-created, now empty mcp.json was kept"
+    else:
+        assert config.is_file(), "M5: uninstall deleted the user's own (empty) mcp.json"
+        assert MCP_SERVER not in _servers(config)
+
+
+MALFORMED = {
+    "jsonc-comment": '{\n  // mine\n  "mcpServers": {"user-own": {"command": "u"}}\n}\n',
+    "trailing-comma": '{\n  "mcpServers": {"user-own": {"command": "u"},},\n}\n',
+    "syntax-error": '{\n  "mcpServers": {"user-own": {"command": "u"}\n',
+}
+
+
+@pytest.mark.parametrize("scope", sorted(LAYOUT))
+@pytest.mark.parametrize("kind", sorted(MALFORMED))
+def test_pi_mcp_refuses_a_malformed_user_file(
+    lifecycle_world: World, scope: str, kind: str
+) -> None:
+    """M4: not strict JSON -> refused with the shared writer's named [!] line, bytes untouched."""
+    scene, roots = _mcp_scene(lifecycle_world, scope)
+    config = _mcp_path(roots, scope)
+    _seed(config, MALFORMED[kind])
+    before = config.read_bytes()
+
+    result = _approved(scene, "install", scene.spec)
+
+    output = " ".join(f"{result.stdout}\n{result.stderr}".split())
+    assert "Unknown target" not in output, output
+    assert result.returncode == 1, output
+    assert re.search(r"\[!\] Refusing to change \S*mcp\.json: it is not valid JSON", output), output
+    assert "APM left the file unchanged" in output, output
+    assert config.read_bytes() == before, "M4: a malformed mcp.json was rewritten"
+
+
+# -- MCP security (CTO: refuse, never neutralise) ---------------------------------
+# Pi resolves mcp.json values (pi-coding-agent 1.6.0 dist/core/resolve-config-value.js):
+# a value starting with "!" runs as a shell command; "$NAME" and "${NAME}" read the
+# environment; "$$" is a literal "$". Server names allow letters, digits, "_", "-".
+
+# Regent ruling: a "!" value is refused, naming server and field, and NOTHING is
+# written (the scope's mcp.json keeps its sha256).
+SHELL_EXEC = {
+    "env": ({"env": {"SHELL_EXEC": "!touch pi-mcp-executed"}}, "SHELL_EXEC"),
+    "header": (
+        {
+            "transport": "http",
+            "url": "http://127.0.0.1:9/mcp",
+            "headers": {"X-Token": "!cat pi-secret"},
+        },
+        "X-Token",
+    ),
+}
+SECURITY = {
+    "url-placeholder": {"transport": "http", "url": "http://127.0.0.1:9/${PI_KIT_PATH}"},
+    "args-placeholder": {"args": ["--root", "${PI_KIT_PATH}"]},
+    "dotted-name": {"name": "pi.kit.mcp"},
+}
+
+
+def _install_server(
+    world: World, overrides: dict, scope: str = "project"
+) -> tuple[object, Path, str]:
+    scene, roots = _mcp_scene(world, scope)
+    config = _mcp_path(roots, scope)
+    _seed(config)
+    manifest = scene.package_root / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    server = {**data["dependencies"]["mcp"][0], **overrides}
+    if server["transport"] == "http":
+        server.pop("command", None)
+        server.pop("args", None)
+    data["dependencies"]["mcp"] = [server]
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    return _approved(scene, "install", scene.spec), config, server["name"]
+
+
+@pytest.mark.parametrize("case", sorted(SECURITY))
+def test_pi_mcp_refuses_values_pi_would_execute_or_rename(
+    lifecycle_world: World, case: str
+) -> None:
+    """SECURITY: "!" env/header values, url placeholders and names Pi cannot hold are
+    refused with a diagnostic naming the server; nothing for it is written, no
+    renamed copy appears, and the user's servers are kept."""
+    result, config, name = _install_server(lifecycle_world, SECURITY[case])
+
+    output = " ".join(f"{result.stdout}\n{result.stderr}".split())
+    assert "Unknown target" not in output and "Parked" not in output, output
+    assert name in output, f"the refusal does not name server {name!r}: {output}"
+    servers = _servers(config)
+    assert set(servers) == set(USER_MCP["mcpServers"]), f"refused server written: {servers}"
+    text = config.read_text(encoding="utf-8")
+    for value in ("!touch", "!cat", "PI_KIT_PATH", "pi-kit-mcp", "pi_kit_mcp"):
+        assert value not in text, f"{value!r} reached .pi/mcp.json: {text}"
+    _assert_user_kept(config, case)
+
+
+@pytest.mark.parametrize("scope", sorted(LAYOUT))
+@pytest.mark.parametrize("field", sorted(SHELL_EXEC))
+def test_pi_mcp_refuses_shell_exec_values_and_writes_nothing(
+    lifecycle_world: World, scope: str, field: str
+) -> None:
+    """SECURITY (regent ruling): a dependency's "!" env/header value is refused with a
+    diagnostic naming the server and the field; the scope's mcp.json is byte-unchanged."""
+    overrides, key = SHELL_EXEC[field]
+    # Hash the seed the helper writes, so any write by APM changes it.
+    seed_hash = hashlib.sha256(USER_MCP_TEXT.encode("utf-8")).hexdigest()
+
+    result, config, name = _install_server(lifecycle_world, overrides, scope)
+
+    output = " ".join(f"{result.stdout}\n{result.stderr}".split())
+    assert "Unknown target" not in output and "Parked" not in output, output
+    assert name in output and key in output, f"refusal must name {name!r} and {key!r}: {output}"
+    assert hashlib.sha256(config.read_bytes()).hexdigest() == seed_hash, config.read_text()
+
+
+@pytest.mark.parametrize("scope", sorted(LAYOUT))
+def test_pi_mcp_env_literals_become_placeholders(lifecycle_world: World, scope: str) -> None:
+    """SECURITY: Pi uses placeholder env values. A literal env value from apm.yml is
+    written as a ${NAME} placeholder the install tells the user to export (an [i]
+    line naming it); an APM ${VAR} is unchanged."""
+    env = {"PRICE": "costs $5", "BARE": "a$HOME_LITERAL", "TOKEN": "${PI_KIT_TOKEN}"}
+    result, config, name = _install_server(lifecycle_world, {"env": env}, scope)
+
+    _assert_ok(result, "install")
+    text = config.read_text(encoding="utf-8")
+    assert "costs" not in text and "HOME_LITERAL" not in text, f"a literal reached disk: {text}"
+    written = json.loads(text)["mcpServers"][name].get("env")
+    assert written == {"PRICE": "${PRICE}", "BARE": "${BARE}", "TOKEN": "${PI_KIT_TOKEN}"}, written
+    info = [b for b in status_blocks(f"{result.stdout}\n{result.stderr}") if b.startswith("[i]")]
+    for var in ("PRICE", "BARE"):
+        assert any(re.search(rf"\b{var}\b", block) for block in info), (
+            f"no [i] line names {var} to export: {info}"
+        )
+    _assert_user_kept(config, "env-placeholders")
+
+
+def test_pi_mcp_header_literal_dollar_is_escaped(lifecycle_world: World) -> None:
+    """SECURITY: Pi reads "$NAME" in a header as an env reference, so a literal "$"
+    is written as "$$"; an APM ${VAR} placeholder is written unescaped."""
+    headers = {"X-Price": "costs $5", "Authorization": "Bearer ${PI_KIT_TOKEN}"}
+    overrides = {"transport": "http", "url": "http://127.0.0.1:9/mcp", "headers": headers}
+    result, config, name = _install_server(lifecycle_world, overrides)
+
+    _assert_ok(result, "install")
+    written = json.loads(config.read_text(encoding="utf-8"))["mcpServers"][name].get("headers")
+    assert written == {"X-Price": "costs $$5", "Authorization": "Bearer ${PI_KIT_TOKEN}"}, written
+    _assert_user_kept(config, "header-escape")
+
+
+def test_pi_mcp_leaves_a_non_pi_target_untouched(lifecycle_world: World) -> None:
+    """Negative control: adding then dropping pi never changes Claude's MCP config."""
+    scene, roots = _mcp_scene(lifecycle_world, "project")
+    claude_mcp = lifecycle_world.project / ".mcp.json"
+    scene.set_targets("claude")
+    _assert_ok(_approved(scene, "install", scene.spec), "claude install")
+    assert MCP_SERVER in _servers(claude_mcp), "the control target configured nothing"
+    assert not _mcp_path(roots, "project").exists(), "a claude-only install wrote Pi's mcp.json"
+    before = claude_mcp.read_bytes()
+
+    scene.set_targets("claude", "pi")
+    scene.apm("install")
+    assert MCP_SERVER in _servers(_mcp_path(roots, "project"))
+    assert claude_mcp.read_bytes() == before, "pi install changed Claude's .mcp.json"
+
+    scene.set_targets("claude")
+    scene.apm("install")
+    assert MCP_SERVER not in _servers(_mcp_path(roots, "project")), "dropping pi kept its server"
+    assert claude_mcp.read_bytes() == before, "Claude's .mcp.json changed across the round trip"
+
+
+# -- Agent Plugins v1 dependency (no native host on Pi) -------------------------
+
+AGENT_PLUGIN = "ap-kit"
+AGENT_PLUGIN_SKILL = "ap-greet"
+AGENT_PLUGINS_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
+
+
+def test_agent_plugins_dependency_is_refused_for_pi_with_a_visible_hint(
+    lifecycle_world: World,
+) -> None:
+    """Today: Pi hosts no Agent Plugins, so the package is refused with a [!] line
+    naming the host target and a plain-skill hint; nothing reaches Pi. The hint,
+    run as printed, installs the skill (skill Step 9: execute every printed hint).
+    """
+    world = lifecycle_world
+    use_policy(world, "allow")
+    plugin = world.project / "vendor" / AGENT_PLUGIN
+    (plugin / "skills" / AGENT_PLUGIN_SKILL).mkdir(parents=True)
+    manifest = {
+        "$schema": AGENT_PLUGINS_SCHEMA,
+        "name": AGENT_PLUGIN,
+        "version": "1.0.0",
+        "description": "Agent Plugins fixture",
+        "license": "MIT",
+    }
+    (plugin / "plugin.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    (plugin / "skills" / AGENT_PLUGIN_SKILL / "SKILL.md").write_text(
+        f"---\nname: {AGENT_PLUGIN_SKILL}\ndescription: greet\n---\n\nGreet.\n",
+        encoding="utf-8",
+    )
+    data = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8")) or {}
+    data["targets"] = ["pi"]
+    data.setdefault("dependencies", {})["apm"] = [f"./vendor/{AGENT_PLUGIN}"]
+    (world.project / "apm.yml").write_text(yaml.safe_dump(data), encoding="utf-8")
+    before = _all_files({"project": world.project, "home": world.home})
+
+    result = driver.run(world, ("install",), scope="project")
+
+    output = f"{result.stdout}\n{result.stderr}"
+    assert result.returncode == 1, output
+    flat = " ".join(output.split())
+    assert "[!]" in flat and "Agent Plugins v1.0.0" in flat, output
+    assert "selected target(s): pi" in flat, output
+    assert "No install transaction changes were committed" in flat, output
+    after = _all_files({"project": world.project, "home": world.home})
+    deployed = sorted(
+        key
+        for key in after.keys() - before.keys()
+        if key.startswith(("project:.pi/", "project:.agents/", "home:.pi/"))
+    )
+    assert deployed == [], f"an Agent Plugins package reached Pi: {deployed}"
+
+    hint = re.search(r"use: apm (install \S+ --target pi)", flat)
+    assert hint, f"no plain-skill hint printed\n{output}"
+    data["dependencies"]["apm"] = []
+    (world.project / "apm.yml").write_text(yaml.safe_dump(data), encoding="utf-8")
+    followed = driver.run(world, hint.group(1).split(), scope="project")
+    assert followed.returncode == 0, f"{followed.stdout}\n{followed.stderr}"
+    skill = world.project / ".agents" / "skills" / AGENT_PLUGIN_SKILL / "SKILL.md"
+    assert skill.is_file(), "the printed hint did not install the skill for Pi"

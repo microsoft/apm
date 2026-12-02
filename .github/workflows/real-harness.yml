@@ -45,6 +45,13 @@ on:
       - src/apm_cli/install/manifest_reconcile.py
       - src/apm_cli/install/target_governance.py
       - src/apm_cli/integration/targets.py
+      - src/apm_cli/core/target_catalog.py
+      - src/apm_cli/install/phases/finalize.py
+      - src/apm_cli/integration/base_integrator.py
+      - src/apm_cli/adapters/client/pi.py
+      - src/apm_cli/adapters/client/kiro.py
+      - src/apm_cli/adapters/client/mcp_json_values.py
+      - src/apm_cli/factory.py
 
 permissions:
   contents: read
@@ -196,7 +203,7 @@ jobs:
           cd "$RUNNER_TEMP/rh"
           shopt -s nullglob
           for path in */cell.json */logs */markers */home/.claude */home/.claude.json \
-              */home/.copilot/settings.json */pi-agent/skills */pi-agent/prompts \
+              */home/.copilot/settings.json */pi-agent/skills */pi-agent/prompts */pi-agent/mcp.json \
               */work/*/.pi */work/*/.agents/skills */work/*/.claude */work/*/.github \
               */work/*/apm.yml */work/*/apm.lock.yaml; do
             cp -r --parents "$path" "$RUNNER_TEMP/evidence/"
