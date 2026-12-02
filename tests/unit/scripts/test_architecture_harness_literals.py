@@ -58,10 +58,10 @@ def _run(rule_id: str, overrides: dict[str, str] | None = None) -> list[Violatio
 
 
 def _with_new_target(consumer_snippet: str) -> dict[str, str]:
-    """Register a post-guard ``zeta`` target and inject *consumer_snippet*."""
+    """Register a post-guard ``zeta`` target (alias ``zt``) and inject *consumer_snippet*."""
     catalog = _source(_CATALOG).replace(
         "    (\n        _capability(\n",
-        '    (\n        _capability("zeta", "Zeta native .zeta configuration"),\n'
+        '    (\n        _capability("zeta", "Zeta native .zeta config", aliases=("zt",)),\n'
         "        _capability(\n",
         1,
     )
@@ -97,10 +97,32 @@ def test_new_target_name_and_root_literals_are_flagged() -> None:
     assert len(found) == 3
 
 
+def test_new_target_alias_literal_is_flagged() -> None:
+    snippet = 'def _zeta_alias(name):\n    return name == "zt"\n'
+    found = _run(RULE_HARNESS_LITERALS, _with_new_target(snippet))
+    assert [v.path for v in found] == [_CONSUMER]
+
+
+def _with_allowlist(targets: list[str]) -> dict[str, str]:
+    return {HARNESS_LITERAL_LEGACY_PATH: json.dumps({"version": 1, "targets": targets})}
+
+
+def test_stale_allowlist_entry_is_flagged() -> None:
+    found = _run(RULE_HARNESS_LITERALS, _with_allowlist([*_LEGACY, "zz-gone"]))
+    assert [v.message for v in found] == [
+        "stale legacy entry zz-gone: not a catalog target; remove it"
+    ]
+
+
+def test_unsorted_allowlist_is_flagged() -> None:
+    found = _run(RULE_HARNESS_LITERALS, _with_allowlist([*_LEGACY[1:], _LEGACY[0]]))
+    assert [v.message for v in found] == ["must be sorted, unique"]
+
+
 def test_matching_is_exact_not_substring() -> None:
     snippet = (
         "def _zeta_unrelated():\n"
-        '    return (".zeta/prompts", "zetas", "x.zeta", "Zeta native .zeta configuration")\n'
+        '    return (".zeta/prompts", "zetas", "x.zeta", "Zeta native .zeta config")\n'
     )
     assert _run(RULE_HARNESS_LITERALS, _with_new_target(snippet)) == []
 
