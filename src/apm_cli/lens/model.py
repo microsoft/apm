@@ -112,7 +112,7 @@ class Evidence:
     """Facts observed for one location; :func:`lens.verdict.state` judges them.
 
     ``content_check`` names the method (``hash``, ``entry-fingerprint``,
-    ``tree``), never a digest value. ``evidence_source`` is the file actually
+    ``path-only``, ``walk``), never a digest value. ``evidence_source`` is the file actually
     read. ``reason`` explains an ``unverifiable`` content result.
     """
 

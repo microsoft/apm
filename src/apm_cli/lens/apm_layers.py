@@ -1,0 +1,639 @@
+"""The APM layers of ``apm list``: what APM recorded, checked against disk.
+
+Items come only from one scope's lockfile and its deployment ledger (never
+from ``apm_modules``, never from frontmatter). Each lockfile is parsed once,
+each unique physical path is classified once by
+:func:`apm_cli.deps.file_provenance.classify_file`, and every judgment is
+left to :mod:`apm_cli.lens.verdict`.
+
+Recorded paths are confined lexically before any filesystem call: an
+absolute, ``~``-anchored or ``..``-bearing value is reported as
+``unverifiable`` and the outside target is never touched. Folder items get
+a bounded recursive inventory of member names (no link following); a file
+the record does not list makes the folder ``modified``, and a partial walk
+leaves it ``unverifiable``.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+
+from . import verdict
+from .model import Content, CoverageCell, Evidence, Item, Location, Scope, Source
+
+# Walk bounds per folder item (report 2.3 / SEC-5).
+MAX_WALK_ENTRIES = 2000
+MAX_WALK_DEPTH = 16
+
+_FOLDER_PRIMITIVES = frozenset({"skills", "canvas"})
+_KIND_BY_PRIMITIVE = {
+    "skills": "skill",
+    "agents": "agent",
+    "instructions": "instruction",
+    "prompts": "prompt",
+    "commands": "command",
+    "hooks": "hook",
+    "canvas": "canvas",
+}
+FALLBACK_KIND = "file"
+_NOT_CONFINED = "recorded path outside or not confined to {root}"
+_LOCK_SOURCE = "apm.lock.yaml"
+
+
+@dataclass(frozen=True)
+class ScopeContext:
+    """One APM scope to read: where its lockfile lives and what it deploys under."""
+
+    scope: Scope
+    deploy_root: Path
+    lock_dir: Path
+
+
+@dataclass(frozen=True)
+class ApmLayer:
+    """The APM items of one scope plus the state of its lockfile.
+
+    ``lock`` is ``read``, ``absent`` or ``unreadable``; with ``unreadable``
+    ownership was not checked for that scope.
+    """
+
+    scope: Scope
+    items: tuple[Item, ...] = ()
+    coverage: tuple[CoverageCell, ...] = ()
+    lock: str = "absent"
+    lock_path: str | None = None
+    roots: tuple[str, ...] = field(default_factory=tuple)
+
+
+def scope_context(scope: Scope, *, cwd: str | None = None) -> ScopeContext:
+    """Resolve *scope*'s lock directory and deploy root through the scope owner."""
+    if scope == "project":
+        if cwd is None:
+            raise ValueError("project scope needs the working directory")
+        root = Path(os.path.abspath(cwd))
+        return ScopeContext(scope="project", deploy_root=root, lock_dir=root)
+    from ..core.scope import InstallScope, get_deploy_root, get_lockfile_dir
+
+    return ScopeContext(
+        scope="user",
+        deploy_root=Path(os.path.abspath(get_deploy_root(InstallScope.USER))),
+        lock_dir=Path(os.path.abspath(get_lockfile_dir(InstallScope.USER))),
+    )
+
+
+def collect(scope_ctx: ScopeContext) -> list[Item]:
+    """Return the APM items recorded for *scope_ctx* (the contract entry point)."""
+    return list(read_layer(scope_ctx).items)
+
+
+# -- lockfile --------------------------------------------------------------------
+
+
+def _read_lock(ctx: ScopeContext):
+    """Return ``(state, path, lockfile or None, reason)``; never raises for bad state."""
+    from ..deps.lockfile import LockFile, resolve_lockfile_path_for_read
+
+    path = resolve_lockfile_path_for_read(ctx.lock_dir, read_only=True)
+    if path.is_symlink():
+        return "unreadable", path, None, "lockfile is a symbolic link, which is not followed"
+    if not path.exists():
+        return "absent", path, None, ""
+    try:
+        lockfile = LockFile.read(path)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return "unreadable", path, None, _error_text(exc)
+    except Exception as exc:  # a malformed lock must never abort the observation
+        return "unreadable", path, None, _error_text(exc)
+    if lockfile is None:
+        return "absent", path, None, ""
+    return "read", path, lockfile, ""
+
+
+def _error_text(exc: BaseException) -> str:
+    from ..utils.diagnostics import printable_ascii_text
+
+    text = getattr(exc, "strerror", None) or str(exc) or type(exc).__name__
+    return printable_ascii_text(text.splitlines()[0] if text else type(exc).__name__)[:200]
+
+
+def _scope_records(lockfile, scope: Scope):
+    """Ledger rows in *scope*; legacy (synthesized) rows carry no scope evidence."""
+    from ..core.deployment_ledger import DeploymentLedgerCodec
+
+    ledger = DeploymentLedgerCodec.from_lockfile(lockfile)
+    canonical = bool(getattr(lockfile, "_deployments_present", False))
+    return [
+        record
+        for record in ledger.records.values()
+        if not canonical or DeploymentLedgerCodec.locator_in_scope(record.locator, scope)
+    ]
+
+
+# -- layout: which primitive a recorded path belongs to -------------------------
+
+
+@dataclass(frozen=True)
+class _Prefix:
+    parts: tuple[str, ...]
+    primitive: str
+    extension: str
+
+
+def _layout(user_scope: bool) -> dict[str, tuple[tuple[_Prefix, ...], tuple[_Prefix, ...]]]:
+    """Per target: (deploy-root-relative prefixes, target-root-relative prefixes)."""
+    from ..integration.targets import KNOWN_TARGETS
+
+    layout: dict[str, tuple[tuple[_Prefix, ...], tuple[_Prefix, ...]]] = {}
+    for name, profile in KNOWN_TARGETS.items():
+        rooted: list[_Prefix] = []
+        relative: list[_Prefix] = []
+        overrides = (profile.user_primitive_overrides or {}) if user_scope else {}
+        for primitive, mapping in profile.primitives.items():
+            if user_scope and primitive in profile.unsupported_user_primitives:
+                continue
+            mapping = overrides.get(primitive, mapping)
+            root = mapping.deploy_root or (
+                (profile.user_root_dir or profile.root_dir) if user_scope else profile.root_dir
+            )
+            subdir = PurePosixPath(mapping.subdir).parts if mapping.subdir else ()
+            rooted.append(_Prefix(PurePosixPath(root).parts + subdir, primitive, mapping.extension))
+            relative.append(_Prefix(subdir, primitive, mapping.extension))
+        layout[name] = (tuple(rooted), tuple(relative))
+    return layout
+
+
+def _classify_path(
+    parts: tuple[str, ...], prefixes: Iterable[_Prefix]
+) -> tuple[str, str, tuple[str, ...]] | None:
+    """Return ``(kind, name, item parts)`` for the longest matching prefix."""
+    best: _Prefix | None = None
+    for prefix in prefixes:
+        if (
+            prefix.parts
+            and len(parts) > len(prefix.parts)
+            and parts[: len(prefix.parts)] == prefix.parts
+            and (best is None or len(prefix.parts) > len(best.parts))
+        ):
+            best = prefix
+    if best is None:
+        return None
+    kind = _KIND_BY_PRIMITIVE.get(best.primitive, FALLBACK_KIND)
+    rest = parts[len(best.parts) :]
+    if best.primitive in _FOLDER_PRIMITIVES:
+        return kind, rest[0], parts[: len(best.parts) + 1]
+    leaf = rest[-1]
+    name = (
+        leaf[: -len(best.extension)] if best.extension and leaf.endswith(best.extension) else leaf
+    )
+    return kind, name or leaf, parts
+
+
+# -- confinement and roots -------------------------------------------------------
+
+
+def _confined_parts(value: str) -> tuple[str, ...] | None:
+    """Lexically confine a recorded relative value; ``None`` when it escapes."""
+    if not value or "\\" in value or value.startswith(("~", "/")) or ":" in value[:3]:
+        return None
+    parts = PurePosixPath(value.rstrip("/")).parts
+    if (
+        not parts
+        or any(part in {"..", "."} for part in parts)
+        or PurePosixPath(value).is_absolute()
+    ):
+        return None
+    return parts
+
+
+def _target_root(target: str, user_scope: bool) -> Path | None:
+    """A target's managed root for target-relative rows, through the registry owner."""
+    from ..integration.targets import KNOWN_TARGETS
+
+    profile = KNOWN_TARGETS.get(target)
+    if profile is None:
+        return None
+    try:
+        scoped = profile.for_scope(user_scope=user_scope)
+    except Exception:
+        return None
+    root = scoped.managed_deploy_root if scoped is not None else None
+    return Path(os.path.abspath(root)) if root is not None else None
+
+
+# -- grouping --------------------------------------------------------------------
+
+
+@dataclass
+class _Physical:
+    """One physical path recorded by one or more ledger rows (deduped)."""
+
+    base: Path
+    parts: tuple[str, ...]
+    targets: set[str] = field(default_factory=set)
+    hashes: set[str] = field(default_factory=set)
+    owners: set[str] = field(default_factory=set)
+
+
+@dataclass
+class _ItemLocation:
+    """One physical item root (a folder or a file) and its recorded members."""
+
+    kind: str
+    name: str
+    owner: str
+    base: Path
+    item_parts: tuple[str, ...]
+    folder: bool
+    members: dict[tuple[str, ...], _Physical] = field(default_factory=dict)
+    targets: set[str] = field(default_factory=set)
+    unconfined: str | None = None
+    uri: str | None = None
+    recorded: str | None = None
+
+
+def _printable(text: str) -> str:
+    from ..utils.diagnostics import printable_ascii_text
+
+    return printable_ascii_text(text)
+
+
+def _owner_of(record) -> str:
+    return record.active_owner
+
+
+def _group(records, ctx: ScopeContext, user_scope: bool) -> list[_ItemLocation]:
+    layout = _layout(user_scope)
+    all_rooted = tuple(prefix for rooted, _ in layout.values() for prefix in rooted)
+    physical: dict[tuple[str, tuple[str, ...]], _Physical] = {}
+    items: dict[tuple, _ItemLocation] = {}
+    roots: dict[str, Path | None] = {}
+    from ..core.deployment_state import LocatorKind
+
+    for record in records:
+        locator = record.locator
+        owner = _owner_of(record)
+        if locator.kind is LocatorKind.URI:
+            key = ("uri", owner, locator.value)
+            entry = items.setdefault(
+                key,
+                _ItemLocation(
+                    kind=FALLBACK_KIND,
+                    name=locator.value.rsplit("/", 1)[-1] or locator.value,
+                    owner=owner,
+                    base=ctx.deploy_root,
+                    item_parts=(),
+                    folder=False,
+                    uri=locator.value,
+                ),
+            )
+            entry.targets.add(locator.target)
+            continue
+        if locator.kind is LocatorKind.TARGET_RELATIVE:
+            if locator.target not in roots:
+                roots[locator.target] = _target_root(locator.target, user_scope)
+            base = roots[locator.target]
+            prefixes = layout.get(locator.target, ((), ()))[1]
+        else:
+            base = ctx.deploy_root
+            prefixes = layout.get(locator.target, ((), ()))[0] or all_rooted
+        parts = _confined_parts(locator.value)
+        if base is None or parts is None:
+            root_label = str(base) if base is not None else f"the {locator.target} root"
+            key = ("unconfined", owner, locator.target, locator.value)
+            entry = items.setdefault(
+                key,
+                _ItemLocation(
+                    kind=FALLBACK_KIND,
+                    name=PurePosixPath(locator.value).name or locator.value,
+                    owner=owner,
+                    base=base or ctx.deploy_root,
+                    item_parts=(),
+                    folder=False,
+                    unconfined=_NOT_CONFINED.format(root=root_label),
+                    recorded=_printable(locator.value),
+                ),
+            )
+            entry.targets.add(locator.target)
+            continue
+        found = _classify_path(parts, prefixes) or _classify_path(parts, all_rooted)
+        if found is None:
+            kind, name, item_parts = FALLBACK_KIND, parts[-1], parts
+        else:
+            kind, name, item_parts = found
+        folder = item_parts != parts or (found is not None and _is_folder_kind(kind))
+        key = (str(base), item_parts, owner)
+        entry = items.setdefault(
+            key,
+            _ItemLocation(
+                kind=kind,
+                name=name,
+                owner=owner,
+                base=base,
+                item_parts=item_parts,
+                folder=folder,
+            ),
+        )
+        entry.targets.add(locator.target)
+        if folder and parts == item_parts:
+            continue  # the folder row itself, not a member
+        member = physical.setdefault((str(base), parts), _Physical(base=base, parts=parts))
+        member.targets.add(locator.target)
+        member.owners.add(owner)
+        if record.content_hash:
+            member.hashes.add(record.content_hash)
+        entry.members[parts] = member
+    _drop_directory_rows(items.values())
+    return list(items.values())
+
+
+def _is_folder_kind(kind: str) -> bool:
+    return any(_KIND_BY_PRIMITIVE[p] == kind for p in _FOLDER_PRIMITIVES)
+
+
+def _drop_directory_rows(entries: Iterable[_ItemLocation]) -> None:
+    """A member that prefixes another member is a recorded subdirectory, not a file."""
+    for entry in entries:
+        member_parts = set(entry.members)
+        for parts in list(member_parts):
+            if (
+                any(other != parts and other[: len(parts)] == parts for other in member_parts)
+                and not entry.members[parts].hashes
+            ):
+                del entry.members[parts]
+
+
+# -- evidence --------------------------------------------------------------------
+
+
+_CONTENT_BY_STATUS = {
+    "matches": "matches",
+    "modified": "modified",
+    "missing": "missing",
+    "unverifiable": "unverifiable",
+}
+
+
+class _Classifier:
+    """Classify each unique physical path once per run (PERF-1)."""
+
+    def __init__(self) -> None:
+        self._seen: dict[tuple[str, tuple[str, ...]], tuple[Content, str]] = {}
+
+    def __call__(self, member: _Physical) -> tuple[Content, str]:
+        key = (str(member.base), member.parts)
+        if key not in self._seen:
+            self._seen[key] = self._classify(member)
+        return self._seen[key]
+
+    @staticmethod
+    def _classify(member: _Physical) -> tuple[Content, str]:
+        from ..deps.file_provenance import classify_file
+
+        hashes = sorted(member.hashes)
+        path = member.base.joinpath(*member.parts)
+        status, detail = classify_file(member.base, path, hashes[0] if hashes else None)
+        content: Content = _CONTENT_BY_STATUS[status.value]  # type: ignore[assignment]
+        if content == "modified" and len(hashes) > 1:
+            content, detail = "unverifiable", "targets recorded different hashes for this file"
+        return content, detail
+
+
+def _walk_names(folder: Path) -> tuple[set[tuple[str, ...]], bool]:
+    """Relative file names under *folder*: ``(names, complete)``. No link following."""
+    names: set[tuple[str, ...]] = set()
+    stack: list[tuple[Path, tuple[str, ...]]] = [(folder, ())]
+    visited = 0
+    while stack:
+        directory, prefix = stack.pop()
+        if len(prefix) > MAX_WALK_DEPTH:
+            return names, False
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    visited += 1
+                    if visited > MAX_WALK_ENTRIES:
+                        return names, False
+                    rel = (*prefix, entry.name)
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append((Path(entry.path), rel))
+                    else:
+                        names.add(rel)
+        except OSError:
+            return names, False
+    return names, True
+
+
+def _folder_evidence(
+    entry: _ItemLocation, classify: _Classifier
+) -> tuple[Content, str | None, bool]:
+    """Return ``(content, reason, present)`` for one folder item location."""
+    from ..utils.path_security import has_symlink_component
+
+    folder = entry.base.joinpath(*entry.item_parts)
+    if entry.base.is_symlink() or has_symlink_component(entry.base, folder):
+        return "unverifiable", "path crosses a symlink, which is not followed", True
+    present = os.path.isdir(folder)
+    if not present:
+        exists = os.path.lexists(folder)
+        reason = "not a folder" if exists else None
+        return ("unverifiable" if exists else "missing"), reason, exists
+    results: list[Content] = []
+    reasons: list[str] = []
+    for member in entry.members.values():
+        content, detail = classify(member)
+        results.append(content)
+        if detail:
+            reasons.append(detail)
+    names, complete = _walk_names(folder)
+    depth = len(entry.item_parts)
+    recorded = {parts[depth:] for parts in entry.members}
+    extra = bool(names - recorded)
+    extra_files = True if extra else (False if complete else None)
+    content = verdict.folder_content(results, folder_present=True, extra_files=extra_files)
+    if extra:
+        reason = "files not in the install record"
+    elif content == "unverifiable":
+        if not entry.members:
+            reason = "no recorded member files to compare"
+        elif not complete:
+            reason = "folder walk incomplete (too many entries, too deep or unreadable)"
+        else:
+            reason = reasons[0] if reasons else None
+    else:
+        reason = None
+    return content, reason, True
+
+
+def _location_evidence(
+    entry: _ItemLocation, classify: _Classifier, source: str
+) -> tuple[str, Evidence]:
+    if entry.uri is not None:
+        evidence = Evidence(
+            declared="yes",
+            present="unknown",
+            content="not-checked",
+            evidence_source=source,
+            reason="recorded in a vendor store, not a documented file",
+        )
+        return entry.uri, evidence
+    if entry.unconfined is not None:
+        evidence = Evidence(
+            declared="yes",
+            present="unknown",
+            content="unverifiable",
+            evidence_source=source,
+            reason=entry.unconfined,
+        )
+        return entry.recorded or str(entry.base), evidence
+    path = entry.base.joinpath(*entry.item_parts)
+    if entry.folder:
+        content, reason, present = _folder_evidence(entry, classify)
+        check = "walk"
+    else:
+        member = entry.members.get(entry.item_parts) or _Physical(
+            base=entry.base, parts=entry.item_parts
+        )
+        content, detail = classify(member)
+        present = content != "missing"
+        reason = detail or None
+        check = "hash"
+    evidence = Evidence(
+        declared="yes",
+        present="yes" if present else "no",
+        content=content,
+        content_check=check,
+        evidence_source=source,
+        reason=reason,
+    )
+    return str(path), evidence
+
+
+# -- items -----------------------------------------------------------------------
+
+
+def _locked(lockfile, owner: str) -> dict[str, str | None] | None:
+    from ..utils.diagnostics import printable_ascii_text
+
+    dependency = lockfile.dependencies.get(owner) if owner not in {".", "local-bundle"} else None
+    if dependency is None:
+        return None
+
+    def clean(value) -> str | None:
+        return printable_ascii_text(str(value)) if value else None
+
+    return {
+        "ref": clean(dependency.resolved_ref or getattr(dependency, "resolved_tag", None)),
+        "commit": clean(dependency.resolved_commit),
+        "version": clean(dependency.version),
+    }
+
+
+def _package(owner: str) -> str | None:
+    from ..utils.diagnostics import printable_ascii_text
+
+    if owner == ".":
+        return None
+    return printable_ascii_text(owner)
+
+
+def build_items(
+    entries: Iterable[_ItemLocation],
+    lockfile,
+    scope: Scope,
+    source_path: str,
+) -> tuple[Item, ...]:
+    """Collapse proven projections (same owner, kind, name) into logical items."""
+    classify = _Classifier()
+    grouped: dict[tuple[str, str, str], list[Location]] = {}
+    seen_paths: dict[tuple[str, str, str], set[str]] = {}
+    for entry in entries:
+        path, evidence = _location_evidence(entry, classify, source_path)
+        key = (entry.owner, entry.kind, entry.name)
+        if path in seen_paths.setdefault(key, set()):
+            continue
+        seen_paths[key].add(path)
+        grouped.setdefault(key, []).append(
+            Location(
+                path=path,
+                entry=None,
+                harnesses=(),
+                targets=tuple(sorted(entry.targets)),
+                evidence=evidence,
+            )
+        )
+    layer = "apm-project" if scope == "project" else "apm-user"
+    owner_word = "team" if scope == "project" else "you"
+    items = []
+    for (owner, kind, name), locations in grouped.items():
+        ordered = tuple(sorted(locations, key=lambda location: location.path))
+        items.append(
+            Item(
+                kind=kind,
+                name=name,
+                scope=scope,
+                source=Source(
+                    layer=layer,
+                    owner=owner_word,
+                    tier="knows",
+                    package=_package(owner),
+                    declared_in="apm.yml",
+                    locked=_locked(lockfile, owner),
+                ),
+                state=verdict.item_state(verdict.state(loc.evidence) for loc in ordered),
+                locations=ordered,
+            )
+        )
+    return tuple(sorted(items, key=lambda item: (item.kind, item.name, item.source.package or "")))
+
+
+def read_layer(scope_ctx: ScopeContext) -> ApmLayer:
+    """Read one scope's lockfile once and return its APM items and coverage."""
+    state, lock_path, lockfile, reason = _read_lock(scope_ctx)
+    cell = CoverageCell(
+        harness="apm",
+        scope=scope_ctx.scope,
+        source=str(lock_path),
+        status="read" if state == "read" else ("unreadable" if state == "unreadable" else "absent"),
+        reason=reason,
+    )
+    if lockfile is None:
+        return ApmLayer(
+            scope=scope_ctx.scope, coverage=(cell,), lock=state, lock_path=str(lock_path)
+        )
+    user_scope = scope_ctx.scope == "user"
+    entries = _group(_scope_records(lockfile, scope_ctx.scope), scope_ctx, user_scope)
+    items = build_items(entries, lockfile, scope_ctx.scope, str(lock_path))
+    return ApmLayer(
+        scope=scope_ctx.scope,
+        items=items,
+        coverage=(cell,),
+        lock="read",
+        lock_path=str(lock_path),
+        roots=tuple(sorted({str(entry.base) for entry in entries})),
+    )
+
+
+def recorded_paths(layers: Mapping[str, ApmLayer]) -> frozenset[str]:
+    """Every absolute path the APM layers listed (for the native-item join)."""
+    return frozenset(
+        location.path
+        for layer in layers.values()
+        for item in layer.items
+        for location in item.locations
+    )
+
+
+__all__ = [
+    "FALLBACK_KIND",
+    "MAX_WALK_DEPTH",
+    "MAX_WALK_ENTRIES",
+    "ApmLayer",
+    "ScopeContext",
+    "collect",
+    "read_layer",
+    "recorded_paths",
+    "scope_context",
+]

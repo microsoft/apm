@@ -1,0 +1,215 @@
+"""lens.apm_layers: APM items from lock + ledger, checked offline against disk."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from apm_cli.lens import apm_layers
+from apm_cli.lens.apm_layers import ScopeContext, read_layer
+from apm_cli.utils.content_hash import compute_file_hash
+from apm_cli.version import get_version
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-deployment-provenance-state")]
+
+PKG = "acme/tools"
+SKILL = ".agents/skills/demo"
+AGENT = ".github/agents/rev.agent.md"
+
+
+def _row(target: str, value: str, digest: str | None, owner: str = PKG) -> str:
+    content = digest or "null"
+    return (
+        f"- kind: project-relative\n  target: {target}\n  value: {value}\n"
+        f"  runtime: null\n  scope: project\n  owners: [{owner}]\n"
+        f"  active_owner: {owner}\n  content_hash: {content}\n"
+    )
+
+
+def _write(root: Path, rel: str, text: str) -> str:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return compute_file_hash(path)
+
+
+def _lock(root: Path, rows: list[str]) -> None:
+    head = (
+        f"lockfile_version: '4'\napm_version: {get_version()}\ndependencies:\n"
+        f"- repo_url: {PKG}\n  resolved_commit: 9f8e7d6c5b4a39281706f5e4d3c2b1a098765432\n"
+        "  resolved_ref: v2.1.0\n  version: 2.1.0\n  depth: 1\ndeployments:\n"
+    )
+    (root / "apm.lock.yaml").write_text(head + "".join(rows), encoding="utf-8")
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    root = tmp_path / "proj"
+    root.mkdir()
+    skill_md = _write(root, f"{SKILL}/SKILL.md", "skill\n")
+    asset = _write(root, f"{SKILL}/assets/guide.md", "guide\n")
+    agent = _write(root, AGENT, "agent\n")
+    _lock(
+        root,
+        [
+            _row("copilot", SKILL, None),
+            _row("copilot", f"{SKILL}/SKILL.md", skill_md),
+            _row("codex", f"{SKILL}/SKILL.md", skill_md),
+            _row("copilot", f"{SKILL}/assets", None),
+            _row("copilot", f"{SKILL}/assets/guide.md", asset),
+            _row("copilot", AGENT, agent),
+        ],
+    )
+    return root
+
+
+def _layer(root: Path):
+    return read_layer(ScopeContext(scope="project", deploy_root=root, lock_dir=root))
+
+
+def _by_name(layer) -> dict[str, object]:
+    return {(item.kind, item.name): item for item in layer.items}
+
+
+def test_recorded_items_are_listed_once_with_locked_source(project: Path) -> None:
+    layer = _layer(project)
+    items = _by_name(layer)
+
+    assert set(items) == {("skill", "demo"), ("agent", "rev")}
+    skill = items[("skill", "demo")]
+    assert skill.state == "ok"
+    assert [location.path for location in skill.locations] == [str(project / SKILL)]
+    # One physical folder recorded for two targets is one location.
+    assert skill.locations[0].targets == ("codex", "copilot")
+    assert skill.locations[0].evidence.content_check == "walk"
+    assert skill.source.layer == "apm-project"
+    assert skill.source.package == PKG
+    assert skill.source.locked == {
+        "ref": "v2.1.0",
+        "commit": "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432",
+        "version": "2.1.0",
+    }
+    assert layer.lock == "read"
+
+
+def test_edit_makes_the_item_modified(project: Path) -> None:
+    (project / f"{SKILL}/assets/guide.md").write_text("edited\n", encoding="utf-8")
+
+    assert _by_name(_layer(project))[("skill", "demo")].state == "modified"
+
+
+def test_deleted_member_makes_folder_modified_and_deleted_file_missing(project: Path) -> None:
+    (project / f"{SKILL}/SKILL.md").unlink()
+    (project / AGENT).unlink()
+
+    items = _by_name(_layer(project))
+    assert items[("skill", "demo")].state == "modified"
+    agent = items[("agent", "rev")]
+    assert agent.state == "missing"
+    assert agent.locations[0].evidence.present == "no"
+
+
+def test_absent_folder_is_missing(project: Path) -> None:
+    for path in sorted((project / SKILL).rglob("*"), reverse=True):
+        path.rmdir() if path.is_dir() else path.unlink()
+    (project / SKILL).rmdir()
+
+    assert _by_name(_layer(project))[("skill", "demo")].state == "missing"
+
+
+@pytest.mark.parametrize("extra", ["notes.md", "assets/more.md", "assets/deep/x.md"])
+def test_extra_file_at_any_depth_makes_folder_modified(project: Path, extra: str) -> None:
+    _write(project, f"{SKILL}/{extra}", "planted\n")
+
+    skill = _by_name(_layer(project))[("skill", "demo")]
+    assert skill.state == "modified"
+    assert skill.locations[0].evidence.reason == "files not in the install record"
+
+
+def test_truncated_walk_is_unverifiable_never_ok(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(apm_layers, "MAX_WALK_ENTRIES", 1)
+
+    skill = _by_name(_layer(project))[("skill", "demo")]
+    assert skill.state == "unverifiable"
+
+
+def test_projections_of_one_item_collapse_into_one_row(project: Path) -> None:
+    digest = _write(project, ".claude/skills/demo/SKILL.md", "skill\n")
+    lock = project / "apm.lock.yaml"
+    lock.write_text(
+        lock.read_text(encoding="utf-8")
+        + _row("claude", ".claude/skills/demo", None)
+        + _row("claude", ".claude/skills/demo/SKILL.md", digest),
+        encoding="utf-8",
+    )
+
+    skill = _by_name(_layer(project))[("skill", "demo")]
+    assert [location.path for location in skill.locations] == [
+        str(project / ".agents/skills/demo"),
+        str(project / ".claude/skills/demo"),
+    ]
+
+
+def test_out_of_root_record_is_unverifiable_without_touching_it(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lock = project / "apm.lock.yaml"
+    lock.write_text(
+        lock.read_text(encoding="utf-8") + _row("copilot", "../secret.md", None),
+        encoding="utf-8",
+    )
+    outside = str(project.parent / "secret.md")
+    touched: list[str] = []
+    real_lexists = os.path.lexists
+
+    def spy(path):
+        touched.append(os.fspath(path))
+        return real_lexists(path)
+
+    monkeypatch.setattr(os.path, "lexists", spy)
+
+    items = _by_name(_layer(project))
+    location = items[("file", "secret.md")].locations[0]
+    assert location.path == "../secret.md"
+    assert location.evidence.content == "unverifiable"
+    assert location.evidence.reason == f"recorded path outside or not confined to {project}"
+    assert outside not in touched
+
+
+def test_unreadable_lock_reports_coverage_and_lists_nothing(tmp_path: Path) -> None:
+    (tmp_path / "apm.lock.yaml").write_text("lockfile_version: [\n", encoding="utf-8")
+
+    layer = _layer(tmp_path)
+    assert layer.lock == "unreadable"
+    assert layer.items == ()
+    assert layer.coverage[0].status == "unreadable"
+
+
+def test_no_lock_is_absent(tmp_path: Path) -> None:
+    layer = _layer(tmp_path)
+    assert (layer.lock, layer.items, layer.coverage[0].status) == ("absent", (), "absent")
+
+
+def test_each_unique_physical_file_is_hashed_once(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.deps import file_provenance
+
+    calls: list[Path] = []
+    real = file_provenance.compute_file_hash
+
+    def counting(path: Path) -> str:
+        calls.append(path)
+        return real(path)
+
+    monkeypatch.setattr(file_provenance, "compute_file_hash", counting)
+    _layer(project)
+
+    # SKILL.md is recorded for copilot and codex but hashed once.
+    assert sorted(calls) == sorted(
+        [project / f"{SKILL}/SKILL.md", project / f"{SKILL}/assets/guide.md", project / AGENT]
+    )
