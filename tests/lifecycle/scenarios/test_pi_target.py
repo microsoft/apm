@@ -92,6 +92,7 @@ WRITE_SET = {
         "project:apm.lock.yaml",
         "project:apm_modules",
         "project:.gitignore",
+        "project:.apm-local",
         "home:.apm/deployment-receipts",
         "home:.apm-local",
         "home:.cache",
@@ -235,9 +236,17 @@ def _under(path: str, prefixes: tuple[str, ...]) -> bool:
 
 
 def _outside_write_set(scope: str, changed: frozenset[str]) -> list[str]:
-    """Durable changes outside the scope's declared write set (I5)."""
+    """Durable changes outside the scope's declared write set (I5).
+
+    A created parent directory of a declared path (``.agents`` for
+    ``.agents/skills/<n>``) is part of that write.
+    """
     allowed = (*WRITE_SET[scope], "apm-home:")
-    return sorted(path for path in changed if not _under(path, allowed))
+    return sorted(
+        path
+        for path in changed
+        if not _under(path, allowed) and not any(p.startswith(path + "/") for p in allowed)
+    )
 
 
 def _assert_installed(scene: PiWorld, body: str) -> None:

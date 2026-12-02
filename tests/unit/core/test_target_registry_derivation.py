@@ -44,6 +44,7 @@ _SIGNAL_WHITELIST = [
     ("opencode", "dir", ".opencode"),
     ("windsurf", "dir", ".windsurf"),
     ("kiro", "dir", ".kiro"),
+    ("pi", "dir", ".pi"),
 ]
 
 _CANONICAL_TARGETS_ORDERED = [
@@ -56,6 +57,7 @@ _CANONICAL_TARGETS_ORDERED = [
     "opencode",
     "windsurf",
     "kiro",
+    "pi",
 ]
 
 _CANONICAL_DEPLOY_DIRS = {
@@ -68,6 +70,7 @@ _CANONICAL_DEPLOY_DIRS = {
     "opencode": ".opencode/",
     "windsurf": ".windsurf/",
     "kiro": ".kiro/",
+    "pi": ".pi/",
 }
 
 _CANONICAL_SIGNAL = {
@@ -80,9 +83,11 @@ _CANONICAL_SIGNAL = {
     "opencode": ".opencode/",
     "windsurf": ".windsurf/",
     "kiro": ".kiro/",
+    "pi": ".pi/",
 }
 
 # Intended delta: "all" now lists .grok/, the root of the in-all grok-build target.
+# Pi (#2908) joins every table as registry data only.
 _DESCRIPTIONS = {
     "agent-skills": ".agents/skills/ only (cross-client shared skills -- no agents, hooks, or "
     "commands)",
@@ -105,13 +110,14 @@ _DESCRIPTIONS = {
     "kiro": "AGENTS.md + .kiro/steering/ + .kiro/skills/ + .kiro/hooks/ + .kiro/settings/mcp.json",
     "openclaw": ".agents/skills/ (project) or ~/.openclaw/skills/ (--global) -- experimental",
     "opencode": "AGENTS.md + .opencode/agents/ + .opencode/commands/ + .agents/skills/",
+    "pi": "AGENTS.md + .pi/prompts/ + .agents/skills/",
     "windsurf": "AGENTS.md + .windsurf/rules/ + .agents/skills/ + .windsurf/workflows/ + "
     ".windsurf/hooks.json",
     "vscode": "AGENTS.md + .github/copilot-instructions.md + .github/prompts/ + .github/agents/",
     "agents": "AGENTS.md + .github/copilot-instructions.md + .github/prompts/ + .github/agents/",
     "all": "AGENTS.md + CLAUDE.md + GEMINI.md + .github/copilot-instructions.md + .github/ + "
     ".claude/ + .cursor/ + .opencode/ + .codex/ + .gemini/ + .windsurf/ + .kiro/ + "
-    ".grok/ + .agents/",
+    ".grok/ + .pi/ + .agents/",
     "minimal": "AGENTS.md only (create .github/, .claude/, or .gemini/ for full integration)",
     "bogus": "unknown target",
 }
@@ -128,6 +134,7 @@ _AGENTS_MD_TARGETS = [
     "kiro",
     "minimal",
     "opencode",
+    "pi",
     "vscode",
     "windsurf",
 ]
@@ -195,6 +202,7 @@ _CROSS = {
     "hermes": {".github/skills/": ".agents/skills/"},
     "openclaw": {".github/skills/": ".agents/skills/"},
     "opencode": {".github/skills/": ".agents/skills/", ".github/agents/": ".opencode/agents/"},
+    "pi": {".github/skills/": ".agents/skills/"},
     "vscode": {".claude/skills/": ".github/skills/", ".claude/agents/": ".github/agents/"},
     "windsurf": {".github/skills/": ".agents/skills/", ".github/agents/": ".windsurf/skills/"},
 }
@@ -211,6 +219,7 @@ _PLACEMENT = [
     ".grok",
     ".kiro",
     ".opencode",
+    ".pi",
     ".windsurf",
 ]
 
