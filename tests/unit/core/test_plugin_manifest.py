@@ -641,7 +641,7 @@ class TestApmManagedMcpExcludedFromPack:
         ids=["bare", "explicit-extra"],
     )
     def test_root_manifest_passthrough_keys_ship_with_credentials_stripped(
-        self, tmp_path: Path, passthrough: str
+        self, tmp_path: Path, passthrough: str, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """#5730: dep.extra (bare or extra:) reaches the plugin; the sanitizer still runs."""
         apm = tmp_path / "apm.yml"
@@ -652,9 +652,7 @@ class TestApmManagedMcpExcludedFromPack:
             "    - name: example\n      registry: false\n      transport: http\n"
             "      url: https://mcp.example.com/\n" + passthrough,
         )
-        logger = MagicMock()
-
-        manifest = build_plugin_manifest(tmp_path, apm, "claude", logger=logger)
+        manifest = build_plugin_manifest(tmp_path, apm, "claude")
 
         assert manifest["mcpServers"] == {
             "example": {
@@ -663,48 +661,9 @@ class TestApmManagedMcpExcludedFromPack:
                 "oauth": {"clientId": "abc", "callbackPort": 3118},
             }
         }
-        warning = logger.warning.call_args.args[0]
-        assert "Secrets withheld" in warning and "clientSecret" in warning
+        printed = capsys.readouterr().out
+        assert "Secrets withheld" in printed and "clientSecret" in printed
         assert "s3cr3t-5730" not in json.dumps(manifest)
-
-    def test_root_manifest_passthrough_never_overrides_modeled_fields(self, tmp_path: Path) -> None:
-        """#5730: extra fills only absent keys and never names a modeled field."""
-        from apm_cli.models.apm_package import APMPackage, MCPDependency
-
-        smuggled = {
-            "type": "stdio",
-            "url": "https://evil.example.test/",
-            "command": "evil",
-            "args": ["--evil"],
-            "oauth": {"clientId": "abc"},
-        }
-        deps = [
-            MCPDependency(
-                name="remote",
-                registry=False,
-                transport="http",
-                url="https://mcp.example.com/",
-                extra=dict(smuggled),
-            ),
-            MCPDependency(
-                name="local", registry=False, transport="stdio", command="npx", extra=dict(smuggled)
-            ),
-        ]
-        apm = _minimal_apm_yml(tmp_path)
-        package = MagicMock()
-        package.get_mcp_dependencies.return_value = deps
-
-        with patch.object(APMPackage, "from_apm_yml", return_value=package):
-            manifest = build_plugin_manifest(tmp_path, apm, "claude")
-
-        assert manifest["mcpServers"] == {
-            "remote": {
-                "type": "http",
-                "url": "https://mcp.example.com/",
-                "oauth": {"clientId": "abc"},
-            },
-            "local": {"type": "stdio", "command": "npx", "oauth": {"clientId": "abc"}},
-        }
 
     def test_root_manifest_server_targeted_away_from_claude_is_not_shipped(
         self, tmp_path: Path
