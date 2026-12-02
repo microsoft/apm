@@ -169,20 +169,6 @@ class ClaudeClientAdapter(CopilotClientAdapter):
         "values does not remove them from Git history."
     )
 
-    @property
-    def _supports_runtime_env_substitution(self) -> bool:
-        """Keep ``${VAR}`` references in the project-scoped ``.mcp.json``.
-
-        Claude Code expands ``${VAR}`` and ``${VAR:-default}`` in a project
-        ``.mcp.json`` in ``command``, ``args``, ``env``, ``url`` and
-        ``headers`` when it starts a server (checked with Claude Code
-        2.1.310), so secrets stay in each developer's environment instead of
-        being copied into a file teams commit. User scope (``~/.claude.json``,
-        outside the repo, written ``0o600``) keeps install-time resolution.
-        See #1152 and #3252.
-        """
-        return not self._is_user_scope()
-
     def _format_runtime_env_placeholder(self, name: str) -> str:
         """Return Claude Code's native reference syntax, ``${NAME}``."""
         return "${" + name + "}"
@@ -645,6 +631,8 @@ class ClaudeClientAdapter(CopilotClientAdapter):
 
             previously_baked = self._begin_env_tracking(server_url, server_name, server_info)
             server_config = self._format_server_config(server_info, env_overrides, runtime_vars)
+            if server_config is None:  # refused (mcp_env_reference) or unsupported
+                return False
             from apm_cli.install.mcp.ownership import mcp_native_hash
 
             fingerprint = mcp_native_hash(

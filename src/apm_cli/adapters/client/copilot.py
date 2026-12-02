@@ -53,22 +53,6 @@ class CopilotClientAdapter(MCPClientAdapter):
     _runtime_launch_command: ClassVar[str] = "gh copilot"
     _runtime_upgrade_guidance: ClassVar[str] = ""
 
-    # When True, env-var placeholders (``${VAR}``, ``${env:VAR}``, legacy
-    # ``<VAR>``) are translated to Copilot CLI's native runtime-substitution
-    # syntax (``${VAR}``) and emitted into mcp-config.json verbatim. The
-    # secret never touches disk.
-    #
-    # When False, placeholders are resolved at install time against the host
-    # environment and the literal value is baked into the config file
-    # (legacy pre-#1152 behaviour).
-    #
-    # Subclasses (Windsurf / OpenCode / Gemini) override this to ``False``
-    # until their respective config formats are individually audited for
-    # runtime-substitution support. Cursor has audited native ``${env:VAR}``
-    # support. Claude enables it for the project-scoped ``.mcp.json`` (see
-    # ``ClaudeClientAdapter``).
-    _supports_runtime_env_substitution: bool = True
-
     # Process-wide aggregation of legacy ``<VAR>`` offenders, keyed by
     # adapter class so subclasses (Cursor, etc.) maintain their own
     # buckets. Populated by ``configure_mcp_server`` and drained by the
@@ -197,6 +181,8 @@ class CopilotClientAdapter(MCPClientAdapter):
 
             # Generate server configuration with environment and runtime variable resolution
             server_config = self._format_server_config(server_info, env_overrides, runtime_vars)
+            if server_config is None:  # refused (mcp_env_reference) or unsupported
+                return False
 
             config_key = self.determine_config_key(server_url, server_name, server_info)
 

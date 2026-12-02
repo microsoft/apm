@@ -2803,6 +2803,17 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="MCP config view stops deriving scope from the aggregated declaration owner.",
     ),
     MutationCase(
+        guard_id="hooks-integrations-mcp-env-reference-owner",
+        rule_id="mutation_writes.mcp_env_reference_owner",
+        path="src/apm_cli/adapters/client/gemini.py",
+        old="    def _resolve_environment_variables(self, env_vars, env_overrides=None):\n",
+        new=(
+            "    _supports_runtime_env_substitution: bool = False\n\n"
+            "    def _resolve_environment_variables(self, env_vars, env_overrides=None):\n"
+        ),
+        intent="Gemini pins install-time resolution again instead of reading its row.",
+    ),
+    MutationCase(
         guard_id="hooks-integrations-mcp-json-config-write",
         rule_id="mutation_writes.mcp_json_config_write",
         path="src/apm_cli/adapters/client/vscode.py",

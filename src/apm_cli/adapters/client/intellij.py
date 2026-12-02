@@ -189,7 +189,6 @@ class IntelliJClientAdapter(CopilotClientAdapter):
     _client_label: str = "JetBrains Copilot"
     target_name: str = "intellij"
     mcp_servers_key: str = "servers"
-    _supports_runtime_env_substitution: bool = True
 
     def _format_runtime_env_placeholder(self, name: str) -> str:
         """Return JetBrains Copilot's native env-var placeholder syntax."""

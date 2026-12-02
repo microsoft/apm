@@ -11,6 +11,7 @@ from typing import Any, ClassVar
 
 from ...core.command_logger import library_logger
 from ...core.remediation import MCP_ENV_VARS_UNRESOLVED
+from ...mcp_env_reference import RuntimeEnvSubstitution
 from ...models.dependency.mcp import TrustedEnvLiteral, merge_passthrough_extra
 from ...utils.atomic_io import umask_file_mode
 from ...utils.json_config import json_config_text, write_json_config
@@ -371,12 +372,10 @@ class MCPClientAdapter(ABC):
     # output names it so the account-wide effect is never silent (#3994).
     user_wide_config_display: str | None = None
 
-    # Whether the target runtime resolves ``${VAR}`` placeholders from the
-    # host environment at server-start time. Adapters that opt in (Copilot
-    # CLI) emit placeholders verbatim so secrets never touch disk; legacy
-    # adapters resolve to literal values at install time via env_overrides
-    # -> os.environ -> optional interactive prompt. See issue #1152.
-    _supports_runtime_env_substitution: bool = False
+    # Whether the harness expands ``${VAR}`` itself (placeholders are written)
+    # or values are resolved at install time; the (target, scope) row in
+    # ``mcp_env_reference.py`` decides. See issue #1152.
+    _supports_runtime_env_substitution = RuntimeEnvSubstitution()
 
     # Native project-root reference a project-scope config uses for an authored
     # ``${CLAUDE_PLUGIN_ROOT}`` inside the project (#3825). ``None`` writes the
@@ -393,6 +392,10 @@ class MCPClientAdapter(ABC):
         @functools.wraps(formatter)
         def _format_with_plugin_root(self, *args, **kwargs):
             from ...deps.plugin_root_render import finalize_project_root
+            from ...mcp_env_reference import refuses_render
+
+            if refuses_render(self, args[0] if args else kwargs.get("server_info")):
+                return None
 
             return finalize_project_root(
                 formatter(self, *args, **kwargs), self._plugin_root_reference()

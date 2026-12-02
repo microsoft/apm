@@ -135,6 +135,7 @@ def project_native_mcp_conflicts(
         _report_native_conflict,
         mcp_dependency_runtimes,
     )
+    from apm_cli.mcp_env_reference import render_refusal
 
     clients = native_comparison_clients(
         target_runtimes, project_root=project_root, user_scope=user_scope
@@ -161,6 +162,7 @@ def project_native_mcp_conflicts(
                 client is None
                 or runtime in native_runtimes_of(dep)
                 or unsupported_remote_transport(client, info) is not None
+                or render_refusal(client, info) is not None
             ):
                 continue
             try:

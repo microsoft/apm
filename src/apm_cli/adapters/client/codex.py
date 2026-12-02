@@ -279,7 +279,7 @@ class CodexClientAdapter(MCPClientAdapter):
         reference, so anything else is a manual edit and stays a conflict.
         """
         names = expected.get("env_vars")
-        if self.user_scope or recorded_write is False:
+        if recorded_write is False:
             return False
         native_env = native.get("env") if isinstance(native, dict) else None
         if not names or not isinstance(native_env, dict) or "env_vars" in native:
@@ -495,22 +495,15 @@ class CodexClientAdapter(MCPClientAdapter):
             resolved_env_for_args: dict = {}
             written_env: dict = {}
             if raw.get("env"):
-                if self.user_scope:
-                    literal_env = raw["env"]
-                else:
-                    literal_env, forwarded_env = self._split_forwarded_stdio_env(raw["env"])
-                    self._warn_unforwardable_env(literal_env, server_info.get("name", ""))
+                # Any other reference was refused before rendering
+                # (mcp_env_reference.render_refusal): only literals remain.
+                literal_env, forwarded_env = self._split_forwarded_stdio_env(raw["env"])
                 written_env = self._resolve_environment_variables(
                     literal_env, env_overrides=env_overrides
                 )
-                # Args keep resolving against every declared name; a forwarded
-                # value is read from the environment when it is available, and
-                # never prompts for a value that only the runtime needs.
+                # Args resolve against written literals only; a forwarded value
+                # stays in the environment and is never read into config.toml.
                 resolved_env_for_args = dict(written_env)
-                for name in forwarded_env:
-                    value = (env_overrides or {}).get(name) or os.getenv(name)
-                    if value:
-                        resolved_env_for_args[name] = value
                 self._warn_input_variables(raw["env"], server_info.get("name", ""), "Codex CLI")
 
             def _process_stdio_arg(arg):
@@ -801,34 +794,14 @@ class CodexClientAdapter(MCPClientAdapter):
 
         return processed
 
-    def _warn_unforwardable_env(self, literal_env: dict, server_name: str) -> None:
-        """Name the env keys whose references Codex cannot forward; never print values."""
-        if self._rendering_baseline:
-            return
-        keys = [
-            name
-            for name, value in literal_env.items()
-            if isinstance(value, str) and _ENV_PLACEHOLDER_RE.search(value)
-        ]
-        if not keys:
-            return
-        library_logger().warning(
-            f"Codex cannot forward env {_ascii_names(keys)} for server "
-            f"'{_ascii_names([server_name])}' by "
-            "reference, so APM resolved them at install time and wrote the values to "
-            ".codex/config.toml. Declare each as KEY: ${KEY} to forward it instead.",
-            symbol="warning",
-        )
-
     @staticmethod
     def _split_forwarded_stdio_env(raw_env: dict) -> tuple[dict, list[str]]:
         """Split a self-defined stdio env block into literals and forwarded names.
 
         Codex reads a stdio server's variables from the environment that launches
         it when they are named in ``env_vars``, so a value written as exactly
-        ``${VAR}`` under the key ``VAR`` does not have to be resolved and stored
-        in config.toml. Everything else keeps the existing install-time
-        resolution and is written to ``[mcp_servers.<name>.env]``.
+        ``${VAR}`` under the key ``VAR`` is never resolved and stored in
+        config.toml. Literal values are written to ``[mcp_servers.<name>.env]``.
 
         Returns:
             tuple: ``(literal_env, forwarded_env)`` -- the entries to resolve and
@@ -838,8 +811,8 @@ class CodexClientAdapter(MCPClientAdapter):
         forwarded_env: list[str] = []
         for name, raw_value in raw_env.items():
             if isinstance(raw_value, str):
-                reference = _ENV_VAR_RE.fullmatch(raw_value)
-                if reference and reference.group(1) == name:
+                reference = _ENV_PLACEHOLDER_RE.fullmatch(raw_value)
+                if reference and (reference.group(1) or reference.group(2)) == name:
                     forwarded_env.append(name)
                     continue
             literal_env[name] = raw_value

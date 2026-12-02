@@ -43,6 +43,11 @@ from apm_cli.integration.mcp_config_view import (
 )
 from apm_cli.integration.user_config_reader import parse_user_json, parse_user_toml
 from apm_cli.integration.write_seam import atomic_write_text, write_json_config
+from apm_cli.mcp_env_reference import (
+    DECLARED_BY_INFO_KEY,
+    REFERENCED_SECRETS_INFO_KEY,
+    reference_secret_literals,
+)
 from apm_cli.mcp_transport import canonical_remote_transport
 from apm_cli.models.dependency.mcp import ManifestHeaderValue
 from apm_cli.runtime.utils import find_runtime_binary
@@ -556,6 +561,18 @@ class MCPIntegrator:
         )
 
         root = plugin_root or plugin_root_of(dep)
+        declared_by = getattr(dep, "resolved_by", None)
+        referenced: list[str] = []
+        dep_env = reference_secret_literals(
+            dep.env, server=dep.name, declared_by=declared_by, referenced=referenced
+        )
+        dep_headers = reference_secret_literals(
+            dep.headers,
+            server=dep.name,
+            declared_by=declared_by,
+            header=True,
+            referenced=referenced,
+        )
 
         def absolute(value):
             return render_plugin_root(
@@ -566,6 +583,10 @@ class MCPIntegrator:
             "name": dep.name,
             "is_self_defined": True,
         }
+        if declared_by:
+            info[DECLARED_BY_INFO_KEY] = declared_by
+        if referenced:
+            info[REFERENCED_SECRETS_INFO_KEY] = referenced
         if root:
             info[PLUGIN_ROOT_INFO_KEY] = root
 
@@ -577,7 +598,7 @@ class MCPIntegrator:
             info["_raw_stdio"] = {
                 "command": dep.command or dep.name,
                 "args": list(dep.args) if dep.args else [],
-                "env": dict(dep.env) if dep.env else {},
+                "env": dict(dep_env) if dep_env else {},
             }
             if dep.cwd is not None:
                 info["_raw_stdio"]["cwd"] = dep.cwd
@@ -588,10 +609,10 @@ class MCPIntegrator:
                 "transport": canonical_remote_transport({"transport": dep.transport}),
                 "url": absolute(dep.url or ""),
             }
-            if dep.headers:
+            if dep_headers:
                 remote["headers"] = [
                     {"name": k, "value": ManifestHeaderValue(v) if isinstance(v, str) else v}
-                    for k, v in absolute(dep.headers).items()
+                    for k, v in absolute(dep_headers).items()
                 ]
             info["remotes"] = [remote]
         else:
@@ -669,6 +690,24 @@ class MCPIntegrator:
 
         dep = with_absolute_plugin_root(dep, ("headers", "args", "env", "extra"))
         dep.apply_opencode_enabled(info)
+        declared_by = getattr(dep, "resolved_by", None)
+        referenced: list[str] = []
+        info.pop(DECLARED_BY_INFO_KEY, None)
+        info.pop(REFERENCED_SECRETS_INFO_KEY, None)
+        overlay_env = reference_secret_literals(
+            dep.env, server=dep.name, declared_by=declared_by, referenced=referenced
+        )
+        overlay_headers = reference_secret_literals(
+            dep.headers,
+            server=dep.name,
+            declared_by=declared_by,
+            header=True,
+            referenced=referenced,
+        )
+        if declared_by:
+            info[DECLARED_BY_INFO_KEY] = declared_by
+        if referenced:
+            info[REFERENCED_SECRETS_INFO_KEY] = referenced
 
         MCPIntegrator._canonicalize_remote_transports(info)
 
@@ -702,11 +741,11 @@ class MCPIntegrator:
                 info["packages"] = filtered
 
         # Headers overlay: merge into remote headers
-        if dep.headers and "remotes" in info:
+        if overlay_headers and "remotes" in info:
             for remote in info["remotes"]:
                 existing_headers = remote.get("headers", [])
                 if isinstance(existing_headers, builtins.list):
-                    for k, v in dep.headers.items():
+                    for k, v in overlay_headers.items():
                         existing_headers.append(
                             {
                                 "name": k,
@@ -718,7 +757,7 @@ class MCPIntegrator:
                     existing_headers.update(
                         {
                             k: ManifestHeaderValue(v) if isinstance(v, str) else v
-                            for k, v in dep.headers.items()
+                            for k, v in overlay_headers.items()
                         }
                     )
 
@@ -737,8 +776,8 @@ class MCPIntegrator:
         # Registry data cannot supply authored overlay metadata.
         info.pop("_apm_env_overlay", None)
         # Keep authored values separate from collected install-time values.
-        if dep.env:
-            info["_apm_env_overlay"] = dict(dep.env)
+        if overlay_env:
+            info["_apm_env_overlay"] = dict(overlay_env)
 
         # Tools overlay: embed for adapters to pick up
         if dep.tools:

@@ -57,11 +57,17 @@ class GeminiClientAdapter(CopilotClientAdapter):
     target_name: str = "gemini"
     mcp_servers_key: str = "mcpServers"
 
-    # Gemini CLI's settings.json runtime-substitution support has not yet
-    # been individually audited (see #1152). Pin to legacy install-time
-    # resolution so this adapter is unchanged by the Copilot security fix;
-    # revisit in a follow-up.
-    _supports_runtime_env_substitution: bool = False
+    def _resolve_environment_variables(self, env_vars, env_overrides=None):
+        """Keep authored literal env values when the row interpolates references.
+
+        Gemini CLI expands ``$VAR`` / ``${VAR}`` in settings.json string values
+        when it loads them, so references are written, never resolved; literal
+        values keep their bytes. Rows that resolve at install time (Antigravity)
+        keep the inherited behaviour.
+        """
+        if isinstance(env_vars, dict) and self._supports_runtime_env_substitution:
+            return self._resolve_explicit_environment_values(env_vars, env_overrides)
+        return super()._resolve_environment_variables(env_vars, env_overrides)
 
     def _get_config_dir(self) -> Path:
         """Return the ``.gemini`` directory for the active scope."""

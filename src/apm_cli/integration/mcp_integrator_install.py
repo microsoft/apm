@@ -499,6 +499,7 @@ def _resolve_frozen_deferred_pairs(
     from apm_cli.install.mcp.ownership import current_frozen_unrecorded_mcp_pairs
     from apm_cli.install.service import frozen_services_error
     from apm_cli.integration.mcp_integrator import MCPIntegrator
+    from apm_cli.mcp_env_reference import render_refusal
     from apm_cli.registry.operations import MCPServerOperations
 
     pairs = {pair for pair in current_frozen_unrecorded_mcp_pairs() if pair[1] in target_runtimes}
@@ -529,7 +530,10 @@ def _resolve_frozen_deferred_pairs(
         client = ClientFactory.create_client(
             runtime, project_root=project_root, user_scope=user_scope
         )
-        if info is None or unsupported_remote_transport(client, info) is None:
+        if info is None or (
+            unsupported_remote_transport(client, info) is None
+            and render_refusal(client, info) is None
+        ):
             reasons.append(frozen_unrecorded_reason("MCP", name, runtime))
     if reasons:
         raise frozen_services_error(reasons)

@@ -32,12 +32,6 @@ class CursorClientAdapter(CopilotClientAdapter):
     target_name: str = "cursor"
     mcp_servers_key: str = "mcpServers"
 
-    # APM normalizes Cursor env, args, and headers to ${env:NAME}, not command/url.
-    # Keep manifest env references native in the project-local config, so
-    # those referenced values are not baked into the file. Explicit mcp.env
-    # literals remain literal below; shared GitHub token injection is separate.
-    _supports_runtime_env_substitution: bool = True
-
     # cursor.com/docs/mcp "Config interpolation": ${workspaceFolder} is the
     # folder that contains .cursor/mcp.json.
     plugin_root_project_reference: ClassVar[str | None] = "${workspaceFolder}"
@@ -282,6 +276,8 @@ class CursorClientAdapter(CopilotClientAdapter):
             config_key = self.determine_config_key(server_url, server_name, server_info)
 
             server_config = self._format_server_config(server_info, env_overrides, runtime_vars)
+            if server_config is None:  # refused (mcp_env_reference) or unsupported
+                return False
             # The integrator's install tree reports success once (#3994).
             return self.update_config({config_key: server_config}) is not False
 

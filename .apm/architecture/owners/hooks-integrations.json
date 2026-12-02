@@ -106,6 +106,13 @@
       "guards": ["hooks-integrations-mcp-config-key-derivation", "hooks-integrations-mcp-package-launcher", "hooks-integrations-mcp-json-config-write", "hooks-integrations-mcp-config-link-policy"]
     },
     {
+      "id": "mcp-env-reference",
+      "decision": "How each harness and scope references an environment variable in MCP config (interpolate, forward by name, resolved at install), and which servers are refused: a reference a harness cannot forward, a dependency value that starts with an executed prefix, and a dependency credential-like literal on a harness that resolves at install",
+      "owner": "mcp_env_reference.py (ENV_REFERENCES, EnvReference, render_refusal, refused_pairs, reference_secret_literals, RuntimeEnvSubstitution)",
+      "selectors": ["src/apm_cli/mcp_env_reference.py"],
+      "guards": ["hooks-integrations-mcp-env-reference-owner"]
+    },
+    {
       "id": "mcp-passthrough-denylist",
       "decision": "MCP passthrough denylist and guarded passthrough merge (shared by install adapters and pack), and OpenCode enabled manifest intent",
       "owner": "models/dependency/mcp.py (_EXTRA_DENYLIST, merge_passthrough_extra, OpenCodeEnabled, opencode_enabled_value, opencode_enabled_matches)",

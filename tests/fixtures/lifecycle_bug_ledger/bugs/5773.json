@@ -1,0 +1,17 @@
+{
+  "issue": 5773,
+  "fixed_in": "Unreleased",
+  "summary": "Gemini CLI and Codex CLI MCP configs held values resolved from the environment at install time; they now reference variables by name, Codex skips a server whose reference it cannot forward, and dependency-declared credential-like or '!'-prefixed values are written as references or not configured.",
+  "failure_modes": [
+    "routing"
+  ],
+  "properties": [
+    "auth.credentials_isolated",
+    "idempotency.byte_stable"
+  ],
+  "regression_tests": [
+    "tests/integration/test_mcp_env_reference_lifecycle.py::test_project_install_references_variables_and_keeps_authored_values",
+    "tests/integration/test_mcp_env_reference_lifecycle.py::test_user_scope_install_forwards_by_name_and_skips_resolving_harnesses",
+    "tests/unit/test_mcp_env_reference.py::test_row_exec_prefix_refuses_any_origin_and_writes_nothing"
+  ]
+}

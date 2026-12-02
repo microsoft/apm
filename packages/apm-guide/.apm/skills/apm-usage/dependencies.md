@@ -756,20 +756,21 @@ dependencies:
         #                            (${VAR:-default} too) in command, args, env,
         #                            url and headers; Claude Code expands them.
         #                            Reinstall replaces values APM wrote earlier.
-        #                            Claude user scope (-g)/Windsurf/Gemini:
+        #                            Gemini: kept as ${VAR}; Gemini expands it.
+        #                            Claude user scope (-g)/Windsurf:
         #                            resolved at install time.
-        #                            Codex project scope: a stdio env value that is
-        #                            exactly KEY: ${KEY} or KEY: ${env:KEY} becomes
-        #                            env_vars = ["KEY"], read from the environment
-        #                            that launches Codex and never written. Other
-        #                            references are still resolved at install time
-        #                            and written, with a names-only warning.
+        #                            Codex (project and -g): a stdio env value that
+        #                            is exactly KEY: ${KEY} (or ${env:KEY}, <KEY>)
+        #                            becomes env_vars = ["KEY"], read from the
+        #                            environment that launches Codex and never
+        #                            written. Any other env reference cannot be
+        #                            forwarded: the server is skipped for Codex
+        #                            with a warning naming the keys.
         #                            Reinstall replaces an APM-written value only for
         #                            an unchanged managed entry; otherwise it keeps
         #                            the entry, exits 1, and asks you to reconcile
         #                            by hand and rotate any committed credential.
-        #                            Codex user scope (-g): env resolved at install
-        #                            time as before; a remote
+        #                            Codex remote
         #                            server's headers are written as
         #                            bearer_token_env_var / env_http_headers and
         #                            resolved by Codex at server-start.
@@ -781,6 +782,9 @@ dependencies:
         #                            Review/back up manual edits to that entry first.
         #   ${input:<id>}         -> not supported by any target; use ${VAR}
         #   <VAR>                 -> deprecated; auto-translated, emits a warning
+        # Servers a DEPENDENCY declares: a credential-like env/header literal is
+        # written as ${KEY} (and named once); harnesses that resolve at install
+        # skip that server instead. A value starting with "!" is not configured.
         # Registry-declared optional env/input fields are omitted when unset;
         # see manifest-schema section 4.2.4 for reinstall preservation semantics.
         Authorization: "Bearer ${MY_TOKEN}"

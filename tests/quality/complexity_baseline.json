@@ -45,12 +45,6 @@
         "PLR0911"
       ]
     },
-    "src/apm_cli/adapters/client/codex.py": {
-      "CodexClientAdapter._format_server_config": [
-        "C901",
-        "PLR0915"
-      ]
-    },
     "src/apm_cli/agent_plugins/validation.py": {
       "_is_valid_http_url": [
         "PLR0911"
