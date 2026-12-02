@@ -92,14 +92,14 @@ def warn_unsupported_primitives(
     it once. Instructions are not named for a target with a compile family: they
     reach it through ``apm compile``.
     """
-    if ctx is None:
+    flagged = [target for target in targets if target_warns_unsupported_primitives(target)]
+    if not flagged or ctx is None:
         return
-    warned = ctx.unsupported_warned_targets
-    limited_targets = [
-        target
-        for target in targets
-        if target_warns_unsupported_primitives(target) and target.name not in warned
-    ]
+    warned = getattr(ctx, "unsupported_warned_targets", None)
+    if not isinstance(warned, set):
+        warned = set()
+        ctx.unsupported_warned_targets = warned
+    limited_targets = [target for target in flagged if target.name not in warned]
     if not limited_targets:
         return
     apm_dir = Path(package_info.install_path) / ".apm"
