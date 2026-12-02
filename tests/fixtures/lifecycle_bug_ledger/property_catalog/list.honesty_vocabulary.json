@@ -1,6 +1,6 @@
 {
   "id": "list.honesty_vocabulary",
-  "phase": 1,
+  "phase": 0,
   "oracle_tier": "semantic",
   "law": "No APM-written list text, JSON key or enum value uses loaded, active, allowed, blocked, enforced, effective, safe, verified, healthy, trusted or wins.",
   "forward": "#5745"

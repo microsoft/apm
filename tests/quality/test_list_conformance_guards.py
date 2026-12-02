@@ -32,6 +32,8 @@ from tests.lifecycle import harness_contract as contract
 from tests.lifecycle import list_oracle
 from tests.quality.test_harness_conformance import _harness_literals
 
+RATCHET_TEST_SCOPE = "repository"
+
 pytestmark = [
     pytest.mark.unit,
     pytest.mark.promise("P-LAW-list.json_contract", "P-COMPAT-harness-conformance"),

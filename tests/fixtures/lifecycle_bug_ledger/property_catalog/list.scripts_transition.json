@@ -1,6 +1,6 @@
 {
   "id": "list.scripts_transition",
-  "phase": 1,
+  "phase": 0,
   "oracle_tier": "outcome",
   "law": "apm run --list prints the previous apm list scripts output byte for byte and runs nothing; bare apm list prints the inventory plus exactly one stderr line when apm.yml has scripts.",
   "forward": "#5745"

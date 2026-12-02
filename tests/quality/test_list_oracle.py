@@ -18,6 +18,8 @@ import pytest
 from tests.lifecycle import list_oracle, oracles, receipts
 from tests.utils.apm_lifecycle_runner import CommandResult
 
+RATCHET_TEST_SCOPE = "repository"
+
 pytestmark = [
     pytest.mark.unit,
     pytest.mark.promise("P-LAW-list.text_json_agree", "P-LAW-list.json_contract"),
@@ -184,3 +186,47 @@ def test_parsed_facts_need_a_cli_result() -> None:
             evidence=oracles.Evidence(json_equal={"ok": True}, expected=1, observed=1),
         )
     assert len(receipts.earned()) == start
+
+
+VERBOSE = """\
+  NAME           SCOPE    SOURCE                HARNESSES  STATE
+Commands (1)
+  review         project  apm acme/team-skills  alpha      ok
+      .alpha/commands/review.md
+      v1.4.0 @3f9c2ab1
+Skills (1)
+  pr-review      project  apm acme/team-skills  all        modified
+      .agents/skills/pr-review/ differs from recorded hash
+
+2 items in 2 locations: 2 managed by APM (1 ok, 1 modified)
+"""
+
+
+def test_verbose_details_attach_to_the_row_above() -> None:
+    assert list_oracle.details(VERBOSE) == [
+        (
+            ("Commands", "review", "project", "apm acme/team-skills", "alpha", "ok"),
+            (".alpha/commands/review.md", "v1.4.0 @3f9c2ab1"),
+        ),
+        (
+            ("Skills", "pr-review", "project", "apm acme/team-skills", "all", "modified"),
+            (".agents/skills/pr-review/ differs from recorded hash",),
+        ),
+    ]
+
+
+def test_rows_refuse_a_verbose_detail_line() -> None:
+    with pytest.raises(list_oracle.ListOutputError, match="use details"):
+        list_oracle.rows(VERBOSE)
+
+
+def test_an_empty_inventory_summary_has_no_clause() -> None:
+    assert list_oracle.summary("0 items in 0 locations\n") == {
+        "items": 0,
+        "locations": 0,
+        "apm": dict.fromkeys(list_oracle.APM_STATES, 0),
+        "not_apm": 0,
+        "not_checked": 0,
+    }
+    with pytest.raises(list_oracle.ListOutputError, match="has no clause"):
+        list_oracle.summary("3 items in 3 locations\n")

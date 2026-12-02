@@ -1,6 +1,6 @@
 {
   "id": "list.audit_is_the_gate",
-  "phase": 1,
+  "phase": 0,
   "oracle_tier": "outcome",
   "law": "With a tampered deployed file, apm list shows it modified and exits 0, while apm audit --ci exits 1.",
   "forward": "#5745"

@@ -33,11 +33,13 @@ SECTIONS: Mapping[str, str] = {
     "Agents": "agent",
     "Instructions": "instruction",
     "Prompts": "prompt",
+    "Commands": "command",
     "Hooks": "hook",
     "MCP servers": "mcp",
     "Plugins": "plugin",
 }
 APM_STATES = ("ok", "modified", "missing", "orphaned", "unverifiable")
+_DETAIL = " " * 6
 _COLUMNS = ("NAME", "SCOPE", "SOURCE", "HARNESSES", "ORDER", "STATE")
 
 
@@ -266,6 +268,8 @@ def rows(result: Any) -> list[tuple[str, ...]]:
             continue
         if section is None or not line.startswith("  "):
             raise ListOutputError(f"row outside a section: {line!r}")
+        if line.startswith(_DETAIL):
+            raise ListOutputError(f"-v detail line in a default view: {line!r}; use details()")
         cells = []
         for index, (_, begin) in enumerate(spans):
             end = spans[index + 1][1] if index + 1 < len(spans) else len(line)
@@ -276,6 +280,31 @@ def rows(result: Any) -> list[tuple[str, ...]]:
         if seen != count:
             raise ListOutputError(f"section {title} says {count} rows, has {seen}")
     return out
+
+
+def details(result: Any) -> list[tuple[tuple[str, ...], tuple[str, ...]]]:
+    """``-v`` output: each table row with the detail lines printed under it, exact.
+
+    Detail lines are indented 6 spaces and belong to the row above them; the
+    rows themselves are cut exactly as ``rows`` cuts them.
+    """
+    lines = _lines(result)
+    start = _header_index(lines)
+    plain: list[str] = []
+    attached: list[list[str]] = []
+    for line in lines[start + 1 :]:
+        if not line:
+            break
+        if line.startswith(_DETAIL):
+            if not attached or attached[-1] is None:
+                raise ListOutputError(f"detail line with no row above: {line!r}")
+            attached[-1].append(line.strip())
+            continue
+        plain.append(line)
+        attached.append([] if _section(line) is None else None)
+    table = rows("\n".join([*lines[: start + 1], *plain, ""]))
+    details_per_row = [tuple(found) for found in attached if found is not None]
+    return list(zip(table, details_per_row, strict=True))
 
 
 def _summary_index(lines: list[str]) -> int:
@@ -322,8 +351,11 @@ def summary(result: Any) -> dict[str, Any]:
     line = lines[_summary_index(lines)]
     head, sep, tail = line.partition(": ")
     words = head.split()
-    if not sep or len(words) != 5 or words[2] != "in" or not words[3].isdigit():
+    if len(words) != 5 or words[2] != "in" or not words[3].isdigit():
         raise ListOutputError(f"bad summary head {head!r}")
+    # Zero clauses are dropped, so an empty inventory has no clause at all.
+    if not sep and words[0] != "0":
+        raise ListOutputError(f"summary of {words[0]} items has no clause: {line!r}")
     out: dict[str, Any] = {
         "items": int(words[0]),
         "locations": int(words[3]),
@@ -366,6 +398,7 @@ def stderr_lines(result: Any) -> list[str]:
 TEXT_VIEWS: Mapping[str, Callable[[Any], Any]] = {
     "header": header,
     "rows": rows,
+    "details": details,
     "summary": summary,
     "footer": footer,
     "stderr": stderr_lines,
