@@ -1,13 +1,15 @@
-"""APMLifecycle: descriptive Claude manifest fields never park a native plugin (#5701).
+"""APMLifecycle: only effect-bearing Claude manifest keys park a native plugin.
 
 PROMISE: P-OWN-claude-native-plugin-registration -- an intact Claude plugin whose
-plugin.json carries only fields Claude Code accepts (displayName, documentationUrl,
-supportUrl, privacyPolicyUrl, termsOfServiceUrl, a contained icon) deploys whole
-for every harness that reads its root; an icon outside the plugin and an unknown
-key still park it with the field named (source: issue #5701 scope record).
+plugin.json carries only fields Claude Code documents as inert (displayName,
+documentationUrl, icon, types, ...) deploys whole for every harness that reads its
+root, with no APM path vetting of icon or types; an effect-bearing key (monitors,
+workflows, settings, userConfig, channels, dependencies, outputStyles,
+experimental), an unknown key and a non-string text field still park it with the
+field named (source: issue #5701 and #5732 scope records).
 CELL: OP=install SRC=local PRIM=native-plugin(claude) SCOPE={user, project}
 TGT={claude, copilot} GATE=executables.allow={}
-owner: claude_plugins/admission.py (MANIFEST_FIELD_CLASSES, _icon_refusal)
+owner: claude_plugins/admission.py (MANIFEST_FIELD_CLASSES)
 """
 
 from __future__ import annotations
@@ -86,6 +88,33 @@ class _World:
         (self.plugin / "assets").mkdir(exist_ok=True)
         (self.plugin / "assets/logo.png").write_bytes(b"\x89PNG\r\n\x1a\n")
 
+    def write_worktrunk(self) -> None:
+        """A twin of max-sixty/worktrunk plugins/worktrunk (a Claude Code mod, #5732)."""
+        self.write_plugin(
+            name="worktrunk",
+            author={"name": "Worktrunk", "url": "https://github.com/max-sixty/worktrunk"},
+            homepage="https://worktrunk.dev",
+            repository="https://github.com/max-sixty/worktrunk",
+            license="MIT OR Apache-2.0",
+            keywords=["git", "worktree", "claude-code", "agent"],
+            icon="./assets/logo.png",
+            types="./types/index.d.ts",
+        )
+        for rel, text in {
+            "types/index.d.ts": "export type Seen = { dir: string; lastAt: number }\n",
+            "hooks/register.tsx": "export default function register() {}\n",
+            "tsconfig.json": '{"extends": "./.claude-plugin/types/tsconfig.json"}\n',
+            "hooks/wt.sh": "#!/bin/sh\nexit 0\n",
+        }.items():
+            (self.plugin / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.plugin / rel).write_text(text, encoding="ascii")
+        command = 'bash "$CLAUDE_PLUGIN_ROOT/hooks/wt.sh" config plugins claude hook || true'
+        hooks = {
+            "modules": ["./register.tsx"],
+            "hooks": {"Stop": [{"hooks": [{"type": "command", "command": command}]}]},
+        }
+        (self.plugin / "hooks/hooks.json").write_text(json.dumps(hooks), encoding="ascii")
+
     def install(self, *argv: str) -> CommandResult:
         flags = ("-g",) if self.scope == "user" else ()
         cwd = self.cwd if self.scope == "user" else self.project
@@ -132,21 +161,56 @@ def test_descriptive_manifest_fields_deploy_the_plugin_whole(
 
 
 @pytest.mark.parametrize(
+    ("scope", "target"),
+    [("user", "claude"), ("project", "claude"), ("project", "copilot")],
+)
+def test_worktrunk_mod_with_types_deploys_the_plugin_whole(
+    tmp_path: Path, apm_binary_path: Path, scope: str, target: str
+) -> None:
+    """#5732: a mod's types path is inert, so the plugin is not parked for any harness."""
+    world = _World(tmp_path, apm_binary_path, scope, target)
+    world.write_worktrunk()
+    installed = world.install(str(world.plugin))
+    assert "Parked" not in installed.stdout + installed.stderr, _evidence(installed)
+    root = world.native_root()
+    assert root is not None, _evidence(installed)
+    for rel in (".claude-plugin/plugin.json", "types/index.d.ts", "hooks/register.tsx"):
+        assert (root / rel).read_bytes() == (world.plugin / rel).read_bytes(), rel
+
+    roots = (world.home, world.apm_home, world.project)
+    before = [ArtifactSnapshot.capture(path) for path in roots]
+    again = world.install()
+    assert "Parked" not in again.stdout, _evidence(again)
+    for path, snapshot in zip(roots, before, strict=True):
+        assert_unchanged(snapshot, ArtifactSnapshot.capture(path))
+
+
+_EFFECT_BEARING = {
+    "channels": ({"channels": [{"server": "x"}]}, "it ships channels,"),
+    "dependencies": ({"dependencies": ["other"]}, "it declares plugin dependencies"),
+    "experimental": ({"experimental": {"monitors": "./m.json"}}, "it ships experimental,"),
+    "monitors": ({"monitors": "./monitors.json"}, "it ships monitors,"),
+    "outputStyles": ({"outputStyles": "./styles"}, "it ships outputStyles,"),
+    "settings": ({"settings": {"agent": "x"}}, "it ships settings,"),
+    "userConfig": ({"userConfig": {"token": {"type": "string"}}}, "it ships userConfig,"),
+    "workflows": ({"workflows": "./workflows"}, "it ships workflows,"),
+}
+
+
+@pytest.mark.parametrize(
     ("fields", "named"),
     [
-        ({"icon": "../outside.png"}, "manifest field 'icon' ('../outside.png') points outside"),
+        *_EFFECT_BEARING.values(),
         ({"displayName": {"text": "x"}}, "manifest field 'displayName' must be a string"),
         ({"totallyBogusField": "x"}, "it ships totallyBogusField,"),
-        ({"icon": "a\x00b.png"}, "does not name a regular file in the plugin"),
     ],
-    ids=["icon-escape", "non-string", "unknown-key", "icon-nul"],
+    ids=[*_EFFECT_BEARING, "non-string", "unknown-key"],
 )
 def test_unvetted_manifest_fields_still_park_with_the_field_named(
     tmp_path: Path, apm_binary_path: Path, fields: dict, named: str
 ) -> None:
     world = _World(tmp_path, apm_binary_path, "project", "claude")
-    (world.plugin.parent / "outside.png").write_bytes(b"png")
-    world.write_plugin(**{**_DESCRIPTIVE, **fields})
+    world.write_plugin(**{**_DESCRIPTIVE, "types": "./types/index.d.ts", **fields})
     installed = world.install(str(world.plugin))
     output = " ".join((installed.stdout + installed.stderr).split())
     assert named in output, output
