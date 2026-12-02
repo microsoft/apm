@@ -1,0 +1,7 @@
+{
+  "id": "list.read_only",
+  "phase": 1,
+  "oracle_tier": "open-world",
+  "law": "apm list, with any flag combination, changes no file, starts no process, opens no socket, runs no update check and never creates the APM home.",
+  "forward": "#5745"
+}

@@ -1,0 +1,7 @@
+{
+  "id": "list.text_json_agree",
+  "phase": 1,
+  "oracle_tier": "semantic",
+  "law": "The parsed text summary equals the JSON summary, and the parsed text rows equal the JSON items collapsed by the published rule.",
+  "forward": "#5745"
+}

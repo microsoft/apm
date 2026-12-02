@@ -31,6 +31,7 @@ _USER_SCOPE_FLAGS = {
     "deps": "--global",
     "lock": "--global",
     "compile": "--global",
+    "list": "--global",
     "outdated": "--global",
     "approve": "--user",
     "deny": "--user",
