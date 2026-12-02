@@ -29,9 +29,11 @@ from .apm_layers import ApmLayer, ScopeContext, read_layer
 from .model import (
     APM_LAYERS,
     CoverageCell,
+    Evidence,
     HarnessRef,
     Inventory,
     Item,
+    Location,
     NotVisible,
     Scope,
     Source,
@@ -183,7 +185,9 @@ def join(
                 for location in item.locations
             )
             items.append(replace(item, locations=locations))
-    seen: set[tuple[str, str | None]] = set()
+    apm_mcp, claimed = mcp_items(layers, scan)
+    items.extend(apm_mcp)
+    seen: set[tuple[str, str | None]] = set(claimed)
     for native in scan.items:
         if native.source.layer in APM_LAYERS:
             continue  # only the ledger makes an APM claim
@@ -201,6 +205,159 @@ def join(
             item = _not_checked(item)
         items.append(item)
     return items
+
+
+# -- MCP entries APM recorded --------------------------------------------------
+
+_MAX_CONFIG_BYTES = 1 << 20
+
+
+class _EntryReader:
+    """Read each MCP config file once and fingerprint one entry at a time.
+
+    Entry values are read only to compare their fingerprint with the recorded
+    one; nothing read here is returned except the comparison result.
+    """
+
+    def __init__(self) -> None:
+        self._documents: dict[str, Any] = {}
+
+    def _document(self, path: str) -> Any:
+        if path not in self._documents:
+            self._documents[path] = self._load(path)
+        return self._documents[path]
+
+    @staticmethod
+    def _load(path: str) -> Any:
+        import json
+        import stat
+
+        try:
+            info = os.lstat(path)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_CONFIG_BYTES:
+                return None
+            with open(path, "rb") as handle:
+                data = handle.read(_MAX_CONFIG_BYTES + 1)
+        except OSError:
+            return None
+        try:
+            if path.endswith(".toml"):
+                import tomllib
+
+                return tomllib.loads(data.decode("utf-8"))
+            return json.loads(data.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return None
+
+    def content(self, path: str, entry: str | None, name: str, fingerprint: str | None):
+        """``(content, reason)`` of the entry at *path* / *entry* versus *fingerprint*."""
+        if not fingerprint:
+            return "unverifiable", "no entry fingerprint was recorded"
+        document = self._document(path)
+        container = entry[: -(len(name) + 1)] if entry and entry.endswith("." + name) else None
+        if document is None or container is None:
+            return "unverifiable", "config entry could not be read for comparison"
+        node = document
+        for key in container.split("."):
+            node = node.get(key) if isinstance(node, dict) else None
+        value = node.get(name) if isinstance(node, dict) else None
+        if not isinstance(value, dict):
+            return "unverifiable", "config entry could not be read for comparison"
+        from ..install.mcp.ownership import mcp_native_hash
+
+        if mcp_native_hash(value) == fingerprint:
+            return "matches", None
+        return "modified", "differs from the entry APM wrote"
+
+
+def _observed_mcp(scan: NativeScan) -> dict[tuple[str, str, str], tuple[Item, Location]]:
+    observed: dict[tuple[str, str, str], tuple[Item, Location]] = {}
+    for item in scan.items:
+        if item.kind != "mcp":
+            continue
+        for location in item.locations:
+            for ref in location.harnesses:
+                observed.setdefault((item.scope, item.name, ref.harness), (item, location))
+    return observed
+
+
+def _mcp_location(claim, scope: str, observed, reader: _EntryReader) -> tuple[Location, Any]:
+    match = observed.get((scope, claim.name, claim.runtime))
+    if match is None:
+        evidence = Evidence(
+            declared="yes",
+            present="unknown",
+            content="unverifiable",
+            content_check="entry-fingerprint",
+            evidence_source=claim.evidence_source,
+            reason=f"no {claim.runtime} MCP entry observed in its documented config files",
+        )
+        return (
+            Location(
+                path="",
+                entry=None,
+                harnesses=(),
+                targets=(claim.runtime,),
+                evidence=evidence,
+            ),
+            None,
+        )
+    item, location = match
+    content, reason = reader.content(location.path, location.entry, claim.name, claim.fingerprint)
+    evidence = Evidence(
+        declared="yes",
+        present="yes",
+        configured=location.evidence.configured,
+        content=content,
+        content_check="entry-fingerprint",
+        evidence_source=location.path,
+        reason=reason,
+    )
+    return replace(location, targets=(claim.runtime,), evidence=evidence), item
+
+
+def mcp_items(layers: Sequence[ApmLayer], scan: NativeScan) -> tuple[list[Item], set[tuple]]:
+    """APM MCP items and the native observations they claim ``(path, entry)``."""
+    observed = _observed_mcp(scan)
+    reader = _EntryReader()
+    claimed: set[tuple] = set()
+    items: list[Item] = []
+    for layer in layers:
+        grouped: dict[tuple, list] = {}
+        for claim in layer.mcp:
+            grouped.setdefault((claim.source.package, claim.name), []).append(claim)
+        for (_package, name), claims in grouped.items():
+            locations: dict[tuple, Location] = {}
+            shape = None
+            for claim in claims:
+                location, native = _mcp_location(claim, layer.scope, observed, reader)
+                key = (location.path, location.entry) if location.path else ("", claim.runtime)
+                if key in locations and location.path:
+                    previous = locations[key]
+                    targets = tuple(sorted({*previous.targets, *location.targets}))
+                    worse = verdict.item_state(
+                        [verdict.state(previous.evidence), verdict.state(location.evidence)]
+                    )
+                    kept = previous if verdict.state(previous.evidence) == worse else location
+                    locations[key] = replace(kept, targets=targets)
+                else:
+                    locations[key] = location
+                if native is not None:
+                    claimed.add((location.path, location.entry))
+                    shape = shape or native.mcp
+            ordered = tuple(sorted(locations.values(), key=lambda loc: (loc.path, loc.targets)))
+            items.append(
+                Item(
+                    kind="mcp",
+                    name=name,
+                    scope=layer.scope,
+                    source=claims[0].source,
+                    state=verdict.item_state(verdict.state(loc.evidence) for loc in ordered),
+                    locations=ordered,
+                    mcp=shape,
+                )
+            )
+    return items, claimed
 
 
 # -- detection -------------------------------------------------------------------

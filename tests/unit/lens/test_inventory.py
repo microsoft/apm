@@ -212,3 +212,82 @@ def test_build_carries_the_render_context(tmp_path: Path, monkeypatch: pytest.Mo
     assert context["roots"] == {"project": str(project), "user": str(tmp_path / "home")}
     assert [cell.status for cell in inventory.coverage] == ["absent", "absent"]
     assert inventory.items == ()
+
+
+def _mcp_obs(path: str, name: str) -> Item:
+    location = Location(
+        path=path,
+        entry=f"mcpServers.{name}",
+        harnesses=(HarnessRef(harness="claude", detected=True),),
+        targets=(),
+        evidence=Evidence(configured="enabled"),
+    )
+    return Item(
+        kind="mcp",
+        name=name,
+        scope="project",
+        source=Source(layer="unrecorded", owner="none", tier="reads", where=".mcp.json"),
+        state="found",
+        locations=(location,),
+        mcp={"transport": "stdio", "arg_count": 1, "env_keys": ["TOKEN"]},
+    )
+
+
+def _mcp_world(tmp_path: Path, written: dict) -> tuple[ApmLayer, NativeScan, str]:
+    import json
+
+    from apm_cli.install.mcp.ownership import mcp_native_hash
+    from apm_cli.lens.apm_layers import McpClaim
+
+    config = tmp_path / ".mcp.json"
+    config.write_text(json.dumps({"mcpServers": {"github": written}}), encoding="utf-8")
+    claim = McpClaim(
+        name="github",
+        runtime="claude",
+        source=Source(layer="apm-project", owner="team", tier="knows", package="acme/tools"),
+        fingerprint=mcp_native_hash({"command": "gh-mcp", "args": ["x"], "env": {"TOKEN": "s3"}}),
+        evidence_source="apm.lock.yaml",
+    )
+    layer = ApmLayer(scope="project", lock="read", mcp=(claim,))
+    return layer, NativeScan(items=(_mcp_obs(str(config), "github"),)), str(config)
+
+
+def test_recorded_mcp_entry_is_checked_by_fingerprint_and_claims_the_observation(
+    tmp_path: Path,
+) -> None:
+    entry = {"command": "gh-mcp", "args": ["x"], "env": {"TOKEN": "s3"}}
+    layer, scan, config = _mcp_world(tmp_path, entry)
+
+    (item,) = join([layer], scan)
+
+    assert (item.kind, item.name, item.state, item.source.layer) == (
+        "mcp",
+        "github",
+        "ok",
+        "apm-project",
+    )
+    (location,) = item.locations
+    assert (location.path, location.entry, location.targets) == (
+        config,
+        "mcpServers.github",
+        ("claude",),
+    )
+    assert location.evidence.content_check == "entry-fingerprint"
+    assert item.mcp == {"transport": "stdio", "arg_count": 1, "env_keys": ["TOKEN"]}
+
+
+def test_edited_mcp_entry_is_modified(tmp_path: Path) -> None:
+    layer, scan, _ = _mcp_world(tmp_path, {"command": "other", "args": ["x"]})
+
+    (item,) = join([layer], scan)
+
+    assert item.state == "modified"
+
+
+def test_unobserved_mcp_entry_is_unverifiable(tmp_path: Path) -> None:
+    layer, _, _ = _mcp_world(tmp_path, {})
+
+    (item,) = join([layer], NativeScan())
+
+    assert item.state == "unverifiable"
+    assert item.locations[0].targets == ("claude",)

@@ -213,3 +213,20 @@ def test_each_unique_physical_file_is_hashed_once(
     assert sorted(calls) == sorted(
         [project / f"{SKILL}/SKILL.md", project / f"{SKILL}/assets/guide.md", project / AGENT]
     )
+
+
+def test_mcp_rows_become_claims_not_file_items(project: Path) -> None:
+    lock = project / "apm.lock.yaml"
+    lock.write_text(
+        lock.read_text(encoding="utf-8")
+        + "- kind: uri\n  target: mcp\n  value: github\n  runtime: claude\n  scope: project\n"
+        + f"  owners: [{PKG}]\n  active_owner: {PKG}\n  content_hash: sha256:{'b' * 64}\n",
+        encoding="utf-8",
+    )
+
+    layer = _layer(project)
+
+    assert [(claim.name, claim.runtime, claim.source.package) for claim in layer.mcp] == [
+        ("github", "claude", PKG)
+    ]
+    assert set(_by_name(layer)) == {("skill", "demo"), ("agent", "rev")}

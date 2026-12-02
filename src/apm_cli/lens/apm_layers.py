@@ -66,6 +66,22 @@ class ApmLayer:
     lock: str = "absent"
     lock_path: str | None = None
     roots: tuple[str, ...] = field(default_factory=tuple)
+    mcp: tuple[McpClaim, ...] = ()
+
+
+@dataclass(frozen=True)
+class McpClaim:
+    """One MCP server entry APM recorded writing for one runtime.
+
+    ``fingerprint`` is the recorded hash of the entry as written; it is a
+    comparison input only and is never rendered.
+    """
+
+    name: str
+    runtime: str
+    source: Source
+    fingerprint: str | None
+    evidence_source: str
 
 
 def scope_context(scope: Scope, *, cwd: str | None = None) -> ScopeContext:
@@ -564,8 +580,6 @@ def build_items(
                 evidence=evidence,
             )
         )
-    layer = "apm-project" if scope == "project" else "apm-user"
-    owner_word = "team" if scope == "project" else "you"
     items = []
     for (owner, kind, name), locations in grouped.items():
         ordered = tuple(sorted(locations, key=lambda location: location.path))
@@ -574,14 +588,7 @@ def build_items(
                 kind=kind,
                 name=name,
                 scope=scope,
-                source=Source(
-                    layer=layer,
-                    owner=owner_word,
-                    tier="knows",
-                    package=_package(owner),
-                    declared_in="apm.yml",
-                    locked=_locked(lockfile, owner),
-                ),
+                source=_apm_source(lockfile, owner, scope),
                 state=verdict.item_state(verdict.state(loc.evidence) for loc in ordered),
                 locations=ordered,
             )
@@ -604,7 +611,11 @@ def read_layer(scope_ctx: ScopeContext) -> ApmLayer:
             scope=scope_ctx.scope, coverage=(cell,), lock=state, lock_path=str(lock_path)
         )
     user_scope = scope_ctx.scope == "user"
-    entries = _group(_scope_records(lockfile, scope_ctx.scope), scope_ctx, user_scope)
+    records = _scope_records(lockfile, scope_ctx.scope)
+    mcp_rows = [record for record in records if _is_mcp_row(record)]
+    entries = _group(
+        [record for record in records if not _is_mcp_row(record)], scope_ctx, user_scope
+    )
     items = build_items(entries, lockfile, scope_ctx.scope, str(lock_path))
     return ApmLayer(
         scope=scope_ctx.scope,
@@ -613,7 +624,46 @@ def read_layer(scope_ctx: ScopeContext) -> ApmLayer:
         lock="read",
         lock_path=str(lock_path),
         roots=tuple(sorted({str(entry.base) for entry in entries})),
+        mcp=_mcp_claims(mcp_rows, lockfile, scope_ctx.scope, str(lock_path)),
     )
+
+
+def _is_mcp_row(record) -> bool:
+    locator = record.locator
+    return locator.target == "mcp" and bool(locator.runtime) and locator.kind.value == "uri"
+
+
+def _apm_source(lockfile, owner: str, scope: Scope) -> Source:
+    return Source(
+        layer="apm-project" if scope == "project" else "apm-user",
+        owner="team" if scope == "project" else "you",
+        tier="knows",
+        package=_package(owner),
+        declared_in="apm.yml",
+        locked=_locked(lockfile, owner),
+    )
+
+
+def _mcp_claims(records, lockfile, scope: Scope, lock_path: str) -> tuple[McpClaim, ...]:
+    """Recorded MCP entries; the owner is the package the provenance names, else apm.yml."""
+    provenance = getattr(lockfile, "mcp_config_provenance", None) or {}
+    claims = []
+    for record in records:
+        name = record.locator.value
+        owner = record.active_owner
+        named = provenance.get(name)
+        if owner == "." and isinstance(named, str) and named in lockfile.dependencies:
+            owner = named
+        claims.append(
+            McpClaim(
+                name=_printable(name),
+                runtime=_printable(record.locator.runtime or ""),
+                source=_apm_source(lockfile, owner, scope),
+                fingerprint=record.content_hash,
+                evidence_source=lock_path,
+            )
+        )
+    return tuple(sorted(claims, key=lambda claim: (claim.name, claim.runtime)))
 
 
 def recorded_paths(layers: Mapping[str, ApmLayer]) -> frozenset[str]:
@@ -631,6 +681,7 @@ __all__ = [
     "MAX_WALK_DEPTH",
     "MAX_WALK_ENTRIES",
     "ApmLayer",
+    "McpClaim",
     "ScopeContext",
     "collect",
     "read_layer",
