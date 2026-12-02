@@ -698,3 +698,53 @@ def test_the_checked_in_baseline_is_valid_and_floors_every_owner(pilot: ModuleTy
         assert 0 < entry["kill_rate_floor"] <= 1, key
         if key not in pilot.LEGACY_OWNER_KEYS:
             assert entry["accepted_survivors"] == [], key
+
+
+def test_conftest_pins_mutmut_source_paths_for_a_test_that_changes_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5782: a chdir must not break mutmut's trampoline, and the paths come back."""
+    import mutmut
+    import mutmut.__main__ as mutmut_main
+    from mutmut import configuration
+
+    from tests import conftest
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "elsewhere").mkdir()
+    relative = [Path("src")]
+    monkeypatch.setattr(
+        configuration, "_config", SimpleNamespace(source_paths=relative, max_stack_depth=-1)
+    )
+    monkeypatch.setattr(mutmut, "_stats", set())
+    monkeypatch.setenv("MUTANT_UNDER_TEST", "stats")
+    config = SimpleNamespace(stash=pytest.Stash())
+
+    monkeypatch.chdir(tmp_path / "elsewhere")
+    with pytest.raises(FileNotFoundError):
+        mutmut_main.record_trampoline_hit("apm_cli.owner.x__mutmut_1")
+
+    monkeypatch.chdir(tmp_path)
+    conftest._pin_mutmut_source_paths(config)
+    monkeypatch.chdir(tmp_path / "elsewhere")
+    mutmut_main.record_trampoline_hit("apm_cli.owner.x__mutmut_1")
+    assert mutmut._stats == {"apm_cli.owner.x__mutmut_1"}
+
+    conftest.pytest_unconfigure(config)
+    assert configuration._config.source_paths == relative
+
+
+def test_conftest_leaves_mutmut_alone_outside_a_mutation_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mutmut import configuration
+
+    from tests import conftest
+
+    sentinel = SimpleNamespace(source_paths=[Path("src")])
+    monkeypatch.setattr(configuration, "_config", sentinel)
+    monkeypatch.delenv("MUTANT_UNDER_TEST", raising=False)
+    config = SimpleNamespace(stash=pytest.Stash())
+    conftest._pin_mutmut_source_paths(config)
+    conftest.pytest_unconfigure(config)
+    assert sentinel.source_paths == [Path("src")]
