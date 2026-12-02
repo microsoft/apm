@@ -395,6 +395,15 @@ class TestCleanupEmptyParents:
         # stop_at (root) should never be removed
         assert self.root.exists()
 
+    def test_project_detection_roots_stay_but_the_shared_agents_root_goes(self):
+        """A detected target root signals the harness (#4132); .agents signals nothing."""
+        for root in (".codex", ".agents/skills"):
+            (self.root / root).mkdir(parents=True)
+        deleted = [self.root / ".agents" / "skills" / "foo", self.root / ".codex" / "x.toml"]
+        BaseIntegrator.cleanup_empty_parents(deleted, self.root)
+        assert (self.root / ".codex").is_dir()
+        assert not (self.root / ".agents").exists()
+
     def test_does_not_remove_non_empty_parent(self):
         subdir = self.root / "a" / "b"
         subdir.mkdir(parents=True)

@@ -38,17 +38,22 @@ def discover_primitives(*args: Any, **kwargs: Any) -> Any:
 
 
 def _target_root_dirs(base: Path) -> frozenset[Path]:
-    """Every project-layout target root directory under *base*.
+    """Every project-layout target root directory under *base* that signals a target.
 
-    A project's target roots signal which harnesses it uses (opt-in targets
-    deploy only where their root exists), so project cleanup never removes
-    them. Cleanup bounded by the home directory is user scope, where roots
-    APM created itself (such as ``~/.claude``) go when their last file is
-    retired.
+    A detected target's root signals which harnesses a project uses (opt-in
+    targets deploy only where their root exists), so project cleanup never
+    removes it. A shared deploy root no target is detected by (``.agents``)
+    signals nothing and goes with its last file. Cleanup bounded by the home
+    directory is user scope, where roots APM created itself (such as
+    ``~/.claude``) go when their last file is retired.
     """
     from apm_cli.integration.targets import KNOWN_TARGETS
 
-    return frozenset((base / profile.root_dir).resolve() for profile in KNOWN_TARGETS.values())
+    return frozenset(
+        (base / profile.root_dir).resolve()
+        for profile in KNOWN_TARGETS.values()
+        if profile.detect_by_dir
+    )
 
 
 def _managed_absolute_target_root(

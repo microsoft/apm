@@ -283,3 +283,11 @@ def test_detection_orders_cover_exactly_the_declaring_targets() -> None:
     assert set(AUTO_DETECT_ORDER) == {c.name for c in caps if c.detection.detect_root}
     assert set(SIGNAL_SCAN_ORDER) == {c.name for c in caps if c.detection.detection_signals}
     assert set(TARGET_DISPLAY_ORDER) == {c.name for c in caps if c.detection.display_signal}
+
+
+def test_pi_takes_no_native_plugin_route() -> None:
+    """Pi has no documented native plugin loader: no admission, no settings writes."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    assert KNOWN_TARGETS["pi"].hosts_agent_plugins is False
+    assert KNOWN_TARGETS["pi"].native_plugin_settings is None

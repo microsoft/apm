@@ -113,6 +113,9 @@ BOOKKEEPING = (
     "project:apm.lock.yaml",
     "project:apm_modules",
     "project:.gitignore",
+    "project:.apm-local",
+    # The local package source the cell edits for the update step.
+    "project:vendor",
     "home:.apm",
     "home:.apm-local",
     "home:.cache",
