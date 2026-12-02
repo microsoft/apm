@@ -120,7 +120,12 @@ BOOKKEEPING = (
 )
 # The user's own Pi settings, seeded before every cell: bytes must survive.
 USER_SETTINGS = '{\n  "theme": "dark",\n  "packages": ["npm:@example/user-owned@1.0.0"]\n}\n'
-TRUST_HINT = re.compile(r"^\s*\[i\].*\btrust", re.IGNORECASE | re.MULTILINE)
+
+
+def trust_hints(output: str) -> list[str]:
+    """``[i]`` status blocks (wrapped lines included) that mention trust."""
+    blocks = re.split(r"(?m)^(?=\s*\[[a-z!*+>]\])", output)
+    return [b for b in blocks if b.lstrip().startswith("[i]") and re.search(r"\btrust", b, re.I)]
 
 
 @dataclass
@@ -265,7 +270,7 @@ def test_pi_install_update_uninstall_in_standard_dirs(lifecycle_world: World, sc
     outside = _outside_write_set(scope, changed_paths(seeded, installed))
     assert not outside, f"I5: writes outside the declared write set: {outside}"
     if scope == "project":
-        hints = TRUST_HINT.findall(f"{install.stdout}\n{install.stderr}")
+        hints = trust_hints(f"{install.stdout}\n{install.stderr}")
         assert len(hints) == 1, f"expected one [i] Pi trust hint, got {hints}\n{install.stdout}"
 
     scene.apm("install")
