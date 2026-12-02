@@ -48,7 +48,8 @@ def user_scope_runtime_labels() -> list[str]:
             client = ClientFactory.create_client(runtime)
         except ValueError:
             continue
-        label = remote_shape_of(client).label
+        shape = REMOTE_SHAPES.get(runtime) or remote_shape_of(ClientFactory.adapter_class(runtime))
+        label = shape.label
         if client.supports_user_scope and label not in labels:
             labels.append(label)
     return labels
