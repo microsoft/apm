@@ -169,7 +169,7 @@ def any_command_primitive(profile: Any, scope: str) -> Result:
     return _na("primitives lacks commands and prompts")
 
 
-@predicate("detect_by_dir", "auto_create")
+@predicate("detect_by_dir", "auto_create", "capability.detection")
 def detected_by_root(profile: Any, scope: str) -> Result:
     if scope != PROJECT:
         return _na("detection is project-scope")
@@ -234,7 +234,7 @@ def governed_root(profile: Any, scope: str) -> Result:
     return _OK if profile.primitives and profile.root_dir.startswith(".") else _na("no static root")
 
 
-@predicate("pack_prefixes")
+@predicate("pack_prefixes", "pack_cross_map")
 def packs(profile: Any, scope: str) -> Result:
     if scope != PROJECT:
         return _na("pack is project-scope")
@@ -285,12 +285,12 @@ def trust_hint(profile: Any, scope: str) -> Result:
     return _OK if getattr(profile, "trust_hint", None) else _na("trust_hint is unset")
 
 
-@predicate(REGISTRY_NATIVE_PLUGIN_HARNESS)
+@predicate(REGISTRY_NATIVE_PLUGIN_HARNESS, "native_plugin_settings")
 def native_plugin_harness(profile: Any, scope: str) -> Result:
     return _OK if _native_plugin_harness(profile) else _na("not a native plugin harness")
 
 
-@predicate(REGISTRY_AGENT_PLUGIN_HOST)
+@predicate(REGISTRY_AGENT_PLUGIN_HOST, "hosts_agent_plugins")
 def agent_plugin_host(profile: Any, scope: str) -> Result:
     return _OK if _agent_plugin_host(profile) else _na("not an Agent Plugins host")
 
@@ -723,7 +723,7 @@ PREDICATE_PENDING_FIELDS: Mapping[str, str] = {
 
 # Profile fields a predicate reads that a pending registry change adds; until
 # then the predicate answers NOT_APPLICABLE for every target.
-FORWARD_FIELDS: frozenset[str] = frozenset({"trust_hint"})
+FORWARD_FIELDS: frozenset[str] = frozenset()
 
 
 def promises(*, status: str | None = None) -> tuple[Promise, ...]:
