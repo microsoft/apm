@@ -531,16 +531,8 @@ AGENT_PLUGIN_SKILL = "ap-greet"
 AGENT_PLUGINS_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
 
 
-def test_agent_plugins_dependency_is_refused_for_pi_with_a_visible_hint(
-    lifecycle_world: World,
-) -> None:
-    """Today: Pi hosts no Agent Plugins, so the package is refused with a [!] line
-    naming the host target and a plain-skill hint; nothing reaches Pi. The hint,
-    run as printed, installs the skill (skill Step 9: execute every printed hint).
-    """
-    world = lifecycle_world
-    use_policy(world, "allow")
-    plugin = world.project / "vendor" / AGENT_PLUGIN
+def _write_agent_plugin(plugin: Path) -> None:
+    """A schema-bearing Agent Plugins v1 package with one skill."""
     (plugin / "skills" / AGENT_PLUGIN_SKILL).mkdir(parents=True)
     manifest = {
         "$schema": AGENT_PLUGINS_SCHEMA,
@@ -554,6 +546,18 @@ def test_agent_plugins_dependency_is_refused_for_pi_with_a_visible_hint(
         f"---\nname: {AGENT_PLUGIN_SKILL}\ndescription: greet\n---\n\nGreet.\n",
         encoding="utf-8",
     )
+
+
+def test_agent_plugins_dependency_is_refused_for_pi_with_a_visible_hint(
+    lifecycle_world: World,
+) -> None:
+    """Today: Pi hosts no Agent Plugins, so the package is refused with a [!] line
+    naming the host target and a plain-skill hint; nothing reaches Pi. The hint,
+    run as printed, installs the skill (skill Step 9: execute every printed hint).
+    """
+    world = lifecycle_world
+    use_policy(world, "allow")
+    _write_agent_plugin(world.project / "vendor" / AGENT_PLUGIN)
     data = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8")) or {}
     data["targets"] = ["pi"]
     data.setdefault("dependencies", {})["apm"] = [f"./vendor/{AGENT_PLUGIN}"]
@@ -605,6 +609,86 @@ def test_agent_plugins_dependency_is_refused_for_pi_with_a_visible_hint(
     assert followed.returncode == 0, f"{followed.stdout}\n{followed.stderr}"
     skill = world.project / ".agents" / "skills" / AGENT_PLUGIN_SKILL / "SKILL.md"
     assert skill.is_file(), "the printed hint did not install the skill for Pi"
+
+
+# -- req-tg-011: the Agent Plugins skip is dependency-scoped ---------------------
+
+ORDINARY = "pi-ordinary"
+ORDINARY_SKILL = "pi-ordinary-skill"
+
+
+def _mixed_batch(world: World) -> dict:
+    """apm.yml declaring an Agent Plugins v1 dep and an ordinary skill dep for Pi."""
+    use_policy(world, "allow")
+    _write_agent_plugin(world.project / "vendor" / AGENT_PLUGIN)
+    factory = LocalPackageFactory(world.project / "vendor")
+    ordinary = factory.create(ORDINARY, version="1.0.0")
+    factory.add_skill(
+        ordinary, ORDINARY_SKILL, f"---\nname: {ORDINARY_SKILL}\ndescription: o\n---\n\nUse o.\n"
+    )
+    data = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8")) or {}
+    data["targets"] = [TARGET]
+    data.setdefault("dependencies", {})["apm"] = [
+        f"./vendor/{AGENT_PLUGIN}",
+        f"./vendor/{ORDINARY}",
+    ]
+    (world.project / "apm.yml").write_text(yaml.safe_dump(data), encoding="utf-8")
+    return data
+
+
+def _plugin_writes(before: dict, after: dict) -> list[str]:
+    """New files carrying the Agent Plugins package under any Pi or skills root."""
+    return sorted(
+        key
+        for key in after.keys() - before.keys()
+        if key.startswith(("project:.pi/", "project:.agents/", "home:.pi/"))
+        and AGENT_PLUGIN_SKILL in key
+    )
+
+
+def test_hc_plugin_01_refuse_mixed_batch_skips_only_the_plugin(lifecycle_world: World) -> None:
+    """HC-PLUGIN-01.refuse (req-tg-011, dependency-scoped skip): in one install with an
+    Agent Plugins v1 dep and an ordinary skill dep, Pi skips only the plugin with one
+    [!] line naming it, and the ordinary skill still deploys. Exit 0, as for any other
+    non-host target."""
+    world = lifecycle_world
+    _mixed_batch(world)
+    roots = {"project": world.project, "home": world.home}
+    before, pre = _all_files(roots), ArtifactSnapshotSet.capture(roots)
+
+    result = driver.run(world, ("install",), scope="project")
+
+    output = f"{result.stdout}\n{result.stderr}"
+    assert result.returncode == 0, output
+    warnings = [
+        b
+        for b in status_blocks(output)
+        if b.startswith("[!]") and "Agent Plugins" in " ".join(b.split())
+    ]
+    assert len(warnings) == 1, f"expected one Agent Plugins [!] line, got {warnings}"
+    assert f"vendor/{AGENT_PLUGIN}" in warnings[0], warnings[0]
+    ordinary = f".agents/skills/{ORDINARY_SKILL}/SKILL.md"
+    assert (world.project / ordinary).is_file(), f"the ordinary dep did not deploy\n{output}"
+    leaked = _plugin_writes(before, _all_files(roots))
+    assert leaked == [], f"the Agent Plugins package reached Pi: {leaked}"
+    _receipt(
+        "HC-PLUGIN-01.refuse",
+        "project",
+        pre,
+        ArtifactSnapshotSet.capture(roots),
+        result,
+        Evidence(
+            exit=0,
+            present={"project": (ordinary,)},
+            absent={
+                "project": (f".agents/skills/{AGENT_PLUGIN_SKILL}/SKILL.md",),
+                "home": (f".pi/agent/skills/{AGENT_PLUGIN_SKILL}/SKILL.md",),
+            },
+            output_matches=[rf"\[!\][^\n]*vendor/{re.escape(AGENT_PLUGIN)}"],
+            expected=1,
+            observed=len(warnings),
+        ),
+    )
 
 
 # -- Harness contract cells with no other Pi witness ----------------------------

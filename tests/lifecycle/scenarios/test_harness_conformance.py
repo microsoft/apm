@@ -39,6 +39,7 @@ from apm_cli.integration.targets import KNOWN_TARGETS, USER_ROOT_VARIABLES
 from tests.lifecycle import driver, harness_contract
 from tests.lifecycle.harness_contract import PROJECT, USER
 from tests.lifecycle.harness_ratchet import load_ratchet
+from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.oracles import Evidence, check_obligation
 from tests.lifecycle.world import World, use_policy
 from tests.utils.apm_lifecycle_runner import CommandResult
@@ -118,15 +119,25 @@ HOOK_MARKER = "hc-kit-hook-marker"
 CONTEXT_FILES = {"vscode": ".github/copilot-instructions.md"}
 
 
-def _hc(promise_id: str, scope: str | None = None) -> list:
-    """(target, scope) params of *promise_id*: required cells, or every applicable one."""
-    required = load_ratchet().required
+def _hc(promise_id: str, scope: str | None = None, known: tuple[KnownFailure, ...] = ()) -> list:
+    """(target, scope) params of *promise_id*: required and known_failing cells (the latter
+    marked with the *known* entry citing the issue the ratchet names), or every
+    applicable one."""
+    ratchet = load_ratchet()
     discover = os.environ.get("HC_DISCOVER") == "1"
-    return [
-        pytest.param(target, cell_scope, id=f"{target}-{cell_scope}")
-        for target, cell_scope in harness_contract.applicable(promise_id, scope=scope)
-        if discover or harness_contract.cell_id(promise_id, target, cell_scope) in required
-    ]
+    params = []
+    for target, cell_scope in harness_contract.applicable(promise_id, scope=scope):
+        cell = harness_contract.cell_id(promise_id, target, cell_scope)
+        marks: tuple = ()
+        if cell in ratchet.known_failing:
+            issue = ratchet.known_failing[cell]
+            match = [k for k in known if k.tracking == issue]
+            assert match, f"{cell}: the witness has no KnownFailure citing {issue}"
+            marks = (match[0].mark(),)
+        elif not (discover or cell in ratchet.required):
+            continue
+        params.append(pytest.param(target, cell_scope, id=f"{target}-{cell_scope}", marks=marks))
+    return params
 
 
 def _profile(name: str):
@@ -1082,4 +1093,67 @@ def test_hc_plugin_03_overlap(lifecycle_world: World, target, scope) -> None:
         before,
         result,
         Evidence(exit=0, expected=True, observed=len(copies) <= 1),
+    )
+
+
+# -- HC-PLUGIN-01.dryrun ---------------------------------------------------------
+
+DRY_RUN_DECISION = KnownFailure(
+    tracking="#5781",
+    reason="install --dry-run reports an Agent Plugins dependency the target skips as 'install'",
+    match=r"dry-run reports \S+ as installed, not skipped",
+)
+EXPERIMENTAL_UNKNOWN = KnownFailure(
+    tracking="#3616",
+    reason="an experimental target stays an unknown install target after experimental enable",
+    match=r"Unknown target '\S+'",
+)
+
+
+@pytest.mark.parametrize(
+    ("target", "scope"), _hc("HC-PLUGIN-01.dryrun", known=(DRY_RUN_DECISION, EXPERIMENTAL_UNKNOWN))
+)
+def test_hc_plugin_01_dryrun(lifecycle_world: World, target, scope) -> None:
+    """req-tg-011: --dry-run reports the per-dependency decision of the real install (the
+    Agent Plugins dependency skipped, the ordinary one installed) and writes nothing."""
+    scene = _scene(lifecycle_world, target, scope)
+    ordinary = scene.spec
+    plugin = _agent_plugin(scene)
+    manifest = scene.manifest_root / "apm.yml"
+    holder = next(
+        (rid, base)
+        for rid, base in (
+            ("project", lifecycle_world.project),
+            ("home", lifecycle_world.home),
+            ("apm-home", lifecycle_world.apm_home),
+        )
+        if manifest.resolve().is_relative_to(base.resolve())
+    )
+    manifest_rel = manifest.resolve().relative_to(holder[1].resolve()).as_posix()
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    data["dependencies"] = {"apm": [ordinary, plugin]}
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    before = scene.snapshot()
+
+    result = scene.apm("install", "--dry-run")
+
+    assert scene.snapshot() == before, f"[{target}/{scope}] install --dry-run changed files"
+    lines = [line.strip() for line in f"{result.stdout}\n{result.stderr}".splitlines()]
+    shown = [line for line in lines if PACKAGE in line and "->" in line]
+    assert shown and "install" in shown[0], f"[{target}/{scope}] no decision for {PACKAGE}"
+    decided = [line for line in lines if AGENT_PLUGIN in line and "->" in line]
+    assert decided, f"[{target}/{scope}] no decision for {AGENT_PLUGIN}: {lines}"
+    assert all("-> install" not in line for line in decided), (
+        f"dry-run reports {AGENT_PLUGIN} as installed, not skipped: {decided}"
+    )
+    assert any(re.search(r"\bskip", line, re.I) for line in decided), decided
+    scene.witness(
+        "HC-PLUGIN-01.dryrun",
+        before,
+        result,
+        Evidence(
+            exit=0,
+            output_matches=[rf"{re.escape(AGENT_PLUGIN)}[^\n]*skip"],
+            unchanged={holder[0]: [manifest_rel]},
+        ),
     )
