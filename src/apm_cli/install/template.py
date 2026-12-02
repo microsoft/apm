@@ -183,7 +183,7 @@ def preflight_skill_materializations(
         set(ctx.managed_files) | set(ctx.old_local_deployed)
     )
 
-    def check(package_info, plan: PackageDeploymentPlan) -> None:
+    def check(package_info, plan: PackageDeploymentPlan, skill_pairing=None) -> None:
         if plan.source_plan is None or admits_native_plugin(package_info):
             return
         conflicts.extend(
@@ -195,6 +195,7 @@ def preflight_skill_materializations(
                 managed_files=managed,
                 force=ctx.force,
                 skip_bin=plan.skip_bin,
+                skill_pairing=skill_pairing,
             )
         )
 
@@ -222,7 +223,7 @@ def preflight_skill_materializations(
             trust_bin=ctx.trust_bin,
         )
         plans[materialization.dep_key] = plan
-        check(materialization.package_info, plan)
+        check(materialization.package_info, plan, selection.skill_pairing)
 
     local_plan = None
     if ctx.root_has_local_primitives and ctx.targets:

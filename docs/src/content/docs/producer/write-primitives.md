@@ -218,17 +218,17 @@ Markdown link:
 See [design patterns](../../docs/patterns.md).
 ```
 
-When APM copies an agent, instruction, prompt or command into a consumer's
-harness folder, it rewrites the link so it still points at the file, now inside
-`apm_modules/`. Links inside one skill folder are not rewritten, because the
-folder is copied whole.
+When APM copies a primitive into a consumer's harness folder, it rewrites the
+link so it still points at the file, now inside `apm_modules/`. Links inside
+one skill folder are not rewritten, because the folder is copied whole.
 
-A link from an agent, instruction, prompt or command to a file in one of your
-skills, such as `../skills/review/SKILL.md`, points at the deployed copy instead
-(for example `.agents/skills/review/SKILL.md`) when the same install deploys
-that skill into the skills folder of the same harness. The committed files then
-work in a fresh clone without `apm_modules/`. A skill deployed only for another
-harness keeps the `apm_modules/` link.
+A link to a file in one of your skills, such as `../skills/review/SKILL.md`,
+points at the deployed copy instead (for example
+`.agents/skills/review/SKILL.md`) when the same install deploys that skill into
+the skills folder of the same harness. This holds for agents, skills,
+instructions, prompts and commands, so the committed files work in a fresh
+clone without `apm_modules/`. A skill deployed only for another harness keeps
+the `apm_modules/` link.
 
 `#fragment` and `?query` suffixes are kept. `apm compile` checks only the file
 path, so it does not verify that the heading or query exists in the target.

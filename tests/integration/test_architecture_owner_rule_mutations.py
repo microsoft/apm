@@ -3655,8 +3655,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-skills-root-derivation",
         rule_id="install-deployment-skills-root-derivation",
         path="src/apm_cli/integration/skill_integrator.py",
-        old="target_skills_root = project_root / target.skills_rel_root",
-        new='target_skills_root = project_root / target.root_dir / "skills"',
+        old="lambda target: project_root / target.skills_rel_root",
+        new='lambda target: project_root / target.root_dir / "skills"',
         intent="Skill integration re-derives the skills root instead of using the target profile.",
     ),
     MutationCase(
