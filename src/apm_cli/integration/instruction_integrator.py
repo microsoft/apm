@@ -411,6 +411,7 @@ class InstructionIntegrator(BaseIntegrator):
         force: bool = False,
         diagnostics=None,
         skill_pairing=None,
+        skill_targets=None,
     ) -> None:
         """Validate authorized instructions and prepare conversions before writes."""
         self._prepared_rule_plans.clear()
@@ -431,7 +432,6 @@ class InstructionIntegrator(BaseIntegrator):
         if not instruction_files:
             return
 
-        self.init_link_resolver(package_info, project_root)
         package_name = getattr(getattr(package_info, "package", None), "name", "")
         prepared_instructions = {
             source_file: self._prepare_instruction(
@@ -446,9 +446,8 @@ class InstructionIntegrator(BaseIntegrator):
         for target, mapping in eligible_targets:
             if not mapping.output_compare:
                 continue
-            # Rules render their links here: link this target's deployed skills.
             self.init_target_link_resolver(
-                package_info, project_root, target, source_plan, skill_pairing, targets
+                package_info, project_root, target, source_plan, skill_pairing, skill_targets
             )
             effective_root = mapping.deploy_root or target.root_dir
             deploy_dir = project_root / effective_root / mapping.subdir
