@@ -229,3 +229,8 @@ def test_scan_opens_no_socket(world: dict, monkeypatch) -> None:
     monkeypatch.setattr(socket, "create_connection", refuse)
     monkeypatch.setattr(socket, "getaddrinfo", refuse)
     assert scan(world).items
+
+
+def test_an_empty_selection_reads_nothing(world: dict) -> None:
+    result = scan({**world, "harnesses": []})
+    assert (result.items, result.coverage, result.not_visible) == ((), (), ())

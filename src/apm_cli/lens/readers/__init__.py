@@ -9,7 +9,7 @@ Public surface (the ``apm list`` interface contract):
 
 ``ctx`` is a mapping (or object) with ``cwd``, ``home`` and ``scopes``, plus
 optional ``harnesses`` (the harnesses to read: the ``-t`` selection or the
-detected set; default every record), ``detected`` (the detected set, for
+detected set; omitted means every record, empty means none), ``detected`` (the detected set, for
 ``HarnessRef.detected``; default ``harnesses``), ``env``, ``platform`` and
 ``frontmatter``. Every read is bounded and offline; nothing here writes,
 spawns, or raises for anything found on disk.
