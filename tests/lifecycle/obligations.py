@@ -272,7 +272,7 @@ class ReceiptWitnessPlugin:
     def pytest_runtest_makereport(self, item: pytest.Item, call: pytest.CallInfo):
         outcome = yield
         report = outcome.get_result()
-        if report.skipped and call.when in ("setup", "call"):
+        if report.skipped and call.when in ("setup", "call") and not _known_failure(item, report):
             failure = skipped_witness_failure(
                 self._catalog, item.nodeid, _skip_reason(report), self._no_skip
             )
@@ -302,6 +302,26 @@ class ReceiptWitnessPlugin:
 
     def _ran_a_witness(self, merged: Path) -> bool:
         return any(self._catalog.witnessed_by(r.node) for r in receipts.load_session(merged))
+
+
+def _known_failure(item: pytest.Item, report: pytest.TestReport) -> bool:
+    """A strict expected failure of a tracked ``KnownFailure`` cell (tests/lifecycle/known.py).
+
+    Such a cell stays measured: its strict xfail fails when it passes or fails
+    for another reason, and tests/quality/test_known_cells_cite_open_issues.py
+    keeps its tracking issue open. A skip at any phase, a non-strict or untracked
+    xfail, or ``pytest.xfail()`` has none of that, so it never stands in for a
+    receipt of a required cell.
+    """
+    if not hasattr(report, "wasxfail"):
+        return False
+    mark = item.get_closest_marker("xfail")
+    return (
+        mark is not None
+        and mark.kwargs.get("strict") is True
+        and bool(mark.kwargs.get("match"))
+        and "kind" in mark.kwargs
+    )
 
 
 def _skip_reason(report: pytest.TestReport) -> str:

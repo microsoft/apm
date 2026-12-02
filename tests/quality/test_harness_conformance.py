@@ -320,6 +320,10 @@ def test_an_uncollected_witness_node_is_named() -> None:
 _SKIPPING_WITNESS = """
 import pytest
 
+from tests.lifecycle.known import KnownFailure
+
+KNOWN = KnownFailure("#5797", "tracked gap", r"no warning names")
+
 
 def test_witness():
     pytest.skip("N/A: the target carries every primitive")
@@ -327,6 +331,30 @@ def test_witness():
 
 def test_other():
     pytest.skip("platform")
+
+
+@pytest.mark.xfail(strict=True, reason="untracked")
+def test_raw_xfail():
+    raise AssertionError("no warning names x")
+
+
+@KNOWN.mark()
+def test_known():
+    raise AssertionError("no warning names x")
+
+
+@pytest.mark.xfail(reason="not strict")
+def test_lax_xfail():
+    raise AssertionError("no warning names x")
+
+
+def test_imperative_xfail():
+    pytest.xfail("gave up at run time")
+
+
+@pytest.mark.skipif(True, reason="skipped in setup")
+def test_setup_skip():
+    pass
 """
 
 
@@ -341,7 +369,14 @@ def _gate_run(
 
     pytester.makeini("[pytest]")
     module = pytester.makepyfile(_SKIPPING_WITNESS)
-    node = f"{module.name}::test_witness"
+    nodes = {
+        "skip": f"{module.name}::test_witness",
+        "raw": f"{module.name}::test_raw_xfail",
+        "known": f"{module.name}::test_known",
+        "lax": f"{module.name}::test_lax_xfail",
+        "imperative": f"{module.name}::test_imperative_xfail",
+        "setup": f"{module.name}::test_setup_skip",
+    }
     catalog = Catalog(
         obligations={},
         required={},
@@ -349,7 +384,7 @@ def _gate_run(
         lanes={},
         raw={},
         generated={key: Obligation(key, strength="e2e") for key in required},
-        generated_required={key: node for key in required},
+        generated_required={key: nodes[kind] for key, kind in required.items()},
     )
     plugin = ReceiptWitnessPlugin(catalog, no_skip=required)
     return pytester.runpytest_inprocess(
@@ -361,8 +396,8 @@ def test_a_skipped_required_witness_fails_the_gate(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Mutation: a required cell whose witness skips fails, naming the cell and the reason."""
-    result = _gate_run(pytester, monkeypatch, {"HC-UNSUP-01|t|project": "x"})
-    result.assert_outcomes(failed=1, skipped=1)
+    result = _gate_run(pytester, monkeypatch, {"HC-UNSUP-01|t|project": "skip"})
+    result.assert_outcomes(failed=1, skipped=2, xfailed=4)
     result.stdout.fnmatch_lines(["*HC-UNSUP-01|t|project*"])
     result.stdout.fnmatch_lines(["*N/A: the target carries every primitive*"])
 
@@ -371,4 +406,40 @@ def test_a_skip_outside_required_cells_stays_a_skip(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     result = _gate_run(pytester, monkeypatch, {})
-    result.assert_outcomes(skipped=2)
+    result.assert_outcomes(skipped=3, xfailed=4)
+
+
+def test_an_untracked_xfail_of_a_required_witness_fails_the_gate(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = _gate_run(pytester, monkeypatch, {"HC-ALL-01|t|project": "raw"})
+    result.assert_outcomes(failed=1, skipped=3, xfailed=3)
+    result.stdout.fnmatch_lines(["*HC-ALL-01|t|project*"])
+
+
+@pytest.mark.parametrize("kind", ["lax", "imperative"])
+def test_a_non_strict_or_run_time_xfail_of_a_required_witness_fails(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """QL C1: a non-strict xfail mark or pytest.xfail() fails, naming the xfail reason."""
+    result = _gate_run(pytester, monkeypatch, {"HC-ALL-01|t|project": kind})
+    result.assert_outcomes(failed=1, skipped=3, xfailed=3)
+    result.stdout.fnmatch_lines(["*xfail:*", "*HC-ALL-01|t|project*"])
+
+
+def test_a_setup_phase_skip_of_a_required_witness_fails(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """QL C2: a skip in the setup phase (skipif) fails; pytest reports a setup failure as an error."""
+    result = _gate_run(pytester, monkeypatch, {"HC-ALL-01|t|project": "setup"})
+    result.assert_outcomes(errors=1, skipped=2, xfailed=4)
+    assert result.ret != 0
+    result.stdout.fnmatch_lines(["*skipped in setup*", "*HC-ALL-01|t|project*"])
+
+
+def test_a_tracked_known_failure_of_a_required_witness_stays_measured(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A KnownFailure (open issue, signature, strict) keeps its xfail; it is not a skip."""
+    result = _gate_run(pytester, monkeypatch, {"HC-UNSUP-01|t|project": "known"})
+    result.assert_outcomes(skipped=3, xfailed=4)
