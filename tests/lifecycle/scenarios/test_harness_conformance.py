@@ -309,10 +309,61 @@ def test_hc_detect_01(lifecycle_world: World, target, scope) -> None:
         ),
     )
 
+    # One flagless install in the same project deploys under the detected target's roots.
+    use_policy(lifecycle_world, "allow")
+    package = _author(project / "vendor")
+    spec = "./" + package.relative_to(project).as_posix()
+    before = scene.snapshot()
+    install = driver.run(_At(lifecycle_world, project), ("install", spec), scope=scope)
+    assert install.returncode == 0, _flat(install)
+    deployed = _detected_install_files(project)
+    roots = _primitive_dirs(target)
+    outside = [rel for rel in deployed if not any(rel.startswith(f"{r}/") for r in roots)]
+    scene.witness(
+        "HC-DETECT-01",
+        before,
+        install,
+        Evidence(
+            exit=0,
+            present={"fresh": deployed},
+            expected={"deployed_any": True, "outside_roots": []},
+            observed={"deployed_any": bool(deployed), "outside_roots": outside},
+        ),
+    )
+
+
+def _primitive_dirs(target: str) -> list[str]:
+    """Project directories the registry profile of *target* deploys primitives into."""
+    profile = _profile(target)
+    return sorted(
+        {f"{m.deploy_root or profile.root_dir}/{m.subdir}" for m in profile.primitives.values()}
+    )
+
+
+def _detected_install_files(project: Path) -> list[str]:
+    """Files the lock row of ``PACKAGE`` records under *project* (directories expanded)."""
+    lock = LockFile.read(project / "apm.lock.yaml")
+    rows = [] if lock is None else lock.get_package_dependencies()
+    files: set[str] = set()
+    for row in rows:
+        if PACKAGE not in f"{row.repo_url} {row.local_path or ''}":
+            continue
+        for rel in row.deployed_files or []:
+            path = project / rel
+            if path.is_dir():
+                files |= {p.relative_to(project).as_posix() for p in path.rglob("*") if p.is_file()}
+            elif path.is_file():
+                files.add(rel)
+    return sorted(files)
+
 
 @pytest.mark.parametrize(("target", "scope"), _hc("HC-TARGETS-01"))
 def test_hc_targets_01(lifecycle_world: World, target, scope) -> None:
-    """``apm targets --json --all`` lists the target with a status, from any cwd."""
+    """``apm targets --json --all`` lists the target with a status and its deploy dir.
+
+    ``apm targets`` has no user-scope form: it reports the project deploy root for
+    every scope, so both cells compare the row with the registry's project root.
+    """
     scene = Scene(lifecycle_world, target, scope, lifecycle_world.root)
     before = scene.snapshot()
 
@@ -322,6 +373,7 @@ def test_hc_targets_01(lifecycle_world: World, target, scope) -> None:
     start = next(i for i, line in enumerate(lines) if line.strip() == "[")
     rows = {r["target"]: r for r in json.loads("\n".join(lines[start:]))}
     assert target in rows and rows[target].get("status"), sorted(rows)
+    row = rows[target]
     scene.witness(
         "HC-TARGETS-01",
         before,
@@ -330,6 +382,11 @@ def test_hc_targets_01(lifecycle_world: World, target, scope) -> None:
             exit=0,
             output_matches=[rf'"target": "{re.escape(target)}"'],
             unchanged={"home": [".apm"]},
+            expected={"status": True, "deploy_dir": f"{_profile(target).root_dir}/"},
+            observed={
+                "status": row.get("status") in ("active", "inactive"),
+                "deploy_dir": row.get("deploy_dir"),
+            },
         ),
     )
 
@@ -671,12 +728,23 @@ def test_hc_targetchange_01(lifecycle_world: World, target, scope) -> None:
     result = scene.apm("install")
 
     assert {rel: (scene.deploy_root / rel).read_bytes() for rel in anchor_files} == anchor_files
+    narrowed = sorted(set(scene.deployed()))
+    recorded = list(scene.lock_row().deployed_files or [])
+    kept = sorted(
+        {rel for rel in added for e in recorded if rel == e or rel.startswith(f"{e.rstrip('/')}/")}
+    )
     scene.target = target
     scene.witness(
         "HC-TARGETCHANGE-01",
         before,
         result,
-        Evidence(exit=0, absent={"project": added}, unchanged={"project": sorted(anchor_files)}),
+        Evidence(
+            exit=0,
+            absent={"project": added},
+            unchanged={"project": sorted(anchor_files)},
+            expected={"lock_deployed": sorted(anchor_files), "added_in_lock": []},
+            observed={"lock_deployed": narrowed, "added_in_lock": kept},
+        ),
     )
 
 

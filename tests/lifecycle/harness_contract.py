@@ -378,7 +378,7 @@ PROMISES: tuple[Promise, ...] = (
         "A project carrying the target's detection signal reports the target as active, and one without it reports it inactive.",
         detected_by_root,
         f"{_CLI}/targets.md; J09",
-        "apm targets --json active flag; install writes under the root",
+        "apm targets --json active flag; a flagless install deploys under the target's roots",
     ),
     Promise(
         "HC-ALL-01",
@@ -595,7 +595,7 @@ PROMISES: tuple[Promise, ...] = (
         "apm targets lists the target with its status and deploy directories.",
         listed,
         f"{_CLI}/targets.md; J09",
-        "--json row fields",
+        "--json row status and deploy_dir equal the profile root",
     ),
     Promise(
         "HC-INIT-01",
