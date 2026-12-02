@@ -1487,6 +1487,23 @@ class BaseIntegrator:
         except Exception:
             self.link_resolver = None
 
+    def init_target_link_resolver(
+        self, package_info, project_root: Path, target, source_plan, skill_pairing, skill_targets
+    ) -> None:
+        """Initialise the link resolver for one *target* of a dependency deploy.
+
+        The one entry the target-driven integrators share, so every primitive
+        links the siblings this install deploys for *target* (#5523, #5531).
+        """
+        self.init_link_resolver(
+            package_info,
+            project_root,
+            target=target,
+            source_plan=source_plan,
+            skill_pairing=skill_pairing,
+            skill_targets=skill_targets,
+        )
+
     def projected_resolve_links(self, package_info) -> Callable[..., tuple] | None:
         """Render another source of the current package into its deployment frame.
 
