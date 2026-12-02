@@ -1375,7 +1375,6 @@ def _check_mcp_env_reference_owner(provider: FactsProvider) -> Iterable[Violatio
     for needle, message in (
         ("ENV_REFERENCES: Mapping[tuple[str, str], EnvReference]", "owner must hold the table"),
         ("def render_refusal(", "owner must decide refusals"),
-        ("from .core.plugin_manifest import is_secret_looking_mcp_value", "reuse the sanitizer"),
     ):
         findings.extend(_require(_has_fixed(owner, needle), rule_id, _MCP_ENV_OWNER, message))
     base = facts_by_path[_MCP_ADAPTER_BASE]

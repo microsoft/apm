@@ -5,12 +5,12 @@ local dependency:
 
 * Gemini CLI writes ``${VAR}`` references; Codex CLI forwards a variable by
   name through ``env_vars`` and skips a server whose reference it cannot
-  forward. No value read from the environment reaches a written file.
-* A dependency's credential-like literal is written as a reference and named
-  once; where the harness's values are resolved at install time the server is
-  skipped for that harness instead. A dependency value starting with ``!`` is
-  not configured anywhere.
-* Values authored in the project's own apm.yml keep their bytes.
+  forward. No value read from the environment reaches a Gemini or Codex file.
+* A dependency value starting with ``!`` is not configured anywhere.
+* APM does not judge what a value looks like: a credential-named dependency
+  value renders exactly like any other one.
+* Values authored in the project's own apm.yml keep their bytes, and harnesses
+  that resolve values at install time keep today's output.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
@@ -51,6 +52,12 @@ dependencies:
       env:
         DEP_API_TOKEN: "{DEP_TOKEN}"
         DEP_PLAIN: "plain-value"
+    - name: dep-ref
+      registry: false
+      transport: stdio
+      command: node
+      env:
+        HOME_VAR: "${{HOME_VAR}}"
     - name: dep-exec
       registry: false
       transport: stdio
@@ -136,13 +143,30 @@ def _json_servers(path: Path, key: str = "mcpServers") -> dict:
     return json.loads(path.read_text(encoding="utf-8"))[key]
 
 
-def _assert_no_resolved_values(world: _World, *, resolving: tuple[str, ...]) -> None:
-    """No dependency value anywhere; no host value outside harnesses that resolve."""
-    for path, text in world.written().items():
-        for sentinel in (DEP_TOKEN, DEP_HEADER, "!cat /etc/hosts"):
-            assert sentinel not in text, f"{sentinel} written to {path}"
-        if not path.endswith(resolving):
-            assert HOST_VALUE not in text, f"{HOST_VALUE} written to {path}"
+def _codex_servers(path: Path) -> dict:
+    return tomllib.loads(path.read_text(encoding="utf-8"))["mcp_servers"]
+
+
+def _assert_no_host_value(*paths: Path) -> None:
+    """X1: no value read from the environment in a file whose harness references."""
+    for path in paths:
+        assert HOST_VALUE not in path.read_text(encoding="utf-8"), path
+
+
+def _assert_dependency_values_render_alike(servers: dict) -> None:
+    """No heuristic: a credential-named value renders exactly like a plain one."""
+    env = servers["dep-stdio"]["env"]
+    assert env == {"DEP_API_TOKEN": DEP_TOKEN, "DEP_PLAIN": "plain-value"}
+
+
+def _assert_exec_refused(world: _World, output: str, *configs: dict) -> None:
+    """R3: a dependency '!' value is named once, written nowhere and never claimed."""
+    assert output.count("Skipping MCP server 'dep-exec':") == 1
+    for servers in configs:
+        assert "dep-exec" not in servers
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    for names in (lock.get("mcp_target_servers") or {}).values():
+        assert "dep-exec" not in names
 
 
 def test_project_install_references_variables_and_keeps_authored_values(
@@ -154,51 +178,51 @@ def test_project_install_references_variables_and_keeps_authored_values(
 
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    # X1; Windsurf still resolves the root's own references (unchanged).
-    _assert_no_resolved_values(world, resolving=("mcp_config.json",))
+    gemini_path = world.project / ".gemini" / "settings.json"
+    codex_path = world.project / ".codex" / "config.toml"
+    _assert_no_host_value(gemini_path, codex_path)
 
-    gemini = _json_servers(world.project / ".gemini" / "settings.json")
-    # G1, G4, R2d: references written, authored literals byte-identical.
+    gemini = _json_servers(gemini_path)
+    # G1, G4: references written by name, authored values byte-identical.
     assert gemini["root-stdio"]["env"] == {
         "PRICE": "costs $5",
         "ROOT_TOKEN": ROOT_TOKEN,
         "HOME_VAR": "${HOME_VAR}",
         "ROOT_EXEC": "!echo root",
     }
+    assert gemini["root-stdio"]["args"] == ["s.js", "--key=${HOME_VAR}"]
     assert gemini["root-renamed"]["env"] == {"REF": "${HOME_VAR}"}
     assert gemini["root-http"]["headers"] == {"Authorization": "Bearer ${HOME_VAR}"}  # G3
-    # R2a, R2c: a dependency credential-like literal is a reference; plain stays.
-    assert gemini["dep-stdio"]["env"] == {
-        "DEP_API_TOKEN": "${DEP_API_TOKEN}",
-        "DEP_PLAIN": "plain-value",
-    }
-    assert gemini["dep-http"]["headers"] == {"Authorization": "${AUTHORIZATION}"}
-    assert "dep-exec" not in gemini  # R3a
+    assert gemini["dep-ref"]["env"] == {"HOME_VAR": "${HOME_VAR}"}
+    assert gemini["dep-http"]["headers"] == {"Authorization": f"Bearer {DEP_HEADER}"}
 
     claude = _json_servers(world.project / ".mcp.json")
-    assert claude["root-stdio"]["env"]["ROOT_TOKEN"] == ROOT_TOKEN  # R2d
-    assert claude["root-stdio"]["env"]["ROOT_EXEC"] == "!echo root"  # R3b
-    assert claude["dep-stdio"]["env"]["DEP_API_TOKEN"] == "${DEP_API_TOKEN}"
-    assert "dep-exec" not in claude
     cursor = _json_servers(world.project / ".cursor" / "mcp.json")
-    assert cursor["dep-stdio"]["env"]["DEP_API_TOKEN"] == "${env:DEP_API_TOKEN}"
-
-    codex = tomllib.loads((world.project / ".codex" / "config.toml").read_text("utf-8"))
-    servers = codex["mcp_servers"]
-    assert "root-renamed" not in servers  # C1
-    assert servers["root-stdio"]["env_vars"] == ["HOME_VAR"]
-    assert servers["root-stdio"]["args"] == ["s.js", "--key=<HOME_VAR>"]  # C3
-    assert servers["root-http"]["bearer_token_env_var"] == "HOME_VAR"  # C4
-    assert servers["dep-stdio"]["env_vars"] == ["DEP_API_TOKEN"]
-
     windsurf = _json_servers(world.home / ".codeium" / "windsurf" / "mcp_config.json")
-    assert "dep-stdio" not in windsurf and "dep-http" not in windsurf  # R2b
+    for servers in (gemini, claude, cursor, windsurf):
+        _assert_dependency_values_render_alike(servers)
+    assert claude["root-stdio"]["env"]["ROOT_TOKEN"] == ROOT_TOKEN
+    assert claude["root-stdio"]["env"]["ROOT_EXEC"] == "!echo root"  # R3b
+    # Windsurf resolves at install, as before.
+    assert windsurf["dep-ref"]["env"] == {"HOME_VAR": HOST_VALUE}
     assert windsurf["root-stdio"]["env"]["ROOT_TOKEN"] == ROOT_TOKEN
 
+    servers = _codex_servers(codex_path)
+    assert "root-renamed" not in servers  # C1
     assert "Skipping MCP server 'root-renamed' for codex" in output
-    assert "Skipping MCP server 'dep-stdio' for windsurf" in output
-    assert output.count("Skipping MCP server 'dep-exec':") == 1  # one line, all targets
-    assert output.count("Define DEP_API_TOKEN in your environment") == 1
+    assert servers["root-stdio"]["env_vars"] == ["HOME_VAR"]
+    assert servers["root-stdio"]["env"] == {
+        "PRICE": "costs $5",
+        "ROOT_TOKEN": ROOT_TOKEN,
+        "ROOT_EXEC": "!echo root",
+    }
+    assert servers["root-stdio"]["args"] == ["s.js", "--key=<HOME_VAR>"]  # C3
+    assert servers["root-http"]["bearer_token_env_var"] == "HOME_VAR"  # C4
+    assert servers["dep-ref"]["env_vars"] == ["HOME_VAR"]
+    assert servers["dep-stdio"]["env"] == {"DEP_API_TOKEN": DEP_TOKEN, "DEP_PLAIN": "plain-value"}
+    assert "DEP_API_TOKEN" not in output
+
+    _assert_exec_refused(world, output, gemini, claude, cursor, windsurf, servers)
 
     # X2: a repeated install changes no bytes; audit --ci and --frozen agree.
     before = world.written()
@@ -207,11 +231,12 @@ def test_project_install_references_variables_and_keeps_authored_values(
     assert world.written() == before
     audit = world.run("audit", "--ci")
     frozen = world.run("install", "--frozen", "-t", "claude,cursor,gemini,codex,windsurf")
-    assert (audit.returncode == 0) == (frozen.returncode == 0), audit.stdout + frozen.stdout
+    assert audit.returncode == 0, audit.stdout + audit.stderr
+    assert frozen.returncode == 0, frozen.stdout + frozen.stderr
     assert world.written() == before
 
 
-def test_user_scope_install_forwards_by_name_and_skips_resolving_harnesses(
+def test_user_scope_install_forwards_by_name_and_keeps_resolving_rows(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     world = _World(tmp_path, apm_binary_path)
@@ -220,13 +245,19 @@ def test_user_scope_install_forwards_by_name_and_skips_resolving_harnesses(
 
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    gemini = _json_servers(world.home / ".gemini" / "settings.json")
+    gemini_path = world.home / ".gemini" / "settings.json"
+    codex_path = world.home / ".codex" / "config.toml"
+    _assert_no_host_value(gemini_path, codex_path)
+    gemini = _json_servers(gemini_path)
     assert gemini["root-stdio"]["env"]["HOME_VAR"] == "${HOME_VAR}"  # G2
-    codex = tomllib.loads((world.home / ".codex" / "config.toml").read_text("utf-8"))
-    assert codex["mcp_servers"]["root-stdio"]["env_vars"] == ["HOME_VAR"]  # C2
-    assert "HOME_VAR" not in codex["mcp_servers"]["root-stdio"].get("env", {})
+    codex = _codex_servers(codex_path)
+    assert codex["root-stdio"]["env_vars"] == ["HOME_VAR"]  # C2
+    assert "HOME_VAR" not in codex["root-stdio"].get("env", {})
+    # Claude user scope resolves at install, as before, for every origin.
     claude = json.loads((world.home / ".claude.json").read_text("utf-8"))["mcpServers"]
-    assert "dep-stdio" not in claude and "dep-http" not in claude  # R2b
-    assert "Skipping MCP server 'dep-stdio' for claude" in output
-    # Claude user scope still resolves the root's own references (unchanged).
-    _assert_no_resolved_values(world, resolving=(".claude.json",))
+    assert claude["dep-ref"]["env"] == {"HOME_VAR": HOST_VALUE}
+    assert claude["root-stdio"]["env"]["HOME_VAR"] == HOST_VALUE
+    for servers in (gemini, claude):
+        _assert_dependency_values_render_alike(servers)
+    assert output.count("Skipping MCP server 'dep-exec':") == 1
+    assert "dep-exec" not in gemini and "dep-exec" not in claude and "dep-exec" not in codex

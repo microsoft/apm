@@ -107,8 +107,8 @@
     },
     {
       "id": "mcp-env-reference",
-      "decision": "How each harness and scope references an environment variable in MCP config (interpolate, forward by name, resolved at install), and which servers are refused: a reference a harness cannot forward, a dependency value that starts with an executed prefix, and a dependency credential-like literal on a harness that resolves at install",
-      "owner": "mcp_env_reference.py (ENV_REFERENCES, EnvReference, render_refusal, refused_pairs, reference_secret_literals, RuntimeEnvSubstitution)",
+      "decision": "How each harness and scope references an environment variable in MCP config (interpolate, forward by name, resolved at install), and which servers are refused: a reference a harness cannot forward, and a dependency value that starts with a prefix a harness executes",
+      "owner": "mcp_env_reference.py (ENV_REFERENCES, EnvReference, render_refusal, refused_pairs, RuntimeEnvSubstitution)",
       "selectors": ["src/apm_cli/mcp_env_reference.py"],
       "guards": ["hooks-integrations-mcp-env-reference-owner"]
     },

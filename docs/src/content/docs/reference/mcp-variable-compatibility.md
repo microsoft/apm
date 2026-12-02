@@ -86,19 +86,11 @@ These existed before #3252 and are recorded here rather than changed by it:
 
 ## Values a dependency declares
 
-MCP servers that a dependency (not your own `apm.yml`) declares get two more
-rules, for every harness:
-
-- An `env` or header value that looks like a credential (by key name or by
-  value shape) is written as a reference named after the key, such as
-  `${DEP_API_TOKEN}`, and `apm install` names the variables to define. On a
-  harness whose values are resolved at install time (Claude Code user scope,
-  Antigravity, Hermes Agent, Windsurf), that server is skipped for the harness
-  instead, with a warning.
-- A value that starts with `!` is not configured on any harness, with one
-  warning naming the server and field.
-
-Values in your own `apm.yml` are written as before.
+An MCP server that a dependency (not your own `apm.yml`) declares with an
+`env`, header or argument value starting with `!` is not configured on any
+harness: some harnesses run such a value as a command. `apm install` names the
+server and field once. The same value in your own `apm.yml` is written as
+before.
 
 ## How this was checked
 

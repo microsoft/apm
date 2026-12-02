@@ -211,15 +211,6 @@ def _is_sensitive_mcp_key(key: str) -> bool:
     return any(token in normalized for token in _SENSITIVE_MCP_KEY_SUBSTRINGS)
 
 
-def is_secret_looking_mcp_value(key: str, value: str) -> bool:
-    """True when *key* names a credential field or *value* has a secret shape.
-
-    The single heuristic shared by pack (strip) and install (reference a
-    dependency-declared literal instead of writing it).
-    """
-    return _is_sensitive_mcp_key(key) or _redact_secret_values(value)[1]
-
-
 def _redact_secret_values(text: str) -> tuple[str, bool]:
     """Return (*scrubbed text*, *changed?*) with embedded secrets redacted."""
     scrubbed = _URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{_REDACTED}@", text)

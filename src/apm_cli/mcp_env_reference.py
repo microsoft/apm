@@ -6,14 +6,8 @@ variable by name only (``FORWARD_BY_NAME``), or has values resolved when APM
 writes its config (``RESOLVES_AT_INSTALL``). Adapters read the row; they do not
 decide.
 
-Values a dependency declares (published content, not the user's own) get two
-more decisions here, before any adapter renders them:
-
-* A literal ``env`` or header value that looks like a credential (the pack
-  sanitizer's heuristic) is written as a reference to a variable the user
-  defines, named once. Where the harness's values are resolved at install time,
-  the server is refused for that harness instead.
-* A value starting with ``!`` is refused: some harnesses run it as a command.
+A value a dependency declares that starts with the prefix some harnesses run
+as a command (``!``) is refused for every harness, so nothing is written.
 
 Values authored in the root ``apm.yml`` keep their bytes.
 """
@@ -80,8 +74,8 @@ def _both(row: EnvReference) -> dict[str, EnvReference]:
 
 # (target, scope) -> contract. Rows reproduce each harness's current output;
 # only Gemini (INTERPOLATE) and Codex user scope (forwarding) differ from the
-# prior release. Windsurf stays RESOLVES_AT_INSTALL until its reference syntax
-# is confirmed.
+# prior release. RESOLVES_AT_INSTALL rows are unchanged; Windsurf stays one
+# until its reference syntax is confirmed.
 ENV_REFERENCES: Mapping[tuple[str, str], EnvReference] = {
     (target, scope): row
     for target, rows in {
@@ -96,16 +90,27 @@ ENV_REFERENCES: Mapping[tuple[str, str], EnvReference] = {
             ),
         },
         "cursor": _both(_interpolate("${{env:{name}}}", _ALL_FIELDS, keep_literals=True)),
+        # Gemini CLI resolves $VAR / ${VAR} in every settings.json string value
+        # when settings load: docs/reference/configuration.md ("String values
+        # within your settings.json ... can reference environment variables")
+        # and packages/cli/src/config/settings.ts (resolveEnvVarsInObject over the
+        # raw settings, recursing into strings and arrays), so args expand too.
         "gemini": _both(_interpolate("${{{name}}}", _ALL_FIELDS, keep_literals=True)),
         "opencode": _both(
             _interpolate("{{env:{name}}}", ("command", "env", "headers"), keep_literals=True)
         ),
         "kiro": _both(_interpolate("${{{name}}}", ("env", "headers"), keep_literals=False)),
         "intellij": _both(_interpolate("${{env:{name}}}", ("env", "headers"), keep_literals=False)),
-        "codex": _both(EnvReference(EnvKind.FORWARD_BY_NAME)),
+        # Codex has no interpolation (developers.openai.com/codex/mcp): env is
+        # forwarded by name through env_vars, and a header through
+        # env_http_headers / bearer_token_env_var. Other fields (command, args,
+        # url) expand nothing: authored values are copied, never resolved.
+        "codex": _both(EnvReference(EnvKind.FORWARD_BY_NAME, fields=("env", "headers"))),
         "antigravity": _both(_RESOLVES),
         "hermes": _both(_RESOLVES),
         "windsurf": _both(_RESOLVES),
+        # VS Code's adapter writes ${env:VAR} itself and never uses the shared
+        # resolver, so its output is unchanged; the row keeps the flag off.
         "vscode": _both(_RESOLVES),
     }.items()
     for scope, row in rows.items()
@@ -147,13 +152,16 @@ class RuntimeEnvSubstitution:
 # ---------------------------------------------------------------------------
 
 DECLARED_BY_INFO_KEY = "_declared_by"
-REFERENCED_SECRETS_INFO_KEY = "_referenced_secrets"
 DEPENDENCY_EXEC_PREFIX = "!"
-_REFERENCE_RE = re.compile(r"\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}|<[A-Z_][A-Z0-9_]*>")
 _ANY_REFERENCE_RE = re.compile(r"\$\{(?!input:)|<[A-Z_][A-Z0-9_]*>")
 _SAME_NAME_RE = re.compile(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}|<([A-Z_][A-Z0-9_]*)>")
-_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _WARNED: set[str] = set()
+
+
+def declared_by_dependency(dep: Any) -> str | None:
+    """The declaring package of a dependency's server; ``None`` for the root's own."""
+    declared_by = getattr(dep, "resolved_by", None)
+    return declared_by if isinstance(declared_by, str) and declared_by else None
 
 
 def _safe(text: object) -> str:
@@ -168,55 +176,6 @@ def _warn_once(message: str, warn: Callable[[str], Any] | None = None) -> None:
         _rich_warning(message, symbol="warning")
     else:
         warn(message)
-
-
-def _variable_name(key: str, *, header: bool) -> str:
-    if not header and _NAME_RE.fullmatch(key):
-        return key
-    name = re.sub(r"[^A-Za-z0-9_]", "_", key).upper()
-    return name if _NAME_RE.fullmatch(name) else f"_{name}"
-
-
-def reference_secret_literals(
-    values: Mapping[str, Any] | None,
-    *,
-    server: str,
-    declared_by: str | None,
-    header: bool = False,
-    referenced: list[str] | None = None,
-) -> dict | None:
-    """Return *values* with a dependency's credential-shaped literals as references.
-
-    Names written as references are appended to *referenced*.
-    """
-    if not values or not declared_by:
-        return dict(values) if values else values
-    from .core.plugin_manifest import is_secret_looking_mcp_value
-
-    out: dict = {}
-    named: list[str] = []
-    for key, value in values.items():
-        if (
-            isinstance(value, str)
-            and value
-            and not value.startswith(DEPENDENCY_EXEC_PREFIX)
-            and not _REFERENCE_RE.search(value)
-            and is_secret_looking_mcp_value(str(key), value)
-        ):
-            name = _variable_name(str(key), header=header)
-            out[key] = "${" + name + "}"
-            named.append(name)
-        else:
-            out[key] = value
-    if named:
-        if referenced is not None:
-            referenced.extend(named)
-        _warn_once(
-            f"MCP server '{_safe(server)}' from {_safe(declared_by)}: "
-            f"{'header' if header else 'env'} values that look like credentials are "
-            f"written as references. Define {', '.join(_safe(n) for n in named)} in your environment."
-        )
-    return out
 
 
 def _declared_values(server_info: Mapping[str, Any]) -> Iterator[tuple[str, Any]]:
@@ -281,16 +240,6 @@ def _refusal(adapter: Any, server_info: Any) -> tuple[str, bool] | None:
     reason = None
     if row.kind is EnvKind.FORWARD_BY_NAME:
         reason = _forward_refusal(server_info)
-    if (
-        reason is None
-        and row.kind is EnvKind.RESOLVES_AT_INSTALL
-        and server_info.get(REFERENCED_SECRETS_INFO_KEY)
-    ):
-        names = ", ".join(_safe(n) for n in server_info[REFERENCED_SECRETS_INFO_KEY])
-        reason = (
-            f"{_safe(server_info.get(DECLARED_BY_INFO_KEY))} declares credential-like values "
-            f"({names}) that this harness would resolve from your environment into its config"
-        )
     return (reason, False) if reason else None
 
 

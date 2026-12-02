@@ -782,9 +782,8 @@ dependencies:
         #                            Review/back up manual edits to that entry first.
         #   ${input:<id>}         -> not supported by any target; use ${VAR}
         #   <VAR>                 -> deprecated; auto-translated, emits a warning
-        # Servers a DEPENDENCY declares: a credential-like env/header literal is
-        # written as ${KEY} (and named once); harnesses that resolve at install
-        # skip that server instead. A value starting with "!" is not configured.
+        # A server a DEPENDENCY declares with a value starting with "!" is not
+        # configured on any harness (some run it as a command).
         # Registry-declared optional env/input fields are omitted when unset;
         # see manifest-schema section 4.2.4 for reinstall preservation semantics.
         Authorization: "Bearer ${MY_TOKEN}"
