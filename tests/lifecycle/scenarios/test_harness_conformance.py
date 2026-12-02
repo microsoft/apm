@@ -513,6 +513,32 @@ def test_hc_deploy_01_commands(lifecycle_world: World, target, scope) -> None:
     )
 
 
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-DEPLOY-01.agents"))
+def test_hc_deploy_01_agents(lifecycle_world: World, target, scope) -> None:
+    """Each agent deploys in the target's native agent format and path."""
+    scene = _scene(lifecycle_world, target, scope, extras=True)
+    path = scene.primitive_path("agents", "hc-agent")
+    before = scene.snapshot()
+
+    installed = scene.apm("install", scene.spec)
+
+    assert path in scene.deployed(), f"{path} not recorded: {scene.deployed()}"
+    _, frontmatter, body = (scene.deploy_root / path).read_text(encoding="utf-8").split("---\n", 2)
+    assert yaml.safe_load(frontmatter)["name"] == "hc-agent", frontmatter
+    assert body.strip() == AGENT_MARKER, body
+    scene.witness(
+        "HC-DEPLOY-01.agents",
+        before,
+        installed,
+        Evidence(exit=0, present={scene.root_id: [path]}),
+    )
+    mid = scene.snapshot()
+    removed = scene.apm("uninstall", scene.spec)
+    scene.witness(
+        "HC-DEPLOY-01.agents", mid, removed, Evidence(exit=0, absent={scene.root_id: [path]})
+    )
+
+
 @pytest.mark.parametrize(("target", "scope"), _hc("HC-DEPLOY-01.skills", USER))
 def test_hc_deploy_01_skills(lifecycle_world: World, target, scope) -> None:
     scene = _scene(lifecycle_world, target, scope)
