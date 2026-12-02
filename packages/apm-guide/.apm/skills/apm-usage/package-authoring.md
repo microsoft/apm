@@ -181,7 +181,8 @@ A reinstall whose hooks, MCP or LSP servers are unapproved, denied, or no
 longer shipped removes the ones the bundle registered earlier.
 Packing never executes scripts or translates hook semantics between hosts.
 A Claude plugin ships the self-defined MCP servers in `apm.yml` (read from
-`apm.yml`, credentials stripped) and the servers you wrote in `.mcp.json`;
+`apm.yml`, passthrough keys such as `oauth` kept, credentials stripped) and the
+servers you wrote in `.mcp.json`;
 other servers `apm install` manages there are left out with a warning.
 Quoted filenames and selected directory references retain their meaning after
 relocation. Selected files must materialize each referenced directory; empty
