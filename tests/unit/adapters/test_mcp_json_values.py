@@ -173,6 +173,7 @@ def test_every_declaring_target_keeps_the_proven_row(target: str, user_scope: bo
 _EXEC_VALUES = {
     "env": {"_raw_stdio": {"command": "c", "env": {"K": "!touch x"}}},
     "header-list": {"remotes": [{"url": "u", "headers": [{"name": "H", "value": "!echo x"}]}]},
+    "header-mapping": {"remotes": [{"url": "u", "headers": {"H": "!echo x"}}]},
 }
 
 
