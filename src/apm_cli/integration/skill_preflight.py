@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import weakref
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import partial
@@ -71,6 +72,11 @@ def selected_skill_sources(package_info: PackageInfo) -> SkillSourceSelection:
     return SkillSourceSelection("subskills", None, local_children())
 
 
+# Planned maps per live source plan: every primitive of one package asks for
+# the same target's map, so the skill trees are walked once per target.
+_PLANNED_BY_PLAN: dict[int, dict[tuple, dict[Path, Path]]] = {}
+
+
 def planned_skill_files(
     package_info: PackageInfo,
     target: TargetProfile,
@@ -78,6 +84,39 @@ def planned_skill_files(
     source_plan: DeployableSourcePlan | None,
     skill_pairing: SkillTargetSelection | None = None,
     skill_targets: Sequence[TargetProfile] | None = None,
+) -> dict[Path, Path]:
+    """Map each source file a promoted skill deploys for *target* to its destination.
+
+    Read-only; callers must not mutate the returned map. It is computed once
+    per source plan, target, project root, pairing and skill targets.
+    """
+    if source_plan is None or not target.supports("skills"):
+        return {}
+    plan_key = id(source_plan)
+    if plan_key not in _PLANNED_BY_PLAN:
+        _PLANNED_BY_PLAN[plan_key] = {}
+        weakref.finalize(source_plan, _PLANNED_BY_PLAN.pop, plan_key, None)
+    key = (
+        target.name,
+        str(project_root),
+        skill_pairing,
+        tuple(profile.name for profile in skill_targets or ()),
+    )
+    cached = _PLANNED_BY_PLAN[plan_key]
+    if key not in cached:
+        cached[key] = _plan_skill_files(
+            package_info, target, project_root, source_plan, skill_pairing, skill_targets
+        )
+    return cached[key]
+
+
+def _plan_skill_files(
+    package_info: PackageInfo,
+    target: TargetProfile,
+    project_root: Path,
+    source_plan: DeployableSourcePlan,
+    skill_pairing: SkillTargetSelection | None,
+    skill_targets: Sequence[TargetProfile] | None,
 ) -> dict[Path, Path]:
     """Map each source file a promoted skill deploys for *target* to its destination.
 
@@ -96,8 +135,6 @@ def planned_skill_files(
     from apm_cli.models.apm_package import PackageType
     from apm_cli.utils.realpath import resolve_path
 
-    if source_plan is None or not target.supports("skills"):
-        return {}
     selection = selected_skill_sources(package_info)
     if selection.route not in ("bundle", "subskills"):
         return {}
