@@ -373,7 +373,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:c3f8520190a3fb657288130515f410c250c8285d7cae11f47bb91d7f9ff1a43c
+  content_hash: sha256:e848216647ce1b4ceb4f13ae8c6ae6fee11dcfc459f34b266d3d26a2c1f7d267
 - kind: project-relative
   target: copilot
   value: .agents/skills/apm-lifecycle-tests/assets/templates.md
@@ -436,7 +436,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:f63fce20f7c44b94531e8622a3b2f909d148804aedeee91532df43e3bf0ff9bd
+  content_hash: sha256:df4dd0aa8f76fc2368604638d9b078d05cfbce9d443917b60181bd175ae81240
 - kind: project-relative
   target: copilot
   value: .agents/skills/apm-spec-guardian
@@ -3467,14 +3467,14 @@ local_deployed_files:
 - .github/instructions/python.instructions.md
 - .github/instructions/tests.instructions.md
 local_deployed_file_hashes:
-  .agents/skills/apm-lifecycle-tests/SKILL.md: sha256:c3f8520190a3fb657288130515f410c250c8285d7cae11f47bb91d7f9ff1a43c
+  .agents/skills/apm-lifecycle-tests/SKILL.md: sha256:e848216647ce1b4ceb4f13ae8c6ae6fee11dcfc459f34b266d3d26a2c1f7d267
   .agents/skills/apm-lifecycle-tests/assets/templates.md: sha256:e13f799913ea17e1eeaae3853ae152ef7019019ea71e3d7f9ac334d5000ec833
   .agents/skills/apm-lifecycle-tests/evals/README.md: sha256:a21a6da3a317e27d6d52d6f1680c7235ab05af15b67db1c73d31eb9fb86749c8
   .agents/skills/apm-lifecycle-tests/evals/content-evals.json: sha256:97825cf74f804c8e898e0a9b2ba599f7d79f9b4e47415d5327667a0591223694
   .agents/skills/apm-lifecycle-tests/evals/trigger-evals.json: sha256:f09262490c734ca81770cf85d78caea0999ea965e4839809915f2ee503e69c96
   .agents/skills/apm-lifecycle-tests/references/family.md: sha256:90629e76fc524b80b40351e5ef2658750406e2765f11e28ad27819df1bef189d
   .agents/skills/apm-lifecycle-tests/references/migrate-and-merge.md: sha256:b2e7afbae904ee986ca309ed1a2d509a0c1feb5f2794ab07b4b268d978559fd6
-  .agents/skills/apm-lifecycle-tests/references/oracles.md: sha256:f63fce20f7c44b94531e8622a3b2f909d148804aedeee91532df43e3bf0ff9bd
+  .agents/skills/apm-lifecycle-tests/references/oracles.md: sha256:df4dd0aa8f76fc2368604638d9b078d05cfbce9d443917b60181bd175ae81240
   .agents/skills/apm-spec-guardian/SKILL.md: sha256:a17a88097bdd4414ca2aa2d4956e7fd99b8eb06c843af7cfeffd3c6702e412de
   .agents/skills/apm-spec-guardian/assets/comment-template.md: sha256:8f5703aa98d1036d2418ffa45eac9d0270504dac33f3e9b1892884a9d48da1a6
   .agents/skills/apm-spec-guardian/assets/linter-checklist.md: sha256:b3b60af18f4b37e9f68815aaf8001617b81cc24fb8fe0a1f19074db93efa6b3b
