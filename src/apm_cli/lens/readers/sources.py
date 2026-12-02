@@ -66,7 +66,8 @@ class ScanContext:
         home = get("home") or os.path.expanduser("~")
         scopes = tuple(get("scopes") or ("project", "user", "system"))
         harnesses = get("harnesses")
-        names = tuple(harnesses) if harnesses else tuple(sorted(READERS))
+        # An explicit empty selection (nothing detected) reads nothing.
+        names = tuple(sorted(READERS)) if harnesses is None else tuple(harnesses)
         return cls(
             cwd=os.path.abspath(cwd) if cwd else None,
             home=os.path.abspath(home),
