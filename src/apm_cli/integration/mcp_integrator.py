@@ -1152,6 +1152,25 @@ class MCPIntegrator:
                 fail_on_write_error=fail_on_write_error,
             )
 
+        # Registry-declared JSON mcpServers targets (TargetProfile.mcp_json).
+        from apm_cli.factory import ClientFactory
+        from apm_cli.integration.targets import KNOWN_TARGETS
+
+        for declared in sorted(n for n, p in KNOWN_TARGETS.items() if p.mcp_json is not None):
+            if declared in target_runtimes:
+                declared_cfg = ClientFactory.create_client(
+                    declared, project_root=project_root_path, user_scope=clean_user_scope
+                ).get_config_path()
+                _clean_json_mcp_config(
+                    Path(declared_cfg),
+                    expanded_stale,
+                    logger,
+                    f"{harness_label(declared)} MCP config",
+                    use_rich=True,
+                    fail_on_write_error=fail_on_write_error,
+                    delete_emptied=True,
+                )
+
         # Clean JetBrains Copilot user-scope mcp.json
         if "intellij" in target_runtimes:
             from apm_cli.factory import ClientFactory
