@@ -911,12 +911,12 @@ def _validate_marketplace_plugin(
 
     try:
         from ..core.scope import manifest_file
-        from ..utils.sealed_files import sealed
+        from ..utils.yaml_io import sealed_bytes
 
         # An image sealed against its unchanged source this run (#5838) is
         # already normalized; its verified manifest is served from memory.
         apm_yml_path = manifest_file(package_path)
-        if sealed(apm_yml_path) is None:
+        if sealed_bytes(apm_yml_path) is None:
             # Normalize the plugin directory; plugin.json is optional metadata
             apm_yml_path = normalize_plugin_directory(package_path, plugin_json_path)
 

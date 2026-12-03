@@ -167,9 +167,9 @@ def read_manifest_text(path: str | Path) -> str:
 
     A manifest sealed after verification (#5838) is served from its verified bytes.
     """
-    from ..utils.sealed_files import sealed
+    from ..utils.yaml_io import sealed_bytes
 
-    data = sealed(path)
+    data = sealed_bytes(path)
     if data is not None:
         return check_manifest_text(path, data.decode("utf-8"))
     return check_manifest_text(path, Path(path).read_text(encoding="utf-8"))

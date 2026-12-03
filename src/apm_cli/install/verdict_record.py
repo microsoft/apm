@@ -609,8 +609,6 @@ def _build_identity() -> bytes:
 
 
 _identity_of = functools.cache(lambda _key: _compute_build_identity())  # key -> identity
-
-
 reset_build_identity = _identity_of.cache_clear  # for tests that edit the APM tree in-process
 
 

@@ -15,6 +15,7 @@ Public API::
 """
 
 import copy
+import sys
 import threading
 from io import StringIO
 from pathlib import Path
@@ -380,6 +381,17 @@ def _bounded_load(stream: Any, loader: type = _BoundedSafeLoader) -> Any:
         raise yaml.YAMLError(f"bounded YAML parse failed: {type(exc).__name__}: {exc}") from exc
 
 
+def sealed_bytes(path: str | Path) -> bytes | None:
+    """The verified bytes sealed for *path* this command (#5838), else None.
+
+    Only install seals images, and it imports the seal registry to do so; a
+    command that never loaded the registry has nothing sealed, so read-only
+    commands such as ``apm list`` never import it.
+    """
+    registry = sys.modules.get("apm_cli.utils.sealed_files")
+    return None if registry is None else registry.sealed(path)
+
+
 def load_yaml(path: str | Path) -> dict[str, Any] | None:
     """Load a YAML file with explicit UTF-8 encoding.
 
@@ -391,9 +403,7 @@ def load_yaml(path: str | Path) -> dict[str, Any] | None:
     the bomb -- and a huge-int / deep-nest scalar -- fails closed as a
     ``yaml.YAMLError`` (see ``_bounded_load``) instead of hanging or escaping.
     """
-    from .sealed_files import sealed
-
-    verified = sealed(path)  # a sealed image's verified bytes, never the file (#5838)
+    verified = sealed_bytes(path)  # a sealed image's verified bytes, never the file (#5838)
     if verified is not None:
         return _bounded_load(verified.decode("utf-8"))
     with open(path, encoding="utf-8") as fh:
@@ -572,9 +582,7 @@ def load_yaml_roundtrip(path: str | Path) -> Any:
     round-trip mode so callers can mutate the returned object and write it back
     without stripping comments.
     """
-    from .sealed_files import sealed
-
-    verified = sealed(path)  # a sealed image's verified bytes, never the file (#5838)
+    verified = sealed_bytes(path)  # a sealed image's verified bytes, never the file (#5838)
     text = verified.decode("utf-8") if verified is not None else None
     return load_yaml_roundtrip_str(
         text if text is not None else Path(path).read_text(encoding="utf-8")

@@ -300,10 +300,10 @@ def _map_plugin_skills(
 
 def _read_plugin_skill_sources(plugin_path: Path) -> tuple[dict[str, str], bool]:
     """Read parser-owned normalized skill sources without trusting their paths."""
-    from ..utils.sealed_files import sealed
+    from ..utils.yaml_io import sealed_bytes
 
     receipt = plugin_path / ".apm" / _PLUGIN_SKILL_SOURCES_FILE
-    verified = sealed(receipt)
+    verified = sealed_bytes(receipt)
     try:
         if verified is not None:
             data = json.loads(verified)
