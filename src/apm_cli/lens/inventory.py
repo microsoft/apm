@@ -396,6 +396,7 @@ def detect(
         for location in item.locations
         for target in location.targets
     )
+    found.update(claim.runtime for layer in layers for claim in layer.mcp)
     if readers.records:
         found = {
             name

@@ -327,3 +327,21 @@ def test_a_multi_location_copy_ranks_by_its_best_location() -> None:
         {(ref.order, ref.order_rank) for loc in item.locations for ref in loc.harnesses}
         for item in ordered
     ] == [{("lower", 2)}, {("higher", 1)}]
+
+
+def test_a_recorded_mcp_runtime_counts_as_detected() -> None:
+    from apm_cli.lens.apm_layers import McpClaim
+    from apm_cli.lens.inventory import detect
+
+    claim = McpClaim(
+        name="github",
+        runtime="opencode",
+        source=Source(layer="apm-user", owner="you", tier="knows"),
+        fingerprint=None,
+        evidence_source="apm.lock.yaml",
+    )
+    readers = _Readers(records={"opencode": SimpleNamespace(is_harness=True)})
+
+    detected = detect({"scopes": []}, [ApmLayer(scope="user", mcp=(claim,))], readers)
+
+    assert detected == ("opencode",)
