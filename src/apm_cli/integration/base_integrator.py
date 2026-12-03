@@ -26,6 +26,7 @@ from apm_cli.utils.path_security import (
 )
 from apm_cli.utils.paths import is_within, relative_to, stored_alias
 from apm_cli.utils.realpath import resolve_path
+from apm_cli.utils.sealed_files import member_digest
 
 if TYPE_CHECKING:
     from apm_cli.core.deployment_ledger import OverwriteGate
@@ -258,6 +259,16 @@ def _kept_reason(proven_edit: bool) -> str:
         "it differs from what APM renders and there is no local deployment "
         "receipt or locked render proving APM wrote it, so it may hold local edits"
     )
+
+
+def _sha256_or_none(path: Path) -> str | None:
+    """The sha256 of the regular file at *path*, or None when it is not one."""
+    import hashlib
+
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+    except OSError:
+        return None
 
 
 class BaseIntegrator:
@@ -578,9 +589,15 @@ class BaseIntegrator:
                     raise IsADirectoryError(
                         errno.EISDIR, os.strerror(errno.EISDIR), str(target_file)
                     )
+                # A sealed image member is judged by its verified digest, never re-read (#5838).
+                sealed_digest = member_digest(source_file)
                 if (
                     unchanged
-                    and self.is_content_identical_to_source(target_file, source_file)
+                    and (
+                        self.is_content_identical_to_source(target_file, source_file)
+                        if sealed_digest is None
+                        else _sha256_or_none(target_file) == sealed_digest
+                    )
                     and not (requires_write is not None and requires_write(target_file))
                 ):
                     copied.append(target_file)

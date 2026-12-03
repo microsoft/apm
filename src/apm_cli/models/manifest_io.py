@@ -163,7 +163,15 @@ def check_manifest_text(path: str | Path, text: str) -> str:
 
 
 def read_manifest_text(path: str | Path) -> str:
-    """Return ``apm.yml`` text after rejecting duplicate keys, anchors and aliases."""
+    """Return ``apm.yml`` text after rejecting duplicate keys, anchors and aliases.
+
+    A manifest sealed after verification (#5838) is served from its verified bytes.
+    """
+    from ..utils.sealed_files import sealed
+
+    data = sealed(path)
+    if data is not None:
+        return check_manifest_text(path, data.decode("utf-8"))
     return check_manifest_text(path, Path(path).read_text(encoding="utf-8"))
 
 
