@@ -370,6 +370,56 @@ def test_upgrade_keeps_unproven_legacy_skill_entries(
         _assert_user_content_kept(up)
 
 
+def test_kept_legacy_copy_does_not_block_the_no_op_fast_path(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5830 (F1): after the upgrade's full run, a kept edited copy leaves no-ops fast."""
+    with _upgraded(tmp_path, apm_binary_path, "project", "no-rows") as up:
+        assert up.first.returncode == 0, up.first.stdout + up.first.stderr
+        env = {**up.env, "APM_INSTALL_FAST_PATH": "trace"}
+        plain = ("install",)  # any option takes the full run
+        second = up.world.run(plain, cwd=up.cwd, env=env, expect=None, scenario_id="lf-2")
+        output = second.stdout + second.stderr
+        assert second.returncode == 0, output
+        assert "install fast path: no-op" in output, output
+        assert "legacy skill migration pending" not in output, output
+        _assert_user_content_kept(up)
+
+
+@pytest.mark.parametrize("link_target", ["outside", "inside"])
+def test_project_legacy_copy_behind_a_linked_folder_is_kept(
+    tmp_path: Path, apm_binary_path: Path, link_target: str
+) -> None:
+    """#5830 (N1): a project legacy copy reached through a symlink is never removed."""
+    world = _world(tmp_path, apm_binary_path)
+    bundle = world.publish("bundle", skills=("alpha",)).slug
+    project = world.project("consumer", dependencies=[bundle])
+    legacy_rel = _LAYOUTS["legacy"][1]
+    with world.serve() as env:
+        world.run((*INSTALL, "--legacy-skill-paths"), cwd=project, env=env, scenario_id="ln-old")
+        _regress_lock_to_pre_hash_era(project, bundle, legacy_rel.as_posix(), "no-rows")
+        shutil.rmtree(world.isolated.config_root / "deployment-receipts", ignore_errors=True)
+        # The legacy skills root links to a shared folder, or to the project's own vendor copy.
+        outside = (
+            world.isolated.root / "shared-skills"
+            if link_target == "outside"
+            else project / "vendor" / "skills"
+        )
+        outside.parent.mkdir(parents=True, exist_ok=True)
+        (project / legacy_rel).rename(outside)
+        (project / legacy_rel).symlink_to(outside, target_is_directory=True)
+        before = _tree_bytes(outside)
+        result = world.run(INSTALL, cwd=project, env=env, expect=None, scenario_id="ln-up")
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert _tree_bytes(outside) == before
+    assert (project / legacy_rel).is_symlink()
+    named = [line for line in output.splitlines() if f"{legacy_rel.as_posix()}/alpha" in line]
+    assert len(named) == 1, output
+    assert "link" in named[0], named[0]
+    assert skill_dirs(project / _SHARED_SKILLS) == ["alpha"]
+
+
 @pytest.mark.parametrize("shape", ["dir-rows", "no-rows"])
 @pytest.mark.parametrize("scope", ["project", "user"])
 def test_upgrade_retires_proven_legacy_skill_copies(

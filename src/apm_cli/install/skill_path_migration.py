@@ -51,6 +51,7 @@ from apm_cli.integration.write_seam import record_after_write, record_before_wri
 from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
+    has_symlink_component,
     safe_rmtree,
     validate_path_segments,
 )
@@ -74,6 +75,14 @@ COLLISION_HEADER_TEMPLATE = (
 )
 COLLISION_DETAIL_TEMPLATE = "  {dst_path} conflicts with {src_path} (from {dep_name})"
 COLLISION_HINT = either_sentence(SKILL_PATH_MIGRATION_CONFLICT, SKILL_PATH_MIGRATION_LEGACY)
+LINKED_REASON = "a folder on its path is a link APM did not create"
+
+
+def _warn_kept(path: str, reason: str) -> None:
+    from apm_cli.core.remediation import KEPT_DELETE_MANUALLY, kept_note
+    from apm_cli.utils.console import _rich_warning
+
+    _rich_warning(kept_note(path, reason, KEPT_DELETE_MANUALLY), symbol="warning")
 
 
 @dataclass(frozen=True)
@@ -298,6 +307,11 @@ def execute_migration(
             result.deleted.append(plan.src_path)
             _cleanup_empty_parents(abs_path, project_root)
         except (OSError, PathTraversalError):
+            if not plan.recorded:
+                # A folder reached through a link outside the project is user content.
+                _warn_kept(plan.src_path, LINKED_REASON)
+                result.kept.append(plan.src_path)
+                continue
             result.failed.append(plan.src_path)
             continue  # Don't update lockfile for failed deletions.
 
@@ -364,19 +378,6 @@ def _cleanup_empty_parents(deleted_path: Path, base_dir: Path) -> None:
         parent = parent.parent
 
 
-def legacy_skill_copies_pending(deploy_root: Path, lockfile: LockFile, *, user_scope: bool) -> bool:
-    """Whether a locked skill has a legacy copy the migration would examine (#5830).
-
-    Costs one ``lstat`` per legacy root and locked skill name.
-    """
-    roots = legacy_skill_roots(user_scope=user_scope)
-    if detect_legacy_skill_deployments(lockfile, deploy_root, roots):
-        return True
-    deployed = {key: dep.deployed_files for key, dep in lockfile.dependencies.items()}
-    recorded = (path for paths in deployed.values() for path in paths)
-    return bool(detect_unrecorded_legacy_skill_dirs(deploy_root, roots, deployed, recorded))
-
-
 def run_skill_path_migration(ctx: Any) -> None:
     """Migrate legacy skill deployments recorded in the existing lockfile (#737), and
     proven legacy copies of deployed skills that no lockfile row names (#5830)."""
@@ -388,7 +389,8 @@ def run_skill_path_migration(ctx: Any) -> None:
 
     # A loose file a parked native replacement keeps stays where it was (#5092).
     kept = getattr(ctx, "parked_native_kept_values", frozenset())
-    roots = legacy_skill_roots(user_scope=is_user_scope(getattr(ctx, "scope", None)))
+    user_scope = is_user_scope(getattr(ctx, "scope", None))
+    roots = legacy_skill_roots(user_scope=user_scope)
     # A recorded legacy directory still on disk is stale for the cleanup phase,
     # which already removed or kept it member by member: never decide it twice.
     recorded_plans = [
@@ -407,7 +409,18 @@ def run_skill_path_migration(ctx: Any) -> None:
             for path in dep.deployed_files
         ),
     )
-    plans = recorded_plans + [plan for plan in unrecorded if plan.src_path not in kept]
+    unrecorded = [plan for plan in unrecorded if plan.src_path not in kept]
+    if not user_scope:
+        # A project folder reached through a link (at most 3 lstat calls each) stays.
+        linked = {
+            plan.src_path
+            for plan in unrecorded
+            if has_symlink_component(ctx.project_root, ctx.project_root / plan.src_path)
+        }
+        for path in sorted(linked):
+            _warn_kept(path, LINKED_REASON)
+        unrecorded = [plan for plan in unrecorded if plan.src_path not in linked]
+    plans = recorded_plans + unrecorded
     if not plans:
         return
     collisions = check_collisions(recorded_plans, ctx.project_root)

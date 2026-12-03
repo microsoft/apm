@@ -570,12 +570,17 @@ def _refuse_legacy_skill_layout(project_root: Path, lock: Any) -> None:
     """The skill layout is not in the deploy record: a legacy request or a pending
     legacy-path migration (install/skill_path_migration.py) takes the full run.
     """
-    from apm_cli.install.skill_path_migration import legacy_skill_copies_pending
+    from apm_cli.install.skill_path_migration import detect_legacy_skill_deployments
+    from apm_cli.integration.skill_layout import legacy_skill_roots
     from apm_cli.integration.targets import should_use_legacy_skill_paths
 
     if should_use_legacy_skill_paths():
         raise Decline("legacy skill paths")
-    if legacy_skill_copies_pending(project_root, lock, user_scope=False):
+    # Only a recorded row needs the full run (it rewrites the lock). Unrecorded
+    # copies are retired by the first full run after an upgrade (the replay key
+    # carries the build), and a kept one stays kept (#5830).
+    roots = legacy_skill_roots(user_scope=False)
+    if detect_legacy_skill_deployments(lock, project_root, roots):
         raise Decline("legacy skill migration pending")
 
 

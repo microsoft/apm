@@ -559,18 +559,14 @@ class TestMixedContentParentDir:
         assert (tmp_path / ".cursor").exists()
 
 
-class TestLegacySkillCopiesPendingCost:
-    """#5830: the no-op check costs at most one lstat per legacy root and skill name."""
+class TestUnrecordedLegacySweep:
+    """#5830: the sweep's cost and its fail-closed refusals."""
 
     def test_lstat_budget(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         import apm_cli.install.skill_path_migration as migration
 
         names = ("alpha", "beta", "gamma")
-        lf = _StubLockFile(
-            dependencies={
-                "pkg-a": _StubDep(deployed_files=[f".agents/skills/{n}/SKILL.md" for n in names]),
-            }
-        )
+        deployed = {"pkg-a": [f".agents/skills/{n}/SKILL.md" for n in names]}
         calls: list[str] = []
         real = migration.os.lstat
 
@@ -579,8 +575,31 @@ class TestLegacySkillCopiesPendingCost:
             return real(path, *args, **kwargs)
 
         monkeypatch.setattr(migration.os, "lstat", counting)
-        assert not migration.legacy_skill_copies_pending(tmp_path, lf, user_scope=False)
         roots = legacy_skill_roots(user_scope=False)
+        assert migration.detect_unrecorded_legacy_skill_dirs(tmp_path, roots, deployed, []) == []
         assert 0 < len(calls) <= len(roots) * len(names)
         (tmp_path / ".cursor" / "skills" / "beta").mkdir(parents=True)
-        assert migration.legacy_skill_copies_pending(tmp_path, lf, user_scope=False)
+        plans = migration.detect_unrecorded_legacy_skill_dirs(tmp_path, roots, deployed, [])
+        assert [(p.src_path, p.dst_path, p.recorded) for p in plans] == [
+            (".cursor/skills/beta", ".agents/skills/beta", False)
+        ]
+
+    def test_unrecorded_folder_outside_the_project_is_kept_not_retried(
+        self, tmp_path: Path
+    ) -> None:
+        project = tmp_path / "project"
+        outside = tmp_path / "outside"
+        (outside / "skills" / "alpha").mkdir(parents=True)
+        (outside / "skills" / "alpha" / "SKILL.md").write_text("x\n", encoding="utf-8")
+        project.mkdir()
+        (project / ".github").symlink_to(outside, target_is_directory=True)
+        plan = MigrationPlan(
+            src_path=".github/skills/alpha",
+            dst_path=".agents/skills/alpha",
+            dep_name="pkg-a",
+            recorded=False,
+        )
+        result = execute_migration([plan], _StubLockFile(), project, evidence=no_evidence(project))
+        assert result.kept == [".github/skills/alpha"]
+        assert result.failed == []
+        assert (outside / "skills" / "alpha" / "SKILL.md").read_text(encoding="utf-8") == "x\n"

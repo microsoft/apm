@@ -15,6 +15,7 @@ import functools
 import logging
 import posixpath
 from collections.abc import Iterable
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from apm_cli.integration import targets as _targets
@@ -108,6 +109,19 @@ def converged_skill_alias(claim: str, *, user_scope: bool) -> str | None:
     """Return where the converged layout renders a legacy-root skill *claim*, else None."""
     split = legacy_skill_split(claim, legacy_skill_roots(user_scope=user_scope))
     return None if split is None else f"{split[0]}/{split[1]}"
+
+
+def proves_untracked_skill_member(evidence, claim: str, physical: Path) -> bool:
+    """Whether the locked render proves a skill member no lock path names (#5830).
+
+    An APM <= 0.11 lockfile recorded each skill as its directory only. Such a
+    member is user content unless its bytes equal what the locked package
+    renders at the member's own path or at its converged-layout alias.
+    """
+    from apm_cli.integration.cleanup import AUTHORIZED
+
+    alias = converged_skill_alias(claim, user_scope=evidence.user_scope)
+    return evidence.render_verdict(claim, physical, rendered_as=alias) == AUTHORIZED
 
 
 def with_every_skill_layout(targets: Iterable[TargetProfile]) -> list[TargetProfile]:
