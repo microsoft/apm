@@ -1,0 +1,343 @@
+"""Re-passing unchanged local plugins skips their copy and normalization (#5838).
+
+``apm install -g`` re-passed with the same 23 local plugins used to copy and
+normalize every plugin again. A plugin whose source still matches its lock row
+reuses the image in ``apm_modules`` instead, but only when that image proves
+itself: any edit to the source, any tampered or planted file in the image, or an
+image another build normalized takes the full copy-and-normalize path, and
+the deployed bytes always equal the source.
+"""
+
+from __future__ import annotations
+
+import shutil
+import tempfile
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from apm_cli.utils.content_hash import compute_package_digests
+from apm_cli.utils.yaml_io import load_yaml
+from tests.fixtures.perf import serve_offline
+from tests.fixtures.perf.counters import run_counted
+from tests.fixtures.perf.plugins import PluginWorld, build_plugin_world
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.promise("P-PERF-count-budgets"),
+]
+
+_TARGET = ("--target", "opencode")
+_EDITED = "np00"
+_SKILL = "np00-s0"
+
+
+def _image(config_root: Path) -> Path:
+    return config_root / "apm_modules" / "_local" / _EDITED
+
+
+def _edit_source(world: PluginWorld, config_root: Path) -> None:
+    skill = world.new[0] / "skills" / _SKILL / "SKILL.md"
+    skill.write_bytes(skill.read_bytes() + b"\nEdited after install.\n")
+
+
+def _tamper_image(world: PluginWorld, config_root: Path) -> None:
+    skill = _image(config_root) / ".apm" / "skills" / _SKILL / "SKILL.md"
+    skill.write_bytes(skill.read_bytes() + b"\nTampered in apm_modules.\n")
+
+
+def _plant_in_image(world: PluginWorld, config_root: Path) -> None:
+    planted = _image(config_root) / ".apm" / "skills" / _SKILL / "planted.md"
+    planted.write_text("# Planted in apm_modules\n", encoding="ascii")
+
+
+def _stale_build(world: PluginWorld, config_root: Path) -> None:
+    """Every image was normalized by another build (same version string)."""
+    for stamp in sorted((config_root / "apm_modules" / "_local").glob("*/.apm/.build")):
+        stamp.write_text("another-dev-build\n", encoding="ascii")
+
+
+def _unchanged(world: PluginWorld, config_root: Path) -> None:
+    return None
+
+
+_MUTATIONS: dict[str, Callable[[PluginWorld, Path], None]] = {
+    "unchanged": _unchanged,
+    "source-edit": _edit_source,
+    "image-tamper": _tamper_image,
+    "image-plant": _plant_in_image,
+    "stale-build": _stale_build,
+}
+
+
+def _repass(apm: list[str], mutation: str) -> dict:
+    work = Path(tempfile.mkdtemp(prefix="apm-repass-"))
+    try:
+        with serve_offline((), work / "world") as world:
+            isolated = world.isolated
+            plugins = build_plugin_world(isolated.package_root / "plugins")
+            (isolated.home / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
+            env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+            every = [*map(str, plugins.pre), *map(str, plugins.new)]
+            first, _ = run_counted(
+                [*apm, "install", "-g", *_TARGET, *every],
+                cwd=isolated.home,
+                env=env,
+                log=work / "first.jsonl",
+                fs=False,
+            )
+            assert first.returncode == 0, first.stdout[-3000:] + first.stderr[-3000:]
+            _MUTATIONS[mutation](plugins, isolated.config_root)
+            result, counts = run_counted(
+                [*apm, "install", "-g", *_TARGET, *every],
+                cwd=isolated.home,
+                env=env,
+                log=work / "repass.jsonl",
+                fs=False,
+                calls=True,
+            )
+            skills = isolated.home / ".config" / "opencode" / "skills"
+            source = plugins.new[0] / "skills" / _SKILL
+            lock = load_yaml(isolated.config_root / "apm.lock.yaml")
+            row = next(
+                r for r in lock["dependencies"] if str(r.get("local_path", "")).endswith(_EDITED)
+            )
+            return {
+                "result": result,
+                "calls": counts["calls"],
+                "deployed": {
+                    p.relative_to(skills / _SKILL).as_posix(): p.read_bytes()
+                    for p in sorted((skills / _SKILL).rglob("*"))
+                    if p.is_file()
+                },
+                "source": {
+                    p.relative_to(source).as_posix(): p.read_bytes()
+                    for p in sorted(source.rglob("*"))
+                    if p.is_file()
+                },
+                "row_hash": row["content_hash"],
+                "source_digests": compute_package_digests(plugins.new[0], legacy=True),
+            }
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+@pytest.fixture(scope="module")
+def repasses(apm_engine_command) -> dict[str, dict]:
+    return {name: _repass(list(apm_engine_command), name) for name in _MUTATIONS}
+
+
+# Normalizations a re-pass of the 23 plugins may cost, per mutation.
+_EXPECTED_NORMALIZE = {
+    "unchanged": 0,
+    "source-edit": 1,
+    "image-tamper": 1,
+    "image-plant": 1,
+    "stale-build": 23,
+}
+
+
+@pytest.mark.parametrize("mutation", list(_MUTATIONS))
+def test_repass_normalizes_only_what_cannot_prove_itself(mutation: str, repasses) -> None:
+    run = repasses[mutation]
+    result = run["result"]
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    assert run["calls"].get("normalize_plugin_directory", 0) == _EXPECTED_NORMALIZE[mutation], run[
+        "calls"
+    ]
+    assert run["calls"].get("copytree", 0) <= _EXPECTED_NORMALIZE[mutation], run["calls"]
+
+
+@pytest.mark.parametrize("mutation", list(_MUTATIONS))
+def test_only_a_differing_image_is_reported(mutation: str, repasses) -> None:
+    """A tampered or planted image is named once; a source edit or new build is silent."""
+    result = repasses[mutation]["result"]
+    output = result.stdout + result.stderr
+    expected = 1 if mutation in {"image-tamper", "image-plant"} else 0
+    assert output.count("Cached copy of") == expected, output[-3000:]
+    if expected:
+        assert f"Cached copy of {_EDITED}" in output or _EDITED in output, output[-3000:]
+
+
+@pytest.mark.parametrize("mutation", list(_MUTATIONS))
+def test_repass_deploys_the_source_bytes(mutation: str, repasses) -> None:
+    run = repasses[mutation]
+    assert run["deployed"] == run["source"], sorted(set(run["deployed"]) ^ set(run["source"]))
+    digests = run["source_digests"]
+    assert run["row_hash"] in {digests.legacy, digests.framed}
+
+
+_SWAP = """
+import apm_cli.install.local_plugin_image as image
+
+_SKILL = ("skills", "np00-s0", "SKILL.md")
+
+
+def _swap(install_path):
+    member = install_path.joinpath(*_SKILL)
+    member.write_bytes(member.read_bytes() + b"\\nswapped\\n")
+
+
+_seal = image.reuse_unchanged_local_plugin
+_reuse = image.reuse_resolved_local_plugin
+
+
+def _swap_after_seal(ctx, dep_ref, source, install_path, modules_root, logger):
+    kept = _seal(ctx, dep_ref, source, install_path, modules_root, logger)
+    if kept and install_path.name == "np00" and "{point}" == "resolve":
+        _swap(install_path)
+    return kept
+
+
+def _swap_after_reuse(ctx, dep_key, install_path, source_path):
+    reused = _reuse(ctx, dep_key, install_path, source_path)
+    if reused is not None and install_path.name == "np00" and "{point}" == "integrate":
+        _swap(install_path)
+    return reused
+
+
+image.reuse_unchanged_local_plugin = _swap_after_seal
+image.reuse_resolved_local_plugin = _swap_after_reuse
+"""
+
+
+def _state(home: Path, config_root: Path) -> dict[str, bytes]:
+    roots = (home / ".config" / "opencode", config_root / "deployment-receipts")
+    state = {"lock": (config_root / "apm.lock.yaml").read_bytes()}
+    for root in roots:
+        for path in sorted(root.rglob("*")) if root.exists() else ():
+            if path.is_file():
+                state[path.relative_to(home).as_posix()] = path.read_bytes()
+    return state
+
+
+def _swap_run(apm: list[str], tmp_path: Path, point: str) -> dict:
+    import os
+    import subprocess
+
+    with serve_offline((), tmp_path / "world") as world:
+        isolated = world.isolated
+        plugins = build_plugin_world(isolated.package_root / "plugins")
+        (isolated.home / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+        argv = [*apm, "install", "-g", *_TARGET, *map(str, (*plugins.pre, *plugins.new))]
+        first = subprocess.run(argv, cwd=isolated.home, env=env, capture_output=True, text=True)
+        assert first.returncode == 0, first.stdout[-3000:] + first.stderr[-3000:]
+        # A deleted deployment makes integrate copy the member again.
+        deployed = isolated.home / ".config" / "opencode" / "skills" / _SKILL / "SKILL.md"
+        deployed.unlink()
+        before = _state(isolated.home, isolated.config_root)
+        inject = tmp_path / "inject"
+        inject.mkdir()
+        (inject / "sitecustomize.py").write_text(_SWAP.replace("{point}", point), encoding="ascii")
+        path = os.pathsep.join(p for p in (str(inject), env.get("PYTHONPATH", "")) if p)
+        run = subprocess.run(
+            argv, cwd=isolated.home, env={**env, "PYTHONPATH": path}, capture_output=True, text=True
+        )
+        image = isolated.config_root / "apm_modules" / "_local" / _EDITED / "skills" / _SKILL
+        return {
+            "run": run,
+            "before": before,
+            "after": _state(isolated.home, isolated.config_root),
+            "deployed": deployed.read_bytes() if deployed.exists() else None,
+            "image": (image / "SKILL.md").read_bytes(),
+            "source": (plugins.new[0] / "skills" / _SKILL / "SKILL.md").read_bytes(),
+        }
+
+
+def test_a_member_swapped_after_the_resolve_seal_is_restored_from_source(
+    apm_engine_command, tmp_path: Path
+) -> None:
+    """C4, restore branch: integrate re-hashes the image (#5839), sees the swap, and
+    re-materializes the image from the local SOURCE; the deployment is copied from
+    that fresh copy. The swapped bytes are never deployed or recorded."""
+    out = _swap_run(list(apm_engine_command), tmp_path, "resolve")
+    run = out["run"]
+    assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-3000:]
+    assert out["image"] == out["source"]  # re-copied from source, the swap is gone
+    assert out["deployed"] == out["source"]
+    assert not any(b"\nswapped\n" in data for data in out["after"].values())
+
+
+def test_a_member_swapped_after_integrate_trusted_the_image_fails_closed(
+    apm_engine_command, tmp_path: Path
+) -> None:
+    """C4, refusal branch: integrate already reuses the sealed image, so neither the
+    image (swapped) nor the source (not re-read) may serve the copy; the copy reads
+    the member once, its digest differs, and the install stops before recording."""
+    out = _swap_run(list(apm_engine_command), tmp_path, "integrate")
+    run = out["run"]
+    output = run.stdout + run.stderr
+    assert run.returncode != 0, output[-3000:]
+    assert "The cached copy of" in output and "changed while it was being installed" in output
+    assert "Run 'apm install' to reinstall the plugin from its source." in output
+    assert out["after"] == out["before"]
+    assert out["deployed"] is None
+
+
+_THREE_RUNS = """
+import json, sys
+from pathlib import Path
+
+from apm_cli.cli import cli
+
+args, plugin, lock = sys.argv[1:-2], Path(sys.argv[-2]), Path(sys.argv[-1])
+
+
+def install():
+    try:
+        cli.main(["install", *args], prog_name="apm", standalone_mode=False)
+    except SystemExit as exit_:
+        assert not exit_.code, exit_.code
+
+
+install()  # fresh
+install()  # re-pass: every image is sealed for this command only
+manifest = plugin / ".claude-plugin" / "plugin.json"
+data = json.loads(manifest.read_text(encoding="utf-8"))
+manifest.write_text(json.dumps({**data, "version": "2.0.0"}), encoding="utf-8")
+install()  # the changed source rewrites its image; no seal of the last command answers
+from apm_cli.models.manifest_io import load_manifest
+from apm_cli.utils.sealed_files import sealed
+
+image = lock.parent / "apm_modules" / "_local" / plugin.name / "apm.yml"
+print("SEALED", sealed(image) is not None)
+print("VERSION", load_manifest(image)["version"])
+"""
+
+
+def test_a_long_lived_process_never_serves_a_previous_commands_seal(
+    tmp_path: Path,
+) -> None:
+    """S1: seals live for one command; a later command reads the changed source."""
+    import subprocess
+    import sys
+
+    with serve_offline((), tmp_path / "world") as world:
+        isolated = world.isolated
+        plugins = build_plugin_world(isolated.package_root / "plugins")
+        (isolated.home / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+        every = [*map(str, plugins.pre), *map(str, plugins.new)]
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                _THREE_RUNS,
+                "-g",
+                *_TARGET,
+                *every,
+                str(plugins.new[0]),
+                str(isolated.config_root / "apm.lock.yaml"),
+            ],
+            cwd=isolated.home,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+        lines = result.stdout.splitlines()
+        assert "SEALED False" in lines, result.stdout[-3000:]
+        assert "VERSION 2.0.0" in lines, result.stdout[-3000:]

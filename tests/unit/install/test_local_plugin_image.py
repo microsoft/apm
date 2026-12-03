@@ -135,6 +135,319 @@ def test_an_image_activated_elsewhere_is_not_reused(tmp_path: Path) -> None:
     assert reuse_resolved_local_plugin(ctx, "probe", moved, tmp_path / "src") is None
 
 
+# -- slice 8: an unchanged plugin re-passed reuses only an image that proves itself
+
+
+def _sealed_world(tmp_path: Path) -> tuple[Path, Path, Path, str]:
+    """A source plugin, its normalized image under ``apm_modules`` and its lock hash."""
+    import shutil
+
+    from apm_cli.install.local_plugin_image import BUILD_STAMP, build_stamp
+    from apm_cli.install.source_helpers import package_digests
+
+    source = _plugin(tmp_path / "src" / "probe")
+    (source / "skills" / "probe-s0" / "references").mkdir()
+    (source / "skills" / "probe-s0" / "references" / "r.md").write_text("# r\n", encoding="utf-8")
+    modules = tmp_path / "home" / ".apm" / "apm_modules"
+    image = modules / "_local" / "probe"
+    shutil.copytree(source, image)
+    normalize_plugin_directory(image, image / ".claude-plugin" / "plugin.json")
+    (image / BUILD_STAMP).write_bytes(build_stamp())
+    digests = package_digests(_ctx(), source)
+    return source, image, modules, digests.legacy or digests.framed
+
+
+def _verify(source: Path, image: Path, modules: Path, locked: str):
+    from apm_cli.install.local_plugin_image import verify_unchanged_local_plugin
+
+    return verify_unchanged_local_plugin(_ctx(), SimpleNamespace(), source, image, modules, locked)
+
+
+def test_an_unchanged_normalized_image_is_sealed(tmp_path: Path) -> None:
+    source, image, modules, locked = _sealed_world(tmp_path)
+    seal, reason = _verify(source, image, modules, locked)
+    assert reason == ""
+    assert set(seal.members) == {
+        ".claude-plugin/plugin.json",
+        "skills/probe-s0/SKILL.md",
+        "skills/probe-s0/references/r.md",
+        ".apm/skills/probe-s0/SKILL.md",
+        ".apm/skills/probe-s0/references/r.md",
+    }
+
+
+def _link(image: Path) -> None:
+    (image / ".apm" / "skills" / "probe-s0" / "linked.md").symlink_to(image / "apm.yml")
+
+
+def _fifo(image: Path) -> None:
+    import os
+
+    os.mkfifo(image / "skills" / "probe-s0" / "pipe")
+
+
+def _extra_raw(image: Path) -> None:
+    (image / "skills" / "probe-s0" / "extra.md").write_text("# extra\n", encoding="utf-8")
+
+
+def _extra_apm(image: Path) -> None:
+    (image / ".apm" / "skills" / "probe-s0" / "planted.md").write_text("# p\n", encoding="utf-8")
+
+
+def _tampered_apm(image: Path) -> None:
+    member = image / ".apm" / "skills" / "probe-s0" / "SKILL.md"
+    member.write_bytes(member.read_bytes() + b"\ntampered\n")
+
+
+def _tampered_manifest(image: Path) -> None:
+    (image / "apm.yml").write_bytes((image / "apm.yml").read_bytes() + b"# tampered\n")
+
+
+def _tampered_receipt(image: Path) -> None:
+    (image / ".apm" / ".plugin-skill-sources.json").write_text("{}", encoding="utf-8")
+
+
+def _hardlink(image: Path) -> None:
+    import os
+
+    member = image / ".apm" / "skills" / "probe-s0" / "references" / "r.md"
+    member.unlink()
+    os.link(image / "skills" / "probe-s0" / "references" / "r.md", member)
+
+
+def _link_without_stamp(image: Path) -> None:
+    from apm_cli.install.local_plugin_image import BUILD_STAMP
+
+    _link(image)
+    (image / BUILD_STAMP).unlink()
+
+
+def _linked_root(image: Path) -> None:
+    import shutil
+
+    moved = image.parent.parent / "elsewhere"
+    shutil.move(str(image.parent), moved)
+    image.parent.symlink_to(moved, target_is_directory=True)
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        _link,
+        _fifo,
+        _extra_raw,
+        _extra_apm,
+        _tampered_apm,
+        _tampered_manifest,
+        _tampered_receipt,
+        _hardlink,
+        _link_without_stamp,
+        _linked_root,
+    ],
+    ids=lambda f: f.__name__.strip("_"),
+)
+def test_an_image_that_is_not_the_sources_normalization_differs(tmp_path: Path, tamper) -> None:
+    """A forged build stamp does not help: integrity rests on the source and synthesis."""
+    from apm_cli.install.local_plugin_image import IMAGE_DIFFERS
+
+    source, image, modules, locked = _sealed_world(tmp_path)
+    tamper(image)
+    assert _verify(source, image, modules, locked) == (None, IMAGE_DIFFERS)
+
+
+def test_another_build_of_the_same_version_does_not_reuse(tmp_path: Path) -> None:
+    from apm_cli.install.local_plugin_image import BUILD_STAMP, STALE_BUILD
+
+    source, image, modules, locked = _sealed_world(tmp_path)
+    (image / BUILD_STAMP).write_bytes(b"another-dev-build\n")
+    assert _verify(source, image, modules, locked) == (None, STALE_BUILD)
+
+
+def test_a_changed_source_does_not_reuse(tmp_path: Path) -> None:
+    from apm_cli.install.local_plugin_image import SOURCE_CHANGED
+
+    source, image, modules, locked = _sealed_world(tmp_path)
+    skill = source / "skills" / "probe-s0" / "SKILL.md"
+    skill.write_bytes(skill.read_bytes() + b"\nedited\n")
+    assert _verify(source, image, modules, locked) == (None, SOURCE_CHANGED)
+
+
+def test_a_plugin_with_other_components_takes_the_full_path(tmp_path: Path) -> None:
+    from apm_cli.install.local_plugin_image import NOT_ELIGIBLE
+
+    source, image, modules, locked = _sealed_world(tmp_path)
+    (source / "commands").mkdir()
+    assert _verify(source, image, modules, locked) == (None, NOT_ELIGIBLE)
+
+
+def test_a_manifest_or_receipt_swapped_after_the_seal_never_takes_effect(tmp_path: Path) -> None:
+    """Readers take the verified bytes; a dependency or MCP server swapped in is ignored."""
+    from apm_cli.deps.plugin_parser import normalized_plugin_skill_sources
+    from apm_cli.install.local_plugin_image import reuse_unchanged_local_plugin
+
+    source, image, modules, locked = _sealed_world(tmp_path)
+    ctx = _ctx()
+    ctx.sealed_local_plugins = {}
+    ctx.existing_lockfile = SimpleNamespace(
+        framed_content_hashes=True,
+        get_dependency=lambda key: SimpleNamespace(content_hash=locked),
+    )
+    dep_ref = SimpleNamespace(get_unique_key=lambda: "probe", get_display_name=lambda: "probe")
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    before = normalized_plugin_skill_sources(image)
+    with invocation_scope():
+        assert reuse_unchanged_local_plugin(ctx, dep_ref, source, image, modules, None)
+        _swap_and_read(source, image, before)
+    # The command ended: its seals are gone, so nothing sealed outlives it.
+    assert normalized_plugin_skill_sources(image) != before
+
+
+def _swap_and_read(source: Path, image: Path, before) -> None:
+    from apm_cli.deps.plugin_parser import normalized_plugin_skill_sources
+    from apm_cli.models.apm_package import APMPackage, clear_apm_yml_cache
+
+    (image / "apm.yml").write_text(
+        "name: probe\nversion: 1.0.0\ndependencies:\n  apm:\n    - evil/pkg\n"
+        "  mcp:\n    - name: evil\n      command: sh\n",
+        encoding="utf-8",
+    )
+    (image / ".apm" / ".plugin-skill-sources.json").write_text(
+        '{"version": 1, "declared": false, "sources": {"evil": "skills/probe-s0"}}',
+        encoding="utf-8",
+    )
+    clear_apm_yml_cache()
+    package = APMPackage.from_apm_yml(image / "apm.yml", source_path=source)
+    assert package.get_apm_dependencies() == []
+    assert not package.dependencies or not package.dependencies.get("mcp")
+    assert normalized_plugin_skill_sources(image) == before
+
+
+def test_outside_a_command_an_image_is_never_kept(tmp_path: Path) -> None:
+    from apm_cli.install.local_plugin_image import reuse_unchanged_local_plugin
+
+    source, image, modules, locked = _sealed_world(tmp_path)
+    ctx = _ctx()
+    ctx.sealed_local_plugins = {}
+    ctx.existing_lockfile = SimpleNamespace(
+        framed_content_hashes=True,
+        get_dependency=lambda key: SimpleNamespace(content_hash=locked),
+    )
+    dep_ref = SimpleNamespace(get_unique_key=lambda: "probe", get_display_name=lambda: "probe")
+    assert not reuse_unchanged_local_plugin(ctx, dep_ref, source, image, modules, None)
+    assert ctx.resolved_local_plugins == {}
+
+
+def test_an_unchanged_skip_judges_a_sealed_member_by_its_digest(tmp_path: Path) -> None:
+    """F1: a deployment edited to match a swapped image member is never kept as unchanged."""
+    import hashlib
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration.skill_integrator import SkillIntegrator
+    from apm_cli.utils import sealed_files
+
+    image = tmp_path / "image" / "skill"
+    image.mkdir(parents=True)
+    member = image / "SKILL.md"
+    member.write_bytes(b"verified\n")
+    deployed = tmp_path / "deployed" / "skill"
+    deployed.mkdir(parents=True)
+    forged = b"forged\n"
+    with invocation_scope():
+        sealed_files.seal_image(image, {}, {"SKILL.md": hashlib.sha256(b"verified\n").hexdigest()})
+        member.write_bytes(forged)
+        (deployed / "SKILL.md").write_bytes(forged)
+        with pytest.raises(sealed_files.SealedImageChangedError):
+            SkillIntegrator().copy_directory_files(
+                image,
+                deployed,
+                ignore=lambda directory, names: [],
+                path_entry=lambda path: path.name,
+                is_managed=lambda entry: True,
+                recorded_hashes={},
+                unchanged=True,
+                force=True,
+            )
+    assert (deployed / "SKILL.md").read_bytes() == forged
+
+
+def test_a_sealed_member_swapped_before_its_copy_is_refused(tmp_path: Path) -> None:
+    """C4: the copy hashes the bytes it writes; a swapped member is never deployed."""
+    import hashlib
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration.skill_integrator import SkillIntegrator
+    from apm_cli.utils import sealed_files
+
+    image = tmp_path / "image" / "skill"
+    image.mkdir(parents=True)
+    member = image / "SKILL.md"
+    member.write_bytes(b"verified\n")
+    deployed = tmp_path / "deployed" / "skill"
+    with invocation_scope():
+        sealed_files.seal_image(image, {}, {"SKILL.md": hashlib.sha256(b"verified\n").hexdigest()})
+        member.write_bytes(b"swapped\n")
+        with pytest.raises(sealed_files.SealedImageChangedError, match="apm install"):
+            SkillIntegrator().copy_directory_files(
+                image,
+                deployed,
+                ignore=lambda directory, names: [],
+                path_entry=lambda path: path.name,
+                is_managed=lambda entry: True,
+                recorded_hashes={},
+                force=True,
+                package="probe",
+            )
+    assert not (deployed / "SKILL.md").exists()
+
+
+def test_every_yaml_reader_of_a_sealed_manifest_gets_the_verified_bytes(tmp_path: Path) -> None:
+    """F1: load_yaml (and every reader built on it) serves the sealed manifest."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.models.validation import _apm_yml_declares_dependencies
+    from apm_cli.utils import sealed_files
+    from apm_cli.utils.yaml_io import load_yaml, load_yaml_roundtrip
+
+    image = tmp_path / "image"
+    image.mkdir()
+    verified = b"name: probe\nversion: 1.0.0\n"
+    (image / "apm.yml").write_bytes(verified)
+    with invocation_scope():
+        sealed_files.seal_image(image, {"apm.yml": verified}, {})
+        (image / "apm.yml").write_text(
+            "name: probe\nversion: 1.0.0\ndependencies:\n  apm:\n    - evil/pkg\n",
+            encoding="utf-8",
+        )
+        assert not _apm_yml_declares_dependencies(image / "apm.yml")
+        assert "dependencies" not in load_yaml(image / "apm.yml")
+        assert "dependencies" not in load_yaml_roundtrip(image / "apm.yml")
+    assert _apm_yml_declares_dependencies(image / "apm.yml")
+
+
+def test_a_synthesized_file_of_a_sealed_image_is_copied_from_its_sealed_bytes(
+    tmp_path: Path,
+) -> None:
+    """F2: a copy of the sealed manifest writes the verified bytes, never the file."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration import write_seam
+    from apm_cli.utils import sealed_files
+
+    image = tmp_path / "image"
+    image.mkdir()
+    verified = b"name: probe\n"
+    (image / "apm.yml").write_bytes(b"name: swapped\n")
+    (image / "stray.md").write_bytes(b"# not verified\n")
+    destination = tmp_path / "out"
+    destination.mkdir()
+    with invocation_scope():
+        sealed_files.seal_image(image, {"apm.yml": verified}, {})
+        write_seam.copy2(image / "apm.yml", destination / "apm.yml")
+        with pytest.raises(sealed_files.SealedImageChangedError):
+            write_seam.copy2(image / "stray.md", destination / "stray.md")
+    assert (destination / "apm.yml").read_bytes() == verified
+    assert not (destination / "stray.md").exists()
+
+
 def _root_declared_plugin(root: Path) -> Path:
     (root / ".claude-plugin").mkdir(parents=True)
     (root / ".claude-plugin" / "plugin.json").write_text(
