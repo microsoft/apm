@@ -387,3 +387,33 @@ def test_a_folder_recorded_without_member_files_is_unverifiable_not_modified(
 
     assert skill.state == "unverifiable"
     assert skill.locations[0].evidence.reason == "no recorded member files to compare"
+
+
+@pytest.mark.parametrize(
+    ("planted", "expected"),
+    [
+        ("tools/__pycache__/run.cpython-312.pyc", "ok"),
+        ("tools/__pycache__/run.cpython-312.opt-1.pyo", "ok"),
+        ("tools/run.pyc", "modified"),
+        ("tools/__pycache__/gone.cpython-312.pyc", "modified"),
+        ("tools/__pycache__/run.cpython-312.txt", "modified"),
+        ("tools/deep/__pycache__/run.cpython-312.pyc", "modified"),
+    ],
+)
+def test_bytecode_caches_beside_a_recorded_source_are_not_edits(
+    tmp_path: Path, planted: str, expected: str
+) -> None:
+    root = tmp_path / "proj"
+    skill_md = _write(root, f"{SKILL}/SKILL.md", "skill\n")
+    source = _write(root, f"{SKILL}/tools/run.py", "print(1)\n")
+    _lock(
+        root,
+        [
+            _row("copilot", SKILL, None),
+            _row("copilot", f"{SKILL}/SKILL.md", skill_md),
+            _row("copilot", f"{SKILL}/tools/run.py", source),
+        ],
+    )
+    _write(root, f"{SKILL}/{planted}", "bytecode\n")
+
+    assert _by_name(_layer(root))[("skill", "demo")].state == expected
