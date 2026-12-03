@@ -37,23 +37,29 @@ def fake_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     local_plugin_image.reset_build_stamp()
 
 
+def _counting(monkeypatch: pytest.MonkeyPatch, name: str, target: Path) -> list[str]:
+    """Count calls of ``os.<name>`` on *target* (the I/O boundary), widening races."""
+    calls: list[str] = []
+    real = getattr(os, name)
+
+    def counted(path, *args, **kwargs):
+        if os.fspath(path) == str(target):
+            calls.append(os.fspath(path))
+            time.sleep(0.05)  # widen the race a bare cache would lose
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, name, counted)
+    return calls
+
+
 def test_the_source_tree_is_hashed_once_across_concurrent_calls(
     fake_tree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    reads: list[str] = []
-    read = verdict_record._read_nofollow
-
-    def counted(path: str):
-        if path.endswith("__init__.py"):
-            reads.append(path)
-            time.sleep(0.05)  # widen the race a bare cache would lose
-        return read(path)
-
-    monkeypatch.setattr(verdict_record, "_read_nofollow", counted)
+    opens = _counting(monkeypatch, "open", fake_tree / "__init__.py")
     with ThreadPoolExecutor(max_workers=8) as pool:
         identities = set(pool.map(lambda _: verdict_record._build_identity(), range(32)))
     identities.add(verdict_record._build_identity())
-    assert len(reads) == 1
+    assert len(opens) == 1
     assert len(identities) == 1
 
 
@@ -69,18 +75,10 @@ def test_the_memoized_identity_is_the_tree_identity(fake_tree: Path) -> None:
 def test_the_build_stamp_is_fingerprinted_once_across_concurrent_calls(
     fake_tree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    calls: list[str] = []
-    fingerprint = local_plugin_image._source_fingerprint
-
-    def counted(package: str) -> bytes:
-        calls.append(package)
-        time.sleep(0.05)  # widen the race a bare cache would lose
-        return fingerprint(package)
-
-    monkeypatch.setattr(local_plugin_image, "_source_fingerprint", counted)
+    lstats = _counting(monkeypatch, "lstat", fake_tree / "core.py")
     with ThreadPoolExecutor(max_workers=8) as pool:
         stamps = set(pool.map(lambda _: local_plugin_image.build_stamp(), range(32)))
-    assert len(calls) == 1
+    assert len(lstats) == 1
     assert len(stamps) == 1
 
 
@@ -89,10 +87,13 @@ def test_a_source_tree_stamp_reads_no_file_content(
 ) -> None:
     """The stamp is a hint: a source tree costs one lstat per file, never ~12 MB of reads."""
 
-    def no_reads(path):
-        raise AssertionError(f"read {path}")
+    real_open = os.open
 
-    monkeypatch.setattr(verdict_record, "_read_nofollow", no_reads)
+    def no_reads(path, *args, **kwargs):
+        assert not os.fspath(path).startswith(str(fake_tree)), f"read {path}"
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", no_reads)
     identity = local_plugin_image.stamp_identity()
     assert identity.startswith(b"source-stat|")
     core = fake_tree / "core.py"
@@ -102,9 +103,9 @@ def test_a_source_tree_stamp_reads_no_file_content(
     assert local_plugin_image.build_stamp() == local_plugin_image.build_stamp()
 
 
-def test_an_installed_build_stamps_with_the_verdict_identity(
-    fake_tree: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(verdict_record, "_installed_record", lambda _package: b"RECORD\n")
+def test_an_installed_build_stamps_with_the_verdict_identity(fake_tree: Path) -> None:
+    dist = fake_tree.parent / "apm_cli-0.0.0.dist-info"
+    dist.mkdir()
+    (dist / "RECORD").write_text("apm_cli/__init__.py,sha256=x,12\n", encoding="utf-8")
     assert local_plugin_image.stamp_identity() == verdict_record._build_identity()
     assert local_plugin_image.stamp_identity().startswith(b"installed|")
