@@ -15,6 +15,7 @@ Covers:
     click fallback, existing env vars, token vars, ADO/copilot tokens
 """
 
+import io
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -23,6 +24,18 @@ import requests
 from apm_cli.registry.operations import MCPServerOperations
 
 pytestmark = pytest.mark.unit
+
+
+class _TerminalStdin:
+    """A stdin that reports a terminal, so the interactive collector path runs."""
+
+    def isatty(self) -> bool:
+        return True
+
+
+def _terminal_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sys.stdin", _TerminalStdin())
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -486,6 +499,7 @@ class TestCollectRuntimeVariables:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Required runtime defaults must remain an interactive suggestion."""
+        _terminal_stdin(monkeypatch)
         for variable in (
             "APM_E2E_TESTS",
             "CI",
@@ -537,6 +551,7 @@ class TestCollectRuntimeVariables:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Secret defaults must never be shown in the interactive prompt."""
+        _terminal_stdin(monkeypatch)
         for variable in (
             "APM_E2E_TESTS",
             "CI",
@@ -579,6 +594,7 @@ class TestCollectRuntimeVariables:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Accepting a concealed default must retain its configured secret value."""
+        _terminal_stdin(monkeypatch)
         for variable in (
             "APM_E2E_TESTS",
             "CI",
@@ -835,7 +851,35 @@ class TestPromptForEnvironmentVariables:
         assert "RANDOM_CONFIG_VAR" not in result
         assert result["OPTIONAL_WITH_DEFAULT"] == "preset"
 
+    def test_no_terminal_never_prompts_and_names_unset_required(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """#5822: without a terminal on stdin and no CI marker, nothing prompts."""
+        for name in ("APM_E2E_TESTS", "CI", "GITHUB_ACTIONS", "TRAVIS", "JENKINS_URL", "BUILDKITE"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv("NO_TTY_REQUIRED", raising=False)
+        monkeypatch.delenv("NO_TTY_OPTIONAL", raising=False)
+        monkeypatch.setattr("sys.stdin", io.StringIO(""))
+        ops = _make_ops()
+        prompt = MagicMock(side_effect=EOFError("EOF when reading a line"))
+        with patch("rich.prompt.Prompt.ask", prompt):
+            result = ops._prompt_for_environment_variables(
+                {
+                    "NO_TTY_REQUIRED": {"description": "desc", "required": True},
+                    "NO_TTY_OPTIONAL": {"required": False},
+                }
+            )
+        prompt.assert_not_called()
+        assert result == {"NO_TTY_REQUIRED": ""}
+        output = capsys.readouterr()
+        named = [
+            line for line in (output.out + output.err).splitlines() if "NO_TTY_REQUIRED" in line
+        ]
+        assert len(named) == 1
+        assert "NO_TTY_OPTIONAL" not in output.out + output.err
+
     def test_rich_prompt_used_in_interactive_mode(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _terminal_stdin(monkeypatch)
         monkeypatch.delenv("APM_E2E_TESTS", raising=False)
         monkeypatch.delenv("CI", raising=False)
         monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
@@ -862,6 +906,7 @@ class TestPromptForEnvironmentVariables:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        _terminal_stdin(monkeypatch)
         for name in (
             "APM_E2E_TESTS",
             "CI",
@@ -899,6 +944,7 @@ class TestPromptForEnvironmentVariables:
         assert "must-not-be-logged" not in info.call_args.args[0]
 
     def test_click_fallback_when_no_rich(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _terminal_stdin(monkeypatch)
         monkeypatch.delenv("APM_E2E_TESTS", raising=False)
         monkeypatch.delenv("CI", raising=False)
         monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
@@ -976,6 +1022,7 @@ class TestPromptForEnvironmentVariables:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The fallback preserves the Rich prompt's editable default contract."""
+        _terminal_stdin(monkeypatch)
         for variable in (
             "APM_E2E_TESTS",
             "CI",
