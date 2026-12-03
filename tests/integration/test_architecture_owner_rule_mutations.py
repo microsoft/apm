@@ -3345,6 +3345,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Acquired metadata reuses the process-lifetime manifest path cache.",
     ),
     MutationCase(
+        guard_id="install-deployment-manifest-text-read",
+        rule_id="install-deployment-manifest-text-read",
+        path="src/apm_cli/install/local_plugin_image.py",
+        old="    if not apm_yml.is_file():\n",
+        new='    if not apm_yml.is_file() or not apm_yml.read_text(encoding="utf-8"):\n',
+        intent="A package manifest is read raw, bypassing the sealed manifest reader.",
+    ),
+    MutationCase(
         guard_id="install-deployment-mcp-admission",
         rule_id="install-deployment-mcp-admission",
         path="src/apm_cli/integration/mcp_config_view.py",

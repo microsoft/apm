@@ -52,6 +52,8 @@ _FS_COUNTERS = (
     "realpath_calls",
     "stat_calls",
     "lstat_calls",
+    "scandir_calls",
+    "open_reads",
     "hash_objects",
     "hashed_bytes",
 )
