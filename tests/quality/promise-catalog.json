@@ -237,6 +237,7 @@
     "P-OWN-windows-held-directory-release": "architecture owner (transport-auth-platform.json): Held directory release before APM directory mutations on Windows: only package activation registers a held root, and APM releases the holds under a path before it renames or deletes a directory there",
     "P-OWN-windows-stable-executable-path": "architecture owner (transport-auth-platform.json): Windows stable executable path",
     "P-PERF-count-budgets": "perf promise engine layer 1: each budgeted journey stays within its count budgets; a budget changes only in a PR row with a reason",
+    "P-PERF-list-imports": "apm list imports at most the budgeted number of modules beyond apm_cli.cli (tests/perf/count_budgets.json imports.list; design report section 8)",
     "P-SEC-gitpython-advisory-floor": "installing apm-cli upgrades GitPython below 3.1.41 (published Windows advisories CVE-2023-40590, CVE-2024-22190)",
     "req-cf-001": "spec openapm-v0.1 12.5 (MUST, consumer)",
     "req-cf-002": "spec openapm-v0.1 12.3 (MUST, consumer)",

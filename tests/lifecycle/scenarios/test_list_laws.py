@@ -12,7 +12,10 @@ and the byte-identical durable tree. Absence checks scan exact tokens.
 
 from __future__ import annotations
 
+import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -33,6 +36,7 @@ pytestmark = [
         "P-LAW-list.text_json_agree",
         "P-LAW-list.honesty_vocabulary",
         "P-LAW-list.extra_files",
+        "P-PERF-list-imports",
     ),
 ]
 
@@ -215,3 +219,40 @@ def test_no_list_output_uses_a_banned_word(scene: Scene) -> None:
         item.pop("description", None)
         item["name"] = ""
     assert _words(doc) & BANNED == set()
+
+
+# -- P-PERF-list-imports ---------------------------------------------------------
+
+_BUDGETS = Path(__file__).resolve().parents[2] / "perf" / "count_budgets.json"
+_IMPORTS = """
+import os, sys
+import apm_cli.cli as cli
+before = set(sys.modules)
+try:
+    cli.cli.main(["list", "-f", "json"], prog_name="apm", standalone_mode=False)
+except SystemExit:
+    pass
+sys.stdout.flush()
+os.write(2, f"\\nIMPORTED={len(set(sys.modules) - before)}\\n".encode())
+"""
+
+
+def test_list_imports_stay_within_their_budget(scene: Scene) -> None:
+    """Modules ``apm list`` imports beyond ``apm_cli.cli`` (count_budgets.json imports.list)."""
+    row = json.loads(_BUDGETS.read_text(encoding="utf-8"))["imports"]["list"]
+    child = subprocess.run(
+        [sys.executable, "-c", _IMPORTS],
+        cwd=scene.world.project,
+        env=scene.world.env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    counts = [line for line in child.stderr.splitlines() if line.startswith("IMPORTED=")]
+    assert len(counts) == 1, child.stderr[-2000:]
+    imported = int(counts[0].partition("=")[2])
+    assert imported <= row["budget"], (
+        f"apm list imports {imported} modules over apm_cli.cli; budget {row['budget']} "
+        f"(measured {row['measured']}): a regression, or re-measure with reason and pr"
+    )

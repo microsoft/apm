@@ -190,8 +190,10 @@ def test_hc_list_14(lifecycle_world: World, target, scope) -> None:
     scene.set_targets(other)
     scene.apm("install")
     scene.target = target
+    # The list follows the ledger the target change left, never a stale one.
+    after_change = scene.expected_paths()
     before, result = scene.list_json(*_scope_flag(scope))
-    scene.witness("HC-LIST-14", before, result, Evidence(json_equal={"@apm_paths": narrow}))
+    scene.witness("HC-LIST-14", before, result, Evidence(json_equal={"@apm_paths": after_change}))
 
 
 # -- HC-LIST-08 (read-only) ----------------------------------------------------
@@ -271,9 +273,11 @@ def _with_mcp(scene: Scene, canary: Mapping[str, str]) -> None:
 def _config_files(scene: Scene) -> list[Path]:
     """Files under the deploy root that carry the server name after install."""
     needle = MCP_SERVER.encode()
+    roots = {scene.deploy_root, scene.world.home}
     return sorted(
         path
-        for path in scene.deploy_root.rglob("*")
+        for root in roots
+        for path in root.rglob("*")
         if path.is_file()
         and "apm_modules" not in path.parts
         and not path.is_relative_to(scene.package)
