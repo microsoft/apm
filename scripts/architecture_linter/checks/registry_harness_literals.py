@@ -222,12 +222,26 @@ def check_mcp_json_value_encoding(provider: FactsProvider) -> tuple[Violation, .
         )
     writer, read_failures = checked_facts(provider, _MCP_JSON_WRITER, RULE_MCP_JSON_VALUES)
     called = {call.qualname.split(".")[-1] for call in writer.calls}
+    # The formatter itself encodes, so writes and comparisons render one entry.
+    formatted = {
+        call.qualname.split(".")[-1]
+        for call in writer.calls
+        if call.scope == "_format_server_config"
+    }
     findings.extend(read_failures)
     findings.extend(
         violation(RULE_MCP_JSON_VALUES, _MCP_JSON_WRITER, f"the MCP JSON writer must call {name}")
         for name in _MCP_JSON_DEFS
         if name not in called
     )
+    if "encode_mcp_server" not in formatted:
+        findings.append(
+            violation(
+                RULE_MCP_JSON_VALUES,
+                _MCP_JSON_WRITER,
+                "the MCP JSON formatter must apply encode_mcp_server",
+            )
+        )
     return tuple(findings)
 
 
