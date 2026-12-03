@@ -29,6 +29,7 @@ _SECTION_TITLES = {
     "hook": "Hooks",
     "mcp": "MCP servers",
     "plugin": "Plugins",
+    "canvas": "Canvases",
 }
 APM_STATES = tuple(state for state in STATES if state != "found")
 _SCOPE_RANK = {"project": 0, "user": 1, "system": 2}
@@ -653,8 +654,11 @@ def _not_read_clauses(inv: Inventory, opts: RenderOptions) -> list[str]:
     ancestor = ctx.get("ancestor_manifest")
     project = _roots(inv).get("project")
     if ancestor and project:
-        rel = _slashes(os.path.relpath(ancestor, project))
-        parent = display_path(os.path.dirname(ancestor), None, _home(inv, opts))
+        # The producer gives a POSIX path relative to the project ("../apm.yml").
+        absolute = ancestor if os.path.isabs(ancestor) else os.path.join(project, ancestor)
+        absolute = os.path.normpath(absolute)
+        rel = _slashes(os.path.relpath(absolute, project))
+        parent = display_path(os.path.dirname(absolute), None, _home(inv, opts))
         clauses.append(
             f"{clean(rel)} and skill folders above this one (run 'apm list' in {clean(parent)})"
         )

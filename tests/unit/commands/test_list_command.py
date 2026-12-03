@@ -173,8 +173,11 @@ def test_piped_text_keeps_each_notice_on_one_line(project, monkeypatch):
     monkeypatch.setattr(_BUILD, lambda ctx: replace(inv, coverage=(unreadable,)))
     result = _invoke()
     assert result.exit_code == 0
-    assert (
+    lines = result.stdout.splitlines()
+    summary = lines.index(
+        "9 items in 12 locations: 5 managed by APM (all ok), 4 not installed by APM"
+    )
+    assert lines[summary - 1] == (
         "[!] Could not read .claude/settings.json (invalid JSON); its items are not listed"
-        in result.stdout.splitlines()
     )
     assert all(not line.startswith("    ") for line in result.stdout.splitlines())

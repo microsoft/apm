@@ -323,3 +323,10 @@ def test_recorded_rows_apm_cannot_list_get_one_line_each_without_the_raw_path():
     document = json.dumps(render.json(inv, apm_version="0"))
     for output in (*out, document):
         assert canary not in output
+
+
+def test_ancestor_manifest_clause_from_a_posix_relative_path():
+    inv = Inventory(_context(ancestor_manifest="../../apm.yml", harnesses=["codex"]), ())
+    assert render.text(inv, _opts()).splitlines()[-1] == (
+        "[i] Not read: ../../apm.yml and skill folders above this one (run 'apm list' in ~)"
+    )
