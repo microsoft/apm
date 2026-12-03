@@ -19,7 +19,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from . import verdict
 from .model import Content, CoverageCell, Evidence, Item, Location, Scope, Source
@@ -236,6 +236,33 @@ def _confined_parts(value: str) -> tuple[str, ...] | None:
     return parts
 
 
+def _under_target_root(
+    value: str, target: str, user_scope: bool
+) -> tuple[Path, tuple[str, ...]] | None:
+    """``(root, parts)`` when absolute *value* lies inside *target*'s resolved root.
+
+    Lexical: a ``..`` component is rejected before anything is resolved, and
+    only the admitted root itself is ever resolved, never *value*.
+    """
+    if not value or not os.path.isabs(value):
+        return None
+    if ".." in PurePosixPath(value).parts or ".." in PureWindowsPath(value).parts:
+        return None
+    root = _target_root(target, user_scope)
+    if root is None:
+        return None
+    candidate = Path(os.path.normpath(value))
+    for anchor in dict.fromkeys((Path(os.path.normpath(root)), Path(os.path.realpath(root)))):
+        try:
+            relative = candidate.relative_to(anchor)
+        except ValueError:
+            continue
+        parts = PurePosixPath(relative.as_posix()).parts
+        if parts:
+            return anchor, parts
+    return None
+
+
 def _target_root(target: str, user_scope: bool) -> Path | None:
     """A target's managed root for target-relative rows, through the registry owner."""
     from ..integration.targets import KNOWN_TARGETS
@@ -396,6 +423,13 @@ def _group(
                 )
             prefixes = (*resolved.get(locator.target, ()), *target_prefixes[0]) or all_rooted
         parts = _confined_parts(locator.value)
+        if parts is None and locator.kind is not LocatorKind.TARGET_RELATIVE:
+            # The lockfile reads a user row under a root outside $HOME (a root
+            # variable such as CLAUDE_CONFIG_DIR) as an absolute value.
+            anchored = _under_target_root(locator.value, locator.target, user_scope)
+            if anchored is not None:
+                base, parts = anchored
+                prefixes = target_prefixes[1]
         if base is None or parts is None:
             root_label = str(base) if base is not None else f"the {locator.target} root"
             unclassified.add(

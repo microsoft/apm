@@ -290,7 +290,8 @@ def test_unobserved_mcp_entry_is_unverifiable(tmp_path: Path) -> None:
     (item,) = join([layer], NativeScan())
 
     assert item.state == "unverifiable"
-    assert item.locations[0].targets == ("claude",)
+    (location,) = item.locations
+    assert (location.path, location.targets) == ("apm.lock.yaml", ("claude",))
 
 
 def test_a_multi_location_copy_ranks_by_its_best_location() -> None:

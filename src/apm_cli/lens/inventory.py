@@ -305,7 +305,7 @@ def _mcp_location(claim, scope: str, observed, reader: _EntryReader) -> tuple[Lo
         )
         return (
             Location(
-                path="",
+                path=claim.evidence_source,
                 entry=None,
                 harnesses=(),
                 targets=(claim.runtime,),
@@ -342,8 +342,8 @@ def mcp_items(layers: Sequence[ApmLayer], scan: NativeScan) -> tuple[list[Item],
             shape = None
             for claim in claims:
                 location, native = _mcp_location(claim, layer.scope, observed, reader)
-                key = (location.path, location.entry) if location.path else ("", claim.runtime)
-                if key in locations and location.path:
+                key = (location.path, location.entry) if native else ("", claim.runtime)
+                if key in locations and native:
                     previous = locations[key]
                     targets = tuple(sorted({*previous.targets, *location.targets}))
                     worse = verdict.item_state(
