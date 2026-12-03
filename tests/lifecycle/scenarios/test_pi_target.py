@@ -997,6 +997,30 @@ def test_pi_mcp_one_install_refuses_the_second_of_two_equivalent_names(
     assert f"Skipping MCP server '{skipped}'" in output, output
 
 
+@pytest.mark.parametrize("args", [("install",), ("install", "--mcp", "root-mcp", "--", INERT)])
+def test_pi_mcp_only_project_install_prints_the_trust_reminder_once(
+    lifecycle_world: World, args: tuple[str, ...]
+) -> None:
+    """An install that deploys only an MCP server still writes a file Pi loads after
+    project trust, so it prints the registry trust hint, exactly once."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    (world.project / ".pi").mkdir(exist_ok=True)
+    manifest = {"name": "mcp-only", "version": "1.0.0", "targets": ["pi"]}
+    if args == ("install",):
+        server = {"name": "root-mcp", "registry": False, "transport": "stdio", "command": INERT}
+        manifest["dependencies"] = {"mcp": [server]}
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+    result = driver.run(world, args, scope="project")
+
+    output = f"{result.stdout}\n{result.stderr}"
+    assert result.returncode == 0, output
+    assert "root-mcp" in json.loads((world.project / ".pi" / "mcp.json").read_text())["mcpServers"]
+    hints = trust_hints(output)
+    assert len(hints) == 1, f"expected one [i] Pi trust hint, got {hints}\n{output}"
+
+
 @pytest.mark.parametrize("scope", sorted(LAYOUT))
 def test_pi_mcp_frozen_replay_skips_an_sse_server_again(lifecycle_world: World, scope: str) -> None:
     """An SSE server Pi skipped is not a claim the lockfile lacks: install --frozen

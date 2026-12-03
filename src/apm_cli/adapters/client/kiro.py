@@ -111,11 +111,8 @@ class KiroClientAdapter(CopilotClientAdapter):
             key: [translate(v) for v in value] if isinstance(value, list) else translate(value)
             for key, value in (self._self_defined_stdio(server_info) or {}).items()
         }
-        remotes = [
-            {**r, "url": translate(r.get("url"))}
-            for r in server_info.get("remotes") or ()
-            if isinstance(r, dict)
-        ]
+        selected = self.selected_remote(server_info)  # the one remote the writer renders
+        remotes = [{**selected, "url": translate(selected.get("url"))}] if selected else []
         reason = declared_refusal(spec, row, name, stdio, {**server_info, "remotes": remotes})
         if reason is None and not stdio and server_info.get("packages"):
             reason = self._registry_package_refusal(spec, row, name, server_info)
@@ -134,8 +131,8 @@ class KiroClientAdapter(CopilotClientAdapter):
         self._comparison_render_depth += 1
         try:
             launcher = self._format_kiro_server(server_info, {}, {})
-        except (TypeError, ValueError):
-            return None  # the install reports an unusable package itself
+        except Exception:  # an unusable payload is reported by the write path, per server
+            return None
         finally:
             self._comparison_render_depth -= 1
         return encode_mcp_server(spec, row, name, launcher)[1] if launcher else None

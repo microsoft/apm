@@ -377,9 +377,21 @@ def _hint_project_trust(ctx: InstallContext) -> None:
     """
     if ctx.dry_run or not ctx.logger or not (ctx.installed_count or ctx.local_files_changed):
         return
-    for hint in dict.fromkeys(getattr(t, "trust_hint", None) for t in ctx.targets):
-        if hint:
-            ctx.logger.info(hint, symbol="info")
+    hints = (getattr(t, "trust_hint", None) for t in ctx.targets)
+    emit_trust_hints(hints, lambda hint: ctx.logger.info(hint, symbol="info"))
+
+
+def emit_trust_hints(hints: Any, info: Any) -> None:
+    """Print each distinct harness trust hint once per command (package and MCP stages)."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    shown = invocation_memo("harness-trust-hints")
+    for hint in dict.fromkeys(hint for hint in hints if hint):
+        if shown is not None and shown.setdefault(hint, False):
+            continue
+        if shown is not None:
+            shown[hint] = True
+        info(hint)
 
 
 def run(ctx: InstallContext) -> InstallResult:

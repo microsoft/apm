@@ -37,7 +37,7 @@ from apm_cli.integration.mcp_registry_hints import (
 )
 from apm_cli.integration.mcp_user_scope_runtimes import user_scope_runtime_labels
 from apm_cli.runtime.utils import find_runtime_binary
-from apm_cli.utils.console import STATUS_SYMBOLS, _rich_echo
+from apm_cli.utils.console import STATUS_SYMBOLS, _rich_echo, _rich_info
 from apm_cli.utils.yaml_io import load_yaml
 
 if TYPE_CHECKING:
@@ -1524,6 +1524,23 @@ def _install_self_defined_deps(
     return configured_count
 
 
+def _hint_trust_for_written(written_connections: builtins.set, logger, *, user_scope: bool) -> None:
+    """Print the trust hint of each target a project install wrote MCP config for."""
+    if user_scope or not written_connections:
+        return
+    from apm_cli.install.phases.finalize import emit_trust_hints
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    hints = (
+        getattr(KNOWN_TARGETS.get(runtime), "trust_hint", None)
+        for runtime, _name in sorted(written_connections)
+    )
+    if logger:
+        emit_trust_hints(hints, lambda hint: logger.info(hint, symbol="info"))
+    else:
+        emit_trust_hints(hints, lambda hint: _rich_info(hint, symbol="info"))
+
+
 def _print_mcp_summary(
     console,
     configured_count: int,
@@ -1893,6 +1910,7 @@ def run_mcp_install(  # noqa: PLR0913
 
     # Close the panel
     _print_mcp_summary(console, configured_count, successful_updates)
+    _hint_trust_for_written(written_connections, logger, user_scope=user_scope)
     if claude_targeted:
         ClaudeClientAdapter.emit_install_run_summary()
 

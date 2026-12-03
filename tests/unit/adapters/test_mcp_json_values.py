@@ -208,6 +208,34 @@ def test_a_registry_launcher_is_judged_with_its_generated_args(
     assert ("'args' holds a ${VAR} placeholder" in reason) is refused, reason
 
 
+@pytest.mark.parametrize(
+    ("urls", "refused"),
+    [
+        (["http://h/mcp", "http://h/${TENANT}"], False),  # only the selected remote is written
+        (["http://h/${TENANT}", "http://h/mcp"], True),
+    ],
+)
+@pytest.mark.parametrize("target", _declaring_targets())
+def test_only_the_selected_remote_is_judged(target: str, urls: list, refused: bool) -> None:
+    from apm_cli.factory import ClientFactory
+    from apm_cli.mcp_env_reference import render_refusal
+
+    client = ClientFactory.create_client(target, project_root=None, user_scope=False)
+    info = {"name": "s", "remotes": [{"transport_type": "http", "url": u} for u in urls]}
+    reason = render_refusal(client, info)
+    assert (reason is not None) is refused, reason
+
+
+@pytest.mark.parametrize("target", _declaring_targets())
+def test_a_malformed_registry_package_is_left_to_its_own_server(target: str) -> None:
+    """An unusable package payload refuses nothing here; the write path reports that server."""
+    from apm_cli.factory import ClientFactory
+    from apm_cli.mcp_env_reference import render_refusal
+
+    client = ClientFactory.create_client(target, project_root=None, user_scope=False)
+    assert render_refusal(client, {"name": "s", "packages": ["not-a-mapping"]}) is None
+
+
 @pytest.mark.parametrize("shape", sorted(_EXEC_VALUES))
 @pytest.mark.parametrize("target", _declaring_targets())
 def test_a_declared_value_the_harness_would_run_is_refused_before_render(
