@@ -38,6 +38,11 @@ def _load_yaml_registries(yaml_path: Path) -> dict[str, str]:
     return dict(cached[1])
 
 
+def clear_yaml_registries_memo() -> None:
+    """Forget every remembered registry parse (a new install run starts from disk)."""
+    _YAML_REGISTRIES_MEMO.clear()
+
+
 def _parse_yaml_registries(yaml_path: Path) -> dict[str, str]:
     """Parse {name: url} from a YAML file's top-level ``registries:`` block.
 

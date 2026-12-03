@@ -1691,7 +1691,23 @@ class LockFile:
 
     @classmethod
     def read(cls, path: Path) -> LockFile | None:
-        """Read lock file from disk. Returns None when the file does not exist."""
+        """Read lock file from disk. Returns None when the file does not exist.
+
+        A read of a document version already read returns an independent copy
+        of that read (#5838); see :mod:`apm_cli.deps.lockfile_read_memo`.
+        """
+        from .lockfile_read_memo import read_version, recall, remember
+
+        version = read_version(path)
+        lock = recall(path, version)
+        if lock is None:
+            lock = cls._read_document(path)
+            remember(path, version, lock)
+        return _note_rows(lock, path)
+
+    @classmethod
+    def _read_document(cls, path: Path) -> LockFile | None:
+        """Read and adopt the lockfile document *path* names now; no memo."""
         from ..core.deployment_ledger import DeploymentLedgerCodec
         from .lockfile_write_authority import has_staged_lockfile, staged_lockfile_text
         from .lockfile_write_authority import staged_document_copy as staged_data
@@ -1701,9 +1717,9 @@ class LockFile:
                 lock = cls._from_validated_data(_validate_lockfile_container(data))
             else:
                 lock = cls.from_yaml(staged_lockfile_text(path)) if staged else None
-            return _note_rows(DeploymentLedgerCodec.adopt_lockfile_rows(lock, path), path)
+            return DeploymentLedgerCodec.adopt_lockfile_rows(lock, path)
         if not path.exists() and not path.is_symlink():
-            return _note_rows(None, path)
+            return None
         try:
             from .lockfile_regular import read_lockfile_text
 
@@ -1721,7 +1737,7 @@ class LockFile:
 
         recorded = "null" if lock._apm_version_null else lock.apm_version  # null is unverifiable
         warn_if_newer(path, recorded, lockfile_version=lock.lockfile_version)
-        return _note_rows(DeploymentLedgerCodec.adopt_lockfile_rows(lock, path), path)
+        return DeploymentLedgerCodec.adopt_lockfile_rows(lock, path)
 
     @classmethod
     def load_or_create(cls, path: Path) -> LockFile:

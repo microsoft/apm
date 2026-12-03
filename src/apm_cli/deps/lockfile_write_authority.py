@@ -371,6 +371,12 @@ def stage_document(path: Path, document: dict) -> bool:
     return stage_lockfile(path, StagedDocument(document, render_staged_document))
 
 
+def staged_entry(path: Path) -> object | None:
+    """The entry this command staged (or removed) for *path*, by identity; else ``None``."""
+    scope = _scope()
+    return None if scope is None else scope.pending.get(_key(path))
+
+
 def has_staged_lockfile(path: Path) -> bool | None:
     """``True``/``False`` when this command staged or removed *path*; else ``None``."""
     scope = _scope()

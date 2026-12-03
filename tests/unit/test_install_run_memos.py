@@ -96,3 +96,80 @@ def test_global_hint_skips_the_apm_modules_walk_without_a_root_context_target() 
 
     walk.assert_not_called()
     ctx.logger.info.assert_not_called()
+
+
+def _lock(*repos: str):
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+
+    lock = LockFile()
+    for repo in repos:
+        lock.add_dependency(LockedDependency(repo_url=repo, resolved_commit="a" * 40))
+    return lock
+
+
+def _builds(action: Callable[[], object]) -> int:
+    from apm_cli.deps.lockfile import LockFile
+
+    return _count_calls(LockFile._from_validated_data.__func__.__code__, action)
+
+
+def _repos(lock) -> list[str]:
+    return sorted(dep.repo_url for dep in lock.dependencies.values())
+
+
+def test_a_lockfile_version_is_built_once_and_each_read_is_independent(tmp_path: Path) -> None:
+    from apm_cli.deps.lockfile import LockFile
+
+    path = tmp_path / "apm.lock.yaml"
+    path.write_text(_lock("owner/a", "owner/b").to_yaml(), encoding="utf-8")
+    reads = []
+
+    assert _builds(lambda: reads.extend(LockFile.read(path) for _ in range(5))) == 1
+    assert [_repos(lock) for lock in reads] == [["owner/a", "owner/b"]] * 5
+    reads[0].dependencies.clear()
+    assert _repos(LockFile.read(path)) == ["owner/a", "owner/b"]
+
+    from apm_cli.install.run_memos import reset_run_memos
+
+    reset_run_memos()
+    assert _builds(lambda: LockFile.read(path)) == 1
+
+
+def test_a_read_after_an_apm_write_or_stage_sees_the_new_rows(tmp_path: Path) -> None:
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_write_scope
+
+    path = tmp_path / "apm.lock.yaml"
+    _lock("owner/a").write(path)
+    assert _repos(LockFile.read(path)) == ["owner/a"]
+
+    _lock("owner/a", "owner/b").write(path)
+    assert _repos(LockFile.read(path)) == ["owner/a", "owner/b"]
+
+    with lockfile_write_scope(LockfileWriter.INSTALL):
+        _lock("owner/c").write(path)
+        assert _repos(LockFile.read(path)) == ["owner/c"]
+        _lock("owner/c", "owner/d").write(path)
+        assert _repos(LockFile.read(path)) == ["owner/c", "owner/d"]
+    assert _repos(LockFile.read(path)) == ["owner/c", "owner/d"]
+
+
+def test_an_external_same_size_rewrite_is_read_again(tmp_path: Path) -> None:
+    import os
+
+    from apm_cli.deps.lockfile import LockFile
+
+    path = tmp_path / "apm.lock.yaml"
+    path.write_text(_lock("owner/aa").to_yaml(), encoding="utf-8")
+    assert _repos(LockFile.read(path)) == ["owner/aa"]
+    before = os.stat(path)
+
+    with path.open("r+", encoding="utf-8") as handle:  # in place: same inode and size
+        text = handle.read().replace("owner/aa", "owner/bb")
+        handle.seek(0)
+        handle.write(text)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 1))
+
+    assert os.stat(path).st_ino == before.st_ino
+    assert os.stat(path).st_size == before.st_size
+    assert _repos(LockFile.read(path)) == ["owner/bb"]
