@@ -156,6 +156,10 @@ def known_cells() -> dict[str, str]:
     cells.update({f"rule:{key}": tracking for key, (tracking, _) in RULE_CELL_KNOWN.items()})
     cells.update(static_cells())
     cells.update(forward_law_cells())
+    from tests.lifecycle.harness_ratchet import load_ratchet
+
+    ledger = load_ratchet().required_known_failing
+    cells.update({f"harness:{key}": tracking for key, tracking in ledger.items()})
     return dict(sorted(cells.items()))
 
 

@@ -1,9 +1,19 @@
 {
   "schema_version": 1,
-  "description": "Harness conformance ratchet (tests/lifecycle/harness_contract.py). required: cell -> lifecycle witness node whose OBLIGATION receipt covers it. baseline: cell -> owning issue; it only shrinks. exemptions: promise -> feature issue.",
+  "description": "Harness conformance ratchet (tests/lifecycle/harness_contract.py). required: cell -> lifecycle witness node whose OBLIGATION receipt covers it. baseline: cell -> owning issue; it only shrinks. exemptions: promise -> feature issue. required_known_failing: required cell -> open issue its strict KnownFailure tracks; reviewed and shrink-only.",
   "base_sha": "62329d60f5cb0f5034e9b002958cecc06a289f65",
   "exemptions": {
     "HC-DOCTOR-01": "#3297"
+  },
+  "required_known_failing": {
+    "HC-UNSUP-01|agent-skills|project": "#5797",
+    "HC-UNSUP-01|agent-skills|user": "#5797",
+    "HC-UNSUP-01|antigravity|project": "#5797",
+    "HC-UNSUP-01|gemini|project": "#5797",
+    "HC-UNSUP-01|gemini|user": "#5797",
+    "HC-UNSUP-01|hermes|project": "#5797",
+    "HC-UNSUP-01|windsurf|project": "#5797",
+    "HC-UNSUP-01|windsurf|user": "#5797"
   },
   "required": {
     "HC-ALL-01|claude|project": "tests/lifecycle/scenarios/test_harness_conformance.py::test_hc_all_01[claude-project]",
