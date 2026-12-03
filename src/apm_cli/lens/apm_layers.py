@@ -19,7 +19,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from . import verdict
 from .model import Content, CoverageCell, Evidence, Item, Location, Scope, Source
@@ -246,7 +246,7 @@ def _under_target_root(
     """
     if not value or not os.path.isabs(value):
         return None
-    if ".." in PurePosixPath(value.replace("\\", "/")).parts:
+    if ".." in PurePosixPath(value).parts or ".." in PureWindowsPath(value).parts:
         return None
     root = _target_root(target, user_scope)
     if root is None:
