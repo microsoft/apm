@@ -367,12 +367,15 @@ def _attach_resolver_marketplace_provenance(ctx: InstallContext, resolver) -> No
 
 def _build_dependency_graph(ctx: InstallContext, resolver):
     """Resolve the manifest graph and retain its marketplace provenance."""
+    from apm_cli.install.local_plugin_image import keep_validated_local_plugins
+
     manifest_anchor = ctx.source_root if ctx.source_root != ctx.project_root else ctx.apm_dir
     dependency_graph = resolver.resolve_dependencies(
         manifest_anchor,
         root_package=ctx.apm_package,
     )
     ctx.dependency_graph = dependency_graph
+    keep_validated_local_plugins(ctx, dependency_graph.dependency_tree)
     _attach_resolver_marketplace_provenance(ctx, resolver)
     for warning in dependency_graph.dependency_tree.resolution_warnings if ctx.logger else ():
         if warning not in console.EMITTED:  # named-install validation may have shown it

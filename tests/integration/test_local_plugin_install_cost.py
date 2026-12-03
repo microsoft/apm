@@ -184,3 +184,29 @@ def test_re_passing_every_local_plugin_normalizes_each_once(shape: str, plugin_r
     assert repass.returncode == 0, repass.stdout[-3000:] + repass.stderr[-3000:]
     assert counts["calls"].get("normalize_plugin_directory") == 23, counts["calls"]
     assert counts["calls"].get("copytree", 0) <= 23, counts["calls"]
+
+
+def test_a_plugin_that_fails_validation_is_neither_reused_nor_deployed(
+    tmp_path: Path, apm_engine_command
+) -> None:
+    """#5838: reuse binds to resolve's successful validation; a broken plugin installs nothing."""
+    with serve_offline((), tmp_path / "world") as world:
+        isolated = world.isolated
+        plugins = build_plugin_world(isolated.package_root / "plugins")
+        broken = plugins.new[0]
+        (broken / ".claude-plugin" / "plugin.json").write_text("{not json", encoding="utf-8")
+        (isolated.home / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
+        result, counts = run_counted(
+            [*apm_engine_command, "install", "-g", *_TARGET, str(broken)],
+            cwd=isolated.home,
+            env={**world.env, "APM_GITHUB_AUTH_FIRST": "0"},
+            log=tmp_path / "broken.jsonl",
+            fs=False,
+            calls=True,
+        )
+        skills = isolated.home / ".config" / "opencode" / "skills"
+        deployed = sorted(p.name for p in skills.iterdir()) if skills.is_dir() else []
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert not [name for name in deployed if name.startswith(broken.name)], deployed
+    assert counts["calls"].get("normalize_plugin_directory", 0) <= 1, counts["calls"]

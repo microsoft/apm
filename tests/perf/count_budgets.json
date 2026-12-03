@@ -860,6 +860,34 @@
         "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
         "pr": "#5720"
       }
+    },
+    "install-g-14-plugins": {
+      "calls.normalize_plugin_directory": {
+        "budget": 14,
+        "measured": 14,
+        "reason": "#5838 slice 1: one normalization and one skill-tree copy per local plugin; main normalizes 28 times; counted by the calls table, platform-independent",
+        "pr": "#5839"
+      },
+      "calls.copytree": {
+        "budget": 7,
+        "measured": 7,
+        "reason": "#5838 slice 1: top-level copytree calls; main 18",
+        "pr": "#5839"
+      }
+    },
+    "install-g-23-plugins-repass": {
+      "calls.normalize_plugin_directory": {
+        "budget": 23,
+        "measured": 23,
+        "reason": "#5838 slice 1: one normalization and one skill-tree copy per local plugin; main normalizes 46 times; counted by the calls table, platform-independent",
+        "pr": "#5839"
+      },
+      "calls.copytree": {
+        "budget": 9,
+        "measured": 9,
+        "reason": "#5838 slice 1: top-level copytree calls; main 29",
+        "pr": "#5839"
+      }
     }
   }
 }
