@@ -13,6 +13,6 @@
     "tests/integration/test_legacy_skill_layout_lifecycle.py::test_upgrade_keeps_unproven_legacy_skill_entries",
     "tests/integration/test_legacy_skill_layout_lifecycle.py::test_project_legacy_copy_behind_a_linked_folder_is_kept",
     "tests/integration/test_legacy_skill_layout_lifecycle.py::test_kept_legacy_copy_does_not_block_the_no_op_fast_path",
-    "tests/unit/install/test_skill_path_migration.py::TestUnrecordedLegacySweep::test_lstat_budget"
+    "tests/unit/install/test_skill_path_migration.py::TestUnrecordedLegacySweep::test_stat_budget"
   ]
 }

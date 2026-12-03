@@ -562,27 +562,39 @@ class TestMixedContentParentDir:
 class TestUnrecordedLegacySweep:
     """#5830: the sweep's cost and its fail-closed refusals."""
 
-    def test_lstat_budget(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_stat_budget(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """One scandir per legacy root and no per-name stat, whatever the skill count."""
         import apm_cli.install.skill_path_migration as migration
 
-        names = ("alpha", "beta", "gamma")
+        names = tuple(f"skill-{i}" for i in range(50))
         deployed = {"pkg-a": [f".agents/skills/{n}/SKILL.md" for n in names]}
         calls: list[str] = []
-        real = migration.os.lstat
+        real_scandir = migration.os.scandir
 
-        def counting(path, *args, **kwargs):
+        def counting_scandir(path, *args, **kwargs):
             calls.append(str(path))
-            return real(path, *args, **kwargs)
+            return real_scandir(path, *args, **kwargs)
 
-        monkeypatch.setattr(migration.os, "lstat", counting)
+        def no_stat(*_args, **_kwargs):
+            raise AssertionError("the sweep must not stat per name")
+
+        monkeypatch.setattr(migration.os, "scandir", counting_scandir)
+        monkeypatch.setattr(migration.os, "lstat", no_stat)
+        monkeypatch.setattr(migration.os, "stat", no_stat)
         roots = legacy_skill_roots(user_scope=False)
         assert migration.detect_unrecorded_legacy_skill_dirs(tmp_path, roots, deployed, []) == []
-        assert 0 < len(calls) <= len(roots) * len(names)
-        (tmp_path / ".cursor" / "skills" / "beta").mkdir(parents=True)
+        assert len(calls) == len(roots)
+        (tmp_path / ".cursor" / "skills" / "skill-3").mkdir(parents=True)
+        (tmp_path / ".cursor" / "skills" / "unrelated").mkdir()
+        (tmp_path / ".cursor" / "skills" / "skill-4").symlink_to(tmp_path, target_is_directory=True)
         plans = migration.detect_unrecorded_legacy_skill_dirs(tmp_path, roots, deployed, [])
         assert [(p.src_path, p.dst_path, p.recorded) for p in plans] == [
-            (".cursor/skills/beta", ".agents/skills/beta", False)
+            (".cursor/skills/skill-3", ".agents/skills/skill-3", False)
         ]
+        recorded = [".cursor/skills/skill-3"]
+        assert (
+            migration.detect_unrecorded_legacy_skill_dirs(tmp_path, roots, deployed, recorded) == []
+        )
 
     def test_unrecorded_folder_outside_the_project_is_kept_not_retried(
         self, tmp_path: Path

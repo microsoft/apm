@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import logging
 import os
-import stat
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -173,40 +172,54 @@ def detect_unrecorded_legacy_skill_dirs(
 
     Only ``<legacy root>/<name>`` is examined, for each skill *name* this
     install deployed under the matching converged root (*deployed* maps
-    package keys to their deployed paths). Each candidate costs one
-    ``lstat``; a symlink or anything that is not a directory is never planned.
-    Deletion stays gated by the deployment evidence in :func:`execute_migration`.
+    package keys to their deployed paths). Each legacy root costs one
+    ``scandir`` (a missing root ends there) and no per-name ``stat``; a
+    symlink or anything that is not a directory is never planned. Deletion
+    stays gated by the deployment evidence in :func:`execute_migration`.
     """
     roots = tuple(roots)
-    claimed = {path.replace("\\", "/").rstrip("/") for path in recorded}
-    owners: dict[tuple[str, str], str] = {}
+    claimed: set[str] = set()
+    for path in recorded:
+        split = legacy_skill_split(path, roots)
+        if split is not None:
+            folder = path.replace("\\", "/").rstrip("/")
+            claimed.add(folder[: len(folder) - len(split[1])] + split[1].split("/", 1)[0])
+    owners: dict[str, dict[str, str]] = {}
     for dep_key, paths in sorted(deployed.items()):
         for path in paths:
             value = path.replace("\\", "/")
             for _legacy, converged in roots:
                 prefix = f"{converged}/"
-                if value.startswith(prefix):
-                    name = value[len(prefix) :].split("/", 1)[0]
-                    if name:
-                        owners.setdefault((converged, name), dep_key)
+                if value.startswith(prefix) and (name := value[len(prefix) :].split("/", 1)[0]):
+                    owners.setdefault(converged, {}).setdefault(name, dep_key)
     plans: list[MigrationPlan] = []
     for legacy, converged in roots:
-        for (root, name), dep_key in sorted(owners.items()):
-            if root != converged:
-                continue
+        names = owners.get(converged)
+        if not names:
+            continue
+        try:
+            with os.scandir(deploy_root / legacy) as entries:
+                present = {
+                    entry.name
+                    for entry in entries
+                    if entry.name in names and entry.is_dir(follow_symlinks=False)
+                }
+        except OSError:
+            continue
+        for name in sorted(present):
             src = f"{legacy}/{name}"
-            if any(path == src or path.startswith(f"{src}/") for path in claimed):
+            if src in claimed:
                 continue
             try:
                 validate_path_segments(src, context="legacy skill path")
-                info = os.lstat(deploy_root / src)
-            except (OSError, PathTraversalError):
-                continue
-            if not stat.S_ISDIR(info.st_mode):
+            except PathTraversalError:
                 continue
             plans.append(
                 MigrationPlan(
-                    src_path=src, dst_path=f"{converged}/{name}", dep_name=dep_key, recorded=False
+                    src_path=src,
+                    dst_path=f"{converged}/{name}",
+                    dep_name=names[name],
+                    recorded=False,
                 )
             )
     return plans
