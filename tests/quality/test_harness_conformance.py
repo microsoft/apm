@@ -268,6 +268,23 @@ def test_known_failing_takes_only_cells_new_at_the_base() -> None:
     assert not grown, f"known_failing took cells the base recorded: {grown[:10]}"
 
 
+def test_a_cell_sits_in_at_most_one_known_failing_section() -> None:
+    """known_failing holds non-required cells and required_known_failing required ones,
+    so a cell named in both is refused whichever way it is recorded."""
+    cell = "HC-ALL-01|a|project"
+    cells = {cell: object()}
+    as_required = ratchet.Ratchet(
+        required={cell: "tests/lifecycle/x.py::test_x"},
+        known_failing={cell: "#2"},
+        required_known_failing={cell: "#2"},
+    )
+    assert f"{cell}: both required and known_failing" in ratchet.cell_problems(as_required, cells)
+    unrequired = ratchet.Ratchet(known_failing={cell: "#2"}, required_known_failing={cell: "#2"})
+    assert ratchet.known_failing_problems(unrequired) == [
+        f"{cell}: in required_known_failing but not a required cell"
+    ]
+
+
 def test_known_failing_demotions_refuses_a_demotion_or_a_parked_gap() -> None:
     """Mutation: a required cell and a baseline cell moved to known_failing are refused;
     a cell new at the base is allowed."""

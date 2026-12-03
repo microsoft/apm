@@ -38,7 +38,6 @@ from pathlib import Path
 ROOT = Path(__file__).parents[2]
 SNAPSHOT_PATH = Path(__file__).with_name("known_cell_issue_states.json")
 GENERATED_PATH = Path(__file__).with_name("generated_obligations.json")
-HARNESS_PATH = Path(__file__).with_name("harness_conformance.json")
 REPO = "microsoft/apm"
 # GraphQL query -> the decoded response; tests pass a stub.
 Transport = Callable[[str], Mapping]
@@ -157,8 +156,6 @@ def _known_cells() -> dict[str, str]:
     cells: dict[str, str] = {}
     generated = json.loads(GENERATED_PATH.read_text(encoding="ascii"))["known_failing"]
     cells.update({f"generated:{key}": tracking for key, tracking in generated.items()})
-    harness = json.loads(HARNESS_PATH.read_text(encoding="ascii")).get("known_failing", {})
-    cells.update({f"harness:{key}": tracking for key, tracking in harness.items()})
     for path in journey_files():
         journey = load_journey(path)
         for cell in journey.get("known_cells") or ():
@@ -168,8 +165,9 @@ def _known_cells() -> dict[str, str]:
     cells.update(static_cells())
     from tests.lifecycle.harness_ratchet import load_ratchet
 
-    ledger = load_ratchet().required_known_failing
-    cells.update({f"harness:{key}": tracking for key, tracking in ledger.items()})
+    harness = load_ratchet()
+    for section in (harness.known_failing, harness.required_known_failing):
+        cells.update({f"harness:{key}": tracking for key, tracking in section.items()})
     return dict(sorted(cells.items()))
 
 
