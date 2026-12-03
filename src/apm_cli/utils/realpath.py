@@ -97,8 +97,12 @@ def _proven_answer(text: str, proofs: dict, seen: int) -> str | None:
         return None
     absolute = os.path.abspath(text)
     head, name = os.path.split(absolute)
-    if not name or head not in proofs or _volatile(name):
+    if not name or _volatile(name):
         return None
+    if head not in proofs:
+        below = _below_proven(head, proofs, seen)
+        if below is not _PROVEN:
+            return below if below is None else absolute
     try:
         info = os.lstat(absolute)
     except FileNotFoundError:
@@ -110,6 +114,40 @@ def _proven_answer(text: str, proofs: dict, seen: int) -> str | None:
     if stat.S_ISDIR(info.st_mode):
         _publish(proofs, absolute, seen)  # an existing, non-link directory under a proven one
     return absolute
+
+
+_PROVEN = object()
+
+
+def _below_proven(head: str, proofs: dict, seen: int) -> object:
+    """Prove *head* from its deepest proven ancestor, one ``lstat`` per component.
+
+    Each existing plain directory on the way is proven. Returns ``_PROVEN`` when
+    *head* is, ``""`` when a component is missing (nothing below it exists, so no
+    link lies there and the path resolves to itself), or ``None`` when no
+    ancestor is proven or a component is a link, not a directory, volatile or
+    unreadable: the caller then takes the full resolve.
+    """
+    parts: list[str] = []
+    current = head
+    while current not in proofs:
+        parent, part = os.path.split(current)
+        if not part or parent == current or _volatile(part):
+            return None
+        parts.append(part)
+        current = parent
+    for part in reversed(parts):
+        current = os.path.join(current, part)
+        try:
+            info = os.lstat(current)
+        except FileNotFoundError:
+            return ""
+        except OSError:
+            return None
+        if _leaf_is_link(info) or not stat.S_ISDIR(info.st_mode):
+            return None
+        _publish(proofs, current, seen)
+    return _PROVEN
 
 
 def proven_link_free(directory: Path) -> bool:
