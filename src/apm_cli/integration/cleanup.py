@@ -41,7 +41,6 @@ from __future__ import annotations
 
 import contextlib
 import copy
-import errno
 import io
 import os
 import stat
@@ -57,6 +56,12 @@ from apm_cli.core.remediation import (
     kept_note,
 )
 from apm_cli.integration import write_seam
+from apm_cli.integration.skill_bytecode import (
+    prune_python_bytecode_caches,
+)
+from apm_cli.integration.skill_bytecode import (
+    remove_empty_directory as _remove_empty_directory,
+)
 from apm_cli.security.gate import is_python_bytecode_cache_path
 from apm_cli.utils.paths import SpellingAliasIndex
 
@@ -1151,29 +1156,15 @@ def _remove_emptied_tree(root: Path) -> bool:
     Returns False, leaving the rest in place, at the first entry that is a
     symlink, another file, or a directory that is no longer empty.
     """
+    if not prune_python_bytecode_caches(root):
+        return False
     for current, directories, files in os.walk(root, topdown=False):
-        base = Path(current)
-        for name in files:
-            path = base / name
-            if path.is_symlink() or not is_python_bytecode_cache_path(path.relative_to(root)):
-                return False
-            write_seam.unlink(path)
+        if files:
+            return False
         for name in directories:
-            if not _remove_empty_directory(base / name):
+            if not _remove_empty_directory(Path(current) / name):
                 return False
     return _remove_empty_directory(root)
-
-
-def _remove_empty_directory(path: Path) -> bool:
-    if path.is_symlink():
-        return False
-    try:
-        write_seam.rmdir(path)
-    except OSError as exc:
-        if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
-            return False
-        raise
-    return True
 
 
 def _keep_consent_link(result: CleanupResult, diagnostics, stale_path: str, dep_key: str) -> None:

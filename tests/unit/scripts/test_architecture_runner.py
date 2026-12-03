@@ -653,6 +653,7 @@ install-deployment-base-integrator
 install-deployment-cleanup-ownership-release
 install-deployment-cleanup-spelling-aliases
 install-deployment-cleanup-target-roots
+install-deployment-skill-bytecode-cache
 install-deployment-cleanup-retains-kept-members
 install-deployment-cached-claude-skill-metadata
 install-deployment-gate-retirement

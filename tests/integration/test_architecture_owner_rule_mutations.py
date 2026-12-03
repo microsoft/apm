@@ -3636,6 +3636,17 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Adoption bails on another checkout's receipt and refuses unchanged skill bytes.",
     ),
     MutationCase(
+        guard_id="install-deployment-skill-bytecode-cache",
+        rule_id="install-deployment-skill-bytecode-cache",
+        path="src/apm_cli/integration/skill_integrator.py",
+        old=(
+            "        prune_deployed_skill_caches("
+            'destination, directory_entry, diagnostics, owner or "")  # #5829\n'
+        ),
+        new="",
+        intent="Install stops pruning bytecode caches, so a refreshed skill keeps __pycache__.",
+    ),
+    MutationCase(
         guard_id="install-deployment-skill-layout",
         rule_id="install-deployment-skill-layout",
         path="src/apm_cli/commands/uninstall/engine.py",
