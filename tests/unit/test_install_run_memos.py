@@ -64,7 +64,7 @@ def test_registry_yaml_is_parsed_once_per_file_version(tmp_path: Path) -> None:
     results = []
 
     parses = _count_calls(
-        yaml_io.load_yaml.__code__,
+        yaml_io._bounded_load.__code__,
         lambda: results.extend(config_loader._load_yaml_registries(workspace) for _ in range(3)),
     )
 
@@ -219,11 +219,55 @@ def test_an_apm_commit_forgets_the_read_it_replaces(tmp_path: Path) -> None:
     path = tmp_path / "apm.lock.yaml"
     with lockfile_write_scope(LockfileWriter.INSTALL):
         _lock("owner/a1").write(path)
-    first = lockfile_read_memo.read_version(path)
+    first = path.read_text(encoding="utf-8")
     assert _repos(LockFile.read(path)) == ["owner/a1"]
 
     with lockfile_write_scope(LockfileWriter.INSTALL):
         _lock("owner/b1").write(path)
 
-    assert lockfile_read_memo.recall(path, first) is None
+    assert lockfile_read_memo.recall(path, "disk", first) is None
     assert _repos(LockFile.read(path)) == ["owner/b1"]
+
+
+def test_a_home_change_between_reads_of_the_same_bytes_adopts_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.deps.lockfile import LockFile
+
+    path = tmp_path / "apm.lock.yaml"
+    path.write_text(_lock("owner/a").to_yaml(), encoding="utf-8")
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path / "home-one"))
+    assert _builds(lambda: LockFile.read(path)) == 1
+    assert _builds(lambda: LockFile.read(path)) == 0
+
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path / "home-two"))
+
+    assert _builds(lambda: LockFile.read(path)) == 1
+
+
+@pytest.mark.parametrize("replacement", ["directory", "link-to-directory"])
+def test_a_lockfile_turned_non_regular_is_refused_on_the_next_read(
+    tmp_path: Path, replacement: str
+) -> None:
+    import os
+
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.deps.lockfile_regular import LockfileNotRegularError
+
+    path = tmp_path / "apm.lock.yaml"
+    path.write_text(_lock("owner/a").to_yaml(), encoding="utf-8")
+    assert _repos(LockFile.read(path)) == ["owner/a"]
+
+    path.unlink()
+    if replacement == "directory":
+        path.mkdir()
+    else:
+        if os.name == "nt":
+            pytest.skip("needs POSIX symlinks")
+        (tmp_path / "target").mkdir()
+        path.symlink_to(tmp_path / "target", target_is_directory=True)
+
+    with pytest.raises(LockfileNotRegularError):
+        LockFile.read(path)

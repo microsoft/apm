@@ -15,26 +15,26 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-# path -> (stat signature, parsed registries): one parse per file version (#5838).
-_YAML_REGISTRIES_MEMO: dict[str, tuple[tuple[int, int, int, int, int], dict[str, str]]] = {}
+# path -> (the text read, parsed registries): one parse per file content (#5838).
+_YAML_REGISTRIES_MEMO: dict[str, tuple[str, dict[str, str]]] = {}
 
 
 def _load_yaml_registries(yaml_path: Path) -> dict[str, str]:
     """Return {name: url} from a YAML file's top-level ``registries:`` block.
 
-    The parse is reused while the file's (mtime_ns, ctime_ns, size, inode,
-    device) is unchanged, so a rewrite is always read again, even one that
-    restores the mtime; the caller gets its own dict.
+    The file is read on every call; its parse is reused only while the text
+    is identical, so any rewrite is parsed again whatever the filesystem's
+    time granularity. The caller gets its own dict.
     """
     try:
-        info = os.stat(yaml_path)
-    except OSError:
-        return _parse_yaml_registries(yaml_path)
-    signature = (info.st_mtime_ns, info.st_ctime_ns, info.st_size, info.st_ino, info.st_dev)
+        with open(yaml_path, encoding="utf-8") as handle:  # the text load_yaml would parse
+            text = handle.read()
+    except Exception:
+        return {}
     key = os.path.abspath(yaml_path)
     cached = _YAML_REGISTRIES_MEMO.get(key)
-    if cached is None or cached[0] != signature:
-        cached = (signature, _parse_yaml_registries(yaml_path))
+    if cached is None or cached[0] != text:
+        cached = (text, _parse_yaml_registries(text))
         _YAML_REGISTRIES_MEMO[key] = cached
     return dict(cached[1])
 
@@ -44,18 +44,18 @@ def clear_yaml_registries_memo() -> None:
     _YAML_REGISTRIES_MEMO.clear()
 
 
-def _parse_yaml_registries(yaml_path: Path) -> dict[str, str]:
-    """Parse {name: url} from a YAML file's top-level ``registries:`` block.
+def _parse_yaml_registries(text: str) -> dict[str, str]:
+    """Parse {name: url} from YAML text's top-level ``registries:`` block.
 
     Silently returns an empty dict on any parse error so a broken
     workspace file never blocks a project install. An entry whose URL the
     scheme owner does not accept is left out.
     """
     try:
-        from ...utils.yaml_io import load_yaml
+        from ...utils.yaml_io import load_yaml_str
         from .url_scheme import registry_url_error
 
-        data = load_yaml(yaml_path) or {}
+        data = load_yaml_str(text) or {}
         if not isinstance(data, dict):
             return {}
         raw = data.get("registries")

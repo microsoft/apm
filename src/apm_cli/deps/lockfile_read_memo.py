@@ -1,60 +1,59 @@
 """Run-scoped memo of :meth:`LockFile.read` results (#5838).
 
-An install reads the same lockfile many times. Each read builds a fresh
-``LockFile`` from the same document, so the memo keeps one immutable snapshot
-(pickled bytes of the fully read, adopted lockfile) per document version and
-returns an independent copy each time: mutating one result never reaches
-another read.
+An install reads the same lockfile many times. Each read used to build a
+fresh ``LockFile`` from the same document, so the memo keeps one immutable
+snapshot (pickled bytes of the fully read, adopted lockfile) per document
+version and returns an independent copy each time: mutating one result
+never reaches another read.
 
 A version is the staged entry this command's writer holds for the path
-(compared by identity, so every stage is a new version), else the on-disk
-file's ``(mtime_ns, ctime_ns, size, inode, device)``, so an external
-rewrite is read again even when it restores the mtime (no API sets the
-ctime); APM's own commits, removals and restores also forget the path
-(:func:`forget_lockfile_read`). A symlink, a missing file or a removed
-stage is never memoized. :func:`clear_lockfile_read_memo` runs at pipeline
-start.
+(compared by identity, so every stage is a new version), else the exact
+text just read from disk through ``read_lockfile_text`` (whose link and
+regular-file refusals run on every read; only parse, validation, build and
+adoption are memoized). The key also carries what adoption reads besides
+the bytes: whether the path is the user scope root, and the home directory. Keying on content, not on timestamps, means a
+rewrite is always seen, whatever the filesystem's time granularity (NTFS
+ticks, coarse kernel clocks, an mtime restored by ``utime``). APM's own
+commits, removals and restores also forget the path. A missing file or a
+removed stage is never memoized. :func:`clear_lockfile_read_memo` runs at
+pipeline start.
 """
 
 from __future__ import annotations
 
 import os
 import pickle
-import stat
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
-_MEMO: dict[Path, tuple[tuple[str, Any], bytes]] = {}
+_T = TypeVar("_T")
+_MEMO: dict[Path, tuple[tuple, bytes]] = {}
 _MEMO_LOCK = threading.Lock()
 
 
-def read_version(path: Path) -> tuple[str, Any] | None:
-    """The document version a read of *path* would see; ``None`` when not memoizable."""
-    from .lockfile_write_authority import staged_entry
+def _version(path: Path, kind: str, payload: Any) -> tuple[str, Any, tuple[bool, str]]:
+    """*payload* plus the inputs adoption reads besides the bytes (user scope, home)."""
+    from ..core.scope import is_user_scope_root
 
-    entry = staged_entry(path)
-    if entry is not None:
-        return ("staged", entry)
-    try:
-        info = os.lstat(path)
-    except OSError:
-        return None
-    if not stat.S_ISREG(info.st_mode):
-        return None
-    return ("disk", (info.st_mtime_ns, info.st_ctime_ns, info.st_size, info.st_ino, info.st_dev))
+    return (kind, payload, (is_user_scope_root(path.parent), str(Path.home())))
 
 
-def _same(left: tuple[str, Any], right: tuple[str, Any]) -> bool:
-    if left[0] != right[0]:
+def _same(left: tuple, right: tuple) -> bool:
+    if left[0] != right[0] or left[2] != right[2]:
         return False
     return left[1] is right[1] if left[0] == "staged" else left[1] == right[1]
 
 
-def recall(path: Path, version: tuple[str, Any] | None):
-    """An independent copy of the lockfile read at *version*, else ``None``."""
-    if version is None:
+def recall(path: Path, kind: str, payload: Any):
+    """An independent copy of the lockfile read from *payload*, else ``None``.
+
+    *kind* is ``"staged"`` (the writer's staged entry, by identity) or
+    ``"disk"`` (the exact text just read, compared in full).
+    """
+    if payload is None:
         return None
+    version = _version(path, kind, payload)
     with _MEMO_LOCK:
         held = _MEMO.get(Path(os.path.abspath(path)))
     if held is None or not _same(held[0], version):
@@ -62,16 +61,18 @@ def recall(path: Path, version: tuple[str, Any] | None):
     return pickle.loads(held[1])  # noqa: S301 -- bytes this process pickled from its own read
 
 
-def remember(path: Path, version: tuple[str, Any] | None, lock) -> None:
-    """Keep *lock*, as read at *version*, for later reads of the same version."""
-    if version is None or lock is None:
-        return
+def remember(path: Path, kind: str, payload: Any, lock: _T) -> _T:
+    """Keep *lock*, as read from *payload*, for later reads of the same version; return it."""
+    if lock is None or payload is None:
+        return lock
     try:
         snapshot = pickle.dumps(lock, protocol=pickle.HIGHEST_PROTOCOL)
     except (pickle.PicklingError, TypeError, AttributeError):
-        return
+        return lock
+    version = _version(path, kind, payload)
     with _MEMO_LOCK:
         _MEMO[Path(os.path.abspath(path))] = (version, snapshot)
+    return lock
 
 
 def forget_lockfile_read(path: Path) -> None:

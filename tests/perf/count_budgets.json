@@ -893,10 +893,10 @@
         "pr": "#5839"
       },
       "fs.lockfile_reads": {
-        "budget": 14,
-        "measured": 13,
-        "reason": "19 -> 13: #5838 slice 3 builds each lockfile version once per run (LockFile.read memo); measured locally on the same hermetic world, a platform-independent count",
-        "pr": "#5841"
+        "budget": 20,
+        "measured": 19,
+        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; first row for the local plugin world",
+        "pr": "#5839"
       },
       "fs.lstat_calls": {
         "budget": 17804,
@@ -949,10 +949,10 @@
         "pr": "#5839"
       },
       "fs.lockfile_reads": {
-        "budget": 10,
-        "measured": 9,
-        "reason": "24 -> 9: #5838 slice 3 builds each lockfile version once per run (LockFile.read memo); measured locally on the same hermetic world, a platform-independent count",
-        "pr": "#5841"
+        "budget": 26,
+        "measured": 24,
+        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; first row for the local plugin world",
+        "pr": "#5839"
       },
       "fs.lstat_calls": {
         "budget": 24164,
