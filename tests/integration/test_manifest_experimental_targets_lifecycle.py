@@ -1,0 +1,135 @@
+"""APMLifecycle: an enabled experimental target declared in apm.yml installs (#5815).
+
+PROMISE: P-OWN-manifest-target-declaration -- apm.yml ``targets:`` accepts an
+experimental target exactly when ``--target`` does: while its experimental flag
+is enabled. A disabled one keeps today's ``Unknown target`` exit 2, for install
+and for every other reader of the declaration (source: #5815 scope record).
+CELL: OP=install SRC=local PRIM=skill SCOPE={project, user} TGT={openclaw,
+grok-cloud, copilot-cowork} GATE=experimental-flag{on, off}
+owner: core/apm_yml.py (_validate_canonical)
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.integration._policy_scope_kit import skill_package_tree
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
+from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.lifecycle_smoke,
+    pytest.mark.promise("P-OWN-manifest-target-declaration", "P-INV-I7", "P-INV-I8"),
+]
+
+
+def _evidence(result: CommandResult) -> str:
+    return f"argv={result.command!r} exit={result.returncode}\n{result.stdout}\n{result.stderr}"
+
+
+def _unknown_target_error(target: str) -> str:
+    return f"Error: Unknown target '{target}'"
+
+
+class _World:
+    def __init__(self, tmp_path: Path, apm_binary_path: Path, target: str, scope: str) -> None:
+        self.isolated = IsolatedApmEnvironment.create(
+            tmp_path.resolve() / "world", base_env=dict(os.environ)
+        )
+        self.target, self.scope = target, scope
+        self.env = {**self.isolated.subprocess_env(), "COLUMNS": "400"}
+        self.cowork = self.isolated.root / "cowork-skills"
+        self.cowork.mkdir()
+        self.env["APM_COPILOT_COWORK_SKILLS_DIR"] = str(self.cowork)
+        self.project = self.isolated.work_root / "project"
+        self.project.mkdir()
+        self.package = self.isolated.package_root / "kit"
+        skill_package_tree(self.package, "kit")
+        dump_yaml(
+            {
+                "name": "consumer",
+                "version": "1.0.0",
+                "targets": [target],
+                "dependencies": {"apm": [str(self.package)]},
+            },
+            self.manifest,
+        )
+        self.runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+
+    @property
+    def manifest(self) -> Path:
+        root = self.isolated.config_root if self.scope == "user" else self.project
+        return root / "apm.yml"
+
+    def apm(self, *args: str) -> CommandResult:
+        flags = ("-g",) if self.scope == "user" and args[0] in ("install", "compile") else ()
+        cwd = self.isolated.work_root if self.scope == "user" else self.project
+        result = self.runner.run((args[0], *flags, *args[1:]), cwd=cwd, env=self.env)
+        for stream in (result.stdout, result.stderr):
+            assert stream.isascii(), _evidence(result)
+        return result
+
+    def flag(self, state: str) -> None:
+        result = self.apm("experimental", state, self.target)
+        assert result.returncode == 0, _evidence(result)
+
+    def deployed(self) -> list[str]:
+        lock = load_yaml(self.manifest.parent / "apm.lock.yaml") or {}
+        rows = [row for row in lock.get("dependencies") or [] if row.get("local_path")]
+        return [path for row in rows for path in row.get("deployed_files") or []]
+
+
+@pytest.mark.parametrize(
+    ("target", "scope"),
+    [("openclaw", "project"), ("grok-cloud", "project"), ("copilot-cowork", "user")],
+)
+def test_an_enabled_experimental_target_in_apm_yml_installs(
+    tmp_path: Path, apm_binary_path: Path, target: str, scope: str
+) -> None:
+    world = _World(tmp_path, apm_binary_path, target, scope)
+
+    # Disabled: today's refusal, before any write.
+    refused = world.apm("install", "--no-policy")
+    assert refused.returncode == 2, _evidence(refused)
+    assert _unknown_target_error(target) in refused.stderr.splitlines(), _evidence(refused)
+    assert not (world.manifest.parent / "apm.lock.yaml").exists(), _evidence(refused)
+
+    world.flag("enable")
+    installed = world.apm("install", "--no-policy")
+    assert installed.returncode == 0, _evidence(installed)
+    assert "Unknown target" not in installed.stdout + installed.stderr, _evidence(installed)
+    deployed = world.deployed()
+    assert any(path.endswith("kit-skill/SKILL.md") for path in deployed), deployed
+    if target == "copilot-cowork":
+        assert (world.cowork / "kit-skill" / "SKILL.md").is_file(), _evidence(installed)
+    else:
+        base = world.project
+        assert all((base / path).exists() for path in deployed), deployed
+
+
+def test_compile_reads_the_declaration_through_the_same_gate(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A non-install reader accepts the enabled target and refuses the disabled one alike."""
+    world = _World(tmp_path, apm_binary_path, "openclaw", "project")
+
+    refused = world.apm("compile", "--dry-run")
+    assert refused.returncode == 2, _evidence(refused)
+    assert _unknown_target_error("openclaw") in refused.stderr.splitlines(), _evidence(refused)
+
+    world.flag("enable")
+    accepted = world.apm("compile", "--dry-run")
+    assert accepted.returncode == 0, _evidence(accepted)
+    assert "Unknown target" not in accepted.stdout + accepted.stderr, _evidence(accepted)
+
+    world.flag("disable")
+    again = world.apm("compile", "--dry-run")
+    assert again.returncode == 2, _evidence(again)
+    assert again.stderr == refused.stderr, _evidence(again)
