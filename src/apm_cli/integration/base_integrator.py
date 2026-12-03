@@ -26,6 +26,7 @@ from apm_cli.utils.path_security import (
 )
 from apm_cli.utils.paths import is_within, relative_to, stored_alias
 from apm_cli.utils.realpath import resolve_path
+from apm_cli.utils.sealed_files import member_digest
 
 if TYPE_CHECKING:
     from apm_cli.core.deployment_ledger import OverwriteGate
@@ -625,8 +626,14 @@ class BaseIntegrator:
                         on_member_skipped(target_file)
                     continue
                 write_seam.mkdir(target_file.parent, parents=True, exist_ok=True)
+                sealed_digest = member_digest(source_file)  # a verified image (#5838)
                 try:
-                    write_seam.copy2(source_file, target_file)
+                    if sealed_digest is None:
+                        write_seam.copy2(source_file, target_file)
+                    else:
+                        write_seam.copy2_verified(
+                            source_file, target_file, sealed_digest, owner=package or source.name
+                        )
                 except OSError:
                     if not destination_existed:
                         self.cleanup_empty_parents([target_file], destination.parent)

@@ -312,7 +312,10 @@ def materialize_local_package(
         PathTraversalError: A link escapes the package, is broken or loops;
             *install_path* is removed so no partial copy remains.
     """
+    from apm_cli.utils.sealed_files import unseal_image
+
     source = read_local_package_source(dep_ref, base_dir)
+    unseal_image(install_path)  # this image is rewritten from source (#5838)
     install_path.parent.mkdir(parents=True, exist_ok=True)
     if install_path.exists():
         # install_path is already validated by get_install_path() (Layer 2),

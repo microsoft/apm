@@ -269,6 +269,39 @@ def copy2(source: Path, destination: Path) -> Path:
     return copied
 
 
+def copy2_verified(source: Path, destination: Path, digest: str, *, owner: str) -> Path:
+    """``copy2`` of a sealed image member: deploy only the bytes that were verified (#5838).
+
+    The member is read once; those bytes are hashed against *digest* and are
+    the bytes written, so a swap after verification is either refused here or
+    never read. The destination is never hashed. Raises
+    :class:`~apm_cli.utils.sealed_files.SealedImageChangedError` on a mismatch,
+    before anything is written.
+    """
+    import hashlib
+
+    from apm_cli.core.remediation import SEALED_IMAGE_CHANGED
+    from apm_cli.utils.content_hash import exact_hash_of_bytes
+    from apm_cli.utils.sealed_files import SealedImageChangedError
+
+    data = Path(source).read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise SealedImageChangedError(
+            f"The cached copy of {owner} changed while it was being installed; "
+            f"nothing was recorded. {SEALED_IMAGE_CHANGED.sentence()}"
+        )
+    record_before_write(
+        destination,
+        follow=True,
+        expected=exact_hash_of_bytes(data),
+        size=len(data),
+        walked_at_publish=True,
+    )
+    copied = atomic_io.atomic_copy(source, destination, metadata=True, data=data)
+    record_after_write(destination, follow=True)
+    return copied
+
+
 def copyfile(source: Path, destination: Path) -> Path:
     """``shutil.copyfile`` through the seam, replacing the destination atomically (#4691)."""
     record_before_write(

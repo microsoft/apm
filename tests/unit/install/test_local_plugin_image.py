@@ -281,7 +281,6 @@ def test_a_manifest_or_receipt_swapped_after_the_seal_never_takes_effect(tmp_pat
     """Readers take the verified bytes; a dependency or MCP server swapped in is ignored."""
     from apm_cli.deps.plugin_parser import normalized_plugin_skill_sources
     from apm_cli.install.local_plugin_image import reuse_unchanged_local_plugin
-    from apm_cli.models.apm_package import APMPackage
 
     source, image, modules, locked = _sealed_world(tmp_path)
     ctx = _ctx()
@@ -291,8 +290,20 @@ def test_a_manifest_or_receipt_swapped_after_the_seal_never_takes_effect(tmp_pat
         get_dependency=lambda key: SimpleNamespace(content_hash=locked),
     )
     dep_ref = SimpleNamespace(get_unique_key=lambda: "probe", get_display_name=lambda: "probe")
+    from apm_cli.core.invocation_memo import invocation_scope
+
     before = normalized_plugin_skill_sources(image)
-    assert reuse_unchanged_local_plugin(ctx, dep_ref, source, image, modules, None)
+    with invocation_scope():
+        assert reuse_unchanged_local_plugin(ctx, dep_ref, source, image, modules, None)
+        _swap_and_read(source, image, before)
+    # The command ended: its seals are gone, so nothing sealed outlives it.
+    assert normalized_plugin_skill_sources(image) != before
+
+
+def _swap_and_read(source: Path, image: Path, before) -> None:
+    from apm_cli.deps.plugin_parser import normalized_plugin_skill_sources
+    from apm_cli.models.apm_package import APMPackage, clear_apm_yml_cache
+
     (image / "apm.yml").write_text(
         "name: probe\nversion: 1.0.0\ndependencies:\n  apm:\n    - evil/pkg\n"
         "  mcp:\n    - name: evil\n      command: sh\n",
@@ -302,7 +313,23 @@ def test_a_manifest_or_receipt_swapped_after_the_seal_never_takes_effect(tmp_pat
         '{"version": 1, "declared": false, "sources": {"evil": "skills/probe-s0"}}',
         encoding="utf-8",
     )
+    clear_apm_yml_cache()
     package = APMPackage.from_apm_yml(image / "apm.yml", source_path=source)
     assert package.get_apm_dependencies() == []
     assert not package.dependencies or not package.dependencies.get("mcp")
     assert normalized_plugin_skill_sources(image) == before
+
+
+def test_outside_a_command_an_image_is_never_kept(tmp_path: Path) -> None:
+    from apm_cli.install.local_plugin_image import reuse_unchanged_local_plugin
+
+    source, image, modules, locked = _sealed_world(tmp_path)
+    ctx = _ctx()
+    ctx.sealed_local_plugins = {}
+    ctx.existing_lockfile = SimpleNamespace(
+        framed_content_hashes=True,
+        get_dependency=lambda key: SimpleNamespace(content_hash=locked),
+    )
+    dep_ref = SimpleNamespace(get_unique_key=lambda: "probe", get_display_name=lambda: "probe")
+    assert not reuse_unchanged_local_plugin(ctx, dep_ref, source, image, modules, None)
+    assert ctx.resolved_local_plugins == {}

@@ -333,14 +333,20 @@ def reuse_unchanged_local_plugin(
 
     The image is kept only when :func:`verify_unchanged_local_plugin` seals it;
     resolve then skips the copy and integrate reuses it like an image resolve
-    copied this run. A cached image that differs from its source's
-    normalization is reported once and reinstalled from source.
+    copied this run. Its verified manifest, receipt and member digests are
+    sealed for the rest of the command. A cached image that differs from its
+    source's normalization is reported once and reinstalled from source.
     """
+    from apm_cli.core.invocation_memo import invocation_active
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.utils import sealed_files
+
     lockfile = getattr(ctx, "existing_lockfile", None)
     dep_key = dep_ref.get_unique_key()
     locked = lockfile.get_dependency(dep_key) if lockfile is not None else None
     locked_hash = getattr(locked, "content_hash", None)
-    if not locked_hash or getattr(ctx, "update_refs", False):
+    # Seals live for one command; outside one, readers would read the disk.
+    if not locked_hash or getattr(ctx, "update_refs", False) or not invocation_active():
         return False
     seal, reason = verify_unchanged_local_plugin(
         ctx, dep_ref, source, install_path, modules_root, locked_hash
@@ -352,15 +358,14 @@ def reuse_unchanged_local_plugin(
                 "reinstalled from source"
             )
         return False
+    sealed_files.seal_image(
+        install_path,
+        {manifest_file(install_path).name: seal.manifest, _SKILL_SOURCES: seal.receipt},
+        seal.members,
+    )
     ctx.resolved_local_plugins[dep_key] = ResolvedLocalPlugin(
         seal.digests, seal.files, install_path.resolve()
     )
-    from apm_cli.core.scope import manifest_file
-    from apm_cli.utils import sealed_files
-
-    # Later readers take the verified manifest and receipt, never the image (#5838).
-    sealed_files.seal(manifest_file(install_path), seal.manifest)
-    sealed_files.seal(install_path / _SKILL_SOURCES, seal.receipt)
     ctx.sealed_local_plugins[dep_key] = seal
     return True
 

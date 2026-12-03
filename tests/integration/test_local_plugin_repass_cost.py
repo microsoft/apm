@@ -167,3 +167,136 @@ def test_repass_deploys_the_source_bytes(mutation: str, repasses) -> None:
     assert run["deployed"] == run["source"], sorted(set(run["deployed"]) ^ set(run["source"]))
     digests = run["source_digests"]
     assert run["row_hash"] in {digests.legacy, digests.framed}
+
+
+_SWAP_AFTER_SEAL = """
+import apm_cli.install.local_plugin_image as image
+
+_reuse = image.reuse_unchanged_local_plugin
+
+
+def _swap_after_seal(ctx, dep_ref, source, install_path, modules_root, logger):
+    kept = _reuse(ctx, dep_ref, source, install_path, modules_root, logger)
+    if kept and install_path.name == "np00":
+        member = install_path / ".apm" / "skills" / "np00-s0" / "SKILL.md"
+        member.write_bytes(member.read_bytes() + b"\\nswapped after the seal\\n")
+    return kept
+
+
+image.reuse_unchanged_local_plugin = _swap_after_seal
+"""
+
+
+def _state(home: Path, config_root: Path) -> dict[str, bytes]:
+    roots = (home / ".config" / "opencode", config_root / "deployment-receipts")
+    state = {"lock": (config_root / "apm.lock.yaml").read_bytes()}
+    for root in roots:
+        for path in sorted(root.rglob("*")) if root.exists() else ():
+            if path.is_file():
+                state[path.relative_to(home).as_posix()] = path.read_bytes()
+    return state
+
+
+def test_a_member_swapped_after_the_seal_fails_closed(apm_engine_command, tmp_path: Path) -> None:
+    """C4: swapped bytes are never deployed and nothing is recorded; re-running heals."""
+    import os
+    import subprocess
+
+    with serve_offline((), tmp_path / "world") as world:
+        isolated = world.isolated
+        plugins = build_plugin_world(isolated.package_root / "plugins")
+        (isolated.home / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+        every = [*map(str, plugins.pre), *map(str, plugins.new)]
+        argv = [*apm_engine_command, "install", "-g", *_TARGET, *every]
+        first = subprocess.run(argv, cwd=isolated.home, env=env, capture_output=True, text=True)
+        assert first.returncode == 0, first.stdout[-3000:] + first.stderr[-3000:]
+        # A deleted deployment makes integrate copy the member from the sealed image.
+        deployed = isolated.home / ".config" / "opencode" / "skills" / _SKILL / "SKILL.md"
+        deployed.unlink()
+        before = _state(isolated.home, isolated.config_root)
+
+        inject = tmp_path / "inject"
+        inject.mkdir()
+        (inject / "sitecustomize.py").write_text(_SWAP_AFTER_SEAL, encoding="ascii")
+        path = os.pathsep.join(p for p in (str(inject), env.get("PYTHONPATH", "")) if p)
+        failed = subprocess.run(
+            argv, cwd=isolated.home, env={**env, "PYTHONPATH": path}, capture_output=True, text=True
+        )
+        output = failed.stdout + failed.stderr
+        assert failed.returncode != 0, output[-3000:]
+        assert "The cached copy of" in output and "changed while it was being installed" in output
+        assert "Run 'apm install' to reinstall the plugin from its source." in output
+        assert _state(isolated.home, isolated.config_root) == before
+
+        healed = subprocess.run(argv, cwd=isolated.home, env=env, capture_output=True, text=True)
+        assert healed.returncode == 0, healed.stdout[-3000:] + healed.stderr[-3000:]
+        assert (
+            deployed.read_bytes() == (plugins.new[0] / "skills" / _SKILL / "SKILL.md").read_bytes()
+        )
+
+
+_THREE_RUNS = """
+import json, sys
+from pathlib import Path
+
+from apm_cli.cli import cli
+
+args, plugin, lock = sys.argv[1:-2], Path(sys.argv[-2]), Path(sys.argv[-1])
+
+
+def install():
+    try:
+        cli.main(["install", *args], prog_name="apm", standalone_mode=False)
+    except SystemExit as exit_:
+        assert not exit_.code, exit_.code
+
+
+install()  # fresh
+install()  # re-pass: every image is sealed for this command only
+manifest = plugin / ".claude-plugin" / "plugin.json"
+data = json.loads(manifest.read_text(encoding="utf-8"))
+manifest.write_text(json.dumps({**data, "version": "2.0.0"}), encoding="utf-8")
+install()  # the changed source rewrites its image; no seal of the last command answers
+from apm_cli.models.manifest_io import load_manifest
+from apm_cli.utils.sealed_files import sealed
+
+image = lock.parent / "apm_modules" / "_local" / plugin.name / "apm.yml"
+print("SEALED", sealed(image) is not None)
+print("VERSION", load_manifest(image)["version"])
+"""
+
+
+def test_a_long_lived_process_never_serves_a_previous_commands_seal(
+    tmp_path: Path,
+) -> None:
+    """S1: seals live for one command; a later command reads the changed source."""
+    import subprocess
+    import sys
+
+    with serve_offline((), tmp_path / "world") as world:
+        isolated = world.isolated
+        plugins = build_plugin_world(isolated.package_root / "plugins")
+        (isolated.home / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+        every = [*map(str, plugins.pre), *map(str, plugins.new)]
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                _THREE_RUNS,
+                "-g",
+                *_TARGET,
+                *every,
+                str(plugins.new[0]),
+                str(isolated.config_root / "apm.lock.yaml"),
+            ],
+            cwd=isolated.home,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+        lines = result.stdout.splitlines()
+        assert "SEALED False" in lines, result.stdout[-3000:]
+        assert "VERSION 2.0.0" in lines, result.stdout[-3000:]
