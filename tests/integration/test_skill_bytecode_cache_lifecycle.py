@@ -99,6 +99,38 @@ def test_install_removes_bytecode_caches_from_a_deployed_skill(
     assert (world.deployed / "scripts" / "run.py").is_file()
 
 
+def test_a_cache_only_reinstall_takes_the_unchanged_path_and_prunes(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _World(tmp_path, apm_binary_path, "subskills")
+    world.install()
+    anchor = os.stat(world.deployed / "SKILL.md")
+    world.plant(world.deployed, *_CACHES)
+
+    world.install()
+
+    # The unchanged path leaves identical members in place; a full copy rewrites them.
+    assert os.stat(world.deployed / "SKILL.md").st_ino == anchor.st_ino
+    assert not (world.deployed / "__pycache__").exists()
+    assert not (world.deployed / "scripts" / "__pycache__").exists()
+    assert (world.deployed / "SKILL.md").read_bytes() == _SKILL
+
+
+def test_a_cache_holding_a_nested_other_file_is_kept_whole_and_named(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _World(tmp_path, apm_binary_path, "native")
+    world.install()
+    world.plant(world.deployed, _CACHES[0], "__pycache__/keep/notes.txt")
+
+    result = world.install("--verbose")
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert f"Kept the bytecode cache in {_DEPLOYED}" in output, output
+    assert (world.deployed / "__pycache__" / "keep" / "notes.txt").is_file()
+    assert (world.deployed / _CACHES[0]).is_file()
+
+
 def test_a_package_shipped_bytecode_cache_is_never_deployed(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
