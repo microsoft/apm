@@ -265,13 +265,16 @@ def test_list_imports_stay_within_their_budget(scene: Scene) -> None:
     counts = [line for line in child.stderr.splitlines() if line.startswith("IMPORTED=")]
     assert len(counts) == 1, child.stderr[-2000:]
     imported = int(counts[0].partition("=")[2])
-    assert imported <= row["budget"], (
-        f"apm list imports {imported} modules over apm_cli.cli; budget {row['budget']} "
-        f"(measured {row['measured']}): a regression, or re-measure with reason and pr"
+    # Module counts are deterministic per platform; each platform's row is exact and
+    # shrink-only. A platform with no row yet is held to the budget (the CI maximum).
+    platform = sys.platform if sys.platform != "win32" else "windows"
+    limit = row["measured_by_platform"].get(platform, row["budget"])
+    assert imported <= limit, (
+        f"apm list imports {imported} modules over apm_cli.cli on {platform}; "
+        f"the row allows {limit}: a regression, or re-measure with reason and pr (#5817)"
     )
-    slack = row["budget"] - row["measured"]
-    # Shrink-only: a real drop must tighten the row in the PR that made it.
-    assert imported >= row["measured"] - slack, (
-        f"apm list imports {imported} modules, well below measured {row['measured']}: "
-        f"tighten imports.list to measured {imported} (#5817)"
-    )
+    if platform in row["measured_by_platform"]:
+        assert imported == limit, (
+            f"apm list imports {imported} modules on {platform}, below the row's {limit}: "
+            "tighten imports.list measured_by_platform in this PR (shrink-only, #5817)"
+        )

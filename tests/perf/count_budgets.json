@@ -864,9 +864,13 @@
   },
   "imports": {
     "list": {
-      "budget": 114,
+      "budget": 108,
       "measured": 108,
-      "reason": "baseline: modules 'apm list -f json' imports beyond 'import apm_cli.cli' (CI runner, E3 measurement; macOS local 111). Shrink-only: #5817 trims it to the +90 budget of the design report (section 8)",
+      "measured_by_platform": {
+        "linux": 108,
+        "darwin": 111
+      },
+      "reason": "modules 'apm list -f json' imports beyond 'import apm_cli.cli' on the first-run journey (empty project, empty HOME, minimal env). Exact per platform, no slack, shrink-only: linux 108 (CI runner), darwin 111 (local). The trim to +90: #5817",
       "pr": "#5817"
     }
   }
