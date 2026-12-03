@@ -53,22 +53,32 @@ RATCHET_JOB = "test-architecture"
 RATCHET_CHECK = "Test Architecture Ratchets"
 RATCHET_CONTRACT_JOB = "test-architecture-contracts"
 RATCHET_SCALING_JOB = "test-architecture-scaling"
-RATCHET_EXECUTION_JOBS = (RATCHET_CONTRACT_JOB, RATCHET_SCALING_JOB)
+RATCHET_EQUIVALENCE_JOB = "test-architecture-equivalence"
+RATCHET_EXECUTION_JOBS = (RATCHET_CONTRACT_JOB, RATCHET_SCALING_JOB, RATCHET_EQUIVALENCE_JOB)
 # A job that hits its cap ends "cancelled", which hides the ratchet result.
-RATCHET_TIMEOUT_MINUTES = {RATCHET_CONTRACT_JOB: 15, RATCHET_SCALING_JOB: 10}
+RATCHET_TIMEOUT_MINUTES = {
+    RATCHET_CONTRACT_JOB: 15,
+    RATCHET_SCALING_JOB: 10,
+    RATCHET_EQUIVALENCE_JOB: 10,
+}
+RATCHET_CONTRACT_WORKERS = ("-n", "4", "--dist", "loadgroup")
 RATCHET_AGGREGATE_STEP = "Require the architecture contracts"
 RATCHET_SCALING_CHECK = "Architecture Scaling (Linux)"
+RATCHET_EQUIVALENCE_CHECK = "Architecture Equivalence (Linux)"
+# The wall-clock ratio runs alone in its job, never beside other work (#5804).
 ARCHITECTURE_SCALING_TARGETS = (
     "tests/perf/test_architecture_linter_scaling.py::"
     "test_ci_real_catalog_work_scales_below_fifteen_x_after_fixed_cost_subtraction",
-    # The linter speed-ups' equivalence proofs (#5196): each filtered path reports
-    # exactly what the unfiltered one does on the real repository.
+    # The session-cache 2.2x wall-clock ratio stays off CI (timing asserts
+    # flake); the deterministic parse-once guard gates the cache instead.
+)
+# The linter speed-ups' equivalence proofs (#5196): each filtered path reports
+# exactly what the unfiltered one does on the real repository.
+ARCHITECTURE_EQUIVALENCE_TARGETS = (
     "tests/perf/test_architecture_linter_scaling.py::"
     "test_binary_selection_prefilter_finds_what_every_detector_finds",
     "tests/perf/test_architecture_linter_scaling.py::"
     "test_definition_index_answers_every_real_query_like_the_direct_scan",
-    # The session-cache 2.2x wall-clock ratio stays off CI (timing asserts
-    # flake); the deterministic parse-once guard gates the cache instead.
 )
 ALLOW_PROVISIONAL_KEY = "APM_ALLOW_PROVISIONAL_BASELINES"
 DRAFT_PROVISIONAL_GUARD = (
@@ -332,6 +342,10 @@ def _assert_ci_test_targets(
     expected_ratchet_targets = Counter({path: 1 for path in repository_modules | fixture_modules})
     assert Counter(_pytest_targets(ratchet)) == expected_ratchet_targets
     assert _pytest_targets(workflow_job(ci, RATCHET_SCALING_JOB)) == ARCHITECTURE_SCALING_TARGETS
+    assert (
+        _pytest_targets(workflow_job(ci, RATCHET_EQUIVALENCE_JOB))
+        == ARCHITECTURE_EQUIVALENCE_TARGETS
+    )
 
     required_shard = workflow_job(ci, "build-and-test-shard")
     assert _pytest_targets(required_shard) == REQUIRED_SHARD_ROOTS
@@ -359,11 +373,18 @@ def _assert_ratchet_execution(ci: WorkflowNode, job_id: str) -> None:
     assert all(step.get("env", {}) == {} for step in steps[:4])
     prefix = ["uv", "run", "--frozen", "--extra", "dev", "pytest", "-p", "no:cacheprovider", "-q"]
     if job_id == RATCHET_CONTRACT_JOB:
-        expected_command = [*prefix, *_pytest_targets(job)]
+        # Four bounded workers keep the serial contracts under the 15-minute cap;
+        # loadgroup keeps xdist_group serialization.
+        expected_command = [*prefix, *RATCHET_CONTRACT_WORKERS, *_pytest_targets(job)]
         expected_env = {ALLOW_PROVISIONAL_KEY: DRAFT_PROVISIONAL_GUARD}
     else:
-        assert job_id == RATCHET_SCALING_JOB
-        expected_command = [*prefix, "-m", "benchmark", *ARCHITECTURE_SCALING_TARGETS]
+        assert job_id in (RATCHET_SCALING_JOB, RATCHET_EQUIVALENCE_JOB)
+        targets = (
+            ARCHITECTURE_SCALING_TARGETS
+            if job_id == RATCHET_SCALING_JOB
+            else ARCHITECTURE_EQUIVALENCE_TARGETS
+        )
+        expected_command = [*prefix, "-m", "benchmark", *targets]
         expected_env = {"PYTEST_PERF": "1"}
     assert list(shell_commands(steps[4])) == [expected_command]
     assert steps[4].get("env", {}) == expected_env
@@ -390,6 +411,7 @@ def _assert_ratchet_split(ci: WorkflowNode) -> None:
         "CONTRACT_RESULT": "${{ needs.test-architecture-contracts.result }}",
     }
     assert RATCHET_SCALING_JOB not in str(aggregate), "the aggregate must not read scaling"
+    assert RATCHET_EQUIVALENCE_JOB not in str(aggregate), "the aggregate must not read equivalence"
     _assert_success_results(step, ("CONTRACT_RESULT",))
     for job_id in RATCHET_EXECUTION_JOBS:
         _assert_ratchet_execution(ci, job_id)
@@ -795,6 +817,9 @@ def test_architecture_scaling_is_never_required() -> None:
     merge_gate = load_workflow(REPO_ROOT / ".github" / "workflows" / "merge-gate.yml")
     for context, names in _expected_checks(merge_gate).items():
         assert RATCHET_SCALING_CHECK not in names, f"{RATCHET_SCALING_CHECK} gates {context}"
+        assert RATCHET_EQUIVALENCE_CHECK not in names, (
+            f"{RATCHET_EQUIVALENCE_CHECK} gates {context}"
+        )
 
 
 def test_ratchet_aggregate_cannot_suppress_failure(provisional_ci: WorkflowNode) -> None:
@@ -2712,7 +2737,11 @@ SPEC_REQUIRED_CHECKS = (
     "Spec tests (2/3)",
     "Spec tests (3/3)",
 )
-NEVER_REQUIRED_CHECKS = ("Check conformance statement", "Architecture Scaling (Linux)")
+NEVER_REQUIRED_CHECKS = (
+    "Check conformance statement",
+    "Architecture Scaling (Linux)",
+    "Architecture Equivalence (Linux)",
+)
 # workflow_call: merge-train.yml runs the spec checks on queue/* refs (#4574).
 SPEC_EVENTS = frozenset({"pull_request", MERGE_GROUP_EVENT, "workflow_call"})
 
