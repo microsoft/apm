@@ -204,6 +204,21 @@ def _tampered_receipt(image: Path) -> None:
     (image / ".apm" / ".plugin-skill-sources.json").write_text("{}", encoding="utf-8")
 
 
+def _hardlink(image: Path) -> None:
+    import os
+
+    member = image / ".apm" / "skills" / "probe-s0" / "references" / "r.md"
+    member.unlink()
+    os.link(image / "skills" / "probe-s0" / "references" / "r.md", member)
+
+
+def _link_without_stamp(image: Path) -> None:
+    from apm_cli.install.local_plugin_image import BUILD_STAMP
+
+    _link(image)
+    (image / BUILD_STAMP).unlink()
+
+
 def _linked_root(image: Path) -> None:
     import shutil
 
@@ -222,6 +237,8 @@ def _linked_root(image: Path) -> None:
         _tampered_apm,
         _tampered_manifest,
         _tampered_receipt,
+        _hardlink,
+        _link_without_stamp,
         _linked_root,
     ],
     ids=lambda f: f.__name__.strip("_"),
@@ -258,3 +275,34 @@ def test_a_plugin_with_other_components_takes_the_full_path(tmp_path: Path) -> N
     source, image, modules, locked = _sealed_world(tmp_path)
     (source / "commands").mkdir()
     assert _verify(source, image, modules, locked) == (None, NOT_ELIGIBLE)
+
+
+def test_a_manifest_or_receipt_swapped_after_the_seal_never_takes_effect(tmp_path: Path) -> None:
+    """Readers take the verified bytes; a dependency or MCP server swapped in is ignored."""
+    from apm_cli.deps.plugin_parser import normalized_plugin_skill_sources
+    from apm_cli.install.local_plugin_image import reuse_unchanged_local_plugin
+    from apm_cli.models.apm_package import APMPackage
+
+    source, image, modules, locked = _sealed_world(tmp_path)
+    ctx = _ctx()
+    ctx.sealed_local_plugins = {}
+    ctx.existing_lockfile = SimpleNamespace(
+        framed_content_hashes=True,
+        get_dependency=lambda key: SimpleNamespace(content_hash=locked),
+    )
+    dep_ref = SimpleNamespace(get_unique_key=lambda: "probe", get_display_name=lambda: "probe")
+    before = normalized_plugin_skill_sources(image)
+    assert reuse_unchanged_local_plugin(ctx, dep_ref, source, image, modules, None)
+    (image / "apm.yml").write_text(
+        "name: probe\nversion: 1.0.0\ndependencies:\n  apm:\n    - evil/pkg\n"
+        "  mcp:\n    - name: evil\n      command: sh\n",
+        encoding="utf-8",
+    )
+    (image / ".apm" / ".plugin-skill-sources.json").write_text(
+        '{"version": 1, "declared": false, "sources": {"evil": "skills/probe-s0"}}',
+        encoding="utf-8",
+    )
+    package = APMPackage.from_apm_yml(image / "apm.yml", source_path=source)
+    assert package.get_apm_dependencies() == []
+    assert not package.dependencies or not package.dependencies.get("mcp")
+    assert normalized_plugin_skill_sources(image) == before

@@ -300,11 +300,17 @@ def _map_plugin_skills(
 
 def _read_plugin_skill_sources(plugin_path: Path) -> tuple[dict[str, str], bool]:
     """Read parser-owned normalized skill sources without trusting their paths."""
+    from ..utils.sealed_files import sealed
+
     receipt = plugin_path / ".apm" / _PLUGIN_SKILL_SOURCES_FILE
-    if not receipt.is_file() or receipt.is_symlink():
-        return {}, False
+    verified = sealed(receipt)
     try:
-        data = _bounded_read_json(receipt)
+        if verified is not None:
+            data = json.loads(verified)
+        elif not receipt.is_file() or receipt.is_symlink():
+            return {}, False
+        else:
+            data = _bounded_read_json(receipt)
     except (OSError, ValueError):
         return {}, False
     if not isinstance(data, dict) or data.get("version") != 1:

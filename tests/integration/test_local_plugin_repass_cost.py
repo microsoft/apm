@@ -3,8 +3,8 @@
 ``apm install -g`` re-passed with the same 23 local plugins used to copy and
 normalize every plugin again. A plugin whose source still matches its lock row
 reuses the image in ``apm_modules`` instead, but only when that image proves
-itself: any edit to the source, any tampered or planted file in the image, or a
-lock written by another APM version takes the full copy-and-normalize path, and
+itself: any edit to the source, any tampered or planted file in the image, or an
+image another build normalized takes the full copy-and-normalize path, and
 the deployed bytes always equal the source.
 """
 
@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli.utils.content_hash import compute_package_digests
-from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from apm_cli.utils.yaml_io import load_yaml
 from tests.fixtures.perf import serve_offline
 from tests.fixtures.perf.counters import run_counted
 from tests.fixtures.perf.plugins import PluginWorld, build_plugin_world
@@ -53,11 +53,10 @@ def _plant_in_image(world: PluginWorld, config_root: Path) -> None:
     planted.write_text("# Planted in apm_modules\n", encoding="ascii")
 
 
-def _bump_lock_version(world: PluginWorld, config_root: Path) -> None:
-    lock_path = config_root / "apm.lock.yaml"
-    lock = load_yaml(lock_path)
-    lock["apm_version"] = "0.0.1"
-    dump_yaml(lock, lock_path)
+def _stale_build(world: PluginWorld, config_root: Path) -> None:
+    """Every image was normalized by another build (same version string)."""
+    for stamp in sorted((config_root / "apm_modules" / "_local").glob("*/.apm/.build")):
+        stamp.write_text("another-dev-build\n", encoding="ascii")
 
 
 def _unchanged(world: PluginWorld, config_root: Path) -> None:
@@ -69,7 +68,7 @@ _MUTATIONS: dict[str, Callable[[PluginWorld, Path], None]] = {
     "source-edit": _edit_source,
     "image-tamper": _tamper_image,
     "image-plant": _plant_in_image,
-    "lock-version": _bump_lock_version,
+    "stale-build": _stale_build,
 }
 
 
@@ -136,7 +135,7 @@ _EXPECTED_NORMALIZE = {
     "source-edit": 1,
     "image-tamper": 1,
     "image-plant": 1,
-    "lock-version": 23,
+    "stale-build": 23,
 }
 
 
@@ -149,6 +148,17 @@ def test_repass_normalizes_only_what_cannot_prove_itself(mutation: str, repasses
         "calls"
     ]
     assert run["calls"].get("copytree", 0) <= _EXPECTED_NORMALIZE[mutation], run["calls"]
+
+
+@pytest.mark.parametrize("mutation", list(_MUTATIONS))
+def test_only_a_differing_image_is_reported(mutation: str, repasses) -> None:
+    """A tampered or planted image is named once; a source edit or new build is silent."""
+    result = repasses[mutation]["result"]
+    output = result.stdout + result.stderr
+    expected = 1 if mutation in {"image-tamper", "image-plant"} else 0
+    assert output.count("Cached copy of") == expected, output[-3000:]
+    if expected:
+        assert f"Cached copy of {_EDITED}" in output or _EDITED in output, output[-3000:]
 
 
 @pytest.mark.parametrize("mutation", list(_MUTATIONS))

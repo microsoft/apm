@@ -61,6 +61,8 @@ def record_resolved_local_plugin(
         ctx.resolved_local_plugins[dep_key] = ResolvedLocalPlugin(
             digests, files, destination.resolve()
         )
+        # This build normalizes the image next; the stamp lets a re-pass reuse it.
+        stamp_normalized_image(image)
         if ctx.update_refs:
             ctx.local_copy_digests[dep_key] = digests
     record_local_copy_digests(ctx, dep_key, image)
@@ -155,6 +157,8 @@ class SealedLocalPlugin:
     digests: Any
     files: frozenset[str]
     members: dict[str, str]
+    manifest: bytes
+    receipt: bytes
 
 
 def build_stamp() -> bytes:
@@ -206,7 +210,7 @@ def _regular_files(root: Path) -> dict[str, Path] | None:
             mode = entry.stat(follow_symlinks=False).st_mode
             if stat.S_ISDIR(mode):
                 pending.append(Path(entry.path))
-            elif stat.S_ISREG(mode):
+            elif stat.S_ISREG(mode) and entry.stat(follow_symlinks=False).st_nlink == 1:
                 path = Path(entry.path)
                 files[path.relative_to(root).as_posix()] = path
             else:
@@ -241,27 +245,34 @@ def _stamp(image: Path) -> bytes | None:
         return None
 
 
+def _expected_layout(
+    source: Path, plugin_json: Path | None, present: dict[str, Path], raw: frozenset[str]
+) -> tuple[bytes, bytes, dict[str, str]] | None:
+    """The synthesized bytes and member map when the image holds exactly the expected set."""
+    from apm_cli.deps.plugin_parser import expected_skills_only_normalization
+
+    manifest, receipt, skills = expected_skills_only_normalization(source, plugin_json, raw)
+    if set(present) != raw | {"apm.yml", _SKILL_SOURCES, BUILD_STAMP, *skills.values()}:
+        return None
+    return manifest, receipt, skills
+
+
 def _matching_members(
     ctx: Any,
     source: Path,
-    plugin_json: Path | None,
-    image: Path,
     present: dict[str, Path],
-    raw: frozenset[str],
+    layout: tuple[bytes, bytes, dict[str, str]],
     digests: Any,
 ) -> dict[str, str] | None:
-    """The deployable ``.apm/`` members with their hashes, or None if the image differs."""
-    from apm_cli.deps.plugin_parser import expected_skills_only_normalization
+    """The deployable ``.apm/`` members with their hashes, or None if any content differs."""
     from apm_cli.install.source_helpers import package_digests
 
-    apm_yml, receipt, skills = expected_skills_only_normalization(source, plugin_json, raw)
+    manifest, receipt, skills = layout
     synthesized = {"apm.yml", _SKILL_SOURCES, BUILD_STAMP, *skills.values()}
-    if set(present) != raw | synthesized:
-        return None
-    if package_digests(ctx, image, exclude=synthesized) != digests:
+    if package_digests(ctx, present["apm.yml"].parent, exclude=synthesized) != digests:
         return None
     if (
-        present["apm.yml"].read_bytes() != apm_yml
+        present["apm.yml"].read_bytes() != manifest
         or present[_SKILL_SOURCES].read_bytes() != receipt
     ):
         return None
@@ -298,15 +309,67 @@ def verify_unchanged_local_plugin(
     digests = package_digests(ctx, source)
     if locked_hash not in {digests.legacy, digests.framed}:
         return None, SOURCE_CHANGED
+    # Structural checks first: a linked, special, hardlinked or extra entry is
+    # tamper whatever the stamp says (reported, never a silent fallback).
     if _linked_below(modules_root, image):
         return None, IMAGE_DIFFERS
     present = _regular_files(image)
-    if present is None:
+    raw = package_payload_paths(source)
+    layout = None if present is None else _expected_layout(source, plugin_json, present, raw)
+    if layout is None:
         return None, IMAGE_DIFFERS
     if _stamp(image) != build_stamp():
         return None, STALE_BUILD
-    raw = package_payload_paths(source)
-    members = _matching_members(ctx, source, plugin_json, image, present, raw, digests)
+    members = _matching_members(ctx, source, present, layout, digests)
     if members is None:
         return None, IMAGE_DIFFERS
-    return SealedLocalPlugin(digests, frozenset(raw), members), ""
+    return SealedLocalPlugin(digests, frozenset(raw), members, layout[0], layout[1]), ""
+
+
+def reuse_unchanged_local_plugin(
+    ctx: Any, dep_ref: Any, source: Path, install_path: Path, modules_root: Path, logger: Any
+) -> bool:
+    """Keep the ``apm_modules`` image of an unchanged local plugin; True when kept.
+
+    The image is kept only when :func:`verify_unchanged_local_plugin` seals it;
+    resolve then skips the copy and integrate reuses it like an image resolve
+    copied this run. A cached image that differs from its source's
+    normalization is reported once and reinstalled from source.
+    """
+    lockfile = getattr(ctx, "existing_lockfile", None)
+    dep_key = dep_ref.get_unique_key()
+    locked = lockfile.get_dependency(dep_key) if lockfile is not None else None
+    locked_hash = getattr(locked, "content_hash", None)
+    if not locked_hash or getattr(ctx, "update_refs", False):
+        return False
+    seal, reason = verify_unchanged_local_plugin(
+        ctx, dep_ref, source, install_path, modules_root, locked_hash
+    )
+    if seal is None:
+        if reason == IMAGE_DIFFERS and logger is not None:
+            logger.warning(
+                f"Cached copy of {dep_ref.get_display_name()} differed from its source; "
+                "reinstalled from source"
+            )
+        return False
+    ctx.resolved_local_plugins[dep_key] = ResolvedLocalPlugin(
+        seal.digests, seal.files, install_path.resolve()
+    )
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.utils import sealed_files
+
+    # Later readers take the verified manifest and receipt, never the image (#5838).
+    sealed_files.seal(manifest_file(install_path), seal.manifest)
+    sealed_files.seal(install_path / _SKILL_SOURCES, seal.receipt)
+    ctx.sealed_local_plugins[dep_key] = seal
+    return True
+
+
+def stamp_normalized_image(image: Path) -> None:
+    """Record which build normalized *image* (a freshness hint for the next re-pass)."""
+    from apm_cli.utils.atomic_io import write_text_lf
+
+    stamp = image / BUILD_STAMP
+    if not stamp.parent.is_symlink():
+        stamp.parent.mkdir(exist_ok=True)
+        write_text_lf(stamp, build_stamp().decode("ascii"))

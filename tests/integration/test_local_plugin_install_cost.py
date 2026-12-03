@@ -178,12 +178,13 @@ def test_reused_image_deploys_and_records_the_full_path_outcome(shape: str, plug
 
 
 @pytest.mark.parametrize("shape", _SHAPES)
-def test_re_passing_every_local_plugin_normalizes_each_once(shape: str, plugin_runs) -> None:
-    """#5838: re-passing all 23 plugins normalizes 23 times, not 46."""
+def test_re_passing_every_local_plugin_normalizes_none(shape: str, plugin_runs) -> None:
+    """#5838: re-passing 23 unchanged plugins reuses every image that proves itself
+    (main: 46 normalizations; slice 1: 23; slice 8: none)."""
     repass, counts = plugin_runs[shape][-1]
     assert repass.returncode == 0, repass.stdout[-3000:] + repass.stderr[-3000:]
-    assert counts["calls"].get("normalize_plugin_directory") == 23, counts["calls"]
-    assert counts["calls"].get("copytree", 0) <= 23, counts["calls"]
+    assert counts["calls"].get("normalize_plugin_directory", 0) == 0, counts["calls"]
+    assert counts["calls"].get("copytree", 0) == 0, counts["calls"]
 
 
 def test_a_plugin_that_fails_validation_is_neither_reused_nor_deployed(
