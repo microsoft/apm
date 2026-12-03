@@ -15,8 +15,6 @@ against the published schema (source: tests/lifecycle/list_contract/list.schema.
 from __future__ import annotations
 
 import ast
-import copy
-import dataclasses
 import json
 import os
 import subprocess
@@ -147,58 +145,69 @@ def _pure(item: contract.Promise) -> bool:
     return not set(item.fields) & _NAME_KEYED
 
 
-def _clone(name: str) -> tuple[str, dict]:
-    source = KNOWN_TARGETS[name]
-    clone = f"{name}-clone"
-    capability = dataclasses.replace(source.capability, name=clone)
-    return clone, {**KNOWN_TARGETS, clone: dataclasses.replace(source, capability=capability)}
-
-
-def _with_reader_clone(monkeypatch: pytest.MonkeyPatch, source: str, clone: str) -> None:
-    """Register the clone's reader record, as a new harness would: one data row."""
-    try:
-        from apm_cli.lens.readers import records
-    except ImportError:
-        return
+# The clone joins the registry as data in a child process: the target table and,
+# when present, the reader-record table (read-only mappings in-process).
+_REGISTER_CLONE = """
+import dataclasses, sys, types
+from apm_cli.integration import targets
+source, clone = sys.argv[1:3]
+profile = targets.KNOWN_TARGETS[source]
+capability = dataclasses.replace(profile.capability, name=clone)
+targets.KNOWN_TARGETS[clone] = dataclasses.replace(profile, capability=capability)
+try:
+    from apm_cli.lens.readers import records
     if source in records.READERS:
-        monkeypatch.setitem(records.READERS, clone, copy.deepcopy(records.READERS[source]))
+        records.READERS = types.MappingProxyType({**records.READERS, clone: records.READERS[source]})
+except ImportError:
+    pass
+"""
+
+_CELLS = _REGISTER_CLONE + textwrap.dedent(
+    """
+    import json
+    from tests.lifecycle import harness_contract as contract
+    def cells(target):
+        return sorted(
+            [item.id, scope]
+            for item in contract.LIST_PROMISES
+            for scope in contract.SCOPES
+            if contract.applies(item, targets.KNOWN_TARGETS[target], scope)[0]
+            is contract.Verdict.APPLIES
+        )
+    print(json.dumps({"source": cells(source), "clone": cells(clone)}))
+    """
+)
 
 
-def _list_cells(registry: dict, target: str) -> set[tuple[str, str]]:
-    """The cells every LIST promise yields for *target*, by the contract's own verdict."""
-    return {
-        (item.id, scope)
-        for item in contract.LIST_PROMISES
-        if _pure(item)
-        for scope in contract.SCOPES
-        if contract.applies(item, registry[target], scope)[0] is contract.Verdict.APPLIES
-    }
+def _child(script: str, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-c", script, *args],
+        cwd=_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=300,
+    )
 
 
-def test_a_cloned_target_gets_every_list_cell_from_data(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_cloned_target_gets_every_list_cell_from_data() -> None:
     """C6 (a): the clone's LIST cells equal the source's, from registry data alone."""
     source = sorted(KNOWN_TARGETS)[0]
-    clone, registry = _clone(source)
-    _with_reader_clone(monkeypatch, source, clone)
-    assert _list_cells(registry, source), "precondition: the source target has LIST cells"
-    assert _list_cells(registry, clone) == _list_cells(registry, source)
+    child = _child(_CELLS, source, f"{source}-clone")
+    assert child.returncode == 0, child.stderr[-2000:]
+    cells = {
+        side: [cell for cell in found if _pure(contract.promise(cell[0]))]
+        for side, found in json.loads(child.stdout.splitlines()[-1]).items()
+    }
+    assert cells["source"], "precondition: the source target has LIST cells"
+    assert cells["clone"] == cells["source"]
 
 
-_COLLECT = textwrap.dedent(
+_COLLECT = _REGISTER_CLONE + textwrap.dedent(
     """
-    import dataclasses, sys
     import pytest
-    from apm_cli.integration import targets
-    source, clone, module = sys.argv[1:4]
-    profile = targets.KNOWN_TARGETS[source]
-    capability = dataclasses.replace(profile.capability, name=clone)
-    targets.KNOWN_TARGETS[clone] = dataclasses.replace(profile, capability=capability)
-    try:
-        from apm_cli.lens.readers import records
-        if source in records.READERS:
-            records.READERS = {**records.READERS, clone: records.READERS[source]}
-    except ImportError:
-        pass
+    module = sys.argv[3]
     sys.exit(pytest.main(["--collect-only", "-q", "-p", "no:cacheprovider", "-p", "no:xdist",
                           "-p", "no:randomly", module]))
     """
@@ -228,15 +237,7 @@ def test_a_cloned_target_parametrizes_every_list_witness() -> None:
     source = sorted(KNOWN_TARGETS)[0]
     clone = f"{source}-clone"
     env = {**os.environ, "HC_DISCOVER": "1"}
-    collected = subprocess.run(
-        [sys.executable, "-c", _COLLECT, source, clone, _WITNESS_MODULE],
-        cwd=_ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=300,
-    )
+    collected = _child(_COLLECT, source, clone, _WITNESS_MODULE, env=env)
     assert collected.returncode == 0, collected.stdout[-2000:] + collected.stderr[-2000:]
     nodes = {line.strip() for line in collected.stdout.splitlines()}
     witnessed = _witness_functions()
