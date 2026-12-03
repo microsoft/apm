@@ -288,9 +288,6 @@ def refuses_render(
     return True
 
 
-_REMOTE_TRANSPORTS = frozenset({"http", "sse", "streamable-http"})
-
-
 def _overlay_stub(dep: Any, *, remote: bool) -> dict[str, Any]:
     """A registry dependency's overlay applied to an empty payload (no fetch)."""
     import warnings
@@ -311,20 +308,18 @@ def _overlay_refusals(view: Any, targets: Any, user_scope: bool) -> Iterator[tup
 
     The verdict is ``"refused"`` when the overlay alone decides it and
     ``"confirm"`` when the payload must. An ``env`` overlay applies to every
-    payload. A header overlay applies only to a remote, so it decides alone
-    when the declared transport is remote, never for ``stdio``, and needs the
-    payload when no transport is declared. Only the targets the server is
-    installed for count: its ``targets:`` selection, minus runtimes that load
-    it natively.
+    payload. A header overlay applies only when the fetched payload keeps a
+    remote, which a declared transport does not guarantee, so it is always
+    confirmed against the payload. Only the targets the server is installed
+    for count: its ``targets:`` selection, minus runtimes that load it natively.
     """
     from .integration.mcp_integrator_install import mcp_dependency_runtimes
 
     for dep in getattr(view, "dependencies", None) or ():
         if getattr(dep, "is_self_defined", False) or not getattr(dep, "name", None):
             continue
-        transport = getattr(dep, "transport", None)
         env_stub = _overlay_stub(dep, remote=False)
-        remote_stub = None if transport == "stdio" else _overlay_stub(dep, remote=True)
+        remote_stub = _overlay_stub(dep, remote=True)
         for target in targets:
             if not mcp_dependency_runtimes(dep, [target]) or target in (
                 getattr(dep, "native_runtimes", None) or ()
@@ -333,8 +328,8 @@ def _overlay_refusals(view: Any, targets: Any, user_scope: bool) -> Iterator[tup
             row = env_reference(target, user_scope)
             if _exec_refusal(row, env_stub) is not None:
                 yield dep.name, target, "refused"
-            elif remote_stub is not None and _exec_refusal(row, remote_stub) is not None:
-                yield dep.name, target, "refused" if transport in _REMOTE_TRANSPORTS else "confirm"
+            elif _exec_refusal(row, remote_stub) is not None:
+                yield dep.name, target, "confirm"
 
 
 def overlay_refusal_pairs_to_confirm(

@@ -118,7 +118,9 @@ def test_a_dependency_override_replaces_the_registry_header_of_the_same_name(
     assert adapter._format_server_config(cache[name])["headers"] == {"X-Key": "safe"}
 
 
-def test_a_header_overlay_is_excused_only_where_headers_apply(tmp_path) -> None:
+def test_a_header_overlay_is_confirmed_against_the_payload_whatever_the_transport(
+    tmp_path,
+) -> None:
     from types import SimpleNamespace
 
     from apm_cli.mcp_env_reference import overlay_refusal_pairs_to_confirm, refused_pairs
@@ -135,8 +137,8 @@ def test_a_header_overlay_is_excused_only_where_headers_apply(tmp_path) -> None:
     refused = refused_pairs(view, ("cursor",), tmp_path, False)
     to_confirm = overlay_refusal_pairs_to_confirm(view, ("cursor",), False)
 
-    assert refused == {("remote", "cursor")}
-    assert to_confirm == {("open", "cursor")}
+    assert refused == set()
+    assert to_confirm == {(name, "cursor") for name in ("remote", "stdio", "open")}
 
 
 def test_a_pair_to_confirm_follows_the_server_targets_selection() -> None:
@@ -179,8 +181,8 @@ def test_a_plain_registry_reference_is_judged_in_one_header_shape(tmp_path) -> N
 
 _ROW_CASES = {
     "env-value": ({"env": {"K": "!value"}}, "refused"),
-    "remote-header": ({"transport": "http", "headers": {"X-Key": "!value"}}, "refused"),
-    "stdio-header": ({"transport": "stdio", "headers": {"X-Key": "!value"}}, None),
+    "remote-header": ({"transport": "http", "headers": {"X-Key": "!value"}}, "confirm"),
+    "stdio-header": ({"transport": "stdio", "headers": {"X-Key": "!value"}}, "confirm"),
     "undeclared-header": ({"headers": {"X-Key": "!value"}}, "confirm"),
 }
 
