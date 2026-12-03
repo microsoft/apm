@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -47,7 +48,7 @@ def _deployed(home: Path, modules: Path) -> dict[str, bytes]:
     }
 
 
-def _scenario(work: Path, apm: list[str], *, forge: bool) -> tuple[str, dict[str, bytes]]:
+def _scenario(work: Path, apm: list[str], *, forge: bool) -> tuple[Any, dict[str, bytes]]:
     """Install a (global instruction), then b, then c; optionally forge a's record before c."""
     from apm_cli.deps.lockfile import LockFile
 
@@ -79,8 +80,8 @@ def _scenario(work: Path, apm: list[str], *, forge: bool) -> tuple[str, dict[str
                 fs=False,
             )
             assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
-            outputs.append(result.stdout + result.stderr)
-        assert _HINT in outputs[0] and _HINT in outputs[1], outputs
+            outputs.append(result)
+        assert all(_HINT in run.stdout for run in outputs[:2]), [r.stdout for r in outputs]
         return outputs[2], _deployed(isolated.home, isolated.config_root / "apm_modules")
 
 
@@ -89,8 +90,9 @@ def test_a_forged_hint_record_changes_only_the_hint_line(
 ) -> None:
     """AUD P4: hint-a is not re-integrated by later installs, so its record answers for it.
     Forging it hides the hint line and changes no deployed byte."""
-    honest_output, honest = _scenario(tmp_path / "honest", list(apm_engine_command), forge=False)
-    forged_output, forged = _scenario(tmp_path / "forged", list(apm_engine_command), forge=True)
-    assert _HINT in honest_output
-    assert _HINT not in forged_output
+    honest_run, honest = _scenario(tmp_path / "honest", list(apm_engine_command), forge=False)
+    forged_run, forged = _scenario(tmp_path / "forged", list(apm_engine_command), forge=True)
+    assert honest_run.returncode == 0 and forged_run.returncode == 0
+    assert _HINT in honest_run.stdout
+    assert _HINT not in forged_run.stdout + forged_run.stderr
     assert forged == honest

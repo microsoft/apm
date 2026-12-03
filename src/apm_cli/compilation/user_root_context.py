@@ -264,15 +264,14 @@ def global_instruction_presence(
     ``[[name, is_global], ...]`` (:func:`package_instruction_list`), or
     ``None`` when it has none: such a package is walked. Directories outside
     any recorded package are walked with discovery's rules, so the answer is
-    the one a full discovery would give (#5838).
+    the one a full discovery would give (#5838). The one exception is the
+    install's own staging tree at the root of ``apm_modules``: it is scratch,
+    not installed content, and is never read.
     """
     apm_modules = source_root / "apm_modules"
     if not apm_modules.is_dir():
         return False, False
-    if package_lists is None:
-        sequence = ([i.name, not i.apply_to] for i in _parsed_instructions(apm_modules))
-    else:
-        sequence = _merged_instructions(str(apm_modules), package_lists)
+    sequence = _merged_instructions(str(apm_modules), package_lists or (lambda _root: None))
     seen: set[str] = set()
     scoped = False
     for name, is_global in sequence:
@@ -285,6 +284,17 @@ def global_instruction_presence(
     return include_scoped and scoped, False
 
 
+def _hint_listing(directory: str) -> list | None:
+    """Sorted entries of one directory the install hint walks; ``None`` if unreadable."""
+    import os
+
+    try:
+        with os.scandir(directory) as it:
+            return sorted(it, key=lambda entry: entry.name)
+    except OSError:
+        return None
+
+
 def _merged_instructions(
     root: str, package_lists: Callable[[str], list[list] | None]
 ) -> Iterator[list]:
@@ -294,7 +304,8 @@ def _merged_instructions(
     come before its child directories (sorted); a directory below the root
     holding ``.git`` is pruned; universally skipped and linked directories are
     not entered; a file under any ``DEFAULT_SKIP_DIRS`` part is not a primitive.
-    A recorded package root contributes its record instead of being walked.
+    A recorded package root contributes its record without being listed. The
+    staging tree at the root (``STAGING_DIR_NAME``) is not entered.
     """
     import os
     import stat
@@ -302,21 +313,20 @@ def _merged_instructions(
     from ..compilation.inventory import _UNIVERSALLY_SKIPPED_DIRS
     from ..constants import DEFAULT_SKIP_DIRS
     from ..primitives.parser import parse_primitive_file
+    from ..utils.staging_guard import STAGING_DIR_NAME
 
     def walk(directory: str, skipped: bool) -> Iterator[list]:
-        try:
-            with os.scandir(directory) as it:
-                entries = sorted(it, key=lambda entry: entry.name)
-        except OSError:
-            return
-        names = {entry.name for entry in entries}
-        if directory != root and ".git" in names:
-            return  # a nested repository: discovery prunes it
         if directory != root:
             recorded = package_lists(directory)
             if recorded is not None:
-                yield from ([] if skipped else recorded)
-                return
+                if not os.path.lexists(os.path.join(directory, ".git")):
+                    yield from ([] if skipped else recorded)
+                return  # with .git it is a nested repository: discovery prunes it
+        entries = _hint_listing(directory)
+        if entries is None:
+            return
+        if directory != root and any(entry.name == ".git" for entry in entries):
+            return  # a nested repository: discovery prunes it
         for entry in entries:
             if skipped or not entry.name.endswith(".instructions.md"):
                 continue
@@ -334,6 +344,8 @@ def _merged_instructions(
             yield [instruction.name, not instruction.apply_to]
         for entry in entries:
             if entry.name in _UNIVERSALLY_SKIPPED_DIRS:
+                continue
+            if directory == root and entry.name == STAGING_DIR_NAME:
                 continue
             try:
                 if not entry.is_dir(follow_symlinks=False):

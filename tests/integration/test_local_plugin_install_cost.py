@@ -39,6 +39,9 @@ pytestmark = [
 
 _SHAPES = ("plain", "linked", "read-only")
 _TARGET = ("--target", "opencode")
+# The install hint lists apm_modules and its _local owner level only: every package
+# root reads its record, and the staging tree is not entered (#5838 slice 3d).
+HINT_LISTED_DIRS = 2
 
 
 def _skill_files(plugin: Path) -> dict[str, bytes]:
@@ -186,6 +189,7 @@ def test_the_install_hint_walks_no_recorded_package(plugin_runs) -> None:
     assert repass.returncode == 0, repass.stdout[-3000:] + repass.stderr[-3000:]
     for calls in (counts["calls"], repass_counts["calls"]):
         assert calls.get("_parsed_instructions", 0) == 0, calls
+        assert calls.get("_hint_listing", 0) == HINT_LISTED_DIRS, calls
 
 
 @pytest.mark.parametrize("shape", _SHAPES)

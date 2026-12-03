@@ -95,3 +95,24 @@ def test_instruction_presence_agrees_with_global_discovery(
         global_instruction_presence(tmp_path, include_scoped=include_scoped, package_lists=lookup)
         == expected
     )
+
+
+@pytest.mark.parametrize("records", ["walk", "all"])
+def test_the_install_staging_tree_never_triggers_the_hint(tmp_path: Path, records: str) -> None:
+    """#5838 slice 3d: a global instruction only in the live install staging tree is scratch,
+    not installed content; the same tree below an owner level is still read."""
+    from apm_cli.utils.staging_guard import STAGING_DIR_NAME
+
+    staged = f"{STAGING_DIR_NAME}/run/backups/o/p/.apm/instructions/g.instructions.md"
+    _instruction(tmp_path, staged, None)
+    _instruction(tmp_path, "o/p/.apm/instructions/s.instructions.md", "**/*.py")
+    root = tmp_path / "apm_modules" / "o" / "p"
+    lookup = None if records == "walk" else {str(root): package_instruction_list(root)}.get
+    assert global_instruction_presence(tmp_path, package_lists=lookup) == (False, False)
+    assert global_instruction_presence(tmp_path, include_scoped=True, package_lists=lookup) == (
+        True,
+        False,
+    )
+
+    _instruction(tmp_path, f"o/{STAGING_DIR_NAME}/g.instructions.md", None)
+    assert global_instruction_presence(tmp_path, package_lists=lookup) == (True, True)
