@@ -126,7 +126,10 @@ def test_a_lockfile_version_is_built_once_and_each_read_is_independent(tmp_path:
 
     assert _builds(lambda: reads.extend(LockFile.read(path) for _ in range(5))) == 1
     assert [_repos(lock) for lock in reads] == [["owner/a", "owner/b"]] * 5
-    reads[0].dependencies.clear()
+    reads[0].dependencies.clear()  # the object the build returned
+    reads[1].dependencies.clear()  # a recalled copy
+    assert reads[1] is not reads[2]
+    assert _repos(reads[2]) == ["owner/a", "owner/b"]
     assert _repos(LockFile.read(path)) == ["owner/a", "owner/b"]
 
     from apm_cli.install.run_memos import reset_run_memos
