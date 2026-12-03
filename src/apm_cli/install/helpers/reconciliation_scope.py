@@ -27,11 +27,12 @@ def _is_manifest_target(name: str) -> bool:
     """Return whether *name* can be declared in ``apm.yml`` ``targets:``.
 
     Every other profile in the declared universe is supplemental, included
-    only so its rows are not dropped as ghosts.
+    only so its rows are not dropped as ghosts. An enabled experimental
+    target counts as declared, so removing it from ``targets:`` retires it.
     """
-    from apm_cli.core.apm_yml import CANONICAL_TARGETS
+    from apm_cli.core.apm_yml import is_manifest_target
 
-    return name in CANONICAL_TARGETS
+    return is_manifest_target(name)
 
 
 def _has_gated_resolver(profile: TargetProfile) -> bool:

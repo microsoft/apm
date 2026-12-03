@@ -110,6 +110,19 @@ def _enabled_experimental_target(token: str, capability: TargetCapability | None
     return is_enabled(capability.experimental_flag, create_config=False)
 
 
+def is_manifest_target(name: str) -> bool:
+    """Whether *name* (a canonical target name) can be declared in ``apm.yml``.
+
+    The stable manifest targets, plus an experimental target while its flag
+    is enabled. The one answer for parsing and for manifest reconciliation.
+    """
+    try:
+        capability = get_target_capability(name)
+    except KeyError:
+        return False
+    return name in CANONICAL_TARGETS or _enabled_experimental_target(name, capability)
+
+
 def _validate_canonical(tokens: list[str]) -> None:
     """Validate every token is in CANONICAL_TARGETS. Raises UnknownTargetError.
 

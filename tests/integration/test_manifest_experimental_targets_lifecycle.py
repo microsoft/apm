@@ -133,3 +133,49 @@ def test_compile_reads_the_declaration_through_the_same_gate(
     again = world.apm("compile", "--dry-run")
     assert again.returncode == 2, _evidence(again)
     assert again.stderr == refused.stderr, _evidence(again)
+
+
+def test_removing_an_enabled_experimental_target_retires_its_files(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Reconciliation treats an enabled experimental target as declared: dropping it retires it."""
+    world = _World(tmp_path, apm_binary_path, "openclaw", "project")
+    world.flag("enable")
+    data = load_yaml(world.manifest)
+    data["targets"] = ["claude", "openclaw"]
+    dump_yaml(data, world.manifest)
+    both = world.apm("install", "--no-policy")
+    assert both.returncode == 0, _evidence(both)
+    openclaw_only = [path for path in world.deployed() if path.startswith(".agents/")]
+    assert openclaw_only, world.deployed()
+
+    data["targets"] = ["claude"]
+    dump_yaml(data, world.manifest)
+    narrowed = world.apm("install", "--no-policy")
+    assert narrowed.returncode == 0, _evidence(narrowed)
+    remaining = world.deployed()
+    assert remaining and all(path.startswith(".claude/") for path in remaining), remaining
+    assert not any((world.project / path).exists() for path in openclaw_only), _evidence(narrowed)
+
+
+def test_target_flag_with_the_target_also_declared_in_apm_yml(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """``install <pkg> --target openclaw`` reads apm.yml too: both paths share one gate."""
+    world = _World(tmp_path, apm_binary_path, "openclaw", "project")
+    data = load_yaml(world.manifest)
+    data["dependencies"] = {"apm": []}
+    dump_yaml(data, world.manifest)
+    argv = ("install", str(world.package), "--target", "openclaw", "--no-policy")
+
+    refused = world.apm(*argv)
+    assert refused.returncode == 2, _evidence(refused)
+    assert _unknown_target_error("openclaw") in refused.stderr.splitlines(), _evidence(refused)
+    assert not (world.manifest.parent / "apm.lock.yaml").exists(), _evidence(refused)
+
+    world.flag("enable")
+    installed = world.apm(*argv)
+    assert installed.returncode == 0, _evidence(installed)
+    deployed = world.deployed()
+    assert any(path.endswith("kit-skill/SKILL.md") for path in deployed), deployed
+    assert all((world.project / path).exists() for path in deployed), deployed
