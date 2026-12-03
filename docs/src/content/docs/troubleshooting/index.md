@@ -145,9 +145,9 @@ it, move the file aside and rerun `apm install` (plain `apm install` keeps your 
 
 ## `apm list` does not show my packages
 
-**What you see:** `[!] No scripts found.`
+**What you see:** `apm list` shows the scripts in `apm.yml`, not your packages.
 
-`apm list` lists scripts from `apm.yml`. Packages are under `apm deps`:
+`apm run --list` also lists the scripts and runs nothing. Packages are under `apm deps`:
 
 ```bash frame="terminal"
 apm deps list
