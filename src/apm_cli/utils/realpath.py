@@ -353,7 +353,7 @@ def resolve_root(path: Path) -> Path:
     memo = _memo(_ROOTS)
     if memo is None:
         return resolve_path(path)
-    key = (type(path), str(path))
+    key = (type(path), os.path.abspath(path))
     seen = _generation[0]
     hit = memo.get(key)
     if hit is not None and hit[0] == seen:
