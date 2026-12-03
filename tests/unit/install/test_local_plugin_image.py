@@ -133,3 +133,31 @@ def test_an_image_activated_elsewhere_is_not_reused(tmp_path: Path) -> None:
     moved = tmp_path / "moved"
     image.rename(moved)
     assert reuse_resolved_local_plugin(ctx, "probe", moved, tmp_path / "src") is None
+
+
+def _root_declared_plugin(root: Path) -> Path:
+    (root / ".claude-plugin").mkdir(parents=True)
+    (root / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "probe", "version": "1.0.0", "skills": ["./"]}), encoding="utf-8"
+    )
+    (root / "SKILL.md").write_text("---\nname: root\ndescription: d\n---\nBody\n", encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize("declared", ["root", "skills-dir"])
+def test_an_image_normalized_under_a_staging_name(tmp_path: Path, declared: str) -> None:
+    """Reuse only what normalization named independently of the staging directory."""
+    ctx = _ctx()
+    staged_root = tmp_path / "staging" / "2a78524dc8e8ad18"
+    staged = _root_declared_plugin(staged_root) if declared == "root" else _plugin(staged_root)
+    destination = tmp_path / "apm_modules" / "_local" / "probe"
+    record_resolved_local_plugin(
+        ctx, "probe", SimpleNamespace(marketplace_manifest=None), staged, destination
+    )
+    normalize_plugin_directory(staged, staged / ".claude-plugin" / "plugin.json")
+    destination.parent.mkdir(parents=True)
+    staged.rename(destination)
+    _validate(ctx, {"probe": SimpleNamespace(package=SimpleNamespace(package_path=destination))})
+    reused = reuse_resolved_local_plugin(ctx, "probe", destination, tmp_path / "src")
+    # A root-declared skill is named after the staging directory: normalize again.
+    assert (reused is None) is (declared == "root")
