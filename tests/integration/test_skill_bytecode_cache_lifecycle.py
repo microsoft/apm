@@ -42,6 +42,7 @@ class _World:
         (self.skill_source / "SKILL.md").write_bytes(_SKILL)
         (self.skill_source / "scripts").mkdir()
         (self.skill_source / "scripts" / "run.py").write_text("print('run')\n", "utf-8")
+        self.source_root = source.root
         self.consumer = factory.create(
             "consumer", targets=("copilot",), dependencies=({"path": str(source.root)},)
         )
@@ -58,6 +59,15 @@ class _World:
         )
         assert result.returncode == 0, result.stdout + result.stderr
         return result
+
+    def uninstall(self) -> CommandResult:
+        env = self.isolated.subprocess_env(overrides={"NO_COLOR": "1"})
+        return self.runner.run(
+            ("uninstall", "--verbose", str(self.source_root)),
+            cwd=self.consumer.root,
+            env=env,
+            scenario_id="5829-uninstall",
+        )
 
     def plant(self, root: Path, *relatives: str) -> None:
         for relative in relatives:
@@ -151,3 +161,40 @@ def test_a_cache_holding_another_file_is_kept_and_named_in_verbose_output(
     assert f"Kept the bytecode cache in {_DEPLOYED}" in output, output
     assert (world.deployed / "__pycache__" / "notes.txt").is_file()
     assert (world.deployed / _CACHES[0]).is_file()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX symlinks")
+@pytest.mark.parametrize("link", ["file", "directory"])
+def test_a_link_inside_a_cache_survives_install_and_uninstall(
+    tmp_path: Path, apm_binary_path: Path, link: str
+) -> None:
+    world = _World(tmp_path, apm_binary_path, "native")
+    world.install()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    world.plant(world.deployed, _CACHES[0])
+    if link == "file":
+        target = outside / "target.cpython-312.pyc"
+        target.write_bytes(b"\x00outside")
+        planted = world.deployed / "__pycache__" / "linked.cpython-312.pyc"
+    else:
+        target = outside / "dir"
+        world.plant(target, "inner.cpython-312.pyc")
+        planted = world.deployed / "__pycache__" / "linked"
+    planted.symlink_to(target)
+    before = sorted(p.name for p in outside.rglob("*"))
+
+    def assert_kept(output: str) -> None:
+        assert os.path.lexists(planted), output
+        assert planted.is_symlink() and planted.resolve() == target.resolve(), output
+        assert (world.deployed / _CACHES[0]).is_file(), output
+        assert sorted(p.name for p in outside.rglob("*")) == before, output
+        assert f"Kept the bytecode cache in {_DEPLOYED}" in output or _DEPLOYED in output, output
+
+    installed = world.install("--verbose")
+    assert_kept(" ".join((installed.stdout + installed.stderr).split()))
+    assert f"Kept the bytecode cache in {_DEPLOYED}" in " ".join(installed.stdout.split())
+
+    removed = world.uninstall()
+    output = " ".join((removed.stdout + removed.stderr).split())
+    assert_kept(output)

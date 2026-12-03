@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import errno
 import os
+import stat
 from pathlib import Path
 
 from apm_cli.integration import write_seam
@@ -27,7 +28,10 @@ def prune_python_bytecode_caches(root: Path) -> bool:
     Directories are listed once each to find caches; only a cache directory is
     walked, so a skill without one costs one listing per directory level.
     """
-    if root.is_symlink() or not root.is_dir():
+    try:  # one lstat: a link or a missing folder has no caches to prune
+        if not stat.S_ISDIR(os.lstat(root).st_mode):
+            return True
+    except FileNotFoundError:
         return True
     pruned = True
     for current, directories, _files in os.walk(root):
