@@ -310,3 +310,35 @@ def test_user_rows_under_a_root_variable_keep_their_kind(
     skill = _by_name(layer)[("skill", "demo")]
     assert skill.state == "ok"
     assert [location.path for location in skill.locations] == [str(claude_root / "skills" / "demo")]
+
+
+def test_user_rows_under_a_root_variable_outside_home_keep_their_kind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    claude_root = tmp_path / "elsewhere" / "claude"
+    digest = _write(claude_root, "skills/demo/SKILL.md", "skill\n")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_root))
+    apm_home = home / ".apm"
+    apm_home.mkdir(parents=True)
+    monkeypatch.setenv("APM_HOME", str(apm_home))
+    monkeypatch.setenv("HOME", str(home))
+    rows = [
+        _row("claude", "skills/demo", None),
+        _row("claude", "skills/demo/SKILL.md", digest),
+        _row("claude", "skills/../../escape.md", None),
+    ]
+    _lock(
+        apm_home,
+        [
+            row.replace("project-relative", "target-relative").replace("project\n", "user\n")
+            for row in rows
+        ],
+    )
+
+    layer = read_layer(ScopeContext(scope="user", deploy_root=home, lock_dir=apm_home))
+
+    skill = _by_name(layer)[("skill", "demo")]
+    assert skill.state == "ok"
+    assert skill.locations[0].path.endswith(os.path.join("claude", "skills", "demo"))
+    assert [cell.status for cell in layer.coverage if "escape" in cell.source] == ["unreadable"]
