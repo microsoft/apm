@@ -178,6 +178,16 @@ def test_user_scope_link_walk_reads_home_once_per_write(plugin_runs) -> None:
     assert repass_counts["calls"].get("path_home", 0) < 1000, repass_counts["calls"]
 
 
+def test_the_install_hint_walks_no_recorded_package(plugin_runs) -> None:
+    """#5838 slice 3d: finalize reads per-package instruction records, never walks apm_modules."""
+    result, counts, *_ = plugin_runs["plain"]
+    repass, repass_counts = plugin_runs["plain"][-1]
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    assert repass.returncode == 0, repass.stdout[-3000:] + repass.stderr[-3000:]
+    for calls in (counts["calls"], repass_counts["calls"]):
+        assert calls.get("_parsed_instructions", 0) == 0, calls
+
+
 @pytest.mark.parametrize("shape", _SHAPES)
 def test_reused_image_deploys_and_records_the_full_path_outcome(shape: str, plugin_runs) -> None:
     """Deployed bytes, receipts and lock rows are what the copy-and-validate path produced."""

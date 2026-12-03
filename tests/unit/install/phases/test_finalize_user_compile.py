@@ -112,7 +112,9 @@ class TestHintGlobalRootContext:
         ):
             _hint_global_root_context(ctx)
 
-        discover.assert_called_once_with(Path.home() / ".apm", include_scoped=True)
+        discover.assert_called_once()
+        assert discover.call_args.args == (Path.home() / ".apm",)
+        assert discover.call_args.kwargs["include_scoped"] is True
         assert "apm compile -g" in ctx.logger.info.call_args.args[0]
         assert "OpenCode" in ctx.logger.info.call_args.args[0]
 
