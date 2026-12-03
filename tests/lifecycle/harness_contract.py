@@ -865,3 +865,329 @@ def exemption_allowed(promise_id: str, baseline: Iterable[str], cells: Iterable[
     prefix = f"{promise_id}|"
     own = {cell for cell in cells if cell.startswith(prefix)}
     return bool(own) and own <= set(baseline)
+
+
+# -- apm list (HC-LIST-*, #5754) ------------------------------------------------
+#
+# One appended block: the per-harness promises of ``apm list`` (test plan
+# ``list-test-plan.md`` section 1.2, QL-signed with C1-C6). Every id stays
+# ``pending-witness`` until its witness in
+# ``tests/lifecycle/scenarios/test_list_conformance.py`` lands with a red at the
+# parent and a red under its mutation in ``tests/lifecycle/mutations/list.yaml``.
+# Reader promises read the per-harness reader record (#3616), keyed like
+# ``KNOWN_TARGETS``; a target without a record is UNKNOWN, never skipped.
+
+REGISTRY_READER = "registry:reader-record"
+_LIST_DOC = f"{_CLI}/list.md"
+_LIST_REPORT = "#5745 design report"
+
+
+def _reader_record(profile: Any) -> Any:
+    from apm_cli.lens.readers.records import READERS
+
+    record = READERS.get(profile.capability.name)
+    if record is None:
+        raise LookupError("no reader record for the target")
+    return record
+
+
+def _reader_sources(profile: Any, scope: str, kinds: frozenset[str]) -> tuple[Any, ...]:
+    return tuple(
+        source
+        for source in _reader_record(profile).sources
+        if source.scope == scope and source.kind in kinds
+    )
+
+
+# Reader-record fields (ruled: they join the field-coverage guard through
+# ``profile_fields``). A promise that reads a source claims the fields that
+# decide what the scan reads there; citations are classified below.
+_SOURCE_SCAN_FIELDS = tuple(
+    f"reader.sources.{name}"
+    for name in (
+        "scope",
+        "kind",
+        "path_template",
+        "format",
+        "keys",
+        "suffixes",
+        "depth",
+        "walk_up",
+        "anchor",
+        "trust_gate",
+        "tier",
+        "os",
+        "record_kind",
+        "exclude",
+        "root_owned",
+        "max_bytes",
+    )
+)
+_READER_SOURCE_FIELDS = (REGISTRY_READER, "reader.sources", *_SOURCE_SCAN_FIELDS)
+_SKILL_KINDS = frozenset({"skills"})
+_CONFIG_KINDS = frozenset({"settings", "mcp"})
+# Order rules name the item kind (singular), sources the directory kind.
+_ORDER_SKILL_KINDS = frozenset({"skill"})
+
+
+@predicate(*_READER_SOURCE_FIELDS)
+def reads_skills(profile: Any, scope: str) -> Result:
+    if _reader_sources(profile, scope, _SKILL_KINDS):
+        return _OK
+    return _na(f"the reader record documents no skills source at {scope} scope")
+
+
+@predicate(*_READER_SOURCE_FIELDS)
+def reads_config(profile: Any, scope: str) -> Result:
+    if _reader_sources(profile, scope, _CONFIG_KINDS):
+        return _OK
+    return _na(f"the reader record documents no settings or MCP file at {scope} scope")
+
+
+@predicate(
+    REGISTRY_READER, "reader.unobservable", "reader.unobservable.channel", "reader.unobservable.os"
+)
+def has_unobservable(profile: Any, scope: str) -> Result:
+    return _OK if _reader_record(profile).unobservable else _na("no unobservable channel")
+
+
+@predicate(
+    REGISTRY_READER,
+    "reader.order_rules",
+    "reader.order_rules.kind",
+    "reader.order_rules.rule",
+    "reader.order_rules.ranking",
+    "reader.order_rules.ties",
+)
+def orders_skills(profile: Any, scope: str) -> Result:
+    if any(rule.kind in _ORDER_SKILL_KINDS for rule in _reader_record(profile).order_rules):
+        return _OK
+    return _na("the reader record documents no skills ORDER rule")
+
+
+@predicate(
+    REGISTRY_READER,
+    "reader.sources",
+    "reader.sources.scope",
+    "reader.never_scan",
+    "reader.is_harness",
+    *_PRIMITIVE_FIELDS,
+)
+def undocumented_reader(profile: Any, scope: str) -> Result:
+    if any(source.scope == scope for source in _reader_record(profile).sources):
+        return _na(f"the reader record documents a source at {scope} scope")
+    return any_primitive(profile, scope)
+
+
+def _external_locators(profile: Any) -> bool:
+    return bool(profile.external_locator_encoder or profile.lockfile_uri_schemes)
+
+
+def file_located(inner: Predicate) -> Predicate:
+    """*inner*, for a target whose deployments are files; external locators are HC-LIST-16."""
+
+    @predicate("external_locator_encoder", "lockfile_uri_schemes", *inner.fields)  # type: ignore[attr-defined]
+    def check(profile: Any, scope: str) -> Result:
+        if _external_locators(profile):
+            return _na("deploys through an external locator (lockfile_uri_schemes): HC-LIST-16")
+        return inner(profile, scope)
+
+    return check
+
+
+@predicate("external_locator_encoder", "lockfile_uri_schemes", *_PRIMITIVE_FIELDS)
+def external_located(profile: Any, scope: str) -> Result:
+    if not _external_locators(profile):
+        return _na("deploys files only")
+    return any_primitive(profile, scope)
+
+
+LIST_PROMISES: tuple[Promise, ...] = (
+    Promise(
+        "HC-LIST-01",
+        "list",
+        "Every APM-deployed item for the target at the scope is listed once, as apm <package> with state ok, at the paths the ledger recorded.",
+        file_located(any_primitive),
+        f"{_LIST_DOC}; {_LIST_REPORT} 3.1, 3.6",
+        "json_equal @apm_locations == ledger records; @items states ok; snapshot delta empty",
+    ),
+    Promise(
+        "HC-LIST-02",
+        "list",
+        "State follows the edit: an edited recorded file is modified, a deleted one missing, an extra file in an APM folder modified, and move-aside plus install ok again.",
+        file_located(any_primitive),
+        f"{_LIST_DOC}; {_LIST_REPORT} 2.3, 3.6",
+        "json_equal @items per transition-table step",
+    ),
+    Promise(
+        "HC-LIST-03",
+        "list",
+        "Each location names the target among its harnesses iff the target's reader record lists that path; a path shared by several targets is one location.",
+        reads_skills,
+        f"{_LIST_DOC}; {_LIST_REPORT} 3.1, 3.2, 3.7",
+        "json_equal @harnesses == reader-record projection; one location per physical path",
+    ),
+    Promise(
+        "HC-LIST-03.targets",
+        "list",
+        "Each APM location names the targets the ledger recorded for it, kept separate from its harnesses.",
+        file_located(any_primitive),
+        f"{_LIST_DOC}; {_LIST_REPORT} 9.1",
+        "json_equal @targets == ledger targets per path",
+    ),
+    Promise(
+        "HC-LIST-04",
+        "list",
+        "A skill placed by hand in each documented reader path of the target is listed as unrecorded and found, and never claimed by APM.",
+        reads_skills,
+        f"{_LIST_DOC}; {_LIST_REPORT} 3.2",
+        "json_equal @foreign_locations layer unrecorded, owner none, state found; lock unchanged",
+    ),
+    Promise(
+        "HC-LIST-05",
+        "list",
+        "A documented settings or MCP file that is absent is coverage absent; a malformed one is unreadable with one [!] line, and every other row is still listed.",
+        reads_config,
+        f"{_LIST_DOC}; {_LIST_REPORT} 3.4",
+        "json_equal @coverage status; rows_equal stderr exact line; other rows equal the control world",
+    ),
+    Promise(
+        "HC-LIST-06",
+        "list",
+        "An APM-installed MCP server is listed with its path, entry and content_check entry-fingerprint, and no command, argument, env, header or URL-path value appears at any verbosity.",
+        mcp_adapter,
+        f"{_LIST_DOC}; {_LIST_REPORT} 3.6",
+        "json_equal location entry and content_check; canaries absent from stdout, stderr and JSON",
+    ),
+    Promise(
+        "HC-LIST-07",
+        "list -g",
+        "apm list -g lists the target's user-scope items under its user root, honours the root variable when declared, and shows no project item.",
+        file_located(any_primitive),
+        f"{_LIST_DOC}; {_LIST_REPORT} 2.2; HC-USER-01",
+        "json_equal @apm_locations all under the resolved user root; no project path",
+        scopes=(USER,),
+        scope_source=f"{_LIST_DOC}: -g reads user and system scope only ({_LIST_REPORT} 2.2)",
+    ),
+    Promise(
+        "HC-LIST-08",
+        "list -t",
+        "apm list -t <target> shows exactly the items at locations the target writes or reads, and no other target's root.",
+        file_located(any_primitive),
+        f"{_LIST_DOC}; {_LIST_REPORT} 2.1",
+        "json_equal @locations == the target's projection; other roots untouched",
+    ),
+    Promise(
+        "HC-LIST-09",
+        "list",
+        "The not-visible line and not_visible[] name exactly the reader record's unobservable channels for the detected harnesses on the running OS.",
+        has_unobservable,
+        f"{_LIST_DOC}; {_LIST_REPORT} 3.4",
+        "json_equal @not_visible == registry projection for the OS; rows_equal footer last line exact",
+    ),
+    Promise(
+        "HC-LIST-10",
+        "list -t",
+        "Under a single -t, same-name copies get ORDER from the target's dated rule; with no rule, a tie or an unreadable tier ORDER is unknown, and order_rank is set only where the rule ranks the copies.",
+        orders_skills,
+        f"{_LIST_DOC}; {_LIST_REPORT} 3.2",
+        "json_equal @order per copy vs the rule fixture",
+    ),
+    Promise(
+        "HC-LIST-11",
+        "list",
+        "A plugin APM activated natively is listed as a plugin row whose configured state comes from the settings file it names; components are counted only when the plugin root enumerates them.",
+        plugin_route,
+        f"{_LIST_DOC}; {_LIST_REPORT} 3.1",
+        "json_equal configured and evidence_source of the plugin location",
+        status=PENDING_WITNESS,
+    ),
+    Promise(
+        "HC-LIST-12",
+        "list",
+        "Items a personal profile deployed are listed as personal:<name> from the per-checkout receipts, and profiles.yml is never opened by list.",
+        has_primitive("skills"),
+        f"{_LIST_DOC}; {_LIST_REPORT} 3.2; #5745 promises 7-12",
+        "json_equal source profile; audit hook records no open of profiles.yml",
+        status=PENDING_WITNESS,
+    ),
+    Promise(
+        "HC-LIST-13",
+        "list",
+        "On a fresh clone with the lock and ledger committed and no deployed file, every APM item is listed as missing with its recorded targets, and nothing is fetched.",
+        file_located(any_primitive),
+        f"{_LIST_DOC}; {_LIST_REPORT} 4 S3",
+        "json_equal @items all missing; zero egress; snapshot delta empty",
+    ),
+    Promise(
+        "HC-LIST-14",
+        "install, list",
+        "After the target is removed from the project's targets and install runs, list shows no APM location for the target.",
+        file_located(any_primitive),
+        f"{_LIST_DOC}; HC-TARGETCHANGE-01",
+        "json_equal @apm_locations has none under the target's roots; other targets unchanged",
+    ),
+    Promise(
+        "HC-LIST-15",
+        "list",
+        "A target whose reader record documents no source at the scope still has its APM items listed from the ledger with no harness, is named once as not read, and nothing APM did not record is listed from its roots.",
+        file_located(undocumented_reader),
+        f"{_LIST_DOC}; {_LIST_REPORT} 3.4, 3.7",
+        "json_equal @apm_locations == ledger; @harnesses empty; rows_equal footer exact Not read clause",
+    ),
+)
+
+LIST_PROMISES = (
+    *LIST_PROMISES,
+    Promise(
+        "HC-LIST-16",
+        "list",
+        "An item APM deployed through an external locator is listed once from the ledger, with the locator as its location and its recorded target, and nothing outside the ledger is read for it.",
+        external_located,
+        f"{_LIST_DOC}; {_LIST_REPORT} 3.7 (copilot-app, copilot-cowork rows)",
+        "json_equal locations == ledger locators; no store opened",
+        status=PENDING_WITNESS,
+    ),
+)
+
+PROMISES = PROMISES + LIST_PROMISES
+
+
+_READER_CLASSES: Mapping[str, str] = {
+    "reader": "ReaderRecord",
+    "reader.sources": "ReaderSource",
+    "reader.order_rules": "OrderRule",
+    "reader.unobservable": "Unobservable",
+}
+
+
+def reader_fields() -> frozenset[str]:
+    """Every reader-record field, prefixed like the record path a predicate reads."""
+    from apm_cli.lens.readers import records
+
+    return frozenset(
+        f"{prefix}.{field.name}"
+        for prefix, name in _READER_CLASSES.items()
+        for field in dataclasses.fields(getattr(records, name))
+    )
+
+
+_registry_profile_fields = profile_fields
+
+
+def profile_fields(registry: Mapping[str, Any] | None = None) -> frozenset[str]:
+    """Every TargetProfile and capability field, plus every reader-record field."""
+    return _registry_profile_fields(registry) | reader_fields()
+
+
+IRRELEVANT_FIELDS = {
+    **IRRELEVANT_FIELDS,
+    "reader.target": "identity: the registry key the record joins on",
+    "reader.doc_checked": "citation date",
+    "reader.sources.doc_url": "citation",
+    "reader.sources.doc_checked": "citation date",
+    "reader.order_rules.doc_url": "citation (rule_url in the JSON)",
+    "reader.order_rules.doc_checked": "citation date",
+    "reader.order_rules.text": "display: the rule sentence in -v",
+    "reader.unobservable.doc_url": "citation (doc_url in the JSON)",
+}

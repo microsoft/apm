@@ -370,9 +370,9 @@ Available scripts in apm.yml: <list>
 
 Cause: `apm run <name>` could not match `<name>` to a script in `apm.yml`, an auto-discovered prompt file, or an installable virtual package.
 
-Fix: check the available scripts list printed under the error, or run `apm list` (the error's next step) to see each script and its command. The error also lists where APM looks for prompts. To install a remote prompt, use `apm install <owner>/<repo>/path/to/prompt.prompt.md`.
+Fix: check the available scripts list printed under the error, or run `apm run --list` (the error's next step) to see each script and its command. The error also lists where APM looks for prompts. To install a remote prompt, use `apm install <owner>/<repo>/path/to/prompt.prompt.md`.
 
-See also: [`apm run` reference](../../reference/cli/run/), [`apm list` reference](../../reference/cli/list/)
+See also: [`apm run` reference](../../reference/cli/run/)
 
 ### `No such command '<x>'`
 
