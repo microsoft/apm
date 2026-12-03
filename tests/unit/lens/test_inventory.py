@@ -345,3 +345,34 @@ def test_a_recorded_mcp_runtime_counts_as_detected() -> None:
     detected = detect({"scopes": []}, [ApmLayer(scope="user", mcp=(claim,))], readers)
 
     assert detected == ("opencode",)
+
+
+def test_a_yaml_config_entry_is_checked_by_fingerprint(tmp_path: Path) -> None:
+    from apm_cli.install.mcp.ownership import mcp_native_hash
+    from apm_cli.lens.apm_layers import McpClaim
+
+    entry = {"command": "gh-mcp", "args": ["x"]}
+    config = tmp_path / "config.yaml"
+    config.write_text("mcp_servers:\n  github:\n    command: gh-mcp\n    args: [x]\n", "utf-8")
+    observation = replace(
+        _mcp_obs(str(config), "github"),
+        scope="user",
+        locations=(
+            replace(
+                _mcp_obs(str(config), "github").locations[0],
+                entry="mcp_servers.github",
+                harnesses=(HarnessRef(harness="hermes", detected=True),),
+            ),
+        ),
+    )
+    claim = McpClaim(
+        name="github",
+        runtime="hermes",
+        source=Source(layer="apm-user", owner="you", tier="knows"),
+        fingerprint=mcp_native_hash(entry),
+        evidence_source="apm.lock.yaml",
+    )
+
+    (item,) = join([ApmLayer(scope="user", lock="read", mcp=(claim,))], NativeScan((observation,)))
+
+    assert (item.state, item.locations[0].evidence.content) == ("ok", "matches")

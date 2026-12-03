@@ -252,12 +252,17 @@ class _EntryReader:
         except OSError:
             return None
         try:
+            text = data.decode("utf-8")
             if path.endswith(".toml"):
                 import tomllib
 
-                return tomllib.loads(data.decode("utf-8"))
-            return json.loads(data.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
+                return tomllib.loads(text)
+            if path.endswith((".yaml", ".yml")):
+                from ..utils.yaml_io import load_yaml_str
+
+                return load_yaml_str(text)
+            return json.loads(text)
+        except Exception:  # an unparseable config is unverifiable, never a crash
             return None
 
     def content(self, path: str, entry: str | None, name: str, fingerprint: str | None):
