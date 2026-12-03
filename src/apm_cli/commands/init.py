@@ -194,6 +194,7 @@ def init(
         project_name=project_name,
         yes=yes,
         target_flag=target_flag,
+        name=name,
         description=description,
         version=version,
         author=author,
@@ -232,6 +233,7 @@ def _refuse_removed_init_flags(
     project_name: str | None = None,
     yes: bool = False,
     target_flag: str | list[str] | None = None,
+    name: str | None = None,
     description: str | None = None,
     version: str | None = None,
     author: str | None = None,
@@ -261,6 +263,7 @@ def _refuse_removed_init_flags(
             targets = target_flag if isinstance(target_flag, str) else ",".join(target_flag)
             args += ["--target", targets]
         for option, value in (
+            ("--name", name),
             ("--version", version),
             ("--author", author),
             ("--description", description),
