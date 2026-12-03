@@ -50,8 +50,14 @@ _SUBSTRING_CALLS = frozenset({"find", "index", "count", "startswith", "endswith"
 
 
 def _is_output(node: ast.AST) -> bool:
-    """``x.stdout`` / ``x.stderr`` / ``x.output``, also behind ``.lower()`` and similar calls."""
+    """``x.stdout`` / ``x.stderr`` / ``x.output``, also behind ``.lower()`` and similar calls.
+
+    ``.splitlines()`` yields whole lines, so ``line in x.stdout.splitlines()`` is an
+    exact full-line comparison (S137 item 1), not a substring test.
+    """
     while isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        if node.func.attr == "splitlines":
+            return False
         node = node.func.value
     return isinstance(node, ast.Attribute) and node.attr in _OUTPUT_ATTRS
 
@@ -113,8 +119,16 @@ def test_the_static_guard_is_red_on_a_planted_pattern_oracle(planted: str) -> No
     assert oracle_violations(planted, "planted.py"), planted
 
 
-def test_the_static_guard_allows_absence_checks() -> None:
-    assert oracle_violations("assert canary not in result.stdout\n", "ok.py") == []
+@pytest.mark.parametrize(
+    "allowed",
+    [
+        "assert canary not in result.stdout\n",
+        "assert '[!] exact line' in result.stdout.splitlines()\n",
+        "assert '[i] one' in result.stderr.lower().splitlines()\n",
+    ],
+)
+def test_the_static_guard_allows_absence_and_exact_line_checks(allowed: str) -> None:
+    assert oracle_violations(allowed, "ok.py") == []
 
 
 @pytest.mark.parametrize("module", ["tests/lifecycle/list_oracle.py", _WITNESS_MODULE])
@@ -154,12 +168,13 @@ source, clone = sys.argv[1:3]
 profile = targets.KNOWN_TARGETS[source]
 capability = dataclasses.replace(profile.capability, name=clone)
 targets.KNOWN_TARGETS[clone] = dataclasses.replace(profile, capability=capability)
-try:
+import pathlib
+import apm_cli
+# Absent before the readers land; once the module exists, an import error fails loud.
+if (pathlib.Path(apm_cli.__file__).parent / "lens" / "readers" / "records.py").is_file():
     from apm_cli.lens.readers import records
-    if source in records.READERS:
-        records.READERS = types.MappingProxyType({**records.READERS, clone: records.READERS[source]})
-except ImportError:
-    pass
+    assert source in records.READERS, f"no reader record for {source}"
+    records.READERS = types.MappingProxyType({**records.READERS, clone: records.READERS[source]})
 """
 
 _CELLS = _REGISTER_CLONE + textwrap.dedent(
