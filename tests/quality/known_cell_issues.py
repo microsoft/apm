@@ -36,6 +36,10 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tests.lifecycle.harness_ratchet import Ratchet
 
 ROOT = Path(__file__).parents[2]
 SNAPSHOT_PATH = Path(__file__).with_name("known_cell_issue_states.json")
@@ -168,9 +172,7 @@ def _known_cells() -> dict[str, str]:
     cells.update(forward_law_cells())
     from tests.lifecycle.harness_ratchet import load_ratchet
 
-    harness = load_ratchet()
-    for section in (harness.known_failing, harness.required_known_failing):
-        cells.update({f"harness:{key}": tracking for key, tracking in section.items()})
+    cells.update(harness_cells(load_ratchet()))
     return dict(sorted(cells.items()))
 
 
@@ -184,6 +186,15 @@ def forward_law_cells() -> dict[str, str]:
 
     rows = read_ledger(ROOT)["property_catalog"]
     return {f"law:{row['id']}": str(row["forward"]) for row in rows if "forward" in row}
+
+
+def harness_cells(harness: Ratchet) -> dict[str, str]:
+    """``{"harness:<cell>": "#<issue>"}`` for the strict known cells of a harness ratchet."""
+    return {
+        f"harness:{key}": tracking
+        for section in (harness.known_failing, harness.required_known_failing)
+        for key, tracking in section.items()
+    }
 
 
 def cited_issues(cells: dict[str, str] | None = None) -> list[int]:
