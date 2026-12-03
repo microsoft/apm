@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import functools
 import logging
+import os
 import posixpath
+import stat
 from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -111,15 +113,52 @@ def converged_skill_alias(claim: str, *, user_scope: bool) -> str | None:
     return None if split is None else f"{split[0]}/{split[1]}"
 
 
+_WINDOWS_JUNCTION = 0xA0000003
+
+
+def linked_below(scope_root: Path, path: Path) -> bool:
+    """Whether a component of *path* below *scope_root* is a link or junction (#5830).
+
+    Strict at both scopes: a link the user owns counts too, because a legacy
+    retirement never deletes through a link APM did not create. One ``lstat``
+    per component; the walk stops at the first missing one. A path outside
+    *scope_root*, or an unreadable component, counts as linked (fail closed).
+    """
+    try:
+        parts = path.relative_to(scope_root).parts
+    except ValueError:
+        return True
+    current = scope_root
+    for part in parts:
+        if part in {"", ".", ".."}:
+            return True
+        current = current / part
+        try:
+            info = os.lstat(current)
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) == _WINDOWS_JUNCTION:
+            return True
+    return False
+
+
 def proves_untracked_skill_member(evidence, claim: str, physical: Path) -> bool:
     """Whether the locked render proves a skill member no lock path names (#5830).
 
     An APM <= 0.11 lockfile recorded each skill as its directory only. Such a
     member is user content unless its bytes equal what the locked package
-    renders at the member's own path or at its converged-layout alias.
+    renders at the member's own path or at its converged-layout alias, and
+    no component below the scope root (project root or HOME) is a link.
     """
     from apm_cli.integration.cleanup import AUTHORIZED
 
+    if "://" in claim or Path(claim).is_absolute():
+        return False
+    # Never through a link APM did not create, at either scope (#5830).
+    if linked_below(physical.parents[len(Path(claim).parts) - 1], physical):
+        return False
     alias = converged_skill_alias(claim, user_scope=evidence.user_scope)
     return evidence.render_verdict(claim, physical, rendered_as=alias) == AUTHORIZED
 

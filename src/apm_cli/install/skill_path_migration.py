@@ -45,12 +45,15 @@ from apm_cli.core.remediation import (
     SKILL_PATH_MIGRATION_LEGACY,
     either_sentence,
 )
-from apm_cli.integration.skill_layout import legacy_skill_roots, legacy_skill_split
+from apm_cli.integration.skill_layout import (
+    legacy_skill_roots,
+    legacy_skill_split,
+    linked_below,
+)
 from apm_cli.integration.write_seam import record_after_write, record_before_write
 from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
-    has_symlink_component,
     safe_rmtree,
     validate_path_segments,
 )
@@ -160,6 +163,23 @@ def detect_legacy_skill_deployments(
             )
 
     return plans
+
+
+def _reported_messages(diagnostics: Any) -> tuple[str, ...]:
+    """Messages this install already reported, so a kept folder is named once."""
+    if diagnostics is None:
+        return ()
+    groups = diagnostics.by_category().values()
+    return tuple(item.message for items in groups for item in items)
+
+
+def _legacy_folder(path: str, roots: Iterable[tuple[str, str]]) -> str:
+    """Return ``<legacy root>/<name>`` for a legacy path (a skill folder or a member)."""
+    split = legacy_skill_split(path, roots)
+    if split is None:
+        return path.rstrip("/")
+    value = path.replace("\\", "/").rstrip("/")
+    return value[: len(value) - len(split[1])] + split[1].split("/", 1)[0]
 
 
 def detect_unrecorded_legacy_skill_dirs(
@@ -413,12 +433,10 @@ def run_skill_path_migration(ctx: Any) -> None:
     kept = getattr(ctx, "parked_native_kept_values", frozenset())
     user_scope = is_user_scope(getattr(ctx, "scope", None))
     roots = legacy_skill_roots(user_scope=user_scope)
-    # A recorded legacy directory still on disk is stale for the cleanup phase,
-    # which already removed or kept it member by member: never decide it twice.
-    recorded_plans = [
+    detected = [
         plan
         for plan in detect_legacy_skill_deployments(ctx.existing_lockfile, ctx.project_root, roots)
-        if plan.src_path not in kept and not (ctx.project_root / plan.src_path).is_dir()
+        if plan.src_path not in kept
     ]
     # Legacy copies an older install left without a lockfile row (#5830).
     unrecorded = detect_unrecorded_legacy_skill_dirs(
@@ -432,16 +450,22 @@ def run_skill_path_migration(ctx: Any) -> None:
         ),
     )
     unrecorded = [plan for plan in unrecorded if plan.src_path not in kept]
-    if not user_scope:
-        # A project folder reached through a link (at most 3 lstat calls each) stays.
-        linked = {
-            plan.src_path
-            for plan in unrecorded
-            if has_symlink_component(ctx.project_root, ctx.project_root / plan.src_path)
-        }
-        for path in sorted(linked):
-            _warn_kept(path, LINKED_REASON)
-        unrecorded = [plan for plan in unrecorded if plan.src_path not in linked]
+    # Never through a link APM did not create, at either scope (#5830): at most
+    # one lstat per path component below the scope root, per candidate folder.
+    linked: set[str] = set()
+    reported = _reported_messages(getattr(ctx, "diagnostics", None))
+    for plan in (*detected, *unrecorded):
+        folder = _legacy_folder(plan.src_path, roots)
+        if folder not in linked and linked_below(ctx.project_root, ctx.project_root / folder):
+            linked.add(folder)
+            # The cleanup phase may already have named a recorded folder it kept.
+            if not any(folder in message for message in reported):
+                _warn_kept(folder, LINKED_REASON)
+    detected = [p for p in detected if _legacy_folder(p.src_path, roots) not in linked]
+    unrecorded = [p for p in unrecorded if _legacy_folder(p.src_path, roots) not in linked]
+    # A recorded legacy directory still on disk is stale for the cleanup phase,
+    # which already removed or kept it member by member: never decide it twice.
+    recorded_plans = [p for p in detected if not (ctx.project_root / p.src_path).is_dir()]
     plans = recorded_plans + unrecorded
     if not plans:
         return

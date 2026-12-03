@@ -569,21 +569,32 @@ class TestUnrecordedLegacySweep:
         names = tuple(f"skill-{i}" for i in range(50))
         deployed = {"pkg-a": [f".agents/skills/{n}/SKILL.md" for n in names]}
         calls: list[str] = []
-        real_scandir = migration.os.scandir
+        stats: list[str] = []
+        real_os = migration.os
 
-        def counting_scandir(path, *args, **kwargs):
-            calls.append(str(path))
-            return real_scandir(path, *args, **kwargs)
+        class _CountingOs:
+            """The module's ``os`` with scandir and stat calls counted (never the global one)."""
 
-        def no_stat(*_args, **_kwargs):
-            raise AssertionError("the sweep must not stat per name")
+            def __getattr__(self, name: str):
+                return getattr(real_os, name)
 
-        monkeypatch.setattr(migration.os, "scandir", counting_scandir)
-        monkeypatch.setattr(migration.os, "lstat", no_stat)
-        monkeypatch.setattr(migration.os, "stat", no_stat)
+            def scandir(self, path, *args, **kwargs):
+                calls.append(str(path))
+                return real_os.scandir(path, *args, **kwargs)
+
+            def lstat(self, path, *args, **kwargs):
+                stats.append(str(path))
+                return real_os.lstat(path, *args, **kwargs)
+
+            def stat(self, path, *args, **kwargs):
+                stats.append(str(path))
+                return real_os.stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(migration, "os", _CountingOs())
         roots = legacy_skill_roots(user_scope=False)
         assert migration.detect_unrecorded_legacy_skill_dirs(tmp_path, roots, deployed, []) == []
         assert len(calls) == len(roots)
+        assert stats == []
         (tmp_path / ".cursor" / "skills" / "skill-3").mkdir(parents=True)
         (tmp_path / ".cursor" / "skills" / "unrelated").mkdir()
         (tmp_path / ".cursor" / "skills" / "skill-4").symlink_to(tmp_path, target_is_directory=True)
@@ -645,3 +656,21 @@ class TestUnrecordedLegacySweep:
         assert "could not remove it (Permission denied)" in text
         assert migration.LINKED_REASON not in text
         assert text.isascii(), text
+
+
+class TestLinkedBelow:
+    """#5830: retirement never deletes through a link, at either scope."""
+
+    def test_a_link_the_user_owns_counts(self, tmp_path: Path) -> None:
+        from apm_cli.integration.skill_layout import linked_below
+
+        home = tmp_path / "home"
+        dotfiles = home / "dotfiles" / "skills"
+        (dotfiles / "alpha").mkdir(parents=True)
+        (home / ".copilot").mkdir()
+        (home / ".copilot" / "skills").symlink_to(dotfiles, target_is_directory=True)
+        (home / ".cursor" / "skills" / "alpha").mkdir(parents=True)
+        assert linked_below(home, home / ".copilot" / "skills" / "alpha")
+        assert not linked_below(home, home / ".cursor" / "skills" / "alpha")
+        assert not linked_below(home, home / ".gemini" / "skills" / "alpha")  # missing
+        assert linked_below(home, tmp_path / "elsewhere" / "alpha")  # outside the root
