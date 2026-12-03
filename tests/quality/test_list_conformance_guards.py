@@ -52,14 +52,43 @@ _SUBSTRING_CALLS = frozenset({"find", "index", "count", "startswith", "endswith"
 def _is_output(node: ast.AST) -> bool:
     """``x.stdout`` / ``x.stderr`` / ``x.output``, also behind ``.lower()`` and similar calls.
 
-    ``.splitlines()`` yields whole lines, so ``line in x.stdout.splitlines()`` is an
-    exact full-line comparison (S137 item 1), not a substring test.
+    ``x.stdout.splitlines()`` yields the exact lines, so ``line in`` it is a full-line
+    comparison (S137 item 1). That holds only on the raw stream, optionally after the
+    CRLF normalization ``.replace("\\r\\n", "\\n")``; any other transform (case
+    folding, stripping) before ``.splitlines()`` stays a red.
     """
+    if _is_exact_lines(node):
+        return False
     while isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-        if node.func.attr == "splitlines":
-            return False
         node = node.func.value
     return isinstance(node, ast.Attribute) and node.attr in _OUTPUT_ATTRS
+
+
+def _is_stream(node: ast.AST) -> bool:
+    return isinstance(node, ast.Attribute) and node.attr in _OUTPUT_ATTRS
+
+
+def _is_crlf_normalized(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "replace"
+        and [ast.literal_eval(arg) for arg in node.args if isinstance(arg, ast.Constant)]
+        == ["\r\n", "\n"]
+        and _is_stream(node.func.value)
+    )
+
+
+def _is_exact_lines(node: ast.AST) -> bool:
+    """``<stream>.splitlines()``, or after the CRLF normalization only."""
+    if not (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "splitlines"
+    ):
+        return False
+    inner = node.func.value
+    return _is_stream(inner) or _is_crlf_normalized(inner)
 
 
 def oracle_violations(source: str, name: str) -> list[str]:
@@ -113,6 +142,9 @@ def test_list_witnesses_use_structured_oracles_only() -> None:
         "assert 'ok' in result.stdout\n",
         "assert 'ok' in result.stderr.lower()\n",
         "assert result.output.count('ok') == 1\n",
+        "assert '[i] one' in result.stderr.lower().splitlines()\n",
+        "assert '[i] one' in result.stdout.strip().splitlines()\n",
+        "assert '[i] one' in result.stdout.replace('x', 'y').splitlines()\n",
     ],
 )
 def test_the_static_guard_is_red_on_a_planted_pattern_oracle(planted: str) -> None:
@@ -124,7 +156,7 @@ def test_the_static_guard_is_red_on_a_planted_pattern_oracle(planted: str) -> No
     [
         "assert canary not in result.stdout\n",
         "assert '[!] exact line' in result.stdout.splitlines()\n",
-        "assert '[i] one' in result.stderr.lower().splitlines()\n",
+        "assert '[i] one' in result.stderr.replace('\\r\\n', '\\n').splitlines()\n",
     ],
 )
 def test_the_static_guard_allows_absence_and_exact_line_checks(allowed: str) -> None:
