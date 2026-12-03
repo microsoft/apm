@@ -73,8 +73,21 @@ def _record_path(store: DeployStore, key: str) -> Path:
         json.dumps({"v": 1, "kind": "instructions", "instructions": [["x", True, 1]]}).encode(),
         json.dumps({"v": 2, "kind": "instructions", "instructions": []}).encode(),
         json.dumps({"v": 1, "files": {}, "ascii_only": True}).encode(),
+        json.dumps({"v": 1, "kind": "instructions", "instructions": [["x", 1]]}).encode(),
+        json.dumps(
+            {"v": 1, "kind": "instructions", "instructions": [["x", False]] * 10_001}
+        ).encode(),
     ],
-    ids=["garbage", "flag-str", "name-int", "triple", "version", "render-shape"],
+    ids=[
+        "garbage",
+        "flag-str",
+        "name-int",
+        "triple",
+        "version",
+        "render-shape",
+        "flag-int",
+        "oversize",
+    ],
 )
 def test_a_malformed_record_is_a_miss(tmp_path: Path, body: bytes) -> None:
     """Any other shape or type is ignored, so finalize walks that package."""

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -48,6 +49,12 @@ _PRESENCE_WORLDS = {
         ("o/p/.apm/instructions/g.instructions.md", None),
         ("o/p/.git/HEAD", None),
     ],
+    "linked-instruction-dir": [("o/p/.apm/instructions", "LINK")],
+    "node-modules-under-package": [
+        ("o/p/.apm/instructions/s.instructions.md", "**/*.py"),
+        ("o/p/node_modules/q/.apm/instructions/g.instructions.md", None),
+    ],
+    "node-modules-owner": [("node_modules/q/.apm/instructions/g.instructions.md", None)],
     "unparseable-then-global": [
         ("a/p/.apm/instructions/x.instructions.md", "BROKEN"),
         ("b/p/.apm/instructions/x.instructions.md", None),
@@ -63,6 +70,15 @@ def _write_world(tmp_path: Path, world: str) -> list[Path]:
         path.parent.mkdir(parents=True, exist_ok=True)
         if rel.endswith("/.git/HEAD"):
             path.write_text("ref\n", encoding="utf-8")
+        elif apply_to == "LINK":
+            if os.name == "nt":
+                pytest.skip("POSIX directory symlinks")
+            outside = tmp_path / "outside"
+            (outside / "g.instructions.md").parent.mkdir(parents=True, exist_ok=True)
+            (outside / "g.instructions.md").write_text(
+                "---\ndescription: d\n---\nBody\n", encoding="utf-8"
+            )
+            path.symlink_to(outside, target_is_directory=True)
         elif apply_to == "BROKEN":
             path.write_text("---\n: [unclosed\n---\nBody\n", encoding="utf-8")
         else:
@@ -79,7 +95,7 @@ def _write_world(tmp_path: Path, world: str) -> list[Path]:
 @pytest.mark.parametrize("include_scoped", [False, True])
 @pytest.mark.parametrize("world", sorted(_PRESENCE_WORLDS))
 def test_instruction_presence_agrees_with_global_discovery(
-    tmp_path: Path, world: str, include_scoped: bool, records: str
+    tmp_path: Path, world: str, include_scoped: bool, records: str, monkeypatch
 ) -> None:
     """#5838 slices 3c/3d: the install hint's check answers as the full discovery would,
     walking, from per-package records, or with a record missing."""
@@ -91,10 +107,20 @@ def test_instruction_presence_agrees_with_global_discovery(
     if records == "first-missing" and roots:
         lists.pop(str(roots[0]))
     lookup = None if records == "walk" else lists.get
+    listed: list[str] = []
+    real_scandir = os.scandir
+
+    def scandir(path):
+        listed.append(os.fspath(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
     assert (
         global_instruction_presence(tmp_path, include_scoped=include_scoped, package_lists=lookup)
         == expected
     )
+    entered = [p for p in listed if set(Path(p).parts) & {"node_modules", ".git", "outside"}]
+    assert entered == []  # discovery never enters these; neither does the hint
 
 
 @pytest.mark.parametrize("records", ["walk", "all"])
