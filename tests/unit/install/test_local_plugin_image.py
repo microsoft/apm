@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,6 +17,13 @@ from apm_cli.install.local_plugin_image import (
 from apm_cli.models.validation import PackageType
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-PERF-count-budgets")]
+_POSIX = pytest.mark.skipif(os.name == "nt", reason="POSIX links, FIFOs and hardlinks")
+
+
+@pytest.fixture(autouse=True)
+def _private_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Build stamps live in the APM cache: keep each test's cache private."""
+    monkeypatch.setenv("APM_CACHE_DIR", str(tmp_path / "apm-cache"))
 
 
 def _plugin(root: Path) -> Path:
@@ -142,7 +150,7 @@ def _sealed_world(tmp_path: Path) -> tuple[Path, Path, Path, str]:
     """A source plugin, its normalized image under ``apm_modules`` and its lock hash."""
     import shutil
 
-    from apm_cli.install.local_plugin_image import BUILD_STAMP, build_stamp
+    from apm_cli.install.local_plugin_image import stamp_normalized_image
     from apm_cli.install.source_helpers import package_digests
 
     source = _plugin(tmp_path / "src" / "probe")
@@ -152,7 +160,7 @@ def _sealed_world(tmp_path: Path) -> tuple[Path, Path, Path, str]:
     image = modules / "_local" / "probe"
     shutil.copytree(source, image)
     normalize_plugin_directory(image, image / ".claude-plugin" / "plugin.json")
-    (image / BUILD_STAMP).write_bytes(build_stamp())
+    stamp_normalized_image(image)
     digests = package_digests(_ctx(), source)
     return source, image, modules, digests.legacy or digests.framed
 
@@ -216,10 +224,10 @@ def _hardlink(image: Path) -> None:
 
 
 def _link_without_stamp(image: Path) -> None:
-    from apm_cli.install.local_plugin_image import BUILD_STAMP
+    from apm_cli.install.local_plugin_image import forget_normalized_image
 
     _link(image)
-    (image / BUILD_STAMP).unlink()
+    forget_normalized_image(image)
 
 
 def _linked_root(image: Path) -> None:
@@ -233,18 +241,18 @@ def _linked_root(image: Path) -> None:
 @pytest.mark.parametrize(
     "tamper",
     [
-        _link,
-        _fifo,
+        pytest.param(_link, marks=_POSIX),
+        pytest.param(_fifo, marks=_POSIX),
         _extra_raw,
         _extra_apm,
         _tampered_apm,
         _tampered_manifest,
         _tampered_receipt,
-        _hardlink,
-        _link_without_stamp,
-        _linked_root,
+        pytest.param(_hardlink, marks=_POSIX),
+        pytest.param(_link_without_stamp, marks=_POSIX),
+        pytest.param(_linked_root, marks=_POSIX),
     ],
-    ids=lambda f: f.__name__.strip("_"),
+    ids=lambda f: getattr(f, "__name__", str(f)).strip("_"),
 )
 def test_an_image_that_is_not_the_sources_normalization_differs(tmp_path: Path, tamper) -> None:
     """A forged build stamp does not help: integrity rests on the source and synthesis."""
@@ -256,10 +264,10 @@ def test_an_image_that_is_not_the_sources_normalization_differs(tmp_path: Path, 
 
 
 def test_another_build_of_the_same_version_does_not_reuse(tmp_path: Path) -> None:
-    from apm_cli.install.local_plugin_image import BUILD_STAMP, STALE_BUILD
+    from apm_cli.install.local_plugin_image import STALE_BUILD, _stamp_path
 
     source, image, modules, locked = _sealed_world(tmp_path)
-    (image / BUILD_STAMP).write_bytes(b"another-dev-build\n")
+    _stamp_path(image).write_bytes(b"another-dev-build\n")
     assert _verify(source, image, modules, locked) == (None, STALE_BUILD)
 
 
@@ -277,6 +285,19 @@ def test_a_plugin_with_other_components_takes_the_full_path(tmp_path: Path) -> N
 
     source, image, modules, locked = _sealed_world(tmp_path)
     (source / "commands").mkdir()
+    assert _verify(source, image, modules, locked) == (None, NOT_ELIGIBLE)
+
+
+def test_a_skills_declaration_takes_the_full_path_so_its_warnings_repeat(
+    tmp_path: Path,
+) -> None:
+    """Only undeclared skills/ discovery is reused: declarations can warn at normalization."""
+    from apm_cli.install.local_plugin_image import NOT_ELIGIBLE
+
+    source, image, modules, locked = _sealed_world(tmp_path)
+    (source / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "probe", "version": "1.0.0", "skills": []}), encoding="utf-8"
+    )
     assert _verify(source, image, modules, locked) == (None, NOT_ELIGIBLE)
 
 
@@ -523,3 +544,98 @@ def test_any_synthesized_file_naming_the_staging_slot_refuses_reuse(
     staged.rename(destination)
     _validate(ctx, {"probe": SimpleNamespace(package=SimpleNamespace(package_path=destination))})
     assert reuse_resolved_local_plugin(ctx, "probe", destination, tmp_path / "src") is None
+
+
+@_POSIX
+def test_a_stamp_planted_as_a_link_is_replaced_never_followed(tmp_path: Path) -> None:
+    """W1: writing the stamp never writes through a link at its name."""
+    from apm_cli.install.local_plugin_image import _stamp_path, stamp_normalized_image
+
+    _, image, _, _ = _sealed_world(tmp_path)
+    stamp = _stamp_path(image)
+    stamp.unlink()
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep\n", encoding="ascii")
+    stamp.symlink_to(victim)
+    stamp_normalized_image(image)
+    assert victim.read_text(encoding="ascii") == "keep\n"
+    assert not stamp.is_symlink() and stamp.is_file()
+
+
+@_POSIX
+def test_a_linked_stamp_directory_is_never_written(tmp_path: Path) -> None:
+    """W1: a link anywhere below the cache root refuses the write."""
+    import shutil
+
+    from apm_cli.install.local_plugin_image import _stamp_path, stamp_normalized_image
+
+    _, image, _, _ = _sealed_world(tmp_path)
+    stamps = _stamp_path(image).parent
+    elsewhere = tmp_path / "elsewhere"
+    shutil.move(str(stamps), elsewhere)
+    stamps.symlink_to(elsewhere, target_is_directory=True)
+    for path in elsewhere.iterdir():
+        path.unlink()
+    stamp_normalized_image(image)
+    assert list(elsewhere.iterdir()) == []
+
+
+@_POSIX
+@pytest.mark.parametrize("kind", ["fifo", "link"])
+def test_a_stamp_that_is_not_a_regular_file_is_stale_promptly(tmp_path: Path, kind: str) -> None:
+    """W2: a FIFO or a link at the stamp is never opened for reading; the full path runs."""
+    from apm_cli.install.local_plugin_image import STALE_BUILD, _stamp_path
+
+    source, image, modules, locked = _sealed_world(tmp_path)
+    stamp = _stamp_path(image)
+    real = stamp.read_bytes()
+    stamp.unlink()
+    if kind == "fifo":
+        os.mkfifo(stamp)
+    else:
+        target = tmp_path / "real.build"
+        target.write_bytes(real)
+        stamp.symlink_to(target)
+    assert _verify(source, image, modules, locked) == (None, STALE_BUILD)
+
+
+def test_a_stamp_for_another_image_path_is_stale(tmp_path: Path) -> None:
+    """The stamp names the image it was written for; another path never matches."""
+    from apm_cli.install.local_plugin_image import STALE_BUILD, _stamp_path, build_stamp
+
+    source, image, modules, locked = _sealed_world(tmp_path)
+    _stamp_path(image).write_bytes(build_stamp() + b"/somewhere/else\n")
+    assert _verify(source, image, modules, locked) == (None, STALE_BUILD)
+
+
+def test_sealed_keys_follow_the_platform_path_rules(tmp_path: Path) -> None:
+    """Seal keys are normalized like the platform compares paths (case on Windows)."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.utils import sealed_files
+
+    image = tmp_path / "Image"
+    image.mkdir()
+    variant = Path(str(image).replace("Image", "image")) / "apm.yml"
+    with invocation_scope():
+        sealed_files.seal_image(image, {"apm.yml": b"name: probe\n"}, {})
+        assert sealed_files.sealed(image / "apm.yml") == b"name: probe\n"
+        same = os.path.normcase(str(variant)) == os.path.normcase(str(image / "apm.yml"))
+        assert (sealed_files.sealed(variant) is not None) is same
+
+
+def test_recording_a_build_never_writes_into_the_image(tmp_path: Path) -> None:
+    """The stamp lives outside the image: an APM-made ``.apm/`` turned a plugin into a package.
+
+    Writing ``.apm/.build`` into the image before normalization made the next
+    validation see ``.apm/`` and skip plugin normalization, so declared skills
+    never reached ``.claude/skills`` (the outcome-guard skill-link regression).
+    """
+    from apm_cli.install.local_plugin_image import _stamp_path, stamp_normalized_image
+
+    image = _plugin(tmp_path / "image")
+    before = sorted(p.relative_to(image).as_posix() for p in image.rglob("*"))
+    stamp_normalized_image(image)
+    assert sorted(p.relative_to(image).as_posix() for p in image.rglob("*")) == before
+    assert not (image / ".apm").exists()
+    assert _stamp_path(image).is_file()
+    assert not _stamp_path(image).is_relative_to(image)

@@ -30,6 +30,7 @@ pytestmark = [
 ]
 
 _TARGET = ("--target", "opencode")
+_CACHE_ROOT: list[Path] = []
 _EDITED = "np00"
 _SKILL = "np00-s0"
 
@@ -54,8 +55,13 @@ def _plant_in_image(world: PluginWorld, config_root: Path) -> None:
 
 
 def _stale_build(world: PluginWorld, config_root: Path) -> None:
-    """Every image was normalized by another build (same version string)."""
-    for stamp in sorted((config_root / "apm_modules" / "_local").glob("*/.apm/.build")):
+    """Every image was normalized by another build (same version string).
+
+    Build stamps live in the APM cache (``APM_CACHE_DIR``), never in the image.
+    """
+    stamps = sorted((_CACHE_ROOT[0] / "normalized-images").glob("*.build"))
+    assert stamps, "the first install recorded no build stamp"
+    for stamp in stamps:
         stamp.write_text("another-dev-build\n", encoding="ascii")
 
 
@@ -89,6 +95,7 @@ def _repass(apm: list[str], mutation: str) -> dict:
                 fs=False,
             )
             assert first.returncode == 0, first.stdout[-3000:] + first.stderr[-3000:]
+            _CACHE_ROOT[:] = [isolated.cache_root]
             _MUTATIONS[mutation](plugins, isolated.config_root)
             result, counts = run_counted(
                 [*apm, "install", "-g", *_TARGET, *every],
@@ -164,6 +171,7 @@ def test_only_a_differing_image_is_reported(mutation: str, repasses) -> None:
 @pytest.mark.parametrize("mutation", list(_MUTATIONS))
 def test_repass_deploys_the_source_bytes(mutation: str, repasses) -> None:
     run = repasses[mutation]
+    assert run["result"].returncode == 0, run["result"].stderr[-3000:]
     assert run["deployed"] == run["source"], sorted(set(run["deployed"]) ^ set(run["source"]))
     digests = run["source_digests"]
     assert run["row_hash"] in {digests.legacy, digests.framed}

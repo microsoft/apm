@@ -65,7 +65,7 @@ def record_resolved_local_plugin(
             digests, files, destination.resolve(), staged_name
         )
         # This build normalizes the image next; the stamp lets a re-pass reuse it.
-        stamp_normalized_image(image)
+        stamp_normalized_image(destination)
         if ctx.update_refs:
             ctx.local_copy_digests[dep_key] = digests
     record_local_copy_digests(ctx, dep_key, image)
@@ -157,7 +157,8 @@ def reuse_resolved_local_plugin(
 # source and a fresh in-memory synthesis by the running build. An image is
 # reused only when it equals exactly what normalizing the source would write.
 
-BUILD_STAMP = ".apm/.build"
+_STAMP_DIR = "normalized-images"
+_STAMP_MAX = 512
 _SKILL_SOURCES = ".apm/.plugin-skill-sources.json"
 # Normalization maps these too; a plugin carrying any of them takes the full path.
 _OTHER_COMPONENTS = frozenset(
@@ -233,10 +234,12 @@ def _regular_files(root: Path) -> dict[str, Path] | None:
         except OSError:
             return None
         for entry in entries:
-            mode = entry.stat(follow_symlinks=False).st_mode
-            if stat.S_ISDIR(mode):
+            info = entry.stat(follow_symlinks=False)
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 0:
+                info = os.lstat(entry.path)  # Windows scandir leaves st_nlink at 0
+            if stat.S_ISDIR(info.st_mode):
                 pending.append(Path(entry.path))
-            elif stat.S_ISREG(mode) and entry.stat(follow_symlinks=False).st_nlink == 1:
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
                 path = Path(entry.path)
                 files[path.relative_to(root).as_posix()] = path
             else:
@@ -264,9 +267,45 @@ def _skills_only(source: Path, plugin_json: Path | None) -> bool:
     return isinstance(manifest, dict) and not (_COMPONENT_KEYS & manifest.keys())
 
 
-def _stamp(image: Path) -> bytes | None:
+def _stamp_path(image: Path) -> Path | None:
+    """Where the build that normalized *image* is recorded: the APM cache, never the image."""
+    import hashlib
+    import os
+
+    from apm_cli.cache.paths import get_cache_root
+
     try:
-        return (image / BUILD_STAMP).read_bytes()
+        root = get_cache_root()
+    except (OSError, ValueError):
+        return None
+    name = hashlib.sha256(os.fsencode(str(image.resolve()))).hexdigest()
+    return root / _STAMP_DIR / f"{name}.build"
+
+
+def _stamp_text(image: Path) -> bytes:
+    import os
+
+    return build_stamp() + os.fsencode(str(image.resolve())) + b"\n"
+
+
+def _stamp(image: Path) -> bytes | None:
+    """The recorded stamp: a regular file, read without following a link, bounded."""
+    import os
+    import stat
+
+    path = _stamp_path(image)
+    if path is None:
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _STAMP_MAX:
+            return None
+        fd = os.open(path, flags)
+        try:
+            return os.read(fd, _STAMP_MAX)
+        finally:
+            os.close(fd)
     except OSError:
         return None
 
@@ -278,7 +317,7 @@ def _expected_layout(
     from apm_cli.deps.plugin_parser import expected_skills_only_normalization
 
     manifest, receipt, skills = expected_skills_only_normalization(source, plugin_json, raw)
-    if set(present) != raw | {"apm.yml", _SKILL_SOURCES, BUILD_STAMP, *skills.values()}:
+    if set(present) != raw | {"apm.yml", _SKILL_SOURCES, *skills.values()}:
         return None
     return manifest, receipt, skills
 
@@ -294,7 +333,7 @@ def _matching_members(
     from apm_cli.install.source_helpers import package_digests
 
     manifest, receipt, skills = layout
-    synthesized = {"apm.yml", _SKILL_SOURCES, BUILD_STAMP, *skills.values()}
+    synthesized = {"apm.yml", _SKILL_SOURCES, *skills.values()}
     if package_digests(ctx, present["apm.yml"].parent, exclude=synthesized) != digests:
         return None
     if (
@@ -346,7 +385,7 @@ def verify_unchanged_local_plugin(
     layout = None if present is None else _expected_layout(source, plugin_json, present, raw)
     if layout is None:
         return None, IMAGE_DIFFERS
-    if _stamp(image) != build_stamp():
+    if _stamp(image) != _stamp_text(image):
         return None, STALE_BUILD
     members = _matching_members(ctx, source, present, layout, digests)
     if members is None:
@@ -391,7 +430,6 @@ def reuse_unchanged_local_plugin(
         {
             manifest_file(install_path).name: seal.manifest,
             _SKILL_SOURCES: seal.receipt,
-            BUILD_STAMP: build_stamp(),
         },
         seal.members,
         owner=dep_ref.get_display_name(),
@@ -404,10 +442,37 @@ def reuse_unchanged_local_plugin(
 
 
 def stamp_normalized_image(image: Path) -> None:
-    """Record which build normalized *image* (a freshness hint for the next re-pass)."""
-    from apm_cli.utils.atomic_io import write_text_lf
+    """Record which build normalized *image* (a freshness hint for the next re-pass).
 
-    stamp = image / BUILD_STAMP
-    if not stamp.parent.is_symlink():
-        stamp.parent.mkdir(exist_ok=True)
-        write_text_lf(stamp, build_stamp().decode("ascii"))
+    Written beside the cache, never inside the image, through a temp file renamed
+    onto the name, so a link planted at the name is replaced, never followed;
+    nothing is written when the stamp directory or a parent is a link.
+    """
+    import os
+    import tempfile
+
+    path = _stamp_path(image)
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(exist_ok=True)
+        if _linked_below(path.parent.parent, path.parent):
+            return
+        fd, tmp = tempfile.mkstemp(prefix=".stamp-", dir=path.parent)
+        try:
+            os.write(fd, _stamp_text(image))
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+    except OSError:
+        return
+
+
+def forget_normalized_image(image: Path) -> None:
+    """Drop *image*'s stamp: APM is rewriting or removing that image."""
+    import contextlib
+
+    path = _stamp_path(image)
+    if path is not None:
+        with contextlib.suppress(OSError):
+            path.unlink()  # a link at the name is removed, never followed

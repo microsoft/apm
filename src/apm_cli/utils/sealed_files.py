@@ -30,7 +30,7 @@ class SealedImageChangedError(RuntimeError):
 
 
 def _key(path: str | Path) -> str:
-    return os.path.normpath(os.path.abspath(os.fspath(path)))
+    return os.path.normcase(os.path.normpath(os.path.abspath(os.fspath(path))))
 
 
 def _forms(root: str | Path) -> set[str]:
