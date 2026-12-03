@@ -4,12 +4,15 @@ Guard ``hooks-integrations-mcp-env-prompt-owner``: ``utils/env_prompt.py``
 (``env_prompts_allowed``) decides whether an MCP environment-variable prompt
 may run. It refuses one with no terminal on stdin, a CI marker or the E2E
 flag. Under ``adapters/`` and ``registry/`` no module reads a TTY or a CI
-marker itself, and only the listed modules prompt, each through the owner.
-A new prompt site, or a local TTY or CI check, is a violation.
+marker itself, only the listed modules prompt, and every function that
+prompts (counting its nested helpers) calls the owner or the adapter's
+``_should_skip_env_prompts``. A new prompt site, a prompting function that
+skips the owner, or a local TTY or CI check is a violation.
 """
 
 from __future__ import annotations
 
+import ast
 import re
 
 from scripts.architecture_linter.checks.mutation_write_shared import (
@@ -20,7 +23,7 @@ from scripts.architecture_linter.checks.mutation_write_shared import (
     _require,
 )
 from scripts.architecture_linter.facts import FactsProvider
-from scripts.architecture_linter.groups.common import violation
+from scripts.architecture_linter.groups.common import source_text, violation
 from scripts.architecture_linter.models import Rule, Violation
 
 RULE_ID = "mutation_writes.mcp_env_prompt_owner"
@@ -35,6 +38,8 @@ _PROMPT_SITES = {
     "src/apm_cli/adapters/client/copilot.py": "self._should_skip_env_prompts(env_overrides)",
 }
 _PROMPT_CALL = re.compile(r"\b(Prompt\.ask|click\.prompt|input)\(")
+_GATE_CALLS = frozenset({"env_prompts_allowed", "_should_skip_env_prompts"})
+_PROMPT_NAMES = frozenset({"ask", "prompt", "input"})
 _LOCAL_GATE = re.compile(
     r"\.isatty\(|(getenv|environ\.get)\(\s*[\"'](CI|GITHUB_ACTIONS|TRAVIS|JENKINS_URL|"
     r"BUILDKITE|APM_E2E_TESTS)[\"']|environ\[\s*[\"'](CI|GITHUB_ACTIONS|APM_E2E_TESTS)[\"']"
@@ -83,6 +88,46 @@ def _check_mcp_env_prompt_owner(provider: FactsProvider) -> tuple[Violation, ...
                         line=index,
                     )
                 )
+    for path in _PROMPT_SITES:
+        if path in facts_by_path:
+            findings.extend(_ungated_prompting_functions(path, source_text(facts_by_path[path])))
+    return tuple(findings)
+
+
+def _call_names(node: ast.AST) -> list[tuple[str, int]]:
+    names = []
+    for call in ast.walk(node):
+        if isinstance(call, ast.Call):
+            name = getattr(call.func, "id", None) or getattr(call.func, "attr", None)
+            if name:
+                names.append((name, call.lineno))
+    return names
+
+
+def _outer_functions(tree: ast.Module) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+    """Module-level functions and class methods; nested helpers stay inside them."""
+    found: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+    for node in tree.body:
+        members = node.body if isinstance(node, ast.ClassDef) else [node]
+        found.extend(m for m in members if isinstance(m, ast.FunctionDef | ast.AsyncFunctionDef))
+    return found
+
+
+def _ungated_prompting_functions(path: str, text: str) -> tuple[Violation, ...]:
+    """Each function that prompts must itself ask the owner (directly or via the adapter)."""
+    findings = []
+    for function in _outer_functions(ast.parse(text)):
+        calls = _call_names(function)
+        prompts = [line for name, line in calls if name in _PROMPT_NAMES]
+        if prompts and not any(name in _GATE_CALLS for name, _ in calls):
+            findings.append(
+                violation(
+                    RULE_ID,
+                    path,
+                    f"{function.name} prompts without asking env_prompts_allowed",
+                    line=prompts[0],
+                )
+            )
     return tuple(findings)
 
 
