@@ -153,6 +153,19 @@ def test_each_new_local_plugin_is_normalized_once(shape: str, plugin_runs) -> No
     assert calls.get("copytree") == 14, calls
 
 
+def test_link_resolver_inits_only_for_primitives_with_files(plugin_runs) -> None:
+    """#5838 slice 2a: skills-only plugins build no agent, prompt or instruction resolver."""
+    result, counts, *_ = plugin_runs["plain"]
+    repass, repass_counts = plugin_runs["plain"][-1]
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    assert repass.returncode == 0, repass.stdout[-3000:] + repass.stderr[-3000:]
+    # One resolver per plugin, for its skills; main builds 44 and 71, once per
+    # gated integrator in the commit gate's dry run and again in the real run.
+    for calls, plugins in ((counts["calls"], 14), (repass_counts["calls"], 23)):
+        assert calls.get("discover_primitives") == plugins, calls
+        assert calls.get("planned_skill_files") == plugins, calls
+
+
 @pytest.mark.parametrize("shape", _SHAPES)
 def test_reused_image_deploys_and_records_the_full_path_outcome(shape: str, plugin_runs) -> None:
     """Deployed bytes, receipts and lock rows are what the copy-and-validate path produced."""

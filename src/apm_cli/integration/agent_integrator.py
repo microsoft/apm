@@ -268,9 +268,6 @@ class AgentIntegrator(BaseIntegrator):
         if not target.auto_create and not (project_root / target.root_dir).is_dir():
             return IntegrationResult(0, 0, 0, [])
 
-        self.init_target_link_resolver(
-            package_info, project_root, target, source_plan, skill_pairing, skill_targets
-        )
         agent_files = self.find_agent_files(
             package_info.install_path,
             source_plan,
@@ -279,6 +276,10 @@ class AgentIntegrator(BaseIntegrator):
         )
         if not agent_files:
             return IntegrationResult(0, 0, 0, [])
+        # Only a primitive with files to deploy renders links (#5838).
+        self.init_target_link_resolver(
+            package_info, project_root, target, source_plan, skill_pairing, skill_targets
+        )
 
         agents_dir = self._agents_dir(target, mapping, project_root)
         # Lazy mkdir: only create the dir when we actually need to write.
