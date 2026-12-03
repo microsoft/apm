@@ -166,10 +166,13 @@ def _owner_provenance(owner: str, active: bool, lockfile: LockFile) -> OwnerProv
     )
 
 
-def _current_status(
-    base: Path, file_path: Path, content_hash: str | None
-) -> tuple[FileStatus, str]:
-    """Classify current bytes without following symlinks or adopting content."""
+def classify_file(base: Path, file_path: Path, content_hash: str | None) -> tuple[FileStatus, str]:
+    """Classify one deployed file's current bytes against its recorded hash.
+
+    The one offline byte classifier shared by ``apm view --file`` and
+    ``apm list``. It never follows symlinks (the deploy root included) and
+    never adopts content; the detail names why a file is unverifiable.
+    """
     # The deploy root itself counts: a symlinked $HOME or project root is not followed.
     if base.is_symlink() or has_symlink_component(base, file_path):
         return FileStatus.UNVERIFIABLE, "path crosses a symlink, which is not followed"
@@ -292,7 +295,7 @@ def _record_provenance(
     owners = tuple(
         _owner_provenance(owner, owner == record.active_owner, lockfile) for owner in record.owners
     )
-    status, detail = _current_status(base, base / relative, record.content_hash)
+    status, detail = classify_file(base, base / relative, record.content_hash)
     return RecordProvenance(
         target=_safe(record.locator.target) or "",
         value=record.locator.value,

@@ -1,5 +1,5 @@
 """Commands package for APM CLI.
 
-Every verb module loads on dispatch (see ``apm_cli.cli._LazyCommand``); this
-package imports none of them, so importing one verb does not import another.
+Deliberately empty: each verb module loads on dispatch (see ``cli._LazyCommand``),
+so importing one command never imports another.
 """
