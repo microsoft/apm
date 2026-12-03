@@ -81,8 +81,10 @@ LINKED_REASON = "a folder on its path is a link APM did not create"
 def _warn_kept(path: str, reason: str) -> None:
     from apm_cli.core.remediation import KEPT_DELETE_MANUALLY, kept_note
     from apm_cli.utils.console import _rich_warning
+    from apm_cli.utils.diagnostics import printable_ascii_text
 
-    _rich_warning(kept_note(path, reason, KEPT_DELETE_MANUALLY), symbol="warning")
+    subject = printable_ascii_text(path)
+    _rich_warning(kept_note(subject, reason, KEPT_DELETE_MANUALLY), symbol="warning")
 
 
 @dataclass(frozen=True)
@@ -312,7 +314,10 @@ def execute_migration(
                 # failure names its own error; the folder is re-examined next run.
                 linked = isinstance(exc, PathTraversalError)
                 _warn_kept(
-                    plan.src_path, LINKED_REASON if linked else f"could not remove it ({exc})"
+                    plan.src_path,
+                    LINKED_REASON
+                    if linked
+                    else f"could not remove it ({exc.strerror or type(exc).__name__})",
                 )
                 result.kept.append(plan.src_path)
                 continue

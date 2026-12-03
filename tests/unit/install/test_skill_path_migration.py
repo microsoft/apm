@@ -609,24 +609,27 @@ class TestUnrecordedLegacySweep:
     ) -> None:
         import apm_cli.install.skill_path_migration as migration
 
-        (tmp_path / ".cursor" / "skills" / "alpha").mkdir(parents=True)
-        (tmp_path / ".cursor" / "skills" / "alpha" / "SKILL.md").write_text("x\n", encoding="utf-8")
+        name = "caf\u00e9-skill"  # a non-ASCII skill folder name
+        folder = tmp_path / ".cursor" / "skills" / name
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text("x\n", encoding="utf-8")
         plan = MigrationPlan(
-            src_path=".cursor/skills/alpha",
-            dst_path=".agents/skills/alpha",
+            src_path=f".cursor/skills/{name}",
+            dst_path=f".agents/skills/{name}",
             dep_name="pkg-a",
             recorded=False,
         )
 
-        def denied(*_args, **_kwargs):
-            raise PermissionError("Permission denied")
+        def denied(path, *_args, **_kwargs):
+            raise PermissionError(13, "Permission denied", str(path))
 
         monkeypatch.setattr(migration, "safe_rmtree", denied)
         evidence = receipted_evidence(tmp_path / ".cursor" / "skills", deploy_root=tmp_path)
         result = execute_migration([plan], _StubLockFile(), tmp_path, evidence=evidence)
         output = capsys.readouterr()
         text = output.out + output.err
-        assert result.kept == [".cursor/skills/alpha"]
+        assert result.kept == [plan.src_path]
         assert result.failed == []
-        assert "Permission denied" in text
+        assert "could not remove it (Permission denied)" in text
         assert migration.LINKED_REASON not in text
+        assert text.isascii(), text
