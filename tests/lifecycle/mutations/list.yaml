@@ -137,6 +137,13 @@ mutations:
     red: the planted file appears in json_equal @foreign_locations
     red_cells: every-applicable
     status: planned
+  - id: list-16-locator-as-path
+    promise: HC-LIST-16
+    owner: src/apm_cli/lens/apm_layers.py::collect
+    breaks: an external locator is resolved as a filesystem path under the deploy root
+    red: the location path differs from the ledger locator
+    red_cells: every-applicable
+    status: planned
   - id: law-read-only-update-check
     promise: P-LAW-list.read_only
     owner: src/apm_cli/commands/list_cmd.py::list_cmd

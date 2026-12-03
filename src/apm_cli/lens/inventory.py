@@ -196,7 +196,7 @@ def join(
                 for location in item.locations
             )
             items.append(replace(item, locations=locations))
-    apm_mcp, claimed = mcp_items(layers, scan)
+    apm_mcp, claimed = mcp_items(layers, scan, (scan_ctx or {}).get("cwd"))
     items.extend(apm_mcp)
     seen: set[tuple[str, str | None]] = {(_norm(path), entry) for path, entry in claimed}
     for native in scan.items:
@@ -252,12 +252,17 @@ class _EntryReader:
         except OSError:
             return None
         try:
+            text = data.decode("utf-8")
             if path.endswith(".toml"):
                 import tomllib
 
-                return tomllib.loads(data.decode("utf-8"))
-            return json.loads(data.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
+                return tomllib.loads(text)
+            if path.endswith((".yaml", ".yml")):
+                from ..utils.yaml_io import load_yaml_str
+
+                return load_yaml_str(text)
+            return json.loads(text)
+        except Exception:  # an unparseable config is unverifiable, never a crash
             return None
 
     def content(self, path: str, entry: str | None, name: str, fingerprint: str | None):
@@ -292,8 +297,38 @@ def _observed_mcp(scan: NativeScan) -> dict[tuple[str, str, str], tuple[Item, Lo
     return observed
 
 
-def _mcp_location(claim, scope: str, observed, reader: _EntryReader) -> tuple[Location, Any]:
+def _written_config(runtime: str, scope: str, project_root: str | None) -> str | None:
+    """The config file APM writes *runtime*'s MCP entries to at *scope* (adapter owner).
+
+    Asked only when no same-scope observation matched: some harnesses document
+    only a user file, so a project install lands there. Building the adapter
+    reads no file and writes nothing.
+    """
+    try:
+        from ..factory import ClientFactory
+
+        client = ClientFactory.create_client(
+            runtime, project_root=project_root, user_scope=scope == "user"
+        )
+        return str(client.get_config_path())
+    except Exception:
+        return None
+
+
+def _match_written(claim, scope: str, by_path, project_root: str | None):
+    """The observation at the exact file APM writes for *claim*, never by name alone."""
+    written = _written_config(claim.runtime, scope, project_root)
+    if not written:
+        return None
+    return by_path.get((_norm(written), claim.name))
+
+
+def _mcp_location(
+    claim, scope: str, observed, reader: _EntryReader, by_path=None, project_root=None
+) -> tuple[Location, Any]:
     match = observed.get((scope, claim.name, claim.runtime))
+    if match is None and by_path:
+        match = _match_written(claim, scope, by_path, project_root)
     if match is None:
         evidence = Evidence(
             declared="yes",
@@ -327,9 +362,21 @@ def _mcp_location(claim, scope: str, observed, reader: _EntryReader) -> tuple[Lo
     return replace(location, targets=(claim.runtime,), evidence=evidence), item
 
 
-def mcp_items(layers: Sequence[ApmLayer], scan: NativeScan) -> tuple[list[Item], set[tuple]]:
+def _observed_by_path(scan: NativeScan) -> dict[tuple[str, str], tuple[Item, Location]]:
+    found: dict[tuple[str, str], tuple[Item, Location]] = {}
+    for item in scan.items:
+        if item.kind == "mcp":
+            for location in item.locations:
+                found.setdefault((_norm(location.path), item.name), (item, location))
+    return found
+
+
+def mcp_items(
+    layers: Sequence[ApmLayer], scan: NativeScan, project_root: str | None = None
+) -> tuple[list[Item], set[tuple]]:
     """APM MCP items and the native observations they claim ``(path, entry)``."""
     observed = _observed_mcp(scan)
+    by_path = _observed_by_path(scan)
     reader = _EntryReader()
     claimed: set[tuple] = set()
     items: list[Item] = []
@@ -341,7 +388,9 @@ def mcp_items(layers: Sequence[ApmLayer], scan: NativeScan) -> tuple[list[Item],
             locations: dict[tuple, Location] = {}
             shape = None
             for claim in claims:
-                location, native = _mcp_location(claim, layer.scope, observed, reader)
+                location, native = _mcp_location(
+                    claim, layer.scope, observed, reader, by_path, project_root
+                )
                 key = (location.path, location.entry) if native else ("", claim.runtime)
                 if key in locations and native:
                     previous = locations[key]
@@ -396,6 +445,7 @@ def detect(
         for location in item.locations
         for target in location.targets
     )
+    found.update(claim.runtime for layer in layers for claim in layer.mcp)
     if readers.records:
         found = {
             name

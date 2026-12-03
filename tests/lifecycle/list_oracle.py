@@ -172,6 +172,16 @@ JSON_VIEWS: Mapping[str, Callable[[Any], Any]] = {
     "apm_names": lambda r: frozenset(
         (i["name"], i["scope"]) for k, (i, _) in locations(r).items() if _is_apm(i)
     ),
+    "mcp_locations": lambda r: {
+        (i["name"], _real(loc["path"])): (
+            i["source"]["layer"],
+            i["state"],
+            loc["evidence"].get("content_check"),
+            bool(loc.get("entry")),
+        )
+        for i, loc in locations(r).values()
+        if i["kind"] == "mcp"
+    },
     "foreign_locations": lambda r: {
         k: (i["source"]["layer"], i["source"]["owner"], i["state"])
         for k, (i, _) in locations(r).items()
@@ -196,10 +206,80 @@ JSON_VIEWS: Mapping[str, Callable[[Any], Any]] = {
 }
 
 
+def _path_key(location: Mapping[str, Any]) -> str:
+    return _real(location["path"]) + (f"#{location['entry']}" if location.get("entry") else "")
+
+
+def _foreign_by_path(result: Any, field: Callable[[dict, dict], Any]) -> dict[str, Any]:
+    return _unique(
+        (_path_key(loc), field(item, loc))
+        for item, loc in locations(result).values()
+        if not _is_apm(item)
+    )
+
+
+def _foreign_order_for(result: Any, harness: str) -> dict[str, Any]:
+    return _unique(
+        (_path_key(loc), (ref.get("order"), ref.get("order_rank")))
+        for item, loc in locations(result).values()
+        if not _is_apm(item)
+        for ref in loc["harnesses"]
+        if ref["harness"] == harness
+    )
+
+
+def _coverage_at(result: Any, arg: Mapping[str, Any]) -> dict[str, str]:
+    """``{source: status}`` of one harness's coverage cells for the named sources."""
+    wanted = set(arg["sources"])
+    return _unique(
+        (c["source"], c["status"])
+        for c in document(result)["coverage"]
+        if c["harness"] == arg["harness"] and c["source"] in wanted
+    )
+
+
+# Real-path keyed views of non-APM locations (``<realpath>[#<entry>]``), so the
+# expected side is built from the files a witness planted, never from list output.
+JSON_VIEWS = {
+    **JSON_VIEWS,
+    "foreign_paths": lambda r: _foreign_by_path(
+        r,
+        lambda item, loc: (
+            item["kind"],
+            item["name"],
+            item["source"]["layer"],
+            item["source"]["owner"],
+            item["state"],
+        ),
+    ),
+    "foreign_harnesses": lambda r: _foreign_by_path(r, lambda item, loc: _names(loc["harnesses"])),
+}
+
+# Views with one JSON argument: ``@<view>:<json>``.
+JSON_ARG_VIEWS: Mapping[str, Callable[[Any, Any], Any]] = {
+    "coverage_at": _coverage_at,
+    "not_visible_for": lambda r, harness: frozenset(
+        (n["channel"], tuple(n["os"]))
+        for n in document(r)["not_visible"]
+        if n["harness"] == harness
+    ),
+    "foreign_order_for": _foreign_order_for,
+}
+
+
 def json_view(result: Any, path: str) -> Any:
-    """``@<view>`` names a JSON view; anything else is a dotted path into the document."""
+    """``@<view>`` names a JSON view; anything else is a dotted path into the document.
+
+    ``@<view>:<json>`` passes one JSON-encoded argument to a view in ``JSON_ARG_VIEWS``.
+    """
     if path.startswith("@"):
-        view = JSON_VIEWS.get(path[1:])
+        name, colon, arg = path[1:].partition(":")
+        if colon:
+            arg_view = JSON_ARG_VIEWS.get(name)
+            if arg_view is None:
+                raise ListOutputError(f"unknown JSON view {path!r}")
+            return arg_view(result, json.loads(arg))
+        view = JSON_VIEWS.get(name)
         if view is None:
             raise ListOutputError(f"unknown JSON view {path!r}")
         return view(result)
@@ -395,8 +475,15 @@ def stderr_lines(result: Any) -> list[str]:
     return lines
 
 
+def notices(result: Any) -> list[str]:
+    """The ``[!]`` lines printed before the summary line, exact (unreadable sources)."""
+    lines = _lines(result)
+    return [line for line in lines[: _summary_index(lines)] if line.startswith("[!] ")]
+
+
 # Named text views (``Evidence(rows_equal={"<view>": ...})``).
 TEXT_VIEWS: Mapping[str, Callable[[Any], Any]] = {
+    "notices": notices,
     "header": header,
     "rows": rows,
     "details": details,
