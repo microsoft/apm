@@ -82,8 +82,8 @@ class TestHintGlobalRootContext:
                 return_value=Path.home() / ".apm",
             ),
             patch(
-                "apm_cli.compilation.user_root_context.discover_global_instructions",
-                return_value=[SimpleNamespace(apply_to=None)],
+                "apm_cli.compilation.user_root_context.global_instruction_presence",
+                return_value=(True, True),
             ),
         ):
             _hint_global_root_context(ctx)
@@ -107,8 +107,8 @@ class TestHintGlobalRootContext:
         with (
             patch("apm_cli.core.scope.get_apm_dir", return_value=Path.home() / ".apm"),
             patch(
-                "apm_cli.compilation.user_root_context.discover_global_instructions",
-                return_value=[SimpleNamespace(apply_to="**/*.py")],
+                "apm_cli.compilation.user_root_context.global_instruction_presence",
+                return_value=(True, False),
             ) as discover,
         ):
             _hint_global_root_context(ctx)
@@ -132,8 +132,8 @@ class TestHintGlobalRootContext:
         with (
             patch("apm_cli.core.scope.get_apm_dir", return_value=Path.home() / ".apm"),
             patch(
-                "apm_cli.compilation.user_root_context.discover_global_instructions",
-                return_value=[SimpleNamespace(apply_to="**/*.py")],
+                "apm_cli.compilation.user_root_context.global_instruction_presence",
+                return_value=(True, False),
             ),
         ):
             _hint_global_root_context(ctx)
@@ -163,8 +163,8 @@ class TestHintGlobalRootContext:
                 return_value=Path.home() / ".apm",
             ),
             patch(
-                "apm_cli.compilation.user_root_context.discover_global_instructions",
-                return_value=[SimpleNamespace(apply_to=None)],
+                "apm_cli.compilation.user_root_context.global_instruction_presence",
+                return_value=(True, True),
             ),
         ):
             _hint_global_root_context(ctx)
@@ -189,8 +189,8 @@ class TestHintGlobalRootContext:
                 return_value=Path.home() / ".apm",
             ),
             patch(
-                "apm_cli.compilation.user_root_context.discover_global_instructions",
-                return_value=[],
+                "apm_cli.compilation.user_root_context.global_instruction_presence",
+                return_value=(False, False),
             ),
         ):
             _hint_global_root_context(ctx)
@@ -213,8 +213,8 @@ class TestHintGlobalRootContext:
                 return_value=Path.home() / ".apm",
             ),
             patch(
-                "apm_cli.compilation.user_root_context.discover_global_instructions",
-                return_value=[SimpleNamespace(apply_to=None)],
+                "apm_cli.compilation.user_root_context.global_instruction_presence",
+                return_value=(True, True),
             ),
         ):
             _hint_global_root_context(ctx)
@@ -237,8 +237,8 @@ class TestHintGlobalRootContext:
                 return_value=Path.home() / ".apm",
             ),
             patch(
-                "apm_cli.compilation.user_root_context.discover_global_instructions",
-                return_value=[SimpleNamespace(apply_to=None)],
+                "apm_cli.compilation.user_root_context.global_instruction_presence",
+                return_value=(True, True),
             ),
         ):
             _hint_global_root_context(ctx)
@@ -263,8 +263,8 @@ class TestHintGlobalRootContext:
                 return_value=Path.home() / ".apm",
             ),
             patch(
-                "apm_cli.compilation.user_root_context.discover_global_instructions",
-                return_value=[SimpleNamespace(apply_to=None)],
+                "apm_cli.compilation.user_root_context.global_instruction_presence",
+                return_value=(True, True),
             ),
         ):
             _hint_global_root_context(ctx)
@@ -287,8 +287,8 @@ class TestHintGlobalRootContext:
                 return_value=Path.home() / ".apm",
             ),
             patch(
-                "apm_cli.compilation.user_root_context.discover_global_instructions",
-                return_value=[SimpleNamespace(apply_to=None)],
+                "apm_cli.compilation.user_root_context.global_instruction_presence",
+                return_value=(True, True),
             ),
         ):
             _hint_global_root_context(ctx)
@@ -308,7 +308,7 @@ class TestHintGlobalRootContext:
 
         with (
             patch(
-                "apm_cli.compilation.user_root_context.discover_global_instructions",
+                "apm_cli.compilation.user_root_context.global_instruction_presence",
             ) as mock_discover,
         ):
             _hint_global_root_context(ctx)
@@ -332,8 +332,8 @@ class TestHintGlobalRootContext:
                 return_value=Path.home() / ".apm",
             ),
             patch(
-                "apm_cli.compilation.user_root_context.discover_global_instructions",
-                return_value=[SimpleNamespace(apply_to=None)],
+                "apm_cli.compilation.user_root_context.global_instruction_presence",
+                return_value=(True, True),
             ),
             patch(
                 "apm_cli.compilation.user_root_context.compile_user_root_contexts",
