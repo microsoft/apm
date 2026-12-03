@@ -147,7 +147,8 @@ def stage_instruction_records(ctx: InstallContext, lockfile: LockFile) -> None:
 
     A package verified this run gets its ``[[name, is_global], ...]`` list
     from this run's discovery and a staged hint record keyed by its content
-    hash; any other locked package is looked up in the store by finalize. The
+    hash; any other locked package (this lockfile's or one the previous
+    lockfile retains) is looked up in the store by finalize. The
     record is advisory: it only decides whether one hint line prints.
     """
     import os
@@ -159,7 +160,11 @@ def stage_instruction_records(ctx: InstallContext, lockfile: LockFile) -> None:
     modules = ctx.apm_modules_dir
     if ctx.scope is not InstallScope.USER or modules is None:
         return
-    for dep_key, dep in lockfile.dependencies.items():
+    previous = getattr(ctx, "existing_lockfile", None)
+    retained = previous.dependencies.items() if previous is not None else ()
+    rows = [*lockfile.dependencies.items()]
+    rows += [(k, d) for k, d in retained if k not in lockfile.dependencies]
+    for dep_key, dep in rows:
         if dep_key == "." or not dep.content_hash:
             continue
         try:
