@@ -1061,10 +1061,10 @@
         "pr": "#5839"
       },
       "fs.hashed_bytes": {
-        "budget": 13133150,
-        "measured": 12507761,
-        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; first row for the local plugin world",
-        "pr": "#5839"
+        "budget": 13176848,
+        "measured": 12549379,
+        "reason": "re-measured with #5849: the build identity is computed once per process and the stamp never reads the APM tree; 97d47825 on the same tree measured 183956207, red against this row; train-7 tip 23a15862 + #5849@1e219817 (scratch #5859, Linux Lifecycle Smoke run 47195071297)",
+        "pr": "#5849"
       },
       "fs.lockfile_reads": {
         "budget": 20,
@@ -1073,16 +1073,16 @@
         "pr": "#5839"
       },
       "fs.lstat_calls": {
-        "budget": 14899,
-        "measured": 14189,
-        "reason": "#5838 slices 2a and 4: measured on Linux PR CI on the composed train-5 tip d7b9a2fb plus #5843 (scratch #5853); was 16956",
-        "pr": "#5843"
+        "budget": 16657,
+        "measured": 15863,
+        "reason": "14189 -> 15863: the re-pass build stamp fingerprints a source or editable apm_cli tree by one lstat per file, once per process, instead of reading it (~12 MB); frozen and wheel installs stat once; train-7 tip 23a15862 + #5849@1e219817 (scratch #5859, Linux Lifecycle Smoke run 47195071297)",
+        "pr": "#5849"
       },
       "fs.open_reads": {
         "budget": 3079,
         "measured": 2932,
-        "reason": "2946 -> 2932 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): -27 #5842 (train 5 B5)",
-        "pr": "#5847"
+        "reason": "re-measured with #5849: the build identity is computed once per process and the stamp never reads the APM tree; 97d47825 on the same tree measured 24100, red against this row; train-7 tip 23a15862 + #5849@1e219817 (scratch #5859, Linux Lifecycle Smoke run 47195071297)",
+        "pr": "#5849"
       },
       "fs.realpath_calls": {
         "budget": 1201,
@@ -1105,10 +1105,10 @@
     },
     "install-g-23-plugins-repass": {
       "calls.copytree": {
-        "budget": 25,
-        "measured": 23,
-        "reason": "#5838 slice 1: top-level copytree calls, one per local plugin; main 46; counted per thread by the calls table, platform-independent",
-        "pr": "#5839"
+        "budget": 1,
+        "measured": 0,
+        "reason": "23 -> 0: an unchanged local plugin keeps its verified image (no copy, no normalize); train-7 tip 23a15862 + #5849@1e219817 (scratch #5859, Linux Lifecycle Smoke run 47195071297)",
+        "pr": "#5849"
       },
       "calls.discover_primitives": {
         "budget": 25,
@@ -1117,10 +1117,10 @@
         "pr": "#5842"
       },
       "calls.normalize_plugin_directory": {
-        "budget": 23,
-        "measured": 23,
-        "reason": "#5838 slice 1: one normalization and one skill-tree copy per local plugin; main normalizes 46 times; counted by the calls table, platform-independent",
-        "pr": "#5839"
+        "budget": 1,
+        "measured": 0,
+        "reason": "23 -> 0: an unchanged local plugin keeps its verified image (no copy, no normalize); train-7 tip 23a15862 + #5849@1e219817 (scratch #5859, Linux Lifecycle Smoke run 47195071297)",
+        "pr": "#5849"
       },
       "calls.path_home": {
         "budget": 75,
@@ -1135,22 +1135,22 @@
         "pr": "#5842"
       },
       "fs.files_written": {
-        "budget": 633,
-        "measured": 602,
-        "reason": "602 -> 602: the fs hook no longer counts the import system's own I/O (cold-checkout __pycache__ bytecode writes); Linux PR CI Lifecycle Smoke, #5847",
-        "pr": "#5847"
+        "budget": 61,
+        "measured": 58,
+        "reason": "602 -> 58: an unchanged local plugin keeps its verified image (no copy, no normalize); train-7 tip 23a15862 + #5849@1e219817 (scratch #5859, Linux Lifecycle Smoke run 47195071297)",
+        "pr": "#5849"
       },
       "fs.hash_objects": {
-        "budget": 3034,
-        "measured": 2889,
-        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; first row for the local plugin world",
-        "pr": "#5839"
+        "budget": 3534,
+        "measured": 3365,
+        "reason": "AUD verification (sealed members + F1 dest digest); redundant share removed in slice 5 (c8ec3603 plan section 20); train-7 tip 23a15862 + #5849@1e219817 (scratch #5859, Linux Lifecycle Smoke run 47195071297)",
+        "pr": "#5849"
       },
       "fs.hashed_bytes": {
-        "budget": 20489588,
-        "measured": 19513893,
-        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; first row for the local plugin world",
-        "pr": "#5839"
+        "budget": 24548782,
+        "measured": 23379792,
+        "reason": "AUD verification (sealed members + F1 dest digest); redundant share removed in slice 5 (c8ec3603 plan section 20); 97d47825 on the same tree measured 586664850, red against this row; train-7 tip 23a15862 + #5849@1e219817 (scratch #5859, Linux Lifecycle Smoke run 47195071297)",
+        "pr": "#5849"
       },
       "fs.lockfile_reads": {
         "budget": 26,
@@ -1159,34 +1159,34 @@
         "pr": "#5839"
       },
       "fs.lstat_calls": {
-        "budget": 18735,
-        "measured": 17842,
-        "reason": "#5838 slices 2a and 4: measured on Linux PR CI on the composed train-5 tip d7b9a2fb plus #5843 (scratch #5853); was 23013",
-        "pr": "#5843"
+        "budget": 15995,
+        "measured": 15233,
+        "reason": "17842 -> 15233: an unchanged local plugin keeps its verified image (no copy, no normalize); train-7 tip 23a15862 + #5849@1e219817 (scratch #5859, Linux Lifecycle Smoke run 47195071297)",
+        "pr": "#5849"
       },
       "fs.open_reads": {
-        "budget": 6759,
-        "measured": 6437,
-        "reason": "6462 -> 6437 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): -44 #5842 (train 5 B5)",
-        "pr": "#5847"
+        "budget": 4773,
+        "measured": 4545,
+        "reason": "6437 -> 4545: an unchanged local plugin keeps its verified image (no copy, no normalize); 97d47825 on the same tree measured 74006, red against this row; train-7 tip 23a15862 + #5849@1e219817 (scratch #5859, Linux Lifecycle Smoke run 47195071297)",
+        "pr": "#5849"
       },
       "fs.realpath_calls": {
-        "budget": 1476,
-        "measured": 1405,
-        "reason": "#5838 slices 2a and 4: measured on Linux PR CI on the composed train-5 tip d7b9a2fb plus #5843 (scratch #5853); was 1487",
-        "pr": "#5843"
+        "budget": 1265,
+        "measured": 1204,
+        "reason": "1405 -> 1204: an unchanged local plugin keeps its verified image (no copy, no normalize); train-7 tip 23a15862 + #5849@1e219817 (scratch #5859, Linux Lifecycle Smoke run 47195071297)",
+        "pr": "#5849"
       },
       "fs.scandir_calls": {
-        "budget": 6219,
-        "measured": 5922,
-        "reason": "6689 -> 5922 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): +132 #5837 (train 3 B3: the bytecode prune lists each deployed skill root); -1031 #5842 (train 5 B5)",
-        "pr": "#5847"
+        "budget": 5723,
+        "measured": 5450,
+        "reason": "5922 -> 5450: an unchanged local plugin keeps its verified image (no copy, no normalize); train-7 tip 23a15862 + #5849@1e219817 (scratch #5859, Linux Lifecycle Smoke run 47195071297)",
+        "pr": "#5849"
       },
       "fs.stat_calls": {
-        "budget": 47142,
-        "measured": 44897,
-        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; one copy and one normalization per local plugin (main stats about 14% more)",
-        "pr": "#5839"
+        "budget": 39162,
+        "measured": 37297,
+        "reason": "44897 -> 37297: an unchanged local plugin keeps its verified image (no copy, no normalize); train-7 tip 23a15862 + #5849@1e219817 (scratch #5859, Linux Lifecycle Smoke run 47195071297)",
+        "pr": "#5849"
       }
     }
   },
