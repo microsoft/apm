@@ -801,6 +801,7 @@ mutation_writes.jetbrains_mcp_path
 mutation_writes.mcp_config_key_derivation
 mutation_writes.mcp_config_link_policy
 mutation_writes.mcp_declaration_scope
+mutation_writes.mcp_env_prompt_owner
 mutation_writes.mcp_env_reference_owner
 mutation_writes.mcp_json_config_write
 mutation_writes.mcp_json_config_writer

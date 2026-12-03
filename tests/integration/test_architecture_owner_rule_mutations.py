@@ -2803,6 +2803,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="MCP config view stops deriving scope from the aggregated declaration owner.",
     ),
     MutationCase(
+        guard_id="hooks-integrations-mcp-env-prompt-owner",
+        rule_id="mutation_writes.mcp_env_prompt_owner",
+        path="src/apm_cli/registry/operations.py",
+        old="        if not env_prompts_allowed():\n",
+        new="        if not os.sys.stdin.isatty():\n",
+        intent="The registry collector reads the TTY itself instead of asking the prompt owner.",
+    ),
+    MutationCase(
         guard_id="hooks-integrations-mcp-env-reference-owner",
         rule_id="mutation_writes.mcp_env_reference_owner",
         path="src/apm_cli/adapters/client/gemini.py",

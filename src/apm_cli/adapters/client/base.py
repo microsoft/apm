@@ -1493,20 +1493,16 @@ class MCPClientAdapter(ABC):
 
     @staticmethod
     def _should_skip_env_prompts(env_overrides):
-        """True when the caller has already collected env vars (managed mode),
-        when APM_E2E_TESTS is set, or when stdin/stdout is not a TTY.
+        """True when the caller has already collected env vars (managed mode)
+        or when ``env_prompts_allowed`` refuses a prompt (CI, E2E, no TTY).
 
         Centralising this policy keeps the resolver paths consistent and
         avoids subtle drift between ``_resolve_environment_variables`` and
         ``_resolve_env_variable``.
         """
-        import sys
+        from apm_cli.utils.env_prompt import env_prompts_allowed
 
-        if env_overrides:
-            return True
-        if os.getenv("APM_E2E_TESTS") == "1":
-            return True
-        return not (sys.stdin.isatty() and sys.stdout.isatty())
+        return bool(env_overrides) or not env_prompts_allowed(require_stdout_tty=True)
 
     def _resolve_explicit_environment_values(
         self,
@@ -2008,20 +2004,11 @@ class MCPClientAdapter(ABC):
             ``resolved`` dict mapping each env-var name to its resolved value
             (empty string when unresolvable).
         """
-        import sys
-
         env_overrides = env_overrides or {}
         resolved: dict = {}
 
-        # Determine whether interactive prompting is available.
         # If env_overrides is provided the CLI has already collected variables -- never prompt again.
-        skip_prompting = (
-            bool(env_overrides)
-            or bool(os.getenv("CI"))
-            or bool(os.getenv("APM_E2E_TESTS"))
-            or not sys.stdout.isatty()
-            or not sys.stdin.isatty()
-        )
+        skip_prompting = MCPClientAdapter._should_skip_env_prompts(env_overrides)
 
         # First pass: identify variables with empty values to warn the user.
         empty_value_vars = [

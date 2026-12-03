@@ -28,6 +28,12 @@ from scripts.architecture_linter.checks.mutation_mcp_config_link_policy import (
 from scripts.architecture_linter.checks.mutation_mcp_config_link_policy import (
     RULES as _MCP_LINK_RULES,
 )
+from scripts.architecture_linter.checks.mutation_mcp_env_prompt import (
+    COLLECTORS as _MCP_ENV_PROMPT_COLLECTORS,
+)
+from scripts.architecture_linter.checks.mutation_mcp_env_prompt import (
+    RULES as _MCP_ENV_PROMPT_RULES,
+)
 from scripts.architecture_linter.checks.mutation_mcp_json_config_writer import (
     COLLECTORS as _MCP_JSON_COLLECTORS,
 )
@@ -58,6 +64,7 @@ RULES = (
     _HOOK_CONTRACT_RULES
     + _MCP_SCOPE_RULES
     + _MCP_REMOTE_RULES
+    + _MCP_ENV_PROMPT_RULES
     + _MCP_JSON_RULES
     + _MCP_TABLE_RULES
     + _MCP_LINK_RULES
@@ -70,6 +77,7 @@ COLLECTORS = (
     _HOOK_CONTRACT_COLLECTORS
     + _MCP_SCOPE_COLLECTORS
     + _MCP_REMOTE_COLLECTORS
+    + _MCP_ENV_PROMPT_COLLECTORS
     + _MCP_JSON_COLLECTORS
     + _MCP_TABLE_COLLECTORS
     + _MCP_LINK_COLLECTORS
