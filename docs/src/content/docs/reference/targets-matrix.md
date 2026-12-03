@@ -454,7 +454,7 @@ Most targets with a `skills` primitive deploy to
 `.agents/skills/<name>/SKILL.md`. Claude, Grok Build, Kiro, and experimental
 Grok Cloud keep target-native skill directories.
 
-To restore the pre-convergence per-target layout (skills land under each target's own root), use the `--legacy-skill-paths` flag on `apm install` or set `APM_LEGACY_SKILL_PATHS=1`. `apm audit --ci` and `apm uninstall` reuse the layout recorded in `apm.lock.yaml`, so they do not need the flag.
+To restore the pre-convergence per-target layout (skills land under each target's own root), use the `--legacy-skill-paths` flag on `apm install` or set `APM_LEGACY_SKILL_PATHS=1`. `apm audit --ci` and `apm uninstall` reuse the layout recorded in `apm.lock.yaml`, so they do not need the flag. Without the flag, `apm install` retires skill copies an earlier layout left under a per-target root (`.github/skills/`, `~/.copilot/skills/`, ...), at project and user scope, even when `apm.lock.yaml` no longer records them. It removes a copy only when every file matches what the package renders; edited files, renamed folders and symlinks stay and are reported.
 
 ## MCP servers
 

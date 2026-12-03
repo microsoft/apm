@@ -14,13 +14,13 @@ from pathlib import Path
 import pytest
 
 from apm_cli.install.skill_path_migration import (
-    _LEGACY_SKILL_PATTERN,
     MigrationPlan,
     MigrationResult,
     check_collisions,
     detect_legacy_skill_deployments,
     execute_migration,
 )
+from apm_cli.integration.skill_layout import legacy_skill_roots, legacy_skill_split
 from tests.utils.deployment_evidence import no_evidence, receipted_evidence
 
 # ---------------------------------------------------------------------------
@@ -57,48 +57,55 @@ class _StubLockFile:
 
 
 # ===================================================================
-# _LEGACY_SKILL_PATTERN regex tests
+# Legacy skill roots derived from KNOWN_TARGETS (#5830)
 # ===================================================================
 
 
-class TestLegacySkillPattern:
-    """Verify the regex matches only the expected per-client prefixes."""
+class TestLegacySkillRoots:
+    """Legacy roots come from the target table, per scope, never a pattern."""
 
     @pytest.mark.parametrize(
-        "path",
+        ("path", "alias"),
         [
-            ".github/skills/my-skill/SKILL.md",
-            ".cursor/skills/review/SKILL.md",
-            ".opencode/skills/deep/nested/file.md",
-            ".gemini/skills/lint/SKILL.md",
-            ".windsurf/skills/cascade/SKILL.md",
+            (".github/skills/my-skill/SKILL.md", ".agents/skills/my-skill/SKILL.md"),
+            (".cursor/skills/review/SKILL.md", ".agents/skills/review/SKILL.md"),
+            (".opencode/skills/deep/nested/file.md", ".agents/skills/deep/nested/file.md"),
+            (".gemini/skills/lint/SKILL.md", ".agents/skills/lint/SKILL.md"),
+            (".windsurf/skills/cascade/SKILL.md", ".agents/skills/cascade/SKILL.md"),
+            # --legacy-skill-paths deploys Codex skills under its own root.
+            (".codex/skills/my-skill/SKILL.md", ".agents/skills/my-skill/SKILL.md"),
+            # APM <= 0.11 recorded a skill as its directory.
+            (".github/skills/foo/", ".agents/skills/foo"),
         ],
     )
-    def test_matches_legacy_clients(self, path: str) -> None:
-        assert _LEGACY_SKILL_PATTERN.match(path)
+    def test_project_legacy_paths_map_to_the_converged_root(self, path: str, alias: str) -> None:
+        split = legacy_skill_split(path, legacy_skill_roots(user_scope=False))
+        assert split is not None
+        assert f"{split[0]}/{split[1]}" == alias
 
     @pytest.mark.parametrize(
         "path",
         [
             ".agents/skills/my-skill/SKILL.md",  # converged, not legacy
             ".claude/skills/my-skill/SKILL.md",  # Claude excluded
-            ".codex/skills/my-skill/SKILL.md",  # Codex never legacy
             ".github/instructions/foo.md",  # not skills
             ".cursor/agents/something.md",  # not skills
             "skills/my-skill/SKILL.md",  # no dot-prefix
             ".github/skills.bak/foo/SKILL.md",
             "./.github/skills/foo/SKILL.md",
-            ".github/skills/foo/",
+            ".github/skills/",
         ],
     )
     def test_rejects_non_legacy(self, path: str) -> None:
-        assert not _LEGACY_SKILL_PATTERN.match(path)
+        assert legacy_skill_split(path, legacy_skill_roots(user_scope=False)) is None
 
-    def test_captures_client_and_skill_name(self) -> None:
-        m = _LEGACY_SKILL_PATTERN.match(".github/skills/my-skill/SKILL.md")
-        assert m is not None
-        assert m.group(1) == "github"
-        assert m.group(2) == "my-skill"
+    def test_user_scope_roots_include_the_copilot_home_root(self) -> None:
+        roots = dict(legacy_skill_roots(user_scope=True))
+        assert roots[".copilot/skills"] == ".agents/skills"
+        assert roots[".cursor/skills"] == ".agents/skills"
+        # OpenCode still deploys user skills under its own root: never legacy.
+        assert ".config/opencode/skills" not in roots
+        assert ".claude/skills" not in roots
 
 
 # ===================================================================
@@ -158,7 +165,8 @@ class TestDetectLegacySkillDeployments:
         for plan in plans:
             assert plan.dst_path == ".agents/skills/s1/SKILL.md"
 
-    def test_ignores_claude_and_codex(self, tmp_path: Path) -> None:
+    def test_ignores_claude_and_migrates_codex_legacy_layout(self, tmp_path: Path) -> None:
+        """Claude keeps its own root; --legacy-skill-paths put Codex skills in .codex/skills."""
         lf = _StubLockFile(
             dependencies={
                 "pkg-a": _StubDep(
@@ -170,7 +178,9 @@ class TestDetectLegacySkillDeployments:
             }
         )
         plans = detect_legacy_skill_deployments(lf, tmp_path)
-        assert plans == []
+        assert [(p.src_path, p.dst_path) for p in plans] == [
+            (".codex/skills/s1/SKILL.md", ".agents/skills/s1/SKILL.md")
+        ]
 
     def test_multiple_deps(self, tmp_path: Path) -> None:
         lf = _StubLockFile(
@@ -547,3 +557,30 @@ class TestMixedContentParentDir:
         # Foreign file and .cursor/ must survive:
         assert foreign.exists()
         assert (tmp_path / ".cursor").exists()
+
+
+class TestLegacySkillCopiesPendingCost:
+    """#5830: the no-op check costs at most one lstat per legacy root and skill name."""
+
+    def test_lstat_budget(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        import apm_cli.install.skill_path_migration as migration
+
+        names = ("alpha", "beta", "gamma")
+        lf = _StubLockFile(
+            dependencies={
+                "pkg-a": _StubDep(deployed_files=[f".agents/skills/{n}/SKILL.md" for n in names]),
+            }
+        )
+        calls: list[str] = []
+        real = migration.os.lstat
+
+        def counting(path, *args, **kwargs):
+            calls.append(str(path))
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(migration.os, "lstat", counting)
+        assert not migration.legacy_skill_copies_pending(tmp_path, lf, user_scope=False)
+        roots = legacy_skill_roots(user_scope=False)
+        assert 0 < len(calls) <= len(roots) * len(names)
+        (tmp_path / ".cursor" / "skills" / "beta").mkdir(parents=True)
+        assert migration.legacy_skill_copies_pending(tmp_path, lf, user_scope=False)

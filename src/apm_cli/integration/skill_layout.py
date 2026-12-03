@@ -11,11 +11,15 @@ both layouts.
 
 from __future__ import annotations
 
+import functools
+import logging
 import posixpath
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 from apm_cli.integration import targets as _targets
+
+_log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
@@ -58,6 +62,52 @@ def resolve_skill_layout(
         else profile
         for profile in profiles
     ]
+
+
+@functools.cache
+def legacy_skill_roots(*, user_scope: bool) -> tuple[tuple[str, str], ...]:
+    """Return ``(legacy root, converged root)`` for every converged skill target (#5830).
+
+    Derived from ``KNOWN_TARGETS``: a target whose skills converge onto a
+    shared ``deploy_root`` deployed them under its own root before (and still
+    does with ``--legacy-skill-paths``). A root that is any target's current
+    skills root at this scope is never a legacy root, and dynamic roots
+    (Cowork) are excluded.
+    """
+    current: set[str] = set()
+    pairs: set[tuple[str, str]] = set()
+    for profile in _targets.KNOWN_TARGETS.values():
+        try:
+            scoped = profile.for_scope(user_scope=user_scope)
+        except Exception:  # A dynamic root that cannot resolve has no legacy layout.
+            _log.debug("No legacy skill root for %s", profile.name, exc_info=True)
+            continue
+        if scoped is None or "skills" not in scoped.primitives:
+            continue
+        if scoped.resolved_deploy_root is not None:
+            continue
+        current.add(scoped.skills_rel_root)
+        if scoped.primitives["skills"].deploy_root is None:
+            continue
+        legacy = _targets.apply_legacy_skill_paths([scoped])[0].skills_rel_root
+        pairs.add((legacy, scoped.skills_rel_root))
+    return tuple(sorted((old, new) for old, new in pairs if old not in current))
+
+
+def legacy_skill_split(rel_path: str, roots: Iterable[tuple[str, str]]) -> tuple[str, str] | None:
+    """Return ``(converged root, suffix)`` when *rel_path* lies under a legacy root."""
+    path = rel_path.replace("\\", "/").rstrip("/")
+    for legacy, converged in roots:
+        prefix = f"{legacy}/"
+        if path.startswith(prefix) and path[len(prefix) :]:
+            return converged, path[len(prefix) :]
+    return None
+
+
+def converged_skill_alias(claim: str, *, user_scope: bool) -> str | None:
+    """Return where the converged layout renders a legacy-root skill *claim*, else None."""
+    split = legacy_skill_split(claim, legacy_skill_roots(user_scope=user_scope))
+    return None if split is None else f"{split[0]}/{split[1]}"
 
 
 def with_every_skill_layout(targets: Iterable[TargetProfile]) -> list[TargetProfile]:

@@ -62,6 +62,7 @@ from apm_cli.utils.paths import SpellingAliasIndex
 
 from .base_integrator import BaseIntegrator
 from .cleanup_kept_links import keep_rejected_path
+from .skill_layout import converged_skill_alias
 
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
@@ -1021,15 +1022,17 @@ def _safe_remove_skill_directory(
             shared.append(child_rel)
             continue
         if child_rel not in recorded_hashes and child_rel not in all_stale:
-            # Never tracked by APM: user content.
-            blocking.append(child_rel)
-            continue
+            # Untracked (an APM <= 0.11 directory row names no member): user content unless rendered (#5830).
+            alias = converged_skill_alias(child_rel, user_scope=evidence.user_scope)
+            if evidence.render_verdict(child_rel, child, rendered_as=alias) != AUTHORIZED:
+                blocking.append(child_rel)
+                continue
         # Tracked but still present: deletion needs the member's own evidence.
-        if evidence.verdict(child_rel, child) != AUTHORIZED:
+        elif evidence.verdict(child_rel, child) != AUTHORIZED:
             blocking.append(child_rel)
             user_content_only = False
-        else:
-            proven.append((child_rel, child))
+            continue
+        proven.append((child_rel, child))
 
     if linked_members and not blocking:
         if proven:
