@@ -143,20 +143,23 @@ apm find --source .claude/skills/style-checker/SKILL.md
 To keep the change, `apm export-patch` writes it as a patch for the package's author. To discard
 it, move the file aside and rerun `apm install` (plain `apm install` keeps your edit). See [Inventory and drift](../enterprise/drift-detection/).
 
-## `apm list` does not show my packages
+## `apm list` shows items, not packages
 
-**What you see:** your installed packages are not in the `apm list` output.
+**What you see:** `apm list` shows skills, agents, instructions and other items, not one row per
+package.
 
-Packages are under `apm deps`:
+Each row is an item a harness reads; its SOURCE column names the package that installed it
+(`apm owner/repo`). To see what one package deployed, pass its name. For the package graph, use
+`apm deps`:
 
 ```bash frame="terminal"
+apm list acme/team-skills
 apm deps list
-apm deps tree
 apm deps why <package>
 ```
 
 To see the scripts defined in `apm.yml`, run `apm run --list`.
-See [Add and remove packages](../consumer/install-packages/).
+See [`apm list`](../reference/cli/list/) and [Add and remove packages](../consumer/install-packages/).
 
 ## Still stuck
 

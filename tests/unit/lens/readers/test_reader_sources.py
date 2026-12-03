@@ -330,3 +330,33 @@ def test_tier_of_names_the_ranked_tier(tmp_path: Path) -> None:
                 if rule.kind == "skill" and rule.rule == "ranked"
             ]
             assert all(tier in rule.ranking for rule in ranked), name
+
+
+def test_claude_user_mcp_file_follows_the_config_dir_variable(tmp_path: Path) -> None:
+    (row,) = [
+        source
+        for source in READERS["claude"].sources
+        if source.scope == "user" and source.kind == "mcp"
+    ]
+    config = tmp_path / "claude-config"
+    with_variable = _ctx(tmp_path, env={"CLAUDE_CONFIG_DIR": str(config)})
+    assert resolve(row, with_variable) == [
+        Root(str(config / ".claude.json"), str(config / ".claude.json"))
+    ]
+    default = _ctx(tmp_path)
+    assert resolve(row, default) == [
+        Root(os.path.join(default.home, ".claude.json"), "~/.claude.json")
+    ]
+
+
+def test_opencode_user_config_ignores_an_undocumented_xdg_override(tmp_path: Path) -> None:
+    rows = [
+        source
+        for source in READERS["opencode"].sources
+        if source.scope == "user" and source.kind == "mcp"
+    ]
+    ctx = _ctx(tmp_path, env={"XDG_CONFIG_HOME": str(tmp_path / "xdg")})
+    assert [resolve(row, ctx)[0].where for row in rows] == [
+        "~/.config/opencode/opencode.json",
+        "~/.config/opencode/opencode.jsonc",
+    ]

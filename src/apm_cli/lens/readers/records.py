@@ -302,12 +302,15 @@ _CLAUDE = ReaderRecord(
         ReaderSource(
             _U, "settings", f"{_CLH}/settings.json", "json", _CL + "settings", keys=_ABSORB5
         ),
+        # CL/claude-directory: with CLAUDE_CONFIG_DIR set, "The same applies to
+        # .claude.json, which otherwise sits at ~/.claude.json" (APM's claude
+        # adapter writes user MCP there too).
         ReaderSource(
             _U,
             "mcp",
-            "~/.claude.json",
+            "${CLAUDE_CONFIG_DIR:-~}/.claude.json",
             "json",
-            _CL + "mcp",
+            _CL + "claude-directory",
             keys=("mcpServers",),
             max_bytes=8 << 20,
         ),
@@ -1253,7 +1256,9 @@ _OPENCLAW = ReaderRecord(
 
 # opencode --------------------------------------------------------------------
 _OP = "https://opencode.ai/docs/"
-_OPH = "${XDG_CONFIG_HOME:-~/.config}/opencode"
+# _OP/config: the global config is "~/.config/opencode/opencode.json"; the
+# docs name no XDG_CONFIG_HOME override for it (APM's adapter writes there too).
+_OPH = "~/.config/opencode"
 _OP_SYSTEM = (
     ("linux", "/etc/opencode"),
     ("macos", "/Library/Application Support/opencode"),
