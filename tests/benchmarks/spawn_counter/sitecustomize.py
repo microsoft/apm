@@ -182,6 +182,8 @@ if _LOG:
 
         _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 
+        _HOOK_FILE = __file__
+
         def _import_system_io():
             """Whether the open being audited comes from the import system itself.
 
@@ -190,11 +192,13 @@ if _LOG:
             temporary path, then ``FileIO`` on its descriptor). Counting that I/O
             made ``files_written`` depend on the checkout's state.
             """
-            try:
-                frame = sys._getframe(2)  # the Python caller of the audited open
-            except ValueError:  # opened from C with no Python caller
-                return False
-            return frame.f_code.co_filename.startswith("<frozen importlib")
+            frame = sys._getframe(1)
+            for _ in range(4):  # step over this hook's own frames, not a fixed depth
+                if frame is None or frame.f_code.co_filename != _HOOK_FILE:
+                    break
+                frame = frame.f_back
+            # Only the immediate caller decides: module code an import runs is still counted.
+            return frame is not None and frame.f_code.co_filename.startswith("<frozen importlib")
 
         def _fs_hook(event, args):
             if event != "open":

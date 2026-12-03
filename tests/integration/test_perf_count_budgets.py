@@ -392,6 +392,42 @@ def test_the_fs_counters_skip_the_interpreters_bytecode_writes(tmp_path: Path) -
     assert runs[0]["scandir_calls"] >= 1, runs
 
 
+def test_the_fs_counters_still_count_program_writes_into_bytecode_paths(tmp_path: Path) -> None:
+    """The filter keys on the import system as caller, not on the path written."""
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "writes_on_import_5838.py").write_text(
+        "import sys\n"
+        "with open(sys.argv[2], 'w', encoding='utf-8') as handle:\n"
+        "    handle.write('import-time')\n",
+        encoding="utf-8",
+    )
+    cache = tmp_path / "skill" / "__pycache__"
+    cache.mkdir(parents=True)
+    script = (
+        "import sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import writes_on_import_5838\n"
+        "with open(sys.argv[3], 'wb') as handle:\n"
+        "    handle.write(b'not bytecode')\n"
+    )
+    argv = [str(package), str(tmp_path / "import-time.txt"), str(cache / "run.cpython-312.pyc")]
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONDONTWRITEBYTECODE"}
+    counted = []
+    for name in ("bare", "with-program-writes"):
+        command = (
+            [sys.executable, "-c", "pass"]
+            if name == "bare"
+            else [sys.executable, "-c", script, *argv]
+        )
+        result, counts = run_counted(command, cwd=tmp_path, env=env, log=tmp_path / f"{name}.jsonl")
+        assert result.returncode == 0, result.stderr
+        counted.append(counts["fs"].get("files_written", 0))
+
+    # The import-time write and the write into a __pycache__ path both count.
+    assert counted[1] - counted[0] == 2, counted
+
+
 def test_cold_install_fetches_while_noop_fetches_nothing(journey_runs) -> None:
     """The counters see the work: a cold install fetches over HTTP, a no-op does not.
 
