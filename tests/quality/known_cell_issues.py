@@ -4,6 +4,8 @@ A strict known cell is a lifecycle known cell (generated obligations, journey,
 machine and scenario known cells, table-level machine and scenario rows, rule
 cells) or any strict xfail in ``tests/``, whether a ``KnownFailure`` (kind
 ``bug`` or ``deferred-design``) or a raw mark.
+A forward law of the lifecycle ledger (``forward: "#<issue>"``) is held to the
+same rule: closing its issue forces a bug reference or its removal.
 
 A strict known cell stays a known failure only while its tracking issue is
 open. Reading issue state needs the network, so the gate
@@ -163,12 +165,25 @@ def _known_cells() -> dict[str, str]:
     cells.update(_machine_cells())
     cells.update({f"rule:{key}": tracking for key, (tracking, _) in RULE_CELL_KNOWN.items()})
     cells.update(static_cells())
+    cells.update(forward_law_cells())
     from tests.lifecycle.harness_ratchet import load_ratchet
 
     harness = load_ratchet()
     for section in (harness.known_failing, harness.required_known_failing):
         cells.update({f"harness:{key}": tracking for key, tracking in section.items()})
     return dict(sorted(cells.items()))
+
+
+def forward_law_cells() -> dict[str, str]:
+    """``{law:<id>: "#<issue>"}`` for every forward law of the lifecycle ledger.
+
+    A forward law is published before any escaped bug and cites the issue that
+    states it; it stays forward only while that issue is open, like a known cell.
+    """
+    from scripts.lifecycle_ledger import read_ledger
+
+    rows = read_ledger(ROOT)["property_catalog"]
+    return {f"law:{row['id']}": str(row["forward"]) for row in rows if "forward" in row}
 
 
 def cited_issues(cells: dict[str, str] | None = None) -> list[int]:

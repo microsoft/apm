@@ -1,8 +1,10 @@
 """Harness knowledge stays in the target registry.
 
 ``registry_delegation.harness_name_literals``: a harness (target) is declared
-as data in ``core/target_catalog.py`` and ``integration/targets.py``, and its
-MCP env reference row in ``mcp_env_reference.py``. Outside those registry files, no ``src/apm_cli`` string literal may equal the name, an
+as data in ``core/target_catalog.py`` and ``integration/targets.py``, with its
+MCP env reference row in ``mcp_env_reference.py`` and its reader record in
+``lens/readers/records.py``. Outside
+those registry files, no ``src/apm_cli`` string literal may equal the name, an
 alias, or the root directory (with or without a trailing ``/``) of a target
 that is not in the frozen legacy allowlist ``HARNESS_LITERAL_LEGACY_PATH``.
 Matching is exact, never a substring. Targets registered before the guard keep
@@ -38,7 +40,10 @@ HARNESS_LITERAL_LEGACY_PATH = ".apm/architecture/harness-literal-legacy.json"
 _CATALOG = "src/apm_cli/core/target_catalog.py"
 _PROFILES = "src/apm_cli/integration/targets.py"
 _ENV_REFERENCES = "src/apm_cli/mcp_env_reference.py"
-_REGISTRY_FILES = frozenset({_CATALOG, _PROFILES, _ENV_REFERENCES})
+# Per-harness reader records (what each harness documents reading) are registry
+# data keyed like KNOWN_TARGETS, pinned to it by tests/unit/lens/readers.
+_READERS = "src/apm_cli/lens/readers/records.py"
+_REGISTRY_FILES = frozenset({_CATALOG, _PROFILES, _ENV_REFERENCES, _READERS})
 # Import-light mirror of the registry roots, pinned to KNOWN_TARGETS by the
 # coverage cell in tests/integration/test_verdict_record.py.
 _LITERAL_MIRRORS = frozenset({"src/apm_cli/install/verdict_record.py"})

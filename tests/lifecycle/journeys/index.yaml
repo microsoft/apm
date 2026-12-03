@@ -1323,16 +1323,18 @@ journeys:
   fixtures: null
   steps:
   - n: 1
-    cmd: apm list
+    cmd: apm run --list
     argv:
     - - apm
-      - list
+      - run
+      - --list
     kind: apm
     exit: 0
     key_lines: []
     forbidden_lines: []
     files: []
     oracles:
+    - O1
     - O3
   - n: 2
     cmd: apm preview review --param target=src/auth.py
