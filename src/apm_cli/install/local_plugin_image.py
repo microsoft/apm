@@ -14,6 +14,8 @@ run did not produce, takes the full copy-and-validate path.
 
 from __future__ import annotations
 
+import functools
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -188,13 +190,68 @@ class SealedLocalPlugin:
     receipt: bytes
 
 
+_STAMP_LOCK = threading.Lock()  # the resolve pool waits for one fingerprint
+
+
 def build_stamp() -> bytes:
-    """The running build's identity as stamp bytes (a freshness hint, never trust)."""
+    """The running build as stamp bytes: a freshness hint, never trust (#5838).
+
+    Computed once per process. A stale hint only sends a re-pass to the full
+    path; integrity comes from the source digests and the in-memory synthesis.
+    """
+    with _STAMP_LOCK:
+        return _stamp_once()
+
+
+@functools.cache
+def _stamp_once() -> bytes:
     import hashlib
 
-    from apm_cli.install.verdict_record import _build_identity
+    return hashlib.sha256(stamp_identity()).hexdigest().encode("ascii") + b"\n"
 
-    return hashlib.sha256(_build_identity()).hexdigest().encode("ascii") + b"\n"
+
+reset_build_stamp = _stamp_once.cache_clear  # for tests that edit the APM tree in-process
+
+
+def stamp_identity() -> bytes:
+    """Which build is running, as cheaply as a hint allows.
+
+    A frozen binary or an installed distribution reuses the verdict identity (one
+    stat, or its RECORD). A source or editable tree is fingerprinted by each
+    file's path, size and mtime: the verdict identity reads every file of the
+    package (~12 MB), which a hint does not need.
+    """
+    import os
+    import sys
+
+    from apm_cli.install import verdict_record
+
+    package = os.path.dirname(os.path.realpath(sys.modules["apm_cli"].__file__ or ""))
+    if getattr(sys, "frozen", False) or verdict_record._installed_record(package) is not None:
+        return verdict_record._build_identity()
+    return _source_fingerprint(package)
+
+
+def _source_fingerprint(package: str) -> bytes:
+    import hashlib
+    import os
+
+    digest = hashlib.sha256()
+    for here, dirs, files in os.walk(package):
+        dirs[:] = sorted(name for name in dirs if name != "__pycache__")
+        for name in sorted(files):
+            path = os.path.join(here, name)
+            try:
+                info = os.lstat(path)
+            except OSError:
+                continue
+            rel = os.path.relpath(path, package)
+            digest.update(
+                f"{rel}\x00{info.st_size}\x00{info.st_mtime_ns}\n".encode(
+                    "utf-8", "surrogateescape"
+                )
+            )
+    return f"source-stat|{package}|{digest.hexdigest()}".encode("utf-8", "surrogateescape")
 
 
 def _regular_files(root: Path) -> dict[str, Path] | None:

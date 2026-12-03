@@ -280,6 +280,20 @@ def test_a_changed_source_does_not_reuse(tmp_path: Path) -> None:
     assert _verify(source, image, modules, locked) == (None, SOURCE_CHANGED)
 
 
+def test_a_source_edit_keeping_size_and_mtime_still_fails_the_digest(tmp_path: Path) -> None:
+    """A stamp hit only lets the verifier try: the source digest compare still decides."""
+    from apm_cli.install.local_plugin_image import SOURCE_CHANGED
+
+    source, image, modules, locked = _sealed_world(tmp_path)
+    skill = source / "skills" / "probe-s0" / "SKILL.md"
+    before = skill.stat()
+    data = skill.read_bytes()
+    skill.write_bytes(data.replace(b"Body", b"Bodx"))
+    os.utime(skill, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert skill.stat().st_size == before.st_size
+    assert _verify(source, image, modules, locked) == (None, SOURCE_CHANGED)
+
+
 def test_a_plugin_with_other_components_takes_the_full_path(tmp_path: Path) -> None:
     from apm_cli.install.local_plugin_image import NOT_ELIGIBLE
 

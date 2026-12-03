@@ -44,6 +44,18 @@ def _edit_source(world: PluginWorld, config_root: Path) -> None:
     skill.write_bytes(skill.read_bytes() + b"\nEdited after install.\n")
 
 
+def _edit_source_keeping_stat(world: PluginWorld, config_root: Path) -> None:
+    """Same size, same mtime: a stamp hit must still fail the source digest compare."""
+    import os
+
+    skill = world.new[0] / "skills" / _SKILL / "SKILL.md"
+    before = skill.stat()
+    data = skill.read_bytes()
+    skill.write_bytes(data[:-1] + (b"X" if data[-1:] != b"X" else b"Y"))
+    os.utime(skill, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert skill.stat().st_size == before.st_size
+
+
 def _tamper_image(world: PluginWorld, config_root: Path) -> None:
     skill = _image(config_root) / ".apm" / "skills" / _SKILL / "SKILL.md"
     skill.write_bytes(skill.read_bytes() + b"\nTampered in apm_modules.\n")
@@ -72,6 +84,7 @@ def _unchanged(world: PluginWorld, config_root: Path) -> None:
 _MUTATIONS: dict[str, Callable[[PluginWorld, Path], None]] = {
     "unchanged": _unchanged,
     "source-edit": _edit_source,
+    "source-edit-stat-kept": _edit_source_keeping_stat,
     "image-tamper": _tamper_image,
     "image-plant": _plant_in_image,
     "stale-build": _stale_build,
@@ -140,6 +153,7 @@ def repasses(apm_engine_command) -> dict[str, dict]:
 _EXPECTED_NORMALIZE = {
     "unchanged": 0,
     "source-edit": 1,
+    "source-edit-stat-kept": 1,
     "image-tamper": 1,
     "image-plant": 1,
     "stale-build": 23,
