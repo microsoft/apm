@@ -214,3 +214,114 @@ def test_env_rooted_legacy_skill_layout_survives_audit_and_uninstall(
     assert skill_dirs(home / _SHARED_SKILLS) == []
     default_root = KNOWN_TARGETS[target].user_root_dir or KNOWN_TARGETS[target].root_dir
     assert skill_dirs(home / default_root / "skills") == []
+
+
+def _regress_lock_to_pre_hash_era(lock_root: Path, slug: str, legacy_rel: str, shape: str) -> None:
+    """Rewrite one package's legacy rows the way APM <= 0.11 or a 0.15 upgrade left them.
+
+    ``dir-rows``: each skill is one directory entry with no member hashes (0.11).
+    ``no-rows``: the legacy entries are gone while the files stay (0.15 upgrade).
+    Deployment ledger rows for the legacy root are dropped in both shapes.
+    """
+    from apm_cli.utils.yaml_io import load_yaml
+
+    path = lock_root / "apm.lock.yaml"
+    data = load_yaml(path)
+    prefix = f"{legacy_rel}/"
+    for dep in data["dependencies"]:
+        if dep.get("repo_url") != slug:
+            continue
+        files = list(dep.get("deployed_files") or [])
+        legacy = [f for f in files if f.startswith(prefix)]
+        assert legacy, files
+        kept = [f for f in files if not f.startswith(prefix)]
+        if shape == "dir-rows":
+            kept += sorted({prefix + f[len(prefix) :].split("/", 1)[0] for f in legacy})
+        dep["deployed_files"] = sorted(kept)
+        hashes = dep.get("deployed_file_hashes") or {}
+        dep["deployed_file_hashes"] = {k: v for k, v in hashes.items() if not k.startswith(prefix)}
+    data["deployments"] = [
+        row for row in data.get("deployments") or [] if not str(row.get("value")).startswith(prefix)
+    ]
+    dump_yaml(data, path)
+
+
+def _tree_bytes(root: Path) -> dict[str, bytes | str]:
+    """Every entry under *root*: file bytes, or the link target of a symlink."""
+    entries: dict[str, bytes | str] = {}
+    if not root.exists():
+        return entries
+    for path in sorted(root.rglob("*")):
+        key = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            entries[key] = f"-> {path.readlink()}"
+        elif path.is_file():
+            entries[key] = path.read_bytes()
+    return entries
+
+
+@pytest.mark.parametrize("shape", ["dir-rows", "no-rows"])
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_upgrade_retires_proven_legacy_skill_copies(
+    tmp_path: Path, apm_binary_path: Path, scope: str, shape: str
+) -> None:
+    """#5830: an old per-client skill copy goes only when its bytes are proven APM's."""
+    world = _world(tmp_path, apm_binary_path)
+    bundle = world.publish("bundle", skills=("alpha", "beta", "gamma")).slug
+    if scope == "user":
+        _user_manifest(world, [bundle])
+        base = world.isolated.home
+        lock_root = world.isolated.config_root
+        cwd = world.isolated.work_root
+        install = _GLOBAL_INSTALL
+        legacy_rel = _LAYOUTS["legacy"][2]
+    else:
+        base = lock_root = cwd = world.project("consumer", dependencies=[bundle])
+        install = INSTALL
+        legacy_rel = _LAYOUTS["legacy"][1]
+    legacy = base / legacy_rel
+    shared = base / _SHARED_SKILLS
+    with world.serve() as env:
+        world.run((*install, "--legacy-skill-paths"), cwd=cwd, env=env, scenario_id="lr-old")
+        assert skill_dirs(legacy) == ["alpha", "beta", "gamma"]
+        _regress_lock_to_pre_hash_era(lock_root, bundle, legacy_rel.as_posix(), shape)
+        receipts = world.isolated.config_root / "deployment-receipts"
+        if receipts.exists():
+            import shutil
+
+            shutil.rmtree(receipts)
+        # The user edited beta, kept a backup of alpha and linked gamma elsewhere.
+        edited = legacy / "beta" / "SKILL.md"
+        edited.write_text(edited.read_text(encoding="utf-8") + "\nmy notes\n", encoding="utf-8")
+        backup = legacy / "alpha.bak-20260602"
+        backup.mkdir()
+        (backup / "SKILL.md").write_bytes((legacy / "alpha" / "SKILL.md").read_bytes())
+        linked_target = world.isolated.root / "my-gamma"
+        (legacy / "gamma").rename(linked_target)
+        (legacy / "gamma").symlink_to(linked_target, target_is_directory=True)
+        user_owned = {
+            name: _tree_bytes(legacy)[name]
+            for name in ("beta/SKILL.md", "alpha.bak-20260602/SKILL.md", "gamma")
+        }
+        target_before = _tree_bytes(linked_target)
+
+        first = world.run(install, cwd=cwd, env=env, expect=None, scenario_id="lr-upgrade")
+        output = first.stdout + first.stderr
+        assert first.returncode == 0, output
+        after = _tree_bytes(legacy)
+        assert not (legacy / "alpha").exists(), sorted(after)
+        assert {name: after.get(name) for name in user_owned} == user_owned
+        assert _tree_bytes(linked_target) == target_before
+        assert skill_dirs(shared) == ["alpha", "beta", "gamma"]
+        named = [line for line in output.splitlines() if f"{legacy_rel.as_posix()}/beta" in line]
+        assert len(named) == 1, output
+        assert "Traceback" not in output
+        recorded = set(locked(lock_root, bundle)["deployed_files"])
+        assert not any(p.startswith(f"{legacy_rel.as_posix()}/alpha") for p in recorded), recorded
+        assert f"{_SHARED_SKILLS.as_posix()}/alpha/SKILL.md" in recorded, recorded
+
+        lock_bytes = (lock_root / "apm.lock.yaml").read_bytes()
+        second = world.run(install, cwd=cwd, env=env, expect=None, scenario_id="lr-again")
+        assert second.returncode == 0, second.stdout + second.stderr
+        assert _tree_bytes(legacy) == after
+        assert (lock_root / "apm.lock.yaml").read_bytes() == lock_bytes
