@@ -210,3 +210,22 @@ def test_any_synthesized_file_naming_the_staging_slot_refuses_reuse(
     staged.rename(destination)
     _validate(ctx, {"probe": SimpleNamespace(package=SimpleNamespace(package_path=destination))})
     assert reuse_resolved_local_plugin(ctx, "probe", destination, tmp_path / "src") is None
+
+
+def test_a_synthesized_name_containing_the_staging_slot_refuses_reuse(tmp_path: Path) -> None:
+    """The slot is refused anywhere in a synthesized path, not only as a whole segment."""
+    ctx = _ctx()
+    slot = "2a78524dc8e8ad18"
+    staged = _plugin(tmp_path / "staging" / slot)
+    destination = tmp_path / "apm_modules" / "_local" / "probe"
+    record_resolved_local_plugin(
+        ctx, "probe", SimpleNamespace(marketplace_manifest=None), staged, destination
+    )
+    normalize_plugin_directory(staged, staged / ".claude-plugin" / "plugin.json")
+    planted = staged / ".apm" / "skills" / f"{slot}-skill"
+    planted.mkdir(parents=True)
+    (planted / f"{slot}.md").write_text("x\n", encoding="utf-8")
+    destination.parent.mkdir(parents=True)
+    staged.rename(destination)
+    _validate(ctx, {"probe": SimpleNamespace(package=SimpleNamespace(package_path=destination))})
+    assert reuse_resolved_local_plugin(ctx, "probe", destination, tmp_path / "src") is None

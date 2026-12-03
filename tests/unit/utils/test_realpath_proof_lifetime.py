@@ -375,3 +375,19 @@ def test_a_root_resolve_parked_across_a_forget_and_a_swap_never_lands(
         assert swapped, "the root resolve never reached a publish"
         assert stale == tree  # observed before the swap
         assert realpath.resolve_root(tree) == elsewhere.resolve()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlinks")
+def test_a_relative_root_is_not_recalled_after_a_chdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AUD nit: the root memo keys on the absolute path, so a relative spelling is never shared."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    for name in ("one", "two"):
+        (tmp_path / name / "root").mkdir(parents=True)
+    with invocation_scope():
+        monkeypatch.chdir(tmp_path / "one")
+        assert realpath.resolve_root(Path("root")) == (tmp_path / "one" / "root").resolve()
+        monkeypatch.chdir(tmp_path / "two")
+        assert realpath.resolve_root(Path("root")) == (tmp_path / "two" / "root").resolve()
