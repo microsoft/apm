@@ -38,7 +38,7 @@ from apm_cli.install.frozen_selection import (
     frozen_selection_changes,
 )
 from apm_cli.install.request import InstallRequest
-from apm_cli.mcp_env_reference import refused_pairs
+from apm_cli.mcp_env_reference import overlay_refusal_pairs_to_confirm, refused_pairs
 from apm_cli.models.results import InstallDisposition
 
 if TYPE_CHECKING:
@@ -239,9 +239,10 @@ class InstallService:
                     f"  - MCP server {name!a} cannot reproduce its locked config "
                     "from the available source declarations"
                 )
-        deferred: set[tuple[str, str]] = set()
         native = mcp_native_runtimes or {}
-        refused = refused_pairs(current_mcp, mcp_targets, project_root, user_scope)
+        to_confirm = overlay_refusal_pairs_to_confirm(current_mcp, mcp_targets)
+        excused = refused_pairs(current_mcp, mcp_targets, project_root, user_scope) | to_confirm
+        deferred = {(n, t) for n, t in to_confirm if n not in mcp_ownership.get(t, ())}
         claims = [
             (
                 "MCP",
@@ -249,7 +250,7 @@ class InstallService:
                 {
                     name
                     for name in (mcp_target_servers or {}).get(target, mcp_servers)
-                    if target not in native.get(name, ()) and (name, target) not in refused
+                    if target not in native.get(name, ()) and (name, target) not in excused
                 },
                 mcp_ownership,
             )

@@ -217,7 +217,10 @@ class TestApplyOverlay:
             "remotes": [{"url": "http://x", "headers": {"existing": "x"}}],
         }
         MCPIntegrator._apply_overlay({"srv": info}, dep)
-        assert info["remotes"][0]["headers"]["X-New"] == "val"
+        assert info["remotes"][0]["headers"] == [
+            {"name": "existing", "value": "x"},
+            {"name": "X-New", "value": "val"},
+        ]
 
     def test_args_overlay_list_appended_to_package(self):
         from apm_cli.integration.mcp_integrator import MCPIntegrator
