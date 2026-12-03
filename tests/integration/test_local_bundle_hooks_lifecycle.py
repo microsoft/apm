@@ -2378,7 +2378,8 @@ def test_plain_readers_read_a_malformed_bundle_hash_as_shipped(
 ) -> None:
     """R132r port trap: plain readers keep their v0.39.2 exit 0 and output (R140 is bundle-only).
 
-    `apm list` is not a case: it lists scripts and never reads the lock.
+    `apm list` is not a case here: it reads the lock only to observe, and its
+    unreadable-lock and drift handling are covered by the HC-LIST witnesses.
     """
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     _producer, bundle, key = _packed_bundle(world, tmp_path)
