@@ -124,7 +124,7 @@ class ScriptRunner:
         error_msg += f"\nTo find available prompts, check:\n"  # noqa: F541
         error_msg += f"  - Local: .apm/prompts/, .github/prompts/, or project root\n"  # noqa: F541
         error_msg += f"  - Dependencies: apm_modules/*/.apm/prompts/\n"  # noqa: F541
-        error_msg += "\nRun 'apm list' to see each script and its command.\n"
+        error_msg += "\nRun 'apm run --list' to see each script and its command.\n"
 
         raise RuntimeError(error_msg)
 
