@@ -1,0 +1,186 @@
+"""Local multi-plugin ``install -g`` normalizes each plugin once (#5838).
+
+Resolve copies a local Claude-style plugin into ``apm_modules`` and normalizes
+that image; integrate used to delete it, copy the source again and normalize a
+second time. The 14 new plugins of the #5838 world (39 skills, 166 non-ASCII
+Markdown files, 9 plugins already installed) must cost one normalization each,
+and the install must deploy and record exactly what the full path did:
+
+- every deployed file carries the source bytes and a receipt of those bytes;
+- each lock row records the digest of the raw source image (before synthesis)
+  and the plugin's package type.
+
+The source shapes AUD named run too: a plugin reached through a symlink and a
+read-only plugin directory.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import stat
+import tempfile
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from apm_cli.utils.content_hash import compute_file_hash, compute_package_digests
+from apm_cli.utils.yaml_io import load_yaml
+from tests.fixtures.perf import serve_offline
+from tests.fixtures.perf.counters import run_counted
+from tests.fixtures.perf.plugins import build_plugin_world
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.promise("P-PERF-count-budgets"),
+]
+
+_SHAPES = ("plain", "linked", "read-only")
+_TARGET = ("--target", "opencode")
+
+
+def _skill_files(plugin: Path) -> dict[str, bytes]:
+    skills = plugin / "skills"
+    return {
+        path.relative_to(skills).as_posix(): path.read_bytes()
+        for path in sorted(skills.rglob("*"))
+        if path.is_file()
+    }
+
+
+def _shape(world_new: tuple[Path, ...], base: Path, shape: str) -> list[Path]:
+    """The install arguments for the new plugins in *shape*."""
+    if shape == "linked":
+        links = base / "links"
+        links.mkdir()
+        paths = []
+        for plugin in world_new:
+            (links / plugin.name).symlink_to(plugin, target_is_directory=True)
+            paths.append(links / plugin.name)
+        return paths
+    if shape == "read-only":
+        for plugin in world_new:
+            for path in sorted(plugin.rglob("*"), reverse=True):
+                path.chmod(path.stat().st_mode & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
+            plugin.chmod(plugin.stat().st_mode & ~stat.S_IWUSR)
+    return list(world_new)
+
+
+def _make_writable(root: Path) -> None:
+    for dirpath, _dirs, _files in os.walk(root):
+        os.chmod(dirpath, 0o700)
+
+
+@pytest.fixture(scope="module")
+def plugin_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-"))
+    try:
+        yield {shape: _run(work / shape, list(apm_engine_command), shape) for shape in _SHAPES}
+    finally:
+        _make_writable(work)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _run(work: Path, apm: list[str], shape: str) -> tuple:
+    work.mkdir(parents=True)
+    with serve_offline((), work / "world") as world:
+        isolated = world.isolated
+        plugins = build_plugin_world(isolated.package_root / "plugins")
+        (isolated.home / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+        pre, _ = run_counted(
+            [*apm, "install", "-g", *_TARGET, *map(str, plugins.pre)],
+            cwd=isolated.home,
+            env=env,
+            log=work / "pre.jsonl",
+            fs=False,
+        )
+        assert pre.returncode == 0, pre.stdout[-3000:] + pre.stderr[-3000:]
+        sources = {plugin.name: _skill_files(plugin) for plugin in plugins.new}
+        args = _shape(plugins.new, work, shape)
+        result, counts = run_counted(
+            [*apm, "install", "-g", *_TARGET, *map(str, args)],
+            cwd=isolated.home,
+            env=env,
+            log=work / "new.jsonl",
+            fs=False,
+            calls=True,
+        )
+        raw = {plugin.name: compute_package_digests(plugin, legacy=True) for plugin in plugins.new}
+        home = isolated.home
+        deployed = {
+            path.relative_to(home / ".config" / "opencode" / "skills").as_posix(): path.read_bytes()
+            for path in sorted((home / ".config" / "opencode" / "skills").rglob("*"))
+            if path.is_file()
+        }
+        lock = load_yaml(isolated.config_root / "apm.lock.yaml")
+        receipts = _receipts(isolated.home)
+        repass, repass_counts = run_counted(
+            [*apm, "install", "-g", *_TARGET, *map(str, (*plugins.pre, *args))],
+            cwd=isolated.home,
+            env=env,
+            log=work / "repass.jsonl",
+            fs=False,
+            calls=True,
+        )
+        return result, counts, sources, raw, deployed, lock, receipts, (repass, repass_counts)
+
+
+def _receipts(home: Path) -> dict[str, str]:
+    from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
+    from apm_cli.core.scope import InstallScope
+
+    previous = os.environ.get("HOME")
+    os.environ["HOME"] = str(home)
+    try:
+        session = DeploymentMaterializationSession(home, InstallScope.USER, None)
+        return dict(session.receipt_hashes())
+    finally:
+        if previous is not None:
+            os.environ["HOME"] = previous
+
+
+@pytest.mark.parametrize("shape", _SHAPES)
+def test_each_new_local_plugin_is_normalized_once(shape: str, plugin_runs) -> None:
+    """#5838: 14 new plugins cost 14 normalizations, not 28, and copy each skill tree once."""
+    result, counts, *_ = plugin_runs[shape]
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    calls = counts["calls"]
+    assert calls.get("normalize_plugin_directory") == 14, calls
+    # At most one tree copy per plugin; main copies 18.
+    assert calls.get("copytree", 0) <= 14, calls
+
+
+@pytest.mark.parametrize("shape", _SHAPES)
+def test_reused_image_deploys_and_records_the_full_path_outcome(shape: str, plugin_runs) -> None:
+    """Deployed bytes, receipts and lock rows are what the copy-and-validate path produced."""
+    result, _counts, sources, raw, deployed, lock, receipts, _repass = plugin_runs[shape]
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    for files in sources.values():
+        for rel, data in files.items():
+            assert deployed.get(rel) == data, rel
+    receipted = {Path(path).name for path in receipts}
+    assert receipted, receipts
+    for physical, recorded in receipts.items():
+        path = Path(physical)
+        if path.is_file() and ".config/opencode/skills/" in path.as_posix():
+            assert compute_file_hash(path) == recorded, physical
+    rows = {
+        Path(str(row.get("local_path") or row.get("repo_url"))).name: row
+        for row in lock["dependencies"]
+    }
+    for name, digests in raw.items():
+        row = rows[name]
+        assert row["content_hash"] in {digests.legacy, digests.framed}, (name, row)
+        assert row["package_type"] == "marketplace_plugin", row
+
+
+@pytest.mark.parametrize("shape", _SHAPES)
+def test_re_passing_every_local_plugin_normalizes_each_once(shape: str, plugin_runs) -> None:
+    """#5838: re-passing all 23 plugins normalizes 23 times, not 46."""
+    repass, counts = plugin_runs[shape][-1]
+    assert repass.returncode == 0, repass.stdout[-3000:] + repass.stderr[-3000:]
+    assert counts["calls"].get("normalize_plugin_directory") == 23, counts["calls"]
+    assert counts["calls"].get("copytree", 0) <= 23, counts["calls"]
