@@ -194,12 +194,13 @@
     {
       "id": "read-only-lockfile-path",
       "decision": "Lockfile read path, timestamp emission, reproducible fallback, and marketplace declaration association",
-      "owner": "deps/lockfile.py (resolve_lockfile_path_for_read, LockFile.write, resolve_reproducible_timestamp, LockedDependency alias projection, LockFile.get_dependency; deps/lockfile_lookup.py locked_row_for reads the row from_dependency_ref wrote; deps/lockfile_support.py holds the helpers the length-cap extraction moved beside the owner; deps/lockfile_regular.py read_lockfile_bytes (and read_lockfile_text over it) is the one lockfile reader, refusing a FIFO, socket, device or directory without blocking; no other module reads a lockfile raw, #5666)",
+      "owner": "deps/lockfile.py (resolve_lockfile_path_for_read, LockFile.write, resolve_reproducible_timestamp, LockedDependency alias projection, LockFile.get_dependency; deps/lockfile_lookup.py locked_row_for reads the row from_dependency_ref wrote; deps/lockfile_support.py holds the helpers the length-cap extraction moved beside the owner; deps/lockfile_regular.py read_lockfile_bytes (and read_lockfile_text over it) is the one lockfile reader, refusing a FIFO, socket, device or directory without blocking; no other module reads a lockfile raw, #5666; deps/lockfile_read_memo.py keeps one immutable snapshot of each read document version, keyed by its staged entry or stat signature, #5838)",
       "selectors": [
         "src/apm_cli/deps/lockfile.py",
         "src/apm_cli/deps/lockfile_lookup.py",
         "src/apm_cli/deps/lockfile_support.py",
-        "src/apm_cli/deps/lockfile_regular.py"
+        "src/apm_cli/deps/lockfile_regular.py",
+        "src/apm_cli/deps/lockfile_read_memo.py"
       ],
       "guards": [
         "contracts-tooling-lockfile-read",

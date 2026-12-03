@@ -10,12 +10,19 @@ at exit.
 files opened for writing, lockfile reads, ``realpath``/``stat`` calls and
 hashing (objects and bytes). Those wrappers cost CPU, so timings taken with
 them are not comparable.
+
+``APM_PERF_COUNT_CALLS=1`` also counts top-level ``shutil.copytree`` calls and
+``normalize_plugin_directory``, ``discover_primitives`` (every primitive discovery)
+and ``planned_skill_files`` calls, and ``Path.home()`` lookups (the ``calls``
+table, #5838). They are
+engine invariants, not budget rows.
 """
 
 import atexit
 import json
 import os
 import sys
+import threading
 
 _LOG = os.environ.get("APM_PERF_SPAWN_LOG")
 
@@ -23,10 +30,14 @@ if _LOG:
     _counts = {}
     _git_verbs = {}
     _fs = {}
+    _calls = {}
     _GIT_VALUE_FLAGS = {"-c", "-C", "--git-dir", "--work-tree", "--namespace"}
 
+    _bump_lock = threading.Lock()
+
     def _bump(table, key, by=1):
-        table[key] = table.get(key, 0) + by
+        with _bump_lock:  # counted calls run on parallel workers too
+            table[key] = table.get(key, 0) + by
 
     def _split_command_line(text):
         """Split a ``list2cmdline`` string (Windows) on spaces outside double quotes."""
@@ -109,11 +120,79 @@ if _LOG:
         record["git_verbs"] = _git_verbs
         if _fs:
             record["fs"] = _fs
+        if _calls:
+            record["calls"] = _calls
         with open(_LOG, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(record) + "\n")
 
     sys.addaudithook(_hook)
     atexit.register(_flush)
+
+    if os.environ.get("APM_PERF_COUNT_CALLS") == "1":
+        import importlib.abc
+        import importlib.machinery
+        import shutil
+
+        _real_copytree = shutil.copytree
+        # Per thread: resolve copies local packages on parallel workers.
+        _copy_depth = threading.local()
+
+        def _copytree(*a, **k):
+            depth = getattr(_copy_depth, "n", 0)
+            if depth == 0:
+                _bump(_calls, "copytree")
+            _copy_depth.n = depth + 1
+            try:
+                return _real_copytree(*a, **k)
+            finally:
+                _copy_depth.n = depth
+
+        shutil.copytree = _copytree
+
+        # module -> functions counted under their own name when it first loads.
+        _COUNTED = {
+            "apm_cli.deps.plugin_parser": ("normalize_plugin_directory",),
+            "apm_cli.primitives.discovery": ("discover_primitives",),
+            "apm_cli.integration.skill_preflight": ("planned_skill_files",),
+        }
+
+        class _CallCounter(importlib.abc.MetaPathFinder):
+            """Wrap each function in ``_COUNTED`` when its module first loads."""
+
+            def find_spec(self, name, path, target=None):
+                if name not in _COUNTED:
+                    return None
+                spec = importlib.machinery.PathFinder.find_spec(name, path)
+                if spec is None or spec.loader is None:
+                    return spec
+                real_exec = spec.loader.exec_module
+
+                def exec_module(module):
+                    real_exec(module)
+                    for attr in _COUNTED[name]:
+                        setattr(module, attr, _counting(attr, getattr(module, attr)))
+
+                spec.loader.exec_module = exec_module
+                return spec
+
+        def _counting(key, real):
+            def counted(*a, **k):
+                _bump(_calls, key)
+                return real(*a, **k)
+
+            return counted
+
+        sys.meta_path.insert(0, _CallCounter())
+
+        import pathlib
+
+        _real_home = pathlib.Path.home.__func__
+
+        def _home(cls):
+            _bump(_calls, "path_home")
+            return _real_home(cls)
+
+        pathlib.Path.home = classmethod(_home)
 
     if os.environ.get("APM_PERF_COUNT_FS") == "1":
         import hashlib

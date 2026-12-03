@@ -21,6 +21,11 @@ A second world, one local package of 50 skills, budgets the per-skill path cost:
 Their ``fs.stat_calls`` and ``fs.lstat_calls`` rows hold v0.39.2's count, so a
 release may not spend more than 5% over it (QL R198).
 
+A third world is the #5838 shape: 14 new local Claude-style plugins (39 skills,
+166 non-ASCII Markdown files) installed with ``install -g --target opencode``
+on top of 9 installed (install-g-14-plugins), then all 23 passed again
+(install-g-23-plugins-repass).
+
 Each journey's counters must stay within ``tests/perf/count_budgets.json``.
 Over budget, or a counter with no row, fails with the diff; a counter well under
 its budget prints a "tighten" note. Set ``APM_PERF_COUNT_BUDGETS_MEASURE=1`` to
@@ -46,6 +51,7 @@ import pytest
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
 from tests.fixtures.perf.count_budgets import (
+    PLUGIN_JOURNEYS,
     SKILL_JOURNEYS,
     TREE_JOURNEYS,
     compare,
@@ -53,6 +59,7 @@ from tests.fixtures.perf.count_budgets import (
     load_budgets,
 )
 from tests.fixtures.perf.counters import run_counted
+from tests.fixtures.perf.plugins import NEW_SKILLS, build_plugin_world
 
 pytestmark = [
     pytest.mark.e2e,
@@ -64,7 +71,9 @@ pytestmark = [
 ]
 
 _TREE = "tree-10"
-_FIXED_ROOT = "/tmp"
+# Link-free: on macOS /tmp is a link to /private/tmp, which defeats resolve_path's
+# per-command proofs and doubles lstat (identical "/tmp" on Linux, where rows run).
+_FIXED_ROOT = os.path.realpath("/tmp")
 # A fixed placeholder token the offline mirror accepts; auth is tried first.
 _AUTH = {"GITHUB_APM_PAT": "ghp_" + "0" * 36, "APM_GITHUB_AUTH_FIRST": "1"}
 _MEASURE = os.environ.get("APM_PERF_COUNT_BUDGETS_MEASURE") == "1"
@@ -253,6 +262,59 @@ def _run_linked_skill_journey(work: Path, apm: list[str]) -> tuple[tuple, tuple]
             "uninstall-g-50-skills-linked",
         )
         return installed, uninstalled
+
+
+@pytest.fixture(scope="module")
+def plugin_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
+    """The #5838 world: 14 new local plugins on 9 installed, then all 23 again."""
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    try:
+        yield _run_plugin_journeys(work, list(apm_engine_command))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _run_plugin_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
+    with serve_offline((), work / "world") as world:
+        isolated = world.isolated
+        plugins = build_plugin_world(isolated.package_root / "plugins")
+        (isolated.home / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+        install = [*apm, "install", "-g", "--target", "opencode"]
+        pre, _ = run_counted(
+            [*install, *map(str, plugins.pre)],
+            cwd=isolated.home,
+            env=env,
+            log=work / "pre.jsonl",
+            fs=False,
+        )
+        assert pre.returncode == 0, pre.stdout[-3000:] + pre.stderr[-3000:]
+        skills = isolated.home / ".config" / "opencode" / "skills"
+        runs: dict[str, tuple] = {}
+        for journey, paths in (
+            ("install-g-14-plugins", plugins.new),
+            ("install-g-23-plugins-repass", (*plugins.pre, *plugins.new)),
+        ):
+            world.reset_traffic()
+            result, counts = run_counted(
+                [*install, *map(str, paths)],
+                cwd=isolated.home,
+                env=env,
+                log=work / f"{journey}.jsonl",
+                calls=True,
+            )
+            deployed = len(list(skills.glob("*/SKILL.md")))
+            locked = (isolated.config_root / "apm.lock.yaml").is_file() and deployed == (
+                NEW_SKILLS + 27
+            )
+            runs[journey] = (result, locked, flatten(counts, world.traffic().as_dict()))
+    return runs
+
+
+@pytest.mark.parametrize("journey", PLUGIN_JOURNEYS)
+def test_plugin_journey_stays_within_its_count_budget(journey: str, plugin_runs) -> None:
+    """#5838: local multi-plugin install -g stays within its count budget."""
+    _assert_within_budget(journey, *plugin_runs[journey])
 
 
 @pytest.mark.parametrize("journey", SKILL_JOURNEYS)
