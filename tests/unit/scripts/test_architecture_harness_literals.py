@@ -131,6 +131,13 @@ def test_registry_files_may_spell_the_new_target() -> None:
     assert _run(RULE_HARNESS_LITERALS, _with_new_target("")) == []
 
 
+def test_reader_records_may_spell_the_new_target() -> None:
+    readers = "src/apm_cli/lens/readers/records.py"
+    overrides = _with_new_target("")
+    overrides[readers] = _source(readers) + '\n\n_ZETA = ("zeta", ".zeta", "zt")\n'
+    assert _run(RULE_HARNESS_LITERALS, overrides) == []
+
+
 def test_native_settings_keys_and_writer_outside_owners_are_flagged() -> None:
     snippet = (
         "def _rogue_settings(path, document):\n"
