@@ -602,24 +602,8 @@ def parse_plugin_manifest(plugin_json_path: Path) -> dict[str, Any]:
     return manifest
 
 
-def normalize_plugin_directory(plugin_path: Path, plugin_json_path: Path | None = None) -> Path:
-    """Normalize a Claude plugin directory into an APM package.
-
-    Works with or without plugin.json.  When plugin.json is present it is
-    treated as optional metadata; when absent the plugin name is derived from
-    the directory name.
-
-    Auto-discovers the standard component directories defined by the spec:
-    agents/, commands/, skills/, hooks/, and pass-through files
-    (.mcp.json, .lsp.json, settings.json).
-
-    Args:
-        plugin_path: Root of the plugin directory.
-        plugin_json_path: Optional path to plugin.json (may be None).
-
-    Returns:
-        Path: Path to the generated apm.yml.
-    """
+def _normalization_manifest(plugin_path: Path, plugin_json_path: Path | None) -> dict[str, Any]:
+    """The plugin metadata :func:`normalize_plugin_directory` synthesizes from."""
     from ..agent_plugins.loader import admit_legacy_plugin_manifest
 
     admitted_manifest = admit_legacy_plugin_manifest(plugin_path)
@@ -649,6 +633,66 @@ def normalize_plugin_directory(plugin_path: Path, plugin_json_path: Path | None 
         if admitted_manifest is not None:
             raise ValueError("Present root plugin.json must declare a non-empty name")
         manifest["name"] = plugin_path.name
+    return manifest
+
+
+def expected_skills_only_normalization(
+    plugin_path: Path, plugin_json_path: Path | None, payload: frozenset[str]
+) -> tuple[bytes, bytes, dict[str, str]]:
+    """What normalization writes for a plugin whose only component is ``skills/``.
+
+    Returns the ``apm.yml`` and skill-source receipt bytes, synthesized in
+    memory, and the normalized ``.apm/`` path of each payload file it copies,
+    so a cached normalized image can be checked against a fresh synthesis (#5838).
+    """
+    import tempfile
+
+    from apm_cli.security.gate import ignore_non_content
+
+    manifest = _normalization_manifest(plugin_path, plugin_json_path)
+    with tempfile.TemporaryDirectory(prefix="apm-synth-") as scratch:
+        output = manifest_file(Path(scratch))
+        synthesize_apm_yml_from_plugin(
+            plugin_path,
+            manifest,
+            output_path=output,
+            map_artifacts=False,
+            merge_existing=False,
+            warn_on_invalid_servers=False,
+        )
+        apm_yml = output.read_bytes()
+    sources = {
+        child.name: f"skills/{child.name}"
+        for child in _immediate_skill_dirs(plugin_path / "skills")
+    }
+    copied = {
+        path: f".apm/{path}"
+        for path in payload
+        if path.startswith("skills/")
+        and not ignore_non_content(str((plugin_path / path).parent), [Path(path).name])
+    }
+    return apm_yml, _serialize_skill_sources_receipt(False, sources), copied
+
+
+def normalize_plugin_directory(plugin_path: Path, plugin_json_path: Path | None = None) -> Path:
+    """Normalize a Claude plugin directory into an APM package.
+
+    Works with or without plugin.json.  When plugin.json is present it is
+    treated as optional metadata; when absent the plugin name is derived from
+    the directory name.
+
+    Auto-discovers the standard component directories defined by the spec:
+    agents/, commands/, skills/, hooks/, and pass-through files
+    (.mcp.json, .lsp.json, settings.json).
+
+    Args:
+        plugin_path: Root of the plugin directory.
+        plugin_json_path: Optional path to plugin.json (may be None).
+
+    Returns:
+        Path: Path to the generated apm.yml.
+    """
+    manifest = _normalization_manifest(plugin_path, plugin_json_path)
 
     # The generated manifest keeps ${CLAUDE_PLUGIN_ROOT}; each target render
     # expands it (deps/plugin_root_render.py), so recorded state is portable.

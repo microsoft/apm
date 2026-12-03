@@ -133,3 +133,128 @@ def test_an_image_activated_elsewhere_is_not_reused(tmp_path: Path) -> None:
     moved = tmp_path / "moved"
     image.rename(moved)
     assert reuse_resolved_local_plugin(ctx, "probe", moved, tmp_path / "src") is None
+
+
+# -- slice 8: an unchanged plugin re-passed reuses only an image that proves itself
+
+
+def _sealed_world(tmp_path: Path) -> tuple[Path, Path, Path, str]:
+    """A source plugin, its normalized image under ``apm_modules`` and its lock hash."""
+    import shutil
+
+    from apm_cli.install.local_plugin_image import BUILD_STAMP, build_stamp
+    from apm_cli.install.source_helpers import package_digests
+
+    source = _plugin(tmp_path / "src" / "probe")
+    (source / "skills" / "probe-s0" / "references").mkdir()
+    (source / "skills" / "probe-s0" / "references" / "r.md").write_text("# r\n", encoding="utf-8")
+    modules = tmp_path / "home" / ".apm" / "apm_modules"
+    image = modules / "_local" / "probe"
+    shutil.copytree(source, image)
+    normalize_plugin_directory(image, image / ".claude-plugin" / "plugin.json")
+    (image / BUILD_STAMP).write_bytes(build_stamp())
+    digests = package_digests(_ctx(), source)
+    return source, image, modules, digests.legacy or digests.framed
+
+
+def _verify(source: Path, image: Path, modules: Path, locked: str):
+    from apm_cli.install.local_plugin_image import verify_unchanged_local_plugin
+
+    return verify_unchanged_local_plugin(_ctx(), SimpleNamespace(), source, image, modules, locked)
+
+
+def test_an_unchanged_normalized_image_is_sealed(tmp_path: Path) -> None:
+    source, image, modules, locked = _sealed_world(tmp_path)
+    seal, reason = _verify(source, image, modules, locked)
+    assert reason == ""
+    assert set(seal.members) == {
+        ".apm/skills/probe-s0/SKILL.md",
+        ".apm/skills/probe-s0/references/r.md",
+    }
+
+
+def _link(image: Path) -> None:
+    (image / ".apm" / "skills" / "probe-s0" / "linked.md").symlink_to(image / "apm.yml")
+
+
+def _fifo(image: Path) -> None:
+    import os
+
+    os.mkfifo(image / "skills" / "probe-s0" / "pipe")
+
+
+def _extra_raw(image: Path) -> None:
+    (image / "skills" / "probe-s0" / "extra.md").write_text("# extra\n", encoding="utf-8")
+
+
+def _extra_apm(image: Path) -> None:
+    (image / ".apm" / "skills" / "probe-s0" / "planted.md").write_text("# p\n", encoding="utf-8")
+
+
+def _tampered_apm(image: Path) -> None:
+    member = image / ".apm" / "skills" / "probe-s0" / "SKILL.md"
+    member.write_bytes(member.read_bytes() + b"\ntampered\n")
+
+
+def _tampered_manifest(image: Path) -> None:
+    (image / "apm.yml").write_bytes((image / "apm.yml").read_bytes() + b"# tampered\n")
+
+
+def _tampered_receipt(image: Path) -> None:
+    (image / ".apm" / ".plugin-skill-sources.json").write_text("{}", encoding="utf-8")
+
+
+def _linked_root(image: Path) -> None:
+    import shutil
+
+    moved = image.parent.parent / "elsewhere"
+    shutil.move(str(image.parent), moved)
+    image.parent.symlink_to(moved, target_is_directory=True)
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        _link,
+        _fifo,
+        _extra_raw,
+        _extra_apm,
+        _tampered_apm,
+        _tampered_manifest,
+        _tampered_receipt,
+        _linked_root,
+    ],
+    ids=lambda f: f.__name__.strip("_"),
+)
+def test_an_image_that_is_not_the_sources_normalization_differs(tmp_path: Path, tamper) -> None:
+    """A forged build stamp does not help: integrity rests on the source and synthesis."""
+    from apm_cli.install.local_plugin_image import IMAGE_DIFFERS
+
+    source, image, modules, locked = _sealed_world(tmp_path)
+    tamper(image)
+    assert _verify(source, image, modules, locked) == (None, IMAGE_DIFFERS)
+
+
+def test_another_build_of_the_same_version_does_not_reuse(tmp_path: Path) -> None:
+    from apm_cli.install.local_plugin_image import BUILD_STAMP, STALE_BUILD
+
+    source, image, modules, locked = _sealed_world(tmp_path)
+    (image / BUILD_STAMP).write_bytes(b"another-dev-build\n")
+    assert _verify(source, image, modules, locked) == (None, STALE_BUILD)
+
+
+def test_a_changed_source_does_not_reuse(tmp_path: Path) -> None:
+    from apm_cli.install.local_plugin_image import SOURCE_CHANGED
+
+    source, image, modules, locked = _sealed_world(tmp_path)
+    skill = source / "skills" / "probe-s0" / "SKILL.md"
+    skill.write_bytes(skill.read_bytes() + b"\nedited\n")
+    assert _verify(source, image, modules, locked) == (None, SOURCE_CHANGED)
+
+
+def test_a_plugin_with_other_components_takes_the_full_path(tmp_path: Path) -> None:
+    from apm_cli.install.local_plugin_image import NOT_ELIGIBLE
+
+    source, image, modules, locked = _sealed_world(tmp_path)
+    (source / "commands").mkdir()
+    assert _verify(source, image, modules, locked) == (None, NOT_ELIGIBLE)
