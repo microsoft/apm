@@ -467,6 +467,51 @@ def _clean_claude_config(
 _PLUGIN_ROOT_FIELDS = ("command", "args", "env", "url", "headers", "cwd", "extra")
 
 
+def _clean_registry_mcp_json_configs(
+    target_runtimes: builtins.set,
+    project_root: Path,
+    user_scope: bool,
+    stale_names: builtins.set,
+    stored_configs: dict | None,
+    native_hashes: dict | None,
+    logger,
+    *,
+    fail_on_write_error: bool = False,
+) -> bool:
+    """Clean registry-declared JSON ``mcpServers`` targets (``TargetProfile.mcp_json``).
+
+    Removes only entries whose content still matches what APM wrote. Returns
+    False when a symlinked config stops the cleanup.
+    """
+    from apm_cli.factory import ClientFactory
+    from apm_cli.install.mcp.ownership import require_removable_mcp_connections
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    for declared in sorted(n for n, p in KNOWN_TARGETS.items() if p.mcp_json is not None):
+        if declared not in target_runtimes:
+            continue
+        client = ClientFactory.create_client(
+            declared, project_root=project_root, user_scope=user_scope
+        )
+        config = Path(client.get_config_path())
+        label = f"{harness_label(declared)} MCP config"
+        if _reject_symlink_config(config, label, logger, fail_on_write_error=fail_on_write_error):
+            return False
+        verified_keys = require_removable_mcp_connections(
+            client, stale_names, stored_configs or {}, (native_hashes or {}).get(declared)
+        )
+        _clean_json_mcp_config(
+            config,
+            verified_keys,
+            logger,
+            label,
+            use_rich=True,
+            fail_on_write_error=fail_on_write_error,
+            delete_emptied=True,
+        )
+    return True
+
+
 class MCPIntegrator:
     """MCP lifecycle orchestrator  -- dependency resolution, installation, and cleanup.
 
@@ -662,6 +707,41 @@ class MCPIntegrator:
                 continue  # the rendering adapter reports it with its own label
 
     @staticmethod
+    def _canonicalize_remote_headers(info: dict) -> None:
+        """Store each remote's headers as ``{name, value}`` entries (in place).
+
+        The registry schema publishes a list; a payload that sends a mapping is
+        converted so every writer and the env-reference owner read one shape.
+        """
+        for remote in info.get("remotes") or []:
+            if isinstance(remote, dict) and isinstance(remote.get("headers"), dict):
+                remote["headers"] = [
+                    {"name": name, "value": value} for name, value in remote["headers"].items()
+                ]
+
+    @staticmethod
+    def _merge_header_overlay(existing: list, overlay: dict) -> list:
+        """Append *overlay* headers; a non-empty one replaces a same-name entry.
+
+        Names compare case-insensitively, as HTTP does. An empty overlay value
+        keeps the published entry, so the formatter can fall back to it.
+        """
+        replaced = {str(name).casefold() for name, value in overlay.items() if value}
+        merged = [
+            header
+            for header in existing
+            if not (isinstance(header, dict) and str(header.get("name", "")).casefold() in replaced)
+        ]
+        for name, value in overlay.items():
+            merged.append(
+                {
+                    "name": name,
+                    "value": ManifestHeaderValue(value) if isinstance(value, str) else value,
+                }
+            )
+        return merged
+
+    @staticmethod
     def _apply_overlay(server_info_cache: dict, dep) -> None:
         """Apply MCPDependency overlay fields onto cached server_info (in-place).
 
@@ -682,6 +762,7 @@ class MCPIntegrator:
             info[DECLARED_BY_INFO_KEY] = declared_by
 
         MCPIntegrator._canonicalize_remote_transports(info)
+        MCPIntegrator._canonicalize_remote_headers(info)
 
         # Transport overlay: select matching transport from available options
         if dep.transport:
@@ -717,20 +798,8 @@ class MCPIntegrator:
             for remote in info["remotes"]:
                 existing_headers = remote.get("headers", [])
                 if isinstance(existing_headers, builtins.list):
-                    for k, v in dep.headers.items():
-                        existing_headers.append(
-                            {
-                                "name": k,
-                                "value": ManifestHeaderValue(v) if isinstance(v, str) else v,
-                            }
-                        )
-                    remote["headers"] = existing_headers
-                elif isinstance(existing_headers, builtins.dict):
-                    existing_headers.update(
-                        {
-                            k: ManifestHeaderValue(v) if isinstance(v, str) else v
-                            for k, v in dep.headers.items()
-                        }
+                    remote["headers"] = MCPIntegrator._merge_header_overlay(
+                        existing_headers, dep.headers
                     )
 
         # Args overlay: merge into package runtime arguments
@@ -1127,6 +1196,18 @@ class MCPIntegrator:
                 use_rich=True,
                 fail_on_write_error=fail_on_write_error,
             )
+
+        if not _clean_registry_mcp_json_configs(
+            target_runtimes,
+            project_root_path,
+            clean_user_scope,
+            stale_names,
+            stored_configs,
+            native_hashes,
+            logger,
+            fail_on_write_error=fail_on_write_error,
+        ):
+            return
 
         # Clean JetBrains Copilot user-scope mcp.json
         if "intellij" in target_runtimes:

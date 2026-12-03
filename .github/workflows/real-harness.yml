@@ -1,8 +1,10 @@
-# Real Harness: does a real, pinned Claude Code / Copilot CLI LOAD a plugin
-# that apm installs natively? The lifecycle suite asserts deployed files and
+# Real Harness: does a real, pinned Claude Code / Copilot / Pi CLI LOAD what
+# apm installs natively? The lifecycle suite asserts deployed files and
 # settings; this lane asserts that the harness itself loads them: the plugin's
 # SessionStart hook fires, its stdio MCP server handshakes, and its skill is
-# listed (Claude: the `claude -p` init event; Copilot: `copilot skill list`).
+# listed (Claude: the `claude -p` init event; Copilot: `copilot skill list`;
+# Pi: its RPC `get_commands` lists the skill and prompt template from its
+# standard dirs, with PI_CODING_AGENT_DIR as the user-scope sandbox, #2908).
 # See scripts/real_harness/probe.py.
 #
 # Red-first oracle: scripts/real_harness/expected.json holds the expected
@@ -18,7 +20,8 @@
 # with the token; the summary and staging steps hold it only to scan their
 # output (raw and base64) before publishing it, since Actions masks logs but
 # not artifacts or step summaries. Claude Code never reaches a model:
-# ANTHROPIC_BASE_URL is a closed local port. Harness
+# ANTHROPIC_BASE_URL is a closed local port. Pi gets no credential and runs
+# --offline; its listing needs no model. Harness
 # packages install with `npm ci` from scripts/real_harness/npm/<pin>/, whose
 # lockfile pins every package, platform binary included, by sha512 integrity.
 # Never add pull_request_target. No cache is saved.
@@ -41,6 +44,15 @@ on:
       - src/apm_cli/install/diff_apply.py
       - src/apm_cli/install/manifest_reconcile.py
       - src/apm_cli/install/target_governance.py
+      - src/apm_cli/integration/targets.py
+      - src/apm_cli/core/target_catalog.py
+      - src/apm_cli/install/phases/finalize.py
+      - src/apm_cli/integration/base_integrator.py
+      - src/apm_cli/adapters/client/pi.py
+      - src/apm_cli/adapters/client/kiro.py
+      - src/apm_cli/adapters/client/mcp_json_values.py
+      - src/apm_cli/factory.py
+      - src/apm_cli/mcp_env_reference.py
 
 permissions:
   contents: read
@@ -67,6 +79,7 @@ jobs:
           - { harness: copilot, version: '1.0.106', os: ubuntu-24.04 }
           - { harness: copilot, version: '1.0.113', os: ubuntu-24.04 }
           - { harness: copilot, version: '1.0.114-0', os: ubuntu-24.04 }
+          - { harness: pi, version: '1.6.0', os: ubuntu-24.04 }
     env:
       PIN_DIR: scripts/real_harness/npm/${{ matrix.harness }}-${{ matrix.version }}
     steps:
@@ -120,10 +133,10 @@ jobs:
             echo "::error::${PACKAGE}@${VERSION} integrity ${PUBLISHED} does not match the pinned ${PINNED}"
             exit 1
           fi
-          # Copilot pins need no install script. Claude Code's postinstall copies its
-          # platform binary out of the pinned optional dependency (no network), so it
-          # keeps scripts; no job step before the probe ever holds a token.
-          if [ "$HARNESS" = copilot ]; then IGNORE=--ignore-scripts; else IGNORE=; fi
+          # Copilot and Pi pins need no install script. Claude Code's postinstall copies
+          # its platform binary out of the pinned optional dependency (no network), so
+          # it keeps scripts; no job step before the probe ever holds a token.
+          if [ "$HARNESS" = claude ]; then IGNORE=; else IGNORE=--ignore-scripts; fi
           npm ci --prefix "$PIN_DIR" --no-fund --no-audit $IGNORE
           echo "$PWD/$PIN_DIR/node_modules/.bin" >> "$GITHUB_PATH"
           "$PIN_DIR/node_modules/.bin/$HARNESS" --version
@@ -136,14 +149,35 @@ jobs:
         run: |
           export COPILOT_GITHUB_TOKEN="$COPILOT_TOKEN"
           python3 scripts/real_harness/probe.py run --harness "$HARNESS" --out "$RUNNER_TEMP/rh"
-          python3 scripts/real_harness/probe.py run --harness "$HARNESS" --out "$RUNNER_TEMP/rh" \
-            --env collision-distinct --env collision-same
+          if [ "$HARNESS" != pi ]; then
+            python3 scripts/real_harness/probe.py run --harness "$HARNESS" --out "$RUNNER_TEMP/rh" \
+              --env collision-distinct --env collision-same
+          fi
           if [ "$HARNESS" = claude ]; then
             python3 scripts/real_harness/probe.py run --harness claude --out "$RUNNER_TEMP/rh" \
               --scope project --env tui-untrusted --env headless-rerun --env headless-abspath \
               --env headless-untrusted --env headless-native --env headless-wt-branch \
               --env headless-wt-after-main
           fi
+
+      # Log-only, never gating (#2908): re-verify the get_commands contract on Pi's
+      # npm `latest` before a pin bump is decided. It holds no secret; its verdicts
+      # go to a separate directory that `probe.py check` never reads.
+      - name: Re-verify the Pi contract on npm latest (log only)
+        if: matrix.harness == 'pi'
+        continue-on-error: true
+        run: |
+          npm view @earendil-works/pi-coding-agent dist-tags --registry=https://registry.npmjs.org/
+          NEXT="$RUNNER_TEMP/pi-next"
+          mkdir -p "$NEXT"
+          npm install --prefix "$NEXT" --registry=https://registry.npmjs.org/ --no-fund \
+            --no-audit --ignore-scripts --no-save @earendil-works/pi-coding-agent@latest
+          PATH="$NEXT/node_modules/.bin:$PATH" pi --version
+          PATH="$NEXT/node_modules/.bin:$PATH" python3 scripts/real_harness/probe.py \
+            pi-contract --out "$RUNNER_TEMP/rh-pi-contract"
+          PATH="$NEXT/node_modules/.bin:$PATH" python3 scripts/real_harness/probe.py run \
+            --harness pi --out "$RUNNER_TEMP/rh-pi-next"
+          python3 scripts/real_harness/probe.py summarize "$RUNNER_TEMP/rh-pi-next"
 
       - name: Summary
         if: always()
@@ -170,7 +204,8 @@ jobs:
           cd "$RUNNER_TEMP/rh"
           shopt -s nullglob
           for path in */cell.json */logs */markers */home/.claude */home/.claude.json \
-              */home/.copilot/settings.json */work/*/.claude */work/*/.github \
+              */home/.copilot/settings.json */pi-agent/skills */pi-agent/prompts */pi-agent/mcp.json \
+              */work/*/.pi */work/*/.agents/skills */work/*/.claude */work/*/.github \
               */work/*/apm.yml */work/*/apm.lock.yaml; do
             cp -r --parents "$path" "$RUNNER_TEMP/evidence/"
           done

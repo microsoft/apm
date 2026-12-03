@@ -2,8 +2,10 @@
 
 Every APPLIES cell of a live contract promise (``harness_contract.harness_obligations``)
 is either ``required`` (it names the lifecycle witness whose OBLIGATION receipt
-covers it; ``ReceiptWitnessPlugin`` enforces the receipt) or ``baseline`` (it
-names the issue that owns the gap). The baseline only shrinks; a cell exempt
+covers it; ``ReceiptWitnessPlugin`` enforces the receipt), ``known_failing`` (its
+witness runs as a strict ``KnownFailure`` citing the open issue it names) or
+``baseline`` (it names the issue that owns the gap). The baseline only shrinks;
+known_failing never takes a cell the base required or recorded. A cell exempt
 from a harness zero baseline must satisfy ``harness_contract.exemption_allowed``.
 Only lifecycle witnesses count: a unit test or a static scan is not a witness.
 
@@ -17,6 +19,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -24,6 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from tests.lifecycle import harness_contract
+from tests.lifecycle.known import TRACKING
 
 ROOT = Path(__file__).resolve().parents[2]
 RATCHET_PATH = ROOT / "tests" / "quality" / "harness_conformance.json"
@@ -37,6 +41,29 @@ class Ratchet:
     required: Mapping[str, str] = field(default_factory=dict)
     baseline: Mapping[str, str] = field(default_factory=dict)
     exemptions: Mapping[str, str] = field(default_factory=dict)
+    known_failing: Mapping[str, str] = field(default_factory=dict)
+    # Required cells whose witness may end as a strict KnownFailure xfail: cell ->
+    # the open issue the KnownFailure tracks. Reviewed, and shrink-only.
+    required_known_failing: Mapping[str, str] = field(default_factory=dict)
+    has_ledger: bool = True
+
+
+# The ledger cells the first ratchet with a ledger may carry (#5797): the
+# HC-UNSUP-01 cells whose earlier oracle matched incidental output. A base
+# without the ledger section compares against this set.
+BOOTSTRAP_KNOWN_FAILING: Mapping[str, str] = {
+    f"HC-UNSUP-01|{cell}": "#5797"
+    for cell in (
+        "agent-skills|project",
+        "agent-skills|user",
+        "antigravity|project",
+        "gemini|project",
+        "gemini|user",
+        "hermes|project",
+        "windsurf|project",
+        "windsurf|user",
+    )
+}
 
 
 def load_ratchet(path: Path = RATCHET_PATH) -> Ratchet:
@@ -48,15 +75,56 @@ def load_ratchet(path: Path = RATCHET_PATH) -> Ratchet:
         required=dict(data.get("required", {})),
         baseline=dict(data.get("baseline", {})),
         exemptions=dict(data.get("exemptions", {})),
+        known_failing=dict(data.get("known_failing", {})),
+        required_known_failing=dict(data.get("required_known_failing", {})),
+    )
+
+
+def known_failing_problems(ratchet: Ratchet) -> list[str]:
+    """Ledger rows that are not required cells or that cite no issue."""
+    problems = [
+        f"{key}: in required_known_failing but not a required cell"
+        for key in sorted(set(ratchet.required_known_failing) - set(ratchet.required))
+    ]
+    problems += [
+        f"{key}: tracking {issue!r} is not '#<issue>'"
+        for key, issue in sorted(ratchet.required_known_failing.items())
+        if not re.fullmatch(r"#[1-9][0-9]*", issue)
+    ]
+    return problems
+
+
+def known_failing_growth(current: Ratchet, base: Ratchet | None) -> list[str]:
+    """Ledger rows the current ratchet adds over the base (or the bootstrap set)."""
+    allowed = (
+        base.required_known_failing
+        if base is not None and base.has_ledger
+        else BOOTSTRAP_KNOWN_FAILING
+    )
+    return sorted(
+        key for key, issue in current.required_known_failing.items() if allowed.get(key) != issue
     )
 
 
 def cell_problems(ratchet: Ratchet, cells: Mapping[str, object]) -> list[str]:
     """Cells the ratchet does not account for exactly once, and ids it names that are not cells."""
     problems = []
-    recorded = set(ratchet.required) | set(ratchet.baseline)
-    both = sorted(set(ratchet.required) & set(ratchet.baseline))
-    problems += [f"{key}: both required and baseline" for key in both]
+    sections = {
+        "required": ratchet.required,
+        "baseline": ratchet.baseline,
+        "known_failing": ratchet.known_failing,
+    }
+    recorded = set().union(*sections.values())
+    names = list(sections)
+    for i, first in enumerate(names):
+        for second in names[i + 1 :]:
+            both = sorted(set(sections[first]) & set(sections[second]))
+            problems += [f"{key}: both {first} and {second}" for key in both]
+    problems += [
+        f"{key}: known_failing must cite '#<open issue>', not {issue!r}"
+        for key, issue in sorted(ratchet.known_failing.items())
+        if not TRACKING.fullmatch(issue)
+    ]
     problems += [
         f"{key}: no required witness and no baseline owner" for key in sorted(set(cells) - recorded)
     ]
@@ -105,6 +173,45 @@ def witness_problems(ratchet: Ratchet, root: Path = ROOT) -> list[str]:
         if function not in names[path]:
             problems.append(f"{key}: witness {node} does not exist")
     return problems
+
+
+def collected_witness_nodes(root: Path = ROOT) -> frozenset[str]:
+    """Node ids pytest collects from every module a required witness names."""
+    paths = sorted({node.partition("::")[0] for node in load_ratchet().required.values()})
+    if not paths:
+        return frozenset()
+    collected = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "--collect-only",
+            "-q",
+            "-p",
+            "no:xdist",
+            "-p",
+            "no:cacheprovider",
+            "-o",
+            "addopts=",
+            *paths,
+        ],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if collected.returncode not in (0, 5):
+        raise RuntimeError(f"witness collection failed:\n{collected.stdout}{collected.stderr}")
+    return frozenset(line.strip() for line in collected.stdout.splitlines() if "::" in line)
+
+
+def uncollected_witnesses(ratchet: Ratchet, collected: frozenset[str]) -> list[str]:
+    """Required cells whose witness node is not collected (renamed, unparametrized or removed)."""
+    return [
+        f"{key}: witness {node} is not collected"
+        for key, node in sorted(ratchet.required.items())
+        if node not in collected
+    ]
 
 
 def pending_witness_leaks(texts: Mapping[str, str]) -> list[str]:
@@ -168,7 +275,14 @@ def ratchet_at(commit: str, root: Path = ROOT) -> Ratchet | None:
             raise BaseUnavailableError(f"base commit {commit} is not in the clone")
         return None
     data = json.loads(shown.stdout)
-    return Ratchet(base_sha=data.get("base_sha", ""), baseline=dict(data.get("baseline", {})))
+    return Ratchet(
+        base_sha=data.get("base_sha", ""),
+        required=dict(data.get("required", {})),
+        baseline=dict(data.get("baseline", {})),
+        known_failing=dict(data.get("known_failing", {})),
+        required_known_failing=dict(data.get("required_known_failing", {})),
+        has_ledger="required_known_failing" in data,
+    )
 
 
 def baseline_growth(current: Ratchet, base: Ratchet) -> list[str]:
@@ -176,21 +290,37 @@ def baseline_growth(current: Ratchet, base: Ratchet) -> list[str]:
     return sorted(set(current.baseline) - set(base.baseline))
 
 
+def known_failing_demotions(current: Ratchet, base: Ratchet) -> list[str]:
+    """known_failing cells the base had already recorded elsewhere: a required cell demoted
+    to a known failure, or a baseline cell parked there. Only a cell that is new at the
+    base (a new promise or target, witnessed red in the same change) may enter it."""
+    recorded = set(base.required) | set(base.baseline)
+    return sorted((set(current.known_failing) - set(base.known_failing)) & recorded)
+
+
 def regenerate(ratchet: Ratchet, cells: Mapping[str, object], owner: str, base_sha: str) -> dict:
     required = {key: node for key, node in ratchet.required.items() if key in cells}
+    known = {key: issue for key, issue in ratchet.known_failing.items() if key in cells}
     baseline = {
-        key: ratchet.baseline.get(key, owner) for key in sorted(cells) if key not in required
+        key: ratchet.baseline.get(key, owner)
+        for key in sorted(cells)
+        if key not in required and key not in known
     }
     return {
         "schema_version": SCHEMA_VERSION,
         "description": (
             "Harness conformance ratchet (tests/lifecycle/harness_contract.py). required: "
-            "cell -> lifecycle witness node whose OBLIGATION receipt covers it. baseline: "
-            "cell -> owning issue; it only shrinks. exemptions: promise -> feature issue."
+            "cell -> lifecycle witness node whose OBLIGATION receipt covers it. known_failing: "
+            "cell -> open issue of its strict KnownFailure witness; it only takes new cells. "
+            "baseline: cell -> owning issue; it only shrinks. exemptions: promise -> feature issue. "
+            "required_known_failing: required cell -> open issue its strict KnownFailure "
+            "tracks; reviewed and shrink-only."
         ),
         "base_sha": base_sha,
         "exemptions": dict(sorted(ratchet.exemptions.items())),
+        "required_known_failing": dict(sorted(ratchet.required_known_failing.items())),
         "required": dict(sorted(required.items())),
+        "known_failing": dict(sorted(known.items())),
         "baseline": baseline,
     }
 
@@ -207,7 +337,7 @@ def main(argv: list[str]) -> int:
     RATCHET_PATH.write_text(json.dumps(data, indent=2, sort_keys=False) + "\n", encoding="ascii")
     print(
         f"[+] wrote {RATCHET_PATH.relative_to(ROOT)}: {len(data['required'])} required, "
-        f"{len(data['baseline'])} baseline"
+        f"{len(data['known_failing'])} known_failing, {len(data['baseline'])} baseline"
     )
     return 0
 

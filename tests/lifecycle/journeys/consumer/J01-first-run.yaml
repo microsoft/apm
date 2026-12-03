@@ -87,3 +87,35 @@ steps:
     key_lines: ["[*] Installed"]
     forbidden_lines: ["[!]"]
 known_cells:
+harness_variants:
+  targets: [pi]
+  replace:
+    "copilot,claude": "{harness}"
+    "git add .github .claude .agents": "git add {harness_root} .agents"
+  steps:
+    4:
+      files:
+        - apm.yml
+        - apm.lock.yaml
+        - .gitignore
+        - apm_modules/
+        - "{harness:skills}/*"
+        - "{harness:commands}/*"
+      key_lines:
+        - "[+] microsoft/apm-sample-package #v1.0.0 @<SHA8>"
+        - "|-- 2 commands integrated -> {harness:commands}/"
+        - "|-- 1 skill(s) integrated -> {harness:skills}/"
+        - "[!] {harness} target does not support these primitives; microsoft/apm-sample-package (agents) will not deploy them"
+        - "[*] Installed 2 APM dependencies in <DUR>."
+      forbidden_lines:
+        - Skipped inactive experimental resolver
+        - dependency unpinned
+        - Traceback
+    # The converged run repeats the unsupported-primitive report; nothing is integrated.
+    6:
+      forbidden_lines: [integrated, adopted, "[x]"]
+    7:
+      key_lines:
+        - "[*] Installed"
+        - "[!] {harness} target does not support these primitives; microsoft/apm/packages/apm-guide (agents) will not deploy them"
+      forbidden_lines: ["[x]"]

@@ -95,6 +95,7 @@ The additive setting does not derive trust settings for `apm run` children or co
 | `COPILOT_HOME` | Override the GitHub Copilot CLI home for user-scope detection and writes: `apm install -g` instructions, agents, hooks, MCP config (`mcp-config.json`), LSP config (`lsp-config.json`), plugin settings, and skills with `--legacy-skill-paths`. | `~/.copilot` | See [harness home variables](#harness-home-variables). Default skills stay in `~/.agents/skills/`, which Copilot CLI also reads. The Copilot desktop app (`copilot-app`) and `copilot-cowork` targets ignore it; global canvas installs are refused when it is non-default. |
 | `CODEX_HOME` | Override the Codex home used for user-scope writes: `apm compile --global` (`AGENTS.md`) and `apm install -g` agents, hooks, and MCP config (`config.toml`). | `~/.codex` | See [harness home variables](#harness-home-variables). Codex skills stay in `~/.agents/skills/`. User-scope auto-detection checks the same directory (`$CODEX_HOME` when set, else `~/.codex/`). |
 | `HERMES_HOME` | Override the Hermes home used by user-scope skills and MCP config. | `~/.hermes` | See [harness home variables](#harness-home-variables). Used by the explicit `hermes` target; it does not enable auto-detection. |
+| `PI_CODING_AGENT_DIR` | Override the Pi config directory used by user-scope skills and prompt templates. | `~/.pi/agent` | See [harness home variables](#harness-home-variables). Pi reads the same variable. |
 | `APM_BROAD_FETCH_DEPTH` | Maximum commit depth used by the bare-cache broad fetch when resolving git refs. | `50` | Integer-like string; tune for very deep histories where ref resolution misses. |
 | `XDG_CACHE_HOME` | Standard XDG base-directory variable APM consults when `APM_CACHE_DIR` is unset (Linux / macOS). | unset | Honoured per the XDG spec. |
 | `LOCALAPPDATA` | Standard Windows variable APM consults when `APM_CACHE_DIR` is unset. | OS-provided | Used to derive the default Windows cache path. |
@@ -102,11 +103,11 @@ The additive setting does not derive trust settings for `apm run` children or co
 
 ### Harness home variables
 
-`COPILOT_HOME`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and `HERMES_HOME` follow one
-rule for user-scope (`-g`) commands:
+`COPILOT_HOME`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `HERMES_HOME` and
+`PI_CODING_AGENT_DIR` follow one rule for user-scope (`-g`) commands:
 
 - Unset or blank: the harness default (`~/.copilot`, `~/.codex`, `~/.claude`,
-  `~/.hermes`).
+  `~/.hermes`, `~/.pi/agent`).
 - Absolute path (`~` is expanded): that directory, inside or outside your home.
 - Relative path: rejected with an error naming the variable. APM never resolves
   it against the current directory.
@@ -161,7 +162,8 @@ These paths are outside the contract:
 
 1. APM metadata: `APM_HOME`, then `~/.apm`.
 2. Target files: the target's own home variable when it has one (for example
-   `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, or `HERMES_HOME`), then the
+   `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `HERMES_HOME`, or
+   `PI_CODING_AGENT_DIR`), then the
    operating-system home.
 
 The two families never fall back to each other: a target variable does not

@@ -47,6 +47,7 @@ def _make_install_context(scope=None, targets=None, dry_run=False):
     ctx.targets = targets if targets is not None else []
     ctx.total_links_resolved = 0
     ctx.total_commands_integrated = 0
+    ctx.local_files_changed = 0
     ctx.total_hooks_integrated = 0
     ctx.total_instructions_integrated = 0
     ctx.installed_count = 1
