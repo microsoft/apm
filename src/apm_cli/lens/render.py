@@ -60,6 +60,8 @@ class RenderOptions:
     name: str | None = None
     width: int | None = None
     home: str | None = None
+    # Other spellings of the same home (for example the unresolved symlink path).
+    home_aliases: tuple[str, ...] = ()
     os_name: str | None = None
     ci: bool = False
 
@@ -114,8 +116,9 @@ def _roots(inv: Inventory) -> dict:
     return _ctx(inv).get("roots") or {}
 
 
-def _home(inv: Inventory, opts: RenderOptions) -> str:
-    return opts.home or _roots(inv).get("user") or os.path.expanduser("~")
+def _home(inv: Inventory, opts: RenderOptions) -> tuple[str, ...]:
+    primary = opts.home or _roots(inv).get("user") or os.path.expanduser("~")
+    return (primary, *(alias for alias in opts.home_aliases if alias != primary))
 
 
 def _is_under(path: str, root: str) -> bool:
@@ -131,20 +134,24 @@ def _slashes(value: str) -> str:
     return "/".join(value.split("\\"))
 
 
-def display_path(path: str, project: str | None, home: str | None) -> str:
+def display_path(path: str, project: str | None, home: str | tuple[str, ...] | None) -> str:
     """Project-relative, ``~/``-relative or absolute, always with ``/``."""
     if not path:
         return ""
     if not os.path.isabs(path):
         return _slashes(path)
+    homes = (home,) if isinstance(home, str) else tuple(home or ())
     shown = path
     if project and _is_under(path, project):
         shown = os.path.relpath(path, project)
         if shown == ".":
             shown = os.path.basename(os.path.abspath(project)) or path
-    elif home and _is_under(path, home):
-        rel = os.path.relpath(path, home)
-        shown = "~" if rel == "." else "~/" + rel
+    else:
+        for root in homes:
+            if root and _is_under(path, root):
+                rel = os.path.relpath(path, root)
+                shown = "~" if rel == "." else "~/" + rel
+                break
     return _slashes(shown)
 
 
@@ -732,7 +739,8 @@ def unreadable_lines(inv: Inventory, opts: RenderOptions) -> list[Line]:
         else:
             detail = f" ({reason})" if reason else ""
             text = f"[!] Could not read {cell_source(cell, inv, opts)}{detail}; its items are not listed"
-        out.extend(_info(text, "yellow"))
+        if all(line[0][0] != text for line in out):
+            out.extend(_info(text, "yellow"))
     return out
 
 
