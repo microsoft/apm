@@ -39,6 +39,7 @@ _MAX_MISSING_DEPTH = 32
 _PROC_FD = "/proc/self/fd/"
 _STOCK_RESOLVE = Path.resolve
 _PROOFS = "realpath-link-free-directories"
+_ROOTS = "realpath-command-roots"
 # Proof generation: forget_proofs bumps it under _proof_publish; a resolver captures
 # it before its lstat or platform resolve and publishes a proof only if it is still
 # current, so a release_held racing the resolve can never be undone by a late publish.
@@ -339,6 +340,28 @@ def resolve_path(path: Path) -> Path:
     resolved = _platform_resolve(path, text)
     if proofs is not None:
         _record_proof(text, str(resolved), proofs, seen)
+    return resolved
+
+
+def resolve_root(path: Path) -> Path:
+    """:func:`resolve_path` of a containment root, resolved once per command.
+
+    A project or deploy root is resolved for every path APM records below it.
+    The answer is kept for the command and dropped with the proofs: any rename,
+    delete or recreate APM performs (:func:`forget_proofs`) resolves it afresh.
+    """
+    memo = _memo(_ROOTS)
+    if memo is None:
+        return resolve_path(path)
+    key = (type(path), str(path))
+    seen = _generation[0]
+    hit = memo.get(key)
+    if hit is not None and hit[0] == seen:
+        return hit[1]
+    resolved = resolve_path(path)
+    with _proof_publish:
+        if _generation[0] == seen:
+            memo[key] = (seen, resolved)
     return resolved
 
 

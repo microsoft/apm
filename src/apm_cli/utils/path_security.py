@@ -1191,6 +1191,13 @@ def resolve_for_containment(path: Path) -> Path:
     return _strip_extended_prefix(resolve_path(path))
 
 
+def resolve_root_for_containment(root: Path) -> Path:
+    """:func:`resolve_for_containment` of a project or deploy root, once per command."""
+    from apm_cli.utils.realpath import resolve_root
+
+    return _strip_extended_prefix(resolve_root(root))
+
+
 def resolved_relative_within(resolved: Path, resolved_base: Path) -> str | None:
     """POSIX path of *resolved* under *resolved_base*, or ``None`` when it escapes.
 
