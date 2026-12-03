@@ -864,10 +864,10 @@
   },
   "imports": {
     "list": {
-      "budget": 117,
-      "measured": 111,
-      "reason": "baseline: modules 'apm list -f json' imports beyond 'import apm_cli.cli' (426 on macOS, local guard run 2026-12-03); the trim of lazy cache/__init__ and the lockfile import chain is backlog-apm-list item 2; re-measure on the CI runner",
-      "pr": "#5754"
+      "budget": 114,
+      "measured": 108,
+      "reason": "baseline: modules 'apm list -f json' imports beyond 'import apm_cli.cli' (CI runner, E3 measurement; macOS local 111). Shrink-only: #5817 trims it to the +90 budget of the design report (section 8)",
+      "pr": "#5817"
     }
   }
 }

@@ -126,7 +126,7 @@ def test_hc_list_02(lifecycle_world: World, target, scope) -> None:
 
     file.write_bytes(original + b"\nlocal edit\n")
     file.rename(file.with_name(file.name + ".aside"))
-    scene.apm("install", scene.spec)
+    scene.apm("install", scene.spec, "--target", target)
     file.with_name(file.name + ".aside").unlink()
     before, result = scene.list_json()
     scene.witness(
@@ -299,10 +299,10 @@ def test_hc_list_06(lifecycle_world: World, target, scope) -> None:
     scene.set_targets(target)
     canary = _canaries()
     _with_mcp(scene, canary)
-    scene.apm("install", scene.spec)
+    scene.apm("install", scene.spec, "--target", target)
     # The server is an executable primitive: approve it, then deploy it.
     scene.apm("approve", scene.spec)
-    scene.apm("install")
+    scene.apm("install", "--target", target)
     files = [f for f in _config_files(scene) if f.suffix in (".json", ".toml", ".yaml", ".yml")]
     assert files, f"[{target}/{scope}] no MCP config carries {MCP_SERVER}"
     layer = "apm-user" if scope == harness_contract.USER else "apm-project"

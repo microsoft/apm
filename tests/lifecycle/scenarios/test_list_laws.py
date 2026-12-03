@@ -256,3 +256,9 @@ def test_list_imports_stay_within_their_budget(scene: Scene) -> None:
         f"apm list imports {imported} modules over apm_cli.cli; budget {row['budget']} "
         f"(measured {row['measured']}): a regression, or re-measure with reason and pr"
     )
+    slack = row["budget"] - row["measured"]
+    # Shrink-only: a real drop must tighten the row in the PR that made it.
+    assert imported >= row["measured"] - slack, (
+        f"apm list imports {imported} modules, well below measured {row['measured']}: "
+        f"tighten imports.list to measured {imported} (#5817)"
+    )
