@@ -15,15 +15,26 @@ import pytest
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-LAW-list.read_only")]
 
+_HEAVY = (
+    "git",
+    "apm_cli.commands._helpers",
+    "apm_cli.commands.deps",
+    "apm_cli.integration.agent_integrator",
+    "apm_cli.integration.dispatch",
+    "apm_cli.compilation",
+    "tomlkit",
+)
+
+# The verb must render one JSON document before its imports are judged: a
+# crashing `apm list` loads fewer modules and would otherwise pass (#5833).
 _PROBE = (
-    "import sys\n"
+    "import json, sys\n"
     "from click.testing import CliRunner\n"
     "from apm_cli.cli import cli\n"
-    "CliRunner().invoke(cli, ['list', '-f', 'json'])\n"
-    "heavy = ('git', 'apm_cli.commands._helpers', 'apm_cli.commands.deps',\n"
-    "         'apm_cli.integration.agent_integrator', 'apm_cli.integration.dispatch',\n"
-    "         'apm_cli.compilation', 'tomlkit')\n"
-    "print(sorted(m for m in heavy if m in sys.modules))\n"
+    "r = CliRunner().invoke(cli, ['list', '-f', 'json'])\n"
+    "assert r.exit_code == 0, (r.exit_code, r.output, repr(r.exception))\n"
+    "assert 'schema_version' in json.loads(r.output), r.output\n"
+    f"print(sorted(m for m in {_HEAVY!r} if m in sys.modules))\n"
 )
 
 
