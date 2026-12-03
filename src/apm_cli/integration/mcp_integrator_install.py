@@ -294,8 +294,17 @@ def _install_registry_group(  # noqa: PLR0913
             )
 
             # Collect env and runtime variables
+            # Only a plain reference resolved through this default-registry group
+            # may receive APM's GitHub token: no per-dependency registry, no overlay.
             shared_env_vars = operations.collect_environment_variables(
-                servers_to_install, server_info_cache
+                servers_to_install,
+                server_info_cache,
+                token_eligible=frozenset(
+                    name
+                    for name in servers_to_install
+                    if (dep := group_dep_map.get(name)) is None  # a plain string reference
+                    or not dep.requires_transitive_trust
+                ),
             )
             for server_name in servers_to_install:
                 dep = group_dep_map.get(server_name)
