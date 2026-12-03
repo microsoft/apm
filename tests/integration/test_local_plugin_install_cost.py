@@ -162,9 +162,10 @@ def test_link_resolver_inits_only_for_primitives_with_files(plugin_runs) -> None
     assert repass.returncode == 0, repass.stdout[-3000:] + repass.stderr[-3000:]
     # One resolver per plugin, for its skills; main builds 44 and 71, once per
     # gated integrator in the commit gate's dry run and again in the real run.
-    for calls, plugins in ((counts["calls"], 14), (repass_counts["calls"], 23)):
-        assert calls.get("discover_primitives") == plugins, calls
-        assert calls.get("planned_skill_files") == plugins, calls
+    # The re-pass replays every verified unchanged plugin: no resolver (#5838 8b).
+    for calls, plugins in ((counts["calls"], 14), (repass_counts["calls"], 0)):
+        assert calls.get("discover_primitives", 0) == plugins, calls
+        assert calls.get("planned_skill_files", 0) == plugins, calls
 
 
 def test_user_scope_link_walk_reads_home_once_per_write(plugin_runs) -> None:
