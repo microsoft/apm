@@ -1036,6 +1036,12 @@
         "reason": "#5838 slice 1: one normalization and one skill-tree copy per local plugin; main normalizes 28 times; counted by the calls table, platform-independent",
         "pr": "#5839"
       },
+      "calls.path_home": {
+        "budget": 354,
+        "measured": 337,
+        "reason": "#5838 slice 4a: the -g write walk reads HOME once per call, not per component and harness root; main 46,456 (macOS); measured on Linux PR CI at d8e0f0b2",
+        "pr": "#5843"
+      },
       "calls.planned_skill_files": {
         "budget": 15,
         "measured": 14,
@@ -1067,10 +1073,10 @@
         "pr": "#5839"
       },
       "fs.lstat_calls": {
-        "budget": 17804,
-        "measured": 16956,
-        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; first row for the local plugin world",
-        "pr": "#5839"
+        "budget": 14899,
+        "measured": 14189,
+        "reason": "#5838 slices 2a and 4: measured on Linux PR CI on the composed train-5 tip d7b9a2fb plus #5843 (scratch #5853); was 16956",
+        "pr": "#5843"
       },
       "fs.open_reads": {
         "budget": 3079,
@@ -1116,6 +1122,12 @@
         "reason": "#5838 slice 1: one normalization and one skill-tree copy per local plugin; main normalizes 46 times; counted by the calls table, platform-independent",
         "pr": "#5839"
       },
+      "calls.path_home": {
+        "budget": 75,
+        "measured": 71,
+        "reason": "#5838 slice 4a: the -g write walk reads HOME once per call, not per component and harness root; main reads HOME once per component per root per write",
+        "pr": "#5843"
+      },
       "calls.planned_skill_files": {
         "budget": 25,
         "measured": 23,
@@ -1147,10 +1159,10 @@
         "pr": "#5839"
       },
       "fs.lstat_calls": {
-        "budget": 24164,
-        "measured": 23013,
-        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; first row for the local plugin world",
-        "pr": "#5839"
+        "budget": 18735,
+        "measured": 17842,
+        "reason": "#5838 slices 2a and 4: measured on Linux PR CI on the composed train-5 tip d7b9a2fb plus #5843 (scratch #5853); was 23013",
+        "pr": "#5843"
       },
       "fs.open_reads": {
         "budget": 6759,
@@ -1159,10 +1171,10 @@
         "pr": "#5847"
       },
       "fs.realpath_calls": {
-        "budget": 1562,
-        "measured": 1487,
-        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; first row for the local plugin world",
-        "pr": "#5839"
+        "budget": 1476,
+        "measured": 1405,
+        "reason": "#5838 slices 2a and 4: measured on Linux PR CI on the composed train-5 tip d7b9a2fb plus #5843 (scratch #5853); was 1487",
+        "pr": "#5843"
       },
       "fs.scandir_calls": {
         "budget": 6219,
