@@ -1,5 +1,5 @@
-"""Commands package for APM CLI."""
+"""Commands package for APM CLI.
 
-from .deps import deps
-
-__all__ = ["deps"]
+Deliberately empty: each verb module loads on dispatch (see ``cli._LazyCommand``),
+so importing one command never imports another.
+"""
