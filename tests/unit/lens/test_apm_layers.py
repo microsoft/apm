@@ -342,3 +342,35 @@ def test_user_rows_under_a_root_variable_outside_home_keep_their_kind(
     assert skill.state == "ok"
     assert skill.locations[0].path.endswith(os.path.join("claude", "skills", "demo"))
     assert [cell.status for cell in layer.coverage if "escape" in cell.source] == ["unreadable"]
+
+
+@pytest.mark.parametrize("value", ["skills/x/../demo/SKILL.md", "skills\\x\\..\\demo\\SKILL.md"])
+def test_a_dotdot_value_is_refused_even_when_it_normalizes_inside_the_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    home = tmp_path / "home"
+    claude_root = tmp_path / "elsewhere" / "claude"
+    digest = _write(claude_root, "skills/demo/SKILL.md", "skill\n")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_root))
+    apm_home = home / ".apm"
+    apm_home.mkdir(parents=True)
+    monkeypatch.setenv("APM_HOME", str(apm_home))
+    monkeypatch.setenv("HOME", str(home))
+    row = _row("claude", "VALUE", digest).replace("project-relative", "target-relative")
+    _lock(apm_home, [row.replace("project\n", "user\n").replace("VALUE", f"'{value}'")])
+    touched: list[str] = []
+    real_lexists = os.path.lexists
+
+    def spy(path):
+        touched.append(os.fspath(path))
+        return real_lexists(path)
+
+    monkeypatch.setattr(os.path, "lexists", spy)
+
+    layer = read_layer(ScopeContext(scope="user", deploy_root=home, lock_dir=apm_home))
+
+    assert layer.items == ()
+    (cell,) = [cell for cell in layer.coverage if cell.status != "read"]
+    assert cell.status == "unreadable"
+    assert cell.reason.startswith("recorded path outside or not confined to ")
+    assert not any(".." in path for path in touched)
