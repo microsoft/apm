@@ -12,7 +12,8 @@ hashing (objects and bytes). Those wrappers cost CPU, so timings taken with
 them are not comparable.
 
 ``APM_PERF_COUNT_CALLS=1`` also counts top-level ``shutil.copytree`` calls and
-``normalize_plugin_directory`` calls (the ``calls`` table, #5838). They are
+``normalize_plugin_directory``, ``discover_primitives`` (link resolver init)
+and ``planned_skill_files`` calls (the ``calls`` table, #5838). They are
 engine invariants, not budget rows.
 """
 
@@ -141,13 +142,18 @@ if _LOG:
 
         shutil.copytree = _copytree
 
-        class _NormalizeCounter(importlib.abc.MetaPathFinder):
-            """Wrap ``normalize_plugin_directory`` when its module first loads."""
+        # module -> functions counted under their own name when it first loads.
+        _COUNTED = {
+            "apm_cli.deps.plugin_parser": ("normalize_plugin_directory",),
+            "apm_cli.integration.base_integrator": ("discover_primitives",),
+            "apm_cli.integration.skill_preflight": ("planned_skill_files",),
+        }
 
-            _MODULE = "apm_cli.deps.plugin_parser"
+        class _CallCounter(importlib.abc.MetaPathFinder):
+            """Wrap each function in ``_COUNTED`` when its module first loads."""
 
             def find_spec(self, name, path, target=None):
-                if name != self._MODULE:
+                if name not in _COUNTED:
                     return None
                 spec = importlib.machinery.PathFinder.find_spec(name, path)
                 if spec is None or spec.loader is None:
@@ -156,18 +162,20 @@ if _LOG:
 
                 def exec_module(module):
                     real_exec(module)
-                    real = module.normalize_plugin_directory
-
-                    def counted(*a, **k):
-                        _bump(_calls, "normalize_plugin_directory")
-                        return real(*a, **k)
-
-                    module.normalize_plugin_directory = counted
+                    for attr in _COUNTED[name]:
+                        setattr(module, attr, _counting(attr, getattr(module, attr)))
 
                 spec.loader.exec_module = exec_module
                 return spec
 
-        sys.meta_path.insert(0, _NormalizeCounter())
+        def _counting(key, real):
+            def counted(*a, **k):
+                _bump(_calls, key)
+                return real(*a, **k)
+
+            return counted
+
+        sys.meta_path.insert(0, _CallCounter())
 
     if os.environ.get("APM_PERF_COUNT_FS") == "1":
         import hashlib
