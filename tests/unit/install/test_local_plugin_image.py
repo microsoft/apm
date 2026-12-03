@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -210,3 +212,91 @@ def test_any_synthesized_file_naming_the_staging_slot_refuses_reuse(
     staged.rename(destination)
     _validate(ctx, {"probe": SimpleNamespace(package=SimpleNamespace(package_path=destination))})
     assert reuse_resolved_local_plugin(ctx, "probe", destination, tmp_path / "src") is None
+
+
+def test_a_synthesized_name_containing_the_staging_slot_refuses_reuse(tmp_path: Path) -> None:
+    """The slot is refused anywhere in a synthesized path, not only as a whole segment."""
+    ctx = _ctx()
+    slot = "2a78524dc8e8ad18"
+    staged = _plugin(tmp_path / "staging" / slot)
+    destination = tmp_path / "apm_modules" / "_local" / "probe"
+    record_resolved_local_plugin(
+        ctx, "probe", SimpleNamespace(marketplace_manifest=None), staged, destination
+    )
+    normalize_plugin_directory(staged, staged / ".claude-plugin" / "plugin.json")
+    planted = staged / ".apm" / "skills" / f"{slot}-skill"
+    planted.mkdir(parents=True)
+    (planted / f"{slot}.md").write_text("x\n", encoding="utf-8")
+    destination.parent.mkdir(parents=True)
+    staged.rename(destination)
+    _validate(ctx, {"probe": SimpleNamespace(package=SimpleNamespace(package_path=destination))})
+    assert reuse_resolved_local_plugin(ctx, "probe", destination, tmp_path / "src") is None
+
+
+def _skill_pairs(image: Path) -> list[tuple[Path, Path]]:
+    raw = image / "skills"
+    return [
+        (path, image / ".apm" / "skills" / path.relative_to(raw))
+        for path in sorted(raw.rglob("*"))
+        if path.is_file()
+    ]
+
+
+def _counting_skill_copies(image: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Skill files written byte by byte: shutil.copyfile opens each destination for writing."""
+    import builtins
+
+    written: list[str] = []
+    view = image / ".apm" / "skills"
+
+    def counted_open(file, mode="r", *args, **kwargs):
+        if "w" in mode and Path(os.fspath(file)).is_relative_to(view):
+            written.append(os.fspath(file))
+        return builtins.open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "open", counted_open, raising=False)
+    return written
+
+
+def _clones_here(directory: Path) -> bool:
+    from apm_cli.utils.reflink import clone_file
+
+    probe = directory / "clone-probe"
+    probe.write_bytes(b"x")
+    try:
+        return clone_file(probe, directory / "clone-probe-copy")
+    finally:
+        for name in ("clone-probe", "clone-probe-copy"):
+            (directory / name).unlink(missing_ok=True)
+
+
+def test_normalize_clones_skill_files_where_the_filesystem_can(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5838 slice 1c: on a clone-capable filesystem no skill file is copied byte by byte."""
+    if not _clones_here(tmp_path):
+        pytest.skip("this filesystem cannot clone (ext4, Windows): the copy fallback applies")
+    image = _plugin(tmp_path / "apm_modules" / "_local" / "probe")
+    copied = _counting_skill_copies(image, monkeypatch)
+    normalize_plugin_directory(image, image / ".claude-plugin" / "plugin.json")
+    assert copied == []
+    for raw, view in _skill_pairs(image):
+        assert view.read_bytes() == raw.read_bytes()
+
+
+@pytest.mark.parametrize("clone", ["allowed", "refused"])
+def test_a_normalized_skill_view_is_an_independent_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clone: str
+) -> None:
+    """A clone or its copy fallback: same bytes, its own inode, nlink 1 (slice 8's G2 holds)."""
+    if clone == "refused":
+        monkeypatch.setenv("APM_NO_REFLINK", "1")
+    image = _plugin(tmp_path / "apm_modules" / "_local" / "probe")
+    normalize_plugin_directory(image, image / ".claude-plugin" / "plugin.json")
+    pairs = _skill_pairs(image)
+    assert pairs
+    for raw, view in pairs:
+        assert view.read_bytes() == raw.read_bytes()
+        raw_info, view_info = os.lstat(raw), os.lstat(view)
+        assert (view_info.st_dev, view_info.st_ino) != (raw_info.st_dev, raw_info.st_ino)
+        assert view_info.st_nlink == raw_info.st_nlink == 1
