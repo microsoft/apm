@@ -1,33 +1,39 @@
 """APM package integration utilities."""
 
-from .agent_integrator import AgentIntegrator
-from .base_integrator import BaseIntegrator, IntegrationResult
-from .coverage import check_primitive_coverage
-from .dispatch import PrimitiveDispatch, get_dispatch_table
-from .hook_integrator import HookIntegrator
-from .instruction_integrator import InstructionIntegrator
-from .lsp_integrator import LSPIntegrator
-from .mcp_config_view import CurrentMcpConfigView, McpConfigDiff, McpSourceProblem
-from .mcp_integrator import MCPIntegrator
-from .prompt_integrator import PromptIntegrator
-from .skill_integrator import (
-    SkillIntegrator,
-    copy_skill_to_target,
-    get_effective_type,
-    normalize_skill_name,
-    should_compile_instructions,
-    should_install_skill,
-    to_hyphen_case,
-    validate_skill_name,
-)
-from .skill_transformer import SkillTransformer
-from .targets import (
-    KNOWN_TARGETS,
-    PrimitiveMapping,
-    TargetProfile,
-    active_targets,
-    get_integration_prefixes,
-)
+from apm_cli._lazy_exports import lazy_exports
+
+_EXPORTS = {
+    "AgentIntegrator": "agent_integrator",
+    "BaseIntegrator": "base_integrator",
+    "CurrentMcpConfigView": "mcp_config_view",
+    "HookIntegrator": "hook_integrator",
+    "InstructionIntegrator": "instruction_integrator",
+    "IntegrationResult": "base_integrator",
+    "KNOWN_TARGETS": "targets",
+    "LSPIntegrator": "lsp_integrator",
+    "MCPIntegrator": "mcp_integrator",
+    "McpConfigDiff": "mcp_config_view",
+    "McpSourceProblem": "mcp_config_view",
+    "PrimitiveDispatch": "dispatch",
+    "PrimitiveMapping": "targets",
+    "PromptIntegrator": "prompt_integrator",
+    "SkillIntegrator": "skill_integrator",
+    "SkillTransformer": "skill_transformer",
+    "TargetProfile": "targets",
+    "active_targets": "targets",
+    "check_primitive_coverage": "coverage",
+    "copy_skill_to_target": "skill_integrator",
+    "get_dispatch_table": "dispatch",
+    "get_effective_type": "skill_integrator",
+    "get_integration_prefixes": "targets",
+    "normalize_skill_name": "skill_integrator",
+    "should_compile_instructions": "skill_integrator",
+    "should_install_skill": "skill_integrator",
+    "to_hyphen_case": "skill_integrator",
+    "validate_skill_name": "skill_integrator",
+}
+
+__getattr__ = lazy_exports(__name__, _EXPORTS)
 
 __all__ = [
     "KNOWN_TARGETS",
