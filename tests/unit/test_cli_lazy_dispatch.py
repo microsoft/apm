@@ -296,8 +296,9 @@ def test_install_path_injects_tls_trust_before_any_http_client_loads():
     code = (
         "import ssl, sys\n"
         "import apm_cli.cli, apm_cli.commands.install\n"
-        "from apm_cli.core.tls_trust import configure_process_tls_trust\n"
         "import truststore\n"
+        "print('AT_IMPORT', ssl.SSLContext is truststore.SSLContext)\n"
+        "from apm_cli.core.tls_trust import configure_process_tls_trust\n"
         "print('INJECTED', configure_process_tls_trust(), ssl.SSLContext is truststore.SSLContext)\n"
         "print('CLIENT_LOADED', 'apm_cli.deps.registry.client' in sys.modules)\n"
         "from apm_cli.deps.registry import RegistryClient\n"
@@ -311,7 +312,9 @@ def test_install_path_injects_tls_trust_before_any_http_client_loads():
     )
     assert result.returncode == 0, result.stderr
     lines = result.stdout.splitlines()
+    # AT_IMPORT is read before any explicit configure call: the CLI import itself injected.
     assert lines == [
+        "AT_IMPORT True",
         "INJECTED True True",
         "CLIENT_LOADED False",
         "CONTEXT True RegistryClient",
