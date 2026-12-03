@@ -183,8 +183,8 @@ def test_hc_list_14(lifecycle_world: World, target, scope) -> None:
     other = _other(target, scope)
     scene = _installed(lifecycle_world, other, scope)
     narrow = scene.expected_paths()
-    scene.set_targets(other, target)
-    scene.apm("install")
+    _enable_flag(lifecycle_world, target)
+    scene.apm("install", "--target", f"{other},{target}")
     widened = scene.expected_paths()
     assert set(widened) - set(narrow), f"adding {target} deployed nothing for it"
     scene.set_targets(other)
@@ -209,8 +209,7 @@ def test_hc_list_08(lifecycle_world: World, target, scope) -> None:
     other = _other(target, scope)
     scene = _installed(lifecycle_world, target, scope)
     written = scene.expected_paths()
-    scene.set_targets(target, other)
-    scene.apm("install")
+    scene.apm("install", "--target", f"{target},{other}")
     both = scene.expected_paths()
     assert set(both) - set(written), f"adding {other} deployed nothing for it"
     expected = {

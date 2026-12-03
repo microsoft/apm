@@ -979,12 +979,35 @@ def undocumented_reader(profile: Any, scope: str) -> Result:
     return any_primitive(profile, scope)
 
 
+def _external_locators(profile: Any) -> bool:
+    return bool(profile.external_locator_encoder or profile.lockfile_uri_schemes)
+
+
+def file_located(inner: Predicate) -> Predicate:
+    """*inner*, for a target whose deployments are files; external locators are HC-LIST-16."""
+
+    @predicate("external_locator_encoder", "lockfile_uri_schemes", *inner.fields)  # type: ignore[attr-defined]
+    def check(profile: Any, scope: str) -> Result:
+        if _external_locators(profile):
+            return _na("deploys through an external locator (lockfile_uri_schemes): HC-LIST-16")
+        return inner(profile, scope)
+
+    return check
+
+
+@predicate("external_locator_encoder", "lockfile_uri_schemes", *_PRIMITIVE_FIELDS)
+def external_located(profile: Any, scope: str) -> Result:
+    if not _external_locators(profile):
+        return _na("deploys files only")
+    return any_primitive(profile, scope)
+
+
 LIST_PROMISES: tuple[Promise, ...] = (
     Promise(
         "HC-LIST-01",
         "list",
         "Every APM-deployed item for the target at the scope is listed once, as apm <package> with state ok, at the paths the ledger recorded.",
-        any_primitive,
+        file_located(any_primitive),
         f"{_LIST_DOC}; {_LIST_REPORT} 3.1, 3.6",
         "json_equal @apm_locations == ledger records; @items states ok; snapshot delta empty",
         status=PENDING_WITNESS,
@@ -993,7 +1016,7 @@ LIST_PROMISES: tuple[Promise, ...] = (
         "HC-LIST-02",
         "list",
         "State follows the edit: an edited recorded file is modified, a deleted one missing, an extra file in an APM folder modified, and move-aside plus install ok again.",
-        any_primitive,
+        file_located(any_primitive),
         f"{_LIST_DOC}; {_LIST_REPORT} 2.3, 3.6",
         "json_equal @items per transition-table step",
         status=PENDING_WITNESS,
@@ -1011,7 +1034,7 @@ LIST_PROMISES: tuple[Promise, ...] = (
         "HC-LIST-03.targets",
         "list",
         "Each APM location names the targets the ledger recorded for it, kept separate from its harnesses.",
-        any_primitive,
+        file_located(any_primitive),
         f"{_LIST_DOC}; {_LIST_REPORT} 9.1",
         "json_equal @targets == ledger targets per path",
         status=PENDING_WITNESS,
@@ -1047,7 +1070,7 @@ LIST_PROMISES: tuple[Promise, ...] = (
         "HC-LIST-07",
         "list -g",
         "apm list -g lists the target's user-scope items under its user root, honours the root variable when declared, and shows no project item.",
-        any_primitive,
+        file_located(any_primitive),
         f"{_LIST_DOC}; {_LIST_REPORT} 2.2; HC-USER-01",
         "json_equal @apm_locations all under the resolved user root; no project path",
         status=PENDING_WITNESS,
@@ -1058,7 +1081,7 @@ LIST_PROMISES: tuple[Promise, ...] = (
         "HC-LIST-08",
         "list -t",
         "apm list -t <target> shows exactly the items at locations the target writes or reads, and no other target's root.",
-        any_primitive,
+        file_located(any_primitive),
         f"{_LIST_DOC}; {_LIST_REPORT} 2.1",
         "json_equal @locations == the target's projection; other roots untouched",
         status=PENDING_WITNESS,
@@ -1103,7 +1126,7 @@ LIST_PROMISES: tuple[Promise, ...] = (
         "HC-LIST-13",
         "list",
         "On a fresh clone with the lock and ledger committed and no deployed file, every APM item is listed as missing with its recorded targets, and nothing is fetched.",
-        any_primitive,
+        file_located(any_primitive),
         f"{_LIST_DOC}; {_LIST_REPORT} 4 S3",
         "json_equal @items all missing; zero egress; snapshot delta empty",
         status=PENDING_WITNESS,
@@ -1112,7 +1135,7 @@ LIST_PROMISES: tuple[Promise, ...] = (
         "HC-LIST-14",
         "install, list",
         "After the target is removed from the project's targets and install runs, list shows no APM location for the target.",
-        any_primitive,
+        file_located(any_primitive),
         f"{_LIST_DOC}; HC-TARGETCHANGE-01",
         "json_equal @apm_locations has none under the target's roots; other targets unchanged",
         status=PENDING_WITNESS,
@@ -1121,9 +1144,22 @@ LIST_PROMISES: tuple[Promise, ...] = (
         "HC-LIST-15",
         "list",
         "A target whose reader record documents no source at the scope still has its APM items listed from the ledger with no harness, is named once as not read, and nothing APM did not record is listed from its roots.",
-        undocumented_reader,
+        file_located(undocumented_reader),
         f"{_LIST_DOC}; {_LIST_REPORT} 3.4, 3.7",
         "json_equal @apm_locations == ledger; @harnesses empty; rows_equal footer exact Not read clause",
+        status=PENDING_WITNESS,
+    ),
+)
+
+LIST_PROMISES = (
+    *LIST_PROMISES,
+    Promise(
+        "HC-LIST-16",
+        "list",
+        "An item APM deployed through an external locator is listed once from the ledger, with the locator as its location and its recorded target, and nothing outside the ledger is read for it.",
+        external_located,
+        f"{_LIST_DOC}; {_LIST_REPORT} 3.7 (copilot-app, copilot-cowork rows)",
+        "json_equal locations == ledger locators; no store opened",
         status=PENDING_WITNESS,
     ),
 )
