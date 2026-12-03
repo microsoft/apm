@@ -1010,7 +1010,6 @@ LIST_PROMISES: tuple[Promise, ...] = (
         file_located(any_primitive),
         f"{_LIST_DOC}; {_LIST_REPORT} 3.1, 3.6",
         "json_equal @apm_locations == ledger records; @items states ok; snapshot delta empty",
-        status=PENDING_WITNESS,
     ),
     Promise(
         "HC-LIST-02",
@@ -1019,7 +1018,6 @@ LIST_PROMISES: tuple[Promise, ...] = (
         file_located(any_primitive),
         f"{_LIST_DOC}; {_LIST_REPORT} 2.3, 3.6",
         "json_equal @items per transition-table step",
-        status=PENDING_WITNESS,
     ),
     Promise(
         "HC-LIST-03",
@@ -1028,7 +1026,6 @@ LIST_PROMISES: tuple[Promise, ...] = (
         reads_skills,
         f"{_LIST_DOC}; {_LIST_REPORT} 3.1, 3.2, 3.7",
         "json_equal @harnesses == reader-record projection; one location per physical path",
-        status=PENDING_WITNESS,
     ),
     Promise(
         "HC-LIST-03.targets",
@@ -1037,7 +1034,6 @@ LIST_PROMISES: tuple[Promise, ...] = (
         file_located(any_primitive),
         f"{_LIST_DOC}; {_LIST_REPORT} 9.1",
         "json_equal @targets == ledger targets per path",
-        status=PENDING_WITNESS,
     ),
     Promise(
         "HC-LIST-04",
@@ -1046,7 +1042,6 @@ LIST_PROMISES: tuple[Promise, ...] = (
         reads_skills,
         f"{_LIST_DOC}; {_LIST_REPORT} 3.2",
         "json_equal @foreign_locations layer unrecorded, owner none, state found; lock unchanged",
-        status=PENDING_WITNESS,
     ),
     Promise(
         "HC-LIST-05",
@@ -1055,7 +1050,6 @@ LIST_PROMISES: tuple[Promise, ...] = (
         reads_config,
         f"{_LIST_DOC}; {_LIST_REPORT} 3.4",
         "json_equal @coverage status; rows_equal stderr exact line; other rows equal the control world",
-        status=PENDING_WITNESS,
     ),
     Promise(
         "HC-LIST-06",
@@ -1064,7 +1058,6 @@ LIST_PROMISES: tuple[Promise, ...] = (
         mcp_adapter,
         f"{_LIST_DOC}; {_LIST_REPORT} 3.6",
         "json_equal location entry and content_check; canaries absent from stdout, stderr and JSON",
-        status=PENDING_WITNESS,
     ),
     Promise(
         "HC-LIST-07",
@@ -1073,7 +1066,6 @@ LIST_PROMISES: tuple[Promise, ...] = (
         file_located(any_primitive),
         f"{_LIST_DOC}; {_LIST_REPORT} 2.2; HC-USER-01",
         "json_equal @apm_locations all under the resolved user root; no project path",
-        status=PENDING_WITNESS,
         scopes=(USER,),
         scope_source=f"{_LIST_DOC}: -g reads user and system scope only ({_LIST_REPORT} 2.2)",
     ),
@@ -1084,7 +1076,6 @@ LIST_PROMISES: tuple[Promise, ...] = (
         file_located(any_primitive),
         f"{_LIST_DOC}; {_LIST_REPORT} 2.1",
         "json_equal @locations == the target's projection; other roots untouched",
-        status=PENDING_WITNESS,
     ),
     Promise(
         "HC-LIST-09",
@@ -1093,7 +1084,6 @@ LIST_PROMISES: tuple[Promise, ...] = (
         has_unobservable,
         f"{_LIST_DOC}; {_LIST_REPORT} 3.4",
         "json_equal @not_visible == registry projection for the OS; rows_equal footer last line exact",
-        status=PENDING_WITNESS,
     ),
     Promise(
         "HC-LIST-10",
@@ -1102,7 +1092,6 @@ LIST_PROMISES: tuple[Promise, ...] = (
         orders_skills,
         f"{_LIST_DOC}; {_LIST_REPORT} 3.2",
         "json_equal @order per copy vs the rule fixture",
-        status=PENDING_WITNESS,
     ),
     Promise(
         "HC-LIST-11",
@@ -1129,7 +1118,6 @@ LIST_PROMISES: tuple[Promise, ...] = (
         file_located(any_primitive),
         f"{_LIST_DOC}; {_LIST_REPORT} 4 S3",
         "json_equal @items all missing; zero egress; snapshot delta empty",
-        status=PENDING_WITNESS,
     ),
     Promise(
         "HC-LIST-14",
@@ -1138,7 +1126,6 @@ LIST_PROMISES: tuple[Promise, ...] = (
         file_located(any_primitive),
         f"{_LIST_DOC}; HC-TARGETCHANGE-01",
         "json_equal @apm_locations has none under the target's roots; other targets unchanged",
-        status=PENDING_WITNESS,
     ),
     Promise(
         "HC-LIST-15",
@@ -1147,7 +1134,6 @@ LIST_PROMISES: tuple[Promise, ...] = (
         file_located(undocumented_reader),
         f"{_LIST_DOC}; {_LIST_REPORT} 3.4, 3.7",
         "json_equal @apm_locations == ledger; @harnesses empty; rows_equal footer exact Not read clause",
-        status=PENDING_WITNESS,
     ),
 )
 

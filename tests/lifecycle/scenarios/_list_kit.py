@@ -107,7 +107,7 @@ class Scene:
         before = self.snapshot()
         return before, self.apm("list", "-f", "json", *extra)
 
-    def witness(self, promise: str, before, result, evidence: Evidence) -> None:
+    def check_witness(self, promise: str, before, result, evidence: Evidence) -> None:
         after = self.snapshot()
         check_obligation(
             harness_contract.cell_id(promise, self.target, self.scope),

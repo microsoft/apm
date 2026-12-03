@@ -144,14 +144,16 @@ def test_hc_list_03(lifecycle_world: World, target, scope) -> None:
     planted = _plant_foreign(scene, ctx)
     if not planted:
         before, result = scene.list_json()
-        scene.witness("HC-LIST-03", before, result, Evidence(json_equal=_no_root_evidence(scene)))
+        scene.check_witness(
+            "HC-LIST-03", before, result, Evidence(json_equal=_no_root_evidence(scene))
+        )
         return
     expected = {path: harnesses_for(path, scope, ctx) for path in planted}
     # A shared directory record (not a harness) is never named among the harnesses.
     named = READERS[target].is_harness
     assert all((target in names) == named for names in expected.values()), expected
     before, result = scene.list_json()
-    scene.witness(
+    scene.check_witness(
         "HC-LIST-03", before, result, Evidence(json_equal={"@foreign_harnesses": expected})
     )
 
@@ -162,13 +164,15 @@ def test_hc_list_04(lifecycle_world: World, target, scope) -> None:
     planted = _plant_foreign(scene, _ctx(scene))
     if not planted:
         before, result = scene.list_json()
-        scene.witness("HC-LIST-04", before, result, Evidence(json_equal=_no_root_evidence(scene)))
+        scene.check_witness(
+            "HC-LIST-04", before, result, Evidence(json_equal=_no_root_evidence(scene))
+        )
         return
     expected = {
         path: ("skill", name, "unrecorded", "none", "found") for path, name in planted.items()
     }
     before, result = scene.list_json()
-    scene.witness(
+    scene.check_witness(
         "HC-LIST-04",
         before,
         result,
@@ -196,7 +200,9 @@ def test_hc_list_05(lifecycle_world: World, target, scope) -> None:
     config = _roots(scene, _ctx(scene), frozenset({"settings", "mcp"}))
     statuses = {root.where: _config_status(source, root) for source, root in config}
     before, result = scene.list_json()
-    scene.witness("HC-LIST-05", before, result, Evidence(json_equal=_coverage_at(target, statuses)))
+    scene.check_witness(
+        "HC-LIST-05", before, result, Evidence(json_equal=_coverage_at(target, statuses))
+    )
 
     broken = next(((s, r) for s, r in config if statuses[r.where] == "absent"), None)
     assert broken is not None, f"[{target}/{scope}] every documented config file exists"
@@ -206,12 +212,12 @@ def test_hc_list_05(lifecycle_world: World, target, scope) -> None:
     statuses[root.where] = "unreadable"
     before, result = scene.list_json()
     json_equal = {**_coverage_at(target, statuses), "@apm_paths": scene.expected_paths()}
-    scene.witness("HC-LIST-05", before, result, Evidence(json_equal=json_equal))
+    scene.check_witness("HC-LIST-05", before, result, Evidence(json_equal=json_equal))
 
     notice = f"[!] Could not read {root.where} ({_REASON[source.format]}); its items are not listed"
     before = scene.snapshot()
     text = scene.apm("list")
-    scene.witness("HC-LIST-05", before, text, Evidence(rows_equal={"notices": [notice]}))
+    scene.check_witness("HC-LIST-05", before, text, Evidence(rows_equal={"notices": [notice]}))
 
 
 # -- HC-LIST-09 (read-only) -------------------------------------------------------
@@ -230,7 +236,7 @@ def test_hc_list_09(lifecycle_world: World, target, scope) -> None:
     )
     before, result = scene.list_json("-t", target)
     view = f"@not_visible_for:{json.dumps(target)}"
-    scene.witness("HC-LIST-09", before, result, Evidence(json_equal={view: expected}))
+    scene.check_witness("HC-LIST-09", before, result, Evidence(json_equal={view: expected}))
 
 
 # -- HC-LIST-10 (read-only; ORDER under a single -t) ---------------------------
@@ -280,7 +286,7 @@ def test_hc_list_10(lifecycle_world: World, target, scope) -> None:
     expected = _expected_order(target, tiers)
     before, result = scene.list_json("-t", target)
     view = f"@foreign_order_for:{json.dumps(target)}"
-    scene.witness("HC-LIST-10", before, result, Evidence(json_equal={view: expected}))
+    scene.check_witness("HC-LIST-10", before, result, Evidence(json_equal={view: expected}))
 
 
 # -- HC-LIST-15 (read-only; a target with no documented source) -----------------
@@ -315,4 +321,4 @@ def test_hc_list_15(lifecycle_world: World, target, scope) -> None:
     if planted is not None:
         json_equal["@foreign_paths"] = {}
     before, result = scene.list_json()
-    scene.witness("HC-LIST-15", before, result, Evidence(json_equal=json_equal))
+    scene.check_witness("HC-LIST-15", before, result, Evidence(json_equal=json_equal))

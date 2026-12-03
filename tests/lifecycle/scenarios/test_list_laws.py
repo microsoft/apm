@@ -160,7 +160,8 @@ def _summary_holds(doc: dict) -> None:
     ids=["success", "user", "no-match", "error"],
 )
 def test_every_outcome_is_one_schema_valid_document(scene: Scene, flags, code: int) -> None:
-    result = scene.apm("list", "-f", "json", *flags, expect=code)
+    result = scene.apm("list", "-f", "json", *flags, expect=None)
+    assert result.returncode == code, result.stderr
     doc = list_oracle.document(result)
     assert (doc["command"], doc["ok"]) == ("list", code != 2)
     if doc["ok"]:
@@ -174,6 +175,7 @@ _KIND_SECTION = {kind: section for section, kind in list_oracle.SECTIONS.items()
 
 def test_the_text_view_agrees_with_the_json(scene: Scene) -> None:
     text = scene.apm("list")
+    assert text.stdout.isascii() and text.returncode == 0
     doc = list_oracle.document(scene.apm("list", "-f", "json"))
     assert list_oracle.summary(text) == doc["summary"]
     header = list_oracle.header(text)

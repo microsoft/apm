@@ -61,7 +61,7 @@ def _hc(promise_id: str, scope: str | None = None) -> list:
 def test_hc_list_01(lifecycle_world: World, target, scope) -> None:
     scene = _installed(lifecycle_world, target, scope)
     before, result = scene.list_json()
-    scene.witness(
+    scene.check_witness(
         "HC-LIST-01",
         before,
         result,
@@ -74,7 +74,7 @@ def test_hc_list_03_targets(lifecycle_world: World, target, scope) -> None:
     scene = _installed(lifecycle_world, target, scope)
     before, result = scene.list_json()
     expected = {path: (target,) for path in scene.expected_paths()}
-    scene.witness(
+    scene.check_witness(
         "HC-LIST-03.targets", before, result, Evidence(json_equal={"@apm_targets": expected})
     )
 
@@ -104,13 +104,13 @@ def test_hc_list_02(lifecycle_world: World, target, scope) -> None:
     file.write_bytes(original + b"\nlocal edit\n")
     before, result = scene.list_json()
     edited = scene.expected_paths(changed={rel: "modified"})
-    scene.witness("HC-LIST-02", before, result, Evidence(json_equal={"@apm_paths": edited}))
+    scene.check_witness("HC-LIST-02", before, result, Evidence(json_equal={"@apm_paths": edited}))
 
     file.unlink()
     before, result = scene.list_json()
     gone = "missing" if not (scene.deploy_root / rel).exists() else "modified"
     deleted = scene.expected_paths(changed={rel: gone})
-    scene.witness("HC-LIST-02", before, result, Evidence(json_equal={"@apm_paths": deleted}))
+    scene.check_witness("HC-LIST-02", before, result, Evidence(json_equal={"@apm_paths": deleted}))
     file.write_bytes(original)
 
     folder = _first_folder(scene)
@@ -120,7 +120,9 @@ def test_hc_list_02(lifecycle_world: World, target, scope) -> None:
         extra.write_text("extra\n", encoding="utf-8")
         before, result = scene.list_json()
         grown = scene.expected_paths(changed={folder: "modified"})
-        scene.witness("HC-LIST-02", before, result, Evidence(json_equal={"@apm_paths": grown}))
+        scene.check_witness(
+            "HC-LIST-02", before, result, Evidence(json_equal={"@apm_paths": grown})
+        )
         extra.unlink()
         extra.parent.rmdir()
 
@@ -129,7 +131,7 @@ def test_hc_list_02(lifecycle_world: World, target, scope) -> None:
     scene.apm("install", scene.spec, "--target", target)
     file.with_name(file.name + ".aside").unlink()
     before, result = scene.list_json()
-    scene.witness(
+    scene.check_witness(
         "HC-LIST-02", before, result, Evidence(json_equal={"@apm_paths": scene.expected_paths()})
     )
 
@@ -155,7 +157,7 @@ def test_hc_list_13(lifecycle_world: World, target, scope) -> None:
     if modules.is_dir():
         shutil.rmtree(modules)
     before, result = scene.list_json()
-    scene.witness(
+    scene.check_witness(
         "HC-LIST-13",
         before,
         result,
@@ -193,7 +195,9 @@ def test_hc_list_14(lifecycle_world: World, target, scope) -> None:
     # The list follows the ledger the target change left, never a stale one.
     after_change = scene.expected_paths()
     before, result = scene.list_json(*_scope_flag(scope))
-    scene.witness("HC-LIST-14", before, result, Evidence(json_equal={"@apm_paths": after_change}))
+    scene.check_witness(
+        "HC-LIST-14", before, result, Evidence(json_equal={"@apm_paths": after_change})
+    )
 
 
 # -- HC-LIST-08 (read-only) ----------------------------------------------------
@@ -220,7 +224,7 @@ def test_hc_list_08(lifecycle_world: World, target, scope) -> None:
         if path in written or target in _reads(path, scene)
     }
     before, result = scene.list_json("-t", target, *_scope_flag(scope))
-    scene.witness("HC-LIST-08", before, result, Evidence(json_equal={"@apm_paths": expected}))
+    scene.check_witness("HC-LIST-08", before, result, Evidence(json_equal={"@apm_paths": expected}))
 
 
 # -- HC-LIST-07 (user scope only, read-only) -----------------------------------
@@ -243,7 +247,7 @@ def test_hc_list_07(lifecycle_world: World, target, scope) -> None:
     project = os.path.realpath(world.project)
     assert not any(path.startswith(f"{project}/") for path in expected), expected
     before, result = scene.list_json("-g")
-    scene.witness("HC-LIST-07", before, result, Evidence(json_equal={"@apm_paths": expected}))
+    scene.check_witness("HC-LIST-07", before, result, Evidence(json_equal={"@apm_paths": expected}))
 
 
 # -- HC-LIST-06 (read-only; canaries) ------------------------------------------
@@ -312,14 +316,14 @@ def test_hc_list_06(lifecycle_world: World, target, scope) -> None:
     for extra in ((), ("-v",)):
         before = scene.snapshot()
         result = scene.apm("list", *extra, *_scope_flag(scope))
-        scene.witness(
+        scene.check_witness(
             "HC-LIST-06",
             before,
             result,
             Evidence(output_forbids=tuple(canary.values())),
         )
     before, result = scene.list_json(*_scope_flag(scope))
-    scene.witness(
+    scene.check_witness(
         "HC-LIST-06",
         before,
         result,
