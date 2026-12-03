@@ -338,8 +338,10 @@ def _hint_global_root_context(ctx: InstallContext) -> None:
     kept lazy to avoid pulling the compilation package into the hot install
     path and to prevent import cycles.
     """
-    if ctx.dry_run:
+    if ctx.dry_run or not ctx.logger:
         return
+    if not _compile_hint_targets(ctx.targets, user_scope=True)[0]:
+        return  # no root-context-only target can print the hint: skip the walk (#5838)
 
     from apm_cli.compilation.user_root_context import discover_global_instructions
     from apm_cli.core.scope import InstallScope, get_apm_dir

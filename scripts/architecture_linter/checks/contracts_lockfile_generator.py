@@ -26,7 +26,7 @@ _ROUTES = (
     (_OWNER, "_precedence", "release_precedence"),
     (_LOCKFILE, "ensure_lockfile_writable", "assert_writable"),
     (_LOCKFILE, "write", "ensure_lockfile_writable"),
-    (_LOCKFILE, "read", "warn_if_newer"),
+    (_LOCKFILE, "_read_document", "warn_if_newer"),
     ("src/apm_cli/commands/install.py", "install", "check_current_cli"),
     ("src/apm_cli/commands/update.py", "_run_dep_update", "require_current_cli"),
     ("src/apm_cli/commands/uninstall/cli.py", "uninstall", "require_current_cli"),

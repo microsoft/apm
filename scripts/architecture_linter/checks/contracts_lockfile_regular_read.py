@@ -48,7 +48,7 @@ _BYTES = "read_lockfile_bytes"
 # (file, function, reader): every function that reads a lockfile from disk (#5666).
 _READ_ROUTES = (
     (_READER, _TEXT, _BYTES),
-    (_LOCKFILE, "LockFile.read", _TEXT),
+    (_LOCKFILE, "LockFile._read_document", _TEXT),
     ("src/apm_cli/deps/lockfile_generator.py", "_read", _TEXT),
     ("src/apm_cli/deps/lockfile_write_authority.py", "_disk_text", _TEXT),
     ("src/apm_cli/install/transaction.py", "_committed_lockfile", _TEXT),
