@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -171,6 +172,11 @@ def _reported_messages(diagnostics: Any) -> tuple[str, ...]:
         return ()
     groups = diagnostics.by_category().values()
     return tuple(item.message for items in groups for item in items)
+
+
+def names_folder(message: str, folder: str) -> bool:
+    """Whether *message* names *folder* itself, not a sibling sharing its prefix."""
+    return re.search(rf"{re.escape(folder)}(?![\w.-])", message) is not None
 
 
 def _legacy_folder(path: str, roots: Iterable[tuple[str, str]]) -> str:
@@ -459,7 +465,7 @@ def run_skill_path_migration(ctx: Any) -> None:
         if folder not in linked and linked_below(ctx.project_root, ctx.project_root / folder):
             linked.add(folder)
             # The cleanup phase may already have named a recorded folder it kept.
-            if not any(folder in message for message in reported):
+            if not any(names_folder(message, folder) for message in reported):
                 _warn_kept(folder, LINKED_REASON)
     detected = [p for p in detected if _legacy_folder(p.src_path, roots) not in linked]
     unrecorded = [p for p in unrecorded if _legacy_folder(p.src_path, roots) not in linked]

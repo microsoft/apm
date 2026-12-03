@@ -674,3 +674,16 @@ class TestLinkedBelow:
         assert not linked_below(home, home / ".cursor" / "skills" / "alpha")
         assert not linked_below(home, home / ".gemini" / "skills" / "alpha")  # missing
         assert linked_below(home, tmp_path / "elsewhere" / "alpha")  # outside the root
+
+
+def test_kept_note_dedupe_matches_the_folder_not_a_prefix_sibling() -> None:
+    """#5830 (I7): a message about .../alpha-2 never silences the note for .../alpha."""
+    from apm_cli.install.skill_path_migration import names_folder
+
+    folder = ".copilot/skills/alpha"
+    assert names_folder(f"Skipped removing skill directory {folder}: 1 file(s)", folder)
+    assert names_folder(f"Kept {folder}/SKILL.md: edited", folder)
+    assert names_folder(f"Kept {folder}", folder)
+    assert not names_folder("Skipped removing skill directory .copilot/skills/alpha-2: x", folder)
+    assert not names_folder("Kept .copilot/skills/alpha.bak-20260602: x", folder)
+    assert not names_folder("Kept .copilot/skills/alpha_old: x", folder)
