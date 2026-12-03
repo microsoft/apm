@@ -183,3 +183,61 @@ def test_a_swapped_in_directory_answers_as_pathlib_at_every_depth(tree: Path) ->
                 assert (first_symlink_component(tree, probe) is None) == (
                     not any(p.is_symlink() for p in [probe, *probe.parents] if tree in p.parents)
                 ), probe
+
+
+def _counting_lstat(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    seen: list[str] = []
+    real = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        seen.append(os.fspath(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    return seen
+
+
+@pytest.mark.usefixtures("k_applies")
+def test_a_file_in_directories_not_yet_created_costs_one_lstat(
+    tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5838: below a proven directory, a path into not-yet-created dirs is not walked again."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    with invocation_scope():
+        assert resolve_path(tree / "dir" / "x.md") == tree / "dir" / "x.md"
+        seen = _counting_lstat(monkeypatch)
+        leaf = tree / "dir" / "new" / "deeper" / "x.md"
+        answer = resolve_path(leaf)
+        assert seen == [str(tree / "dir" / "new")]
+        monkeypatch.undo()
+        assert answer == leaf == leaf.resolve()
+
+
+@pytest.mark.usefixtures("k_applies")
+@pytest.mark.parametrize("shape", ["link", "file", "volatile", "existing-dirs"])
+def test_a_path_below_a_proven_directory_resolves_as_pathlib(tree: Path, shape: str) -> None:
+    """Proving downward never answers differently from Path.resolve(), and never past a link."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    with invocation_scope():
+        assert resolve_path(tree / "dir" / "x.md") == tree / "dir" / "x.md"
+        if shape == "link":
+            (tree / "dir" / "via").symlink_to(tree / "outside", target_is_directory=True)
+            leaf = tree / "dir" / "via" / "new" / "x.md"
+        elif shape == "file":
+            (tree / "dir" / "plain").write_text("x", encoding="utf-8")
+            leaf = tree / "dir" / "plain" / "new" / "x.md"
+        elif shape == "volatile":
+            (tree / "dir" / "staging").symlink_to(tree / "outside", target_is_directory=True)
+            leaf = tree / "dir" / "staging" / "x.md"
+        else:
+            leaf = tree / "dir" / "sub" / "inner" / "new" / "x.md"
+        assert resolve_path(leaf) == leaf.resolve()
+        if shape in ("link", "volatile"):
+            linked = tree / "dir" / ("via" if shape == "link" else "staging")
+            assert not realpath.proven_link_free(linked)
+            with pytest.raises(PathTraversalError):
+                ensure_path_within(leaf, tree / "dir")
+        if shape == "existing-dirs":
+            assert realpath.proven_link_free(tree / "dir" / "sub" / "inner")
