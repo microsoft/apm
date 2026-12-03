@@ -1204,16 +1204,8 @@ def test_hc_plugin_03_overlap(lifecycle_world: World, target, scope) -> None:
 
 # -- HC-PLUGIN-01.dryrun ---------------------------------------------------------
 
-EXPERIMENTAL_UNKNOWN = KnownFailure(
-    tracking="#3616",
-    reason="an experimental target stays an unknown install target after experimental enable",
-    match=r"Unknown target '\S+'",
-)
 
-
-@pytest.mark.parametrize(
-    ("target", "scope"), _hc("HC-PLUGIN-01.dryrun", known=(EXPERIMENTAL_UNKNOWN,))
-)
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-PLUGIN-01.dryrun"))
 def test_hc_plugin_01_dryrun(lifecycle_world: World, target, scope) -> None:
     """req-tg-011: --dry-run reports the per-dependency decision of the real install (the
     Agent Plugins dependency skipped, the ordinary one installed) and writes nothing."""

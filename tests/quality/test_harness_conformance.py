@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import ast
 import dataclasses
-import re
 import subprocess
 from pathlib import Path
 
@@ -317,11 +316,27 @@ def test_a_known_failing_row_cites_an_issue_and_is_counted_once() -> None:
     ]
 
 
+def _one_known_failing_row() -> ratchet.Ratchet:
+    """The committed ratchet with one baseline cell recorded as a known failure."""
+    current = ratchet.load_ratchet()
+    cell = sorted(current.baseline)[0]
+    baseline = {key: lane for key, lane in current.baseline.items() if key != cell}
+    return dataclasses.replace(current, baseline=baseline, known_failing={cell: "#3616"})
+
+
+def test_the_open_issue_gate_sees_a_known_failing_row() -> None:
+    """Mechanics: a harness known_failing row is a known cell with its issue."""
+    from tests.quality.known_cell_issues import harness_cells
+
+    stand_in = _one_known_failing_row()
+    ((cell, issue),) = stand_in.known_failing.items()
+    assert harness_cells(stand_in).get(f"harness:{cell}") == issue
+
+
 def test_every_known_failing_row_reaches_the_open_issue_gate() -> None:
     from tests.quality.known_cell_issues import known_cells
 
     rows = ratchet.load_ratchet().known_failing
-    assert rows, "precondition: the ratchet has known_failing rows"
     gated = known_cells()
     missing = {key: issue for key, issue in rows.items() if gated.get(f"harness:{key}") != issue}
     assert not missing, f"known_failing rows the open-issue gate does not see: {missing}"
@@ -336,28 +351,54 @@ def test_the_test_session_scrubs_every_harness_user_root_variable() -> None:
     assert sorted(SCRUBBED_USER_ROOT_VARIABLES) == registered
 
 
+def test_every_required_known_failing_row_reaches_the_open_issue_gate() -> None:
+    from tests.quality.known_cell_issues import known_cells
+
+    rows = ratchet.load_ratchet().required_known_failing
+    assert rows, "precondition: the ledger has required_known_failing rows"
+    gated = known_cells()
+    missing = {key: issue for key, issue in rows.items() if gated.get(f"harness:{key}") != issue}
+    assert not missing, f"required_known_failing rows the open-issue gate does not see: {missing}"
+
+
+def test_the_promise_engine_reads_a_known_failing_row_as_known_failing() -> None:
+    """Mechanics: the engine keeps a harness known_failing cell out of the baseline."""
+    from tests.lifecycle.obligations import load_generated
+
+    stand_in = _one_known_failing_row()
+    _, _, baseline, known = load_generated(harness=stand_in)
+    for key, issue in stand_in.known_failing.items():
+        assert known.get(key) == issue
+        assert key not in baseline
+
+
 def test_the_promise_engine_keeps_known_failing_harness_cells_out_of_the_baseline() -> None:
     """The engine reads each harness known_failing row as known failing, with its issue."""
     from tests.lifecycle.obligations import load_generated
 
     rows = ratchet.load_ratchet().known_failing
-    assert rows, "precondition: the ratchet has known_failing rows"
     _, _, baseline, known = load_generated()
     assert {key: known.get(key) for key in rows} == rows
     assert not set(rows) & set(baseline), sorted(set(rows) & set(baseline))[:5]
 
 
-def test_a_closed_issue_on_a_known_failing_row_fails_the_gate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Mutation: mark the issue a known_failing row cites CLOSED while the row remains."""
-    from tests.quality import test_known_cells_cite_open_issues as gate
+def test_a_closed_issue_on_a_known_failing_row_fails_the_gate() -> None:
+    """Mechanics: a known_failing row whose issue is CLOSED is a closed known cell."""
+    from tests.quality.known_cell_issues import closed_cells, harness_cells
 
-    key, issue = next(iter(sorted(ratchet.load_ratchet().known_failing.items())))
-    snapshot = {**gate.load_snapshot(), issue.lstrip("#"): "CLOSED"}
-    monkeypatch.setattr(gate, "load_snapshot", lambda: snapshot)
-    with pytest.raises(AssertionError, match=r"harness:" + re.escape(key)):
-        gate.test_no_known_cell_cites_a_closed_issue()
+    stand_in = _one_known_failing_row()
+    ((cell, issue),) = stand_in.known_failing.items()
+    cells = harness_cells(stand_in)
+    states = {tracking.lstrip("#"): "OPEN" for tracking in cells.values()}
+    assert f"harness:{cell}" not in closed_cells(cells, states)
+    closed = closed_cells(cells, {**states, issue.lstrip("#"): "CLOSED"})
+    assert closed.get(f"harness:{cell}") == f"{issue} (CLOSED)"
+
+
+def test_every_known_failing_row_cites_an_open_issue() -> None:
+    from tests.quality.known_cell_issues import closed_cells, harness_cells, load_snapshot
+
+    assert not closed_cells(harness_cells(ratchet.load_ratchet()), load_snapshot())
 
 
 def test_an_unreachable_base_fails_under_ci(tmp_path: Path) -> None:
