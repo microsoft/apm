@@ -368,6 +368,11 @@ def test_imperative_xfail():
     pytest.xfail("gave up at run time")
 
 
+@KNOWN.mark()
+def test_known_imperative_xfail():
+    pytest.xfail("no warning names x")
+
+
 @pytest.mark.skipif(True, reason="skipped in setup")
 def test_setup_skip():
     pass
@@ -380,6 +385,7 @@ _NODES = {
     "known": "test_known",
     "lax": "test_lax_xfail",
     "imperative": "test_imperative_xfail",
+    "known-imperative": "test_known_imperative_xfail",
     "setup": "test_setup_skip",
     "other": "test_known_other_issue",
     "off": "test_known_off_signature",
@@ -489,6 +495,15 @@ def test_a_non_strict_untracked_or_run_time_xfail_of_a_required_witness_fails(
     result = _gate_run(pytester, monkeypatch, kind, ledger=_LEDGER)
     result.assert_outcomes(failed=1)
     result.stdout.fnmatch_lines(["*xfail:*", f"*{_CELL}*"])
+
+
+def test_a_ledgered_mark_cannot_cover_an_imperative_xfail(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mutation: a ledgered KnownFailure witness that calls pytest.xfail() with matching text fails."""
+    result = _gate_run(pytester, monkeypatch, "known-imperative", ledger=_LEDGER)
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*xfail:*no warning names x*", f"*{_CELL}*"])
 
 
 def test_a_setup_phase_skip_of_a_required_witness_fails(

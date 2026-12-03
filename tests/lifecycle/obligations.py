@@ -282,7 +282,11 @@ class ReceiptWitnessPlugin:
     def pytest_runtest_makereport(self, item: pytest.Item, call: pytest.CallInfo):
         outcome = yield
         report = outcome.get_result()
-        if report.skipped and call.when in ("setup", "call") and not self._ledgered(item, report):
+        if (
+            report.skipped
+            and call.when in ("setup", "call")
+            and not (_marked_outcome(call) and self._ledgered(item, report))
+        ):
             failure = skipped_witness_failure(
                 self._catalog, item.nodeid, _skip_reason(report), self._no_skip
             )
@@ -345,6 +349,18 @@ def _known_failure_tracking(item: pytest.Item, report: pytest.TestReport) -> str
         return None
     # KnownFailure.label is "<tracking> <reason>" (tests/lifecycle/known.py).
     return str(mark.kwargs.get("reason", "")).split(" ", 1)[0] or None
+
+
+def _marked_outcome(call: pytest.CallInfo) -> bool:
+    """False when the test body called ``pytest.xfail()`` or ``pytest.skip()`` itself.
+
+    Only the strict mark's expected failure may stand in for a receipt; an
+    imperative xfail with text matching the mark would otherwise pass unproven.
+    """
+    excinfo = call.excinfo
+    return excinfo is None or not excinfo.errisinstance(
+        (pytest.xfail.Exception, pytest.skip.Exception)
+    )
 
 
 def _skip_reason(report: pytest.TestReport) -> str:
