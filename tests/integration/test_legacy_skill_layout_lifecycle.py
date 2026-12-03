@@ -11,12 +11,17 @@ survivors are not copied into ``.agents/skills`` unrecorded.
 
 from __future__ import annotations
 
+import shutil
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
 from apm_cli.integration.targets import KNOWN_TARGETS, USER_ROOT_ENV_VARS
 from apm_cli.utils.yaml_io import dump_yaml
+from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.local_github_https_fixture import openssl_executable
 from tests.utils.skill_selection_world import (
     AUDIT_CI,
@@ -260,12 +265,37 @@ def _tree_bytes(root: Path) -> dict[str, bytes | str]:
     return entries
 
 
-@pytest.mark.parametrize("shape", ["dir-rows", "no-rows"])
-@pytest.mark.parametrize("scope", ["project", "user"])
-def test_upgrade_retires_proven_legacy_skill_copies(
-    tmp_path: Path, apm_binary_path: Path, scope: str, shape: str
-) -> None:
-    """#5830: an old per-client skill copy goes only when its bytes are proven APM's."""
+_USER_OWNED = (
+    "beta/SKILL.md",
+    "alpha.bak-20260602/SKILL.md",
+    "gamma",
+    "notes.md",
+    "my-own/SKILL.md",
+)
+
+
+@dataclass
+class _Upgrade:
+    """A pre-hash-era legacy skill tree with user content, after one flagless install."""
+
+    world: SkillSelectionWorld
+    env: dict[str, str]
+    bundle: str
+    install: tuple[str, ...]
+    cwd: Path
+    lock_root: Path
+    legacy_rel: Path
+    legacy: Path
+    shared: Path
+    linked_target: Path
+    user_owned: dict[str, bytes | str]
+    target_before: dict[str, bytes | str]
+    first: CommandResult
+
+
+@contextmanager
+def _upgraded(tmp_path: Path, apm_binary_path: Path, scope: str, shape: str) -> Iterator[_Upgrade]:
+    """Deploy per-client skills, regress the lock and receipts, add user content, install."""
     world = _world(tmp_path, apm_binary_path)
     bundle = world.publish("bundle", skills=("alpha", "beta", "gamma")).slug
     if scope == "user":
@@ -280,17 +310,13 @@ def test_upgrade_retires_proven_legacy_skill_copies(
         install = INSTALL
         legacy_rel = _LAYOUTS["legacy"][1]
     legacy = base / legacy_rel
-    shared = base / _SHARED_SKILLS
     with world.serve() as env:
         world.run((*install, "--legacy-skill-paths"), cwd=cwd, env=env, scenario_id="lr-old")
         assert skill_dirs(legacy) == ["alpha", "beta", "gamma"]
         _regress_lock_to_pre_hash_era(lock_root, bundle, legacy_rel.as_posix(), shape)
-        receipts = world.isolated.config_root / "deployment-receipts"
-        if receipts.exists():
-            import shutil
-
-            shutil.rmtree(receipts)
-        # The user edited beta, kept a backup of alpha and linked gamma elsewhere.
+        shutil.rmtree(world.isolated.config_root / "deployment-receipts", ignore_errors=True)
+        # The user edited beta, backed up alpha, linked gamma elsewhere, and
+        # keeps a note and a skill of their own in the same root.
         edited = legacy / "beta" / "SKILL.md"
         edited.write_text(edited.read_text(encoding="utf-8") + "\nmy notes\n", encoding="utf-8")
         backup = legacy / "alpha.bak-20260602"
@@ -299,29 +325,75 @@ def test_upgrade_retires_proven_legacy_skill_copies(
         linked_target = world.isolated.root / "my-gamma"
         (legacy / "gamma").rename(linked_target)
         (legacy / "gamma").symlink_to(linked_target, target_is_directory=True)
-        user_owned = {
-            name: _tree_bytes(legacy)[name]
-            for name in ("beta/SKILL.md", "alpha.bak-20260602/SKILL.md", "gamma")
-        }
+        (legacy / "notes.md").write_text("my notes\n", encoding="utf-8")
+        (legacy / "my-own").mkdir()
+        (legacy / "my-own" / "SKILL.md").write_text("---\nname: my-own\n---\n", encoding="utf-8")
+        before = _tree_bytes(legacy)
+        user_owned = {name: before[name] for name in _USER_OWNED}
         target_before = _tree_bytes(linked_target)
-
         first = world.run(install, cwd=cwd, env=env, expect=None, scenario_id="lr-upgrade")
-        output = first.stdout + first.stderr
-        assert first.returncode == 0, output
-        after = _tree_bytes(legacy)
-        assert not (legacy / "alpha").exists(), sorted(after)
-        assert {name: after.get(name) for name in user_owned} == user_owned
-        assert _tree_bytes(linked_target) == target_before
-        assert skill_dirs(shared) == ["alpha", "beta", "gamma"]
-        named = [line for line in output.splitlines() if f"{legacy_rel.as_posix()}/beta" in line]
+        yield _Upgrade(
+            world,
+            env,
+            bundle,
+            install,
+            cwd,
+            lock_root,
+            legacy_rel,
+            legacy,
+            base / _SHARED_SKILLS,
+            linked_target,
+            user_owned,
+            target_before,
+            first,
+        )
+
+
+def _assert_user_content_kept(up: _Upgrade) -> None:
+    after = _tree_bytes(up.legacy)
+    assert {name: after.get(name) for name in _USER_OWNED} == up.user_owned
+    assert (up.legacy / "gamma").is_symlink()
+    assert _tree_bytes(up.linked_target) == up.target_before
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_upgrade_keeps_unproven_legacy_skill_entries(
+    tmp_path: Path, apm_binary_path: Path, scope: str
+) -> None:
+    """#5830 keep guard: edited, renamed, linked and foreign legacy entries are never removed."""
+    with _upgraded(tmp_path, apm_binary_path, scope, "dir-rows") as up:
+        output = up.first.stdout + up.first.stderr
+        assert up.first.returncode == 0, output
+        _assert_user_content_kept(up)
+        second = up.world.run(up.install, cwd=up.cwd, env=up.env, expect=None, scenario_id="lk-2")
+        assert second.returncode == 0, second.stdout + second.stderr
+        _assert_user_content_kept(up)
+
+
+@pytest.mark.parametrize("shape", ["dir-rows", "no-rows"])
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_upgrade_retires_proven_legacy_skill_copies(
+    tmp_path: Path, apm_binary_path: Path, scope: str, shape: str
+) -> None:
+    """#5830: an old per-client skill copy goes only when its bytes are proven APM's."""
+    with _upgraded(tmp_path, apm_binary_path, scope, shape) as up:
+        output = up.first.stdout + up.first.stderr
+        assert up.first.returncode == 0, output
+        after = _tree_bytes(up.legacy)
+        assert not (up.legacy / "alpha").exists(), sorted(after)
+        _assert_user_content_kept(up)
+        assert skill_dirs(up.shared) == ["alpha", "beta", "gamma"]
+        legacy_beta = f"{up.legacy_rel.as_posix()}/beta"
+        named = [line for line in output.splitlines() if legacy_beta in line]
         assert len(named) == 1, output
         assert "Traceback" not in output
-        recorded = set(locked(lock_root, bundle)["deployed_files"])
-        assert not any(p.startswith(f"{legacy_rel.as_posix()}/alpha") for p in recorded), recorded
+        recorded = set(locked(up.lock_root, up.bundle)["deployed_files"])
+        legacy_alpha = f"{up.legacy_rel.as_posix()}/alpha"
+        assert not any(p.startswith(legacy_alpha) for p in recorded), recorded
         assert f"{_SHARED_SKILLS.as_posix()}/alpha/SKILL.md" in recorded, recorded
 
-        lock_bytes = (lock_root / "apm.lock.yaml").read_bytes()
-        second = world.run(install, cwd=cwd, env=env, expect=None, scenario_id="lr-again")
+        lock_bytes = (up.lock_root / "apm.lock.yaml").read_bytes()
+        second = up.world.run(up.install, cwd=up.cwd, env=up.env, expect=None, scenario_id="lr-2")
         assert second.returncode == 0, second.stdout + second.stderr
-        assert _tree_bytes(legacy) == after
-        assert (lock_root / "apm.lock.yaml").read_bytes() == lock_bytes
+        assert _tree_bytes(up.legacy) == after
+        assert (up.lock_root / "apm.lock.yaml").read_bytes() == lock_bytes
