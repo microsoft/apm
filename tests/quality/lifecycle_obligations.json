@@ -27220,7 +27220,8 @@
    "grok-cloud",
    "hermes",
    "openclaw",
-   "opencode"
+   "opencode",
+   "pi"
   ],
   "row_targets": {
    "multi": [

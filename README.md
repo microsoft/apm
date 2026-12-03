@@ -4,7 +4,7 @@
 
 One manifest, one lockfile and one org policy for the skills, plugins and MCP servers your agents load, with the harnesses and marketplaces you already use.
 
-GitHub Copilot | Claude Code | Grok Build | Cursor | OpenCode | Codex | Gemini CLI | Windsurf | Kiro
+GitHub Copilot | Claude Code | Grok Build | Cursor | OpenCode | Codex | Gemini CLI | Windsurf | Kiro | Pi
 
 **[Documentation](https://microsoft.github.io/apm/)** | **[Quickstart](https://microsoft.github.io/apm/quickstart/)** | **[CLI Reference](https://microsoft.github.io/apm/reference/)** | **[Roadmap](https://github.com/orgs/microsoft/projects/2304/views/5)**
 

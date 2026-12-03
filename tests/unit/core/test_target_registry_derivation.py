@@ -44,6 +44,7 @@ _SIGNAL_WHITELIST = [
     ("opencode", "dir", ".opencode"),
     ("windsurf", "dir", ".windsurf"),
     ("kiro", "dir", ".kiro"),
+    ("pi", "dir", ".pi"),
 ]
 
 _CANONICAL_TARGETS_ORDERED = [
@@ -56,6 +57,7 @@ _CANONICAL_TARGETS_ORDERED = [
     "opencode",
     "windsurf",
     "kiro",
+    "pi",
 ]
 
 _CANONICAL_DEPLOY_DIRS = {
@@ -68,6 +70,7 @@ _CANONICAL_DEPLOY_DIRS = {
     "opencode": ".opencode/",
     "windsurf": ".windsurf/",
     "kiro": ".kiro/",
+    "pi": ".pi/",
 }
 
 _CANONICAL_SIGNAL = {
@@ -80,9 +83,11 @@ _CANONICAL_SIGNAL = {
     "opencode": ".opencode/",
     "windsurf": ".windsurf/",
     "kiro": ".kiro/",
+    "pi": ".pi/",
 }
 
 # Intended delta: "all" now lists .grok/, the root of the in-all grok-build target.
+# Pi (#2908) joins every table as registry data only.
 _DESCRIPTIONS = {
     "agent-skills": ".agents/skills/ only (cross-client shared skills -- no agents, hooks, or "
     "commands)",
@@ -105,13 +110,14 @@ _DESCRIPTIONS = {
     "kiro": "AGENTS.md + .kiro/steering/ + .kiro/skills/ + .kiro/hooks/ + .kiro/settings/mcp.json",
     "openclaw": ".agents/skills/ (project) or ~/.openclaw/skills/ (--global) -- experimental",
     "opencode": "AGENTS.md + .opencode/agents/ + .opencode/commands/ + .agents/skills/",
+    "pi": "AGENTS.md + .pi/prompts/ + .agents/skills/",
     "windsurf": "AGENTS.md + .windsurf/rules/ + .agents/skills/ + .windsurf/workflows/ + "
     ".windsurf/hooks.json",
     "vscode": "AGENTS.md + .github/copilot-instructions.md + .github/prompts/ + .github/agents/",
     "agents": "AGENTS.md + .github/copilot-instructions.md + .github/prompts/ + .github/agents/",
     "all": "AGENTS.md + CLAUDE.md + GEMINI.md + .github/copilot-instructions.md + .github/ + "
     ".claude/ + .cursor/ + .opencode/ + .codex/ + .gemini/ + .windsurf/ + .kiro/ + "
-    ".grok/ + .agents/",
+    ".grok/ + .pi/ + .agents/",
     "minimal": "AGENTS.md only (create .github/, .claude/, or .gemini/ for full integration)",
     "bogus": "unknown target",
 }
@@ -128,6 +134,7 @@ _AGENTS_MD_TARGETS = [
     "kiro",
     "minimal",
     "opencode",
+    "pi",
     "vscode",
     "windsurf",
 ]
@@ -196,6 +203,7 @@ _CROSS = {
     "hermes": {".github/skills/": ".agents/skills/"},
     "openclaw": {".github/skills/": ".agents/skills/"},
     "opencode": {".github/skills/": ".agents/skills/", ".github/agents/": ".opencode/agents/"},
+    "pi": {".github/skills/": ".agents/skills/"},
     "vscode": {".claude/skills/": ".github/skills/", ".claude/agents/": ".github/agents/"},
     "windsurf": {".github/skills/": ".agents/skills/", ".github/agents/": ".windsurf/skills/"},
 }
@@ -212,6 +220,7 @@ _PLACEMENT = [
     ".grok",
     ".kiro",
     ".opencode",
+    ".pi",
     ".windsurf",
 ]
 
@@ -276,6 +285,16 @@ def test_detection_orders_cover_exactly_the_declaring_targets() -> None:
     assert set(TARGET_DISPLAY_ORDER) == {c.name for c in caps if c.detection.display_signal}
 
 
+def test_pi_takes_no_native_plugin_route() -> None:
+    """Pi has no documented native plugin loader: no admission, no settings writes."""
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    assert KNOWN_TARGETS["pi"].hosts_agent_plugins is False
+    assert KNOWN_TARGETS["pi"].native_plugin_settings is None
+    assert "pi" not in scopes.HARNESSES
+    assert agent_plugin_host_names() == ("copilot",)
+
+
 def test_apply_to_placement_walks_the_grok_root(tmp_path: Path) -> None:
     """An applyTo naming .grok/ reaches its files (red before .grok was registry-derived)."""
     from apm_cli.compilation.context_optimizer import ContextOptimizer
@@ -295,3 +314,35 @@ def test_apply_to_placement_walks_the_grok_root(tmp_path: Path) -> None:
     optimizer.optimize_instruction_placement([instruction])
 
     assert rules / "style.md" in optimizer._file_list_cache
+
+
+def test_default_governance_dirs_keep_the_pre_registry_list_and_add_pi() -> None:
+    """The unmanaged-files default scan order is user-visible; existing entries stay put."""
+    from apm_cli.core.target_catalog import GOVERNANCE_SCAN_ORDER
+    from apm_cli.integration.targets import KNOWN_TARGETS, default_governance_dirs
+
+    declaring = {name for name, p in KNOWN_TARGETS.items() if p.governance_dirs}
+    assert set(GOVERNANCE_SCAN_ORDER) == declaring
+    assert default_governance_dirs() == (
+        ".github/agents",
+        ".github/instructions",
+        ".github/hooks",
+        ".cursor/rules",
+        ".claude",
+        ".opencode",
+        ".kiro",
+        ".pi",
+    )
+
+
+def test_pi_user_root_variable_is_read_untrimmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pi 1.6.0 ``getAgentDir`` uses PI_CODING_AGENT_DIR as written (no trim), so a
+    value ending in a space names a different directory than its stripped form."""
+    from apm_cli.integration.targets import configured_user_root
+
+    spaced = f"{tmp_path / 'pi-profile'} "
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", spaced)
+
+    assert configured_user_root("pi") == Path(spaced)

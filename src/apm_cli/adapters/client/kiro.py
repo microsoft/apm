@@ -95,7 +95,72 @@ class KiroClientAdapter(CopilotClientAdapter):
             if key in server_info and server_info[key] is not None:
                 config[key] = server_info[key]
 
+    def server_refusal(self, server_info: dict[str, Any]) -> str | None:
+        """Reason a registry-declared harness cannot hold this server (read before render)."""
+        spec = getattr(self, "mcp_json_spec", None)
+        if spec is None:
+            return None
+        from ...mcp_env_reference import adapter_env_reference
+        from .mcp_json_values import declared_refusal
+
+        name = self.determine_config_key(server_info.get("name", ""), None, server_info)
+        row = adapter_env_reference(self)
+        # Judge values in the spelling the formatter writes (<VAR>, ${env:VAR} -> ${VAR}).
+        translate = self._translate_env_placeholder_for_runtime
+        stdio = {
+            key: [translate(v) for v in value] if isinstance(value, list) else translate(value)
+            for key, value in (self._self_defined_stdio(server_info) or {}).items()
+        }
+        selected = self.selected_remote(server_info)  # the one remote the writer renders
+        remotes = [{**selected, "url": translate(selected.get("url"))}] if selected else []
+        reason = declared_refusal(spec, row, name, stdio, {**server_info, "remotes": remotes})
+        if reason is None and not stdio and server_info.get("packages"):
+            reason = self._registry_package_refusal(spec, row, name, server_info)
+        if reason is None and spec.name_equivalent:
+            from ...core.conflict_detector import object_server_table
+            from .mcp_json_values import name_collision
+
+            existing = object_server_table(self.get_current_config(), self.mcp_servers_key)
+            reason = name_collision(spec, name, existing or {})
+        return reason
+
+    def _registry_package_refusal(self, spec, row, name: str, server_info: dict) -> str | None:
+        """Judge a registry package's launcher as the formatter builds it (generated args)."""
+        from .mcp_json_values import encode_mcp_server
+
+        self._comparison_render_depth += 1
+        try:
+            launcher = self._format_kiro_server(server_info, {}, {})
+        except Exception:  # an unusable payload is reported by the write path, per server
+            return None
+        finally:
+            self._comparison_render_depth -= 1
+        return encode_mcp_server(spec, row, name, launcher)[1] if launcher else None
+
     def _format_server_config(
+        self,
+        server_info: dict[str, Any],
+        env_overrides: dict[str, str] | None = None,
+        runtime_vars: dict[str, str] | None = None,
+    ) -> dict[str, Any] | None:
+        """Format the entry, encoded for a registry-declared harness (writes and comparisons)."""
+        config = self._format_kiro_server(server_info, env_overrides, runtime_vars)
+        spec = getattr(self, "mcp_json_spec", None)
+        if spec is None or not isinstance(config, dict):
+            return config
+        from ...mcp_env_reference import adapter_env_reference
+        from .mcp_json_values import encode_mcp_server
+
+        name = self.determine_config_key(server_info.get("name", ""), None, server_info)
+        encoded, reason = encode_mcp_server(spec, adapter_env_reference(self), name, config)
+        if reason and not self._comparison_render_depth:
+            library_logger().warning(
+                f"Skipping MCP server '{name}' for {spec.label}: {reason}; nothing written for it.",
+                symbol="warning",
+            )
+        return encoded
+
+    def _format_kiro_server(
         self,
         server_info: dict[str, Any],
         env_overrides: dict[str, str] | None = None,
@@ -116,7 +181,9 @@ class KiroClientAdapter(CopilotClientAdapter):
                     raw["env"], env_overrides=env_overrides
                 )
                 config["env"] = resolved_env_for_args
-                self._warn_input_variables(raw["env"], server_info.get("name", ""), "Kiro")
+                self._warn_input_variables(
+                    raw["env"], server_info.get("name", ""), self._client_label
+                )
             config["args"] = [
                 self._resolve_variable_placeholders(arg, resolved_env_for_args, runtime_vars)
                 if isinstance(arg, str)
@@ -132,7 +199,7 @@ class KiroClientAdapter(CopilotClientAdapter):
             remote = self._select_remote_with_url(remotes) or remotes[0]
             server_name = server_info.get("name", "unknown")
             transport = canonical_remote_transport(
-                remote, runtime_label="Kiro", server_name=server_name
+                remote, runtime_label=self._client_label, server_name=server_name
             )
             shape = active_remote_shape(self)
             if not shape.supports(transport):
@@ -147,7 +214,7 @@ class KiroClientAdapter(CopilotClientAdapter):
             }
             if headers:
                 config["headers"] = headers
-                self._warn_input_variables(headers, server_info.get("name", ""), "Kiro")
+                self._warn_input_variables(headers, server_info.get("name", ""), self._client_label)
             self._copy_kiro_extensions(config, server_info)
             self._merge_extra(config, server_info)
             return config
@@ -169,7 +236,7 @@ class KiroClientAdapter(CopilotClientAdapter):
         )
         if not package:
             raise ValueError(
-                f"No supported package type found for Kiro. "
+                f"No supported package type found for {self._client_label}. "
                 f"Server: {server_info.get('name', 'unknown')}."
             )
         self._copy_kiro_extensions(config, server_info)
@@ -206,7 +273,7 @@ class KiroClientAdapter(CopilotClientAdapter):
                 return False
 
             config_key = self.determine_config_key(server_url, server_name, server_info)
-
+            spec = getattr(self, "mcp_json_spec", None)
             self._last_env_placeholder_keys = set()
             self._last_legacy_angle_vars = set()
 
@@ -216,10 +283,19 @@ class KiroClientAdapter(CopilotClientAdapter):
             if not enabled:
                 server_config["disabled"] = True
             # Integrator's install tree reports success once (#3994, #4089).
-            return self.update_config({config_key: server_config}) is not False
+            written = self.update_config({config_key: server_config}) is not False
+            names = ", ".join(sorted(self._last_env_placeholder_keys))
+            if written and spec is not None and names:
+                library_logger().info(
+                    f"{spec.label} reads {names} for '{config_key}' from the environment; "
+                    "define them before starting it",
+                    symbol="info",
+                )
+            return written
         except Exception as exc:
             logger.debug("Kiro MCP configuration failed: %s", exc)
             library_logger().error(
-                f"Failed to configure MCP server '{config_key}' for Kiro", symbol="error"
+                f"Failed to configure MCP server '{config_key}' for {self._client_label}",
+                symbol="error",
             )
             return False
