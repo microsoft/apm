@@ -35,7 +35,7 @@ from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
     has_symlink_component,
-    resolve_for_containment,
+    resolve_root_for_containment,
     resolved_relative_within,
 )
 from apm_cli.utils.realpath import resolve_path
@@ -1710,7 +1710,9 @@ class DeploymentLedgerCodec(RowProjection):
                 scope=scope_value,
             )
 
-        root = resolve_for_containment(project_root) if resolved_root is None else resolved_root
+        root = (
+            resolve_root_for_containment(project_root) if resolved_root is None else resolved_root
+        )
         candidate = Path(path) if candidate_resolved else _deployment_queries.locator_path(path)
         relative = resolved_relative_within(candidate, root)
         if relative is not None:
@@ -1724,7 +1726,9 @@ class DeploymentLedgerCodec(RowProjection):
 
         deploy_root = target.managed_deploy_root
         if deploy_root is not None:
-            relative = resolved_relative_within(candidate, resolve_for_containment(deploy_root))
+            relative = resolved_relative_within(
+                candidate, resolve_root_for_containment(deploy_root)
+            )
             if relative is not None:
                 return DeploymentLocator(
                     kind=LocatorKind.TARGET_RELATIVE,

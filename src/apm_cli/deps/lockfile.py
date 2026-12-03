@@ -1686,30 +1686,52 @@ class LockFile:
             return True
         if not authority.stage_lockfile(path, serialized):
             atomic_write_text(path, serialized, new_file_mode=umask_file_mode(path))
+            authority.forget_lockfile_read(path)
         remember_lockfile_text(serialized, document)  # later reads skip the parse
         return True
 
     @classmethod
     def read(cls, path: Path) -> LockFile | None:
-        """Read lock file from disk. Returns None when the file does not exist."""
+        """Read lock file from disk. Returns None when the file does not exist.
+
+        A read of a document version already read returns an independent copy
+        of that read (#5838); see :mod:`apm_cli.deps.lockfile_read_memo`.
+        """
+        return _note_rows(cls._read_document(path), path)
+
+    @classmethod
+    def _read_document(cls, path: Path) -> LockFile | None:
+        """Read and adopt the lockfile document *path* names now, once per version."""
         from ..core.deployment_ledger import DeploymentLedgerCodec
-        from .lockfile_write_authority import has_staged_lockfile, staged_lockfile_text
+        from .lockfile_read_memo import recall, remember
+        from .lockfile_write_authority import (
+            has_staged_lockfile,
+            staged_entry,
+            staged_lockfile_text,
+        )
         from .lockfile_write_authority import staged_document_copy as staged_data
 
         if (staged := has_staged_lockfile(path)) is not None:  # staged (or removed) by a writer
+            entry = staged_entry(path)
+            if (held := recall(path, "staged", entry)) is not None:
+                return held
             if (data := staged_data(path)) is not None:  # read without emitting it (#4939)
                 lock = cls._from_validated_data(_validate_lockfile_container(data))
             else:
                 lock = cls.from_yaml(staged_lockfile_text(path)) if staged else None
-            return _note_rows(DeploymentLedgerCodec.adopt_lockfile_rows(lock, path), path)
+            return remember(
+                path, "staged", entry, DeploymentLedgerCodec.adopt_lockfile_rows(lock, path)
+            )
         if not path.exists() and not path.is_symlink():
-            return _note_rows(None, path)
+            return None
         try:
             from .lockfile_regular import read_lockfile_text
 
             text = read_lockfile_text(path)
             if has_conflict_markers(text):
                 raise LockfileConflictError(path)
+            if (held := recall(path, "disk", text)) is not None:  # the same text, read before
+                return held
             lock = cls.from_yaml(text)
         except UnsupportedLockfileValueError as exc:
             raise exc.at(path) from exc
@@ -1721,7 +1743,7 @@ class LockFile:
 
         recorded = "null" if lock._apm_version_null else lock.apm_version  # null is unverifiable
         warn_if_newer(path, recorded, lockfile_version=lock.lockfile_version)
-        return _note_rows(DeploymentLedgerCodec.adopt_lockfile_rows(lock, path), path)
+        return remember(path, "disk", text, DeploymentLedgerCodec.adopt_lockfile_rows(lock, path))
 
     @classmethod
     def load_or_create(cls, path: Path) -> LockFile:

@@ -102,7 +102,9 @@ def _replace_atomic_file(source: str, destination: Path) -> None:
     os.replace(source, destination)
 
 
-def atomic_copy(source: Path, destination: Path, *, metadata: bool = True) -> Path:
+def atomic_copy(
+    source: Path, destination: Path, *, metadata: bool = True, data: bytes | None = None
+) -> Path:
     """Copy *source* over *destination* atomically (#4691).
 
     The bytes are written through the descriptor of a temp file created in the
@@ -115,7 +117,9 @@ def atomic_copy(source: Path, destination: Path, *, metadata: bool = True) -> Pa
     one gets the mode a plain ``open()`` would give it. A symlinked
     destination is replaced at its target, as an in-place copy writes
     through the link. On failure the temp file is removed (made writable
-    first, for Windows) and the destination is untouched.
+    first, for Windows) and the destination is untouched. *data*, when given,
+    is *source*'s content already read (and checked) by the caller: those exact
+    bytes are written and the source is not read again.
     """
     target = publish_target(destination)
     if target.is_symlink():
@@ -128,7 +132,10 @@ def atomic_copy(source: Path, destination: Path, *, metadata: bool = True) -> Pa
     fd, tmp_name = tempfile.mkstemp(prefix=STAGING_PREFIX, dir=str(target.parent))
     try:
         try:
-            _stage_copy(source, fd)
+            if data is None:
+                _stage_copy(source, fd)
+            else:
+                _stage_bytes(data, fd)
             _stage_metadata(fd, tmp_name, mode, source_stat if metadata else None)
             staged = os.fstat(fd)
             current = os.lstat(tmp_name)
@@ -152,6 +159,13 @@ def _stage_copy(source: Path, fd: int) -> None:
             view = memoryview(chunk)
             while view:
                 view = view[os.write(fd, view) :]
+
+
+def _stage_bytes(data: bytes, fd: int) -> None:
+    """Write *data* into the open staging descriptor *fd*."""
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view) :]
 
 
 def _stage_metadata(fd: int, tmp_name: str, mode: int | None, times: os.stat_result | None) -> None:
