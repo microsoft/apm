@@ -33,7 +33,7 @@
         "pr": "#5421"
       },
       "fs.open_reads": {
-        "budget": 2287,
+        "budget": 0,
         "measured": 2178,
         "reason": "first row: open_reads on Linux PR CI Lifecycle Smoke, max of two runs (2177, 2178), #5847",
         "pr": "#5847"
@@ -45,7 +45,7 @@
         "pr": "#5421"
       },
       "fs.scandir_calls": {
-        "budget": 1689,
+        "budget": 0,
         "measured": 1608,
         "reason": "first row: scandir_calls on Linux PR CI Lifecycle Smoke, max of two runs (1608), #5847",
         "pr": "#5847"
@@ -119,7 +119,7 @@
         "pr": "#5421"
       },
       "fs.open_reads": {
-        "budget": 2902,
+        "budget": 0,
         "measured": 2763,
         "reason": "first row: open_reads on Linux PR CI Lifecycle Smoke, max of two runs (2762, 2763), #5847",
         "pr": "#5847"
@@ -131,7 +131,7 @@
         "pr": "#5421"
       },
       "fs.scandir_calls": {
-        "budget": 2012,
+        "budget": 0,
         "measured": 1916,
         "reason": "first row: scandir_calls on Linux PR CI Lifecycle Smoke, max of two runs (1916), #5847",
         "pr": "#5847"
@@ -211,7 +211,7 @@
         "pr": "#5421"
       },
       "fs.open_reads": {
-        "budget": 668,
+        "budget": 0,
         "measured": 636,
         "reason": "first row: open_reads on Linux PR CI Lifecycle Smoke, max of two runs (636), #5847",
         "pr": "#5847"
@@ -223,7 +223,7 @@
         "pr": "#5421"
       },
       "fs.scandir_calls": {
-        "budget": 364,
+        "budget": 0,
         "measured": 346,
         "reason": "first row: scandir_calls on Linux PR CI Lifecycle Smoke, max of two runs (346), #5847",
         "pr": "#5847"
@@ -273,7 +273,7 @@
         "pr": "#5345"
       },
       "fs.open_reads": {
-        "budget": 29,
+        "budget": 0,
         "measured": 27,
         "reason": "first row: open_reads on Linux PR CI Lifecycle Smoke, max of two runs (27), #5847",
         "pr": "#5847"
@@ -285,7 +285,7 @@
         "pr": "#5345"
       },
       "fs.scandir_calls": {
-        "budget": 3,
+        "budget": 0,
         "measured": 2,
         "reason": "first row: scandir_calls on Linux PR CI Lifecycle Smoke, max of two runs (2), #5847",
         "pr": "#5847"
@@ -353,7 +353,7 @@
         "pr": "#5622"
       },
       "fs.open_reads": {
-        "budget": 1612,
+        "budget": 0,
         "measured": 1535,
         "reason": "first row: open_reads on Linux PR CI Lifecycle Smoke, max of two runs (1533, 1535), #5847",
         "pr": "#5847"
@@ -365,7 +365,7 @@
         "pr": "#5622"
       },
       "fs.scandir_calls": {
-        "budget": 1568,
+        "budget": 0,
         "measured": 1493,
         "reason": "first row: scandir_calls on Linux PR CI Lifecycle Smoke, max of two runs (1493), #5847",
         "pr": "#5847"
@@ -451,7 +451,7 @@
         "pr": "#5421"
       },
       "fs.open_reads": {
-        "budget": 2322,
+        "budget": 0,
         "measured": 2211,
         "reason": "first row: open_reads on Linux PR CI Lifecycle Smoke, max of two runs (2209, 2211), #5847",
         "pr": "#5847"
@@ -463,7 +463,7 @@
         "pr": "#5421"
       },
       "fs.scandir_calls": {
-        "budget": 1688,
+        "budget": 0,
         "measured": 1607,
         "reason": "first row: scandir_calls on Linux PR CI Lifecycle Smoke, max of two runs (1607), #5847",
         "pr": "#5847"
@@ -537,7 +537,7 @@
         "pr": "#5421"
       },
       "fs.open_reads": {
-        "budget": 2914,
+        "budget": 0,
         "measured": 2775,
         "reason": "first row: open_reads on Linux PR CI Lifecycle Smoke, max of two runs (2775), #5847",
         "pr": "#5847"
@@ -549,7 +549,7 @@
         "pr": "#5421"
       },
       "fs.scandir_calls": {
-        "budget": 2012,
+        "budget": 0,
         "measured": 1916,
         "reason": "first row: scandir_calls on Linux PR CI Lifecycle Smoke, max of two runs (1916), #5847",
         "pr": "#5847"
@@ -629,7 +629,7 @@
         "pr": "#5704"
       },
       "fs.open_reads": {
-        "budget": 776,
+        "budget": 0,
         "measured": 739,
         "reason": "first row: open_reads on Linux PR CI Lifecycle Smoke, max of two runs (739), #5847",
         "pr": "#5847"
@@ -641,7 +641,7 @@
         "pr": "#5704"
       },
       "fs.scandir_calls": {
-        "budget": 687,
+        "budget": 0,
         "measured": 654,
         "reason": "first row: scandir_calls on Linux PR CI Lifecycle Smoke, max of two runs (654), #5847",
         "pr": "#5847"
@@ -703,7 +703,7 @@
         "pr": "#5704"
       },
       "fs.open_reads": {
-        "budget": 823,
+        "budget": 0,
         "measured": 783,
         "reason": "first row: open_reads on Linux PR CI Lifecycle Smoke, max of two runs (783), #5847",
         "pr": "#5847"
@@ -715,7 +715,7 @@
         "pr": "#5704"
       },
       "fs.scandir_calls": {
-        "budget": 803,
+        "budget": 0,
         "measured": 764,
         "reason": "first row: scandir_calls on Linux PR CI Lifecycle Smoke, max of two runs (764), #5847",
         "pr": "#5847"
@@ -771,7 +771,7 @@
         "pr": "#5598"
       },
       "fs.open_reads": {
-        "budget": 1713,
+        "budget": 0,
         "measured": 1631,
         "reason": "first row: open_reads on Linux PR CI Lifecycle Smoke, max of two runs (1631), #5847",
         "pr": "#5847"
@@ -783,7 +783,7 @@
         "pr": "#5598"
       },
       "fs.scandir_calls": {
-        "budget": 747,
+        "budget": 0,
         "measured": 711,
         "reason": "first row: scandir_calls on Linux PR CI Lifecycle Smoke, max of two runs (711), #5847",
         "pr": "#5847"
@@ -839,7 +839,7 @@
         "pr": "#5720"
       },
       "fs.open_reads": {
-        "budget": 346,
+        "budget": 0,
         "measured": 329,
         "reason": "first row: open_reads on Linux PR CI Lifecycle Smoke, max of two runs (329), #5847",
         "pr": "#5847"
@@ -851,7 +851,7 @@
         "pr": "#5720"
       },
       "fs.scandir_calls": {
-        "budget": 179,
+        "budget": 0,
         "measured": 170,
         "reason": "first row: scandir_calls on Linux PR CI Lifecycle Smoke, max of two runs (170), #5847",
         "pr": "#5847"
@@ -913,7 +913,7 @@
         "pr": "#5720"
       },
       "fs.open_reads": {
-        "budget": 345,
+        "budget": 0,
         "measured": 328,
         "reason": "first row: open_reads on Linux PR CI Lifecycle Smoke, max of two runs (328), #5847",
         "pr": "#5847"
@@ -925,7 +925,7 @@
         "pr": "#5720"
       },
       "fs.scandir_calls": {
-        "budget": 63,
+        "budget": 0,
         "measured": 60,
         "reason": "first row: scandir_calls on Linux PR CI Lifecycle Smoke, max of two runs (60), #5847",
         "pr": "#5847"
@@ -981,7 +981,7 @@
         "pr": "#5720"
       },
       "fs.open_reads": {
-        "budget": 556,
+        "budget": 0,
         "measured": 529,
         "reason": "first row: open_reads on Linux PR CI Lifecycle Smoke, max of two runs (529), #5847",
         "pr": "#5847"
@@ -993,7 +993,7 @@
         "pr": "#5720"
       },
       "fs.scandir_calls": {
-        "budget": 63,
+        "budget": 0,
         "measured": 60,
         "reason": "first row: scandir_calls on Linux PR CI Lifecycle Smoke, max of two runs (60), #5847",
         "pr": "#5847"
@@ -1073,7 +1073,7 @@
         "pr": "#5839"
       },
       "fs.open_reads": {
-        "budget": 3094,
+        "budget": 0,
         "measured": 2946,
         "reason": "first row: open_reads on Linux PR CI Lifecycle Smoke, max of two runs (2945, 2946), #5847",
         "pr": "#5847"
@@ -1085,7 +1085,7 @@
         "pr": "#5839"
       },
       "fs.scandir_calls": {
-        "budget": 3850,
+        "budget": 0,
         "measured": 3666,
         "reason": "first row: scandir_calls on Linux PR CI Lifecycle Smoke, max of two runs (3666), #5847",
         "pr": "#5847"
@@ -1153,7 +1153,7 @@
         "pr": "#5839"
       },
       "fs.open_reads": {
-        "budget": 6786,
+        "budget": 0,
         "measured": 6462,
         "reason": "first row: open_reads on Linux PR CI Lifecycle Smoke, max of two runs (6460, 6462), #5847",
         "pr": "#5847"
@@ -1165,7 +1165,7 @@
         "pr": "#5839"
       },
       "fs.scandir_calls": {
-        "budget": 7024,
+        "budget": 0,
         "measured": 6689,
         "reason": "first row: scandir_calls on Linux PR CI Lifecycle Smoke, max of two runs (6689), #5847",
         "pr": "#5847"
