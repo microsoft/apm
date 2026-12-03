@@ -74,6 +74,15 @@ _DECLARED_TARGETS = {
 }
 # Cases whose apm.yml names copilot explicitly.
 _DECLARES_COPILOT = frozenset({"singular-csv", "plural"})
+# Legacy ``target: all`` deploys every stable install target, and Pi joined that
+# expansion after these fixtures were written: the first install also records
+# Pi's MCP row and writes its project config. Literal on purpose, so the oracle
+# does not read the target registry it checks. ``targets: [all]`` auto-detects
+# instead (#3868), so only ``singular-all`` gains them.
+_LEGACY_ALL_CASES = frozenset({"singular-all"})
+_LEGACY_ALL_ADDED_ROWS = frozenset({("uri", "mcp", "srv", "pi")})
+_LEGACY_ALL_ADDED_FILES = frozenset({".pi/mcp.json"})
+_LEGACY_ALL_ADDED_SERVERS = {"pi": ["srv"]}
 
 
 def _normalized_lock(path: Path) -> object:
@@ -110,9 +119,13 @@ _COPILOT_RETIRED_MCP_FILE = ".github/mcp.json"
 
 
 def _after_mcp_move(
-    rows: set[tuple], files: set[str], *, declares_copilot: bool
+    rows: set[tuple], files: set[str], *, declares_copilot: bool, legacy_all: bool
 ) -> tuple[set[tuple], set[str]]:
-    """The deployment rows and files #3866's one-time MCP destination move yields."""
+    """The deployment rows and files #3866's one-time MCP destination move yields.
+
+    Under legacy ``all`` they also include the rows and files of targets that
+    joined the expansion after the fixtures.
+    """
     moved_rows = {
         (kind, target, value, "copilot" if runtime == "vscode" else runtime)
         for kind, target, value, runtime in rows
@@ -122,6 +135,10 @@ def _after_mcp_move(
         moved_files.discard(_COPILOT_RETIRED_MCP_FILE)
     if files & _RETIRED_MCP_FILES:
         moved_files.add(".mcp.json")
+    if legacy_all:
+        assert not rows & _LEGACY_ALL_ADDED_ROWS, "fixture already records the added rows"
+        moved_rows |= _LEGACY_ALL_ADDED_ROWS
+        moved_files |= _LEGACY_ALL_ADDED_FILES
     return moved_rows, moved_files
 
 
@@ -154,6 +171,7 @@ def test_upgraded_project_keeps_targets_and_only_policy_verdicts_change(
             _deployment_rows(lock_path),
             set(_project_files(project)),
             declares_copilot=case in _DECLARES_COPILOT,
+            legacy_all=case in _LEGACY_ALL_CASES,
         )
         settled_files: dict[str, str] | None = None
         settled_lock_bytes: bytes | None = None
@@ -195,6 +213,8 @@ def test_upgraded_project_keeps_targets_and_only_policy_verdicts_change(
             servers = lock.get("mcp_target_servers") or {}
             if "vscode" in servers:
                 servers["copilot"] = sorted({*servers.pop("vscode"), *servers.get("copilot", ())})
+        if case in _LEGACY_ALL_CASES:
+            fixture_lock["mcp_target_servers"].update(_LEGACY_ALL_ADDED_SERVERS)
         assert settled == fixture_lock
 
         before = tree_snapshot(project)
