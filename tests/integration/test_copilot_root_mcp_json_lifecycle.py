@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.core.target_catalog import TARGET_CAPABILITIES
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
@@ -279,17 +280,11 @@ def _suggested_targets(output: str) -> list[str]:
         ("vscode", ["copilot"]),
         (
             "all",
-            [
-                "claude",
-                "codex",
-                "copilot",
-                "cursor",
-                "gemini",
-                "grok-build",
-                "kiro",
-                "opencode",
-                "windsurf",
-            ],
+            sorted(
+                name
+                for name, capability in TARGET_CAPABILITIES.items()
+                if capability.in_all and "install" in capability.commands
+            ),
         ),
     ],
     ids=["csv", "list-with-alias", "vscode-alias", "legacy-all"],
