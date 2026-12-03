@@ -10,6 +10,10 @@ from __future__ import annotations
 import subprocess
 import sys
 
+import pytest
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-cli-startup-import-budget")]
+
 _FORBIDDEN_PREFIXES = (
     "apm_cli.commands.install",
     "apm_cli.commands.audit",
@@ -203,3 +207,42 @@ def test_shell_complete_does_not_load_heavyweight_commands():
     loaded_line = next(line for line in result.stdout.splitlines() if line.startswith("LOADED "))
     assert int(count_line.split(" ", 1)[1]) > 0
     assert loaded_line == "LOADED "
+
+
+# Modules a local ``apm install`` never runs: other verbs, the package-registry
+# HTTP stack, bundle pack/unpack and the marketplace builder (#5838).
+_INSTALL_FORBIDDEN_PREFIXES = (
+    "apm_cli.commands.deps",
+    "apm_cli.commands.audit",
+    "apm_cli.commands.pack",
+    "apm_cli.deps.registry.client",
+    "apm_cli.deps.registry.resolver",
+    "apm_cli.bundle.packer",
+    "apm_cli.bundle.unpacker",
+    "apm_cli.bundle.plugin_exporter",
+    "apm_cli.marketplace.builder",
+)
+# Recorded on CPython 3.12 for #5838: 272 apm_cli modules (main before: 377).
+_INSTALL_APM_MODULE_BUDGET = 290
+
+
+def test_importing_the_install_verb_stays_within_its_import_budget():
+    code = (
+        "import sys, apm_cli.cli, apm_cli.commands.install\n"
+        "own = sorted(m for m in sys.modules if m == 'apm_cli' or m.startswith('apm_cli.'))\n"
+        "print('COUNT', len(own))\n"
+        "print('LOADED', ','.join(m for m in own if any("
+        "m == p or m.startswith(p + '.') for p in "
+        f"{_INSTALL_FORBIDDEN_PREFIXES!r})))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    lines = dict(line.split(" ", 1) for line in result.stdout.splitlines() if " " in line)
+    loaded = result.stdout.split("LOADED", 1)[1].strip()
+    assert loaded == "", f"importing install loaded {loaded}"
+    assert int(lines["COUNT"]) <= _INSTALL_APM_MODULE_BUDGET, (
+        f"importing install loaded {lines['COUNT']} apm_cli modules "
+        f"(budget {_INSTALL_APM_MODULE_BUDGET})"
+    )
