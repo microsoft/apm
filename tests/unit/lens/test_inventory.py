@@ -376,3 +376,61 @@ def test_a_yaml_config_entry_is_checked_by_fingerprint(tmp_path: Path) -> None:
     (item,) = join([ApmLayer(scope="user", lock="read", mcp=(claim,))], NativeScan((observation,)))
 
     assert (item.state, item.locations[0].evidence.content) == ("ok", "matches")
+
+
+def _user_mcp_obs(path: Path, name: str, harness: str) -> Item:
+    item = _mcp_obs(str(path), name)
+    location = replace(item.locations[0], harnesses=(HarnessRef(harness=harness, detected=True),))
+    return replace(item, scope="user", locations=(location,))
+
+
+def _project_claim(runtime: str, entry: dict):
+    from apm_cli.install.mcp.ownership import mcp_native_hash
+    from apm_cli.lens.apm_layers import McpClaim
+
+    return McpClaim(
+        name="github",
+        runtime=runtime,
+        source=Source(layer="apm-project", owner="team", tier="knows", package="acme/tools"),
+        fingerprint=mcp_native_hash(entry),
+        evidence_source="apm.lock.yaml",
+    )
+
+
+def test_a_project_entry_apm_wrote_to_the_user_file_is_matched_by_its_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    entry = {"command": "gh-mcp", "args": ["x"]}
+    config = tmp_path / ".codeium" / "windsurf" / "mcp_config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"mcpServers": {"github": entry}}), encoding="utf-8")
+    layer = ApmLayer(scope="project", lock="read", mcp=(_project_claim("windsurf", entry),))
+    scan = NativeScan((_user_mcp_obs(config, "github", "windsurf"),))
+
+    (item,) = join([layer], scan, scan_ctx={"cwd": str(tmp_path / "proj")})
+
+    assert (item.scope, item.state, item.source.layer) == ("project", "ok", "apm-project")
+    assert item.locations[0].path == str(config)
+
+
+def test_a_same_name_user_entry_apm_did_not_write_stays_not_installed_by_apm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    entry = {"command": "gh-mcp", "args": ["x"]}
+    user_file = tmp_path / ".claude.json"
+    user_file.write_text(json.dumps({"mcpServers": {"github": entry}}), encoding="utf-8")
+    layer = ApmLayer(scope="project", lock="read", mcp=(_project_claim("claude", entry),))
+    scan = NativeScan((_user_mcp_obs(user_file, "github", "claude"),))
+
+    items = join([layer], scan, scan_ctx={"cwd": str(tmp_path / "proj")})
+
+    assert sorted((item.scope, item.source.layer, item.state) for item in items) == [
+        ("project", "apm-project", "unverifiable"),
+        ("user", "unrecorded", "found"),
+    ]
