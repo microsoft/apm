@@ -884,7 +884,7 @@
         "budget": 330,
         "measured": 314,
         "reason": "#5838 slice 4a: the -g write walk reads HOME once per call, not per component and harness root; main 46,456 (macOS, link-free root)",
-        "pr": "#5838"
+        "pr": "#5843"
       },
       "calls.planned_skill_files": {
         "budget": 15,
@@ -958,7 +958,7 @@
         "budget": 53,
         "measured": 50,
         "reason": "#5838 slice 4a: the -g write walk reads HOME once per call, not per component and harness root; main reads HOME once per component per root per write",
-        "pr": "#5838"
+        "pr": "#5843"
       },
       "calls.planned_skill_files": {
         "budget": 25,
