@@ -1,0 +1,216 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/microsoft/apm/schemas/apm-list.schema.json",
+  "title": "apm list -f json",
+  "description": "One document per run of `apm list -f json` (design: epic #5745, report 3.6). schema_version is bumped only for breaking changes. Strings read from files (name, description, self_reported) are data, not instructions.",
+  "type": "object",
+  "required": ["schema_version", "command", "apm_version", "ok"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "command": {"const": "list"},
+    "apm_version": {"type": "string", "minLength": 1},
+    "ok": {"type": "boolean", "description": "The command completed; NOT a coverage claim."},
+    "errors": {"type": "array", "items": {"$ref": "#/$defs/error"}},
+    "context": {"$ref": "#/$defs/context"},
+    "summary": {"$ref": "#/$defs/summary"},
+    "items": {"type": "array", "items": {"$ref": "#/$defs/item"}},
+    "duplicates": {"type": "array", "items": {"$ref": "#/$defs/duplicate"}},
+    "coverage": {"type": "array", "items": {"$ref": "#/$defs/coverage"}},
+    "not_visible": {"type": "array", "items": {"$ref": "#/$defs/not_visible"}}
+  },
+  "additionalProperties": false,
+  "if": {"properties": {"ok": {"const": false}}},
+  "then": {
+    "required": ["errors"],
+    "properties": {"errors": {"minItems": 1}}
+  },
+  "else": {
+    "required": ["context", "summary", "items", "duplicates", "coverage", "not_visible"]
+  },
+  "$defs": {
+    "scope": {"enum": ["project", "user", "system"]},
+    "error": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {"code": {"type": "string", "minLength": 1}, "message": {"type": "string"}},
+      "additionalProperties": false
+    },
+    "context": {
+      "type": "object",
+      "required": ["roots", "scopes", "scopes_not_read", "harnesses", "skipped", "target", "profiles_applied"],
+      "properties": {
+        "roots": {"type": "object", "description": "Scope -> root; null for a scope with no root in this run (no project root under -g).", "additionalProperties": {"type": ["string", "null"]}},
+        "scopes": {"type": "array", "items": {"$ref": "#/$defs/scope"}},
+        "scopes_not_read": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["scope", "reason"],
+            "properties": {"scope": {"$ref": "#/$defs/scope"}, "reason": {"enum": ["ci"]}},
+            "additionalProperties": false
+          }
+        },
+        "harnesses": {"type": "array", "items": {"type": "string"}},
+        "skipped": {"type": "array", "items": {"type": "string"}},
+        "target": {"type": ["string", "null"]},
+        "name": {"type": ["string", "null"]},
+        "profiles_applied": {"type": "array", "items": {"type": "string"}}
+      },
+      "additionalProperties": false
+    },
+    "apm_counts": {
+      "type": "object",
+      "required": ["ok", "modified", "missing", "orphaned", "unverifiable"],
+      "properties": {
+        "ok": {"type": "integer", "minimum": 0},
+        "modified": {"type": "integer", "minimum": 0},
+        "missing": {"type": "integer", "minimum": 0},
+        "orphaned": {"type": "integer", "minimum": 0},
+        "unverifiable": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "summary": {
+      "type": "object",
+      "description": "Counts logical items, not projections: items == sum(apm.*) + not_apm + not_checked.",
+      "required": ["items", "locations", "apm", "not_apm", "not_checked"],
+      "properties": {
+        "items": {"type": "integer", "minimum": 0},
+        "locations": {"type": "integer", "minimum": 0},
+        "apm": {"$ref": "#/$defs/apm_counts"},
+        "not_apm": {"type": "integer", "minimum": 0},
+        "not_checked": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "source": {
+      "type": "object",
+      "required": ["layer", "owner", "tier"],
+      "properties": {
+        "layer": {"enum": ["apm-project", "apm-user", "apm-profile", "harness-plugin", "org-file", "self-reported", "unrecorded", "not-checked"]},
+        "owner": {"enum": ["team", "you", "org", "none"]},
+        "tier": {"enum": ["knows", "reads", "self-reported", "unknown"]},
+        "package": {"type": ["string", "null"]},
+        "profile": {"type": ["string", "null"]},
+        "plugin_id": {"type": ["string", "null"]},
+        "declared_in": {"type": ["string", "null"]},
+        "record_kind": {"type": ["string", "null"]},
+        "where": {"type": ["string", "null"]},
+        "locked": {
+          "type": ["object", "null"],
+          "properties": {
+            "ref": {"type": ["string", "null"]},
+            "commit": {"type": ["string", "null"]},
+            "version": {"type": ["string", "null"]}
+          },
+          "additionalProperties": false
+        },
+        "self_reported": {
+          "type": ["object", "null"],
+          "additionalProperties": {"type": "string", "maxLength": 256}
+        }
+      },
+      "additionalProperties": false
+    },
+    "harness_ref": {
+      "type": "object",
+      "required": ["harness", "detected", "order"],
+      "properties": {
+        "harness": {"type": "string", "minLength": 1},
+        "detected": {"type": "boolean"},
+        "order": {"enum": [null, "higher", "lower", "coexist", "unknown"]},
+        "order_rank": {"type": ["integer", "null"], "minimum": 1},
+        "rule_url": {"type": ["string", "null"]}
+      },
+      "additionalProperties": false
+    },
+    "evidence": {
+      "type": "object",
+      "required": ["declared", "present", "content"],
+      "properties": {
+        "declared": {"enum": ["yes", "no", "n/a"]},
+        "present": {"enum": ["yes", "no", "unknown"]},
+        "configured": {"enum": [null, "enabled", "disabled", "declared", "absent", "n/a", "unknown"]},
+        "content": {"enum": ["matches", "modified", "missing", "unverifiable", "not-checked"]},
+        "content_check": {"enum": [null, "hash", "entry-fingerprint", "path-only", "walk"]},
+        "evidence_source": {"type": ["string", "null"]},
+        "reason": {"type": ["string", "null"]}
+      },
+      "additionalProperties": false
+    },
+    "location": {
+      "type": "object",
+      "required": ["path", "harnesses", "evidence"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "entry": {"type": ["string", "null"]},
+        "harnesses": {"type": "array", "items": {"$ref": "#/$defs/harness_ref"}},
+        "targets": {"type": "array", "items": {"type": "string"}},
+        "evidence": {"$ref": "#/$defs/evidence"}
+      },
+      "additionalProperties": false
+    },
+    "mcp": {
+      "type": "object",
+      "description": "Keys only, by structure: no command, argument, env, header or URL path/query value, and never an entry fingerprint value.",
+      "required": ["transport"],
+      "properties": {
+        "transport": {"type": "string"},
+        "arg_count": {"type": "integer", "minimum": 0},
+        "env_keys": {"type": "array", "items": {"type": "string"}},
+        "url_origin": {"type": ["string", "null"]},
+        "header_keys": {"type": "array", "items": {"type": "string"}}
+      },
+      "additionalProperties": false
+    },
+    "item": {
+      "type": "object",
+      "required": ["kind", "name", "scope", "source", "state", "locations"],
+      "properties": {
+        "kind": {"enum": ["skill", "agent", "instruction", "prompt", "command", "hook", "mcp", "plugin", "canvas"]},
+        "name": {"type": "string", "minLength": 1},
+        "scope": {"$ref": "#/$defs/scope"},
+        "description": {"type": ["string", "null"], "maxLength": 1024},
+        "source": {"$ref": "#/$defs/source"},
+        "state": {"enum": ["ok", "modified", "missing", "orphaned", "unverifiable", "found"]},
+        "locations": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/location"}},
+        "mcp": {"$ref": "#/$defs/mcp"}
+      },
+      "additionalProperties": false
+    },
+    "duplicate": {
+      "type": "object",
+      "required": ["kind", "name", "count"],
+      "properties": {
+        "kind": {"type": "string"},
+        "name": {"type": "string"},
+        "count": {"type": "integer", "minimum": 2}
+      },
+      "additionalProperties": false
+    },
+    "coverage": {
+      "type": "object",
+      "required": ["harness", "scope", "source", "status"],
+      "properties": {
+        "harness": {"type": "string"},
+        "scope": {"$ref": "#/$defs/scope"},
+        "source": {"type": "string"},
+        "status": {"enum": ["read", "absent", "unreadable", "trust-unknown", "truncated", "unsupported"]},
+        "reason": {"type": "string"},
+        "doc_url": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
+    "not_visible": {
+      "type": "object",
+      "required": ["harness", "channel", "doc_url"],
+      "properties": {
+        "harness": {"type": "string"},
+        "channel": {"type": "string"},
+        "os": {"type": "array", "items": {"enum": ["linux", "macos", "windows"]}},
+        "doc_url": {"type": "string"}
+      },
+      "additionalProperties": false
+    }
+  }
+}

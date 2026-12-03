@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "command": "list",
+  "apm_version": "0.40.0",
+  "ok": true,
+  "context": {
+    "roots": {"project": "/home/mona/src/payments", "user": "/home/mona"},
+    "scopes": ["project", "user", "system"],
+    "scopes_not_read": [],
+    "harnesses": ["codex", "cursor", "opencode"],
+    "skipped": [],
+    "target": null,
+    "profiles_applied": []
+  },
+  "summary": {
+    "items": 3,
+    "locations": 3,
+    "apm": {"ok": 2, "modified": 0, "missing": 0, "orphaned": 0, "unverifiable": 0},
+    "not_apm": 1,
+    "not_checked": 0
+  },
+  "items": [
+    {
+      "kind": "skill", "name": "pr-review", "scope": "project",
+      "description": "Review a PR against team conventions",
+      "source": {"layer": "apm-project", "owner": "team", "tier": "knows",
+                 "package": "acme/team-skills", "declared_in": "apm.yml",
+                 "locked": {"ref": "v1.4.0", "commit": "3f9c2ab1", "version": "1.4.0"}},
+      "state": "ok",
+      "locations": [
+        {"path": "/home/mona/src/payments/.agents/skills/pr-review",
+         "harnesses": [{"harness": "codex", "detected": true, "order": null},
+                       {"harness": "cursor", "detected": true, "order": null},
+                       {"harness": "opencode", "detected": true, "order": null}],
+         "targets": ["codex", "cursor", "opencode"],
+         "evidence": {"declared": "yes", "present": "yes", "content": "matches", "content_check": "hash"}}
+      ]
+    },
+    {
+      "kind": "mcp", "name": "github", "scope": "project",
+      "mcp": {"transport": "http", "url_origin": "https://api.example.com", "header_keys": ["Authorization"]},
+      "source": {"layer": "apm-project", "owner": "team", "tier": "knows", "declared_in": "apm.yml"},
+      "state": "ok",
+      "locations": [
+        {"path": "/home/mona/src/payments/.cursor/mcp.json", "entry": "mcpServers.github",
+         "harnesses": [{"harness": "cursor", "detected": true, "order": null}],
+         "targets": ["cursor"],
+         "evidence": {"declared": "yes", "present": "yes", "content": "matches", "content_check": "entry-fingerprint"}}
+      ]
+    },
+    {
+      "kind": "skill", "name": "notes", "scope": "user",
+      "source": {"layer": "unrecorded", "owner": "none", "tier": "reads", "where": "~/.agents/skills"},
+      "state": "found",
+      "locations": [
+        {"path": "/home/mona/.agents/skills/notes",
+         "harnesses": [{"harness": "codex", "detected": true, "order": null},
+                       {"harness": "cursor", "detected": true, "order": null},
+                       {"harness": "opencode", "detected": true, "order": null}],
+         "evidence": {"declared": "n/a", "present": "yes", "content": "not-checked"}}
+      ]
+    }
+  ],
+  "duplicates": [],
+  "coverage": [
+    {"harness": "cursor", "scope": "project", "source": ".cursor/mcp.json", "status": "read"},
+    {"harness": "opencode", "scope": "system", "source": "/etc/opencode", "status": "absent"}
+  ],
+  "not_visible": [
+    {"harness": "codex", "channel": "cloud-managed requirements", "os": ["linux", "macos", "windows"], "doc_url": "https://developers.openai.com/codex/config-reference"},
+    {"harness": "cursor", "channel": "team rules and team MCP", "os": ["linux", "macos", "windows"], "doc_url": "https://cursor.com/docs"},
+    {"harness": "opencode", "channel": "Console policy", "os": ["linux", "macos", "windows"], "doc_url": "https://opencode.ai/docs/console/"}
+  ]
+}
