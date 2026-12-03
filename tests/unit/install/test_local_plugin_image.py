@@ -10,7 +10,6 @@ import pytest
 
 from apm_cli.deps.plugin_parser import normalize_plugin_directory
 from apm_cli.install.local_plugin_image import (
-    keep_validated_local_plugins,
     record_resolved_local_plugin,
     reuse_resolved_local_plugin,
 )
@@ -41,13 +40,30 @@ def _ctx() -> SimpleNamespace:
     )
 
 
-def _resolved(tmp_path: Path) -> tuple[SimpleNamespace, Path]:
-    """Resolve's half: copy recorded, then normalized in place by validation."""
+class _Tree:
+    def __init__(self, nodes: dict) -> None:
+        self._nodes = nodes
+
+    def get_node(self, key: str):
+        return self._nodes.get(key)
+
+
+def _validate(ctx: SimpleNamespace, nodes: dict) -> None:
+    """Resolve's graph: only packages validation accepted reach it."""
+    ctx.dependency_graph = SimpleNamespace(dependency_tree=_Tree(nodes))
+
+
+def _resolved(tmp_path: Path, *, validated: bool = True) -> tuple[SimpleNamespace, Path]:
+    """Resolve's half: copy recorded, normalized in place, then validated into the graph."""
     ctx = _ctx()
     image = _plugin(tmp_path / "apm_modules" / "_local" / "probe")
-    record_resolved_local_plugin(ctx, "probe", SimpleNamespace(marketplace_manifest=None), image)
+    record_resolved_local_plugin(
+        ctx, "probe", SimpleNamespace(marketplace_manifest=None), image, image
+    )
     assert "probe" in ctx.resolved_local_plugins
     normalize_plugin_directory(image, image / ".claude-plugin" / "plugin.json")
+    node = SimpleNamespace(package=SimpleNamespace(package_path=image))
+    _validate(ctx, {"probe": node} if validated else {})
     return ctx, image
 
 
@@ -79,7 +95,11 @@ def _link(image: Path) -> None:
     skill.symlink_to(outside)
 
 
-@pytest.mark.parametrize("tamper", [_edit, _extra, _link], ids=["edited", "added", "linked"])
+@pytest.mark.parametrize(
+    "tamper",
+    [_edit, _extra, _link],
+    ids=["edited", "added", "linked"],
+)
 def test_image_changed_after_resolve_is_not_reused(tmp_path: Path, tamper) -> None:
     """TOCTOU: any change to the raw image between resolve and integrate re-copies."""
     ctx, image = _resolved(tmp_path)
@@ -92,24 +112,24 @@ def test_an_image_this_run_did_not_record_is_not_reused(tmp_path: Path) -> None:
     assert reuse_resolved_local_plugin(ctx, "other", image, tmp_path / "src") is None
 
 
-class _Tree:
-    def __init__(self, nodes: dict) -> None:
-        self._nodes = nodes
-
-    def get_node(self, key: str):
-        return self._nodes.get(key)
-
-
-def test_a_record_resolve_did_not_validate_is_dropped(tmp_path: Path) -> None:
+def test_a_record_resolve_did_not_validate_is_not_reused(tmp_path: Path) -> None:
     """Reuse binds to resolve's successful validation, not to the copy."""
-    ctx, image = _resolved(tmp_path)
-    keep_validated_local_plugins(ctx, _Tree({}))
-    assert ctx.resolved_local_plugins == {}
+    ctx, image = _resolved(tmp_path, validated=False)
     assert reuse_resolved_local_plugin(ctx, "probe", image, tmp_path / "src") is None
 
 
-def test_a_record_resolve_validated_is_kept(tmp_path: Path) -> None:
+def test_a_validated_node_at_another_path_is_not_reused(tmp_path: Path) -> None:
+    """The validated package must be rooted at exactly the recorded destination."""
+    ctx, image = _resolved(tmp_path, validated=False)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    _validate(ctx, {"probe": SimpleNamespace(package=SimpleNamespace(package_path=elsewhere))})
+    assert reuse_resolved_local_plugin(ctx, "probe", image, tmp_path / "src") is None
+
+
+def test_an_image_activated_elsewhere_is_not_reused(tmp_path: Path) -> None:
+    """Integrate must read the very path resolve recorded as the destination."""
     ctx, image = _resolved(tmp_path)
-    node = SimpleNamespace(package=SimpleNamespace(package_path=image))
-    keep_validated_local_plugins(ctx, _Tree({"probe": node}))
-    assert reuse_resolved_local_plugin(ctx, "probe", image, tmp_path / "src") is not None
+    moved = tmp_path / "moved"
+    image.rename(moved)
+    assert reuse_resolved_local_plugin(ctx, "probe", moved, tmp_path / "src") is None

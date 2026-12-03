@@ -25,6 +25,7 @@ class ResolvedLocalPlugin:
 
     digests: Any
     files: frozenset[str]
+    destination: Path
 
 
 def _is_plain_legacy_plugin(dep_ref: Any, image: Path) -> bool:
@@ -41,11 +42,15 @@ def _is_plain_legacy_plugin(dep_ref: Any, image: Path) -> bool:
     return not is_codex_compatibility_manifest(image, plugin_json)
 
 
-def record_resolved_local_plugin(ctx: Any, dep_key: str, dep_ref: Any, image: Path) -> None:
+def record_resolved_local_plugin(
+    ctx: Any, dep_key: str, dep_ref: Any, image: Path, destination: Path
+) -> None:
     """Hash a fresh local copy before validation normalizes it in place.
 
     Every local copy's update-plan digests are recorded here (#5463); a plain
     legacy plugin's digests are also kept for integrate to reuse (#5838).
+    *image* is the copy resolve just wrote (a staging path while the replacement
+    is pending); *destination* is the ``apm_modules`` path it is activated at.
     """
     from apm_cli.install.source_helpers import package_digests, record_local_copy_digests
     from apm_cli.utils.content_hash import package_payload_paths
@@ -53,26 +58,27 @@ def record_resolved_local_plugin(ctx: Any, dep_key: str, dep_ref: Any, image: Pa
     if image.is_dir() and _is_plain_legacy_plugin(dep_ref, image):
         files = package_payload_paths(image)
         digests = package_digests(ctx, image)
-        ctx.resolved_local_plugins[dep_key] = ResolvedLocalPlugin(digests, files)
+        ctx.resolved_local_plugins[dep_key] = ResolvedLocalPlugin(
+            digests, files, destination.resolve()
+        )
         if ctx.update_refs:
             ctx.local_copy_digests[dep_key] = digests
     record_local_copy_digests(ctx, dep_key, image)
 
 
-def keep_validated_local_plugins(ctx: Any, dependency_tree: Any) -> None:
-    """Keep only the records whose image resolve's validation accepted.
+def _validated_at(ctx: Any, dep_key: str, install_path: Path, destination: Path) -> bool:
+    """Whether resolve's graph holds *dep_key* as a validated package rooted at *destination*.
 
-    A record is made when resolve copies the image, before validation runs.
-    Only a dependency the resolved graph holds with a validated package rooted
-    at a directory may be reused; every other record is dropped, so integrate
-    validates that image itself.
+    *install_path* already resolves to *destination*; the same path skips a second resolve.
+
+    The record is made when resolve copies the image, before validation runs;
+    only a package that validation accepted reaches the resolved graph.
     """
-    for dep_key in list(ctx.resolved_local_plugins):
-        node = dependency_tree.get_node(dep_key) if dependency_tree is not None else None
-        package = getattr(node, "package", None)
-        root = getattr(package, "package_path", None)
-        if root is None or not Path(root).is_dir():
-            del ctx.resolved_local_plugins[dep_key]
+    graph = getattr(ctx, "dependency_graph", None)
+    tree = getattr(graph, "dependency_tree", None)
+    node = tree.get_node(dep_key) if tree is not None else None
+    root = getattr(getattr(node, "package", None), "package_path", None)
+    return root is not None and (Path(root) == install_path or Path(root).resolve() == destination)
 
 
 def reuse_resolved_local_plugin(
@@ -80,7 +86,9 @@ def reuse_resolved_local_plugin(
 ) -> tuple[Any, Any, Any] | None:
     """Return ``(digests, package, package_type)`` for the image resolve normalized, or None.
 
-    Reuse is keyed to the digest resolve computed: the image must still hold
+    Reuse is bound to resolve's successful validation (the resolved graph
+    holds the package at exactly this destination) and keyed to the digest
+    resolve computed: the image must still hold
     every raw file resolve hashed, with the same bytes, and may add only what
     normalization writes (the synthesized manifest and ``.apm/``). Anything
     else, including a file turned into a link, takes the copy-and-validate path.
@@ -93,6 +101,10 @@ def reuse_resolved_local_plugin(
 
     record = ctx.resolved_local_plugins.pop(dep_key, None)
     if record is None or install_path.is_symlink() or not install_path.is_dir():
+        return None
+    if install_path.resolve() != record.destination:
+        return None
+    if not _validated_at(ctx, dep_key, install_path, record.destination):
         return None
     apm_yml = manifest_file(install_path)
     if not apm_yml.is_file():
