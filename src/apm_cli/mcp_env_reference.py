@@ -328,14 +328,20 @@ def _overlay_refusal(dep: Any) -> str | None:
 def overlay_refusal_pairs_to_confirm(view: Any, targets: Any) -> frozenset[tuple[str, str]]:
     """Registry ``(server, target)`` pairs only the fetched payload can show as refused.
 
-    ``--frozen`` defers these; the MCP stage confirms each against the overlaid
-    payload before any write, or reports the missing claim.
+    Only the targets the server is installed for count: its ``targets:``
+    selection, minus runtimes that load it natively. ``--frozen`` defers an
+    unclaimed pair; the MCP stage confirms it against the overlaid payload
+    before any write, or reports the missing claim.
     """
+    from .integration.mcp_integrator_install import mcp_dependency_runtimes
+
     return frozenset(
         (dep.name, target)
         for dep in getattr(view, "dependencies", None) or ()
         if not getattr(dep, "is_self_defined", False) and _overlay_refusal(dep) == "confirm"
         for target in targets
+        if mcp_dependency_runtimes(dep, [target])
+        and target not in (getattr(dep, "native_runtimes", None) or ())
     )
 
 

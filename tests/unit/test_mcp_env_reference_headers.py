@@ -137,3 +137,20 @@ def test_a_header_overlay_is_excused_only_where_headers_apply(tmp_path) -> None:
 
     assert refused == {("remote", "cursor")}
     assert to_confirm == {("open", "cursor")}
+
+
+def test_a_pair_to_confirm_follows_the_server_targets_selection() -> None:
+    from types import SimpleNamespace
+
+    from apm_cli.mcp_env_reference import overlay_refusal_pairs_to_confirm
+
+    dep = MCPDependency.from_dict(
+        {"name": "io.example/open", "headers": {"X-Key": "!value"}, "targets": ["cursor"]}
+    )
+    dep.resolved_by = "org/dep"
+
+    pairs = overlay_refusal_pairs_to_confirm(
+        SimpleNamespace(dependencies=[dep]), ("cursor", "claude")
+    )
+
+    assert pairs == {("io.example/open", "cursor")}
