@@ -374,3 +374,16 @@ def test_a_dotdot_value_is_refused_even_when_it_normalizes_inside_the_root(
     assert cell.status == "unreadable"
     assert cell.reason.startswith("recorded path outside or not confined to ")
     assert not any(".." in path for path in touched)
+
+
+def test_a_folder_recorded_without_member_files_is_unverifiable_not_modified(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "proj"
+    _write(root, f"{SKILL}/SKILL.md", "skill\n")
+    _lock(root, [_row("claude", SKILL, None)])
+
+    skill = _by_name(_layer(root))[("skill", "demo")]
+
+    assert skill.state == "unverifiable"
+    assert skill.locations[0].evidence.reason == "no recorded member files to compare"

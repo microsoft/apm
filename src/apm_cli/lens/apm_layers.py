@@ -579,12 +579,12 @@ def _folder_evidence(
     extra = bool(names - recorded)
     extra_files = True if extra else (False if complete else None)
     content = verdict.folder_content(results, folder_present=True, extra_files=extra_files)
-    if extra:
+    if not entry.members:
+        reason = "no recorded member files to compare"
+    elif extra:
         reason = "files not in the install record"
     elif content == "unverifiable":
-        if not entry.members:
-            reason = "no recorded member files to compare"
-        elif not complete:
+        if not complete:
             reason = "folder walk incomplete (too many entries, too deep or unreadable)"
         else:
             reason = reasons[0] if reasons else None
