@@ -1,7 +1,7 @@
 """Per-harness reader records: what each harness documents reading, as data.
 
-One ``ReaderRecord`` per registry target (``integration/targets.KNOWN_TARGETS``)
-plus reader-only harnesses (``pi``). Every ``ReaderSource`` cites the vendor page
+One ``ReaderRecord`` per registry target (``integration/targets.KNOWN_TARGETS``).
+Every ``ReaderSource`` cites the vendor page
 that documents it (``doc_url``) and the date it was checked (``doc_checked``). A
 location no vendor documents has NO row, so it is never read.
 
@@ -790,8 +790,11 @@ _AGENT_SKILLS = ReaderRecord(
     is_harness=False,
 )
 
-# pi (reader-only until #5771 lands its target) ------------------------------------
-_PI = "https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/"
+# pi (Pi 1.6.0) ---------------------------------------------------------------------
+_PI = (
+    "https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/"
+    "packages/coding-agent/docs/"
+)
 _PIH = "${PI_CODING_AGENT_DIR:-~/.pi/agent}"
 
 _PI_RECORD = ReaderRecord(
@@ -1471,7 +1474,7 @@ _ALL: tuple[ReaderRecord, ...] = (
 )
 
 READERS: Mapping[str, ReaderRecord] = MappingProxyType({record.target: record for record in _ALL})
-"""Reader records keyed like ``KNOWN_TARGETS`` (plus reader-only harnesses)."""
+"""Reader records keyed like ``KNOWN_TARGETS``."""
 
 PROVENANCE_KEYSETS: tuple[ProvenanceKeySet, ...] = (
     ProvenanceKeySet(

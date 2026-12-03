@@ -177,6 +177,7 @@ _GOVERNED_DIRS = (
     ".grok",
     ".kiro",
     ".opencode",
+    ".pi",
     ".vscode",
     ".windsurf",
     "agent-data",

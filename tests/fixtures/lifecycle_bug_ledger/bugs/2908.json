@@ -1,0 +1,20 @@
+{
+  "issue": 2908,
+  "fixed_in": "Unreleased",
+  "summary": "APM had no Pi coding agent target: `apm install --target pi` (or `targets: [pi]`) failed with Unknown target 'pi', so a package's skill and command could not reach Pi at project (.pi/) or user (~/.pi/agent/) scope; the target deploys them to Pi standard dirs (.agents/skills, .pi/prompts; ~/.pi/agent/skills, ~/.pi/agent/prompts) and never writes Pi settings.json or trust.json.",
+  "failure_modes": [
+    "routing",
+    "cleanup",
+    "ownership"
+  ],
+  "properties": [
+    "routing.authorized_targets_only",
+    "ownership.preserve_unowned",
+    "idempotency.byte_stable"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_install_update_uninstall_in_standard_dirs",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_leaves_a_non_pi_target_untouched",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_agent_plugins_dependency_is_refused_for_pi_with_a_visible_hint"
+  ]
+}

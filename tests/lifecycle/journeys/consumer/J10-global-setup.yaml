@@ -54,3 +54,19 @@ steps:
     key_lines:
       - "[+] p-skill@lifecycle-market - found in apm.yml (as lifecycle/p-skill)"
       - "[i] Cleaned 1 stale deployed path for lifecycle/p-skill"
+harness_variants:
+  targets: [pi]
+  replace:
+    "--target claude": "--target {harness}"
+    "integrated -> .claude/skills/": "integrated -> {harness_user:skills}/"
+  steps:
+    # MCP is not part of this variant: step 2 is the converged user-scope reinstall,
+    # which writes nothing.
+    2:
+      run: ["apm install -g --target {harness}"]
+      key_lines: ["[+] lifecycle/p-skill #v1.0.0 @<SHA8> (cached)"]
+      forbidden_lines: ["[!]", "[x]", integrated]
+    4:
+      key_lines:
+        - "[+] lifecycle/p-skill #v1.0.0 @<SHA8> (cached)"
+        - "[i] Deployed files verified against apm.lock.yaml."

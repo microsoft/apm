@@ -1,4 +1,4 @@
-"""Reader records: one cited, data-only record per registry target (plus pi)."""
+"""Reader records: one cited, data-only record per registry target."""
 
 from __future__ import annotations
 
@@ -31,11 +31,9 @@ def test_every_registry_target_has_a_reader_record() -> None:
     assert missing == []
 
 
-def test_reader_only_harnesses_are_records_too() -> None:
+def test_every_reader_record_is_a_registry_target() -> None:
     reader_only = sorted(set(READERS) - set(KNOWN_TARGETS))
-    # pi reads before its target lands (#5771); nothing else is reader-only.
-    assert reader_only in ([], ["pi"])
-    assert "pi" in READERS
+    assert reader_only == []
 
 
 @pytest.mark.parametrize(("target", "source"), _all_sources())

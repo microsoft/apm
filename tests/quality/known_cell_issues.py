@@ -27,6 +27,7 @@ and fails naming each known cell whose issue is closed:
 from __future__ import annotations
 
 import ast
+import functools
 import importlib
 import json
 import pkgutil
@@ -141,7 +142,16 @@ def static_cells(root: Path = ROOT / "tests") -> dict[str, str]:
 
 
 def known_cells() -> dict[str, str]:
-    """``{cell label: "#<issue>"}`` for every strict known cell of the test suite."""
+    """``{cell label: "#<issue>"}`` for every strict known cell of the test suite.
+
+    The scan reads only committed files, so one process computes it once; each
+    caller gets its own copy.
+    """
+    return dict(_known_cells())
+
+
+@functools.cache
+def _known_cells() -> dict[str, str]:
     from tests.lifecycle.generator.rules import RULE_CELL_KNOWN
     from tests.lifecycle.journeys.test_journeys import journey_files, load_journey
 
@@ -158,8 +168,9 @@ def known_cells() -> dict[str, str]:
     cells.update(forward_law_cells())
     from tests.lifecycle.harness_ratchet import load_ratchet
 
-    ledger = load_ratchet().required_known_failing
-    cells.update({f"harness:{key}": tracking for key, tracking in ledger.items()})
+    harness = load_ratchet()
+    for section in (harness.known_failing, harness.required_known_failing):
+        cells.update({f"harness:{key}": tracking for key, tracking in section.items()})
     return dict(sorted(cells.items()))
 
 
