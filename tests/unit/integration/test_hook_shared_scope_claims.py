@@ -97,15 +97,19 @@ def test_n_shared_configs_with_deep_paths_read_the_other_lock_once(
     path 10+ levels deep, reads the other scope's lockfile ONCE (the I/O seam count, not
     timing) and still keeps the deep path below the directory claim. Control: the same
     calls with no command memo read it N times, so the count is the memo's doing."""
+    from apm_cli.deps.lockfile_read_memo import clear_lockfile_read_memo
+
     configs = _shared_config_paths()
     assert len(configs) >= 3, configs
     reads = _counting_reads(monkeypatch)
     scope = invocation_scope() if memo else contextlib.nullcontext()
+    left = []
     with scope:
-        left = [
-            hook_shared_scope.drop_other_scope_files(paths, shared_home, user_scope=False)
-            for paths in configs.values()
-        ]
+        for paths in configs.values():
+            clear_lockfile_read_memo()  # isolate the command memo from the run's read memo
+            left.append(
+                hook_shared_scope.drop_other_scope_files(paths, shared_home, user_scope=False)
+            )
 
     assert len(reads) == (1 if memo else len(configs)), reads
     kept = {p for paths in configs.values() for p in paths} - set().union(*left)
