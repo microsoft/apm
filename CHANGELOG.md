@@ -32,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP: environment variables are written as references in the form each harness documents (Gemini, Codex) instead of resolved values; a Codex server whose env names a different variable is skipped with a warning; dependency values a harness would execute as a command are refused. (#5777)
 
 Full list of changes: https://github.com/microsoft/apm/compare/v0.39.3...v0.39.4
+### Added
+
+- `apm install` deploys agents to Gemini CLI (`.gemini/agents/`, `~/.gemini/agents/`), skipping with a warning any agent whose tools, model or access restrictions Gemini cannot keep. -- by @mohitmishra786 (#4593)
 
 ## [0.39.3] - 2026-12-01
 

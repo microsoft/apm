@@ -94,7 +94,9 @@ _DESCRIPTIONS = {
     "copilot-app": "unknown target",
     "copilot-cowork": "unknown target",
     "cursor": ".cursor/agents/ + .agents/skills/ + .cursor/rules/",
-    "gemini": "GEMINI.md + .gemini/commands/ + .agents/skills/ + .gemini/settings.json (MCP/hooks)",
+    # Intended delta (#4593): gemini lists .gemini/agents/, where it now deploys agents.
+    "gemini": "GEMINI.md + .gemini/agents/ + .gemini/commands/ + .agents/skills/ + "
+    ".gemini/settings.json (MCP/hooks)",
     "grok-bot": "agent-data/workflows/ (project) or ~/agent-data/workflows/ (--global) -- "
     "skills only, explicit --target only",
     "grok-build": "AGENTS.md + .grok/rules/ + .grok/agents/ + .grok/commands/ + .grok/skills/",
