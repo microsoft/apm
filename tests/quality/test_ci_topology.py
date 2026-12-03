@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -1238,8 +1239,12 @@ def _assert_marker_collection_non_empty(marker: str) -> None:
     assert "collected" in result.stdout, f"expected a collection summary, got: {result.stdout}"
 
 
+@functools.cache
 def _collect_lifecycle_nodes(expression: str, shard: int | None = None) -> tuple[str, ...]:
-    """Collect one lifecycle marker expression under the required environment."""
+    """Collect one lifecycle marker expression under the required environment.
+
+    The collection reads only the checkout, so one session runs each selection once.
+    """
     result = subprocess.run(
         [
             sys.executable,

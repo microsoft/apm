@@ -643,7 +643,7 @@ def run_targets_phase(ctx) -> None:
             continue
 
         target_dir = project_root / profile.root_dir
-        if not target_dir.exists() and not profile.skills_only:
+        if not target_dir.exists() and profile.materializes_root:
             write_seam.mkdir(target_dir, parents=True, exist_ok=True)
 
         # NOTE: do NOT set resolved_deploy_root on static targets.

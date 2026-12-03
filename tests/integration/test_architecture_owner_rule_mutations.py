@@ -2865,8 +2865,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="hooks-integrations-mcp-remote-transport-normalization",
         rule_id="mutation_writes.mcp_remote_transport_normalization",
         path="src/apm_cli/adapters/client/kiro.py",
-        old='remote, runtime_label="Kiro", server_name=server_name',
-        new='{"transport": remote.get("transport_type")}, runtime_label="Kiro"',
+        old="remote, runtime_label=self._client_label, server_name=server_name",
+        new='{"transport": remote.get("transport_type")}, runtime_label=self._client_label',
         intent="Kiro re-derives the remote transport from the raw legacy key.",
     ),
     MutationCase(
@@ -4293,6 +4293,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Install pipeline stops resolving the shared EffectiveTargetDecision.",
     ),
     MutationCase(
+        guard_id="registry-delegation-lens-observation",
+        rule_id="registry_delegation.lens_observation",
+        path="src/apm_cli/lens/verdict.py",
+        old="def state(evidence: Evidence) -> State:",
+        new="def _state_removed(evidence: Evidence) -> State:",
+        intent="The apm list state owner loses its single evidence -> state judgment.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-manifest-target-declaration",
         rule_id="registry_delegation.target_vocabulary",
         path="src/apm_cli/install/target_filter.py",
@@ -4302,6 +4310,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
             '    raw_targets = vars(package).get("targets")\n'
         ),
         intent="Package-target authorization re-reads the raw manifest targets field.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-mcp-json-value-encoding",
+        rule_id="registry_delegation.mcp_json_value_encoding",
+        path="src/apm_cli/adapters/client/kiro.py",
+        old="encoded, reason = encode_mcp_server(spec, adapter_env_reference(self), name, config)",
+        new="encoded, reason = config, None",
+        intent="The shared MCP JSON formatter stops applying the registry encoding.",
     ),
     MutationCase(
         guard_id="registry-delegation-module-ownership",

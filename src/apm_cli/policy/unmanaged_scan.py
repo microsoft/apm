@@ -1,7 +1,7 @@
 """Which files the ``unmanaged_files`` policy governs.
 
-The walk over ``unmanaged_files.directories`` (or the default governance
-directories): the scan cap, the symlink guard, and the harness-owned local
+The walk over ``unmanaged_files.directories`` (or each target's registry
+``governance_dirs``): the scan cap, the symlink guard, and the harness-owned local
 files skipped by default (#5472). ``policy_checks._check_unmanaged_files``
 judges the files this module yields against the lockfile.
 """
@@ -14,16 +14,6 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-
-_DEFAULT_GOVERNANCE_DIRS = [
-    ".github/agents",
-    ".github/instructions",
-    ".github/hooks",
-    ".cursor/rules",
-    ".claude",
-    ".opencode",
-    ".kiro",
-]
 
 # Per-user files a harness writes for itself inside a governance directory.
 # Skipped by default at their exact, case-sensitive path; a policy that names
@@ -206,7 +196,9 @@ def scan_governed_files(project_root: Path, directories: Sequence[str] | None) -
         except EntryOutsideProject as exc:
             scan.refused.append(str(exc))
     if not directories:
-        for gov_dir in _DEFAULT_GOVERNANCE_DIRS:
+        from apm_cli.integration.targets import default_governance_dirs
+
+        for gov_dir in default_governance_dirs():
             if _symlink_escapes_workspace(project_root / gov_dir, project_root):
                 scan.refused.append(
                     f"governance directory '{gov_dir}' links outside the project; "
