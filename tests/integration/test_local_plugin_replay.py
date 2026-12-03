@@ -1,0 +1,339 @@
+"""A verified unchanged local plugin replays its deploy instead of re-planning it (#5838 8b).
+
+A re-pass over a local skills-only plugin whose image was verified this run
+(source digest, image bytes, in-memory synthesis) re-derives its deployed paths
+from the seal and checks each deployed file against the sealed member digest;
+it skips link-resolver discovery and skill planning. Anything that cannot be
+proven that way takes today's full integrate: an edited or missing deployed
+file, a lock that claims another path, a rendered (link-rewritten) member, a
+sibling that changes the render, a target change, or an active policy. The
+scanner, policy and commit gate run on every path.
+
+The oracle for "replayed" is the counted ``discover_primitives`` and
+``planned_skill_files`` calls: one each per package that takes the full path.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.fixtures.perf import serve_offline
+from tests.fixtures.perf.counters import run_counted
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.promise("P-PERF-count-budgets"),
+]
+
+_SKILLS = Path(".agents") / "skills"
+_PLANNING = ("discover_primitives", "planned_skill_files")
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _plugin(root: Path, name: str, body: str = "Body.\n", extra: dict | None = None) -> Path:
+    (root / ".claude-plugin").mkdir(parents=True)
+    (root / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": name, "version": "1.0.0"}), encoding="utf-8"
+    )
+    skill = root / "skills" / f"{name}-s0"
+    (skill / "references").mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        f"---\nname: {name}-s0\ndescription: d\n---\n# {name}\n{body}", encoding="utf-8"
+    )
+    (skill / "references" / "r.md").write_text(f"# {name} reference\n", encoding="ascii")
+    for relative, text in (extra or {}).items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return root
+
+
+@dataclass
+class _World:
+    root: Path
+    consumer: Path
+    plugins: Path
+    env: dict[str, str]
+    apm: list[str]
+    runs: int = 0
+
+    def manifest(self, names: list[str], targets: str = "[opencode]") -> None:
+        deps = "".join(f"    - path: ../plugins/{name}\n" for name in names)
+        (self.consumer / "apm.yml").write_text(
+            f"name: consumer\nversion: 1.0.0\ntargets: {targets}\ndependencies:\n  apm:\n{deps}",
+            encoding="utf-8",
+        )
+
+    def install(self, *extra: str):
+        self.runs += 1
+        result, counts = run_counted(
+            [*self.apm, "install", *extra],
+            cwd=self.consumer,
+            env=self.env,
+            log=self.root / f"run-{self.runs}.jsonl",
+            fs=False,
+            calls=True,
+        )
+        return result, counts["calls"]
+
+    def deployed(self, name: str) -> dict[str, bytes]:
+        skill = self.consumer / _SKILLS / f"{name}-s0"
+        return {
+            p.relative_to(skill).as_posix(): p.read_bytes()
+            for p in sorted(skill.rglob("*"))
+            if p.is_file()
+        }
+
+    def source(self, name: str) -> dict[str, bytes]:
+        skill = self.plugins / name / "skills" / f"{name}-s0"
+        return {
+            p.relative_to(skill).as_posix(): p.read_bytes()
+            for p in sorted(skill.rglob("*"))
+            if p.is_file()
+        }
+
+    def lock(self) -> dict:
+        return load_yaml(self.consumer / "apm.lock.yaml")
+
+    def row(self, name: str) -> dict:
+        return next(
+            r
+            for r in self.lock()["dependencies"]
+            if str(r.get("local_path", "")).rstrip("/").endswith(name)
+        )
+
+    def state(self) -> dict[str, bytes]:
+        """Every byte the install owns in the project: deployed tree and lockfile."""
+        files = {
+            p.relative_to(self.consumer).as_posix(): p.read_bytes()
+            for p in sorted((self.consumer / ".agents").rglob("*"))
+            if p.is_file()
+        }
+        files["apm.lock.yaml"] = (self.consumer / "apm.lock.yaml").read_bytes()
+        return files
+
+
+@pytest.fixture
+def world(tmp_path: Path, apm_engine_command) -> Iterator[_World]:
+    with serve_offline((), tmp_path / "world") as offline:
+        consumer = tmp_path / "consumer"
+        consumer.mkdir()
+        plugins = tmp_path / "plugins"
+        plugins.mkdir()
+        yield _World(
+            root=tmp_path,
+            consumer=consumer,
+            plugins=plugins,
+            env={**offline.env, "APM_GITHUB_AUTH_FIRST": "0"},
+            apm=list(apm_engine_command),
+        )
+
+
+def _ok(result) -> None:
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+
+
+def _planned(calls: dict) -> tuple[int, int]:
+    return tuple(calls.get(name, 0) for name in _PLANNING)
+
+
+def _converged(world: _World, names: list[str], **plugin_kwargs) -> None:
+    for name in names:
+        _plugin(world.plugins / name, name, **plugin_kwargs.get(name, {}))
+    world.manifest(names)
+    first, calls = world.install()
+    _ok(first)
+    assert _planned(calls) == (len(names), len(names)), calls
+
+
+def test_an_unchanged_plugin_replays_without_planning(world: _World) -> None:
+    """I2: the re-pass changes no byte, and plans nothing for a verified plugin."""
+    _converged(world, ["alpha", "beta"])
+    before = world.state()
+
+    again, calls = world.install()
+
+    _ok(again)
+    assert _planned(calls) == (0, 0), calls
+    assert world.state() == before
+    for name in ("alpha", "beta"):
+        assert world.deployed(name) == world.source(name)
+
+
+def test_a_deleted_deployed_file_is_restored_from_the_source(world: _World) -> None:
+    """The deployed bytes decide: a missing file sends only its package down the full path."""
+    _converged(world, ["alpha", "beta"])
+    member = world.consumer / _SKILLS / "alpha-s0" / "references" / "r.md"
+    member.unlink()
+
+    again, calls = world.install()
+
+    _ok(again)
+    assert _planned(calls) == (1, 1), calls
+    assert world.deployed("alpha") == world.source("alpha")
+    assert world.deployed("beta") == world.source("beta")
+
+
+def test_an_edited_deployed_file_is_kept_as_today(world: _World) -> None:
+    """A user edit sends only its package down the full path, which keeps it and says so."""
+    _converged(world, ["alpha", "beta"])
+    member = world.consumer / _SKILLS / "alpha-s0" / "references" / "r.md"
+    member.write_text("# user edit\n", encoding="ascii")
+    lock_before = (world.consumer / "apm.lock.yaml").read_bytes()
+
+    again, calls = world.install()
+
+    _ok(again)
+    assert _planned(calls) == (1, 1), calls
+    assert member.read_text(encoding="ascii") == "# user edit\n"
+    output = again.stdout + again.stderr
+    assert output.count("Kept .agents/skills/alpha-s0/references/r.md") == 1, output
+    assert (world.consumer / "apm.lock.yaml").read_bytes() == lock_before
+
+
+def test_an_edit_recorded_in_the_lock_too_is_never_adopted(world: _World) -> None:
+    """The lock says where to look, never what is correct (AUD RP1)."""
+    _converged(world, ["alpha"])
+    member = world.consumer / _SKILLS / "alpha-s0" / "references" / "r.md"
+    edited = b"# user edit\n"
+    member.write_bytes(edited)
+    lock_path = world.consumer / "apm.lock.yaml"
+    text = lock_path.read_text(encoding="utf-8")
+    original = _sha256(world.source("alpha")["references/r.md"])
+    assert original in text
+    lock_path.write_text(text.replace(original, _sha256(edited)), encoding="utf-8")
+
+    before = world.state()
+
+    again, calls = world.install()
+
+    # The full path refuses: the lock's baseline no longer matches the image.
+    assert again.returncode != 0, again.stdout[-3000:]
+    assert "no trustworthy local deployment baseline" in again.stdout + again.stderr
+    assert _planned(calls) != (0, 0), calls
+    assert world.state() == before
+
+
+def test_a_path_the_lock_adds_is_never_adopted(world: _World) -> None:
+    """A lock row claiming a path the seal does not derive takes the full path (AUD RP2).
+
+    A replay that trusted the lock's path list and wrote receipts for it would let
+    a later removal delete the user's file.
+    """
+    _converged(world, ["alpha"])
+    user_file = world.consumer / _SKILLS / "user-notes" / "NOTES.md"
+    user_file.parent.mkdir(parents=True)
+    user_file.write_text("# mine\n", encoding="ascii")
+    claim = user_file.relative_to(world.consumer).as_posix()
+    lock_path = world.consumer / "apm.lock.yaml"
+    lock = world.lock()
+    row = next(r for r in lock["dependencies"] if "alpha" in str(r.get("local_path", "")))
+    row["deployed_files"] = sorted([*row["deployed_files"], claim])
+    row["deployed_file_hashes"][claim] = "sha256:" + _sha256(user_file.read_bytes())
+    dump_yaml(lock, lock_path)
+
+    again, calls = world.install()
+
+    _ok(again)
+    assert _planned(calls) != (0, 0), calls
+    # No receipt may vouch for the claimed path, so removing the plugin keeps it.
+    world.manifest([])
+    gone, _ = world.install()
+    _ok(gone)
+    assert user_file.read_text(encoding="ascii") == "# mine\n"
+
+
+def test_an_active_policy_still_judges_the_repass(world: _World) -> None:
+    """P4: a policy in effect takes the full path, and a newly denied type refuses the re-pass."""
+    _converged(world, ["alpha"])
+    before = world.state()
+    policy = world.root / "policy.yml"
+    policy.write_text(
+        "name: deny-skills\nversion: '1.0'\nenforcement: block\n"
+        "manifest:\n  content_types:\n    allow: [instructions]\n",
+        encoding="utf-8",
+    )
+
+    again, _calls = world.install("--policy", str(policy))
+
+    assert again.returncode != 0, again.stdout[-3000:]
+    assert "skill" in (again.stdout + again.stderr).lower()
+    assert world.state() == before
+
+
+def test_a_scanner_critical_byte_still_blocks_the_repass(world: _World) -> None:
+    """RP5: the scanner judges a replayed package; only --force deployed it the first time."""
+    _plugin(world.plugins / "alpha", "alpha", body="Hidden \u202e text.\n")
+    world.manifest(["alpha"])
+    forced, _ = world.install("--force")
+    _ok(forced)
+    before = world.state()
+
+    again, _calls = world.install()
+
+    assert again.returncode != 0, again.stdout[-3000:]
+    assert world.state() == before
+
+
+def test_a_rendered_member_takes_the_full_path(world: _World) -> None:
+    """P7: a member whose deployed bytes are not the sealed bytes (a rewritten link) re-plans."""
+    _converged(
+        world,
+        ["alpha", "beta"],
+        alpha={"body": "See [guide](../../docs/guide.md).\n", "extra": {"docs/guide.md": "# g\n"}},
+    )
+    assert world.deployed("alpha")["SKILL.md"] != world.source("alpha")["SKILL.md"]
+    before = world.state()
+
+    again, calls = world.install()
+
+    _ok(again)
+    assert _planned(calls) == (1, 1), calls
+    assert world.state() == before
+
+
+def test_a_new_sibling_takes_the_full_path(world: _World, tmp_path: Path) -> None:
+    """A sibling added this run that the skill links to re-renders it exactly as a fresh install."""
+    link = {"body": "See [beta](../beta-s0/SKILL.md).\n"}
+    _converged(world, ["alpha"], alpha=link)
+    _plugin(world.plugins / "beta", "beta")
+    world.manifest(["alpha", "beta"])
+
+    again, calls = world.install()
+
+    _ok(again)
+    assert _planned(calls) == (2, 2), calls
+    fresh = world.consumer.parent / "fresh"
+    shutil.copytree(world.consumer, fresh, ignore=shutil.ignore_patterns(".agents", "*.lock.yaml"))
+    world.consumer, kept = fresh, world.consumer
+    try:
+        first, _ = world.install()
+        _ok(first)
+        expected = world.deployed("alpha")
+    finally:
+        world.consumer = kept
+    assert world.deployed("alpha") == expected
+
+
+def test_a_target_change_takes_the_full_path(world: _World) -> None:
+    """P3: the current run's targets decide; a widened target set re-plans every package."""
+    _converged(world, ["alpha"])
+    world.manifest(["alpha"], targets="[opencode, claude]")
+
+    again, calls = world.install()
+
+    _ok(again)
+    assert _planned(calls) == (1, 1), calls
+    assert world.deployed("alpha") == world.source("alpha")
