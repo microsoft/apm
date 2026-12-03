@@ -868,11 +868,23 @@
         "reason": "#5838 slice 1: top-level copytree calls, one per local plugin; main 28; counted per thread by the calls table, platform-independent",
         "pr": "#5839"
       },
+      "calls.discover_primitives": {
+        "budget": 15,
+        "measured": 14,
+        "reason": "#5838 slice 2a: link resolver built only for a primitive with files to deploy, one per plugin; main 44; counted by the calls table, platform-independent",
+        "pr": "#5842"
+      },
       "calls.normalize_plugin_directory": {
         "budget": 14,
         "measured": 14,
         "reason": "#5838 slice 1: one normalization and one skill-tree copy per local plugin; main normalizes 28 times; counted by the calls table, platform-independent",
         "pr": "#5839"
+      },
+      "calls.planned_skill_files": {
+        "budget": 15,
+        "measured": 14,
+        "reason": "#5838 slice 2a: link resolver built only for a primitive with files to deploy, one per plugin; main 42; counted by the calls table, platform-independent",
+        "pr": "#5842"
       },
       "fs.files_written": {
         "budget": 823,
@@ -924,11 +936,23 @@
         "reason": "#5838 slice 1: top-level copytree calls, one per local plugin; main 46; counted per thread by the calls table, platform-independent",
         "pr": "#5839"
       },
+      "calls.discover_primitives": {
+        "budget": 25,
+        "measured": 23,
+        "reason": "#5838 slice 2a: link resolver built only for a primitive with files to deploy, one per plugin; main 71; counted by the calls table, platform-independent",
+        "pr": "#5842"
+      },
       "calls.normalize_plugin_directory": {
         "budget": 23,
         "measured": 23,
         "reason": "#5838 slice 1: one normalization and one skill-tree copy per local plugin; main normalizes 46 times; counted by the calls table, platform-independent",
         "pr": "#5839"
+      },
+      "calls.planned_skill_files": {
+        "budget": 25,
+        "measured": 23,
+        "reason": "#5838 slice 2a: link resolver built only for a primitive with files to deploy, one per plugin; main 69; counted by the calls table, platform-independent",
+        "pr": "#5842"
       },
       "fs.files_written": {
         "budget": 633,
