@@ -116,8 +116,22 @@ def _plant_foreign(scene: Scene, ctx: ScanContext) -> dict[str, str]:
     for index, (_, root) in enumerate(_roots(scene, ctx, frozenset({"skills"}))):
         name = f"{FOREIGN}-{index}"
         planted[_plant_skill(root, name)] = name
-    assert planted, f"[{scene.target}/{scene.scope}] no documented skills root resolves"
     return planted
+
+
+def _unresolved(scene: Scene) -> dict[str, str]:
+    """Skills sources a local scan cannot place (a configured workspace): unsupported."""
+    return {
+        source.path_template: "unsupported"
+        for source in _sources(scene.target, scene.scope, frozenset({"skills"}))
+        if source.anchor == "workspace"
+    }
+
+
+def _no_root_evidence(scene: Scene) -> dict:
+    unresolved = _unresolved(scene)
+    assert unresolved, f"[{scene.target}/{scene.scope}] no documented skills root resolves"
+    return {**_coverage_at(scene.target, unresolved), "@foreign_paths": {}}
 
 
 # -- HC-LIST-03 / HC-LIST-04 (read-only; one world per cell, QL C3) -------------
@@ -128,6 +142,10 @@ def test_hc_list_03(lifecycle_world: World, target, scope) -> None:
     scene = _installed(lifecycle_world, target, scope)
     ctx = _ctx(scene)
     planted = _plant_foreign(scene, ctx)
+    if not planted:
+        before, result = scene.list_json()
+        scene.witness("HC-LIST-03", before, result, Evidence(json_equal=_no_root_evidence(scene)))
+        return
     expected = {path: harnesses_for(path, scope, ctx) for path in planted}
     # A shared directory record (not a harness) is never named among the harnesses.
     named = READERS[target].is_harness
@@ -142,6 +160,10 @@ def test_hc_list_03(lifecycle_world: World, target, scope) -> None:
 def test_hc_list_04(lifecycle_world: World, target, scope) -> None:
     scene = _installed(lifecycle_world, target, scope)
     planted = _plant_foreign(scene, _ctx(scene))
+    if not planted:
+        before, result = scene.list_json()
+        scene.witness("HC-LIST-04", before, result, Evidence(json_equal=_no_root_evidence(scene)))
+        return
     expected = {
         path: ("skill", name, "unrecorded", "none", "found") for path, name in planted.items()
     }
@@ -197,14 +219,16 @@ def test_hc_list_05(lifecycle_world: World, target, scope) -> None:
 
 @pytest.mark.parametrize(("target", "scope"), _hc("HC-LIST-09"))
 def test_hc_list_09(lifecycle_world: World, target, scope) -> None:
-    scene = _installed(lifecycle_world, target, scope)
+    # Reader data, not a deploy: nothing is installed. The harness is selected
+    # with -t, so targets with no detection signal (or no file locator) are covered.
+    scene = Scene(lifecycle_world, target, scope, lifecycle_world.project)
     running = platform_name()
     expected = frozenset(
         (channel.channel, tuple(channel.os))
         for channel in READERS[target].unobservable
         if running in channel.os
     )
-    before, result = scene.list_json()
+    before, result = scene.list_json("-t", target)
     view = f"@not_visible_for:{json.dumps(target)}"
     scene.witness("HC-LIST-09", before, result, Evidence(json_equal={view: expected}))
 
@@ -228,13 +252,18 @@ def _expected_order(target: str, tiers: dict[str, str | None]) -> dict[str, tupl
     values = list(positions.values())
     if None in values:
         return {path: ("unknown", None) for path in tiers}
-    if len(set(values)) != len(values):
-        return {path: (rule.ties, None) for path in tiers}
-    ranked = sorted(values)
-    return {
-        path: ("higher" if ranked.index(pos) == 0 else "lower", ranked.index(pos) + 1)
-        for path, pos in positions.items()
-    }
+    # Copies sharing a tier are tied (the rule's tie word); every other copy is
+    # ranked by its tier among the distinct observed tiers (1 = higher).
+    tied = {pos for pos in values if values.count(pos) > 1}
+    distinct = sorted(set(values))
+    expected = {}
+    for path, pos in positions.items():
+        if pos in tied:
+            expected[path] = (rule.ties, None)
+        else:
+            rank = distinct.index(pos) + 1
+            expected[path] = ("higher" if rank == 1 else "lower", rank)
+    return expected
 
 
 @pytest.mark.parametrize(("target", "scope"), _hc("HC-LIST-10"))
