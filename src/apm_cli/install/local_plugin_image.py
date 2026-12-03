@@ -26,6 +26,8 @@ class ResolvedLocalPlugin:
     digests: Any
     files: frozenset[str]
     destination: Path
+    # The name the image was normalized under, when it differs from the destination's.
+    staged_name: str | None = None
 
 
 def _is_plain_legacy_plugin(dep_ref: Any, image: Path) -> bool:
@@ -58,8 +60,9 @@ def record_resolved_local_plugin(
     if image.is_dir() and _is_plain_legacy_plugin(dep_ref, image):
         files = package_payload_paths(image)
         digests = package_digests(ctx, image)
+        staged_name = image.name if image.name != destination.name else None
         ctx.resolved_local_plugins[dep_key] = ResolvedLocalPlugin(
-            digests, files, destination.resolve()
+            digests, files, destination.resolve(), staged_name
         )
         # This build normalizes the image next; the stamp lets a re-pass reuse it.
         stamp_normalized_image(image)
@@ -81,6 +84,25 @@ def _validated_at(ctx: Any, dep_key: str, install_path: Path, destination: Path)
     node = tree.get_node(dep_key) if tree is not None else None
     root = getattr(getattr(node, "package", None), "package_path", None)
     return root is not None and (Path(root) == install_path or Path(root).resolve() == destination)
+
+
+def _names_staging(image: Path, added: set[str], apm_yml: Path, staged_name: str) -> bool:
+    """Whether normalization named an output after the staging directory it ran in.
+
+    A root-declared skill, and a manifest without a name, take the plugin
+    directory's name; an image normalized under a staging name must be
+    normalized again at its destination. Every synthesized file is checked,
+    by path and by content; one that cannot be read as text refuses.
+    """
+    if any(staged_name in path.split("/") for path in added):
+        return True
+    for path in (apm_yml, *(image / rel for rel in sorted(added))):
+        try:
+            if staged_name in path.read_text(encoding="utf-8"):
+                return True
+        except (OSError, UnicodeDecodeError):
+            return True
+    return False
 
 
 def reuse_resolved_local_plugin(
@@ -116,6 +138,10 @@ def reuse_resolved_local_plugin(
     synthesized = {apm_yml.name}
     if not record.files <= current or any(
         path not in synthesized and not path.startswith(".apm/") for path in added
+    ):
+        return None
+    if record.staged_name is not None and _names_staging(
+        install_path, added, apm_yml, record.staged_name
     ):
         return None
     if package_digests(ctx, install_path, exclude=added) != record.digests:
