@@ -243,22 +243,7 @@ def test_a_path_below_a_proven_directory_resolves_as_pathlib(tree: Path, shape: 
             assert realpath.proven_link_free(tree / "dir" / "sub" / "inner")
 
 
-def _counting_root_resolves(monkeypatch: pytest.MonkeyPatch, root: Path) -> list[Path]:
-    from apm_cli.utils import path_security
-
-    seen: list[Path] = []
-    real = realpath.resolve_path
-
-    def counted(path: Path) -> Path:
-        if path == root:
-            seen.append(path)
-        return real(path)
-
-    monkeypatch.setattr(realpath, "resolve_path", counted)
-    monkeypatch.setattr(path_security, "resolve_path", counted)
-    return seen
-
-
+@pytest.mark.usefixtures("k_applies")
 def test_the_ledger_resolves_the_project_root_once_per_command(
     tree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -268,19 +253,22 @@ def test_the_ledger_resolves_the_project_root_once_per_command(
     from apm_cli.core.scope import InstallScope
     from apm_cli.integration.targets import KNOWN_TARGETS
 
-    seen = _counting_root_resolves(monkeypatch, tree)
+    def locator(index: int) -> str:
+        return DeploymentLedgerCodec.locator_for_path(
+            tree / "dir" / f"f{index}.md",
+            project_root=tree,
+            target=KNOWN_TARGETS["copilot"],
+            scope=InstallScope.PROJECT,
+        ).value
+
     with invocation_scope():
-        values = [
-            DeploymentLedgerCodec.locator_for_path(
-                tree / "dir" / f"f{index}.md",
-                project_root=tree,
-                target=KNOWN_TARGETS["copilot"],
-                scope=InstallScope.PROJECT,
-            ).value
-            for index in range(20)
-        ]
-    assert values == [f"dir/f{index}.md" for index in range(20)]
-    assert len(seen) == 1, len(seen)
+        assert locator(0) == "dir/f0.md"
+        seen = _counting_lstat(monkeypatch)
+        values = [locator(index) for index in range(1, 21)]
+        monkeypatch.undo()
+    assert values == [f"dir/f{index}.md" for index in range(1, 21)]
+    # Each later locator reads only its own candidate, never the root again.
+    assert str(tree) not in seen, seen.count(str(tree))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlinks")
