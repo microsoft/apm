@@ -17,6 +17,7 @@ existing required rows are kept, new cells enter the baseline under
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import os
 import re
@@ -25,6 +26,8 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from filelock import FileLock
 
 from tests.lifecycle import harness_contract
 from tests.lifecycle.known import TRACKING
@@ -246,7 +249,28 @@ def resolve_base_commit(root: Path = ROOT, env: Mapping[str, str] | None = None)
     if env.get("GITHUB_ACTIONS") != "true":
         merge_base = _git(root, "merge-base", "HEAD", "origin/main")
         return (merge_base.stdout.strip() or None) if merge_base.returncode == 0 else None
+    # Parallel workers share one clone, and concurrent shallow fetches collide on
+    # .git/shallow.lock: fetch once per test session under a lock and share it.
+    common = _git(root, "rev-parse", "--git-common-dir")
+    git_dir = (root / common.stdout.strip()) if common.returncode == 0 else root
+    head = _git(root, "rev-parse", "HEAD").stdout.strip()
     branch = env.get("GITHUB_BASE_REF", "")
+    key = hashlib.sha256(f"{_session_id()}|{head}|{branch}".encode()).hexdigest()[:16]
+    cache = git_dir / f"apm-harness-base-{key}"
+    with FileLock(str(git_dir / "apm-harness-base.lock"), timeout=300):
+        if cache.is_file():
+            return cache.read_text(encoding="utf-8").strip()
+        base = _fetch_base_commit(root, branch, head)
+        cache.write_text(base, encoding="utf-8")
+        return base
+
+
+def _session_id() -> str:
+    """One id per test session, shared by its xdist workers."""
+    return os.environ.get("PYTEST_XDIST_TESTRUNUID") or f"pid-{os.getpid()}"
+
+
+def _fetch_base_commit(root: Path, branch: str, head: str) -> str:
     if branch:
         # A pull_request checkout is the merge commit of the PR onto this tip.
         step = _git(
@@ -255,7 +279,6 @@ def resolve_base_commit(root: Path = ROOT, env: Mapping[str, str] | None = None)
         resolved = _git(root, "rev-parse", "--verify", _BASE_REF) if step.returncode == 0 else step
     else:
         # A merge queue or push commit: its first parent is the base.
-        head = _git(root, "rev-parse", "HEAD").stdout.strip()
         step = _git(root, "fetch", "--no-tags", "--depth=2", "origin", head) if head else None
         resolved = (
             _git(root, "rev-parse", "--verify", "HEAD^1") if step and step.returncode == 0 else step

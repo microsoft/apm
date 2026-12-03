@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -410,6 +412,72 @@ def test_an_unreachable_base_fails_under_ci(tmp_path: Path) -> None:
         ratchet.ratchet_at("0" * 40, tmp_path)
 
 
+def _clone_with_origin(tmp_path: Path) -> tuple[Path, str]:
+    origin = tmp_path / "origin"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(origin)], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(origin),
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "base",
+        ],
+        check=True,
+    )
+    tip = subprocess.run(
+        ["git", "-C", str(origin), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(origin), str(clone)], check=True)
+    return clone, tip
+
+
+_CI_ENV = {"GITHUB_ACTIONS": "true", "GITHUB_BASE_REF": "main"}
+
+
+def test_the_base_is_fetched_once_per_session_while_another_fetch_holds_shallow_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mutation: a worker resolving while another holds .git/shallow.lock reuses the session's base."""
+    clone, tip = _clone_with_origin(tmp_path)
+    monkeypatch.setenv("PYTEST_XDIST_TESTRUNUID", f"run-{tmp_path.name}")
+    assert ratchet.resolve_base_commit(clone, _CI_ENV) == tip
+    (clone / ".git" / "shallow.lock").touch()
+    assert ratchet.resolve_base_commit(clone, _CI_ENV) == tip
+
+
+def test_parallel_workers_of_one_session_resolve_the_same_base(tmp_path: Path) -> None:
+    """Eight concurrent workers share one fetch instead of colliding on .git/shallow.lock."""
+    clone, tip = _clone_with_origin(tmp_path)
+    code = (
+        "import sys; from pathlib import Path; from tests.lifecycle import harness_ratchet as r;"
+        "print(r.resolve_base_commit(Path(sys.argv[1]), "
+        "{'GITHUB_ACTIONS': 'true', 'GITHUB_BASE_REF': 'main'}))"
+    )
+    env = {**os.environ, "PYTEST_XDIST_TESTRUNUID": f"run-{tmp_path.name}"}
+    workers = [
+        subprocess.Popen(
+            [sys.executable, "-c", code, str(clone)],
+            cwd=ratchet.ROOT,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for _ in range(8)
+    ]
+    results = [worker.communicate(timeout=120) for worker in workers]
+    assert [out.strip() for out, _ in results] == [tip] * 8, [err for _, err in results]
+
+
 def test_an_exemption_is_allowed_only_as_a_feature_gap() -> None:
     feature = next(p for p in contract.PROMISES if p.feature_issue)
     other = next(p for p in contract.PROMISES if not p.feature_issue)
@@ -515,6 +583,11 @@ def test_imperative_xfail():
     pytest.xfail("gave up at run time")
 
 
+@KNOWN.mark()
+def test_known_imperative_xfail():
+    pytest.xfail("no warning names x")
+
+
 @pytest.mark.skipif(True, reason="skipped in setup")
 def test_setup_skip():
     pass
@@ -527,6 +600,7 @@ _NODES = {
     "known": "test_known",
     "lax": "test_lax_xfail",
     "imperative": "test_imperative_xfail",
+    "known-imperative": "test_known_imperative_xfail",
     "setup": "test_setup_skip",
     "other": "test_known_other_issue",
     "off": "test_known_off_signature",
@@ -636,6 +710,15 @@ def test_a_non_strict_untracked_or_run_time_xfail_of_a_required_witness_fails(
     result = _gate_run(pytester, monkeypatch, kind, ledger=_LEDGER)
     result.assert_outcomes(failed=1)
     result.stdout.fnmatch_lines(["*xfail:*", f"*{_CELL}*"])
+
+
+def test_a_ledgered_mark_cannot_cover_an_imperative_xfail(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mutation: a ledgered KnownFailure witness that calls pytest.xfail() with matching text fails."""
+    result = _gate_run(pytester, monkeypatch, "known-imperative", ledger=_LEDGER)
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*xfail:*no warning names x*", f"*{_CELL}*"])
 
 
 def test_a_setup_phase_skip_of_a_required_witness_fails(
