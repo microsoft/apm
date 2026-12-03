@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import weakref
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -122,6 +122,8 @@ def _plan_skill_files(
     source_plan: DeployableSourcePlan,
     skill_pairing: SkillTargetSelection | None,
     skill_targets: Sequence[TargetProfile] | None,
+    *,
+    on_skill: Callable[[Path, Path], None] | None = None,
 ) -> dict[Path, Path]:
     """Map each source file a promoted skill deploys for *target* to its destination.
 
@@ -183,12 +185,45 @@ def _plan_skill_files(
                 parent = parents[source.parent] = resolve_path(source.parent)
             source = parent / source.name
         aliases = (source, mirror_root / key) if is_plugin else (source,)
+        if on_skill is not None:
+            on_skill(source, destination)
         # The same admitted-member walk the skill copy performs.
         for member in walker.admitted_source_members(source, ignore):
             relative = member.relative_to(source)
             for alias in aliases:
                 planned[alias / relative] = destination / relative
     return planned
+
+
+def skill_destinations(
+    package_info: PackageInfo,
+    target: TargetProfile,
+    project_root: Path,
+    source_plan: DeployableSourcePlan,
+    skill_targets: Sequence[TargetProfile],
+) -> tuple[dict[Path, Path], dict[Path, Path]]:
+    """``(skill directory -> destination directory, source file -> destination file)``.
+
+    The planner's own route, name filter, destination and copy filter
+    (:func:`planned_skill_files`), with no link-resolver discovery, for a
+    replayed local plugin (#5838 8b). Raw skill sources only: the normalized
+    ``.apm/skills`` mirror aliases are left out.
+    """
+    skills: dict[Path, Path] = {}
+    planned = _plan_skill_files(
+        package_info,
+        target,
+        project_root,
+        source_plan,
+        None,
+        skill_targets,
+        on_skill=skills.__setitem__,
+    )
+    return skills, {
+        source: destination
+        for source, destination in planned.items()
+        if any(source.is_relative_to(skill) for skill in skills)
+    }
 
 
 def preflight_skill_selection(

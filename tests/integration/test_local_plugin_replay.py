@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from apm_cli.utils.yaml_io import dump_yaml_roundtrip, load_yaml, load_yaml_roundtrip
 from tests.fixtures.perf import serve_offline
 from tests.fixtures.perf.counters import run_counted
 
@@ -115,14 +115,12 @@ class _World:
         )
 
     def state(self) -> dict[str, bytes]:
-        """Every byte the install owns in the project: deployed tree and lockfile."""
-        files = {
+        """Every byte in the project outside ``apm_modules``: deployed trees, lock, receipts."""
+        return {
             p.relative_to(self.consumer).as_posix(): p.read_bytes()
-            for p in sorted((self.consumer / ".agents").rglob("*"))
-            if p.is_file()
+            for p in sorted(self.consumer.rglob("*"))
+            if p.is_file() and "apm_modules" not in p.relative_to(self.consumer).parts
         }
-        files["apm.lock.yaml"] = (self.consumer / "apm.lock.yaml").read_bytes()
-        return files
 
 
 @pytest.fixture
@@ -141,10 +139,6 @@ def world(tmp_path: Path, apm_engine_command) -> Iterator[_World]:
         )
 
 
-def _ok(result) -> None:
-    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
-
-
 def _planned(calls: dict) -> tuple[int, int]:
     return tuple(calls.get(name, 0) for name in _PLANNING)
 
@@ -154,7 +148,7 @@ def _converged(world: _World, names: list[str], **plugin_kwargs) -> None:
         _plugin(world.plugins / name, name, **plugin_kwargs.get(name, {}))
     world.manifest(names)
     first, calls = world.install()
-    _ok(first)
+    assert first.returncode == 0, first.stdout[-3000:] + first.stderr[-3000:]
     assert _planned(calls) == (len(names), len(names)), calls
 
 
@@ -165,7 +159,7 @@ def test_an_unchanged_plugin_replays_without_planning(world: _World) -> None:
 
     again, calls = world.install()
 
-    _ok(again)
+    assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
     assert _planned(calls) == (0, 0), calls
     assert world.state() == before
     for name in ("alpha", "beta"):
@@ -180,7 +174,7 @@ def test_a_deleted_deployed_file_is_restored_from_the_source(world: _World) -> N
 
     again, calls = world.install()
 
-    _ok(again)
+    assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
     assert _planned(calls) == (1, 1), calls
     assert world.deployed("alpha") == world.source("alpha")
     assert world.deployed("beta") == world.source("beta")
@@ -195,7 +189,7 @@ def test_an_edited_deployed_file_is_kept_as_today(world: _World) -> None:
 
     again, calls = world.install()
 
-    _ok(again)
+    assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
     assert _planned(calls) == (1, 1), calls
     assert member.read_text(encoding="ascii") == "# user edit\n"
     output = again.stdout + again.stderr
@@ -238,20 +232,21 @@ def test_a_path_the_lock_adds_is_never_adopted(world: _World) -> None:
     user_file.write_text("# mine\n", encoding="ascii")
     claim = user_file.relative_to(world.consumer).as_posix()
     lock_path = world.consumer / "apm.lock.yaml"
-    lock = world.lock()
+    lock = load_yaml_roundtrip(lock_path)  # every other byte of the row stays as written
     row = next(r for r in lock["dependencies"] if "alpha" in str(r.get("local_path", "")))
-    row["deployed_files"] = sorted([*row["deployed_files"], claim])
+    row["deployed_files"].append(claim)
     row["deployed_file_hashes"][claim] = "sha256:" + _sha256(user_file.read_bytes())
-    dump_yaml(lock, lock_path)
+    dump_yaml_roundtrip(lock, lock_path)
 
     again, calls = world.install()
 
-    _ok(again)
-    assert _planned(calls) != (0, 0), calls
+    assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
+    # One plan for the full path, one for cleanup's render evidence of the claim.
+    assert _planned(calls) == (2, 2), calls
     # No receipt may vouch for the claimed path, so removing the plugin keeps it.
     world.manifest([])
     gone, _ = world.install()
-    _ok(gone)
+    assert gone.returncode == 0, gone.stdout[-3000:] + gone.stderr[-3000:]
     assert user_file.read_text(encoding="ascii") == "# mine\n"
 
 
@@ -273,12 +268,47 @@ def test_an_active_policy_still_judges_the_repass(world: _World) -> None:
     assert world.state() == before
 
 
+def test_any_policy_in_effect_takes_the_full_path(world: _World) -> None:
+    """P4: no cached policy verdict; with a policy in effect every package is planned."""
+    _converged(world, ["alpha"])
+    before = world.state()
+    policy = world.root / "policy.yml"
+    policy.write_text(
+        "name: allow-skills\nversion: '1.0'\nenforcement: block\n"
+        "manifest:\n  content_types:\n    allow: [skills, instructions]\n",
+        encoding="utf-8",
+    )
+
+    again, calls = world.install("--policy", str(policy))
+
+    assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
+    assert _planned(calls) == (1, 1), calls
+    assert world.deployed("alpha") == world.source("alpha")
+    assert world.state() == before
+
+
+def test_a_skill_directory_another_package_deploys_takes_the_full_path(world: _World) -> None:
+    """P5: this run's claims decide; a contested skill directory never replays."""
+    _converged(world, ["alpha"])
+    gamma = _plugin(world.plugins / "gamma", "gamma")
+    shutil.copytree(gamma / "skills" / "gamma-s0", gamma / "skills" / "alpha-s0")
+    world.manifest(["alpha", "gamma"])
+
+    again, calls = world.install()
+
+    assert _planned(calls) == (2, 2), calls
+    assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
+    # The full path's last-installed-wins outcome, as today.
+    assert "1 skill replaced by a different package" in again.stdout + again.stderr
+    assert world.deployed("alpha")["SKILL.md"].startswith(b"---\nname: gamma-s0")
+
+
 def test_a_scanner_critical_byte_still_blocks_the_repass(world: _World) -> None:
     """RP5: the scanner judges a replayed package; only --force deployed it the first time."""
     _plugin(world.plugins / "alpha", "alpha", body="Hidden \u202e text.\n")
     world.manifest(["alpha"])
     forced, _ = world.install("--force")
-    _ok(forced)
+    assert forced.returncode == 0, forced.stdout[-3000:] + forced.stderr[-3000:]
     before = world.state()
 
     again, _calls = world.install()
@@ -299,13 +329,18 @@ def test_a_rendered_member_takes_the_full_path(world: _World) -> None:
 
     again, calls = world.install()
 
-    _ok(again)
+    assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
     assert _planned(calls) == (1, 1), calls
     assert world.state() == before
 
 
-def test_a_new_sibling_takes_the_full_path(world: _World, tmp_path: Path) -> None:
-    """A sibling added this run that the skill links to re-renders it exactly as a fresh install."""
+def test_a_new_sibling_leaves_the_replayed_render_byte_equal(world: _World) -> None:
+    """A sibling added this run that the skill links to: the replay equals a fresh install.
+
+    A package's render depends only on its own root (the link resolver discovers
+    and maps only that package), so the linking plugin replays and the new
+    sibling alone is planned.
+    """
     link = {"body": "See [beta](../beta-s0/SKILL.md).\n"}
     _converged(world, ["alpha"], alpha=link)
     _plugin(world.plugins / "beta", "beta")
@@ -313,14 +348,14 @@ def test_a_new_sibling_takes_the_full_path(world: _World, tmp_path: Path) -> Non
 
     again, calls = world.install()
 
-    _ok(again)
-    assert _planned(calls) == (2, 2), calls
+    assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
+    assert _planned(calls) == (1, 1), calls  # beta only: alpha's render is its own
     fresh = world.consumer.parent / "fresh"
     shutil.copytree(world.consumer, fresh, ignore=shutil.ignore_patterns(".agents", "*.lock.yaml"))
     world.consumer, kept = fresh, world.consumer
     try:
         first, _ = world.install()
-        _ok(first)
+        assert first.returncode == 0, first.stdout[-3000:] + first.stderr[-3000:]
         expected = world.deployed("alpha")
     finally:
         world.consumer = kept
@@ -334,6 +369,44 @@ def test_a_target_change_takes_the_full_path(world: _World) -> None:
 
     again, calls = world.install()
 
-    _ok(again)
+    assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
     assert _planned(calls) == (1, 1), calls
     assert world.deployed("alpha") == world.source("alpha")
+
+
+def _skill_targets() -> list[str]:
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    # Experimental targets need their flag enabled; they are not project targets by default.
+    return [
+        name
+        for name, target in KNOWN_TARGETS.items()
+        if target.supports("skills") and not target.capability.experimental_flag
+    ]
+
+
+@pytest.mark.parametrize("target", _skill_targets())
+def test_the_seal_derives_the_full_paths_deployed_set_for_every_target(
+    world: _World, target: str
+) -> None:
+    """CG1: per target, the replay's seal-derived set is exactly what the full path recorded.
+
+    A skills-copy route plans once, then replays with no byte changed (a derived
+    set that differed from the lock row would refuse the replay). A native route
+    plans no skills at all and stays converged.
+    """
+    _plugin(world.plugins / "alpha", "alpha")
+    world.manifest(["alpha"], targets=f"[{target}]")
+    first, first_calls = world.install()
+    assert first.returncode == 0, first.stdout[-3000:] + first.stderr[-3000:]
+    before = world.state()
+
+    again, calls = world.install()
+
+    assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
+    assert _planned(calls) == (0, 0), calls
+    assert world.state() == before
+    if _planned(first_calls) == (1, 1):
+        assert any(
+            entry.endswith("alpha-s0/SKILL.md") for entry in world.row("alpha")["deployed_files"]
+        )
