@@ -862,6 +862,12 @@
       }
     },
     "install-g-14-plugins": {
+      "calls._hint_listing": {
+        "budget": 2,
+        "measured": 2,
+        "reason": "#5838 slice 3d: the install hint lists apm_modules and its owner level only; every package root reads its instruction record and the staging tree is not entered (base #5858 scandirs 764 on macOS); counted by the calls table, platform-independent",
+        "pr": "#5866"
+      },
       "calls.copytree": {
         "budget": 15,
         "measured": 14,
@@ -936,6 +942,12 @@
       }
     },
     "install-g-23-plugins-repass": {
+      "calls._hint_listing": {
+        "budget": 2,
+        "measured": 2,
+        "reason": "#5838 slice 3d: the install hint lists apm_modules and its owner level only; every package root reads its instruction record and the staging tree is not entered (base #5858 scandirs 764 on macOS); counted by the calls table, platform-independent",
+        "pr": "#5866"
+      },
       "calls.copytree": {
         "budget": 25,
         "measured": 23,
