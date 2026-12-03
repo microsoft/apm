@@ -506,9 +506,6 @@ class InstructionIntegrator(BaseIntegrator):
         if not target.auto_create and not (project_root / target.root_dir).is_dir():
             return IntegrationResult(0, 0, 0, [])
 
-        self.init_target_link_resolver(
-            package_info, project_root, target, source_plan, skill_pairing, skill_targets
-        )
         package_path = Path(package_info.install_path)
         prepared_instructions = self._prepared_instructions.get(self._package_key(package_path))
         instruction_files = (
@@ -518,6 +515,10 @@ class InstructionIntegrator(BaseIntegrator):
         )
         if not instruction_files:
             return IntegrationResult(0, 0, 0, [])
+        # Only a primitive with files to deploy renders links (#5838).
+        self.init_target_link_resolver(
+            package_info, project_root, target, source_plan, skill_pairing, skill_targets
+        )
         if prepared_instructions is None:
             package_name = getattr(getattr(package_info, "package", None), "name", "")
             prepared_instructions = {
