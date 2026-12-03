@@ -319,3 +319,18 @@ def test_install_path_injects_tls_trust_before_any_http_client_loads():
         "CLIENT_LOADED False",
         "CONTEXT True RegistryClient",
     ], result.stdout
+
+
+def test_integration_dir_lists_its_exports_without_loading_them():
+    """``dir(apm_cli.integration)`` names every lazy export and imports no integrator."""
+    code = (
+        "import sys, apm_cli.integration as pkg\n"
+        "listed = set(dir(pkg))\n"
+        "print('MISSING', sorted(set(pkg.__all__) - listed))\n"
+        "print('LOADED', 'apm_cli.integration.skill_integrator' in sys.modules)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["MISSING []", "LOADED False"], result.stdout
