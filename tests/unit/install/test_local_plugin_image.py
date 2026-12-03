@@ -639,3 +639,17 @@ def test_recording_a_build_never_writes_into_the_image(tmp_path: Path) -> None:
     assert not (image / ".apm").exists()
     assert _stamp_path(image).is_file()
     assert not _stamp_path(image).is_relative_to(image)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows junctions")
+def test_a_junction_inside_the_image_differs(tmp_path: Path) -> None:
+    """A junction lstats as a directory with a reparse tag; the walk refuses it."""
+    import _winapi
+
+    from apm_cli.install.local_plugin_image import IMAGE_DIFFERS
+
+    source, image, modules, locked = _sealed_world(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _winapi.CreateJunction(str(outside), str(image / "skills" / "probe-s0" / "elsewhere"))
+    assert _verify(source, image, modules, locked) == (None, IMAGE_DIFFERS)

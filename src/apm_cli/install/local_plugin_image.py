@@ -197,29 +197,6 @@ def build_stamp() -> bytes:
     return hashlib.sha256(_build_identity()).hexdigest().encode("ascii") + b"\n"
 
 
-def _linked_below(root: Path, path: Path) -> bool:
-    """Whether any component of *path* strictly below *root* is a link.
-
-    TODO(#5838): use ``integration.skill_layout.linked_below`` once train 3 lands.
-    """
-    import os
-    import stat
-
-    try:
-        relative = path.relative_to(root)
-    except ValueError:
-        return True
-    current = root
-    for part in relative.parts:
-        current = current / part
-        try:
-            if stat.S_ISLNK(os.lstat(current).st_mode):
-                return True
-        except OSError:
-            return True
-    return False
-
-
 def _regular_files(root: Path) -> dict[str, Path] | None:
     """Every file under *root* by relative POSIX path, or None on any link or special file."""
     import os
@@ -237,6 +214,8 @@ def _regular_files(root: Path) -> dict[str, Path] | None:
             info = entry.stat(follow_symlinks=False)
             if stat.S_ISREG(info.st_mode) and info.st_nlink == 0:
                 info = os.lstat(entry.path)  # Windows scandir leaves st_nlink at 0
+            if getattr(info, "st_reparse_tag", 0):
+                return None  # a Windows junction or other reparse point
             if stat.S_ISDIR(info.st_mode):
                 pending.append(Path(entry.path))
             elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
@@ -365,6 +344,7 @@ def verify_unchanged_local_plugin(
     in-memory synthesis by the running build.
     """
     from apm_cli.install.source_helpers import package_digests
+    from apm_cli.integration.skill_layout import linked_below
     from apm_cli.models.validation import detect_package_type
     from apm_cli.utils.content_hash import package_payload_paths
 
@@ -378,7 +358,7 @@ def verify_unchanged_local_plugin(
         return None, SOURCE_CHANGED
     # Structural checks first: a linked, special, hardlinked or extra entry is
     # tamper whatever the stamp says (reported, never a silent fallback).
-    if _linked_below(modules_root, image):
+    if linked_below(modules_root, image):
         return None, IMAGE_DIFFERS
     present = _regular_files(image)
     raw = package_payload_paths(source)
@@ -451,12 +431,14 @@ def stamp_normalized_image(image: Path) -> None:
     import os
     import tempfile
 
+    from apm_cli.integration.skill_layout import linked_below
+
     path = _stamp_path(image)
     if path is None:
         return
     try:
         path.parent.mkdir(exist_ok=True)
-        if _linked_below(path.parent.parent, path.parent):
+        if linked_below(path.parent.parent, path.parent):
             return
         fd, tmp = tempfile.mkstemp(prefix=".stamp-", dir=path.parent)
         try:
