@@ -323,6 +323,28 @@ def hint_compile_after_removal(
     logger.info(message, symbol="info")
 
 
+def _recorded_instruction_lists(ctx: InstallContext) -> Any:
+    """Package root -> its instruction list: this run's, else the store's hint record (#5838)."""
+    import os
+
+    from apm_cli.cache.deploy_store import DeployStore
+
+    stores: list = []
+
+    def lookup(root: str) -> list | None:
+        entry = ctx.root_context_lists.get(os.path.normpath(root))
+        if entry is None:
+            return None
+        key, entries = entry
+        if entries is not None:
+            return entries
+        if not stores:
+            stores.append(DeployStore.open_default())
+        return stores[0].instruction_record(key) if stores[0] is not None else None
+
+    return lookup
+
+
 def _hint_global_root_context(ctx: InstallContext) -> None:
     """Print a one-line hint pointing at ``apm compile -g`` after ``install -g``.
 
@@ -338,10 +360,12 @@ def _hint_global_root_context(ctx: InstallContext) -> None:
     kept lazy to avoid pulling the compilation package into the hot install
     path and to prevent import cycles.
     """
-    if ctx.dry_run:
+    if ctx.dry_run or not ctx.logger:
         return
+    if not _compile_hint_targets(ctx.targets, user_scope=True)[0]:
+        return  # no root-context-only target can print the hint: skip the walk (#5838)
 
-    from apm_cli.compilation.user_root_context import discover_global_instructions
+    from apm_cli.compilation.user_root_context import global_instruction_presence
     from apm_cli.core.scope import InstallScope, get_apm_dir
 
     source_root = get_apm_dir(InstallScope.USER)
@@ -350,14 +374,18 @@ def _hint_global_root_context(ctx: InstallContext) -> None:
         for target in ctx.targets
         if (scoped := target.for_scope(user_scope=True)) is not None
     )
-    instructions = discover_global_instructions(source_root, include_scoped=include_scoped)
-    if not instructions:
+    found, any_global = global_instruction_presence(
+        source_root,
+        include_scoped=include_scoped,
+        package_lists=_recorded_instruction_lists(ctx),
+    )
+    if not found:
         return
 
     target_names, _ = _compile_hint_targets(
         ctx.targets,
         user_scope=True,
-        scoped_instructions_only=not any(not instruction.apply_to for instruction in instructions),
+        scoped_instructions_only=not any_global,
     )
     if not target_names:
         return

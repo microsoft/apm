@@ -144,6 +144,11 @@ def _package_files(
     return sorted(regular_files, key=lambda path: path.as_posix())
 
 
+def package_payload_paths(package_path: Path) -> frozenset[str]:
+    """The package-relative POSIX paths a package content hash covers."""
+    return frozenset(path.as_posix() for path in _package_files(package_path))
+
+
 def compute_native_bundle_hash(package_path: Path) -> str:
     """Fingerprint all native payload bytes and Git executable bits.
 

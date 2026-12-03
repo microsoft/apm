@@ -40,7 +40,8 @@ def check_manifest_snapshot(provider: FactsProvider) -> tuple[Violation, ...]:
         )
     )
 
-    required_snapshot_calls = {"load_yaml", "APMPackage.from_mapping"}
+    # load_manifest reads through read_manifest_text, which serves sealed bytes (#5838).
+    required_snapshot_calls = {"load_manifest", "APMPackage.from_mapping"}
     snapshot_calls = {
         call.qualname for call in snapshot.calls if call.scope == "materialized_manifest_snapshot"
     }

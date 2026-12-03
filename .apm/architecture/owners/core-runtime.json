@@ -169,14 +169,24 @@
     {
       "id": "cli-startup-import-budget",
       "decision": "CLI startup (apm --help / --version) imports no command module and no GitPython; root verbs register as lazy stubs and deps exports resolve lazily; the dependency transport modules import GitPython only on a clone path",
-      "owner": "cli.py (_LazyCommand, _LAZY_COMMANDS, _OutputModeGroup) + deps/__init__.py (PEP 562 __getattr__) + deps/git_lazy.py (git_command_error, bind_git_name); installed-CLI budget in tests/integration/test_cli_startup_import_budget.py",
+      "owner": "cli.py (_LazyCommand, _LAZY_COMMANDS, _OutputModeGroup) + deps/__init__.py (PEP 562 __getattr__) + _lazy_exports.py (lazy package re-exports) + deps/git_lazy.py (git_command_error, bind_git_name); installed-CLI budget in tests/integration/test_cli_startup_import_budget.py",
       "selectors": [
+        "src/apm_cli/_lazy_exports.py",
         "src/apm_cli/deps/__init__.py",
         "src/apm_cli/deps/git_lazy.py",
         "src/apm_cli/update_notice.py",
         "tests/integration/test_cli_startup_import_budget.py"
       ],
       "guards": ["registry-delegation-cli-startup-import-budget"]
+    },
+    {
+      "id": "lens-observation",
+      "decision": "apm list observation: the read-only inventory of agent configuration (data model, APM layers, evidence -> state judgment)",
+      "owner": "lens/model.py (stdlib-only interface contract) + lens/verdict.py (state(): the only evidence -> state judgment; folder_content() folds member results, item_state() takes the worst location) + lens/apm_layers.py (APM items from lock + ledger, content via deps/file_provenance.classify_file) + lens/inventory.py (joins APM and native items, dedupes by physical path); no lens module writes, deletes, spawns or opens a socket",
+      "selectors": [
+        "src/apm_cli/lens/*"
+      ],
+      "guards": ["registry-delegation-lens-observation"]
     }
   ]
 }
