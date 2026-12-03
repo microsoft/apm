@@ -207,6 +207,46 @@ def discover_global_instructions(
     )
 
 
+def global_instruction_presence(
+    source_root: Path, *, include_scoped: bool = False
+) -> tuple[bool, bool]:
+    """``(any, any_global)`` for :func:`discover_global_instructions`, without parsing everything.
+
+    The install hint only asks whether that function would return anything
+    and whether any result is global. Discovery semantics are kept: the same
+    instruction patterns and file order, the first instruction of a name wins
+    (every one is local), and a file that fails to parse claims no name. Only
+    instructions are parsed, and the scan stops at the first global one (#5838).
+    """
+    from ..primitives.discovery import LOCAL_PRIMITIVE_PATTERNS, find_primitive_files
+    from ..primitives.parser import parse_primitive_file
+    from ..utils.exclude import validate_exclude_patterns
+
+    apm_modules = source_root / "apm_modules"
+    if not apm_modules.is_dir():
+        return False, False
+    files = find_primitive_files(
+        str(apm_modules),
+        LOCAL_PRIMITIVE_PATTERNS["instruction"],
+        exclude_patterns=validate_exclude_patterns(None),
+    )
+    seen: set[str] = set()
+    scoped = False
+    for file_path in files:
+        try:
+            instruction = parse_primitive_file(file_path, source="local")
+        except Exception as exc:
+            print(f"Warning: Failed to parse {file_path}: {exc}")
+            continue
+        if instruction.name in seen:
+            continue
+        seen.add(instruction.name)
+        if not instruction.apply_to:
+            return True, True
+        scoped = True
+    return include_scoped and scoped, False
+
+
 def _special_root_refusals(
     scoped_targets: list[TargetProfile | None], all_instructions: list, global_instructions: list
 ) -> list[UserRootCompileResult]:
