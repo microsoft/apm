@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "command": "list",
+  "apm_version": "0.40.0",
+  "ok": true,
+  "context": {
+    "roots": {"project": "/home/mona/src/payments", "user": "/home/mona"},
+    "scopes": ["project", "user", "system"],
+    "scopes_not_read": [],
+    "harnesses": ["codex"],
+    "skipped": [],
+    "target": null,
+    "name": "no-such-skill",
+    "profiles_applied": []
+  },
+  "summary": {
+    "items": 0,
+    "locations": 0,
+    "apm": {"ok": 0, "modified": 0, "missing": 0, "orphaned": 0, "unverifiable": 0},
+    "not_apm": 0,
+    "not_checked": 0
+  },
+  "items": [],
+  "duplicates": [],
+  "coverage": [],
+  "not_visible": []
+}
