@@ -1836,6 +1836,11 @@ MATERIALIZED_MANIFEST_INVALID = _entry(
     "materialize the dependency again",
     before="restore valid dependency metadata",
 )
+SEALED_IMAGE_CHANGED = _entry(
+    "sealed-image-changed",
+    "apm install",
+    "reinstall the plugin from its source",
+)
 HOOK_RECONCILE_INCOMPLETE = _entry(
     "hook-reconcile-incomplete", "apm install", "finish reconciling these hook configs"
 )

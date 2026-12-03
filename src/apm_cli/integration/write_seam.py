@@ -256,7 +256,18 @@ def open_for_write(path: Path, mode: str = "w", **kwargs: Any) -> IO[Any]:
 
 
 def copy2(source: Path, destination: Path) -> Path:
-    """``shutil.copy2`` through the seam, replacing the destination atomically (#4691)."""
+    """``shutil.copy2`` through the seam, replacing the destination atomically (#4691).
+
+    A member of a sealed image (#5838) is copied only from its verified bytes.
+    """
+    from apm_cli.utils.sealed_files import member_digest, sealed
+
+    digest = member_digest(source)
+    if digest is not None:
+        synthesized = sealed(source)
+        if synthesized is not None:  # a verified synthesized file: its sealed bytes
+            return _copy2_bytes(source, destination, synthesized)
+        return _copy2_verified(source, destination, digest)
     record_before_write(
         destination,
         follow=True,
@@ -265,6 +276,47 @@ def copy2(source: Path, destination: Path) -> Path:
         walked_at_publish=True,
     )
     copied = atomic_io.atomic_copy(source, destination, metadata=True)
+    record_after_write(destination, follow=True)
+    return copied
+
+
+def _copy2_verified(source: Path, destination: Path, digest: str) -> Path:
+    """``copy2`` of a sealed image member: deploy only the bytes that were verified (#5838).
+
+    The member is read once; those bytes are hashed against *digest* and are
+    the bytes written, so a swap after verification is either refused here or
+    never read. The destination is never hashed. Raises
+    :class:`~apm_cli.utils.sealed_files.SealedImageChangedError` on a mismatch,
+    before anything is written.
+    """
+    import hashlib
+
+    from apm_cli.core.remediation import SEALED_IMAGE_CHANGED
+    from apm_cli.utils.sealed_files import SealedImageChangedError, sealed_owner
+
+    owner = sealed_owner(source)
+
+    data = Path(source).read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise SealedImageChangedError(
+            f"The cached copy of {owner} changed while it was being installed; "
+            f"nothing was recorded. {SEALED_IMAGE_CHANGED.sentence()}"
+        )
+    return _copy2_bytes(source, destination, data)
+
+
+def _copy2_bytes(source: Path, destination: Path, data: bytes) -> Path:
+    """``copy2`` that writes *data* (*source*'s verified content) with *source*'s metadata."""
+    from apm_cli.utils.content_hash import exact_hash_of_bytes
+
+    record_before_write(
+        destination,
+        follow=True,
+        expected=exact_hash_of_bytes(data),
+        size=len(data),
+        walked_at_publish=True,
+    )
+    copied = atomic_io.atomic_copy(source, destination, metadata=True, data=data)
     record_after_write(destination, follow=True)
     return copied
 
