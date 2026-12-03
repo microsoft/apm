@@ -1,14 +1,14 @@
-"""Install reads a package ``apm.yml`` only through ``read_manifest_text`` (#5838).
+"""Package manifests are read only through the sealed readers (#5838).
 
-``models/manifest_io.read_manifest_text`` is the one reader of manifest text:
-it serves the verified bytes of a sealed local plugin image
-(``utils/sealed_files``), so a manifest swapped into the image after it was
-verified is never read. Closed world over ``src/apm_cli/install/``: no raw read
+``models/manifest_io.read_manifest_text`` and ``utils/yaml_io.load_yaml`` /
+``load_yaml_roundtrip`` are the manifest readers: each serves the verified bytes
+of a sealed local plugin image (``utils/sealed_files``), so a manifest swapped
+into the image after it was verified is never read. Closed world over install
+and every module that reads a package image's manifest: no raw read
 (``.read_text()`` / ``.read_bytes()`` / ``.open()``, ``open(...)``,
-``load_yaml(...)``, ``yaml.safe_load(...)``) of an expression that names a
-manifest -- a manifest path helper, ``<dir> / "apm.yml"``, a name bound to
-either, or a conventional manifest-path name. The project manifest's own
-rollback snapshots compare raw bytes and are the only allowed exceptions.
+``yaml.safe_load(...)``) of an expression that names a manifest -- a manifest
+path helper, ``<dir> / "apm.yml"``, a name bound to either, or a conventional
+manifest-path name. Each allowed exception is listed with its reason.
 """
 
 from __future__ import annotations
@@ -26,21 +26,37 @@ from scripts.architecture_linter.models import Violation
 
 GUARD_MANIFEST_TEXT_READ = "install-deployment-manifest-text-read"
 _SCAN_ROOT = "src/apm_cli/install/"
+# Package-image manifest readers outside install (#5838 F1).
+_SCAN_FILES = (
+    "src/apm_cli/models/validation.py",
+    "src/apm_cli/deps/plugin_parser.py",
+    "src/apm_cli/deps/package_validator.py",
+    "src/apm_cli/agent_plugins/loader.py",
+    "src/apm_cli/deps/_shared.py",
+)
 _PATH_CALLS = frozenset({"manifest_file", "get_manifest_path", "scope_manifest_path"})
 _PATH_NAMES = frozenset({"apm_yml", "apm_yml_path", "manifest_path", "manifest_yml"})
 _FILE_NAMES = frozenset({"apm.yml"})
 _DIRECT_READS = frozenset({"read_text", "read_bytes", "open"})
-_RAW_READ_FUNCTIONS = frozenset({"open", "load_yaml", "safe_load", "load"})
+# load_yaml / load_yaml_roundtrip are sealed readers themselves; these are not.
+_RAW_READ_FUNCTIONS = frozenset({"open", "safe_load", "load"})
 _TRIGGERS = (*_PATH_CALLS, *_PATH_NAMES, *_FILE_NAMES)
-# (file, function): byte snapshots of the PROJECT manifest for rollback, never a package's.
-_ROLLBACK_SNAPSHOTS = frozenset(
-    {
-        ("src/apm_cli/install/transaction.py", "__init__"),
-        ("src/apm_cli/install/transaction.py", "_manifest_restored"),
-        ("src/apm_cli/install/manifest_journal.py", "seal"),
-        ("src/apm_cli/install/manifest_journal.py", "rollback_manifest"),
-    }
-)
+# (file, function) -> why a raw read there never reads a sealed image's manifest.
+_ALLOWED = {
+    ("src/apm_cli/install/transaction.py", "__init__"): "project manifest rollback snapshot",
+    ("src/apm_cli/install/transaction.py", "_manifest_restored"): "project manifest rollback",
+    ("src/apm_cli/install/manifest_journal.py", "seal"): "project manifest journal digest",
+    ("src/apm_cli/install/manifest_journal.py", "rollback_manifest"): "project manifest rollback",
+    ("src/apm_cli/deps/_shared.py", "_is_generated_marketplace_manifest"): (
+        "marketplace catalog manifest; a sealed image never carries one"
+    ),
+    ("src/apm_cli/deps/_shared.py", "materialize_marketplace_manifest"): (
+        "marketplace catalog manifest; a sealed image never carries one"
+    ),
+    ("src/apm_cli/deps/plugin_parser.py", "expected_skills_only_normalization"): (
+        "reads its own private scratch synthesis, never an image"
+    ),
+}
 
 
 def _called_name(func: ast.expr) -> str | None:
@@ -105,10 +121,11 @@ def _raw_manifest_reads(tree: ast.Module) -> list[tuple[ast.Call, str]]:
 
 
 def check_manifest_text_read(provider: FactsProvider) -> tuple[Violation, ...]:
-    """No install module reads manifest text except through read_manifest_text."""
+    """No package-manifest reader bypasses the sealed readers."""
     rule = GUARD_MANIFEST_TEXT_READ
     findings: list[Violation] = []
-    for path in python_paths(provider, under=_SCAN_ROOT):
+    paths = (*python_paths(provider, under=_SCAN_ROOT), *_SCAN_FILES)
+    for path in paths:
         facts, failures = checked_facts(provider, path, rule, require_python=True)
         findings.extend(failures)
         if failures:
@@ -117,15 +134,15 @@ def check_manifest_text_read(provider: FactsProvider) -> tuple[Violation, ...]:
         if not any(token in text for token in _TRIGGERS):
             continue
         for call, scope in _raw_manifest_reads(ast.parse(text, filename=path)):
-            if (path, scope) in _ROLLBACK_SNAPSHOTS:
+            if (path, scope) in _ALLOWED:
                 continue
             findings.append(
                 violation(
                     rule,
                     path,
                     f"line {call.lineno}: apm.yml is read raw; read it through "
-                    "models/manifest_io (read_manifest_text / load_manifest), which serves "
-                    "a sealed image's verified manifest (#5838)",
+                    "models/manifest_io.read_manifest_text or utils/yaml_io.load_yaml, which "
+                    "serve a sealed image's verified manifest (#5838)",
                 )
             )
     return tuple(findings)

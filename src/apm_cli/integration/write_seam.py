@@ -260,10 +260,13 @@ def copy2(source: Path, destination: Path) -> Path:
 
     A member of a sealed image (#5838) is copied only from its verified bytes.
     """
-    from apm_cli.utils.sealed_files import member_digest
+    from apm_cli.utils.sealed_files import member_digest, sealed
 
     digest = member_digest(source)
     if digest is not None:
+        synthesized = sealed(source)
+        if synthesized is not None:  # a verified synthesized file: its sealed bytes
+            return _copy2_bytes(source, destination, synthesized)
         return _copy2_verified(source, destination, digest)
     record_before_write(
         destination,
@@ -289,7 +292,6 @@ def _copy2_verified(source: Path, destination: Path, digest: str) -> Path:
     import hashlib
 
     from apm_cli.core.remediation import SEALED_IMAGE_CHANGED
-    from apm_cli.utils.content_hash import exact_hash_of_bytes
     from apm_cli.utils.sealed_files import SealedImageChangedError, sealed_owner
 
     owner = sealed_owner(source)
@@ -300,6 +302,13 @@ def _copy2_verified(source: Path, destination: Path, digest: str) -> Path:
             f"The cached copy of {owner} changed while it was being installed; "
             f"nothing was recorded. {SEALED_IMAGE_CHANGED.sentence()}"
         )
+    return _copy2_bytes(source, destination, data)
+
+
+def _copy2_bytes(source: Path, destination: Path, data: bytes) -> Path:
+    """``copy2`` that writes *data* (*source*'s verified content) with *source*'s metadata."""
+    from apm_cli.utils.content_hash import exact_hash_of_bytes
+
     record_before_write(
         destination,
         follow=True,

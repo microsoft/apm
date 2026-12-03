@@ -362,7 +362,11 @@ def reuse_unchanged_local_plugin(
         return False
     sealed_files.seal_image(
         install_path,
-        {manifest_file(install_path).name: seal.manifest, _SKILL_SOURCES: seal.receipt},
+        {
+            manifest_file(install_path).name: seal.manifest,
+            _SKILL_SOURCES: seal.receipt,
+            BUILD_STAMP: build_stamp(),
+        },
         seal.members,
         owner=dep_ref.get_display_name(),
     )

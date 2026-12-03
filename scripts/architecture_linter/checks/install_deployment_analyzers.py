@@ -508,7 +508,7 @@ RULES: tuple[Rule, ...] = (
     ),
     _rule(
         GUARD_MANIFEST_TEXT_READ,
-        "Install reads apm.yml text only through read_manifest_text.",
+        "Package manifests are read only through the sealed manifest readers.",
         check_manifest_text_read,
     ),
     _rule(

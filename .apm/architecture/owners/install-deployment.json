@@ -128,7 +128,7 @@
     {
       "id": "materialized-manifest-evidence",
       "decision": "Acquired manifest metadata snapshot",
-      "owner": "install/source_helpers.py (materialized_manifest_snapshot) delegates manifest interpretation to APMPackage.from_mapping; existing lock construction retains resolver version precedence; install reads apm.yml text only through models/manifest_io.read_manifest_text, which serves a sealed image's verified manifest (#5838)",
+      "owner": "install/source_helpers.py (materialized_manifest_snapshot) delegates manifest interpretation to APMPackage.from_mapping; existing lock construction retains resolver version precedence; package manifests are read only through models/manifest_io.read_manifest_text and utils/yaml_io.load_yaml, which serve a sealed image's verified manifest (#5838)",
       "selectors": [
         "src/apm_cli/install/source_helpers.py",
         "src/apm_cli/install/sources.py"

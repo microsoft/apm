@@ -399,3 +399,50 @@ def test_a_sealed_member_swapped_before_its_copy_is_refused(tmp_path: Path) -> N
                 package="probe",
             )
     assert not (deployed / "SKILL.md").exists()
+
+
+def test_every_yaml_reader_of_a_sealed_manifest_gets_the_verified_bytes(tmp_path: Path) -> None:
+    """F1: load_yaml (and every reader built on it) serves the sealed manifest."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.models.validation import _apm_yml_declares_dependencies
+    from apm_cli.utils import sealed_files
+    from apm_cli.utils.yaml_io import load_yaml, load_yaml_roundtrip
+
+    image = tmp_path / "image"
+    image.mkdir()
+    verified = b"name: probe\nversion: 1.0.0\n"
+    (image / "apm.yml").write_bytes(verified)
+    with invocation_scope():
+        sealed_files.seal_image(image, {"apm.yml": verified}, {})
+        (image / "apm.yml").write_text(
+            "name: probe\nversion: 1.0.0\ndependencies:\n  apm:\n    - evil/pkg\n",
+            encoding="utf-8",
+        )
+        assert not _apm_yml_declares_dependencies(image / "apm.yml")
+        assert "dependencies" not in load_yaml(image / "apm.yml")
+        assert "dependencies" not in load_yaml_roundtrip(image / "apm.yml")
+    assert _apm_yml_declares_dependencies(image / "apm.yml")
+
+
+def test_a_synthesized_file_of_a_sealed_image_is_copied_from_its_sealed_bytes(
+    tmp_path: Path,
+) -> None:
+    """F2: a copy of the sealed manifest writes the verified bytes, never the file."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration import write_seam
+    from apm_cli.utils import sealed_files
+
+    image = tmp_path / "image"
+    image.mkdir()
+    verified = b"name: probe\n"
+    (image / "apm.yml").write_bytes(b"name: swapped\n")
+    (image / "stray.md").write_bytes(b"# not verified\n")
+    destination = tmp_path / "out"
+    destination.mkdir()
+    with invocation_scope():
+        sealed_files.seal_image(image, {"apm.yml": verified}, {})
+        write_seam.copy2(image / "apm.yml", destination / "apm.yml")
+        with pytest.raises(sealed_files.SealedImageChangedError):
+            write_seam.copy2(image / "stray.md", destination / "stray.md")
+    assert (destination / "apm.yml").read_bytes() == verified
+    assert not (destination / "stray.md").exists()

@@ -169,24 +169,37 @@ def test_repass_deploys_the_source_bytes(mutation: str, repasses) -> None:
     assert run["row_hash"] in {digests.legacy, digests.framed}
 
 
-_SWAP_AFTER_SEAL = """
+_SWAP = """
 import apm_cli.install.local_plugin_image as image
 
-_reuse = image.reuse_unchanged_local_plugin
+_SKILL = ("skills", "np00-s0", "SKILL.md")
+
+
+def _swap(install_path):
+    member = install_path.joinpath(*_SKILL)
+    member.write_bytes(member.read_bytes() + b"\\nswapped\\n")
+
+
+_seal = image.reuse_unchanged_local_plugin
+_reuse = image.reuse_resolved_local_plugin
 
 
 def _swap_after_seal(ctx, dep_ref, source, install_path, modules_root, logger):
-    kept = _reuse(ctx, dep_ref, source, install_path, modules_root, logger)
-    if kept and install_path.name == "np00":
-        for member in (
-            install_path / "skills" / "np00-s0" / "SKILL.md",
-            install_path / ".apm" / "skills" / "np00-s0" / "SKILL.md",
-        ):
-            member.write_bytes(member.read_bytes() + b"\\nswapped after the seal\\n")
+    kept = _seal(ctx, dep_ref, source, install_path, modules_root, logger)
+    if kept and install_path.name == "np00" and "{point}" == "resolve":
+        _swap(install_path)
     return kept
 
 
+def _swap_after_reuse(ctx, dep_key, install_path, source_path):
+    reused = _reuse(ctx, dep_key, install_path, source_path)
+    if reused is not None and install_path.name == "np00" and "{point}" == "integrate":
+        _swap(install_path)
+    return reused
+
+
 image.reuse_unchanged_local_plugin = _swap_after_seal
+image.reuse_resolved_local_plugin = _swap_after_reuse
 """
 
 
@@ -200,8 +213,7 @@ def _state(home: Path, config_root: Path) -> dict[str, bytes]:
     return state
 
 
-def test_a_member_swapped_after_the_seal_fails_closed(apm_engine_command, tmp_path: Path) -> None:
-    """C4: swapped image bytes are never deployed or recorded; re-running heals."""
+def _swap_run(apm: list[str], tmp_path: Path, point: str) -> dict:
     import os
     import subprocess
 
@@ -210,44 +222,59 @@ def test_a_member_swapped_after_the_seal_fails_closed(apm_engine_command, tmp_pa
         plugins = build_plugin_world(isolated.package_root / "plugins")
         (isolated.home / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
         env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
-        every = [*map(str, plugins.pre), *map(str, plugins.new)]
-        argv = [*apm_engine_command, "install", "-g", *_TARGET, *every]
+        argv = [*apm, "install", "-g", *_TARGET, *map(str, (*plugins.pre, *plugins.new))]
         first = subprocess.run(argv, cwd=isolated.home, env=env, capture_output=True, text=True)
         assert first.returncode == 0, first.stdout[-3000:] + first.stderr[-3000:]
-        # A deleted deployment makes integrate copy the member from the sealed image.
+        # A deleted deployment makes integrate copy the member again.
         deployed = isolated.home / ".config" / "opencode" / "skills" / _SKILL / "SKILL.md"
         deployed.unlink()
         before = _state(isolated.home, isolated.config_root)
-
         inject = tmp_path / "inject"
         inject.mkdir()
-        (inject / "sitecustomize.py").write_text(_SWAP_AFTER_SEAL, encoding="ascii")
+        (inject / "sitecustomize.py").write_text(_SWAP.replace("{point}", point), encoding="ascii")
         path = os.pathsep.join(p for p in (str(inject), env.get("PYTHONPATH", "")) if p)
-        failed = subprocess.run(
+        run = subprocess.run(
             argv, cwd=isolated.home, env={**env, "PYTHONPATH": path}, capture_output=True, text=True
         )
-        output = failed.stdout + failed.stderr
-        source_bytes = (plugins.new[0] / "skills" / _SKILL / "SKILL.md").read_bytes()
-        if failed.returncode != 0:
-            # Fails closed: named, remediated, and nothing recorded or deployed.
-            assert (
-                "The cached copy of" in output and "changed while it was being installed" in output
-            )
-            assert "Run 'apm install' to reinstall the plugin from its source." in output
-            assert _state(isolated.home, isolated.config_root) == before
-        else:
-            # Or restored from verified bytes: the swap is never deployed or recorded.
-            assert deployed.read_bytes() == source_bytes, output[-3000:]
-            assert (
-                b"swapped after the seal"
-                not in str(_state(isolated.home, isolated.config_root)).encode()
-            )
+        image = isolated.config_root / "apm_modules" / "_local" / _EDITED / "skills" / _SKILL
+        return {
+            "run": run,
+            "before": before,
+            "after": _state(isolated.home, isolated.config_root),
+            "deployed": deployed.read_bytes() if deployed.exists() else None,
+            "image": (image / "SKILL.md").read_bytes(),
+            "source": (plugins.new[0] / "skills" / _SKILL / "SKILL.md").read_bytes(),
+        }
 
-        healed = subprocess.run(argv, cwd=isolated.home, env=env, capture_output=True, text=True)
-        assert healed.returncode == 0, healed.stdout[-3000:] + healed.stderr[-3000:]
-        assert (
-            deployed.read_bytes() == (plugins.new[0] / "skills" / _SKILL / "SKILL.md").read_bytes()
-        )
+
+def test_a_member_swapped_after_the_resolve_seal_is_restored_from_source(
+    apm_engine_command, tmp_path: Path
+) -> None:
+    """C4, restore branch: integrate re-hashes the image (#5839), sees the swap, and
+    re-materializes the image from the local SOURCE; the deployment is copied from
+    that fresh copy. The swapped bytes are never deployed or recorded."""
+    out = _swap_run(list(apm_engine_command), tmp_path, "resolve")
+    run = out["run"]
+    assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-3000:]
+    assert out["image"] == out["source"]  # re-copied from source, the swap is gone
+    assert out["deployed"] == out["source"]
+    assert not any(b"\nswapped\n" in data for data in out["after"].values())
+
+
+def test_a_member_swapped_after_integrate_trusted_the_image_fails_closed(
+    apm_engine_command, tmp_path: Path
+) -> None:
+    """C4, refusal branch: integrate already reuses the sealed image, so neither the
+    image (swapped) nor the source (not re-read) may serve the copy; the copy reads
+    the member once, its digest differs, and the install stops before recording."""
+    out = _swap_run(list(apm_engine_command), tmp_path, "integrate")
+    run = out["run"]
+    output = run.stdout + run.stderr
+    assert run.returncode != 0, output[-3000:]
+    assert "The cached copy of" in output and "changed while it was being installed" in output
+    assert "Run 'apm install' to reinstall the plugin from its source." in output
+    assert out["after"] == out["before"]
+    assert out["deployed"] is None
 
 
 _THREE_RUNS = """
