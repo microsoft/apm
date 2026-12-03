@@ -558,6 +558,9 @@ def _overlaid_server_infos(
     if unresolved:
         infos.update(operations.batch_fetch_server_info(unresolved))
     infos = {name: copy.deepcopy(info) for name, info in infos.items()}
+    for info in infos.values():
+        if isinstance(info, dict):
+            MCPIntegrator._canonicalize_remote_headers(info)
     for name in names:
         dep = dep_map.get(name)
         if dep:

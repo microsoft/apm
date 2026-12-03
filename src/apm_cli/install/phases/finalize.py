@@ -369,6 +369,19 @@ def _hint_global_root_context(ctx: InstallContext) -> None:
         ctx.logger.info(message, symbol="info")
 
 
+def _hint_project_trust(ctx: InstallContext) -> None:
+    """Print each active target's registry ``trust_hint`` after a project install.
+
+    A project deploying only its own ``.apm`` skills or prompts installs no
+    dependency, yet still writes files the harness gates behind trust.
+    """
+    if ctx.dry_run or not ctx.logger or not (ctx.installed_count or ctx.local_files_changed):
+        return
+    for hint in dict.fromkeys(getattr(t, "trust_hint", None) for t in ctx.targets):
+        if hint:
+            ctx.logger.info(hint, symbol="info")
+
+
 def run(ctx: InstallContext) -> InstallResult:
     """Emit verbose stats, fallback success, unpinned warning, and return final result."""
     # Show integration stats (verbose-only when logger is available)
@@ -408,6 +421,7 @@ def run(ctx: InstallContext) -> InstallResult:
     elif ctx.scope is InstallScope.PROJECT:
         _report_rules_moved_to_agents_md(ctx)
         _hint_project_compile_needed(ctx)
+        _hint_project_trust(ctx)
 
     _report_kept_overwrites(ctx)
 

@@ -63,8 +63,18 @@ def _ensure_home_env(home: Path) -> None:
 
 _ensure_home_env(_TMP_HOME)
 # User-scope harness roots honor these variables; keep a developer's value
-# from redirecting tests that expect the default roots.
-for _user_root_variable in ("CODEX_HOME", "COPILOT_HOME", "CLAUDE_CONFIG_DIR", "HERMES_HOME"):
+# from redirecting tests that expect the default roots, or from pointing a
+# user-scope cell at a real harness directory. This module must not import
+# apm_cli, so the names are listed here; a quality test holds the list equal
+# to the registry (apm_cli.integration.targets.USER_ROOT_VARIABLES).
+SCRUBBED_USER_ROOT_VARIABLES = (
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "COPILOT_HOME",
+    "HERMES_HOME",
+    "PI_CODING_AGENT_DIR",
+)
+for _user_root_variable in SCRUBBED_USER_ROOT_VARIABLES:
     os.environ.pop(_user_root_variable, None)
 # Adapters that root outside HOME (IntelliJ: %LOCALAPPDATA% on Windows,
 # $XDG_CONFIG_HOME elsewhere) must land in the temporary home too, or a test

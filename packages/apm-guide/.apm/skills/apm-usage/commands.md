@@ -479,7 +479,7 @@ A missing required value declines that target configuration.
 1. `--target` flag (highest; CSV form: `--target claude,cursor`).
 2. `apm.yml` `targets:` list (the singular `target:` key is deprecated: it still works but warns once per run on stderr, naming the exact `targets:` replacement; `vscode` is a deprecated alias of `copilot` and warns too).
 3. `apm config set target <value>` default.
-4. Auto-detect file-primitive targets from project signals (`.github/copilot-instructions.md` or any of `.github/instructions/`, `.github/agents/`, `.github/prompts/`, `.github/hooks/` -> copilot, `.claude/` or `CLAUDE.md` -> claude, `.grok/` -> grok-build, `.cursor/` or legacy `.cursorrules` -> cursor, `.codex/` -> codex, `.gemini/` or `GEMINI.md` -> gemini, `.opencode/` -> opencode, `.windsurf/` -> windsurf, `.kiro/` -> kiro).
+4. Auto-detect file-primitive targets from project signals (`.github/copilot-instructions.md` or any of `.github/instructions/`, `.github/agents/`, `.github/prompts/`, `.github/hooks/` -> copilot, `.claude/` or `CLAUDE.md` -> claude, `.grok/` -> grok-build, `.cursor/` or legacy `.cursorrules` -> cursor, `.codex/` -> codex, `.gemini/` or `GEMINI.md` -> gemini, `.opencode/` -> opencode, `.windsurf/` -> windsurf, `.kiro/` -> kiro, `.pi/` -> pi).
 
 MCP runtime discovery separately recognizes the user-scope JetBrains Copilot
 config directory (`github-copilot/intellij/`). That machine-global signal can
@@ -715,7 +715,8 @@ descendants, are skipped.
 |---------|---------|-----------|
 | `apm run SCRIPT` | Execute a named script (experimental; the interface may change, so do not depend on it in automation) | `-p name=value` (repeatable) |
 | `apm preview SCRIPT` | Preview script without running | `-p name=value` |
-| `apm list` | List available scripts | -- |
+| `apm run --list` | List the scripts in `apm.yml`; runs nothing | -- |
+| `apm list [NAME]` | Offline, read-only inventory of skills, agents, instructions, prompts, hooks, MCP servers and plugins on disk: APM-installed items with a STATE (`ok`, `modified`, `missing`, `orphaned`, `unverifiable`) and items other tools placed in each detected harness's documented locations (STATE `-`). Columns NAME, SCOPE, SOURCE, HARNESSES, STATE. Exits 0 whenever it renders (1 = NAME matched nothing, 2 = usage error); `apm audit --ci` is the gate. In CI it reads project scope only. Scripts moved to `apm run --list`. | `-t TARGET[,TARGET]` (one target adds ORDER), `-g` user + system scope, `-f json` (`schema_version` envelope), `-v` evidence + sources read |
 
 ## Security and audit
 
