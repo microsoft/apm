@@ -3,15 +3,16 @@
 Public names resolve lazily (PEP 562) so that importing one submodule, for
 example ``apm_cli.integration.targets``, does not load every integrator.
 Read-only commands such as ``apm list`` depend on that import diet.
-To export a new name, add one ``name: submodule`` row to ``_LAZY_EXPORTS``.
+To export a new name, add one ``name: submodule`` row to ``_EXPORTS``.
 """
 
 from __future__ import annotations
 
-import importlib
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-_LAZY_EXPORTS: dict[str, str] = {
+from apm_cli._lazy_exports import lazy_dir, lazy_exports
+
+_EXPORTS: dict[str, str] = {
     "AgentIntegrator": "agent_integrator",
     "BaseIntegrator": "base_integrator",
     "IntegrationResult": "base_integrator",
@@ -74,17 +75,8 @@ __all__ = [
 ]
 
 
-def __getattr__(name: str) -> Any:
-    module_name = _LAZY_EXPORTS.get(name)
-    if module_name is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    value = getattr(importlib.import_module(f"{__name__}.{module_name}"), name)
-    globals()[name] = value
-    return value
-
-
-def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(_LAZY_EXPORTS))
+__getattr__ = lazy_exports(__name__, _EXPORTS)
+__dir__ = lazy_dir(__name__, _EXPORTS)
 
 
 if TYPE_CHECKING:
