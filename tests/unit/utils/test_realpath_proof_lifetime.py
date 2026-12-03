@@ -241,3 +241,59 @@ def test_a_path_below_a_proven_directory_resolves_as_pathlib(tree: Path, shape: 
                 ensure_path_within(leaf, tree / "dir")
         if shape == "existing-dirs":
             assert realpath.proven_link_free(tree / "dir" / "sub" / "inner")
+
+
+def _counting_root_resolves(monkeypatch: pytest.MonkeyPatch, root: Path) -> list[Path]:
+    from apm_cli.utils import path_security
+
+    seen: list[Path] = []
+    real = realpath.resolve_path
+
+    def counted(path: Path) -> Path:
+        if path == root:
+            seen.append(path)
+        return real(path)
+
+    monkeypatch.setattr(realpath, "resolve_path", counted)
+    monkeypatch.setattr(path_security, "resolve_path", counted)
+    return seen
+
+
+def test_the_ledger_resolves_the_project_root_once_per_command(
+    tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5838 slice 4b (AUD B3): one root resolve per command, not one per recorded path."""
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    seen = _counting_root_resolves(monkeypatch, tree)
+    with invocation_scope():
+        values = [
+            DeploymentLedgerCodec.locator_for_path(
+                tree / "dir" / f"f{index}.md",
+                project_root=tree,
+                target=KNOWN_TARGETS["copilot"],
+                scope=InstallScope.PROJECT,
+            ).value
+            for index in range(20)
+        ]
+    assert values == [f"dir/f{index}.md" for index in range(20)]
+    assert len(seen) == 1, len(seen)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlinks")
+def test_a_root_apm_renames_is_resolved_again(tree: Path, tmp_path: Path) -> None:
+    """AUD B3: a root replaced by a link after an APM rename is resolved afresh, not recalled."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.utils.realpath_win import release_held
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    with invocation_scope():
+        assert realpath.resolve_root(tree) == tree.resolve()
+        release_held(tree)  # every APM rename or delete releases its path first
+        tree.rename(tmp_path / "moved")
+        tree.symlink_to(elsewhere, target_is_directory=True)
+        assert realpath.resolve_root(tree) == elsewhere.resolve()
