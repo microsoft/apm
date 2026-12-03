@@ -149,8 +149,8 @@ def test_each_new_local_plugin_is_normalized_once(shape: str, plugin_runs) -> No
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
     calls = counts["calls"]
     assert calls.get("normalize_plugin_directory") == 14, calls
-    # At most one tree copy per plugin; main copies 18.
-    assert calls.get("copytree", 0) <= 14, calls
+    # One tree copy per plugin; main copies 28.
+    assert calls.get("copytree") == 14, calls
 
 
 @pytest.mark.parametrize("shape", _SHAPES)
@@ -183,7 +183,7 @@ def test_re_passing_every_local_plugin_normalizes_each_once(shape: str, plugin_r
     repass, counts = plugin_runs[shape][-1]
     assert repass.returncode == 0, repass.stdout[-3000:] + repass.stderr[-3000:]
     assert counts["calls"].get("normalize_plugin_directory") == 23, counts["calls"]
-    assert counts["calls"].get("copytree", 0) <= 23, counts["calls"]
+    assert counts["calls"].get("copytree") == 23, counts["calls"]
 
 
 def test_a_plugin_that_fails_validation_is_neither_reused_nor_deployed(

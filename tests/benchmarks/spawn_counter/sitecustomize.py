@@ -20,6 +20,7 @@ import atexit
 import json
 import os
 import sys
+import threading
 
 _LOG = os.environ.get("APM_PERF_SPAWN_LOG")
 
@@ -30,8 +31,11 @@ if _LOG:
     _calls = {}
     _GIT_VALUE_FLAGS = {"-c", "-C", "--git-dir", "--work-tree", "--namespace"}
 
+    _bump_lock = threading.Lock()
+
     def _bump(table, key, by=1):
-        table[key] = table.get(key, 0) + by
+        with _bump_lock:  # counted calls run on parallel workers too
+            table[key] = table.get(key, 0) + by
 
     def _split_command_line(text):
         """Split a ``list2cmdline`` string (Windows) on spaces outside double quotes."""
@@ -128,16 +132,18 @@ if _LOG:
         import shutil
 
         _real_copytree = shutil.copytree
-        _copy_depth = [0]
+        # Per thread: resolve copies local packages on parallel workers.
+        _copy_depth = threading.local()
 
         def _copytree(*a, **k):
-            if _copy_depth[0] == 0:
+            depth = getattr(_copy_depth, "n", 0)
+            if depth == 0:
                 _bump(_calls, "copytree")
-            _copy_depth[0] += 1
+            _copy_depth.n = depth + 1
             try:
                 return _real_copytree(*a, **k)
             finally:
-                _copy_depth[0] -= 1
+                _copy_depth.n = depth
 
         shutil.copytree = _copytree
 
