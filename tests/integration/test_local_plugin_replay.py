@@ -410,3 +410,84 @@ def test_the_seal_derives_the_full_paths_deployed_set_for_every_target(
         assert any(
             entry.endswith("alpha-s0/SKILL.md") for entry in world.row("alpha")["deployed_files"]
         )
+
+
+def test_a_link_into_another_plugin_root_replays_byte_equal(world: _World) -> None:
+    """The resolver never widens past the package root: a plugin installed later changes nothing.
+
+    alpha links into beta's root; beta arrives in a later run and alpha is
+    re-passed. A resolver that mapped other packages would render that link
+    differently on a fresh install than the replay keeps, and this cell goes red.
+    """
+    link = {"body": "See [beta](../../../beta/skills/beta-s0/SKILL.md).\n"}
+    _converged(world, ["alpha"], alpha=link)
+    _plugin(world.plugins / "beta", "beta")
+    world.manifest(["alpha", "beta"])
+
+    again, calls = world.install()
+
+    assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
+    assert _planned(calls) == (1, 1), calls  # beta only
+    replayed = world.deployed("alpha")
+    fresh = world.root / "fresh"
+    shutil.copytree(world.consumer, fresh, ignore=shutil.ignore_patterns(".agents", "*.lock.yaml"))
+    world.consumer, kept = fresh, world.consumer
+    try:
+        first, _ = world.install()
+        assert first.returncode == 0, first.stdout[-3000:] + first.stderr[-3000:]
+        assert world.deployed("alpha") == replayed
+    finally:
+        world.consumer = kept
+
+
+_SWAP_AFTER_VERIFY = """
+import apm_cli.install.local_plugin_replay as replay
+
+_record = replay.record_replay
+
+
+def _swap_after_verify(ctx, materialization, verified, terminal):
+    result = _record(ctx, materialization, verified, terminal)
+    if verified is not None:
+        for entry in verified.skill_values:
+            if entry.endswith("references/r.md"):
+                path = ctx.project_root / entry
+                path.write_bytes(path.read_bytes() + b"swapped after verify\\n")
+    return result
+
+
+replay.record_replay = _swap_after_verify
+"""
+
+
+def test_the_lock_records_the_verified_digest_never_a_later_read(world: _World) -> None:
+    """N1: bytes swapped into a deployed file after the replay verified it are never adopted.
+
+    The lock takes the sealed digest the replay verified, so the next run sees
+    the swap as an edit instead of a recorded deploy.
+    """
+    import os
+    import subprocess
+
+    _converged(world, ["alpha"])
+    member = world.consumer / _SKILLS / "alpha-s0" / "references" / "r.md"
+    verified = _sha256(member.read_bytes())
+    inject = world.root / "inject"
+    inject.mkdir()
+    (inject / "sitecustomize.py").write_text(_SWAP_AFTER_VERIFY, encoding="ascii")
+    path = os.pathsep.join(p for p in (str(inject), world.env.get("PYTHONPATH", "")) if p)
+
+    swapped = subprocess.run(
+        [*world.apm, "install"],
+        cwd=world.consumer,
+        env={**world.env, "PYTHONPATH": path},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert swapped.returncode == 0, swapped.stdout[-3000:] + swapped.stderr[-3000:]
+    assert member.read_bytes().endswith(b"swapped after verify\n")
+    hashes = world.row("alpha")["deployed_file_hashes"]
+    recorded = next(v for k, v in hashes.items() if k.endswith("alpha-s0/references/r.md"))
+    assert recorded == f"sha256:{verified}"

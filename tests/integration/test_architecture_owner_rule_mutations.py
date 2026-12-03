@@ -347,12 +347,12 @@ def test_manifest_rewrite_cannot_drop_the_atomic_publish(replacement: str) -> No
         ),
         pytest.param(
             "src/apm_cli/install/template.py",
-            "dep_target_subset=selection.target_subset,\n            ctx=ctx,\n"
-            "            allow_executables=effective_allow_map(ctx),\n"
-            "            trust_bin=ctx.trust_bin,",
-            "dep_target_subset=dependency.target_subset,\n            ctx=ctx,\n"
-            "            allow_executables=effective_allow_map(ctx),\n"
-            "            trust_bin=ctx.trust_bin,",
+            "dep_target_subset=selection.target_subset,\n        ctx=ctx,\n"
+            "        allow_executables=effective_allow_map(ctx),\n"
+            "        trust_bin=ctx.trust_bin,",
+            "dep_target_subset=dependency.target_subset,\n        ctx=ctx,\n"
+            "        allow_executables=effective_allow_map(ctx),\n"
+            "        trust_bin=ctx.trust_bin,",
             id="preflight-local-target-subset",
         ),
         pytest.param(
@@ -1342,11 +1342,11 @@ def test_local_source_compare_cannot_bypass_the_normalizing_owner(
     [
         pytest.param(
             "src/apm_cli/install/template.py",
-            "            logger=ctx.logger,\n            scope=ctx.scope,\n"
-            "            skill_subset=selection.skill_subset,\n"
-            "            skill_pairing=selection.skill_pairing,\n",
-            "            logger=ctx.logger,\n            scope=ctx.scope,\n"
-            "            skill_subset=selection.skill_subset,\n",
+            "        logger=ctx.logger,\n        scope=ctx.scope,\n"
+            "        skill_subset=selection.skill_subset,\n"
+            "        skill_pairing=selection.skill_pairing,\n",
+            "        logger=ctx.logger,\n        scope=ctx.scope,\n"
+            "        skill_subset=selection.skill_subset,\n",
             id="deploy-drops-pairing-integrate",
         ),
         pytest.param(

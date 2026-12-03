@@ -35,6 +35,7 @@ class PluginReplay:
     skill_values: frozenset[str]
     skill_dirs: frozenset[str]
     complete: bool
+    verified_hashes: tuple[tuple[str, str], ...] = ()
     plan: Any = field(default=None, compare=False)
 
 
@@ -113,11 +114,8 @@ def _plan(ctx: Any, source: Any, materialization: Any) -> Any:
     )
     from apm_cli.copilot_plugins.capability import admits_native_plugin
     from apm_cli.install.package_resolution import effective_dependency_selection
-    from apm_cli.install.services import (
-        enforce_agent_plugin_deployment_boundary,
-        prepare_package_deployment,
-    )
-    from apm_cli.install.template import effective_allow_map
+    from apm_cli.install.services import enforce_agent_plugin_deployment_boundary
+    from apm_cli.install.template import dependency_deployment_plan
     from apm_cli.security.gate import BLOCK_POLICY
 
     package_info = materialization.package_info
@@ -130,21 +128,7 @@ def _plan(ctx: Any, source: Any, materialization: Any) -> Any:
     selection = effective_dependency_selection(source.dep_ref, ctx)
     if selection.skill_subset or selection.skill_pairing or selection.target_subset:
         return None
-    plan = prepare_package_deployment(
-        package_info,
-        ctx.project_root,
-        targets=ctx.targets,
-        diagnostics=ctx.diagnostics,
-        package_name=materialization.dep_key,
-        logger=ctx.logger,
-        scope=ctx.scope,
-        skill_subset=selection.skill_subset,
-        skill_pairing=selection.skill_pairing,
-        dep_target_subset=selection.target_subset,
-        ctx=ctx,
-        allow_executables=effective_allow_map(ctx),
-        trust_bin=ctx.trust_bin,
-    )
+    plan = dependency_deployment_plan(ctx, source, materialization)
     if (
         plan.source_plan is None
         or plan.claude_native is not None
@@ -170,7 +154,7 @@ def _proven_replay(
     project_root = Path(ctx.project_root)
     targets = list(plan.target_selection.targets)
     root = resolve_path(image)
-    expected: dict[str, tuple[Path, Path, str]] = {}
+    expected: dict[str, tuple[Path, Path, str]] = {}  # entry -> (dest, skills root, digest)
     skill_dirs: set[str] = set()
     for target in plan.projection_targets:
         skills, files = skill_destinations(
@@ -201,6 +185,9 @@ def _proven_replay(
         skill_values=frozenset(expected),
         skill_dirs=frozenset(skill_dirs),
         complete=plan.source_plan.skill_discovery_complete is True,
+        verified_hashes=tuple(
+            sorted((entry, f"sha256:{digest}") for entry, (_, _, digest) in expected.items())
+        ),
         plan=plan,
     )
 
@@ -310,6 +297,7 @@ def record_replay(
     )
     dep_key = replay.dep_key
     ctx.package_deployed_files[dep_key] = sorted(replay.current_values)
+    ctx.package_verified_hashes[dep_key] = replay.verified_hashes  # N1: never re-read
     if replay.complete:
         ctx.package_completed_reintegrations[dep_key] = CompletedReintegration(
             owner=dep_key,
