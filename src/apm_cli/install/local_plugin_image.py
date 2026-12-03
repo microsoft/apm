@@ -92,7 +92,7 @@ def _names_staging(image: Path, added: set[str], apm_yml: Path, staged_name: str
     normalized again at its destination. Every synthesized file is checked,
     by path and by content; one that cannot be read as text refuses.
     """
-    if any(staged_name in path.split("/") for path in added):
+    if any(staged_name in path for path in added):
         return True
     for path in (apm_yml, *(image / rel for rel in sorted(added))):
         try:
