@@ -40,6 +40,14 @@ def _snapshot(*roots: Path) -> dict[str, bytes]:
     }
 
 
+@pytest.fixture(autouse=True)
+def _fresh_build_identity():
+    """Each test sees its own APM tree: the per-process identity memo starts empty."""
+    verdict_record.reset_build_identity()
+    yield
+    verdict_record.reset_build_identity()
+
+
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "project"
@@ -1624,6 +1632,7 @@ def test_changed_apm_code_at_the_same_version_misses(
         (dist / "RECORD").write_text("apm_cli/__init__.py,sha256=new,12\n", encoding="utf-8")
     else:
         (package / "__init__.py").write_text("VERSION = 1  # patched\n", encoding="utf-8")
+    verdict_record.reset_build_identity()  # a new process would see the new code
 
     _assert_replays(False)
 
@@ -1649,6 +1658,7 @@ def test_an_editable_install_keys_its_source_files(
     before = os.stat(source)
     source.write_text("VERSION = 2\n", encoding="utf-8")
     os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
+    verdict_record.reset_build_identity()  # a new process would see the new code
 
     _assert_replays(False)
 
