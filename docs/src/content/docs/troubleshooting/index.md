@@ -145,9 +145,9 @@ it, move the file aside and rerun `apm install` (plain `apm install` keeps your 
 
 ## `apm list` does not show my packages
 
-**What you see:** `[!] No scripts found.`
+**What you see:** your installed packages are not in the `apm list` output.
 
-`apm list` lists scripts from `apm.yml`. Packages are under `apm deps`:
+Packages are under `apm deps`:
 
 ```bash frame="terminal"
 apm deps list
@@ -155,6 +155,7 @@ apm deps tree
 apm deps why <package>
 ```
 
+To see the scripts defined in `apm.yml`, run `apm run --list`.
 See [Add and remove packages](../consumer/install-packages/).
 
 ## Still stuck
