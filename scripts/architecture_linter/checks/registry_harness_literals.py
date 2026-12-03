@@ -1,7 +1,8 @@
 """Harness knowledge stays in the target registry.
 
 ``registry_delegation.harness_name_literals``: a harness (target) is declared
-as data in ``core/target_catalog.py`` and ``integration/targets.py``. Outside
+as data in ``core/target_catalog.py``, ``integration/targets.py`` and the
+reader records ``lens/readers/records.py``. Outside
 those registry files, no ``src/apm_cli`` string literal may equal the name, an
 alias, or the root directory (with or without a trailing ``/``) of a target
 that is not in the frozen legacy allowlist ``HARNESS_LITERAL_LEGACY_PATH``.
@@ -35,7 +36,10 @@ GUARD_NATIVE_SETTINGS = "registry-delegation-native-settings-writer"
 HARNESS_LITERAL_LEGACY_PATH = ".apm/architecture/harness-literal-legacy.json"
 _CATALOG = "src/apm_cli/core/target_catalog.py"
 _PROFILES = "src/apm_cli/integration/targets.py"
-_REGISTRY_FILES = frozenset({_CATALOG, _PROFILES})
+# Per-harness reader records (what each harness documents reading) are registry
+# data keyed like KNOWN_TARGETS, pinned to it by tests/unit/lens/readers.
+_READERS = "src/apm_cli/lens/readers/records.py"
+_REGISTRY_FILES = frozenset({_CATALOG, _PROFILES, _READERS})
 # Import-light mirror of the registry roots, pinned to KNOWN_TARGETS by the
 # coverage cell in tests/integration/test_verdict_record.py.
 _LITERAL_MIRRORS = frozenset({"src/apm_cli/install/verdict_record.py"})

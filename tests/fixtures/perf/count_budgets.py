@@ -43,7 +43,9 @@ SKILL_JOURNEYS = (
     "uninstall-g-50-skills",
     "uninstall-g-50-skills-linked",
 )
-JOURNEYS = TREE_JOURNEYS + SKILL_JOURNEYS
+# The #5838 world: 14 new local Claude-style plugins on 9 installed, then all 23 re-passed.
+PLUGIN_JOURNEYS = ("install-g-14-plugins", "install-g-23-plugins-repass")
+JOURNEYS = TREE_JOURNEYS + SKILL_JOURNEYS + PLUGIN_JOURNEYS
 _FS_COUNTERS = (
     "files_written",
     "lockfile_reads",
@@ -68,6 +70,9 @@ def flatten(counts: Mapping[str, object], traffic: Mapping[str, int]) -> dict[st
     flat.update({f"http.{name}": int(traffic.get(name, 0)) for name in _HTTP_COUNTERS})
     fs = counts.get("fs") or {}
     flat.update({f"fs.{name}": int(fs.get(name, 0)) for name in _FS_COUNTERS})
+    # Engine invariants, present only when a journey counts them (#5838).
+    calls = counts.get("calls") or {}
+    flat.update({f"calls.{name}": int(n) for name, n in calls.items()})
     return dict(sorted(flat.items()))
 
 

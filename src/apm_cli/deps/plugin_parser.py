@@ -26,6 +26,7 @@ from apm_cli.core.scope import manifest_file
 from ..bundle.plugin_layout import plugin_command_prompt_name
 from ..utils.atomic_io import atomic_write_text, write_text_lf
 from ..utils.console import _rich_warning
+from ..utils.file_ops import robust_copytree
 from ..utils.path_security import PathTraversalError, ensure_path_within
 from ..utils.paths import portable_relpath
 from ..utils.realpath_win import release_held
@@ -283,7 +284,8 @@ def _map_plugin_skills(
             dest = target_skills
         if is_same_path(directory, dest):
             continue
-        shutil.copytree(directory, dest, dirs_exist_ok=True, ignore=ignore_non_content)
+        # A clone (copy-on-write) where the filesystem can, else a copy: never a link.
+        robust_copytree(directory, dest, dirs_exist_ok=True, ignore=ignore_non_content)
     for source_file in skill_files:
         destination = target_skills / source_file.name
         if is_same_path(source_file, destination):

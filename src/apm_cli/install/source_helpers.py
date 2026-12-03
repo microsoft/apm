@@ -354,7 +354,7 @@ def record_local_copy_digests(ctx: Any, dep_key: str, copy: Path) -> None:
 
     That is the image install locks, so the update plan compares like with like.
     """
-    if ctx.update_refs and copy.is_dir():
+    if ctx.update_refs and copy.is_dir() and dep_key not in ctx.local_copy_digests:
         ctx.local_copy_digests[dep_key] = package_digests(ctx, copy)
 
 

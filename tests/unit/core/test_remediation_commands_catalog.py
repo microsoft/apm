@@ -128,6 +128,9 @@ COMPONENT_ONLY: dict[str, str] = {
     "user-manifest-missing": "installs a user-scope package; covered by the global lifecycle tests",
     "user-packages-missing": _OUTSIDE,
     "lifecycle-scripts-untrusted": _OUTSIDE,
+    "list-missing-items": "advised by 'apm list', which only observes; "
+    "tests/unit/lens/test_render.py asserts the printed sentence, and its 'apm install' "
+    "is the executed dependencies-not-installed command",
     "frozen-update-conflict": "usage refusal; the reported state is the flag combination, "
     "not project state",
     "bundle-repack-plugin": "runs in the publisher's source project, not the consumer that "
