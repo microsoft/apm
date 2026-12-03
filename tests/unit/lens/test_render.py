@@ -330,3 +330,22 @@ def test_ancestor_manifest_clause_from_a_posix_relative_path():
     assert render.text(inv, _opts()).splitlines()[-1] == (
         "[i] Not read: ../../apm.yml and skill folders above this one (run 'apm list' in ~)"
     )
+
+
+def test_one_unreadable_file_read_by_two_harnesses_is_reported_once():
+    source = f"{P}/.claude/settings.json"
+    cells = tuple(
+        CoverageCell(harness, "project", source, "unreadable", reason="invalid JSON")
+        for harness in ("claude", "copilot")
+    )
+    out = render.text(Inventory(_context(), (), cells), _opts()).splitlines()
+    assert [line for line in out if line.startswith("[!]")] == [
+        "[!] Could not read .claude/settings.json (invalid JSON); its items are not listed"
+    ]
+
+
+def test_home_aliases_shorten_paths_recorded_under_another_home_spelling():
+    cell = CoverageCell("apm", "user", "/alias/home/.apm/apm.lock.yaml", "read")
+    inv = Inventory(_context(), (), (cell,))
+    out = render.text(inv, _opts(verbose=True, home_aliases=("/alias/home",))).splitlines()
+    assert out[-1] == "  apm  user  read  ~/.apm/apm.lock.yaml"

@@ -171,7 +171,8 @@ def _run(name: str | None, targets: list[str], global_: bool, as_json: bool, ver
 
     cwd = Path.cwd()
     # Resolved like Path.cwd(), so ~ shortening works when HOME is a symlink.
-    home = Path(os.path.realpath(os.path.expanduser("~")))
+    raw_home = os.path.expanduser("~")
+    home = Path(os.path.realpath(raw_home))
     ci = is_ci()
     ctx = build_context(cwd=cwd, home=home, global_=global_, ci=ci, targets=targets, name=name)
     inv = _with_defaults(_collect(ctx), ctx, cwd, targets)
@@ -189,7 +190,14 @@ def _run(name: str | None, targets: list[str], global_: bool, as_json: bool, ver
             # Transition notice for 0.40 and 0.41 only (CEO ruling Q1).
             click.echo(scripts_moved_notice(scripts), err=True)
     width = shutil.get_terminal_size().columns if sys.stdout.isatty() else None
-    opts = render.RenderOptions(verbose=verbose, name=name, width=width, home=str(home), ci=ci)
+    opts = render.RenderOptions(
+        verbose=verbose,
+        name=name,
+        width=width,
+        home=str(home),
+        home_aliases=(raw_home,),
+        ci=ci,
+    )
     _emit_text(render.lines(inv, opts))
     return status
 
