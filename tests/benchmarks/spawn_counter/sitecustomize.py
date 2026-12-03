@@ -12,7 +12,7 @@ hashing (objects and bytes). Those wrappers cost CPU, so timings taken with
 them are not comparable.
 
 ``APM_PERF_COUNT_CALLS=1`` also counts top-level ``shutil.copytree`` calls and
-``normalize_plugin_directory``, ``discover_primitives`` (link resolver init)
+``normalize_plugin_directory``, ``discover_primitives`` (every primitive discovery)
 and ``planned_skill_files`` calls, and ``Path.home()`` lookups (the ``calls``
 table, #5838). They are
 engine invariants, not budget rows.
@@ -152,7 +152,7 @@ if _LOG:
         # module -> functions counted under their own name when it first loads.
         _COUNTED = {
             "apm_cli.deps.plugin_parser": ("normalize_plugin_directory",),
-            "apm_cli.integration.base_integrator": ("discover_primitives",),
+            "apm_cli.primitives.discovery": ("discover_primitives",),
             "apm_cli.integration.skill_preflight": ("planned_skill_files",),
         }
 
