@@ -66,11 +66,13 @@ def recorded_paths(lock_path: Path, deploy_root: Path) -> dict[str, str]:
     if lock is None:
         return {}
     out: dict[str, str] = {}
-    for row in lock.get_package_dependencies():
-        for rel in row.deployed_files or []:
-            rel = rel.rstrip("/")
-            path = Path(rel) if Path(rel).is_absolute() else deploy_root / rel
-            out[rel] = os.path.realpath(path)
+    # The project's own (local) package deploys too; list shows those as APM items.
+    recorded = [rel for row in lock.get_package_dependencies() for rel in row.deployed_files or []]
+    recorded += list(getattr(lock, "local_deployed_files", None) or [])
+    for value in recorded:
+        rel = value.rstrip("/")
+        path = Path(rel) if Path(rel).is_absolute() else deploy_root / rel
+        out[rel] = os.path.realpath(path)
     return out
 
 

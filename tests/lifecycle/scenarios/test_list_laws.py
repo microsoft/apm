@@ -242,10 +242,21 @@ os.write(2, f"\\nIMPORTED={len(set(sys.modules) - before)}\\n".encode())
 def test_list_imports_stay_within_their_budget(scene: Scene) -> None:
     """Modules ``apm list`` imports beyond ``apm_cli.cli`` (count_budgets.json imports.list)."""
     row = json.loads(_BUDGETS.read_text(encoding="utf-8"))["imports"]["list"]
+    # The budgeted journey: an empty project and an empty HOME (first run).
+    empty = scene.world.root / "empty-journey"
+    (empty / "home").mkdir(parents=True)
+    home = str(empty / "home")
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
+        "HOME": home,
+        "USERPROFILE": home,
+        "APM_HOME": f"{home}/.apm",
+    }
     child = subprocess.run(
         [sys.executable, "-c", _IMPORTS],
-        cwd=scene.world.project,
-        env=scene.world.env,
+        cwd=empty,
+        env=env,
         capture_output=True,
         text=True,
         check=False,
