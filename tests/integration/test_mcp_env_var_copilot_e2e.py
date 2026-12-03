@@ -247,10 +247,25 @@ class TestMcpEnvVarHeadersCopilot:
         )
 
 
+# Every marker that makes APM skip an environment prompt. The Cursor scenario
+# strips them so a run never depends on the host's CI variables (#5822).
+_NON_INTERACTIVE_MARKERS = (
+    "APM_E2E_TESTS",
+    "BUILDKITE",
+    "CI",
+    "GITHUB_ACTIONS",
+    "JENKINS_URL",
+    "TRAVIS",
+)
+
+
 @pytest.fixture
 def cursor_scenario(tmp_path: Path) -> CursorScenario:
     """Bound every Cursor install to a scrubbed environment and local project."""
-    isolated = IsolatedApmEnvironment.create(tmp_path / "cursor", base_env=dict(os.environ))
+    base_env = {
+        name: value for name, value in os.environ.items() if name not in _NON_INTERACTIVE_MARKERS
+    }
+    isolated = IsolatedApmEnvironment.create(tmp_path / "cursor", base_env=base_env)
     project = isolated.work_root / "project"
     project.mkdir()
     (project / ".cursor").mkdir()
@@ -560,6 +575,61 @@ class TestMcpEnvVarHeadersCursor:
         for sentinel in ("required-registry-sentinel", "optional-registry-sentinel"):
             assert sentinel not in stored
             assert sentinel not in result.stdout + result.stderr
+
+    @pytest.mark.parametrize("ci_marker", [None, "CI", "GITHUB_ACTIONS"])
+    def test_registry_env_prompt_without_terminal_names_missing_variable(
+        self,
+        cursor_scenario: CursorScenario,
+        apm_binary_path: Path,
+        ci_marker: str | None,
+    ) -> None:
+        """#5822: no terminal on stdin never prompts; it names the unset variable."""
+        project, env, isolated = cursor_scenario
+        assert not any(name in env for name in _NON_INTERACTIVE_MARKERS)
+        if ci_marker is not None:
+            env[ci_marker] = "true"
+        env.pop("CURSOR_REQUIRED", None)
+        runner = ApmLifecycleRunner((str(apm_binary_path),))
+        document = {
+            "name": "io.github.apm/cursor-env-probe",
+            "description": "Cursor environment fixture",
+            "version": "1.0.0",
+            "packages": [
+                {
+                    "registryType": "npm",
+                    "identifier": "@apm/cursor-env-probe",
+                    "transport": {"type": "stdio"},
+                    "environmentVariables": [{"name": "CURSOR_REQUIRED", "required": True}],
+                }
+            ],
+        }
+        config = project / ".cursor" / "mcp.json"
+        factory = LocalMcpRegistryFactory(isolated.root / "registries")
+        with factory.start(document) as registry:
+            port = urlparse(registry.url).port
+            assert port is not None
+            env["APM_TEST_LOOPBACK_PORTS"] = str(port)
+            env["MCP_REGISTRY_ALLOW_HTTP"] = "1"
+            _write_apm_yml(project, [{"name": document["name"], "registry": registry.url}])
+            # The runner gives every command stdin=DEVNULL: no terminal.
+            install = ("install", "--target", "cursor", "--no-policy")
+            first = runner.run(install, cwd=project, env=env)
+            output = first.stdout + first.stderr
+            assert first.returncode == 0, output
+            first_bytes = config.read_bytes()
+            second = runner.run(install, cwd=project, env=env)
+            assert second.returncode == 0, second.stdout + second.stderr
+        assert "EOF" not in output
+        assert "Environment variables needed:" not in output
+        named = [line for line in output.splitlines() if "CURSOR_REQUIRED" in line]
+        assert len(named) == 1, output
+        assert named[0].lstrip().startswith("[!]"), named[0]
+        server = json.loads(first_bytes)["mcpServers"]["cursor-env-probe"]
+        assert server["env"] == {"CURSOR_REQUIRED": "${env:CURSOR_REQUIRED}"}
+        # I2: the converged repeat rewrites nothing.
+        assert config.read_bytes() == first_bytes
+        assert "EOF" not in second.stdout + second.stderr
+        assert all(line.isascii() for line in output.splitlines())
 
     def test_other_target_does_not_opt_into_cursor(
         self, cursor_scenario: CursorScenario, apm_binary_path: Path
