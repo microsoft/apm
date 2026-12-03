@@ -30,7 +30,7 @@ from apm_cli.core.remediation import ORPHANED_PACKAGES
 from apm_cli.deps.lockfile import LockFile
 from apm_cli.utils.content_hash import compute_file_hash
 from scripts.lifecycle_ledger import read_ledger
-from tests.lifecycle import receipts
+from tests.lifecycle import list_oracle, receipts
 from tests.lifecycle.model.expected import exit_contract
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
@@ -1158,6 +1158,12 @@ class Evidence:
     # Regexes that must / must not match the combined output.
     output_matches: Collection[str] = ()
     output_forbids: Collection[str] = ()
+    # Parsed ``apm list`` facts (``tests/lifecycle/list_oracle.py``), each a parsed
+    # path plus the value it must equal: a JSON path or ``@<view>`` of the stdout
+    # document, and a text view name (rows, summary, footer, ...). A parse failure
+    # is a problem, never a pass.
+    json_equal: Mapping[str, object] = field(default_factory=dict)
+    rows_equal: Mapping[str, object] = field(default_factory=dict)
     ascii_output: bool = False
     # Owner-level value comparison (``unit`` strength, golden transcripts).
     expected: object = _UNSET
@@ -1172,6 +1178,8 @@ class Evidence:
             self.state_facts()
             or self.output_matches
             or self.output_forbids
+            or self.json_equal
+            or self.rows_equal
             or self.ascii_output
             or self.exit is not None
             or self.expected is not _UNSET
@@ -1322,10 +1330,28 @@ def _evidence_problems(
     problems += [
         f"output has /{rx}/" for rx in evidence.output_forbids if re.search(rx, output, re.M)
     ]
+    problems += _parsed_problems(result, evidence)
     if evidence.ascii_output and not output.isascii():
         problems.append("output is not ASCII")
     if evidence.expected is not _UNSET and evidence.expected != evidence.observed:
         problems.append(f"observed {evidence.observed!r}, expected {evidence.expected!r}")
+    return problems
+
+
+def _parsed_problems(result: CommandResult | None, evidence: Evidence) -> list[str]:
+    wanted = [(list_oracle.json_view, path, value) for path, value in evidence.json_equal.items()]
+    wanted += [(list_oracle.text_view, name, value) for name, value in evidence.rows_equal.items()]
+    if wanted and result is None:
+        return ["parsed facts need a CLI result"]
+    problems: list[str] = []
+    for view, path, expected in wanted:
+        try:
+            observed = view(result, path)
+        except list_oracle.ListOutputError as exc:
+            problems.append(f"{path}: unparseable: {exc}")
+            continue
+        if observed != expected:
+            problems.append(f"{path}: observed {observed!r}, expected {expected!r}")
     return problems
 
 
