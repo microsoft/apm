@@ -226,7 +226,11 @@ experimental target (such as `openclaw`, `grok-cloud` or `copilot-cowork`) is
 accepted in `apm.yml` only while its flag is enabled
 (`apm experimental enable <name>`), exactly as `--target` accepts it; while the
 flag is disabled, every command that reads the manifest rejects it as an
-unknown target.
+unknown target. With its flag enabled, an experimental target not listed in
+`targets:` is reconciled like a stable one: files an earlier
+`apm install --target <name>` deployed for it are removed by the next plain
+`apm install`. While its flag is disabled, those files and lockfile entries
+are kept.
 
 | Value | Effect |
 |---|---|

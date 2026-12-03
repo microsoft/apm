@@ -179,3 +179,44 @@ def test_target_flag_with_the_target_also_declared_in_apm_yml(
     deployed = world.deployed()
     assert any(path.endswith("kit-skill/SKILL.md") for path in deployed), deployed
     assert all((world.project / path).exists() for path in deployed), deployed
+
+
+def _deploy_with_target_flag_only(world: _World) -> list[str]:
+    """``targets: [claude]`` in apm.yml; openclaw deployed by ``--target`` alone."""
+    data = load_yaml(world.manifest)
+    data["targets"] = ["claude"]
+    dump_yaml(data, world.manifest)
+    world.flag("enable")
+    for argv in (("install", "--no-policy"), ("install", "--no-policy", "--target", "openclaw")):
+        result = world.apm(*argv)
+        assert result.returncode == 0, _evidence(result)
+    openclaw_only = [path for path in world.deployed() if path.startswith(".agents/")]
+    assert openclaw_only, world.deployed()
+    return openclaw_only
+
+
+def test_an_enabled_experimental_target_not_in_apm_yml_is_reconciled_like_a_stable_one(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Flag on: a plain install retires a --target-only experimental deployment."""
+    world = _World(tmp_path, apm_binary_path, "openclaw", "project")
+    openclaw_only = _deploy_with_target_flag_only(world)
+
+    plain = world.apm("install", "--no-policy")
+    assert plain.returncode == 0, _evidence(plain)
+    assert all(path.startswith(".claude/") for path in world.deployed()), world.deployed()
+    assert not any((world.project / path).exists() for path in openclaw_only), _evidence(plain)
+
+
+def test_a_disabled_experimental_deployment_is_kept_by_a_plain_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Flag toggled off after a --target deploy: a plain install keeps its files and rows."""
+    world = _World(tmp_path, apm_binary_path, "openclaw", "project")
+    openclaw_only = _deploy_with_target_flag_only(world)
+    world.flag("disable")
+
+    plain = world.apm("install", "--no-policy")
+    assert plain.returncode == 0, _evidence(plain)
+    assert set(openclaw_only) <= set(world.deployed()), world.deployed()
+    assert all((world.project / path).exists() for path in openclaw_only), _evidence(plain)
