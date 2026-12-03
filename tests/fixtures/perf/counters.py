@@ -8,9 +8,10 @@ every Python process of the command:
 - ``spawns``: processes by executable (``git.exe`` counts as ``git``);
 - ``git_verbs``: git spawns by subcommand (``-c``/``-C``/``--git-dir`` values skipped);
 - ``modules``: the most modules one process imported;
-- ``fs`` (with ``fs=True``): ``files_written``, ``lockfile_reads``,
-  ``realpath_calls``, ``stat_calls``, ``lstat_calls``, ``hash_objects``,
-  ``hashed_bytes``.
+- ``fs`` (with ``fs=True``): ``files_written``, ``open_reads``,
+  ``lockfile_reads``, ``realpath_calls``, ``stat_calls``, ``lstat_calls``,
+  ``scandir_calls``, ``hash_objects``, ``hashed_bytes``. Opens made by
+  the import system (module sources, ``__pycache__`` bytecode) are not counted.
 
 HTTP requests, round trips and connects come from the offline world
 (``tests.fixtures.perf.serve_offline``) the command talks to.

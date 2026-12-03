@@ -7,8 +7,10 @@ line to the log. The cost is one hook call per audited event and one write
 at exit.
 
 ``APM_PERF_COUNT_FS=1`` (the counters fixture, never a timed run) also counts
-files opened for writing, lockfile reads, ``realpath``/``stat`` calls and
-hashing (objects and bytes). Those wrappers cost CPU, so timings taken with
+files opened for writing and for reading, lockfile reads, ``realpath``,
+``stat``, ``lstat`` and ``scandir`` calls, and hashing (objects and bytes).
+Opens made by the import system itself (module sources, ``__pycache__``
+bytecode) are not counted. Those wrappers cost CPU, so timings taken with
 them are not comparable.
 
 ``APM_PERF_COUNT_CALLS=1`` also counts top-level ``shutil.copytree`` calls and
@@ -188,16 +190,38 @@ if _LOG:
 
         _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 
+        _HOOK_FILE = __file__
+
+        def _import_system_io():
+            """Whether the open being audited comes from the import system itself.
+
+            importlib reads module sources and bytecode and, on a cold run only,
+            writes ``__pycache__`` bytecode (``_write_atomic``: an ``os.open`` of a
+            temporary path, then ``FileIO`` on its descriptor). Counting that I/O
+            made ``files_written`` depend on the checkout's state.
+            """
+            frame = sys._getframe(1)
+            for _ in range(4):  # step over this hook's own frames, not a fixed depth
+                if frame is None or frame.f_code.co_filename != _HOOK_FILE:
+                    break
+                frame = frame.f_back
+            # Only the immediate caller decides: module code an import runs is still counted.
+            return frame is not None and frame.f_code.co_filename.startswith("<frozen importlib")
+
         def _fs_hook(event, args):
             if event != "open":
                 return
             path, mode, flags = args
+            if _import_system_io():
+                return
             writing = (isinstance(mode, str) and any(c in mode for c in "wax+")) or (
                 isinstance(flags, int) and flags & _WRITE_FLAGS
             )
             if writing:
                 _bump(_fs, "files_written")
-            elif os.path.basename(str(path)) == "apm.lock.yaml":
+                return
+            _bump(_fs, "open_reads")
+            if os.path.basename(str(path)) == "apm.lock.yaml":
                 _bump(_fs, "lockfile_reads")
 
         sys.addaudithook(_fs_hook)
@@ -219,6 +243,7 @@ if _LOG:
         _counted(os.path, "realpath", "realpath_calls")
         _counted(os, "stat", "stat_calls")
         _counted(os, "lstat", "lstat_calls")
+        _counted(os, "scandir", "scandir_calls")  # os.walk lists through it
 
         class _Hash:
             __slots__ = ("_h",)
