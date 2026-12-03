@@ -315,8 +315,8 @@ def materialize_local_package(
     from apm_cli.utils.sealed_files import unseal_image
 
     source = read_local_package_source(dep_ref, base_dir)
-    unseal_image(install_path)  # this image is rewritten from source (#5838)
     install_path.parent.mkdir(parents=True, exist_ok=True)
+    unseal_image(install_path)  # this image is rewritten from source (#5838)
     if install_path.exists():
         # install_path is already validated by get_install_path() (Layer 2),
         # but use safe_rmtree for defense-in-depth.

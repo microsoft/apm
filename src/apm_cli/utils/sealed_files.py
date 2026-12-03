@@ -22,7 +22,7 @@ from pathlib import Path
 _LOCK = threading.Lock()
 _FILES: dict[str, bytes] = {}
 _MEMBERS: dict[str, str] = {}
-_ROOTS: set[str] = set()
+_ROOTS: dict[str, str] = {}
 
 
 class SealedImageChangedError(RuntimeError):
@@ -45,11 +45,16 @@ def reset() -> None:
         _ROOTS.clear()
 
 
-def seal_image(root: str | Path, files: dict[str, bytes], members: dict[str, str]) -> None:
-    """Serve *files* (relative path -> bytes) and bind *members* (relative path -> sha256)."""
+def seal_image(
+    root: str | Path, files: dict[str, bytes], members: dict[str, str], *, owner: str = ""
+) -> None:
+    """Serve *files* (relative path -> bytes) and bind *members* (relative path -> sha256).
+
+    *owner* names the plugin in a refusal.
+    """
     with _LOCK:
         for base in _forms(root):
-            _ROOTS.add(base)
+            _ROOTS[base] = owner or Path(root).name
             for relative, data in files.items():
                 _FILES[_key(os.path.join(base, relative))] = data
             for relative, digest in members.items():
@@ -60,7 +65,7 @@ def unseal_image(root: str | Path) -> None:
     """Drop every seal under *root*: APM is rewriting or removing that image."""
     with _LOCK:
         for base in _forms(root):
-            _ROOTS.discard(base)
+            _ROOTS.pop(base, None)
             prefix = base + os.sep
             for table in (_FILES, _MEMBERS):
                 for key in [key for key in table if key.startswith(prefix)]:
@@ -71,6 +76,16 @@ def sealed(path: str | Path) -> bytes | None:
     """The verified bytes for *path*, or None when it was never sealed."""
     with _LOCK:
         return _FILES.get(_key(path))
+
+
+def sealed_owner(path: str | Path) -> str:
+    """The plugin whose sealed image holds *path* ("" when none does)."""
+    key = _key(path)
+    with _LOCK:
+        for root, owner in _ROOTS.items():
+            if key.startswith(root + os.sep):
+                return owner
+    return ""
 
 
 def member_digest(path: str | Path) -> str | None:

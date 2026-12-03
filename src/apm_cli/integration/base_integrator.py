@@ -256,6 +256,16 @@ def _kept_reason(proven_edit: bool) -> str:
     )
 
 
+def _sha256_or_none(path: Path) -> str | None:
+    """The sha256 of the regular file at *path*, or None when it is not one."""
+    import hashlib
+
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+    except OSError:
+        return None
+
+
 class BaseIntegrator:
     """Shared infrastructure for file-level integrators.
 
@@ -574,9 +584,15 @@ class BaseIntegrator:
                     raise IsADirectoryError(
                         errno.EISDIR, os.strerror(errno.EISDIR), str(target_file)
                     )
+                # A sealed image member is judged by its verified digest, never re-read (#5838).
+                sealed_digest = member_digest(source_file)
                 if (
                     unchanged
-                    and self.is_content_identical_to_source(target_file, source_file)
+                    and (
+                        self.is_content_identical_to_source(target_file, source_file)
+                        if sealed_digest is None
+                        else _sha256_or_none(target_file) == sealed_digest
+                    )
                     and not (requires_write is not None and requires_write(target_file))
                 ):
                     copied.append(target_file)
@@ -626,14 +642,8 @@ class BaseIntegrator:
                         on_member_skipped(target_file)
                     continue
                 write_seam.mkdir(target_file.parent, parents=True, exist_ok=True)
-                sealed_digest = member_digest(source_file)  # a verified image (#5838)
                 try:
-                    if sealed_digest is None:
-                        write_seam.copy2(source_file, target_file)
-                    else:
-                        write_seam.copy2_verified(
-                            source_file, target_file, sealed_digest, owner=package or source.name
-                        )
+                    write_seam.copy2(source_file, target_file)
                 except OSError:
                     if not destination_existed:
                         self.cleanup_empty_parents([target_file], destination.parent)

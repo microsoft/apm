@@ -276,10 +276,12 @@ def _matching_members(
         or present[_SKILL_SOURCES].read_bytes() != receipt
     ):
         return None
-    members: dict[str, str] = {}
+    # Every deployable file is bound: the raw payload (proven equal to the source
+    # by the package digest above) and each .apm/skills copy of it.
+    members = {path: _sha256(source / path) for path in set(present) - synthesized}
     for path, member in skills.items():
         digest = _sha256(present[member])
-        if digest != _sha256(source / path):
+        if digest != members[path]:
             return None
         members[member] = digest
     return members
@@ -362,6 +364,7 @@ def reuse_unchanged_local_plugin(
         install_path,
         {manifest_file(install_path).name: seal.manifest, _SKILL_SOURCES: seal.receipt},
         seal.members,
+        owner=dep_ref.get_display_name(),
     )
     ctx.resolved_local_plugins[dep_key] = ResolvedLocalPlugin(
         seal.digests, seal.files, install_path.resolve()

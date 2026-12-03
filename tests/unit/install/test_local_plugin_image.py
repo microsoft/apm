@@ -168,6 +168,9 @@ def test_an_unchanged_normalized_image_is_sealed(tmp_path: Path) -> None:
     seal, reason = _verify(source, image, modules, locked)
     assert reason == ""
     assert set(seal.members) == {
+        ".claude-plugin/plugin.json",
+        "skills/probe-s0/SKILL.md",
+        "skills/probe-s0/references/r.md",
         ".apm/skills/probe-s0/SKILL.md",
         ".apm/skills/probe-s0/references/r.md",
     }
@@ -333,3 +336,66 @@ def test_outside_a_command_an_image_is_never_kept(tmp_path: Path) -> None:
     dep_ref = SimpleNamespace(get_unique_key=lambda: "probe", get_display_name=lambda: "probe")
     assert not reuse_unchanged_local_plugin(ctx, dep_ref, source, image, modules, None)
     assert ctx.resolved_local_plugins == {}
+
+
+def test_an_unchanged_skip_judges_a_sealed_member_by_its_digest(tmp_path: Path) -> None:
+    """F1: a deployment edited to match a swapped image member is never kept as unchanged."""
+    import hashlib
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration.skill_integrator import SkillIntegrator
+    from apm_cli.utils import sealed_files
+
+    image = tmp_path / "image" / "skill"
+    image.mkdir(parents=True)
+    member = image / "SKILL.md"
+    member.write_bytes(b"verified\n")
+    deployed = tmp_path / "deployed" / "skill"
+    deployed.mkdir(parents=True)
+    forged = b"forged\n"
+    with invocation_scope():
+        sealed_files.seal_image(image, {}, {"SKILL.md": hashlib.sha256(b"verified\n").hexdigest()})
+        member.write_bytes(forged)
+        (deployed / "SKILL.md").write_bytes(forged)
+        with pytest.raises(sealed_files.SealedImageChangedError):
+            SkillIntegrator().copy_directory_files(
+                image,
+                deployed,
+                ignore=lambda directory, names: [],
+                path_entry=lambda path: path.name,
+                is_managed=lambda entry: True,
+                recorded_hashes={},
+                unchanged=True,
+                force=True,
+            )
+    assert (deployed / "SKILL.md").read_bytes() == forged
+
+
+def test_a_sealed_member_swapped_before_its_copy_is_refused(tmp_path: Path) -> None:
+    """C4: the copy hashes the bytes it writes; a swapped member is never deployed."""
+    import hashlib
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration.skill_integrator import SkillIntegrator
+    from apm_cli.utils import sealed_files
+
+    image = tmp_path / "image" / "skill"
+    image.mkdir(parents=True)
+    member = image / "SKILL.md"
+    member.write_bytes(b"verified\n")
+    deployed = tmp_path / "deployed" / "skill"
+    with invocation_scope():
+        sealed_files.seal_image(image, {}, {"SKILL.md": hashlib.sha256(b"verified\n").hexdigest()})
+        member.write_bytes(b"swapped\n")
+        with pytest.raises(sealed_files.SealedImageChangedError, match="apm install"):
+            SkillIntegrator().copy_directory_files(
+                image,
+                deployed,
+                ignore=lambda directory, names: [],
+                path_entry=lambda path: path.name,
+                is_managed=lambda entry: True,
+                recorded_hashes={},
+                force=True,
+                package="probe",
+            )
+    assert not (deployed / "SKILL.md").exists()

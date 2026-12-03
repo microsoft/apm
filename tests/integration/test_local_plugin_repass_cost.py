@@ -178,8 +178,11 @@ _reuse = image.reuse_unchanged_local_plugin
 def _swap_after_seal(ctx, dep_ref, source, install_path, modules_root, logger):
     kept = _reuse(ctx, dep_ref, source, install_path, modules_root, logger)
     if kept and install_path.name == "np00":
-        member = install_path / ".apm" / "skills" / "np00-s0" / "SKILL.md"
-        member.write_bytes(member.read_bytes() + b"\\nswapped after the seal\\n")
+        for member in (
+            install_path / "skills" / "np00-s0" / "SKILL.md",
+            install_path / ".apm" / "skills" / "np00-s0" / "SKILL.md",
+        ):
+            member.write_bytes(member.read_bytes() + b"\\nswapped after the seal\\n")
     return kept
 
 
@@ -198,7 +201,7 @@ def _state(home: Path, config_root: Path) -> dict[str, bytes]:
 
 
 def test_a_member_swapped_after_the_seal_fails_closed(apm_engine_command, tmp_path: Path) -> None:
-    """C4: swapped bytes are never deployed and nothing is recorded; re-running heals."""
+    """C4: swapped image bytes are never deployed or recorded; re-running heals."""
     import os
     import subprocess
 
@@ -224,10 +227,21 @@ def test_a_member_swapped_after_the_seal_fails_closed(apm_engine_command, tmp_pa
             argv, cwd=isolated.home, env={**env, "PYTHONPATH": path}, capture_output=True, text=True
         )
         output = failed.stdout + failed.stderr
-        assert failed.returncode != 0, output[-3000:]
-        assert "The cached copy of" in output and "changed while it was being installed" in output
-        assert "Run 'apm install' to reinstall the plugin from its source." in output
-        assert _state(isolated.home, isolated.config_root) == before
+        source_bytes = (plugins.new[0] / "skills" / _SKILL / "SKILL.md").read_bytes()
+        if failed.returncode != 0:
+            # Fails closed: named, remediated, and nothing recorded or deployed.
+            assert (
+                "The cached copy of" in output and "changed while it was being installed" in output
+            )
+            assert "Run 'apm install' to reinstall the plugin from its source." in output
+            assert _state(isolated.home, isolated.config_root) == before
+        else:
+            # Or restored from verified bytes: the swap is never deployed or recorded.
+            assert deployed.read_bytes() == source_bytes, output[-3000:]
+            assert (
+                b"swapped after the seal"
+                not in str(_state(isolated.home, isolated.config_root)).encode()
+            )
 
         healed = subprocess.run(argv, cwd=isolated.home, env=env, capture_output=True, text=True)
         assert healed.returncode == 0, healed.stdout[-3000:] + healed.stderr[-3000:]

@@ -256,7 +256,15 @@ def open_for_write(path: Path, mode: str = "w", **kwargs: Any) -> IO[Any]:
 
 
 def copy2(source: Path, destination: Path) -> Path:
-    """``shutil.copy2`` through the seam, replacing the destination atomically (#4691)."""
+    """``shutil.copy2`` through the seam, replacing the destination atomically (#4691).
+
+    A member of a sealed image (#5838) is copied only from its verified bytes.
+    """
+    from apm_cli.utils.sealed_files import member_digest
+
+    digest = member_digest(source)
+    if digest is not None:
+        return _copy2_verified(source, destination, digest)
     record_before_write(
         destination,
         follow=True,
@@ -269,7 +277,7 @@ def copy2(source: Path, destination: Path) -> Path:
     return copied
 
 
-def copy2_verified(source: Path, destination: Path, digest: str, *, owner: str) -> Path:
+def _copy2_verified(source: Path, destination: Path, digest: str) -> Path:
     """``copy2`` of a sealed image member: deploy only the bytes that were verified (#5838).
 
     The member is read once; those bytes are hashed against *digest* and are
@@ -282,7 +290,9 @@ def copy2_verified(source: Path, destination: Path, digest: str, *, owner: str) 
 
     from apm_cli.core.remediation import SEALED_IMAGE_CHANGED
     from apm_cli.utils.content_hash import exact_hash_of_bytes
-    from apm_cli.utils.sealed_files import SealedImageChangedError
+    from apm_cli.utils.sealed_files import SealedImageChangedError, sealed_owner
+
+    owner = sealed_owner(source)
 
     data = Path(source).read_bytes()
     if hashlib.sha256(data).hexdigest() != digest:
