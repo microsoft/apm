@@ -31,7 +31,7 @@ def prune_python_bytecode_caches(root: Path) -> bool:
     try:  # one lstat: a link or a missing folder has no caches to prune
         if not stat.S_ISDIR(os.lstat(root).st_mode):
             return True
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return True
     pruned = True
     for current, directories, _files in os.walk(root):
