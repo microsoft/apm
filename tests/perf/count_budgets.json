@@ -3,10 +3,10 @@
   "journeys": {
     "install-cold": {
       "fs.files_written": {
-        "budget": 1404,
-        "measured": 1337,
-        "reason": "1819 -> 1404: #5367 cut install writes; #5383 (converged install attests its state) and #5410 trim warm/update writes; night train cimq/train-night 5c782a24, max of Lifecycle Full Suite runs 45544430254 and 45544451817",
-        "pr": "#5421"
+        "budget": 1175,
+        "measured": 1119,
+        "reason": "1337 -> 1119: the fs hook no longer counts the import system's own I/O (cold-checkout __pycache__ bytecode writes); Linux PR CI Lifecycle Smoke, #5847",
+        "pr": "#5847"
       },
       "fs.hash_objects": {
         "budget": 1950,
@@ -32,11 +32,23 @@
         "reason": "15059 -> 6848: #5372/#5385/#5368 (train 1124l) and #5382 (each directory proven link-free once per command) cut path checks; earlier #5367/#5380; night train cimq/train-night 5c782a24, max of Lifecycle Full Suite runs 45544430254 and 45544451817",
         "pr": "#5421"
       },
+      "fs.open_reads": {
+        "budget": 2284,
+        "measured": 2175,
+        "reason": "2178 -> 2175 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): run-to-run variation of up to 3 reads",
+        "pr": "#5847"
+      },
       "fs.realpath_calls": {
         "budget": 658,
         "measured": 626,
         "reason": "1185 -> 658: #5372/#5385/#5368 (train 1124l) and #5382 cut realpath calls; earlier #5367/#5380; night train cimq/train-night 5c782a24, max of Lifecycle Full Suite runs 45544430254 and 45544451817",
         "pr": "#5421"
+      },
+      "fs.scandir_calls": {
+        "budget": 1731,
+        "measured": 1648,
+        "reason": "1608 -> 1648 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): +40 #5837 (train 3 B3: the bytecode prune lists each deployed skill root)",
+        "pr": "#5847"
       },
       "fs.stat_calls": {
         "budget": 13725,
@@ -78,9 +90,9 @@
     "install-warm": {
       "fs.files_written": {
         "budget": 440,
-        "measured": 419,
-        "reason": "856 -> 440: #5367 cut install writes; #5383 (converged install attests its state) and #5410 trim warm/update writes; night train cimq/train-night 5c782a24, max of Lifecycle Full Suite runs 45544430254 and 45544451817",
-        "pr": "#5421"
+        "measured": 420,
+        "reason": "419 -> 420: +1 against the row measured at #5421, inside its budget, which is kept; the fs hook no longer counts the import system's own I/O; Linux PR CI Lifecycle Smoke, #5847",
+        "pr": "#5847"
       },
       "fs.hash_objects": {
         "budget": 1917,
@@ -106,11 +118,23 @@
         "reason": "15826 -> 7749: #5372/#5385/#5368 (train 1124l) and #5382 (each directory proven link-free once per command) cut path checks; earlier #5367/#5380; night train cimq/train-night 5c782a24, max of Lifecycle Full Suite runs 45544430254 and 45544451817",
         "pr": "#5421"
       },
+      "fs.open_reads": {
+        "budget": 2901,
+        "measured": 2762,
+        "reason": "2763 -> 2762 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): run-to-run variation of up to 3 reads",
+        "pr": "#5847"
+      },
       "fs.realpath_calls": {
         "budget": 669,
         "measured": 637,
         "reason": "1201 -> 669: #5372/#5385/#5368 (train 1124l) and #5382 cut realpath calls; earlier #5367/#5380; night train cimq/train-night 5c782a24, max of Lifecycle Full Suite runs 45544430254 and 45544451817",
         "pr": "#5421"
+      },
+      "fs.scandir_calls": {
+        "budget": 2054,
+        "measured": 1956,
+        "reason": "1916 -> 1956 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): +40 #5837 (train 3 B3: the bytecode prune lists each deployed skill root)",
+        "pr": "#5847"
       },
       "fs.stat_calls": {
         "budget": 13764,
@@ -157,10 +181,10 @@
     },
     "install-noop": {
       "fs.files_written": {
-        "budget": 28,
-        "measured": 26,
-        "reason": "baseline: tree-10, offline mirror, rtt 0; max of CI runs 45367791683 and 45367797615 on main 22324e63",
-        "pr": "#5338"
+        "budget": 9,
+        "measured": 8,
+        "reason": "26 -> 8: the fs hook no longer counts the import system's own I/O (cold-checkout __pycache__ bytecode writes); Linux PR CI Lifecycle Smoke, #5847",
+        "pr": "#5847"
       },
       "fs.hash_objects": {
         "budget": 335,
@@ -186,11 +210,23 @@
         "reason": "23099 -> 3106: #5372/#5385/#5368 (train 1124l) and #5382 (each directory proven link-free once per command) cut path checks; earlier #5367/#5380; night train cimq/train-night 5c782a24, max of Lifecycle Full Suite runs 45544430254 and 45544451817",
         "pr": "#5421"
       },
+      "fs.open_reads": {
+        "budget": 668,
+        "measured": 636,
+        "reason": "636 -> 636 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
+        "pr": "#5847"
+      },
       "fs.realpath_calls": {
         "budget": 440,
         "measured": 419,
         "reason": "2762 -> 440: #5372/#5385/#5368 (train 1124l) and #5382 cut realpath calls; earlier #5367/#5380; night train cimq/train-night 5c782a24, max of Lifecycle Full Suite runs 45544430254 and 45544451817",
         "pr": "#5421"
+      },
+      "fs.scandir_calls": {
+        "budget": 364,
+        "measured": 346,
+        "reason": "346 -> 346 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
+        "pr": "#5847"
       },
       "fs.stat_calls": {
         "budget": 4672,
@@ -207,10 +243,10 @@
     },
     "outdated": {
       "fs.files_written": {
-        "budget": 24,
-        "measured": 22,
-        "reason": "baseline 21 (CI run 45409372587) +1: the non-answering git askpass script, written once per process and only when a network git child runs (AUTH D1 v1.5 / QL R194); CI run 46581646269 at 9fd52264 observed 24",
-        "pr": "#5643"
+        "budget": 5,
+        "measured": 4,
+        "reason": "22 -> 4: the fs hook no longer counts the import system's own I/O (cold-checkout __pycache__ bytecode writes); Linux PR CI Lifecycle Smoke, #5847",
+        "pr": "#5847"
       },
       "fs.hash_objects": {
         "budget": 14,
@@ -236,11 +272,23 @@
         "reason": "max across CI jobs: Integration shard 13 run 45416492731 at 0c60e291 observed 125, Lifecycle Full Suite run 45409372587 observed 109; the job-environment spread is not yet isolated (tracked under #5339)",
         "pr": "#5345"
       },
+      "fs.open_reads": {
+        "budget": 29,
+        "measured": 27,
+        "reason": "27 -> 27 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
+        "pr": "#5847"
+      },
       "fs.realpath_calls": {
         "budget": 33,
         "measured": 31,
         "reason": "max across CI jobs: Integration shard 13 run 45416492731 at 0c60e291 observed 31, Lifecycle Full Suite run 45409372587 observed 28; the job-environment spread is not yet isolated (tracked under #5339)",
         "pr": "#5345"
+      },
+      "fs.scandir_calls": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "2 -> 2 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
+        "pr": "#5847"
       },
       "fs.stat_calls": {
         "budget": 174,
@@ -275,10 +323,10 @@
     },
     "update": {
       "fs.files_written": {
-        "budget": 355,
-        "measured": 338,
-        "reason": "376 -> 355: #5367 cut install writes; #5383 (converged install attests its state) and #5410 trim warm/update writes; night train cimq/train-night 5c782a24, max of Lifecycle Full Suite runs 45544430254 and 45544451817",
-        "pr": "#5421"
+        "budget": 231,
+        "measured": 220,
+        "reason": "338 -> 220: the fs hook no longer counts the import system's own I/O (cold-checkout __pycache__ bytecode writes); Linux PR CI Lifecycle Smoke, #5847",
+        "pr": "#5847"
       },
       "fs.hash_objects": {
         "budget": 873,
@@ -304,11 +352,23 @@
         "reason": "3270 -> 3277: the checkout cache confirms each lookup's shard directory is its own path under the cache root (one realpath per lookup); CI run 46590297949 at #5622 b7f9b9ff observed 3277",
         "pr": "#5622"
       },
+      "fs.open_reads": {
+        "budget": 1610,
+        "measured": 1533,
+        "reason": "1535 -> 1533 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): run-to-run variation of up to 3 reads",
+        "pr": "#5847"
+      },
       "fs.realpath_calls": {
         "budget": 223,
         "measured": 212,
         "reason": "222 -> 223: the checkout cache confirms each lookup's shard directory is its own path under the cache root (one realpath per lookup); CI run 46590297949 at #5622 b7f9b9ff observed 223",
         "pr": "#5622"
+      },
+      "fs.scandir_calls": {
+        "budget": 1568,
+        "measured": 1493,
+        "reason": "1493 -> 1493 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
+        "pr": "#5847"
       },
       "fs.stat_calls": {
         "budget": 6676,
@@ -362,9 +422,9 @@
     "install-cold-auth": {
       "fs.files_written": {
         "budget": 1174,
-        "measured": 1118,
-        "reason": "1572 -> 1174: #5367 cut install writes; #5383 (converged install attests its state) and #5410 trim warm/update writes; night train cimq/train-night 5c782a24, max of Lifecycle Full Suite runs 45544430254 and 45544451817",
-        "pr": "#5421"
+        "measured": 1120,
+        "reason": "1118 -> 1120: +2 against the row measured at #5421, inside its budget, which is kept; the fs hook no longer counts the import system's own I/O; Linux PR CI Lifecycle Smoke, #5847",
+        "pr": "#5847"
       },
       "fs.hash_objects": {
         "budget": 1979,
@@ -390,11 +450,23 @@
         "reason": "16774 -> 6929: #5372/#5385/#5368 (train 1124l) and #5382 (each directory proven link-free once per command) cut path checks; earlier #5367/#5380; night train cimq/train-night 5c782a24, max of Lifecycle Full Suite runs 45544430254 and 45544451817",
         "pr": "#5421"
       },
+      "fs.open_reads": {
+        "budget": 2322,
+        "measured": 2211,
+        "reason": "2211 -> 2211 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
+        "pr": "#5847"
+      },
       "fs.realpath_calls": {
         "budget": 672,
         "measured": 640,
         "reason": "1810 -> 672: #5372/#5385/#5368 (train 1124l) and #5382 cut realpath calls; earlier #5367/#5380; night train cimq/train-night 5c782a24, max of Lifecycle Full Suite runs 45544430254 and 45544451817",
         "pr": "#5421"
+      },
+      "fs.scandir_calls": {
+        "budget": 1730,
+        "measured": 1647,
+        "reason": "1607 -> 1647 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): +40 #5837 (train 3 B3: the bytecode prune lists each deployed skill root)",
+        "pr": "#5847"
       },
       "fs.stat_calls": {
         "budget": 13857,
@@ -436,9 +508,9 @@
     "install-warm-auth": {
       "fs.files_written": {
         "budget": 438,
-        "measured": 417,
-        "reason": "868 -> 438: #5367 cut install writes; #5383 (converged install attests its state) and #5410 trim warm/update writes; night train cimq/train-night 5c782a24, max of Lifecycle Full Suite runs 45544430254 and 45544451817",
-        "pr": "#5421"
+        "measured": 419,
+        "reason": "417 -> 419: +2 against the row measured at #5421, inside its budget, which is kept; the fs hook no longer counts the import system's own I/O; Linux PR CI Lifecycle Smoke, #5847",
+        "pr": "#5847"
       },
       "fs.hash_objects": {
         "budget": 1943,
@@ -464,11 +536,23 @@
         "reason": "16147 -> 7755: #5372/#5385/#5368 (train 1124l) and #5382 (each directory proven link-free once per command) cut path checks; earlier #5367/#5380; night train cimq/train-night 5c782a24, max of Lifecycle Full Suite runs 45544430254 and 45544451817",
         "pr": "#5421"
       },
+      "fs.open_reads": {
+        "budget": 2914,
+        "measured": 2775,
+        "reason": "2775 -> 2775 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
+        "pr": "#5847"
+      },
       "fs.realpath_calls": {
         "budget": 670,
         "measured": 638,
         "reason": "1757 -> 670: #5372/#5385/#5368 (train 1124l) and #5382 cut realpath calls; earlier #5367/#5380; night train cimq/train-night 5c782a24, max of Lifecycle Full Suite runs 45544430254 and 45544451817",
         "pr": "#5421"
+      },
+      "fs.scandir_calls": {
+        "budget": 2054,
+        "measured": 1956,
+        "reason": "1916 -> 1956 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): +40 #5837 (train 3 B3: the bytecode prune lists each deployed skill root)",
+        "pr": "#5847"
       },
       "fs.stat_calls": {
         "budget": 13765,
@@ -515,10 +599,10 @@
     },
     "install-50-skills": {
       "fs.files_written": {
-        "budget": 440,
-        "measured": 419,
-        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs (first run writes bytecode)",
-        "pr": "#5704"
+        "budget": 292,
+        "measured": 278,
+        "reason": "419 -> 278: the fs hook no longer counts the import system's own I/O (cold-checkout __pycache__ bytecode writes); Linux PR CI Lifecycle Smoke, #5847",
+        "pr": "#5847"
       },
       "fs.hash_objects": {
         "budget": 449,
@@ -544,11 +628,23 @@
         "reason": "QL R198 bar: v0.39.2 7c7f7993 x 1.05 (50 skills, one local package); CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs; main 4126a471 measured 4527",
         "pr": "#5704"
       },
+      "fs.open_reads": {
+        "budget": 776,
+        "measured": 739,
+        "reason": "739 -> 739 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
+        "pr": "#5847"
+      },
       "fs.realpath_calls": {
         "budget": 446,
         "measured": 424,
         "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
         "pr": "#5704"
+      },
+      "fs.scandir_calls": {
+        "budget": 740,
+        "measured": 704,
+        "reason": "654 -> 704 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): +50 #5837 (train 3 B3: the bytecode prune lists each deployed skill root)",
+        "pr": "#5847"
       },
       "fs.stat_calls": {
         "budget": 8634,
@@ -578,9 +674,9 @@
     "install-g-50-skills": {
       "fs.files_written": {
         "budget": 181,
-        "measured": 172,
-        "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs (first run writes bytecode)",
-        "pr": "#5704"
+        "measured": 175,
+        "reason": "172 -> 175: +3 against the row measured at #5704, inside its budget, which is kept; the fs hook no longer counts the import system's own I/O; Linux PR CI Lifecycle Smoke, #5847",
+        "pr": "#5847"
       },
       "fs.hash_objects": {
         "budget": 448,
@@ -606,11 +702,23 @@
         "reason": "QL R198 bar: v0.39.2 7c7f7993 x 1.05 (50 skills, one local package); CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs; main 4126a471 measured 5208",
         "pr": "#5704"
       },
+      "fs.open_reads": {
+        "budget": 823,
+        "measured": 783,
+        "reason": "783 -> 783 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
+        "pr": "#5847"
+      },
       "fs.realpath_calls": {
         "budget": 508,
         "measured": 483,
         "reason": "baseline: 50 skills, one local package; main 4126a471, CI probe run 46591204239 (harness 0a7fe13d, src overlaid, offline world recording proxy), max of 2 runs",
         "pr": "#5704"
+      },
+      "fs.scandir_calls": {
+        "budget": 740,
+        "measured": 704,
+        "reason": "764 -> 704 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): +50 #5837 (train 3 B3: the bytecode prune lists each deployed skill root); -160 #5842 (train 5 B5)",
+        "pr": "#5847"
       },
       "fs.stat_calls": {
         "budget": 9122,
@@ -634,9 +742,9 @@
     "install-g-50-skills-linked": {
       "fs.files_written": {
         "budget": 284,
-        "measured": 270,
-        "reason": "baseline: 50 skills, one local package, install -g with ~/.claude a link the user owns to ~/dotfiles/claude; #5598 head 364e58ec, CI probe run 46600867021, max of 2 runs",
-        "pr": "#5598"
+        "measured": 273,
+        "reason": "270 -> 273: +3 against the row measured at #5598, inside its budget, which is kept; the fs hook no longer counts the import system's own I/O; Linux PR CI Lifecycle Smoke, #5847",
+        "pr": "#5847"
       },
       "fs.hash_objects": {
         "budget": 447,
@@ -662,11 +770,23 @@
         "reason": "R-REG-203 bar against v0.39.2 7c7f7993, which refused a linked ~/.claude: its plain -g lstat is 5350 and this row is 0.70x of it, plus 5%; 50 skills, one local package, install -g with ~/.claude a link the user owns to ~/dotfiles/claude; #5598 head 364e58ec, CI probe run 46600867021, max of 2 runs",
         "pr": "#5598"
       },
+      "fs.open_reads": {
+        "budget": 1713,
+        "measured": 1631,
+        "reason": "1631 -> 1631 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
+        "pr": "#5847"
+      },
       "fs.realpath_calls": {
         "budget": 220,
         "measured": 209,
         "reason": "baseline: 50 skills, one local package, install -g with ~/.claude a link the user owns to ~/dotfiles/claude; #5598 head 364e58ec, CI probe run 46600867021, max of 2 runs",
         "pr": "#5598"
+      },
+      "fs.scandir_calls": {
+        "budget": 685,
+        "measured": 652,
+        "reason": "711 -> 652 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): links not split: this journey does not run off Linux",
+        "pr": "#5847"
       },
       "fs.stat_calls": {
         "budget": 9122,
@@ -689,10 +809,10 @@
     },
     "uninstall-50-skills": {
       "fs.files_written": {
-        "budget": 29,
-        "measured": 27,
-        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5720"
+        "budget": 12,
+        "measured": 11,
+        "reason": "27 -> 11: the fs hook no longer counts the import system's own I/O (cold-checkout __pycache__ bytecode writes); Linux PR CI Lifecycle Smoke, #5847",
+        "pr": "#5847"
       },
       "fs.hash_objects": {
         "budget": 162,
@@ -718,11 +838,23 @@
         "reason": "R-198u QL bar: <= main 100d05d0's project uninstall lstat (8169), tighter than v0.39.2 7c7f7993 x 1.05; measured is that bar / 1.05; CI probe run 46647939434",
         "pr": "#5720"
       },
+      "fs.open_reads": {
+        "budget": 346,
+        "measured": 329,
+        "reason": "329 -> 329 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
+        "pr": "#5847"
+      },
       "fs.realpath_calls": {
         "budget": 987,
         "measured": 940,
         "reason": "R-198u QL bar: <= main 100d05d0's project uninstall realpath (987), tighter than v0.39.2 7c7f7993 x 1.05; measured is that bar / 1.05; CI probe run 46647939434",
         "pr": "#5720"
+      },
+      "fs.scandir_calls": {
+        "budget": 179,
+        "measured": 170,
+        "reason": "170 -> 170 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
+        "pr": "#5847"
       },
       "fs.stat_calls": {
         "budget": 3141,
@@ -751,10 +883,10 @@
     },
     "uninstall-g-50-skills": {
       "fs.files_written": {
-        "budget": 13,
-        "measured": 12,
-        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5720"
+        "budget": 12,
+        "measured": 11,
+        "reason": "12 -> 11: the fs hook no longer counts the import system's own I/O (cold-checkout __pycache__ bytecode writes); Linux PR CI Lifecycle Smoke, #5847",
+        "pr": "#5847"
       },
       "fs.hash_objects": {
         "budget": 162,
@@ -780,11 +912,23 @@
         "reason": "R-198u bar: v0.39.2 7c7f7993 uninstall -g lstat (6874) x 1.05, same-run CI probe run 46647939434",
         "pr": "#5720"
       },
+      "fs.open_reads": {
+        "budget": 345,
+        "measured": 328,
+        "reason": "328 -> 328 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
+        "pr": "#5847"
+      },
       "fs.realpath_calls": {
         "budget": 959,
         "measured": 913,
         "reason": "R-198u bar: v0.39.2 7c7f7993 uninstall -g realpath (913) x 1.05, same-run CI probe run 46647939434",
         "pr": "#5720"
+      },
+      "fs.scandir_calls": {
+        "budget": 63,
+        "measured": 60,
+        "reason": "60 -> 60 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
+        "pr": "#5847"
       },
       "fs.stat_calls": {
         "budget": 3145,
@@ -807,10 +951,10 @@
     },
     "uninstall-g-50-skills-linked": {
       "fs.files_written": {
-        "budget": 13,
-        "measured": 12,
-        "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
-        "pr": "#5720"
+        "budget": 12,
+        "measured": 11,
+        "reason": "12 -> 11: the fs hook no longer counts the import system's own I/O (cold-checkout __pycache__ bytecode writes); Linux PR CI Lifecycle Smoke, #5847",
+        "pr": "#5847"
       },
       "fs.hash_objects": {
         "budget": 162,
@@ -836,11 +980,23 @@
         "reason": "R-198u bar: <= main 100d05d0's linked uninstall -g lstat (13880); v0.39.2 7c7f7993 refuses a linked ~/.claude (#5598) so has no row, and measured is that bar / 1.05; CI probe run 46647939434",
         "pr": "#5720"
       },
+      "fs.open_reads": {
+        "budget": 556,
+        "measured": 529,
+        "reason": "529 -> 529 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
+        "pr": "#5847"
+      },
       "fs.realpath_calls": {
         "budget": 969,
         "measured": 922,
         "reason": "R-198u bar: <= main 100d05d0's linked uninstall -g realpath (969); v0.39.2 7c7f7993 refuses a linked ~/.claude (#5598) so has no row, and measured is that bar / 1.05; CI probe run 46647939434",
         "pr": "#5720"
+      },
+      "fs.scandir_calls": {
+        "budget": 63,
+        "measured": 60,
+        "reason": "60 -> 60 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
+        "pr": "#5847"
       },
       "fs.stat_calls": {
         "budget": 3388,
@@ -887,10 +1043,10 @@
         "pr": "#5842"
       },
       "fs.files_written": {
-        "budget": 823,
-        "measured": 783,
-        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; integrate no longer deletes and re-copies each local plugin image (main writes about 42% more files on this world)",
-        "pr": "#5839"
+        "budget": 818,
+        "measured": 779,
+        "reason": "783 -> 779: the fs hook no longer counts the import system's own I/O (cold-checkout __pycache__ bytecode writes); Linux PR CI Lifecycle Smoke, #5847",
+        "pr": "#5847"
       },
       "fs.hash_objects": {
         "budget": 1766,
@@ -916,11 +1072,23 @@
         "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; first row for the local plugin world",
         "pr": "#5839"
       },
+      "fs.open_reads": {
+        "budget": 3079,
+        "measured": 2932,
+        "reason": "2946 -> 2932 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): -27 #5842 (train 5 B5)",
+        "pr": "#5847"
+      },
       "fs.realpath_calls": {
         "budget": 1201,
         "measured": 1143,
         "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; first row for the local plugin world",
         "pr": "#5839"
+      },
+      "fs.scandir_calls": {
+        "budget": 3443,
+        "measured": 3279,
+        "reason": "3666 -> 3279 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): +78 #5837 (train 3 B3: the bytecode prune lists each deployed skill root); -543 #5842 (train 5 B5)",
+        "pr": "#5847"
       },
       "fs.stat_calls": {
         "budget": 29251,
@@ -957,8 +1125,8 @@
       "fs.files_written": {
         "budget": 633,
         "measured": 602,
-        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; integrate no longer deletes and re-copies each local plugin image (main writes about 42% more files on this world)",
-        "pr": "#5839"
+        "reason": "602 -> 602: the fs hook no longer counts the import system's own I/O (cold-checkout __pycache__ bytecode writes); Linux PR CI Lifecycle Smoke, #5847",
+        "pr": "#5847"
       },
       "fs.hash_objects": {
         "budget": 3034,
@@ -984,11 +1152,23 @@
         "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; first row for the local plugin world",
         "pr": "#5839"
       },
+      "fs.open_reads": {
+        "budget": 6759,
+        "measured": 6437,
+        "reason": "6462 -> 6437 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): -44 #5842 (train 5 B5)",
+        "pr": "#5847"
+      },
       "fs.realpath_calls": {
         "budget": 1562,
         "measured": 1487,
         "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; first row for the local plugin world",
         "pr": "#5839"
+      },
+      "fs.scandir_calls": {
+        "budget": 6219,
+        "measured": 5922,
+        "reason": "6689 -> 5922 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): +132 #5837 (train 3 B3: the bytecode prune lists each deployed skill root); -1031 #5842 (train 5 B5)",
+        "pr": "#5847"
       },
       "fs.stat_calls": {
         "budget": 47142,
