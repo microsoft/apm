@@ -100,6 +100,17 @@ ENV_REFERENCES: Mapping[tuple[str, str], EnvReference] = {
             _interpolate("{{env:{name}}}", ("command", "env", "headers"), keep_literals=True)
         ),
         "kiro": _both(_interpolate("${{{name}}}", ("env", "headers"), keep_literals=False)),
+        "pi": _both(
+            EnvReference(
+                EnvKind.INTERPOLATE,
+                "${{{name}}}",
+                ("env", "headers"),
+                keep_literals=False,
+                exec_prefix="!",
+                literal_dollar="$$",
+                name_pattern=r"[A-Za-z0-9_-]+",
+            )
+        ),
         "intellij": _both(_interpolate("${{env:{name}}}", ("env", "headers"), keep_literals=False)),
         # Codex has no interpolation (developers.openai.com/codex/mcp): env is
         # forwarded by name through env_vars, and a header through
@@ -258,6 +269,11 @@ def _refusal(adapter: Any, server_info: Any) -> tuple[str, bool] | None:
     reason = None
     if row.kind is EnvKind.FORWARD_BY_NAME:
         reason = _forward_refusal(adapter, server_info)
+    # An adapter may refuse what its harness cannot hold (read on the class, so
+    # a test double without the hook adds nothing).
+    hook = getattr(type(adapter), "server_refusal", None)
+    if reason is None and callable(hook):
+        reason = hook(adapter, server_info)
     return (reason, False) if reason else None
 
 

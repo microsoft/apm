@@ -15,6 +15,19 @@
   "regression_tests": [
     "tests/lifecycle/scenarios/test_pi_target.py::test_pi_install_update_uninstall_in_standard_dirs",
     "tests/lifecycle/scenarios/test_pi_target.py::test_pi_leaves_a_non_pi_target_untouched",
-    "tests/lifecycle/scenarios/test_pi_target.py::test_agent_plugins_dependency_is_refused_for_pi_with_a_visible_hint"
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_server_install_update_uninstall",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_leaves_a_non_pi_target_untouched",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_agent_plugins_dependency_is_refused_for_pi_with_a_visible_hint",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_file_is_deleted_only_when_apm_created_it",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_refuses_a_malformed_user_file",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_refuses_values_pi_would_execute_or_rename",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_refuses_shell_exec_values_and_writes_nothing",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_env_literals_become_placeholders",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_header_literal_dollar_is_escaped",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_skips_an_sse_server_and_writes_the_others",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_frozen_install_keeps_refusing_a_shell_exec_server",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_refused_server_is_neither_configured_nor_claimed",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_existing_entry_in_written_form_is_not_a_conflict",
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_mcp_uninstall_keeps_a_server_the_user_edited"
   ]
 }

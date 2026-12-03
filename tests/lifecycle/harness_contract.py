@@ -211,7 +211,7 @@ def compiles(profile: Any, scope: str) -> Result:
     return _OK
 
 
-@predicate(REGISTRY_MCP_ADAPTER)
+@predicate(REGISTRY_MCP_ADAPTER, "mcp_json")
 def mcp_adapter(profile: Any, scope: str) -> Result:
     adapter = _mcp_adapter(profile)
     if adapter is None:
