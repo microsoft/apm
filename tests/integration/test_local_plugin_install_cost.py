@@ -210,3 +210,52 @@ def test_a_plugin_that_fails_validation_is_neither_reused_nor_deployed(
     assert result.returncode != 0, output
     assert not [name for name in deployed if name.startswith(broken.name)], deployed
     assert counts["calls"].get("normalize_plugin_directory", 0) <= 1, counts["calls"]
+
+
+@pytest.mark.parametrize("scope", ["user", "project"])
+def test_a_root_declared_skill_is_never_named_after_a_staging_slot(
+    tmp_path: Path, apm_engine_command, scope: str
+) -> None:
+    """#5838: resolve normalizes in an opaque staging slot; no deployed skill takes its name."""
+    import json
+    import re
+
+    with serve_offline((), tmp_path / "world") as world:
+        isolated = world.isolated
+        plugin = isolated.package_root / "root-skill-plugin"
+        (plugin / ".claude-plugin").mkdir(parents=True)
+        (plugin / ".claude-plugin" / "plugin.json").write_text(
+            json.dumps({"name": "root-skill-plugin", "version": "1.0.0", "skills": ["./"]}),
+            encoding="utf-8",
+        )
+        (plugin / "SKILL.md").write_text(
+            "---\nname: root-skill\ndescription: Root skill.\n---\n\n# Root\n", encoding="utf-8"
+        )
+        if scope == "user":
+            (isolated.home / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
+            cwd, argv = isolated.home, ["install", "-g", *_TARGET, str(plugin)]
+            skills = isolated.home / ".config" / "opencode" / "skills"
+        else:
+            cwd = isolated.home / "project"
+            (cwd / ".opencode").mkdir(parents=True)
+            (cwd / "apm.yml").write_text(
+                "name: p\nversion: 1.0.0\ndependencies:\n  apm: []\n", encoding="utf-8"
+            )
+            argv = ["install", *_TARGET, str(plugin)]
+            skills = cwd / ".agents" / "skills"
+        result, counts = run_counted(
+            [*apm_engine_command, *argv],
+            cwd=cwd,
+            env={**world.env, "APM_GITHUB_AUTH_FIRST": "0"},
+            log=tmp_path / "root.jsonl",
+            fs=False,
+            calls=True,
+        )
+        deployed = (
+            sorted(p.parent.name for p in skills.rglob("SKILL.md")) if skills.is_dir() else []
+        )
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    assert deployed == ["root-skill-plugin"], deployed
+    assert not [name for name in deployed if re.fullmatch(r"[0-9a-f]{16}", name)], deployed
+    # The staged image carries the slot name, so integrate normalizes again at its destination.
+    assert counts["calls"].get("normalize_plugin_directory") == 2, counts["calls"]
