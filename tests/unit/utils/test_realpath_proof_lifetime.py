@@ -285,3 +285,93 @@ def test_a_root_apm_renames_is_resolved_again(tree: Path, tmp_path: Path) -> Non
         tree.rename(tmp_path / "moved")
         tree.symlink_to(elsewhere, target_is_directory=True)
         assert realpath.resolve_root(tree) == elsewhere.resolve()
+
+
+@pytest.mark.usefixtures("k_applies")
+def test_a_file_on_the_way_down_is_never_proven(tree: Path) -> None:
+    """QL M2: a regular file below a proven directory falls back and is never proven."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    plain = tree / "dir" / "plain"
+    plain.write_text("x", encoding="utf-8")
+    with invocation_scope():
+        assert resolve_path(tree / "dir" / "x.md") == tree / "dir" / "x.md"
+        leaf = plain / "new" / "x.md"
+        assert resolve_path(leaf) == leaf.resolve()
+        assert not realpath.proven_link_free(plain)
+
+
+@pytest.mark.usefixtures("k_applies")
+def test_a_volatile_directory_on_the_way_down_is_never_proven(tree: Path) -> None:
+    """QL M3: APM swaps staging-like directories, so one is never proven; a later link is met."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    volatile = tree / "dir" / "x.staging"
+    volatile.mkdir()
+    with invocation_scope():
+        assert resolve_path(tree / "dir" / "x.md") == tree / "dir" / "x.md"
+        assert resolve_path(volatile / "new" / "x.md") == volatile / "new" / "x.md"
+        assert not realpath.proven_link_free(volatile)
+        volatile.rmdir()  # unreleased, as a swap APM did not announce
+        volatile.symlink_to(tree / "outside", target_is_directory=True)
+        leaf = volatile / "x.md"
+        assert resolve_path(leaf) == leaf.resolve() == tree / "outside" / "x.md"
+        with pytest.raises(PathTraversalError):
+            ensure_path_within(leaf, tree / "dir")
+
+
+@pytest.mark.usefixtures("k_applies")
+def test_an_unreadable_component_on_the_way_down_proves_nothing_below(
+    tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """QL M4: an lstat error fails closed: full resolve, and nothing below it is proven."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    locked = tree / "dir" / "locked"
+    (locked / "inner").mkdir(parents=True)
+    real = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        if os.fspath(path) == str(locked):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, *args, **kwargs)
+
+    with invocation_scope():
+        assert resolve_path(tree / "dir" / "x.md") == tree / "dir" / "x.md"
+        monkeypatch.setattr(os, "lstat", lstat)
+        answer = resolve_path(locked / "inner" / "new" / "x.md")
+        monkeypatch.undo()
+        assert answer == (locked / "inner" / "new" / "x.md").resolve()
+        assert not realpath.proven_link_free(locked)
+        assert not realpath.proven_link_free(locked / "inner")
+
+
+@pytest.mark.usefixtures("k_applies")
+def test_a_root_resolve_parked_across_a_forget_and_a_swap_never_lands(
+    tree: Path, tmp_path: Path
+) -> None:
+    """QL M6: a root resolved before a forget is never recalled after it."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    swapped: list[bool] = []
+
+    def forget_and_swap() -> None:
+        if swapped:
+            return
+        swapped.append(True)
+        realpath.forget_proofs(tree)
+        tree.rename(tmp_path / "moved")
+        tree.symlink_to(elsewhere, target_is_directory=True)
+
+    with invocation_scope():
+        assert resolve_path(tree.parent / "x.md") == tree.parent / "x.md"
+        realpath._before_publish.append(forget_and_swap)
+        try:
+            stale = realpath.resolve_root(tree)
+        finally:
+            realpath._before_publish.remove(forget_and_swap)
+        assert swapped, "the root resolve never reached a publish"
+        assert stale == tree  # observed before the swap
+        assert realpath.resolve_root(tree) == elsewhere.resolve()
