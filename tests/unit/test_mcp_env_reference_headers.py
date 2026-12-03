@@ -154,3 +154,24 @@ def test_a_pair_to_confirm_follows_the_server_targets_selection() -> None:
     )
 
     assert pairs == {("io.example/open", "cursor")}
+
+
+def test_a_plain_registry_reference_is_judged_in_one_header_shape(tmp_path) -> None:
+    from apm_cli.factory import ClientFactory
+    from apm_cli.integration.mcp_integrator_install import _overlaid_server_infos
+
+    entries = [{"name": "X-Key", "value": "!registry"}, {"name": "X-Base", "value": "b"}]
+
+    def fetched(headers: object) -> dict:
+        remote = {"url": "https://mcp.example.invalid/mcp", "headers": headers}
+        known = {"srv": {"name": "srv", "remotes": [remote]}}
+        return _overlaid_server_infos(None, ["srv"], {}, known=known)["srv"]
+
+    mapping = fetched({entry["name"]: entry["value"] for entry in entries})
+    listed = fetched([dict(entry) for entry in entries])
+
+    assert mapping["remotes"][0]["headers"] == entries
+    for target in ("codex", "cursor"):
+        adapter = ClientFactory.create_client(target, project_root=tmp_path)
+        assert render_refusal(adapter, mapping) == render_refusal(adapter, listed), target
+        assert adapter._format_server_config(mapping) == adapter._format_server_config(listed)
