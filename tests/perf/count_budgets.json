@@ -1055,10 +1055,10 @@
         "pr": "#5842"
       },
       "fs.files_written": {
-        "budget": 818,
-        "measured": 779,
-        "reason": "783 -> 779: the fs hook no longer counts the import system's own I/O (cold-checkout __pycache__ bytecode writes); Linux PR CI Lifecycle Smoke, #5847",
-        "pr": "#5847"
+        "budget": 864,
+        "measured": 822,
+        "reason": "779 -> 822: #5838 slice 3d stages and commits one instruction hint record per integrated package; measured on the composed train-10 tip 69f51bcc plus #5866 (Linux PR CI Lifecycle Smoke, scratch #5867)",
+        "pr": "#5866"
       },
       "fs.hash_objects": {
         "budget": 1766,
