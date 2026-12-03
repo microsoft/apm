@@ -71,7 +71,9 @@ pytestmark = [
 ]
 
 _TREE = "tree-10"
-_FIXED_ROOT = "/tmp"
+# Link-free: on macOS /tmp is a link to /private/tmp, which defeats resolve_path's
+# per-command proofs and doubles lstat (identical "/tmp" on Linux, where rows run).
+_FIXED_ROOT = os.path.realpath("/tmp")
 # A fixed placeholder token the offline mirror accepts; auth is tried first.
 _AUTH = {"GITHUB_APM_PAT": "ghp_" + "0" * 36, "APM_GITHUB_AUTH_FIRST": "1"}
 _MEASURE = os.environ.get("APM_PERF_COUNT_BUDGETS_MEASURE") == "1"

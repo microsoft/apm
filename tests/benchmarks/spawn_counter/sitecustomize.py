@@ -13,7 +13,8 @@ them are not comparable.
 
 ``APM_PERF_COUNT_CALLS=1`` also counts top-level ``shutil.copytree`` calls and
 ``normalize_plugin_directory``, ``discover_primitives`` (link resolver init)
-and ``planned_skill_files`` calls (the ``calls`` table, #5838). They are
+and ``planned_skill_files`` calls, and ``Path.home()`` lookups (the ``calls``
+table, #5838). They are
 engine invariants, not budget rows.
 """
 
@@ -182,6 +183,16 @@ if _LOG:
             return counted
 
         sys.meta_path.insert(0, _CallCounter())
+
+        import pathlib
+
+        _real_home = pathlib.Path.home.__func__
+
+        def _home(cls):
+            _bump(_calls, "path_home")
+            return _real_home(cls)
+
+        pathlib.Path.home = classmethod(_home)
 
     if os.environ.get("APM_PERF_COUNT_FS") == "1":
         import hashlib
