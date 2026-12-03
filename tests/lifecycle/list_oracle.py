@@ -37,6 +37,7 @@ SECTIONS: Mapping[str, str] = {
     "Hooks": "hook",
     "MCP servers": "mcp",
     "Plugins": "plugin",
+    "Canvases": "canvas",
 }
 APM_STATES = ("ok", "modified", "missing", "orphaned", "unverifiable")
 _DETAIL = " " * 6

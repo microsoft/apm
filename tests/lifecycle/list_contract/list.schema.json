@@ -167,7 +167,7 @@
       "type": "object",
       "required": ["kind", "name", "scope", "source", "state", "locations"],
       "properties": {
-        "kind": {"enum": ["skill", "agent", "instruction", "prompt", "command", "hook", "mcp", "plugin"]},
+        "kind": {"enum": ["skill", "agent", "instruction", "prompt", "command", "hook", "mcp", "plugin", "canvas"]},
         "name": {"type": "string", "minLength": 1},
         "scope": {"$ref": "#/$defs/scope"},
         "description": {"type": ["string", "null"], "maxLength": 1024},
