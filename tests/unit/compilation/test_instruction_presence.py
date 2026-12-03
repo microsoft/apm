@@ -9,6 +9,7 @@ import pytest
 from apm_cli.compilation.user_root_context import (
     discover_global_instructions,
     global_instruction_presence,
+    package_instruction_list,
 )
 from apm_cli.primitives.discovery import clear_discovery_cache
 
@@ -38,6 +39,15 @@ _PRESENCE_WORLDS = {
         ("a/p/.apm/instructions/x.instructions.md", None),
         ("b/p/.apm/instructions/x.instructions.md", "**/*.py"),
     ],
+    "stray-scoped-before-package-global": [
+        ("o/x.instructions.md", "**/*.py"),
+        ("o/p/.apm/instructions/x.instructions.md", None),
+    ],
+    "skip-dir-owner": [("build/p/.apm/instructions/g.instructions.md", None)],
+    "nested-repo-package": [
+        ("o/p/.apm/instructions/g.instructions.md", None),
+        ("o/p/.git/HEAD", None),
+    ],
     "unparseable-then-global": [
         ("a/p/.apm/instructions/x.instructions.md", "BROKEN"),
         ("b/p/.apm/instructions/x.instructions.md", None),
@@ -45,20 +55,64 @@ _PRESENCE_WORLDS = {
 }
 
 
-@pytest.mark.parametrize("include_scoped", [False, True])
-@pytest.mark.parametrize("world", sorted(_PRESENCE_WORLDS))
-def test_instruction_presence_agrees_with_global_discovery(
-    tmp_path: Path, world: str, include_scoped: bool
-) -> None:
-    """#5838 slice 3c: the install hint's cheap check answers as the full discovery would."""
+def _write_world(tmp_path: Path, world: str) -> list[Path]:
+    """Write *world* under tmp_path/apm_modules; return the package roots (owner/name dirs)."""
+    roots: list[Path] = []
     for rel, apply_to in _PRESENCE_WORLDS[world]:
-        if apply_to == "BROKEN":
-            path = tmp_path / "apm_modules" / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
+        path = tmp_path / "apm_modules" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if rel.endswith("/.git/HEAD"):
+            path.write_text("ref\n", encoding="utf-8")
+        elif apply_to == "BROKEN":
             path.write_text("---\n: [unclosed\n---\nBody\n", encoding="utf-8")
         else:
             _instruction(tmp_path, rel, apply_to)
+        parts = Path(rel).parts
+        if len(parts) > 2:
+            root = tmp_path / "apm_modules" / parts[0] / parts[1]
+            if root not in roots:
+                roots.append(root)
+    return roots
+
+
+@pytest.mark.parametrize("records", ["walk", "all", "first-missing"])
+@pytest.mark.parametrize("include_scoped", [False, True])
+@pytest.mark.parametrize("world", sorted(_PRESENCE_WORLDS))
+def test_instruction_presence_agrees_with_global_discovery(
+    tmp_path: Path, world: str, include_scoped: bool, records: str
+) -> None:
+    """#5838 slices 3c/3d: the install hint's check answers as the full discovery would,
+    walking, from per-package records, or with a record missing."""
+    roots = _write_world(tmp_path, world)
     clear_discovery_cache()
     found = discover_global_instructions(tmp_path, include_scoped=include_scoped)
     expected = (bool(found), any(not instruction.apply_to for instruction in found))
-    assert global_instruction_presence(tmp_path, include_scoped=include_scoped) == expected
+    lists = {str(root): package_instruction_list(root) for root in roots}
+    if records == "first-missing" and roots:
+        lists.pop(str(roots[0]))
+    lookup = None if records == "walk" else lists.get
+    assert (
+        global_instruction_presence(tmp_path, include_scoped=include_scoped, package_lists=lookup)
+        == expected
+    )
+
+
+@pytest.mark.parametrize("records", ["walk", "all"])
+def test_the_install_staging_tree_never_triggers_the_hint(tmp_path: Path, records: str) -> None:
+    """#5838 slice 3d: a global instruction only in the live install staging tree is scratch,
+    not installed content; the same tree below an owner level is still read."""
+    from apm_cli.utils.staging_guard import STAGING_DIR_NAME
+
+    staged = f"{STAGING_DIR_NAME}/run/backups/o/p/.apm/instructions/g.instructions.md"
+    _instruction(tmp_path, staged, None)
+    _instruction(tmp_path, "o/p/.apm/instructions/s.instructions.md", "**/*.py")
+    root = tmp_path / "apm_modules" / "o" / "p"
+    lookup = None if records == "walk" else {str(root): package_instruction_list(root)}.get
+    assert global_instruction_presence(tmp_path, package_lists=lookup) == (False, False)
+    assert global_instruction_presence(tmp_path, include_scoped=True, package_lists=lookup) == (
+        True,
+        False,
+    )
+
+    _instruction(tmp_path, f"o/{STAGING_DIR_NAME}/g.instructions.md", None)
+    assert global_instruction_presence(tmp_path, package_lists=lookup) == (True, True)
