@@ -2811,6 +2811,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The registry collector reads the TTY itself instead of asking the prompt owner.",
     ),
     MutationCase(
+        guard_id="hooks-integrations-mcp-env-prompt-owner",
+        rule_id="mutation_writes.mcp_env_prompt_owner",
+        path="src/apm_cli/adapters/client/base.py",
+        old="        skip_prompting = MCPClientAdapter._should_skip_env_prompts(env_overrides)\n",
+        new="        skip_prompting = False\n",
+        intent="An adapter resolver prompts without asking the owner whether a user can answer.",
+    ),
+    MutationCase(
         guard_id="hooks-integrations-mcp-env-reference-owner",
         rule_id="mutation_writes.mcp_env_reference_owner",
         path="src/apm_cli/adapters/client/gemini.py",

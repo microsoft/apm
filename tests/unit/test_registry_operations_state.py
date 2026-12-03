@@ -878,6 +878,36 @@ class TestPromptForEnvironmentVariables:
         assert len(named) == 1
         assert "NO_TTY_OPTIONAL" not in output.out + output.err
 
+    def test_no_terminal_does_not_name_variables_the_manifest_authors(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """#5822: a value from the dependency's apm.yml env is not reported as unset."""
+        for name in ("APM_E2E_TESTS", "CI", "GITHUB_ACTIONS", "TRAVIS", "JENKINS_URL", "BUILDKITE"):
+            monkeypatch.delenv(name, raising=False)
+        for name in ("AUTHORED_VAR", "SHARED_VAR", "UNSET_VAR"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setattr("sys.stdin", io.StringIO(""))
+
+        def package(*names: str) -> dict:
+            return {"environmentVariables": [{"name": n, "required": True} for n in names]}
+
+        cache = {
+            "authoring": {
+                "packages": [package("AUTHORED_VAR", "SHARED_VAR", "UNSET_VAR")],
+                "_apm_env_overlay": {"AUTHORED_VAR": "${SOURCE}", "SHARED_VAR": "x"},
+            },
+            # SHARED_VAR is authored for one server only; the other still needs it.
+            "other": {"packages": [package("SHARED_VAR")]},
+        }
+        _make_ops().collect_environment_variables(["authoring", "other"], cache)
+        output = capsys.readouterr()
+        text = output.out + output.err
+        named = [line for line in text.splitlines() if "required and unset" in line]
+        assert len(named) == 1, text
+        assert "UNSET_VAR" in named[0]
+        assert "SHARED_VAR" in named[0]
+        assert "AUTHORED_VAR" not in text
+
     def test_rich_prompt_used_in_interactive_mode(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _terminal_stdin(monkeypatch)
         monkeypatch.delenv("APM_E2E_TESTS", raising=False)
