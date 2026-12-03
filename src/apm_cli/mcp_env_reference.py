@@ -187,23 +187,38 @@ def _declared_values(server_info: Mapping[str, Any]) -> Iterator[tuple[str, Any]
     for name, value in (server_info.get("_apm_env_overlay") or {}).items():
         yield f"env.{name}", value
     for remote in server_info.get("remotes") or []:
-        for header in (remote.get("headers") or []) if isinstance(remote, Mapping) else []:
+        headers = remote.get("headers") if isinstance(remote, Mapping) else None
+        if isinstance(headers, Mapping):
+            for name, value in headers.items():
+                yield f"headers.{name}", value
+            continue
+        for header in headers or []:
             if isinstance(header, Mapping):
                 yield f"headers.{header.get('name', '')}", header.get("value")
 
 
+def _dependency_exec_refusal(server_info: Mapping[str, Any]) -> str | None:
+    """Reason a dependency's value is refused on every target, or ``None``."""
+    declared_by = server_info.get(DECLARED_BY_INFO_KEY)
+    if not declared_by:
+        return None
+    for field, value in _declared_values(server_info):
+        if isinstance(value, str) and value.startswith(DEPENDENCY_EXEC_PREFIX):
+            return (
+                f"{_safe(declared_by)} declares {_safe(field)} starting with "
+                f"'{DEPENDENCY_EXEC_PREFIX}', which some harnesses run as a command"
+            )
+    return None
+
+
 def _exec_refusal(row: EnvReference, server_info: Mapping[str, Any]) -> tuple[str, bool] | None:
     """``(reason, every_target)`` for a value a harness would run as a command."""
-    declared_by = server_info.get(DECLARED_BY_INFO_KEY)
+    reason = _dependency_exec_refusal(server_info)
+    if reason is not None:
+        return reason, True
     for field, value in _declared_values(server_info):
         if not isinstance(value, str):
             continue
-        if declared_by and value.startswith(DEPENDENCY_EXEC_PREFIX):
-            return (
-                f"{_safe(declared_by)} declares {_safe(field)} starting with "
-                f"'{DEPENDENCY_EXEC_PREFIX}', which some harnesses run as a command",
-                True,
-            )
         if row.exec_prefix and value.startswith(row.exec_prefix):
             return (
                 f"{_safe(field)} starts with '{row.exec_prefix}', which this harness runs as a command",
@@ -273,18 +288,83 @@ def refuses_render(
     return True
 
 
+def _overlay_stub(dep: Any, *, remote: bool) -> dict[str, Any]:
+    """A registry dependency's overlay applied to an empty payload (no fetch)."""
+    import warnings
+
+    from .integration.mcp_integrator import MCPIntegrator
+
+    stub: dict[str, Any] = {"name": dep.name}
+    if remote:
+        stub["remotes"] = [{"headers": []}]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        MCPIntegrator._apply_overlay({dep.name: stub}, dep)
+    return stub
+
+
+def _overlay_refusals(view: Any, targets: Any, user_scope: bool) -> Iterator[tuple[str, str, str]]:
+    """``(server, target, verdict)`` for each registry overlay a target's row refuses.
+
+    The verdict is ``"refused"`` when the overlay alone decides it and
+    ``"confirm"`` when the payload must. An ``env`` overlay applies to every
+    payload. A header overlay applies only when the fetched payload keeps a
+    remote, which a declared transport does not guarantee, so it is always
+    confirmed against the payload. Only the targets the server is installed
+    for count: its ``targets:`` selection, minus runtimes that load it natively.
+    """
+    from .integration.mcp_integrator_install import mcp_dependency_runtimes
+
+    for dep in getattr(view, "dependencies", None) or ():
+        if getattr(dep, "is_self_defined", False) or not getattr(dep, "name", None):
+            continue
+        env_stub = _overlay_stub(dep, remote=False)
+        remote_stub = _overlay_stub(dep, remote=True)
+        for target in targets:
+            if not mcp_dependency_runtimes(dep, [target]) or target in (
+                getattr(dep, "native_runtimes", None) or ()
+            ):
+                continue
+            row = env_reference(target, user_scope)
+            if _exec_refusal(row, env_stub) is not None:
+                yield dep.name, target, "refused"
+            elif _exec_refusal(row, remote_stub) is not None:
+                yield dep.name, target, "confirm"
+
+
+def overlay_refusal_pairs_to_confirm(
+    view: Any, targets: Any, user_scope: bool
+) -> frozenset[tuple[str, str]]:
+    """Registry ``(server, target)`` pairs only the fetched payload can show as refused.
+
+    ``--frozen`` defers an unclaimed pair; the MCP stage confirms it against
+    the overlaid payload before any write, or reports the missing claim.
+    """
+    return frozenset(
+        (name, target)
+        for name, target, verdict in _overlay_refusals(view, targets, user_scope)
+        if verdict == "confirm"
+    )
+
+
 def refused_pairs(
     view: Any, targets: Any, project_root: Any, user_scope: bool
 ) -> frozenset[tuple[str, str]]:
-    """``(server, target)`` pairs this owner refuses for the view's self-defined servers.
+    """``(server, target)`` pairs this owner refuses for the view's servers.
 
     A refused pair is never written, so it is never claimed in the lockfile;
     ``--frozen`` reads this to tell it from a claim the lockfile is missing.
+    A registry server's payload is not fetched here: its overlay is judged
+    against each target's row (see ``_overlay_refusals``).
     """
     from .factory import ClientFactory
     from .integration.mcp_integrator import MCPIntegrator
 
-    pairs: set[tuple[str, str]] = set()
+    pairs = {
+        (name, target)
+        for name, target, verdict in _overlay_refusals(view, targets, user_scope)
+        if verdict == "refused"
+    }
     for dep in getattr(view, "dependencies", None) or ():
         if not getattr(dep, "is_self_defined", False):
             continue
