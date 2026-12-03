@@ -161,3 +161,52 @@ def test_an_image_normalized_under_a_staging_name(tmp_path: Path, declared: str)
     reused = reuse_resolved_local_plugin(ctx, "probe", destination, tmp_path / "src")
     # A root-declared skill is named after the staging directory: normalize again.
     assert (reused is None) is (declared == "root")
+
+
+def _nameless_plugin_with_hooks_and_agents(root: Path) -> Path:
+    (root / ".claude-plugin").mkdir(parents=True)
+    (root / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"version": "1.0.0"}), encoding="utf-8"
+    )
+    (root / "agents").mkdir()
+    (root / "agents" / "rev.md").write_text("---\nname: rev\ndescription: d\n---\nB\n")
+    (root / "hooks").mkdir()
+    (root / "hooks" / "hooks.json").write_text(
+        json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}})
+    )
+    return root
+
+
+def _plant_slot_in_hooks(image: Path, slot: str) -> None:
+    hooks = image / ".apm" / "hooks" / "hooks.json"
+    hooks.write_text(hooks.read_text(encoding="utf-8").replace("true", slot), encoding="utf-8")
+
+
+@pytest.mark.parametrize("shape", ["nameless", "slot-in-nested-file"])
+def test_any_synthesized_file_naming_the_staging_slot_refuses_reuse(
+    tmp_path: Path, shape: str
+) -> None:
+    """Every synthesized file is scanned, not only the manifest and top-level metadata."""
+    ctx = _ctx()
+    slot = "2a78524dc8e8ad18"
+    staged = (
+        _nameless_plugin_with_hooks_and_agents(tmp_path / "staging" / slot)
+        if shape == "nameless"
+        else _plugin(tmp_path / "staging" / slot)
+    )
+    if shape != "nameless":
+        (staged / "hooks").mkdir()
+        (staged / "hooks" / "hooks.json").write_text(
+            json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}})
+        )
+    destination = tmp_path / "apm_modules" / "_local" / "probe"
+    record_resolved_local_plugin(
+        ctx, "probe", SimpleNamespace(marketplace_manifest=None), staged, destination
+    )
+    normalize_plugin_directory(staged, staged / ".claude-plugin" / "plugin.json")
+    if shape != "nameless":
+        _plant_slot_in_hooks(staged, slot)
+    destination.parent.mkdir(parents=True)
+    staged.rename(destination)
+    _validate(ctx, {"probe": SimpleNamespace(package=SimpleNamespace(package_path=destination))})
+    assert reuse_resolved_local_plugin(ctx, "probe", destination, tmp_path / "src") is None

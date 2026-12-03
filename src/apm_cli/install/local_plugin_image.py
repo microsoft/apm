@@ -89,16 +89,12 @@ def _names_staging(image: Path, added: set[str], apm_yml: Path, staged_name: str
 
     A root-declared skill, and a manifest without a name, take the plugin
     directory's name; an image normalized under a staging name must be
-    normalized again at its destination. Checked on every synthesized path
-    and on the synthesized metadata (the manifest and ``.apm/*.json``).
+    normalized again at its destination. Every synthesized file is checked,
+    by path and by content; one that cannot be read as text refuses.
     """
     if any(staged_name in path.split("/") for path in added):
         return True
-    metadata = [
-        apm_yml,
-        *(image / path for path in added if path.count("/") == 1 and path.endswith(".json")),
-    ]
-    for path in metadata:
+    for path in (apm_yml, *(image / rel for rel in sorted(added))):
         try:
             if staged_name in path.read_text(encoding="utf-8"):
                 return True
