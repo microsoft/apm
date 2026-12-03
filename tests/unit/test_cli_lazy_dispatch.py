@@ -7,8 +7,11 @@ or ``prune``. Those modules load only when the matching verb is dispatched.
 
 from __future__ import annotations
 
+import json
+import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -246,3 +249,70 @@ def test_importing_the_install_verb_stays_within_its_import_budget():
         f"importing install loaded {lines['COUNT']} apm_cli modules "
         f"(budget {_INSTALL_APM_MODULE_BUDGET})"
     )
+
+
+_SURFACE = Path(__file__).parent / "data" / "lazy_export_surface.json"
+
+
+def test_lazy_packages_keep_every_re_export_of_main():
+    """Each name ``from apm_cli.<pkg> import <Name>`` served on main still resolves,
+    to the submodule's own object, in a fresh process (no eager import helps)."""
+    packages = json.loads(_SURFACE.read_text(encoding="utf-8"))["packages"]
+    code = (
+        "import importlib, json, sys\n"
+        "packages = json.loads(sys.argv[1])\n"
+        "bad = []\n"
+        "for pkg, names in packages.items():\n"
+        "    for name, sub in names.items():\n"
+        "        got = getattr(importlib.import_module(pkg), name, None)\n"
+        "        if got is None or got is not getattr(importlib.import_module(pkg + '.' + sub), name):\n"
+        "            bad.append(pkg + '.' + name)\n"
+        "print('BAD', ','.join(bad))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code, json.dumps(packages)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert sum(len(names) for names in packages.values()) == 119
+    assert result.stdout.strip() == "BAD", result.stdout
+
+
+def test_deps_stub_resolves_the_deps_group():
+    """``apm_cli.commands`` no longer re-exports the ``deps`` group; the root stub
+    loads it from ``apm_cli.commands.deps`` (the one intended surface change)."""
+    import click
+
+    from apm_cli.cli import cli
+
+    assert isinstance(cli.commands["deps"].resolve(), click.Group)
+
+
+def test_install_path_injects_tls_trust_before_any_http_client_loads():
+    """The CLI injects truststore at import, before the lazily loaded registry
+    HTTP client module exists, and a client built afterwards uses it."""
+    code = (
+        "import ssl, sys\n"
+        "import apm_cli.cli, apm_cli.commands.install\n"
+        "from apm_cli.core.tls_trust import configure_process_tls_trust\n"
+        "import truststore\n"
+        "print('INJECTED', configure_process_tls_trust(), ssl.SSLContext is truststore.SSLContext)\n"
+        "print('CLIENT_LOADED', 'apm_cli.deps.registry.client' in sys.modules)\n"
+        "from apm_cli.deps.registry import RegistryClient\n"
+        "import urllib3.util.ssl_\n"
+        "context = urllib3.util.ssl_.create_urllib3_context()\n"
+        "print('CONTEXT', isinstance(context, truststore.SSLContext), RegistryClient.__name__)\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "APM_DISABLE_TRUSTSTORE"}
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, env=env, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert lines == [
+        "INJECTED True True",
+        "CLIENT_LOADED False",
+        "CONTEXT True RegistryClient",
+    ], result.stdout
