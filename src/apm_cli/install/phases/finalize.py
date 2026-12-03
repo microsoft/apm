@@ -323,6 +323,28 @@ def hint_compile_after_removal(
     logger.info(message, symbol="info")
 
 
+def _recorded_instruction_lists(ctx: InstallContext) -> Any:
+    """Package root -> its instruction list: this run's, else the store's hint record (#5838)."""
+    import os
+
+    from apm_cli.cache.deploy_store import DeployStore
+
+    stores: list = []
+
+    def lookup(root: str) -> list | None:
+        entry = ctx.root_context_lists.get(os.path.normpath(root))
+        if entry is None:
+            return None
+        key, entries = entry
+        if entries is not None:
+            return entries
+        if not stores:
+            stores.append(DeployStore.open_default())
+        return stores[0].instruction_record(key) if stores[0] is not None else None
+
+    return lookup
+
+
 def _hint_global_root_context(ctx: InstallContext) -> None:
     """Print a one-line hint pointing at ``apm compile -g`` after ``install -g``.
 
@@ -373,28 +395,6 @@ def _hint_global_root_context(ctx: InstallContext) -> None:
         advice = USER_ROOT_CONTEXT_COMPILE.bind(targets=targets).sentence()
         message = f"Applicable instructions are available. {advice}"
         ctx.logger.info(message, symbol="info")
-
-
-def _recorded_instruction_lists(ctx: InstallContext) -> Any:
-    """Package root -> its instruction list: this run's, else the store's hint record (#5838)."""
-    import os
-
-    from apm_cli.cache.deploy_store import DeployStore
-
-    stores: list = []
-
-    def lookup(root: str) -> list | None:
-        entry = ctx.root_context_lists.get(os.path.normpath(root))
-        if entry is None:
-            return None
-        key, entries = entry
-        if entries is not None:
-            return entries
-        if not stores:
-            stores.append(DeployStore.open_default())
-        return stores[0].instruction_record(key) if stores[0] is not None else None
-
-    return lookup
 
 
 def run(ctx: InstallContext) -> InstallResult:
