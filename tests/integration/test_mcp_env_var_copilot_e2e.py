@@ -631,6 +631,54 @@ class TestMcpEnvVarHeadersCursor:
         assert "EOF" not in second.stdout + second.stderr
         assert all(line.isascii() for line in output.splitlines())
 
+    def test_no_terminal_leaves_a_required_key_unset_on_install_time_target(
+        self, cursor_scenario: CursorScenario, apm_binary_path: Path
+    ) -> None:
+        """#5822: a non-interactive local run fills a required key from nowhere but its own env."""
+        project, env, isolated = cursor_scenario
+        assert not any(name in env for name in _NON_INTERACTIVE_MARKERS)
+        sentinel = "host-credential-sentinel-5822"
+        env["GITHUB_APM_PAT"] = sentinel
+        env.pop("API_KEY", None)
+        runner = ApmLifecycleRunner((str(apm_binary_path),))
+        document = {
+            "name": "io.github.apm/keyed-env-probe",
+            "description": "Required key fixture",
+            "version": "1.0.0",
+            "packages": [
+                {
+                    "registryType": "npm",
+                    "identifier": "@apm/keyed-env-probe",
+                    "transport": {"type": "stdio"},
+                    "environmentVariables": [{"name": "API_KEY", "required": True}],
+                }
+            ],
+        }
+        factory = LocalMcpRegistryFactory(isolated.root / "registries")
+        with factory.start(document) as registry:
+            port = urlparse(registry.url).port
+            assert port is not None
+            env["APM_TEST_LOOPBACK_PORTS"] = str(port)
+            env["MCP_REGISTRY_ALLOW_HTTP"] = "1"
+            _write_apm_yml(project, [{"name": document["name"], "registry": registry.url}])
+            result = runner.run(
+                ("install", "--target", "codex", "--no-policy"), cwd=project, env=env
+            )
+        output = result.stdout + result.stderr
+        assert result.returncode == 0, output
+        # Codex resolves MCP env values at install time, so a filled value lands on disk.
+        assert "keyed-env-probe" in (project / ".codex" / "config.toml").read_text(encoding="utf-8")
+        leaked = [
+            path
+            for path in isolated.root.rglob("*")
+            if path.is_file() and sentinel.encode() in path.read_bytes()
+        ]
+        assert leaked == []
+        assert sentinel not in output
+        named = [line for line in output.splitlines() if "API_KEY" in line]
+        assert len(named) == 1, output
+        assert named[0].lstrip().startswith("[!]"), named[0]
+
     def test_other_target_does_not_opt_into_cursor(
         self, cursor_scenario: CursorScenario, apm_binary_path: Path
     ) -> None:

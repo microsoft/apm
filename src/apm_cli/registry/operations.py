@@ -8,6 +8,7 @@ import requests
 
 from ..core.token_manager import GitHubTokenManager
 from ..utils.console import _rich_info, _rich_warning
+from ..utils.diagnostics import printable_ascii_text
 from ..utils.env_prompt import env_prompts_allowed
 from .client import SimpleRegistryClient
 
@@ -544,7 +545,7 @@ class MCPServerOperations:
         if missing:
             _rich_warning(
                 "Not prompting for MCP environment variables in a non-interactive run; "
-                f"required and unset: {', '.join(missing)}. "
+                f"required and unset: {', '.join(printable_ascii_text(n) for n in missing)}. "
                 "Set them in the environment.",
                 symbol="warning",
             )
