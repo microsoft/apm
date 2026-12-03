@@ -140,3 +140,35 @@ def _recorded_body(dep: Any, ctx: Any, version: str, files: dict) -> list[str] |
     if not record or record.get("files") != files:
         return None
     return record.get("body")
+
+
+def stage_instruction_records(ctx: InstallContext, lockfile: LockFile) -> None:
+    """Record each user-scope package's instructions for the ``install -g`` hint (#5838).
+
+    A package verified this run gets its ``[[name, is_global], ...]`` list
+    from this run's discovery and a staged hint record keyed by its content
+    hash; any other locked package is looked up in the store by finalize. The
+    record is advisory: it only decides whether one hint line prints.
+    """
+    import os
+
+    from apm_cli.cache.deploy_store import instruction_record_key, stage_instruction_record
+    from apm_cli.compilation.user_root_context import package_instruction_list
+    from apm_cli.core.scope import InstallScope
+
+    modules = ctx.apm_modules_dir
+    if ctx.scope is not InstallScope.USER or modules is None:
+        return
+    for dep_key, dep in lockfile.dependencies.items():
+        if dep_key == "." or not dep.content_hash:
+            continue
+        try:
+            root = dep.to_dependency_ref().get_install_path(modules)
+        except (ValueError, OSError):
+            continue  # a row without an install path: finalize walks whatever is on disk
+        key = instruction_record_key(dep_key, dep.content_hash)
+        entries = None
+        if ctx.package_hashes.get(dep_key) == dep.content_hash and root.is_dir():
+            entries = package_instruction_list(root)
+            stage_instruction_record(key, {"v": 1, "kind": "instructions", "instructions": entries})
+        ctx.root_context_lists[os.path.normpath(str(root))] = (key, entries)

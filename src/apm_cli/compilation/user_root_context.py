@@ -28,7 +28,7 @@ removes only an unchanged, fully redundant generated Claude or Copilot root.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -207,44 +207,142 @@ def discover_global_instructions(
     )
 
 
+def package_instruction_list(package_root: Path) -> list[list]:
+    """``[[name, is_global], ...]`` for one package, in discovery order (#5838).
+
+    First instruction of a name wins and a file that fails to parse claims no
+    name, exactly as discovery rooted at the package. Reuses this run's
+    discovery of the package when the link resolver already made one.
+    """
+    from ..primitives.discovery import cached_primitives
+
+    cached = cached_primitives(str(package_root))
+    if cached is not None:
+        return [[i.name, not i.apply_to] for i in cached.instructions]
+    entries: list[list] = []
+    seen: set[str] = set()
+    for instruction in _parsed_instructions(package_root):
+        if instruction.name not in seen:
+            seen.add(instruction.name)
+            entries.append([instruction.name, not instruction.apply_to])
+    return entries
+
+
+def _parsed_instructions(base: Path) -> list:
+    """Every instruction discovery rooted at *base* parses, in its order."""
+    from ..primitives.discovery import LOCAL_PRIMITIVE_PATTERNS, find_primitive_files
+    from ..primitives.parser import parse_primitive_file
+    from ..utils.exclude import validate_exclude_patterns
+
+    parsed = []
+    for file_path in find_primitive_files(
+        str(base),
+        LOCAL_PRIMITIVE_PATTERNS["instruction"],
+        exclude_patterns=validate_exclude_patterns(None),
+    ):
+        try:
+            parsed.append(parse_primitive_file(file_path, source="local"))
+        except Exception as exc:
+            print(f"Warning: Failed to parse {file_path}: {exc}")
+    return parsed
+
+
 def global_instruction_presence(
-    source_root: Path, *, include_scoped: bool = False
+    source_root: Path,
+    *,
+    include_scoped: bool = False,
+    package_lists: Callable[[str], list[list] | None] | None = None,
 ) -> tuple[bool, bool]:
     """``(any, any_global)`` for :func:`discover_global_instructions`, without parsing everything.
 
     The install hint only asks whether that function would return anything
     and whether any result is global. Discovery semantics are kept: the same
-    instruction patterns and file order, the first instruction of a name wins
-    (every one is local), and a file that fails to parse claims no name. Only
-    instructions are parsed, and the scan stops at the first global one (#5838).
-    """
-    from ..primitives.discovery import LOCAL_PRIMITIVE_PATTERNS, find_primitive_files
-    from ..primitives.parser import parse_primitive_file
-    from ..utils.exclude import validate_exclude_patterns
+    instruction patterns and walk order, the first instruction of a name wins
+    (every one is local), and a file that fails to parse claims no name.
 
+    *package_lists* maps a package root (absolute path text) to its recorded
+    ``[[name, is_global], ...]`` (:func:`package_instruction_list`), or
+    ``None`` when it has none: such a package is walked. Directories outside
+    any recorded package are walked with discovery's rules, so the answer is
+    the one a full discovery would give (#5838).
+    """
     apm_modules = source_root / "apm_modules"
     if not apm_modules.is_dir():
         return False, False
-    files = find_primitive_files(
-        str(apm_modules),
-        LOCAL_PRIMITIVE_PATTERNS["instruction"],
-        exclude_patterns=validate_exclude_patterns(None),
-    )
+    if package_lists is None:
+        sequence = ([i.name, not i.apply_to] for i in _parsed_instructions(apm_modules))
+    else:
+        sequence = _merged_instructions(str(apm_modules), package_lists)
     seen: set[str] = set()
     scoped = False
-    for file_path in files:
-        try:
-            instruction = parse_primitive_file(file_path, source="local")
-        except Exception as exc:
-            print(f"Warning: Failed to parse {file_path}: {exc}")
+    for name, is_global in sequence:
+        if name in seen:
             continue
-        if instruction.name in seen:
-            continue
-        seen.add(instruction.name)
-        if not instruction.apply_to:
+        seen.add(name)
+        if is_global:
             return True, True
         scoped = True
     return include_scoped and scoped, False
+
+
+def _merged_instructions(
+    root: str, package_lists: Callable[[str], list[list] | None]
+) -> Iterator[list]:
+    """``[name, is_global]`` in discovery's walk order, using recorded packages (#5838).
+
+    Mirrors CompileInventory and find_primitive_files: a directory's own files
+    come before its child directories (sorted); a directory below the root
+    holding ``.git`` is pruned; universally skipped and linked directories are
+    not entered; a file under any ``DEFAULT_SKIP_DIRS`` part is not a primitive.
+    A recorded package root contributes its record instead of being walked.
+    """
+    import os
+    import stat
+
+    from ..compilation.inventory import _UNIVERSALLY_SKIPPED_DIRS
+    from ..constants import DEFAULT_SKIP_DIRS
+    from ..primitives.parser import parse_primitive_file
+
+    def walk(directory: str, skipped: bool) -> Iterator[list]:
+        try:
+            with os.scandir(directory) as it:
+                entries = sorted(it, key=lambda entry: entry.name)
+        except OSError:
+            return
+        names = {entry.name for entry in entries}
+        if directory != root and ".git" in names:
+            return  # a nested repository: discovery prunes it
+        if directory != root:
+            recorded = package_lists(directory)
+            if recorded is not None:
+                yield from ([] if skipped else recorded)
+                return
+        for entry in entries:
+            if skipped or not entry.name.endswith(".instructions.md"):
+                continue
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            try:
+                instruction = parse_primitive_file(entry.path, source="local")
+            except Exception as exc:
+                print(f"Warning: Failed to parse {entry.path}: {exc}")
+                continue
+            yield [instruction.name, not instruction.apply_to]
+        for entry in entries:
+            if entry.name in _UNIVERSALLY_SKIPPED_DIRS:
+                continue
+            try:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+            yield from walk(entry.path, skipped or entry.name in DEFAULT_SKIP_DIRS)
+
+    yield from walk(root, False)
 
 
 def _special_root_refusals(
