@@ -349,3 +349,19 @@ def test_home_aliases_shorten_paths_recorded_under_another_home_spelling():
     inv = Inventory(_context(), (), (cell,))
     out = render.text(inv, _opts(verbose=True, home_aliases=("/alias/home",))).splitlines()
     assert out[-1] == "  apm  user  read  ~/.apm/apm.lock.yaml"
+
+
+def test_missing_items_hint_is_the_catalog_sentence():
+    missing = tuple(
+        Item(
+            "skill",
+            name,
+            "project",
+            _apm("acme-eng/review-kit"),
+            "missing",
+            (_loc(f"{P}/.agents/skills/{name}", _refs("codex"), Evidence(present="no")),),
+        )
+        for name in ("pr-review", "test-writer")
+    )
+    out = render.text(Inventory(_context(harnesses=["codex"]), missing), _opts()).splitlines()
+    assert out[-1] == "[>] Run 'apm install' to deploy 2 missing items"
