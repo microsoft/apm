@@ -1256,7 +1256,9 @@ _OPENCLAW = ReaderRecord(
 
 # opencode --------------------------------------------------------------------
 _OP = "https://opencode.ai/docs/"
-_OPH = "${XDG_CONFIG_HOME:-~/.config}/opencode"
+# _OP/config: the global config is "~/.config/opencode/opencode.json"; the
+# docs name no XDG_CONFIG_HOME override for it (APM's adapter writes there too).
+_OPH = "~/.config/opencode"
 _OP_SYSTEM = (
     ("linux", "/etc/opencode"),
     ("macos", "/Library/Application Support/opencode"),
