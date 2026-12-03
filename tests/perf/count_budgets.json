@@ -872,7 +872,7 @@
         "budget": 15,
         "measured": 14,
         "reason": "#5838 slice 2a: link resolver built only for a primitive with files to deploy, one per plugin; main 44; counted by the calls table, platform-independent",
-        "pr": "#5841"
+        "pr": "#5842"
       },
       "calls.normalize_plugin_directory": {
         "budget": 14,
@@ -884,7 +884,7 @@
         "budget": 15,
         "measured": 14,
         "reason": "#5838 slice 2a: link resolver built only for a primitive with files to deploy, one per plugin; main 42; counted by the calls table, platform-independent",
-        "pr": "#5841"
+        "pr": "#5842"
       },
       "fs.files_written": {
         "budget": 823,
@@ -940,7 +940,7 @@
         "budget": 25,
         "measured": 23,
         "reason": "#5838 slice 2a: link resolver built only for a primitive with files to deploy, one per plugin; main 71; counted by the calls table, platform-independent",
-        "pr": "#5841"
+        "pr": "#5842"
       },
       "calls.normalize_plugin_directory": {
         "budget": 23,
@@ -952,7 +952,7 @@
         "budget": 25,
         "measured": 23,
         "reason": "#5838 slice 2a: link resolver built only for a primitive with files to deploy, one per plugin; main 69; counted by the calls table, platform-independent",
-        "pr": "#5841"
+        "pr": "#5842"
       },
       "fs.files_written": {
         "budget": 633,
