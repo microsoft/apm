@@ -361,6 +361,37 @@ def test_the_hash_counters_see_hashlib_new_and_file_digest(tmp_path: Path) -> No
     assert counts["fs"]["hashed_bytes"] == 3 + 1000, counts["fs"]
 
 
+def test_the_fs_counters_skip_the_interpreters_bytecode_writes(tmp_path: Path) -> None:
+    """A cold import writes __pycache__ bytecode; the counters see the same files as warm."""
+    package = tmp_path / "fresh"
+    package.mkdir()
+    (package / "probe_module_5838.py").write_text("VALUE = 1\n", encoding="utf-8")
+    script = (
+        "import os, sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import probe_module_5838\n"
+        "with open(os.path.join(sys.argv[1], 'out.txt'), 'w', encoding='utf-8') as handle:\n"
+        "    handle.write('x')\n"
+        "list(os.scandir(sys.argv[1]))\n"
+    )
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONDONTWRITEBYTECODE"}
+    runs = []
+    for name in ("cold", "warm"):
+        result, counts = run_counted(
+            [sys.executable, "-c", script, str(package)],
+            cwd=tmp_path,
+            env=env,
+            log=tmp_path / f"{name}.jsonl",
+        )
+        assert result.returncode == 0, result.stderr
+        runs.append(counts["fs"])
+        if name == "cold":
+            assert list((package / "__pycache__").glob("probe_module_5838.*.pyc"))
+
+    assert runs[0] == runs[1], runs
+    assert runs[0]["scandir_calls"] >= 1, runs
+
+
 def test_cold_install_fetches_while_noop_fetches_nothing(journey_runs) -> None:
     """The counters see the work: a cold install fetches over HTTP, a no-op does not.
 
