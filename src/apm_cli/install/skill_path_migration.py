@@ -306,10 +306,14 @@ def execute_migration(
             record_after_write(abs_path)
             result.deleted.append(plan.src_path)
             _cleanup_empty_parents(abs_path, project_root)
-        except (OSError, PathTraversalError):
+        except (OSError, PathTraversalError) as exc:
             if not plan.recorded:
-                # A folder reached through a link outside the project is user content.
-                _warn_kept(plan.src_path, LINKED_REASON)
+                # Outside the project through a link: user content. Any other
+                # failure names its own error; the folder is re-examined next run.
+                linked = isinstance(exc, PathTraversalError)
+                _warn_kept(
+                    plan.src_path, LINKED_REASON if linked else f"could not remove it ({exc})"
+                )
                 result.kept.append(plan.src_path)
                 continue
             result.failed.append(plan.src_path)

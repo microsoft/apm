@@ -571,16 +571,11 @@ def _refuse_legacy_skill_layout(project_root: Path, lock: Any) -> None:
     legacy-path migration (install/skill_path_migration.py) takes the full run.
     """
     from apm_cli.install.skill_path_migration import detect_legacy_skill_deployments
-    from apm_cli.integration.skill_layout import legacy_skill_roots
     from apm_cli.integration.targets import should_use_legacy_skill_paths
 
     if should_use_legacy_skill_paths():
         raise Decline("legacy skill paths")
-    # Only a recorded row needs the full run (it rewrites the lock). Unrecorded
-    # copies are retired by the first full run after an upgrade (the replay key
-    # carries the build), and a kept one stays kept (#5830).
-    roots = legacy_skill_roots(user_scope=False)
-    if detect_legacy_skill_deployments(lock, project_root, roots):
+    if detect_legacy_skill_deployments(lock, project_root):
         raise Decline("legacy skill migration pending")
 
 

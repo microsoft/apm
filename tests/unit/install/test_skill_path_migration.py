@@ -603,3 +603,30 @@ class TestUnrecordedLegacySweep:
         assert result.kept == [".github/skills/alpha"]
         assert result.failed == []
         assert (outside / "skills" / "alpha" / "SKILL.md").read_text(encoding="utf-8") == "x\n"
+
+    def test_unrecorded_removal_error_is_not_reported_as_a_link(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        import apm_cli.install.skill_path_migration as migration
+
+        (tmp_path / ".cursor" / "skills" / "alpha").mkdir(parents=True)
+        (tmp_path / ".cursor" / "skills" / "alpha" / "SKILL.md").write_text("x\n", encoding="utf-8")
+        plan = MigrationPlan(
+            src_path=".cursor/skills/alpha",
+            dst_path=".agents/skills/alpha",
+            dep_name="pkg-a",
+            recorded=False,
+        )
+
+        def denied(*_args, **_kwargs):
+            raise PermissionError("Permission denied")
+
+        monkeypatch.setattr(migration, "safe_rmtree", denied)
+        evidence = receipted_evidence(tmp_path / ".cursor" / "skills", deploy_root=tmp_path)
+        result = execute_migration([plan], _StubLockFile(), tmp_path, evidence=evidence)
+        output = capsys.readouterr()
+        text = output.out + output.err
+        assert result.kept == [".cursor/skills/alpha"]
+        assert result.failed == []
+        assert "Permission denied" in text
+        assert migration.LINKED_REASON not in text
