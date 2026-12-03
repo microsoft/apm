@@ -715,6 +715,7 @@ descendants, are skipped.
 |---------|---------|-----------|
 | `apm run SCRIPT` | Execute a named script (experimental; the interface may change, so do not depend on it in automation) | `-p name=value` (repeatable) |
 | `apm preview SCRIPT` | Preview script without running | `-p name=value` |
+| `apm run --list` | List the scripts in `apm.yml`; runs nothing | -- |
 | `apm list` | List available scripts | -- |
 
 ## Security and audit
