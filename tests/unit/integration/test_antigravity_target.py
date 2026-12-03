@@ -562,6 +562,20 @@ def test_antigravity_hooks_preserve_sibling_user_hook_names(tmp_path: Path) -> N
     assert "apm" in data
 
 
+def test_antigravity_mcp_write_creates_agents_dir_when_absent(tmp_path: Path) -> None:
+    # Selecting antigravity is the opt-in (its profile auto-creates .agents), so the
+    # project MCP write creates the root; gemini, which does not, keeps its gate.
+    from apm_cli.adapters.client.gemini import GeminiClientAdapter
+
+    entry = {"srv": {"command": "echo", "args": ["x"]}}
+    AntigravityClientAdapter(project_root=tmp_path).update_config(entry)
+    config = json.loads((tmp_path / ".agents" / "mcp_config.json").read_text("utf-8"))
+    assert config["mcpServers"] == entry
+
+    GeminiClientAdapter(project_root=tmp_path).update_config(entry)
+    assert not (tmp_path / ".gemini").exists()
+
+
 def test_antigravity_hooks_create_agents_dir_when_absent(tmp_path: Path) -> None:
     # Antigravity is explicit-only and auto_create: selecting it is the opt-in, and
     # .agents/ is created by its first write, as for its skills and rules (#5771).
