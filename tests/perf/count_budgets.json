@@ -1153,5 +1153,17 @@
         "pr": "#5839"
       }
     }
+  },
+  "imports": {
+    "list": {
+      "budget": 111,
+      "measured": 111,
+      "measured_by_platform": {
+        "linux": 111,
+        "darwin": 111
+      },
+      "reason": "modules 'apm list -f json' imports beyond 'import apm_cli.cli' on the first-run journey (empty project, empty HOME, minimal env). Exact per platform, no slack, shrink-only: linux 111 (CI runner, train t1203010 run 47014489183), darwin 111 (local). The trim to +90: #5817",
+      "pr": "#5817"
+    }
   }
 }

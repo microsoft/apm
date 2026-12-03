@@ -102,12 +102,16 @@ def test_run_unknown_script_lists_scripts_and_prints_runnable_next_step(
     assert "Available scripts in apm.yml: start, review" in output, _evidence(failed)
     assert _snap(project.root) == before, "I7: a failed run changed durable state"
 
+    hint = "Run 'apm run --list' to see each script and its command."
+    assert hint in failed.stderr.replace("\r\n", "\n").splitlines(), _evidence(failed)
     next_step = _single_next_step(failed)
-    assert next_step == ("list",), _evidence(failed)
+    assert next_step == ("run", "--list"), _evidence(failed)
     listed = world.apm(project.root, *next_step)
     assert listed.returncode == 0, _evidence(listed)
+    assert re.search(r"^ *Available Scripts *$", listed.stdout, re.MULTILINE), _evidence(listed)
     for name, command in (("start", "echo started"), ("review", "echo reviewed")):
         assert re.search(rf"\b{name}\b.*{command}", listed.stdout), _evidence(listed)
+    assert _snap(project.root) == before, "I5: 'apm run --list' changed durable state"
 
 
 def test_install_skill_miss_lists_skills_and_prints_runnable_next_step(

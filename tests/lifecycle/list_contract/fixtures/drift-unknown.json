@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "command": "list",
+  "apm_version": "0.40.0",
+  "ok": true,
+  "context": {
+    "roots": {"project": "/home/mona/src/billing"},
+    "scopes": ["project"],
+    "scopes_not_read": [{"scope": "user", "reason": "ci"}],
+    "harnesses": ["gemini", "kiro"],
+    "skipped": ["grok-cloud"],
+    "target": null,
+    "profiles_applied": []
+  },
+  "summary": {
+    "items": 4,
+    "locations": 5,
+    "apm": {"ok": 0, "modified": 1, "missing": 1, "orphaned": 0, "unverifiable": 1},
+    "not_apm": 0,
+    "not_checked": 1
+  },
+  "items": [
+    {
+      "kind": "skill", "name": "test-writer", "scope": "project",
+      "source": {"layer": "apm-project", "owner": "team", "tier": "knows", "package": "acme/team-skills"},
+      "state": "modified",
+      "locations": [
+        {"path": "/home/mona/src/billing/.agents/skills/test-writer",
+         "harnesses": [{"harness": "gemini", "detected": true, "order": null},
+                       {"harness": "kiro", "detected": true, "order": null}],
+         "targets": ["gemini", "kiro"],
+         "evidence": {"declared": "yes", "present": "yes", "content": "modified", "content_check": "hash",
+                      "reason": "SKILL.md differs from its recorded hash"}},
+        {"path": "/home/mona/src/billing/.kiro/skills/test-writer",
+         "harnesses": [{"harness": "kiro", "detected": true, "order": null}],
+         "targets": ["kiro"],
+         "evidence": {"declared": "yes", "present": "yes", "content": "matches", "content_check": "hash"}}
+      ]
+    },
+    {
+      "kind": "instruction", "name": "python-style", "scope": "project",
+      "source": {"layer": "apm-project", "owner": "team", "tier": "knows", "package": "acme/team-skills"},
+      "state": "missing",
+      "locations": [
+        {"path": "/home/mona/src/billing/.kiro/steering/python-style.md",
+         "harnesses": [{"harness": "kiro", "detected": true, "order": null}],
+         "targets": ["kiro"],
+         "evidence": {"declared": "yes", "present": "no", "content": "missing", "content_check": "hash"}}
+      ]
+    },
+    {
+      "kind": "skill", "name": "big-kit", "scope": "project",
+      "source": {"layer": "apm-project", "owner": "team", "tier": "knows", "package": "acme/big-kit"},
+      "state": "unverifiable",
+      "locations": [
+        {"path": "/home/mona/src/billing/.grok/skills/big-kit",
+         "harnesses": [],
+         "targets": ["grok-cloud"],
+         "evidence": {"declared": "yes", "present": "yes", "content": "unverifiable", "content_check": "walk",
+                      "reason": "walk truncated"}}
+      ]
+    },
+    {
+      "kind": "mcp", "name": "search", "scope": "project",
+      "mcp": {"transport": "stdio", "arg_count": 2, "env_keys": ["API_TOKEN"]},
+      "source": {"layer": "not-checked", "owner": "none", "tier": "unknown"},
+      "state": "found",
+      "locations": [
+        {"path": "/home/mona/src/billing/.gemini/settings.json", "entry": "mcpServers.search",
+         "harnesses": [{"harness": "gemini", "detected": true, "order": null}],
+         "evidence": {"declared": "n/a", "present": "yes", "content": "not-checked",
+                      "reason": "apm.lock.yaml unreadable"}}
+      ]
+    }
+  ],
+  "duplicates": [],
+  "coverage": [
+    {"harness": "kiro", "scope": "project", "source": ".kiro/settings/mcp.json", "status": "unreadable", "reason": "invalid JSON"},
+    {"harness": "gemini", "scope": "project", "source": ".gemini/settings.json", "status": "read"},
+    {"harness": "grok-cloud", "scope": "project", "source": "-", "status": "unsupported", "reason": "no documented sources yet"}
+  ],
+  "not_visible": [
+    {"harness": "kiro", "channel": "Configuration Sync", "os": ["linux", "macos", "windows"], "doc_url": "https://kiro.dev/docs/"}
+  ]
+}
