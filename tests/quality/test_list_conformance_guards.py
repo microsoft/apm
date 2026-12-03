@@ -131,7 +131,17 @@ def test_the_static_guard_allows_absence_and_exact_line_checks(allowed: str) -> 
     assert oracle_violations(allowed, "ok.py") == []
 
 
-@pytest.mark.parametrize("module", ["tests/lifecycle/list_oracle.py", _WITNESS_MODULE])
+@pytest.mark.parametrize(
+    "module",
+    [
+        "tests/lifecycle/list_oracle.py",
+        "tests/lifecycle/scenarios/_list_kit.py",
+        "tests/lifecycle/scenarios/test_list_laws.py",
+        "tests/lifecycle/scenarios/test_list_readers_conformance.py",
+        "tests/lifecycle/machines/_list_observation.py",
+        _WITNESS_MODULE,
+    ],
+)
 def test_list_code_names_no_harness(module: str) -> None:
     tree = ast.parse((_ROOT / module).read_text(encoding="utf-8"))
     literals = _harness_literals()

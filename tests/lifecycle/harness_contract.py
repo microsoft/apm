@@ -899,39 +899,80 @@ def _reader_sources(profile: Any, scope: str, kinds: frozenset[str]) -> tuple[An
     )
 
 
+# Reader-record fields (ruled: they join the field-coverage guard through
+# ``profile_fields``). A promise that reads a source claims the fields that
+# decide what the scan reads there; citations are classified below.
+_SOURCE_SCAN_FIELDS = tuple(
+    f"reader.sources.{name}"
+    for name in (
+        "scope",
+        "kind",
+        "path_template",
+        "format",
+        "keys",
+        "suffixes",
+        "depth",
+        "walk_up",
+        "anchor",
+        "trust_gate",
+        "tier",
+        "os",
+        "record_kind",
+        "exclude",
+        "root_owned",
+        "max_bytes",
+    )
+)
+_READER_SOURCE_FIELDS = (REGISTRY_READER, "reader.sources", *_SOURCE_SCAN_FIELDS)
 _SKILL_KINDS = frozenset({"skills"})
 _CONFIG_KINDS = frozenset({"settings", "mcp"})
 # Order rules name the item kind (singular), sources the directory kind.
 _ORDER_SKILL_KINDS = frozenset({"skill"})
 
 
-@predicate(REGISTRY_READER)
+@predicate(*_READER_SOURCE_FIELDS)
 def reads_skills(profile: Any, scope: str) -> Result:
     if _reader_sources(profile, scope, _SKILL_KINDS):
         return _OK
     return _na(f"the reader record documents no skills source at {scope} scope")
 
 
-@predicate(REGISTRY_READER)
+@predicate(*_READER_SOURCE_FIELDS)
 def reads_config(profile: Any, scope: str) -> Result:
     if _reader_sources(profile, scope, _CONFIG_KINDS):
         return _OK
     return _na(f"the reader record documents no settings or MCP file at {scope} scope")
 
 
-@predicate(REGISTRY_READER)
+@predicate(
+    REGISTRY_READER, "reader.unobservable", "reader.unobservable.channel", "reader.unobservable.os"
+)
 def has_unobservable(profile: Any, scope: str) -> Result:
     return _OK if _reader_record(profile).unobservable else _na("no unobservable channel")
 
 
-@predicate(REGISTRY_READER)
+@predicate(
+    REGISTRY_READER,
+    "reader.order_rules",
+    "reader.order_rules.kind",
+    "reader.order_rules.rule",
+    "reader.order_rules.ranking",
+    "reader.order_rules.ties",
+)
 def orders_skills(profile: Any, scope: str) -> Result:
     if any(rule.kind in _ORDER_SKILL_KINDS for rule in _reader_record(profile).order_rules):
         return _OK
     return _na("the reader record documents no skills ORDER rule")
 
 
-@predicate(REGISTRY_READER, *_PRIMITIVE_FIELDS)
+@predicate(
+    REGISTRY_READER,
+    "reader.sources",
+    "reader.sources.scope",
+    "reader.never_scan",
+    "reader.is_harness",
+    *_PRIMITIVE_FIELDS,
+)
 def undocumented_reader(profile: Any, scope: str) -> Result:
     if any(source.scope == scope for source in _reader_record(profile).sources):
         return _na(f"the reader record documents a source at {scope} scope")
@@ -1088,3 +1129,43 @@ LIST_PROMISES: tuple[Promise, ...] = (
 )
 
 PROMISES = PROMISES + LIST_PROMISES
+
+
+_READER_CLASSES: Mapping[str, str] = {
+    "reader": "ReaderRecord",
+    "reader.sources": "ReaderSource",
+    "reader.order_rules": "OrderRule",
+    "reader.unobservable": "Unobservable",
+}
+
+
+def reader_fields() -> frozenset[str]:
+    """Every reader-record field, prefixed like the record path a predicate reads."""
+    from apm_cli.lens.readers import records
+
+    return frozenset(
+        f"{prefix}.{field.name}"
+        for prefix, name in _READER_CLASSES.items()
+        for field in dataclasses.fields(getattr(records, name))
+    )
+
+
+_registry_profile_fields = profile_fields
+
+
+def profile_fields(registry: Mapping[str, Any] | None = None) -> frozenset[str]:
+    """Every TargetProfile and capability field, plus every reader-record field."""
+    return _registry_profile_fields(registry) | reader_fields()
+
+
+IRRELEVANT_FIELDS = {
+    **IRRELEVANT_FIELDS,
+    "reader.target": "identity: the registry key the record joins on",
+    "reader.doc_checked": "citation date",
+    "reader.sources.doc_url": "citation",
+    "reader.sources.doc_checked": "citation date",
+    "reader.order_rules.doc_url": "citation (rule_url in the JSON)",
+    "reader.order_rules.doc_checked": "citation date",
+    "reader.order_rules.text": "display: the rule sentence in -v",
+    "reader.unobservable.doc_url": "citation (doc_url in the JSON)",
+}
