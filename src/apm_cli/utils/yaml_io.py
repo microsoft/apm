@@ -391,6 +391,11 @@ def load_yaml(path: str | Path) -> dict[str, Any] | None:
     the bomb -- and a huge-int / deep-nest scalar -- fails closed as a
     ``yaml.YAMLError`` (see ``_bounded_load``) instead of hanging or escaping.
     """
+    from .sealed_files import sealed
+
+    verified = sealed(path)  # a sealed image's verified bytes, never the file (#5838)
+    if verified is not None:
+        return _bounded_load(verified.decode("utf-8"))
     with open(path, encoding="utf-8") as fh:
         return _bounded_load(fh)
 
@@ -567,7 +572,13 @@ def load_yaml_roundtrip(path: str | Path) -> Any:
     round-trip mode so callers can mutate the returned object and write it back
     without stripping comments.
     """
-    return load_yaml_roundtrip_str(Path(path).read_text(encoding="utf-8"))
+    from .sealed_files import sealed
+
+    verified = sealed(path)  # a sealed image's verified bytes, never the file (#5838)
+    text = verified.decode("utf-8") if verified is not None else None
+    return load_yaml_roundtrip_str(
+        text if text is not None else Path(path).read_text(encoding="utf-8")
+    )
 
 
 def load_yaml_roundtrip_str(text: str) -> Any:
