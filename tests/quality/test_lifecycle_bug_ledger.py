@@ -32,6 +32,10 @@ def _load_ledger() -> dict[str, object]:
     return payload
 
 
+def _cites_issue(source: object) -> bool:
+    return isinstance(source, str) and source.startswith("#") and source[1:].isdigit()
+
+
 def _defined_test_names(path: Path) -> set[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     names: set[str] = set()
@@ -79,7 +83,12 @@ def test_lifecycle_bug_ledger_has_valid_taxonomy_and_unique_references() -> None
         assert row["regression_tests"]
         referenced_properties.update(row["properties"])
 
-    assert referenced_properties == set(property_ids)
+    # A forward law is published before any escaped bug: it cites the issue that
+    # states it and drops the field once a bug row references it.
+    forward = {row["id"]: row["forward"] for row in property_rows if "forward" in row}
+    assert all(_cites_issue(source) for source in forward.values()), forward
+    assert not referenced_properties & set(forward), sorted(referenced_properties & set(forward))
+    assert referenced_properties == set(property_ids) - set(forward)
     gap_ids = [gap["id"] for gap in known_gaps]
     assert gap_ids
     assert len(gap_ids) == len(set(gap_ids))
@@ -109,3 +118,8 @@ def test_lifecycle_bug_ledger_regression_nodeids_exist() -> None:
         path = _REPOSITORY_ROOT / path_text
         assert path.is_file()
         assert test_name in _defined_test_names(path)
+
+
+def test_a_forward_law_must_cite_an_issue() -> None:
+    assert _cites_issue("#5745")
+    assert not any(map(_cites_issue, ("5745", "#", "#57a", "", None)))

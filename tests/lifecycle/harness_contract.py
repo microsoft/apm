@@ -100,15 +100,24 @@ def _mcp_adapter(profile: Any) -> Any:
 
 
 def _native_plugin_harness(profile: Any) -> bool:
+    return bool(profile.native_plugin_settings)
+
+
+def _native_plugin_owner_agrees(profile: Any) -> bool:
     from apm_cli.native_plugins.scopes import HARNESSES
 
-    return profile.capability.name in HARNESSES
+    return (profile.capability.name in HARNESSES) == _native_plugin_harness(profile)
 
 
 def _agent_plugin_host(profile: Any) -> bool:
+    return bool(profile.hosts_agent_plugins)
+
+
+def _agent_plugin_owner_agrees(profile: Any) -> bool:
     from apm_cli.copilot_plugins.capability import resolve_native_registration_capability
 
-    return resolve_native_registration_capability((profile.capability.name,)).supported
+    admitted = resolve_native_registration_capability((profile.capability.name,)).supported
+    return admitted == _agent_plugin_host(profile)
 
 
 def _pack_format(profile: Any) -> bool:
@@ -172,11 +181,15 @@ def any_command_primitive(profile: Any, scope: str) -> Result:
     return _na("primitives lacks commands and prompts")
 
 
-@predicate("detect_by_dir", "auto_create")
+@predicate("detect_by_dir", "auto_create", "capability.detection")
 def detected_by_root(profile: Any, scope: str) -> Result:
     if scope != PROJECT:
         return _na("detection is project-scope")
-    return _OK if profile.detect_by_dir else _na("detect_by_dir is False")
+    detection = profile.capability.detection
+    signals = bool(detection and detection.detection_signals)
+    if signals != bool(profile.detect_by_dir):
+        return (Verdict.UNKNOWN, "detect_by_dir and capability.detection signals disagree")
+    return _OK if signals else _na("no detection signal (capability.detection)")
 
 
 @predicate("capability.in_all")
@@ -237,11 +250,16 @@ def governed_root(profile: Any, scope: str) -> Result:
     return _OK if profile.primitives and profile.root_dir.startswith(".") else _na("no static root")
 
 
-@predicate("pack_prefixes")
+@predicate("pack_prefixes", "pack_cross_map")
 def packs(profile: Any, scope: str) -> Result:
     if scope != PROJECT:
         return _na("pack is project-scope")
-    return _OK if profile.pack_prefixes else _na("pack_prefixes is empty")
+    if not profile.pack_prefixes:
+        mapped = "maps foreign bundle paths only" if profile.pack_cross_map else "no pack_cross_map"
+        return _na(f"pack_prefixes is empty; {mapped}")
+    if not profile.pack_cross_map:
+        return (Verdict.UNKNOWN, "pack_prefixes without a pack_cross_map")
+    return _OK
 
 
 @predicate("user_supported")
@@ -288,24 +306,28 @@ def trust_hint(profile: Any, scope: str) -> Result:
     return _OK if getattr(profile, "trust_hint", None) else _na("trust_hint is unset")
 
 
-@predicate(REGISTRY_NATIVE_PLUGIN_HARNESS)
+@predicate("native_plugin_settings", REGISTRY_NATIVE_PLUGIN_HARNESS)
 def native_plugin_harness(profile: Any, scope: str) -> Result:
-    return _OK if _native_plugin_harness(profile) else _na("not a native plugin harness")
+    if not _native_plugin_owner_agrees(profile):
+        return (Verdict.UNKNOWN, "native_plugin_settings and the native plugin owner disagree")
+    return _OK if _native_plugin_harness(profile) else _na("native_plugin_settings is unset")
 
 
-@predicate(REGISTRY_AGENT_PLUGIN_HOST)
+@predicate("hosts_agent_plugins", REGISTRY_AGENT_PLUGIN_HOST)
 def agent_plugin_host(profile: Any, scope: str) -> Result:
-    return _OK if _agent_plugin_host(profile) else _na("not an Agent Plugins host")
+    if not _agent_plugin_owner_agrees(profile):
+        return (Verdict.UNKNOWN, "hosts_agent_plugins and the admission owner disagree")
+    return _OK if _agent_plugin_host(profile) else _na("hosts_agent_plugins is False")
 
 
-@predicate(REGISTRY_AGENT_PLUGIN_HOST, *_PRIMITIVE_FIELDS)
+@predicate("hosts_agent_plugins", REGISTRY_AGENT_PLUGIN_HOST, *_PRIMITIVE_FIELDS)
 def agent_plugin_refused(profile: Any, scope: str) -> Result:
     if _agent_plugin_host(profile):
         return _na("an Agent Plugins host")
     return any_primitive(profile, scope)
 
 
-@predicate(REGISTRY_NATIVE_PLUGIN_HARNESS, *_PRIMITIVE_FIELDS)
+@predicate("native_plugin_settings", REGISTRY_NATIVE_PLUGIN_HARNESS, *_PRIMITIVE_FIELDS)
 def split_plugin(profile: Any, scope: str) -> Result:
     if scope == PROJECT and _native_plugin_harness(profile):
         return _na("a native plugin harness at project scope")
@@ -320,7 +342,7 @@ def _shares_root_with_a_native_harness(profile: Any, registry: Mapping[str, Any]
     )
 
 
-@predicate(REGISTRY_NATIVE_PLUGIN_HARNESS, *_PRIMITIVE_FIELDS)
+@predicate("native_plugin_settings", REGISTRY_NATIVE_PLUGIN_HARNESS, *_PRIMITIVE_FIELDS)
 def split_overlap(profile: Any, scope: str) -> Result:
     if scope != PROJECT or _native_plugin_harness(profile):
         return _na("not a split target at project scope")
@@ -331,7 +353,12 @@ def split_overlap(profile: Any, scope: str) -> Result:
     return _na("its skills root is not shared with a native plugin harness")
 
 
-@predicate(REGISTRY_AGENT_PLUGIN_HOST, REGISTRY_NATIVE_PLUGIN_HARNESS)
+@predicate(
+    "hosts_agent_plugins",
+    "native_plugin_settings",
+    REGISTRY_AGENT_PLUGIN_HOST,
+    REGISTRY_NATIVE_PLUGIN_HARNESS,
+)
 def plugin_route(profile: Any, scope: str) -> Result:
     if _agent_plugin_host(profile) or _native_plugin_harness(profile):
         return _OK
@@ -838,3 +865,226 @@ def exemption_allowed(promise_id: str, baseline: Iterable[str], cells: Iterable[
     prefix = f"{promise_id}|"
     own = {cell for cell in cells if cell.startswith(prefix)}
     return bool(own) and own <= set(baseline)
+
+
+# -- apm list (HC-LIST-*, #5754) ------------------------------------------------
+#
+# One appended block: the per-harness promises of ``apm list`` (test plan
+# ``list-test-plan.md`` section 1.2, QL-signed with C1-C6). Every id stays
+# ``pending-witness`` until its witness in
+# ``tests/lifecycle/scenarios/test_list_conformance.py`` lands with a red at the
+# parent and a red under its mutation in ``tests/lifecycle/mutations/list.yaml``.
+# Reader promises read the per-harness reader record (#3616), keyed like
+# ``KNOWN_TARGETS``; a target without a record is UNKNOWN, never skipped.
+
+REGISTRY_READER = "registry:reader-record"
+_LIST_DOC = f"{_CLI}/list.md"
+_LIST_REPORT = "#5745 design report"
+
+
+def _reader_record(profile: Any) -> Any:
+    from apm_cli.lens.readers.records import READERS
+
+    record = READERS.get(profile.capability.name)
+    if record is None:
+        raise LookupError("no reader record for the target")
+    return record
+
+
+def _reader_sources(profile: Any, scope: str, kinds: frozenset[str]) -> tuple[Any, ...]:
+    return tuple(
+        source
+        for source in _reader_record(profile).sources
+        if source.scope == scope and source.kind in kinds
+    )
+
+
+_SKILL_KINDS = frozenset({"skills"})
+_CONFIG_KINDS = frozenset({"settings", "mcp"})
+# Order rules name the item kind (singular), sources the directory kind.
+_ORDER_SKILL_KINDS = frozenset({"skill"})
+
+
+@predicate(REGISTRY_READER)
+def reads_skills(profile: Any, scope: str) -> Result:
+    if _reader_sources(profile, scope, _SKILL_KINDS):
+        return _OK
+    return _na(f"the reader record documents no skills source at {scope} scope")
+
+
+@predicate(REGISTRY_READER)
+def reads_config(profile: Any, scope: str) -> Result:
+    if _reader_sources(profile, scope, _CONFIG_KINDS):
+        return _OK
+    return _na(f"the reader record documents no settings or MCP file at {scope} scope")
+
+
+@predicate(REGISTRY_READER)
+def has_unobservable(profile: Any, scope: str) -> Result:
+    return _OK if _reader_record(profile).unobservable else _na("no unobservable channel")
+
+
+@predicate(REGISTRY_READER)
+def orders_skills(profile: Any, scope: str) -> Result:
+    if any(rule.kind in _ORDER_SKILL_KINDS for rule in _reader_record(profile).order_rules):
+        return _OK
+    return _na("the reader record documents no skills ORDER rule")
+
+
+@predicate(REGISTRY_READER, *_PRIMITIVE_FIELDS)
+def undocumented_reader(profile: Any, scope: str) -> Result:
+    if any(source.scope == scope for source in _reader_record(profile).sources):
+        return _na(f"the reader record documents a source at {scope} scope")
+    return any_primitive(profile, scope)
+
+
+LIST_PROMISES: tuple[Promise, ...] = (
+    Promise(
+        "HC-LIST-01",
+        "list",
+        "Every APM-deployed item for the target at the scope is listed once, as apm <package> with state ok, at the paths the ledger recorded.",
+        any_primitive,
+        f"{_LIST_DOC}; {_LIST_REPORT} 3.1, 3.6",
+        "json_equal @apm_locations == ledger records; @items states ok; snapshot delta empty",
+        status=PENDING_WITNESS,
+    ),
+    Promise(
+        "HC-LIST-02",
+        "list",
+        "State follows the edit: an edited recorded file is modified, a deleted one missing, an extra file in an APM folder modified, and move-aside plus install ok again.",
+        any_primitive,
+        f"{_LIST_DOC}; {_LIST_REPORT} 2.3, 3.6",
+        "json_equal @items per transition-table step",
+        status=PENDING_WITNESS,
+    ),
+    Promise(
+        "HC-LIST-03",
+        "list",
+        "Each location names the target among its harnesses iff the target's reader record lists that path; a path shared by several targets is one location.",
+        reads_skills,
+        f"{_LIST_DOC}; {_LIST_REPORT} 3.1, 3.2, 3.7",
+        "json_equal @harnesses == reader-record projection; one location per physical path",
+        status=PENDING_WITNESS,
+    ),
+    Promise(
+        "HC-LIST-03.targets",
+        "list",
+        "Each APM location names the targets the ledger recorded for it, kept separate from its harnesses.",
+        any_primitive,
+        f"{_LIST_DOC}; {_LIST_REPORT} 9.1",
+        "json_equal @targets == ledger targets per path",
+        status=PENDING_WITNESS,
+    ),
+    Promise(
+        "HC-LIST-04",
+        "list",
+        "A skill placed by hand in each documented reader path of the target is listed as unrecorded and found, and never claimed by APM.",
+        reads_skills,
+        f"{_LIST_DOC}; {_LIST_REPORT} 3.2",
+        "json_equal @foreign_locations layer unrecorded, owner none, state found; lock unchanged",
+        status=PENDING_WITNESS,
+    ),
+    Promise(
+        "HC-LIST-05",
+        "list",
+        "A documented settings or MCP file that is absent is coverage absent; a malformed one is unreadable with one [!] line, and every other row is still listed.",
+        reads_config,
+        f"{_LIST_DOC}; {_LIST_REPORT} 3.4",
+        "json_equal @coverage status; rows_equal stderr exact line; other rows equal the control world",
+        status=PENDING_WITNESS,
+    ),
+    Promise(
+        "HC-LIST-06",
+        "list",
+        "An APM-installed MCP server is listed with its path, entry and content_check entry-fingerprint, and no command, argument, env, header or URL-path value appears at any verbosity.",
+        mcp_adapter,
+        f"{_LIST_DOC}; {_LIST_REPORT} 3.6",
+        "json_equal location entry and content_check; canaries absent from stdout, stderr and JSON",
+        status=PENDING_WITNESS,
+    ),
+    Promise(
+        "HC-LIST-07",
+        "list -g",
+        "apm list -g lists the target's user-scope items under its user root, honours the root variable when declared, and shows no project item.",
+        any_primitive,
+        f"{_LIST_DOC}; {_LIST_REPORT} 2.2; HC-USER-01",
+        "json_equal @apm_locations all under the resolved user root; no project path",
+        status=PENDING_WITNESS,
+        scopes=(USER,),
+        scope_source=f"{_LIST_DOC}: -g reads user and system scope only ({_LIST_REPORT} 2.2)",
+    ),
+    Promise(
+        "HC-LIST-08",
+        "list -t",
+        "apm list -t <target> shows exactly the items at locations the target writes or reads, and no other target's root.",
+        any_primitive,
+        f"{_LIST_DOC}; {_LIST_REPORT} 2.1",
+        "json_equal @locations == the target's projection; other roots untouched",
+        status=PENDING_WITNESS,
+    ),
+    Promise(
+        "HC-LIST-09",
+        "list",
+        "The not-visible line and not_visible[] name exactly the reader record's unobservable channels for the detected harnesses on the running OS.",
+        has_unobservable,
+        f"{_LIST_DOC}; {_LIST_REPORT} 3.4",
+        "json_equal @not_visible == registry projection for the OS; rows_equal footer last line exact",
+        status=PENDING_WITNESS,
+    ),
+    Promise(
+        "HC-LIST-10",
+        "list -t",
+        "Under a single -t, same-name copies get ORDER from the target's dated rule; with no rule, a tie or an unreadable tier ORDER is unknown, and order_rank is set only where the rule ranks the copies.",
+        orders_skills,
+        f"{_LIST_DOC}; {_LIST_REPORT} 3.2",
+        "json_equal @order per copy vs the rule fixture",
+        status=PENDING_WITNESS,
+    ),
+    Promise(
+        "HC-LIST-11",
+        "list",
+        "A plugin APM activated natively is listed as a plugin row whose configured state comes from the settings file it names; components are counted only when the plugin root enumerates them.",
+        plugin_route,
+        f"{_LIST_DOC}; {_LIST_REPORT} 3.1",
+        "json_equal configured and evidence_source of the plugin location",
+        status=PENDING_WITNESS,
+    ),
+    Promise(
+        "HC-LIST-12",
+        "list",
+        "Items a personal profile deployed are listed as personal:<name> from the per-checkout receipts, and profiles.yml is never opened by list.",
+        has_primitive("skills"),
+        f"{_LIST_DOC}; {_LIST_REPORT} 3.2; #5745 promises 7-12",
+        "json_equal source profile; audit hook records no open of profiles.yml",
+        status=PENDING_WITNESS,
+    ),
+    Promise(
+        "HC-LIST-13",
+        "list",
+        "On a fresh clone with the lock and ledger committed and no deployed file, every APM item is listed as missing with its recorded targets, and nothing is fetched.",
+        any_primitive,
+        f"{_LIST_DOC}; {_LIST_REPORT} 4 S3",
+        "json_equal @items all missing; zero egress; snapshot delta empty",
+        status=PENDING_WITNESS,
+    ),
+    Promise(
+        "HC-LIST-14",
+        "install, list",
+        "After the target is removed from the project's targets and install runs, list shows no APM location for the target.",
+        any_primitive,
+        f"{_LIST_DOC}; HC-TARGETCHANGE-01",
+        "json_equal @apm_locations has none under the target's roots; other targets unchanged",
+        status=PENDING_WITNESS,
+    ),
+    Promise(
+        "HC-LIST-15",
+        "list",
+        "A target whose reader record documents no source at the scope still has its APM items listed from the ledger with no harness, is named once as not read, and nothing APM did not record is listed from its roots.",
+        undocumented_reader,
+        f"{_LIST_DOC}; {_LIST_REPORT} 3.4, 3.7",
+        "json_equal @apm_locations == ledger; @harnesses empty; rows_equal footer exact Not read clause",
+        status=PENDING_WITNESS,
+    ),
+)
+
+PROMISES = PROMISES + LIST_PROMISES

@@ -32,7 +32,10 @@ import click
 
 from apm_cli.core.deprecations import deprecation_message
 from apm_cli.core.target_catalog import (
+    AUTO_DETECT_ORDER,
+    SIGNAL_SCAN_ORDER,
     TARGET_CAPABILITIES,
+    TARGET_DISPLAY_ORDER,
     TargetCapability,
     accepted_target_values,
     canonical_target_token,
@@ -67,28 +70,9 @@ def agents_alias_was_detected() -> bool:
     return _agents_alias_detected
 
 
-# Valid target values (internal canonical form)
-TargetType = Literal[
-    "agent-skills",
-    "antigravity",
-    "claude",
-    "codex",
-    "copilot-app",
-    "copilot-cowork",
-    "cursor",
-    "gemini",
-    "grok-bot",
-    "grok-build",
-    "grok-cloud",
-    "hermes",
-    "kiro",
-    "openclaw",
-    "opencode",
-    "vscode",
-    "windsurf",
-    "all",
-    "minimal",
-]
+# Target values (internal canonical form). The catalog validates them at its
+# boundary (``parse_target_field`` / ``TargetParamType``); this alias is advisory.
+TargetType = str
 
 # Compiler families used inside a multi-target frozenset. Narrower than
 # TargetType because the families are produced by _resolve_compile_target()
@@ -113,26 +97,8 @@ CompileTargetType = Union[TargetType, frozenset[CompileFamily]]  # noqa: UP007
 # instead of substring matching.
 REASON_NO_TARGET_FOLDER = "no target folder found"
 
-# User-facing target values (includes aliases accepted by CLI)
-UserTargetType = Literal[
-    "agent-skills",
-    "agents",
-    "antigravity",
-    "claude",
-    "codex",
-    "copilot",
-    "cursor",
-    "gemini",
-    "grok-bot",
-    "grok-build",
-    "hermes",
-    "kiro",
-    "opencode",
-    "vscode",
-    "windsurf",
-    "all",
-    "minimal",
-]
+# User-facing target values (includes aliases accepted by CLI).
+UserTargetType = str
 
 
 def _declared_target(value: str | None) -> TargetType | None:
@@ -156,7 +122,7 @@ def _declared_target(value: str | None) -> TargetType | None:
     return capability.name  # type: ignore[return-value]
 
 
-def detect_target(  # noqa: PLR0911
+def detect_target(
     project_root: Path,
     explicit_target: str | None = None,
     config_target: str | None = None,
@@ -184,57 +150,40 @@ def detect_target(  # noqa: PLR0911
         return declared, "apm.yml target"
 
     # Priority 3: Auto-detect from existing folders
-    github_exists = (project_root / ".github").exists()
-    claude_exists = (project_root / ".claude").exists()
-    cursor_exists = (project_root / ".cursor").is_dir()
-    opencode_exists = (project_root / ".opencode").is_dir()
-    codex_exists = (project_root / ".codex").is_dir()
-    gemini_exists = (project_root / ".gemini").is_dir()
-    windsurf_exists = (project_root / ".windsurf").is_dir()
-    kiro_exists = (project_root / ".kiro").is_dir()
-    grok_exists = (project_root / ".grok").is_dir()
-    detected = []
-    if github_exists:
-        detected.append(".github/")
-    if claude_exists:
-        detected.append(".claude/")
-    if cursor_exists:
-        detected.append(".cursor/")
-    if opencode_exists:
-        detected.append(".opencode/")
-    if codex_exists:
-        detected.append(".codex/")
-    if gemini_exists:
-        detected.append(".gemini/")
-    if windsurf_exists:
-        detected.append(".windsurf/")
-    if kiro_exists:
-        detected.append(".kiro/")
-    if grok_exists:
-        detected.append(".grok/")
-
+    detected = [
+        (capability, f"{path}/")
+        for capability, (check, path) in _auto_detect_roots()
+        if (project_root / path).exists() and (check == "exists" or (project_root / path).is_dir())
+    ]
     if len(detected) >= 2:
-        return "all", f"detected {' and '.join(detected)} folders"
-    elif github_exists:
-        return "vscode", "detected .github/ folder"
-    elif claude_exists:
-        return "claude", "detected .claude/ folder"
-    elif cursor_exists:
-        return "cursor", "detected .cursor/ folder"
-    elif opencode_exists:
-        return "opencode", "detected .opencode/ folder"
-    elif codex_exists:
-        return "codex", "detected .codex/ folder"
-    elif gemini_exists:
-        return "gemini", "detected .gemini/ folder"
-    elif windsurf_exists:
-        return "windsurf", "detected .windsurf/ folder"
-    elif kiro_exists:
-        return "kiro", "detected .kiro/ folder"
-    elif grok_exists:
-        return "grok-build", "detected .grok/ folder"
-    else:
-        return "minimal", REASON_NO_TARGET_FOLDER
+        return "all", f"detected {' and '.join(folder for _, folder in detected)} folders"
+    if detected:
+        capability, folder = detected[0]
+        return _compile_value(capability), f"detected {folder} folder"
+    return "minimal", REASON_NO_TARGET_FOLDER
+
+
+def _compile_value(capability: TargetCapability) -> str:
+    """Internal target value of *capability*: Copilot's compile family is ``vscode``."""
+    return "vscode" if capability.compile_family == "vscode" else capability.name
+
+
+def _auto_detect_roots() -> list[tuple[TargetCapability, tuple[str, str]]]:
+    """Detection roots in their user-visible order (catalog data)."""
+    capabilities = (TARGET_CAPABILITIES[name] for name in AUTO_DETECT_ORDER)
+    return [(cap, cap.detection.detect_root) for cap in capabilities if cap.detection.detect_root]
+
+
+# Every target with root-context output reads AGENTS.md (GEMINI.md and
+# CLAUDE.md import it), plus the "all" and "minimal" pseudo-targets.
+_AGENTS_MD_TARGETS = frozenset(
+    {
+        _compile_value(capability)
+        for capability in TARGET_CAPABILITIES.values()
+        if capability.compile_family is not None and not capability.mcp_only
+    }
+    | {"all", "minimal"}
+)
 
 
 def should_compile_agents_md(target: CompileTargetType) -> bool:
@@ -254,21 +203,7 @@ def should_compile_agents_md(target: CompileTargetType) -> bool:
     """
     if isinstance(target, frozenset):
         return bool(target & {"agents", "gemini", "claude"})
-    return target in (
-        "vscode",
-        "claude",
-        "cursor",
-        "opencode",
-        "codex",
-        "gemini",
-        "antigravity",
-        "grok-build",
-        "windsurf",
-        "kiro",
-        "hermes",
-        "all",
-        "minimal",
-    )
+    return target in _AGENTS_MD_TARGETS
 
 
 def target_without_compile_output(target: CompileTargetType | None) -> TargetCapability | None:
@@ -407,27 +342,20 @@ def get_target_description(target: UserTargetType) -> str:
     Returns:
         str: Description of output files
     """
-    # Normalize aliases to internal value for lookup
-    normalized = "vscode" if target in ("copilot", "agents") else target
-    descriptions = {
-        "agent-skills": ".agents/skills/ only (cross-client shared skills -- no agents, hooks, or commands)",
-        "antigravity": "AGENTS.md + .agents/rules/ + .agents/skills/ + .agents/hooks.json + .agents/mcp_config.json (explicit --target only)",
-        "claude": "AGENTS.md + CLAUDE.md + .claude/commands/ + .claude/agents/ + .claude/skills/",
-        "codex": "AGENTS.md + .agents/skills/ + .codex/agents/ + .codex/hooks.json",
-        "cursor": ".cursor/agents/ + .agents/skills/ + .cursor/rules/",
-        "gemini": "GEMINI.md + .gemini/commands/ + .agents/skills/ + .gemini/settings.json (MCP/hooks)",
-        "grok-bot": "agent-data/workflows/ (project) or ~/agent-data/workflows/ (--global) -- skills only, explicit --target only",
-        "grok-build": "AGENTS.md + .grok/rules/ + .grok/agents/ + .grok/commands/ + .grok/skills/",
-        "hermes": "AGENTS.md + .agents/skills/ (project) or $HERMES_HOME/skills/ + $HERMES_HOME/config.yaml MCP (explicit --target only)",
-        "kiro": "AGENTS.md + .kiro/steering/ + .kiro/skills/ + .kiro/hooks/ + .kiro/settings/mcp.json",
-        "openclaw": ".agents/skills/ (project) or ~/.openclaw/skills/ (--global) -- experimental",
-        "opencode": "AGENTS.md + .opencode/agents/ + .opencode/commands/ + .agents/skills/",
-        "vscode": "AGENTS.md + .github/copilot-instructions.md + .github/prompts/ + .github/agents/",
-        "windsurf": "AGENTS.md + .windsurf/rules/ + .agents/skills/ + .windsurf/workflows/ + .windsurf/hooks.json",
-        "all": "AGENTS.md + CLAUDE.md + GEMINI.md + .github/copilot-instructions.md + .github/ + .claude/ + .cursor/ + .opencode/ + .codex/ + .gemini/ + .windsurf/ + .kiro/ + .agents/",
-        "minimal": "AGENTS.md only (create .github/, .claude/, or .gemini/ for full integration)",
-    }
-    return descriptions.get(normalized, "unknown target")
+    if target == "all":
+        roots = " + ".join(f"{path}/" for _, (_, path) in _auto_detect_roots())
+        return (
+            "AGENTS.md + CLAUDE.md + GEMINI.md + .github/copilot-instructions.md + "
+            f"{roots} + .agents/"
+        )
+    if target == "minimal":
+        return "AGENTS.md only (create .github/, .claude/, or .gemini/ for full integration)"
+    name = "copilot" if target == "vscode" else target
+    try:
+        detection = get_target_capability(name).detection
+    except KeyError:
+        detection = None
+    return detection.outputs_summary if detection is not None else "unknown target"
 
 
 # ---------------------------------------------------------------------------
@@ -1140,70 +1068,27 @@ def resolve_manifest_target_decision(
     )
 
 
-# Detection signal whitelist.
+# Detection signal whitelist, derived from the catalog.
 # (target, check_type, path)
 # check_type: 'dir' = is_dir(), 'file' = is_file()
 SIGNAL_WHITELIST: list[tuple[str, str, str]] = [
-    ("claude", "dir", ".claude"),
-    ("claude", "file", "CLAUDE.md"),
-    ("cursor", "dir", ".cursor"),
-    ("cursor", "file", ".cursorrules"),  # legacy; .cursor/ is canonical
-    ("copilot", "file", ".github/copilot-instructions.md"),
-    # Copilot CLI still reads a user's MCP file under .github/, so it stays a
-    # copilot signal although APM now writes .mcp.json (#3866). The root
-    # .mcp.json is not a signal: Claude Code reads it too.
-    ("copilot", "file", ".github/mcp.json"),  # architecture-authority-exempt: detection signal
-    ("copilot", "dir", ".github/instructions"),
-    ("copilot", "dir", ".github/agents"),
-    ("copilot", "dir", ".github/prompts"),
-    ("copilot", "dir", ".github/hooks"),
-    ("codex", "dir", ".codex"),
-    ("gemini", "dir", ".gemini"),
-    ("gemini", "file", "GEMINI.md"),
-    ("grok-build", "dir", ".grok"),
-    ("opencode", "dir", ".opencode"),
-    ("windsurf", "dir", ".windsurf"),
-    ("kiro", "dir", ".kiro"),
+    (name, kind, path)
+    for name in SIGNAL_SCAN_ORDER
+    for kind, path in TARGET_CAPABILITIES[name].detection.detection_signals
 ]
 
 # Ordered list of targets for display (excludes agent-skills meta-target).
-CANONICAL_TARGETS_ORDERED: list[str] = [
-    "claude",
-    "copilot",
-    "cursor",
-    "codex",
-    "gemini",
-    "grok-build",
-    "opencode",
-    "windsurf",
-    "kiro",
-]
+CANONICAL_TARGETS_ORDERED: list[str] = list(TARGET_DISPLAY_ORDER)
 
 # Canonical deploy directories for each target.
 CANONICAL_DEPLOY_DIRS: dict[str, str] = {
-    "claude": ".claude/",
-    "copilot": ".github/",
-    "cursor": ".cursor/",
-    "codex": ".codex/",
-    "gemini": ".gemini/",
-    "grok-build": ".grok/",
-    "opencode": ".opencode/",
-    "windsurf": ".windsurf/",
-    "kiro": ".kiro/",
+    name: f"{TARGET_CAPABILITIES[name].detection.detect_root[1]}/" for name in TARGET_DISPLAY_ORDER
 }
 
 # The primary (lowest-friction) signal for each target, used in
 # "needs <path>" display for inactive targets.
 CANONICAL_SIGNAL: dict[str, str] = {
-    "claude": "CLAUDE.md",
-    "copilot": ".github/copilot-instructions.md",
-    "cursor": ".cursor/",
-    "codex": ".codex/",
-    "gemini": "GEMINI.md",
-    "grok-build": ".grok/",
-    "opencode": ".opencode/",
-    "windsurf": ".windsurf/",
-    "kiro": ".kiro/",
+    name: TARGET_CAPABILITIES[name].detection.display_signal for name in TARGET_DISPLAY_ORDER
 }
 
 
