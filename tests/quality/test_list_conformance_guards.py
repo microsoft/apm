@@ -39,6 +39,8 @@ pytestmark = [
 
 _ROOT = Path(__file__).resolve().parents[2]
 _WITNESS_MODULE = "tests/lifecycle/scenarios/test_list_conformance.py"
+# Every module that holds HC-LIST witnesses (the reader promises live in the second).
+_WITNESS_MODULES = (_WITNESS_MODULE, "tests/lifecycle/scenarios/test_list_readers_conformance.py")
 _MUTATIONS = _ROOT / "tests/lifecycle/mutations/list.yaml"
 _FIXTURES = _ROOT / "tests/lifecycle/list_contract/fixtures"
 _BOUND_MARKERS = ("HC-LIST-", "P-LAW-list.")
@@ -163,7 +165,17 @@ def test_the_static_guard_allows_absence_and_exact_line_checks(allowed: str) -> 
     assert oracle_violations(allowed, "ok.py") == []
 
 
-@pytest.mark.parametrize("module", ["tests/lifecycle/list_oracle.py", _WITNESS_MODULE])
+@pytest.mark.parametrize(
+    "module",
+    [
+        "tests/lifecycle/list_oracle.py",
+        "tests/lifecycle/scenarios/_list_kit.py",
+        "tests/lifecycle/scenarios/test_list_laws.py",
+        "tests/lifecycle/scenarios/test_list_readers_conformance.py",
+        "tests/lifecycle/machines/_list_observation.py",
+        _WITNESS_MODULE,
+    ],
+)
 def test_list_code_names_no_harness(module: str) -> None:
     tree = ast.parse((_ROOT / module).read_text(encoding="utf-8"))
     literals = _harness_literals()
@@ -254,22 +266,23 @@ def test_a_cloned_target_gets_every_list_cell_from_data() -> None:
 _COLLECT = _REGISTER_CLONE + textwrap.dedent(
     """
     import pytest
-    module = sys.argv[3]
     sys.exit(pytest.main(["--collect-only", "-q", "-p", "no:cacheprovider", "-p", "no:xdist",
-                          "-p", "no:randomly", module]))
+                          "-p", "no:randomly", *sys.argv[3:]]))
     """
 )
 
 
 def _witness_functions() -> dict[str, str]:
-    """HC-LIST promise id -> its witness function in the witness module."""
-    tree = ast.parse((_ROOT / _WITNESS_MODULE).read_text(encoding="utf-8"))
-    names = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
+    """HC-LIST promise id -> ``<module>::<witness function>`` across the witness modules."""
     out = {}
-    for item in contract.LIST_PROMISES:
-        function = "test_" + item.id.lower().replace("-", "_").replace(".", "_")
-        if function in names:
-            out[item.id] = function
+    for module in _WITNESS_MODULES:
+        tree = ast.parse((_ROOT / module).read_text(encoding="utf-8"))
+        names = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
+        for item in contract.LIST_PROMISES:
+            function = "test_" + item.id.lower().replace("-", "_").replace(".", "_")
+            if function in names:
+                assert item.id not in out, f"{item.id} has witnesses in two modules"
+                out[item.id] = f"{module}::{function}"
     return out
 
 
@@ -284,13 +297,13 @@ def test_a_cloned_target_parametrizes_every_list_witness() -> None:
     source = sorted(KNOWN_TARGETS)[0]
     clone = f"{source}-clone"
     env = {**os.environ, "HC_DISCOVER": "1"}
-    collected = _child(_COLLECT, source, clone, _WITNESS_MODULE, env=env)
+    collected = _child(_COLLECT, source, clone, *_WITNESS_MODULES, env=env)
     assert collected.returncode == 0, collected.stdout[-2000:] + collected.stderr[-2000:]
     nodes = {line.strip() for line in collected.stdout.splitlines()}
     witnessed = _witness_functions()
     assert witnessed, "precondition: at least one LIST witness"
     expected = {
-        f"{_WITNESS_MODULE}::{witnessed[item.id]}[{clone}-{scope}]"
+        f"{witnessed[item.id]}[{clone}-{scope}]"
         for item in contract.LIST_PROMISES
         if item.id in witnessed
         for scope in item.scopes

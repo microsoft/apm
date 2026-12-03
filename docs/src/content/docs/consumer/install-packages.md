@@ -143,7 +143,7 @@ apm deps why github/awesome-copilot/skills/review-and-refactor
 
 The sample pulls this skill without a tag, so APM shows no version
 (`@unknown`); the lockfile still pins its commit. `apm deps list` lists installed
-packages and `apm deps tree` shows the graph (`apm list` lists scripts).
+packages and `apm deps tree` shows the graph (`apm run --list` lists scripts).
 
 MCP servers that come from a transitive package are held back until you
 approve them: see [Approve hooks and MCP servers](../approve-executables/).
