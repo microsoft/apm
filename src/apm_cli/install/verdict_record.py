@@ -17,6 +17,7 @@ Imports stay light on purpose: the hit runs before the CLI is imported.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import hmac
 import json
@@ -24,6 +25,7 @@ import os
 import re
 import stat
 import sys
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -597,7 +599,23 @@ def _policy_identity(root: Path) -> Any:
         return _extract_org_host_port_from_git_remote(root)
 
 
+_IDENTITY_LOCK = threading.Lock()  # the resolve pool waits for one tree walk
+
+
 def _build_identity() -> bytes:
+    """:func:`_compute_build_identity`, computed once per process (#5838)."""
+    frozen = getattr(sys, "frozen", False)
+    with _IDENTITY_LOCK:
+        return _identity_of(sys.executable if frozen else sys.modules["apm_cli"].__file__ or "")
+
+
+_identity_of = functools.cache(lambda _key: _compute_build_identity())  # key -> identity
+
+
+reset_build_identity = _identity_of.cache_clear  # for tests that edit the APM tree in-process
+
+
+def _compute_build_identity() -> bytes:
     """The running APM implementation (W3d A3): changes with any APM code change.
 
     A frozen binary's own stat; an installed (non-editable) distribution's RECORD,

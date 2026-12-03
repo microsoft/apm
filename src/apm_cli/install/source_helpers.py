@@ -241,10 +241,11 @@ def materialized_manifest_snapshot(
 
     from apm_cli.core.remediation import MATERIALIZED_MANIFEST_INVALID
     from apm_cli.install.errors import DirectDependencyError
-    from apm_cli.utils.yaml_io import load_yaml
+    from apm_cli.models.manifest_io import load_manifest
 
     try:
-        data = load_yaml(manifest)
+        # Through read_manifest_text, so a sealed image's verified bytes are used (#5838).
+        data = load_manifest(manifest)
         if not isinstance(data, dict):
             raise ValueError("apm.yml must contain a YAML object")
         snapshot = APMPackage.from_mapping(

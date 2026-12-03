@@ -711,11 +711,14 @@ def _remove_dropped_package_dirs(ctx: InstallContext, decision) -> None:
 
     apm_modules_dir = ctx.apm_modules_dir
     deleted: list[Path] = []
+    from apm_cli.install.local_plugin_image import forget_normalized_image
+
     for relative in decision.removed_paths:
         package_dir = apm_modules_dir / relative
         if not package_dir.is_dir():
             continue
         try:
+            forget_normalized_image(package_dir)  # its re-pass stamp (#5838)
             safe_rmtree(package_dir, apm_modules_dir)
         except (OSError, PathTraversalError) as exc:
             ctx.diagnostics.warn(

@@ -14,6 +14,8 @@ run did not produce, takes the full copy-and-validate path.
 
 from __future__ import annotations
 
+import functools
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -64,6 +66,8 @@ def record_resolved_local_plugin(
         ctx.resolved_local_plugins[dep_key] = ResolvedLocalPlugin(
             digests, files, destination.resolve(), staged_name
         )
+        # This build normalizes the image next; the stamp lets a re-pass reuse it.
+        stamp_normalized_image(destination)
         if ctx.update_refs:
             ctx.local_copy_digests[dep_key] = digests
     record_local_copy_digests(ctx, dep_key, image)
@@ -146,3 +150,368 @@ def reuse_resolved_local_plugin(
         return None
     package = APMPackage.from_apm_yml(apm_yml, source_path=source_path)
     return record.digests, package, PackageType.MARKETPLACE_PLUGIN
+
+
+# -- Re-pass of an unchanged local plugin (#5838 slice 8) ----------------------
+#
+# At ``-g`` the image in ``apm_modules``, the lock and the receipts are all
+# writable by anyone who can write HOME, so the only trust anchors are the local
+# source and a fresh in-memory synthesis by the running build. An image is
+# reused only when it equals exactly what normalizing the source would write.
+
+_STAMP_DIR = "normalized-images"
+_STAMP_MAX = 512
+_SKILL_SOURCES = ".apm/.plugin-skill-sources.json"
+# Normalization maps these too; a plugin carrying any of them takes the full path.
+_OTHER_COMPONENTS = frozenset(
+    {"agents", "commands", "hooks", ".mcp.json", ".lsp.json", "settings.json"}
+)
+_COMPONENT_KEYS = frozenset({"agents", "skills", "commands", "hooks", "mcpServers", "lspServers"})
+
+# Why a re-pass could not reuse an image: only IMAGE_DIFFERS is reported.
+SOURCE_CHANGED = "source-changed"
+STALE_BUILD = "stale-build"
+NOT_ELIGIBLE = "not-eligible"
+IMAGE_DIFFERS = "image-differs"
+
+
+@dataclass(frozen=True)
+class SealedLocalPlugin:
+    """An image that equals the normalization of its unchanged source.
+
+    ``members`` maps every deployable ``.apm/`` file to the sha256 of the bytes
+    the verifier read, so integrate can bind what it deploys to what was checked.
+    """
+
+    digests: Any
+    files: frozenset[str]
+    members: dict[str, str]
+    manifest: bytes
+    receipt: bytes
+
+
+_STAMP_LOCK = threading.Lock()  # the resolve pool waits for one fingerprint
+
+
+def build_stamp() -> bytes:
+    """The running build as stamp bytes: a freshness hint, never trust (#5838).
+
+    Computed once per process. A stale hint only sends a re-pass to the full
+    path; integrity comes from the source digests and the in-memory synthesis.
+    """
+    with _STAMP_LOCK:
+        return _stamp_once()
+
+
+@functools.cache
+def _stamp_once() -> bytes:
+    import hashlib
+
+    return hashlib.sha256(stamp_identity()).hexdigest().encode("ascii") + b"\n"
+
+
+reset_build_stamp = _stamp_once.cache_clear  # for tests that edit the APM tree in-process
+
+
+def stamp_identity() -> bytes:
+    """Which build is running, as cheaply as a hint allows.
+
+    A frozen binary or an installed distribution reuses the verdict identity (one
+    stat, or its RECORD). A source or editable tree is fingerprinted by each
+    file's path, size and mtime: the verdict identity reads every file of the
+    package (~12 MB), which a hint does not need.
+    """
+    import os
+    import sys
+
+    from apm_cli.install import verdict_record
+
+    package = os.path.dirname(os.path.realpath(sys.modules["apm_cli"].__file__ or ""))
+    if getattr(sys, "frozen", False) or verdict_record._installed_record(package) is not None:
+        return verdict_record._build_identity()
+    return _source_fingerprint(package)
+
+
+def _source_fingerprint(package: str) -> bytes:
+    import hashlib
+    import os
+
+    digest = hashlib.sha256()
+    for here, dirs, files in os.walk(package):
+        dirs[:] = sorted(name for name in dirs if name != "__pycache__")
+        for name in sorted(files):
+            path = os.path.join(here, name)
+            try:
+                info = os.lstat(path)
+            except OSError:
+                continue
+            rel = os.path.relpath(path, package)
+            digest.update(
+                f"{rel}\x00{info.st_size}\x00{info.st_mtime_ns}\n".encode(
+                    "utf-8", "surrogateescape"
+                )
+            )
+    return f"source-stat|{package}|{digest.hexdigest()}".encode("utf-8", "surrogateescape")
+
+
+def _regular_files(root: Path) -> dict[str, Path] | None:
+    """Every file under *root* by relative POSIX path, or None on any link or special file."""
+    import os
+    import stat
+
+    files: dict[str, Path] = {}
+    pending = [root]
+    while pending:
+        directory = pending.pop()
+        try:
+            entries = list(os.scandir(directory))
+        except OSError:
+            return None
+        for entry in entries:
+            info = entry.stat(follow_symlinks=False)
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 0:
+                info = os.lstat(entry.path)  # Windows scandir leaves st_nlink at 0
+            if getattr(info, "st_reparse_tag", 0):
+                return None  # a Windows junction or other reparse point
+            if stat.S_ISDIR(info.st_mode):
+                pending.append(Path(entry.path))
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                path = Path(entry.path)
+                files[path.relative_to(root).as_posix()] = path
+            else:
+                return None
+    return files
+
+
+def _sha256(path: Path) -> str:
+    import hashlib
+
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _skills_only(source: Path, plugin_json: Path | None) -> bool:
+    import json
+
+    if any((source / name).exists() for name in _OTHER_COMPONENTS):
+        return False
+    if plugin_json is None:
+        return True
+    try:
+        manifest = json.loads(plugin_json.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(manifest, dict) and not (_COMPONENT_KEYS & manifest.keys())
+
+
+def _stamp_path(image: Path) -> Path | None:
+    """Where the build that normalized *image* is recorded: the APM cache, never the image."""
+    import hashlib
+    import os
+
+    from apm_cli.cache.paths import get_cache_root
+
+    try:
+        root = get_cache_root()
+    except (OSError, ValueError):
+        return None
+    name = hashlib.sha256(os.fsencode(str(image.resolve()))).hexdigest()
+    return root / _STAMP_DIR / f"{name}.build"
+
+
+def _stamp_text(image: Path) -> bytes:
+    import os
+
+    return build_stamp() + os.fsencode(str(image.resolve())) + b"\n"
+
+
+def _stamp(image: Path) -> bytes | None:
+    """The recorded stamp: a regular file, read without following a link, bounded."""
+    import os
+    import stat
+
+    path = _stamp_path(image)
+    if path is None:
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _STAMP_MAX:
+            return None
+        fd = os.open(path, flags)
+        try:
+            return os.read(fd, _STAMP_MAX)
+        finally:
+            os.close(fd)
+    except OSError:
+        return None
+
+
+def _expected_layout(
+    source: Path, plugin_json: Path | None, present: dict[str, Path], raw: frozenset[str]
+) -> tuple[bytes, bytes, dict[str, str]] | None:
+    """The synthesized bytes and member map when the image holds exactly the expected set."""
+    from apm_cli.deps.plugin_parser import expected_skills_only_normalization
+
+    manifest, receipt, skills = expected_skills_only_normalization(source, plugin_json, raw)
+    if set(present) != raw | {"apm.yml", _SKILL_SOURCES, *skills.values()}:
+        return None
+    return manifest, receipt, skills
+
+
+def _matching_members(
+    ctx: Any,
+    source: Path,
+    present: dict[str, Path],
+    layout: tuple[bytes, bytes, dict[str, str]],
+    digests: Any,
+) -> dict[str, str] | None:
+    """The deployable ``.apm/`` members with their hashes, or None if any content differs."""
+    from apm_cli.install.source_helpers import package_digests
+
+    manifest, receipt, skills = layout
+    synthesized = {"apm.yml", _SKILL_SOURCES, *skills.values()}
+    if package_digests(ctx, present["apm.yml"].parent, exclude=synthesized) != digests:
+        return None
+    if (
+        present["apm.yml"].read_bytes() != manifest
+        or present[_SKILL_SOURCES].read_bytes() != receipt
+    ):
+        return None
+    # Every deployable file is bound: the raw payload (proven equal to the source
+    # by the package digest above) and each .apm/skills copy of it.
+    members = {path: _sha256(source / path) for path in set(present) - synthesized}
+    for path, member in skills.items():
+        digest = _sha256(present[member])
+        if digest != members[path]:
+            return None
+        members[member] = digest
+    return members
+
+
+def verify_unchanged_local_plugin(
+    ctx: Any, dep_ref: Any, source: Path, image: Path, modules_root: Path, locked_hash: str
+) -> tuple[SealedLocalPlugin | None, str]:
+    """Return ``(seal, "")`` when *image* is exactly the normalization of *source*.
+
+    Otherwise ``(None, reason)``. The image must be a tree of regular files with
+    no link anywhere (nor in its path below *modules_root*); its raw part must
+    hold exactly the source's payload with the source's bytes; its ``.apm/`` and
+    manifest must hold exactly the synthesized set, ``.apm/skills/**`` byte-equal
+    to ``skills/**``, and the manifest and skill receipt byte-equal to a fresh
+    in-memory synthesis by the running build.
+    """
+    from apm_cli.install.source_helpers import package_digests
+    from apm_cli.integration.skill_layout import linked_below
+    from apm_cli.models.validation import detect_package_type
+    from apm_cli.utils.content_hash import package_payload_paths
+
+    if not source.is_dir() or not _is_plain_legacy_plugin(dep_ref, source):
+        return None, NOT_ELIGIBLE
+    _, plugin_json = detect_package_type(source)
+    if not _skills_only(source, plugin_json):
+        return None, NOT_ELIGIBLE
+    digests = package_digests(ctx, source)
+    if locked_hash not in {digests.legacy, digests.framed}:
+        return None, SOURCE_CHANGED
+    # Structural checks first: a linked, special, hardlinked or extra entry is
+    # tamper whatever the stamp says (reported, never a silent fallback).
+    if linked_below(modules_root, image):
+        return None, IMAGE_DIFFERS
+    present = _regular_files(image)
+    raw = package_payload_paths(source)
+    layout = None if present is None else _expected_layout(source, plugin_json, present, raw)
+    if layout is None:
+        return None, IMAGE_DIFFERS
+    if _stamp(image) != _stamp_text(image):
+        return None, STALE_BUILD
+    members = _matching_members(ctx, source, present, layout, digests)
+    if members is None:
+        return None, IMAGE_DIFFERS
+    return SealedLocalPlugin(digests, frozenset(raw), members, layout[0], layout[1]), ""
+
+
+def reuse_unchanged_local_plugin(
+    ctx: Any, dep_ref: Any, source: Path, install_path: Path, modules_root: Path, logger: Any
+) -> bool:
+    """Keep the ``apm_modules`` image of an unchanged local plugin; True when kept.
+
+    The image is kept only when :func:`verify_unchanged_local_plugin` seals it;
+    resolve then skips the copy and integrate reuses it like an image resolve
+    copied this run. Its verified manifest, receipt and member digests are
+    sealed for the rest of the command. A cached image that differs from its
+    source's normalization is reported once and reinstalled from source.
+    """
+    from apm_cli.core.invocation_memo import invocation_active
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.utils import sealed_files
+
+    lockfile = getattr(ctx, "existing_lockfile", None)
+    dep_key = dep_ref.get_unique_key()
+    locked = lockfile.get_dependency(dep_key) if lockfile is not None else None
+    locked_hash = getattr(locked, "content_hash", None)
+    # Seals live for one command; outside one, readers would read the disk.
+    if not locked_hash or getattr(ctx, "update_refs", False) or not invocation_active():
+        return False
+    seal, reason = verify_unchanged_local_plugin(
+        ctx, dep_ref, source, install_path, modules_root, locked_hash
+    )
+    if seal is None:
+        if reason == IMAGE_DIFFERS and logger is not None:
+            logger.warning(
+                f"Cached copy of {dep_ref.get_display_name()} differed from its source; "
+                "reinstalled from source"
+            )
+        return False
+    sealed_files.seal_image(
+        install_path,
+        {
+            manifest_file(install_path).name: seal.manifest,
+            _SKILL_SOURCES: seal.receipt,
+        },
+        seal.members,
+        owner=dep_ref.get_display_name(),
+    )
+    ctx.resolved_local_plugins[dep_key] = ResolvedLocalPlugin(
+        seal.digests, seal.files, install_path.resolve()
+    )
+    ctx.sealed_local_plugins[dep_key] = seal
+    return True
+
+
+def stamp_normalized_image(image: Path) -> None:
+    """Record which build normalized *image* (a freshness hint for the next re-pass).
+
+    Written beside the cache, never inside the image, through a temp file renamed
+    onto the name, so a link planted at the name is replaced, never followed;
+    nothing is written when the stamp directory or a parent is a link.
+    """
+    import os
+    import tempfile
+
+    from apm_cli.integration.skill_layout import linked_below
+
+    path = _stamp_path(image)
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(exist_ok=True)
+        if linked_below(path.parent.parent, path.parent):
+            return
+        fd, tmp = tempfile.mkstemp(prefix=".stamp-", dir=path.parent)
+        try:
+            os.write(fd, _stamp_text(image))
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+    except OSError:
+        return
+
+
+def forget_normalized_image(image: Path) -> None:
+    """Drop *image*'s stamp: APM is rewriting or removing that image."""
+    import contextlib
+
+    path = _stamp_path(image)
+    if path is not None:
+        with contextlib.suppress(OSError):
+            path.unlink()  # a link at the name is removed, never followed
