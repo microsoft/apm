@@ -240,7 +240,7 @@ class InstallService:
                     "from the available source declarations"
                 )
         native = mcp_native_runtimes or {}
-        to_confirm = overlay_refusal_pairs_to_confirm(current_mcp, mcp_targets)
+        to_confirm = overlay_refusal_pairs_to_confirm(current_mcp, mcp_targets, user_scope)
         excused = refused_pairs(current_mcp, mcp_targets, project_root, user_scope) | to_confirm
         deferred = {(n, t) for n, t in to_confirm if n not in mcp_ownership.get(t, ())}
         claims = [
