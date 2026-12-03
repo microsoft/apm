@@ -183,3 +183,195 @@ def test_a_swapped_in_directory_answers_as_pathlib_at_every_depth(tree: Path) ->
                 assert (first_symlink_component(tree, probe) is None) == (
                     not any(p.is_symlink() for p in [probe, *probe.parents] if tree in p.parents)
                 ), probe
+
+
+def _counting_lstat(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    seen: list[str] = []
+    real = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        seen.append(os.fspath(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    return seen
+
+
+@pytest.mark.usefixtures("k_applies")
+def test_a_file_in_directories_not_yet_created_costs_one_lstat(
+    tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5838: below a proven directory, a path into not-yet-created dirs is not walked again."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    with invocation_scope():
+        assert resolve_path(tree / "dir" / "x.md") == tree / "dir" / "x.md"
+        seen = _counting_lstat(monkeypatch)
+        leaf = tree / "dir" / "new" / "deeper" / "x.md"
+        answer = resolve_path(leaf)
+        assert seen == [str(tree / "dir" / "new")]
+        monkeypatch.undo()
+        assert answer == leaf == leaf.resolve()
+
+
+@pytest.mark.usefixtures("k_applies")
+@pytest.mark.parametrize("shape", ["link", "file", "volatile", "existing-dirs"])
+def test_a_path_below_a_proven_directory_resolves_as_pathlib(tree: Path, shape: str) -> None:
+    """Proving downward never answers differently from Path.resolve(), and never past a link."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    with invocation_scope():
+        assert resolve_path(tree / "dir" / "x.md") == tree / "dir" / "x.md"
+        if shape == "link":
+            (tree / "dir" / "via").symlink_to(tree / "outside", target_is_directory=True)
+            leaf = tree / "dir" / "via" / "new" / "x.md"
+        elif shape == "file":
+            (tree / "dir" / "plain").write_text("x", encoding="utf-8")
+            leaf = tree / "dir" / "plain" / "new" / "x.md"
+        elif shape == "volatile":
+            (tree / "dir" / "staging").symlink_to(tree / "outside", target_is_directory=True)
+            leaf = tree / "dir" / "staging" / "x.md"
+        else:
+            leaf = tree / "dir" / "sub" / "inner" / "new" / "x.md"
+        assert resolve_path(leaf) == leaf.resolve()
+        if shape in ("link", "volatile"):
+            linked = tree / "dir" / ("via" if shape == "link" else "staging")
+            assert not realpath.proven_link_free(linked)
+            with pytest.raises(PathTraversalError):
+                ensure_path_within(leaf, tree / "dir")
+        if shape == "existing-dirs":
+            assert realpath.proven_link_free(tree / "dir" / "sub" / "inner")
+
+
+@pytest.mark.usefixtures("k_applies")
+def test_the_ledger_resolves_the_project_root_once_per_command(
+    tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5838 slice 4b (AUD B3): one root resolve per command, not one per recorded path."""
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    def locator(index: int) -> str:
+        return DeploymentLedgerCodec.locator_for_path(
+            tree / "dir" / f"f{index}.md",
+            project_root=tree,
+            target=KNOWN_TARGETS["copilot"],
+            scope=InstallScope.PROJECT,
+        ).value
+
+    with invocation_scope():
+        assert locator(0) == "dir/f0.md"
+        seen = _counting_lstat(monkeypatch)
+        values = [locator(index) for index in range(1, 21)]
+        monkeypatch.undo()
+    assert values == [f"dir/f{index}.md" for index in range(1, 21)]
+    # Each later locator reads only its own candidate, never the root again.
+    assert str(tree) not in seen, seen.count(str(tree))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlinks")
+def test_a_root_apm_renames_is_resolved_again(tree: Path, tmp_path: Path) -> None:
+    """AUD B3: a root replaced by a link after an APM rename is resolved afresh, not recalled."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.utils.realpath_win import release_held
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    with invocation_scope():
+        assert realpath.resolve_root(tree) == tree.resolve()
+        release_held(tree)  # every APM rename or delete releases its path first
+        tree.rename(tmp_path / "moved")
+        tree.symlink_to(elsewhere, target_is_directory=True)
+        assert realpath.resolve_root(tree) == elsewhere.resolve()
+
+
+@pytest.mark.usefixtures("k_applies")
+def test_a_file_on_the_way_down_is_never_proven(tree: Path) -> None:
+    """QL M2: a regular file below a proven directory falls back and is never proven."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    plain = tree / "dir" / "plain"
+    plain.write_text("x", encoding="utf-8")
+    with invocation_scope():
+        assert resolve_path(tree / "dir" / "x.md") == tree / "dir" / "x.md"
+        leaf = plain / "new" / "x.md"
+        assert resolve_path(leaf) == leaf.resolve()
+        assert not realpath.proven_link_free(plain)
+
+
+@pytest.mark.usefixtures("k_applies")
+def test_a_volatile_directory_on_the_way_down_is_never_proven(tree: Path) -> None:
+    """QL M3: APM swaps staging-like directories, so one is never proven; a later link is met."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    volatile = tree / "dir" / "x.staging"
+    volatile.mkdir()
+    with invocation_scope():
+        assert resolve_path(tree / "dir" / "x.md") == tree / "dir" / "x.md"
+        assert resolve_path(volatile / "new" / "x.md") == volatile / "new" / "x.md"
+        assert not realpath.proven_link_free(volatile)
+        volatile.rmdir()  # unreleased, as a swap APM did not announce
+        volatile.symlink_to(tree / "outside", target_is_directory=True)
+        leaf = volatile / "x.md"
+        assert resolve_path(leaf) == leaf.resolve() == tree / "outside" / "x.md"
+        with pytest.raises(PathTraversalError):
+            ensure_path_within(leaf, tree / "dir")
+
+
+@pytest.mark.usefixtures("k_applies")
+def test_an_unreadable_component_on_the_way_down_proves_nothing_below(
+    tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """QL M4: an lstat error fails closed: full resolve, and nothing below it is proven."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    locked = tree / "dir" / "locked"
+    (locked / "inner").mkdir(parents=True)
+    real = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        if os.fspath(path) == str(locked):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, *args, **kwargs)
+
+    with invocation_scope():
+        assert resolve_path(tree / "dir" / "x.md") == tree / "dir" / "x.md"
+        monkeypatch.setattr(os, "lstat", lstat)
+        answer = resolve_path(locked / "inner" / "new" / "x.md")
+        monkeypatch.undo()
+        assert answer == (locked / "inner" / "new" / "x.md").resolve()
+        assert not realpath.proven_link_free(locked)
+        assert not realpath.proven_link_free(locked / "inner")
+
+
+@pytest.mark.usefixtures("k_applies")
+def test_a_root_resolve_parked_across_a_forget_and_a_swap_never_lands(
+    tree: Path, tmp_path: Path
+) -> None:
+    """QL M6: a root resolved before a forget is never recalled after it."""
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    swapped: list[bool] = []
+
+    def forget_and_swap() -> None:
+        if swapped:
+            return
+        swapped.append(True)
+        realpath.forget_proofs(tree)
+        tree.rename(tmp_path / "moved")
+        tree.symlink_to(elsewhere, target_is_directory=True)
+
+    with invocation_scope():
+        assert resolve_path(tree.parent / "x.md") == tree.parent / "x.md"
+        realpath._before_publish.append(forget_and_swap)
+        try:
+            stale = realpath.resolve_root(tree)
+        finally:
+            realpath._before_publish.remove(forget_and_swap)
+        assert swapped, "the root resolve never reached a publish"
+        assert stale == tree  # observed before the swap
+        assert realpath.resolve_root(tree) == elsewhere.resolve()
