@@ -3,7 +3,7 @@
 ``integration/skill_bytecode.py`` decides which files are interpreter caches
 (``security.gate.is_python_bytecode_cache_path``) and removes them. Install and
 update call it for every skill folder they write or refresh
-(``SkillIntegrator._copy_skill_bundle``), and uninstall calls it before it
+(``SkillIntegrator._copy_skill_bundle`` through ``prune_deployed_skill_caches``), and uninstall calls it before it
 removes a skill folder (``cleanup._remove_emptied_tree``). No other function in
 scope may both match bytecode caches and delete files.
 """
@@ -23,9 +23,14 @@ from scripts.architecture_linter.models import Violation
 GUARD_SKILL_BYTECODE_CACHE = "install-deployment-skill-bytecode-cache"
 _OWNER = "src/apm_cli/integration/skill_bytecode.py"
 _OWNER_FUNCTION = "prune_python_bytecode_caches"
+# (path, function, owner entry point it must call)
 _CALLERS = (
-    ("src/apm_cli/integration/skill_integrator.py", "_copy_skill_bundle"),
-    ("src/apm_cli/integration/cleanup.py", "_remove_emptied_tree"),
+    (
+        "src/apm_cli/integration/skill_integrator.py",
+        "_copy_skill_bundle",
+        "prune_deployed_skill_caches",
+    ),
+    ("src/apm_cli/integration/cleanup.py", "_remove_emptied_tree", _OWNER_FUNCTION),
 )
 _SCOPES = ("src/apm_cli/integration/", "src/apm_cli/install/", "src/apm_cli/commands/uninstall/")
 # Removes a whole verified skill folder (caches included), not caches alone.
@@ -44,14 +49,13 @@ def check_skill_bytecode_cache(provider: FactsProvider) -> tuple[Violation, ...]
     findings.extend(failures)
     if not failures and not any(item.name == _OWNER_FUNCTION for item in facts.definitions):
         findings.append(violation(rule_id, _OWNER, f"the owner must define {_OWNER_FUNCTION}"))
-    for path, function in _CALLERS:
+    for path, function, entry_point in _CALLERS:
         facts, failures = _facts_for(provider, path, rule_id)
         findings.extend(failures)
         if not failures and not any(
-            call.scope == function and call.qualname.endswith(_OWNER_FUNCTION)
-            for call in facts.calls
+            call.scope == function and call.qualname.endswith(entry_point) for call in facts.calls
         ):
-            findings.append(violation(rule_id, path, f"{function} must call {_OWNER_FUNCTION}"))
+            findings.append(violation(rule_id, path, f"{function} must call {entry_point}"))
     for scope in _SCOPES:
         for path in _python_paths(provider, scope):
             if path == _OWNER:

@@ -16,6 +16,7 @@ from pathlib import Path
 
 from apm_cli.integration import write_seam
 from apm_cli.security.gate import is_python_bytecode_cache_path
+from apm_cli.utils.diagnostics import printable_ascii_text
 
 _CACHE_DIR = "__pycache__"
 
@@ -37,16 +38,54 @@ def prune_python_bytecode_caches(root: Path) -> bool:
     return pruned
 
 
+def prune_deployed_skill_caches(
+    destination: Path, label: str, diagnostics=None, package: str = ""
+) -> None:
+    """Install and update: prune *destination*'s caches without ever failing the command.
+
+    A cache that cannot be removed is kept and named once as a warning; a
+    cache kept because it holds a link or another file is named in verbose
+    output only.
+    """
+    from apm_cli.core.command_logger import library_logger
+    from apm_cli.core.remediation import kept_note
+
+    subject = f"the bytecode cache in {printable_ascii_text(label)}"
+    try:
+        if prune_python_bytecode_caches(destination):
+            return
+    except OSError as exc:
+        message = kept_note(
+            subject, f"it could not be removed ({exc.strerror or type(exc).__name__})"
+        )
+        if diagnostics is not None:
+            diagnostics.warn(message, package=package)
+        else:
+            library_logger().warning(message)
+        return
+    if getattr(diagnostics, "verbose", False):
+        from apm_cli.utils.console import _rich_info
+
+        _rich_info(kept_note(subject, "it holds a link or a file that is not bytecode"))
+
+
 def _remove_cache(cache: Path, root: Path) -> bool:
+    """Remove *cache* whole, or nothing when it holds a link or a file that is not bytecode."""
     if cache.is_symlink():
         return False
-    for current, directories, files in os.walk(cache, topdown=False):
+    walk = list(os.walk(cache, topdown=False))
+    for current, directories, files in walk:
+        base = Path(current)
+        if any((base / name).is_symlink() for name in directories) or any(
+            (base / name).is_symlink()
+            or not is_python_bytecode_cache_path((base / name).relative_to(root))
+            for name in files
+        ):
+            return False
+    for current, directories, files in walk:
         base = Path(current)
         for name in files:
-            path = base / name
-            if path.is_symlink() or not is_python_bytecode_cache_path(path.relative_to(root)):
-                return False
-            write_seam.unlink(path)
+            write_seam.unlink(base / name)
         for name in directories:
             if not remove_empty_directory(base / name):
                 return False

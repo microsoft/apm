@@ -48,10 +48,13 @@ class _World:
         self.deployed = self.consumer.root / _DEPLOYED
         self.runner = ApmLifecycleRunner((str(binary),))
 
-    def install(self) -> CommandResult:
+    def install(self, *extra: str) -> CommandResult:
         env = self.isolated.subprocess_env(overrides={"NO_COLOR": "1"})
         result = self.runner.run(
-            ("install", "--no-policy"), cwd=self.consumer.root, env=env, scenario_id="5829"
+            ("install", "--no-policy", *extra),
+            cwd=self.consumer.root,
+            env=env,
+            scenario_id="5829",
         )
         assert result.returncode == 0, result.stdout + result.stderr
         return result
@@ -111,3 +114,40 @@ def test_a_user_skill_folder_keeps_its_bytecode_cache(
     world.install()
 
     assert all((mine / cache).is_file() for cache in _CACHES)
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions as a non-root user"
+)
+def test_a_cache_that_cannot_be_removed_is_kept_and_named(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _World(tmp_path, apm_binary_path, "native")
+    world.install()
+    world.plant(world.deployed, _CACHES[0])
+    cache = world.deployed / "__pycache__"
+    cache.chmod(0o555)
+    try:
+        result = world.install()
+    finally:
+        cache.chmod(0o755)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert f"Kept the bytecode cache in {_DEPLOYED}" in output, output
+    assert (world.deployed / _CACHES[0]).is_file()
+    assert (world.deployed / "SKILL.md").read_bytes() == _SKILL
+
+
+def test_a_cache_holding_another_file_is_kept_and_named_in_verbose_output(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _World(tmp_path, apm_binary_path, "native")
+    world.install()
+    world.plant(world.deployed, _CACHES[0], "__pycache__/notes.txt")
+
+    result = world.install("--verbose")
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert f"Kept the bytecode cache in {_DEPLOYED}" in output, output
+    assert (world.deployed / "__pycache__" / "notes.txt").is_file()
+    assert (world.deployed / _CACHES[0]).is_file()

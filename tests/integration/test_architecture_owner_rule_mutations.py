@@ -3639,7 +3639,10 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-skill-bytecode-cache",
         rule_id="install-deployment-skill-bytecode-cache",
         path="src/apm_cli/integration/skill_integrator.py",
-        old="        prune_python_bytecode_caches(destination)  # #5829: changed and unchanged alike\n",
+        old=(
+            "        prune_deployed_skill_caches("
+            'destination, directory_entry, diagnostics, owner or "")  # #5829\n'
+        ),
         new="",
         intent="Install stops pruning bytecode caches, so a refreshed skill keeps __pycache__.",
     ),
