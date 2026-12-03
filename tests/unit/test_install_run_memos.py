@@ -173,3 +173,54 @@ def test_an_external_same_size_rewrite_is_read_again(tmp_path: Path) -> None:
     assert os.stat(path).st_ino == before.st_ino
     assert os.stat(path).st_size == before.st_size
     assert _repos(LockFile.read(path)) == ["owner/bb"]
+
+
+def _rewrite_in_place_keeping_mtime(path: Path, old: str, new: str) -> None:
+    import os
+
+    before = os.stat(path)
+    with path.open("r+", encoding="utf-8") as handle:  # same inode, same size
+        text = handle.read().replace(old, new)
+        handle.seek(0)
+        handle.write(text)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))  # a coarse-mtime rewrite
+    after = os.stat(path)
+    assert (after.st_mtime_ns, after.st_size, after.st_ino) == (
+        before.st_mtime_ns,
+        before.st_size,
+        before.st_ino,
+    )
+
+
+def test_a_same_size_rewrite_that_restores_the_mtime_is_read_again(tmp_path: Path) -> None:
+    from apm_cli.deps.lockfile import LockFile
+
+    lock_path = tmp_path / "apm.lock.yaml"
+    lock_path.write_text(_lock("owner/aa").to_yaml(), encoding="utf-8")
+    assert _repos(LockFile.read(lock_path)) == ["owner/aa"]
+    _rewrite_in_place_keeping_mtime(lock_path, "owner/aa", "owner/bb")
+    assert _repos(LockFile.read(lock_path)) == ["owner/bb"]
+
+    workspace = tmp_path / "apm.yml"
+    _write(workspace, "registries:\n  aa:\n    url: https://aa.example.com\n")
+    assert config_loader._load_yaml_registries(workspace) == {"aa": "https://aa.example.com"}
+    _rewrite_in_place_keeping_mtime(workspace, "aa", "bb")
+    assert config_loader._load_yaml_registries(workspace) == {"bb": "https://bb.example.com"}
+
+
+def test_an_apm_commit_forgets_the_read_it_replaces(tmp_path: Path) -> None:
+    from apm_cli.deps import lockfile_read_memo
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_write_scope
+
+    path = tmp_path / "apm.lock.yaml"
+    with lockfile_write_scope(LockfileWriter.INSTALL):
+        _lock("owner/a1").write(path)
+    first = lockfile_read_memo.read_version(path)
+    assert _repos(LockFile.read(path)) == ["owner/a1"]
+
+    with lockfile_write_scope(LockfileWriter.INSTALL):
+        _lock("owner/b1").write(path)
+
+    assert lockfile_read_memo.recall(path, first) is None
+    assert _repos(LockFile.read(path)) == ["owner/b1"]

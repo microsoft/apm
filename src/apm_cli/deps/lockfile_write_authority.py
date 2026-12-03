@@ -52,6 +52,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import ParamSpec, TypeVar
 
+from .lockfile_read_memo import forget_lockfile_read
+
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
@@ -402,6 +404,7 @@ def remove_lockfile(path: Path) -> None:
         scope.pending.pop(key, None)
         scope.pending[key] = _REMOVED
     path.unlink(missing_ok=True)
+    forget_lockfile_read(path)
 
 
 def restore_lockfile_bytes(path: Path, data: bytes) -> None:
@@ -412,6 +415,7 @@ def restore_lockfile_bytes(path: Path, data: bytes) -> None:
     if scope is not None:
         scope.pending.pop(_key(path), None)
     atomic_write_text(path, data.decode("utf-8"), normalize_line_endings=False)
+    forget_lockfile_read(path)
 
 
 @contextmanager
@@ -563,6 +567,7 @@ def _commit(scope: _WriteScope) -> None:
             except OSError as exc:
                 raise LockfileCommitError(f"Could not generate {key.name}: {exc}") from exc
         del scope.pending[key]
+        forget_lockfile_read(key)
     # The lockfile is on disk: a later failing action must not undo the deploys it records.
     scope.if_uncommitted.clear()
     actions, scope.after_commit = scope.after_commit, []

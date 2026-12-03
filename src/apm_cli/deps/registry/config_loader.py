@@ -16,20 +16,21 @@ import os
 from pathlib import Path
 
 # path -> (stat signature, parsed registries): one parse per file version (#5838).
-_YAML_REGISTRIES_MEMO: dict[str, tuple[tuple[int, int, int, int], dict[str, str]]] = {}
+_YAML_REGISTRIES_MEMO: dict[str, tuple[tuple[int, int, int, int, int], dict[str, str]]] = {}
 
 
 def _load_yaml_registries(yaml_path: Path) -> dict[str, str]:
     """Return {name: url} from a YAML file's top-level ``registries:`` block.
 
-    The parse is reused while the file's (mtime_ns, size, inode, device) is
-    unchanged, so a rewrite is always read again; the caller gets its own dict.
+    The parse is reused while the file's (mtime_ns, ctime_ns, size, inode,
+    device) is unchanged, so a rewrite is always read again, even one that
+    restores the mtime; the caller gets its own dict.
     """
     try:
         info = os.stat(yaml_path)
     except OSError:
         return _parse_yaml_registries(yaml_path)
-    signature = (info.st_mtime_ns, info.st_size, info.st_ino, info.st_dev)
+    signature = (info.st_mtime_ns, info.st_ctime_ns, info.st_size, info.st_ino, info.st_dev)
     key = os.path.abspath(yaml_path)
     cached = _YAML_REGISTRIES_MEMO.get(key)
     if cached is None or cached[0] != signature:

@@ -8,9 +8,12 @@ another read.
 
 A version is the staged entry this command's writer holds for the path
 (compared by identity, so every stage is a new version), else the on-disk
-file's ``(mtime_ns, size, inode, device)``, so an APM write or an external
-rewrite is always read again. A symlink, a missing file or a removed stage
-is never memoized. :func:`clear_lockfile_read_memo` runs at pipeline start.
+file's ``(mtime_ns, ctime_ns, size, inode, device)``, so an external
+rewrite is read again even when it restores the mtime (no API sets the
+ctime); APM's own commits, removals and restores also forget the path
+(:func:`forget_lockfile_read`). A symlink, a missing file or a removed
+stage is never memoized. :func:`clear_lockfile_read_memo` runs at pipeline
+start.
 """
 
 from __future__ import annotations
@@ -39,7 +42,7 @@ def read_version(path: Path) -> tuple[str, Any] | None:
         return None
     if not stat.S_ISREG(info.st_mode):
         return None
-    return ("disk", (info.st_mtime_ns, info.st_size, info.st_ino, info.st_dev))
+    return ("disk", (info.st_mtime_ns, info.st_ctime_ns, info.st_size, info.st_ino, info.st_dev))
 
 
 def _same(left: tuple[str, Any], right: tuple[str, Any]) -> bool:
@@ -69,6 +72,12 @@ def remember(path: Path, version: tuple[str, Any] | None, lock) -> None:
         return
     with _MEMO_LOCK:
         _MEMO[Path(os.path.abspath(path))] = (version, snapshot)
+
+
+def forget_lockfile_read(path: Path) -> None:
+    """Forget the read remembered for *path*: APM just wrote, removed or restored it."""
+    with _MEMO_LOCK:
+        _MEMO.pop(Path(os.path.abspath(path)), None)
 
 
 def clear_lockfile_read_memo() -> None:

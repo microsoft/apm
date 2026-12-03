@@ -1686,6 +1686,7 @@ class LockFile:
             return True
         if not authority.stage_lockfile(path, serialized):
             atomic_write_text(path, serialized, new_file_mode=umask_file_mode(path))
+            authority.forget_lockfile_read(path)
         remember_lockfile_text(serialized, document)  # later reads skip the parse
         return True
 
