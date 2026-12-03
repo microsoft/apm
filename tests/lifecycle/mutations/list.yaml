@@ -1,0 +1,223 @@
+# Mutations of `apm list` oracles (#5754; test plan section 1.5, QL C1/C2).
+#
+# One row per oracle: the product behaviour the mutation removes, the owner
+# symbol it patches, and the red it must cause. A mutation that leaves a named
+# cell green fails adequacy: the oracle is too weak. Suppressing the datum must
+# turn the cell red with NO receipt (QL C1). Each row runs once when its witness
+# lands (the parent red plus this targeted red, QL C2) and nightly afterwards.
+#
+# owner: <src path>::<symbol>. status: planned until the owner symbol exists on
+# main; a live row must resolve (tests/quality/test_list_conformance_guards.py).
+# red_cells: every-applicable (all cells the promise applies to) or canary-pair.
+schema_version: 1
+mutations:
+  - id: list-01-skip-ledger-target
+    promise: HC-LIST-01
+    owner: src/apm_cli/lens/inventory.py::build
+    breaks: the inventory skips the ledger records of one target
+    red: json_equal @apm_paths differs from the lock row for that target
+    red_cells: every-applicable
+    status: planned
+  - id: list-02-content-check-skipped
+    promise: HC-LIST-02
+    owner: src/apm_cli/lens/apm_layers.py::collect
+    breaks: the content check returns matches without hashing
+    red: an edited recorded file is not modified in json_equal @apm_paths
+    red_cells: every-applicable
+    status: planned
+  - id: list-02-extra-file-walk-off
+    promise: HC-LIST-02
+    owner: src/apm_cli/lens/apm_layers.py::collect
+    breaks: the extra-file walk is disabled
+    red: an extra file in an APM folder is not modified in json_equal @apm_paths
+    red_cells: every-applicable
+    status: planned
+  - id: list-03-no-dedupe
+    promise: HC-LIST-03
+    owner: src/apm_cli/lens/inventory.py::build
+    breaks: location dedupe is disabled (one location per ledger record)
+    red: location count differs from distinct physical paths
+    red_cells: every-applicable
+    status: planned
+  - id: list-03-writer-only-harnesses
+    promise: HC-LIST-03
+    owner: src/apm_cli/lens/readers/__init__.py::harnesses_for
+    breaks: harnesses[] is set to the writing target only
+    red: json_equal @harnesses differs from the reader-record projection
+    red_cells: every-applicable
+    status: planned
+  - id: list-03-targets-merged
+    promise: HC-LIST-03.targets
+    owner: src/apm_cli/lens/render.py::json
+    breaks: targets[] is merged into harnesses[]
+    red: json_equal @apm_targets differs from the ledger targets
+    red_cells: every-applicable
+    status: planned
+  - id: list-04-claim-any-file
+    promise: HC-LIST-04
+    owner: src/apm_cli/lens/inventory.py::build
+    breaks: any file under a deploy root is classified as APM-owned
+    red: the planted skill gets an apm-* layer in json_equal @foreign_locations
+    red_cells: every-applicable
+    status: planned
+  - id: list-05-missing-as-empty
+    promise: HC-LIST-05
+    owner: src/apm_cli/lens/readers/sources.py::read
+    breaks: a missing settings or MCP file is read as an empty object
+    red: json_equal @coverage says read instead of absent
+    red_cells: every-applicable
+    status: planned
+  - id: list-06-mcp-values-emitted
+    promise: HC-LIST-06
+    owner: src/apm_cli/lens/render.py::json
+    breaks: the MCP serializer emits command, args and env values
+    red: a canary is found in stdout, stderr or a parsed JSON value
+    red_cells: every-applicable
+    status: planned
+  - id: list-07-root-variable-ignored
+    promise: HC-LIST-07
+    owner: src/apm_cli/lens/apm_layers.py::collect
+    breaks: -g ignores the user-root variable
+    red: a location outside the variable root in json_equal @apm_paths
+    red_cells: every-applicable
+    status: planned
+  - id: list-08-target-filter-ignored
+    promise: HC-LIST-08
+    owner: src/apm_cli/lens/inventory.py::build
+    breaks: the -t filter is ignored
+    red: json_equal @locations carries another target's locations
+    red_cells: every-applicable
+    status: planned
+  - id: list-09-static-not-visible
+    promise: HC-LIST-09
+    owner: src/apm_cli/lens/readers/__init__.py::scan
+    breaks: not_visible[] is a static list regardless of the OS
+    red: json_equal @not_visible carries a channel whose os[] excludes the running OS
+    red_cells: every-applicable
+    status: planned
+  - id: list-10-order-from-display-sort
+    promise: HC-LIST-10
+    owner: src/apm_cli/lens/inventory.py::build
+    breaks: ORDER is derived from the display sort, and order_rank is set on coexist
+    red: json_equal @order disagrees with the rule fixture
+    red_cells: every-applicable
+    status: planned
+  - id: list-11-configured-from-dir
+    promise: HC-LIST-11
+    owner: src/apm_cli/lens/readers/sources.py::read
+    breaks: configured is taken from the plugin directory's presence, not the settings key
+    red: a plugin with enabled false is listed enabled
+    red_cells: every-applicable
+    status: planned
+  - id: list-12-reads-profiles-yml
+    promise: HC-LIST-12
+    owner: src/apm_cli/lens/apm_layers.py::collect
+    breaks: the source is read from the profiles.yml definition
+    red: the audit hook records an open of profiles.yml; source is not personal:NAME
+    red_cells: every-applicable
+    status: planned
+  - id: list-13-missing-trusted-ok
+    promise: HC-LIST-13
+    owner: src/apm_cli/lens/verdict.py::state
+    breaks: a missing file is trusted as ok from the lock
+    red: json_equal @apm_paths says ok instead of missing
+    red_cells: every-applicable
+    status: planned
+  - id: list-14-stale-ledger
+    promise: HC-LIST-14
+    owner: src/apm_cli/lens/inventory.py::build
+    breaks: rows are built from a stale ledger after a target change
+    red: json_equal @apm_paths has a path under the removed target's root
+    red_cells: every-applicable
+    status: planned
+  - id: list-15-undocumented-read
+    promise: HC-LIST-15
+    owner: src/apm_cli/lens/readers/__init__.py::scan
+    breaks: undocumented paths are read as if documented
+    red: the planted file appears in json_equal @foreign_locations
+    red_cells: every-applicable
+    status: planned
+  - id: law-read-only-update-check
+    promise: P-LAW-list.read_only
+    owner: src/apm_cli/commands/list_cmd.py::list_cmd
+    breaks: the list path runs the update check or creates the APM home
+    red: a write, mkdir or socket event; the durable tree differs
+    red_cells: canary-pair
+    status: planned
+  - id: law-exit-on-drift
+    promise: P-LAW-list.exit_contract
+    owner: src/apm_cli/commands/list_cmd.py::list_cmd
+    breaks: list returns 1 on drift
+    red: exit != 0 for the modified fixture
+    red_cells: canary-pair
+    status: planned
+  - id: law-audit-ignores-drift
+    promise: P-LAW-list.audit_is_the_gate
+    owner: src/apm_cli/commands/list_cmd.py::list_cmd
+    breaks: list exits nonzero on drift
+    red: list exit != 0 while audit --ci exits 1
+    red_cells: canary-pair
+    status: planned
+  - id: law-scripts-renderer-differs
+    promise: P-LAW-list.scripts_transition
+    owner: src/apm_cli/commands/run.py::run
+    breaks: apm run --list uses a different renderer; the stderr pointer prints twice
+    red: byte inequality vs the previous-release golden; rows_equal stderr has two lines
+    red_cells: canary-pair
+    status: planned
+  - id: law-error-drops-schema-version
+    promise: P-LAW-list.json_contract
+    owner: src/apm_cli/lens/render.py::json
+    breaks: schema_version is dropped on the error path; the summary counts projections
+    red: schema validation fails; the summary invariant fails
+    red_cells: canary-pair
+    status: planned
+  - id: law-text-collapse-differs
+    promise: P-LAW-list.text_json_agree
+    owner: src/apm_cli/lens/render.py::text
+    breaks: the text summary uses a different collapse rule
+    red: rows_equal summary differs from json_equal summary
+    red_cells: canary-pair
+    status: planned
+  - id: law-state-renamed
+    promise: P-LAW-list.honesty_vocabulary
+    owner: src/apm_cli/lens/render.py::text
+    breaks: the state label ok is renamed active
+    red: a banned word token is found
+    red_cells: canary-pair
+    status: planned
+  - id: law-verbose-prints-env
+    promise: P-LAW-list.nondisclosure
+    owner: src/apm_cli/lens/render.py::text
+    breaks: -v detail prints an env value
+    red: a canary is found
+    red_cells: canary-pair
+    status: planned
+  - id: law-ci-marker-ignored
+    promise: P-LAW-list.ci_isolation
+    owner: src/apm_cli/commands/list_cmd.py::list_cmd
+    breaks: is_ci() ignores GITHUB_ACTIONS when CI=false
+    red: a profile-path read event
+    red_cells: canary-pair
+    status: planned
+  - id: law-frontmatter-cap-removed
+    promise: P-LAW-list.hostile_input
+    owner: src/apm_cli/lens/readers/walk.py::walk
+    breaks: the frontmatter size cap is removed; truncation raises instead of marking truncated
+    red: bytes read > 64 KiB; exit != 0 or no truncated coverage cell
+    red_cells: canary-pair
+    status: planned
+  - id: law-resolve-first
+    promise: P-LAW-list.confinement
+    owner: src/apm_cli/lens/apm_layers.py::collect
+    breaks: the recorded path is resolved before the confinement check
+    red: a stat event on the outside path
+    red_cells: canary-pair
+    status: planned
+  - id: law-non-recursive-walk
+    promise: P-LAW-list.extra_files
+    owner: src/apm_cli/lens/apm_layers.py::collect
+    breaks: the extra-file listing is not recursive
+    red: depth-1 and depth-2 extras are not modified
+    red_cells: canary-pair
+    status: planned
