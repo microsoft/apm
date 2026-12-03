@@ -843,9 +843,10 @@ def test_hc_targetchange_01(lifecycle_world: World, target, scope) -> None:
 
 
 def _unsupported_warning(target: str, primitive: str) -> str:
-    """The [!] line naming *primitive* among the kinds *target* cannot carry."""
+    """The [!] line naming *primitive* among the kinds *target* cannot carry, as the
+    install summary renders a warning (DiagnosticCollector._render_warning_group)."""
     others = r"(?:[a-z]+, )*"
-    return r"\[!\] " + re.escape(UNSUPPORTED_PRIMITIVES_WARNING).replace(
+    return r"  \[!\] " + re.escape(UNSUPPORTED_PRIMITIVES_WARNING).replace(
         re.escape("{target}"), re.escape(target)
     ).replace(re.escape("{package}"), rf"\S*{PACKAGE}").replace(
         re.escape("{types}"), rf"{others}{primitive}(?:, [a-z]+)*"
