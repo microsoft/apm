@@ -81,7 +81,7 @@ def test_registry_mapping_headers_render_on_list_only_writers(tmp_path, target: 
 def test_frozen_skips_a_registry_dependency_whose_overlay_has_the_exec_prefix(tmp_path) -> None:
     from types import SimpleNamespace
 
-    from apm_cli.mcp_env_reference import refused_pairs
+    from apm_cli.mcp_env_reference import overlay_refusal_pairs_to_confirm, refused_pairs
 
     targets = ("claude", "codex", "cursor")
     deps = [
@@ -91,9 +91,14 @@ def test_frozen_skips_a_registry_dependency_whose_overlay_has_the_exec_prefix(tm
         MCPDependency(name="io.example/root", env={"K": "!value"}),
     ]
 
-    pairs = refused_pairs(SimpleNamespace(dependencies=deps), targets, tmp_path, False)
+    view = SimpleNamespace(dependencies=deps)
 
-    assert pairs == {(name, t) for name in ("io.example/env", "io.example/hdr") for t in targets}
+    pairs = refused_pairs(view, targets, tmp_path, False)
+
+    assert pairs == {("io.example/env", t) for t in targets}
+    assert overlay_refusal_pairs_to_confirm(view, targets) == {
+        ("io.example/hdr", t) for t in targets
+    }
 
 
 @pytest.mark.parametrize("form", sorted(_FORMS))
@@ -111,3 +116,24 @@ def test_a_dependency_override_replaces_the_registry_header_of_the_same_name(
     assert cache[name]["remotes"][0]["headers"] == [{"name": "X-Key", "value": "safe"}]
     assert render_refusal(adapter, cache[name]) is None
     assert adapter._format_server_config(cache[name])["headers"] == {"X-Key": "safe"}
+
+
+def test_a_header_overlay_is_excused_only_where_headers_apply(tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from apm_cli.mcp_env_reference import overlay_refusal_pairs_to_confirm, refused_pairs
+
+    def dep(name: str, transport: str | None) -> MCPDependency:
+        return MCPDependency(
+            name=name, transport=transport, headers={"X-Key": "!value"}, resolved_by="org/dep"
+        )
+
+    view = SimpleNamespace(
+        dependencies=[dep("remote", "http"), dep("stdio", "stdio"), dep("open", None)]
+    )
+
+    refused = refused_pairs(view, ("cursor",), tmp_path, False)
+    to_confirm = overlay_refusal_pairs_to_confirm(view, ("cursor",))
+
+    assert refused == {("remote", "cursor")}
+    assert to_confirm == {("open", "cursor")}

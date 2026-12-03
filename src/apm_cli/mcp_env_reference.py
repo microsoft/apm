@@ -288,7 +288,10 @@ def refuses_render(
     return True
 
 
-def _overlay_exec_refusal(dep: Any) -> str | None:
+_REMOTE_TRANSPORTS = frozenset({"http", "sse", "streamable-http"})
+
+
+def _overlay_exec_refusal(dep: Any, *, remote: bool) -> str | None:
     """The every-target refusal of a registry dependency's overlay, without its payload."""
     import warnings
 
@@ -297,11 +300,43 @@ def _overlay_exec_refusal(dep: Any) -> str | None:
     name = getattr(dep, "name", None)
     if not name:
         return None
-    cache = {name: {"name": name, "remotes": [{"headers": []}]}}
+    stub: dict[str, Any] = {"name": name}
+    if remote:
+        stub["remotes"] = [{"headers": []}]
+    cache = {name: stub}
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         MCPIntegrator._apply_overlay(cache, dep)
     return _dependency_exec_refusal(cache[name])
+
+
+def _overlay_refusal(dep: Any) -> str | None:
+    """``"refused"`` when the overlay alone decides it, ``"confirm"`` when the payload must.
+
+    An ``env`` overlay applies to every payload. A header overlay applies only
+    to a remote, so it decides alone when the declared transport is remote,
+    never for ``stdio``, and needs the payload when no transport is declared.
+    """
+    if _overlay_exec_refusal(dep, remote=False) is not None:
+        return "refused"
+    transport = getattr(dep, "transport", None)
+    if transport == "stdio" or _overlay_exec_refusal(dep, remote=True) is None:
+        return None
+    return "refused" if transport in _REMOTE_TRANSPORTS else "confirm"
+
+
+def overlay_refusal_pairs_to_confirm(view: Any, targets: Any) -> frozenset[tuple[str, str]]:
+    """Registry ``(server, target)`` pairs only the fetched payload can show as refused.
+
+    ``--frozen`` defers these; the MCP stage confirms each against the overlaid
+    payload before any write, or reports the missing claim.
+    """
+    return frozenset(
+        (dep.name, target)
+        for dep in getattr(view, "dependencies", None) or ()
+        if not getattr(dep, "is_self_defined", False) and _overlay_refusal(dep) == "confirm"
+        for target in targets
+    )
 
 
 def refused_pairs(
@@ -311,8 +346,8 @@ def refused_pairs(
 
     A refused pair is never written, so it is never claimed in the lockfile;
     ``--frozen`` reads this to tell it from a claim the lockfile is missing.
-    A registry server's payload is not fetched here: its dependency overlay
-    alone decides the refusal that holds on every target.
+    A registry server's payload is not fetched here: a refusal its dependency
+    overlay decides alone holds on every target (see ``_overlay_refusal``).
     """
     from .factory import ClientFactory
     from .integration.mcp_integrator import MCPIntegrator
@@ -320,7 +355,7 @@ def refused_pairs(
     pairs: set[tuple[str, str]] = set()
     for dep in getattr(view, "dependencies", None) or ():
         if not getattr(dep, "is_self_defined", False):
-            if _overlay_exec_refusal(dep) is not None:
+            if _overlay_refusal(dep) == "refused":
                 pairs.update((dep.name, target) for target in targets)
             continue
         info = MCPIntegrator._build_self_defined_info(dep)
