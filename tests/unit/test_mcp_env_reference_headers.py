@@ -219,3 +219,28 @@ def test_a_target_without_an_exec_prefix_leaves_a_root_overlay_alone(tmp_path, c
     assert owner.env_reference("cursor", False).exec_prefix is None
     assert owner.refused_pairs(view, ("cursor",), tmp_path, False) == set()
     assert owner.overlay_refusal_pairs_to_confirm(view, ("cursor",), False) == set()
+
+
+def test_a_native_runtime_target_yields_no_overlay_pair(tmp_path, monkeypatch) -> None:
+    import dataclasses
+    from types import SimpleNamespace
+
+    from apm_cli import mcp_env_reference as owner
+
+    for target in ("cursor", "claude"):
+        row = dataclasses.replace(owner.env_reference(target, False), exec_prefix="!")
+        monkeypatch.setitem(owner.ENV_REFERENCES, (target, "project"), row)
+    native = frozenset({"cursor"})
+    view = SimpleNamespace(
+        dependencies=[
+            MCPDependency(name="env", env={"K": "!value"}, native_runtimes=native),
+            MCPDependency(name="hdr", headers={"X-Key": "!value"}, native_runtimes=native),
+        ]
+    )
+    targets = ("cursor", "claude")
+
+    refused = owner.refused_pairs(view, targets, tmp_path, False)
+    to_confirm = owner.overlay_refusal_pairs_to_confirm(view, targets, False)
+
+    assert refused == {("env", "claude")}
+    assert to_confirm == {("hdr", "claude")}
