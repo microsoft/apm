@@ -73,7 +73,7 @@ COMMIT_SITES = frozenset(
 _ROUTES = (
     (_LOCKFILE, "write", "stage_lockfile"),
     (_LOCKFILE, "write", "staged_lockfile_text"),
-    (_LOCKFILE, "read", "has_staged_lockfile"),
+    (_LOCKFILE, "_read_document", "has_staged_lockfile"),
     (_OWNER, "_commit", "ensure_lockfile_writable"),
     ("src/apm_cli/integration/cleanup.py", "_render_locked", "lockfile_scratch_writes"),
 )

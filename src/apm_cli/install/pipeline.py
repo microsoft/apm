@@ -463,14 +463,13 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     except ImportError:
         raise RuntimeError("APM dependency system not available")  # noqa: B904
 
-    # Reset process-scoped perf counters and discovery memo so that
-    # numbers / cache hits from earlier pipeline runs (tests, REPL,
-    # long-lived processes) do not bleed into this install. See #1533.
-    from ..primitives.discovery import clear_discovery_cache
+    # Reset process-scoped perf counters and run memos so that numbers and
+    # cache hits from earlier pipeline runs (tests, REPL, long-lived
+    # processes) do not bleed into this install. See #1533 and #5838.
     from ..utils import perf_stats as _perf_stats
+    from .run_memos import reset_run_memos
 
-    _perf_stats.reset()
-    clear_discovery_cache()
+    reset_run_memos()
 
     from ..core.scope import InstallScope, get_apm_dir, get_deploy_root, get_source_root
 

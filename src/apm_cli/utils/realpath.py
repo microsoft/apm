@@ -39,6 +39,7 @@ _MAX_MISSING_DEPTH = 32
 _PROC_FD = "/proc/self/fd/"
 _STOCK_RESOLVE = Path.resolve
 _PROOFS = "realpath-link-free-directories"
+_ROOTS = "realpath-command-roots"
 # Proof generation: forget_proofs bumps it under _proof_publish; a resolver captures
 # it before its lstat or platform resolve and publishes a proof only if it is still
 # current, so a release_held racing the resolve can never be undone by a late publish.
@@ -97,8 +98,12 @@ def _proven_answer(text: str, proofs: dict, seen: int) -> str | None:
         return None
     absolute = os.path.abspath(text)
     head, name = os.path.split(absolute)
-    if not name or head not in proofs or _volatile(name):
+    if not name or _volatile(name):
         return None
+    if head not in proofs:
+        below = _below_proven(head, proofs, seen)
+        if below is not _PROVEN:
+            return below if below is None else absolute
     try:
         info = os.lstat(absolute)
     except FileNotFoundError:
@@ -110,6 +115,40 @@ def _proven_answer(text: str, proofs: dict, seen: int) -> str | None:
     if stat.S_ISDIR(info.st_mode):
         _publish(proofs, absolute, seen)  # an existing, non-link directory under a proven one
     return absolute
+
+
+_PROVEN = object()
+
+
+def _below_proven(head: str, proofs: dict, seen: int) -> object:
+    """Prove *head* from its deepest proven ancestor, one ``lstat`` per component.
+
+    Each existing plain directory on the way is proven. Returns ``_PROVEN`` when
+    *head* is, ``""`` when a component is missing (nothing below it exists, so no
+    link lies there and the path resolves to itself), or ``None`` when no
+    ancestor is proven or a component is a link, not a directory, volatile or
+    unreadable: the caller then takes the full resolve.
+    """
+    parts: list[str] = []
+    current = head
+    while current not in proofs:
+        parent, part = os.path.split(current)
+        if not part or parent == current or _volatile(part):
+            return None
+        parts.append(part)
+        current = parent
+    for part in reversed(parts):
+        current = os.path.join(current, part)
+        try:
+            info = os.lstat(current)
+        except FileNotFoundError:
+            return ""
+        except OSError:
+            return None
+        if _leaf_is_link(info) or not stat.S_ISDIR(info.st_mode):
+            return None
+        _publish(proofs, current, seen)
+    return _PROVEN
 
 
 def proven_link_free(directory: Path) -> bool:
@@ -301,6 +340,28 @@ def resolve_path(path: Path) -> Path:
     resolved = _platform_resolve(path, text)
     if proofs is not None:
         _record_proof(text, str(resolved), proofs, seen)
+    return resolved
+
+
+def resolve_root(path: Path) -> Path:
+    """:func:`resolve_path` of a containment root, resolved once per command.
+
+    A project or deploy root is resolved for every path APM records below it.
+    The answer is kept for the command and dropped with the proofs: any rename,
+    delete or recreate APM performs (:func:`forget_proofs`) resolves it afresh.
+    """
+    memo = _memo(_ROOTS)
+    if memo is None:
+        return resolve_path(path)
+    key = (type(path), os.path.abspath(path))
+    seen = _generation[0]
+    hit = memo.get(key)
+    if hit is not None and hit[0] == seen:
+        return hit[1]
+    resolved = resolve_path(path)
+    with _proof_publish:
+        if _generation[0] == seen:
+            memo[key] = (seen, resolved)
     return resolved
 
 

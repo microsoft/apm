@@ -653,6 +653,7 @@ install-deployment-base-integrator
 install-deployment-cleanup-ownership-release
 install-deployment-cleanup-spelling-aliases
 install-deployment-cleanup-target-roots
+install-deployment-skill-bytecode-cache
 install-deployment-cleanup-retains-kept-members
 install-deployment-cached-claude-skill-metadata
 install-deployment-gate-retirement
@@ -702,6 +703,8 @@ install-deployment-lsp-lifecycle
 install-deployment-lsp-target-contract
 install-deployment-manifest-inheritance-includes
 install-deployment-manifest-snapshot
+install-deployment-manifest-text-read
+install-deployment-package-hash-writer
 install-deployment-marketplace-mutation-lock
 install-deployment-lifecycle-serialization
 install-deployment-lifecycle-serialization-closed-world
@@ -838,10 +841,12 @@ registry_delegation.harness_user_root_resolution
 registry_delegation.host_backend_dispatch
 registry_delegation.install_layering
 registry_delegation.install_target_selection
+registry_delegation.lens_observation
 registry_delegation.lifecycle_docs_aggregate
 registry_delegation.lockfile_version_authority
 registry_delegation.logger_redaction_attachment
 registry_delegation.manifest_schema_negotiation
+registry_delegation.mcp_json_value_encoding
 registry_delegation.module_ownership
 registry_delegation.native_locator_target_names
 registry_delegation.native_settings_writer

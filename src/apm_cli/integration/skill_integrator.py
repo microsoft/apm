@@ -482,6 +482,7 @@ class SkillIntegrator(BaseIntegrator):
         """Record copied source members, never surviving siblings; adopt identical trees (#3391)."""
         from collections import ChainMap
 
+        from apm_cli.integration.skill_bytecode import prune_deployed_skill_caches
         from apm_cli.integration.skill_support import tree_file_hashes
         from apm_cli.utils.content_hash import compute_file_hash
 
@@ -516,7 +517,8 @@ class SkillIntegrator(BaseIntegrator):
         )
         reclaimed = {entry(path) for path in adopted}  # incl. own unclaimed writes (#5399)
         unchanged = unchanged and not adopted
-        before = tree_file_hashes(destination, entry)
+        caches: list[Path] = []  # the bytecode prune reuses this walk (#5838)
+        before = tree_file_hashes(destination, entry, caches)
         copied = self.copy_directory_files(
             source,
             destination,
@@ -544,6 +546,7 @@ class SkillIntegrator(BaseIntegrator):
             diagnostics=diagnostics,
             package=owner or "",
         )
+        prune_deployed_skill_caches(destination, directory_entry, diagnostics, owner or "", caches)
         if not unchanged:
             if self.link_resolver is None:
                 self._skill_can_complete = False

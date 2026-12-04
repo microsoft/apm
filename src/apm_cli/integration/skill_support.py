@@ -176,18 +176,25 @@ def skills_integrated(result: SkillIntegrationResult) -> int:
     return root_skill + result.sub_skills_promoted
 
 
-def tree_file_hashes(root: Path, key: Callable[[Path], str]) -> dict[str, str]:
+def tree_file_hashes(
+    root: Path, key: Callable[[Path], str], caches: list[Path] | None = None
+) -> dict[str, str]:
     """Hash the regular files already under *root*, keyed like deployment receipts.
 
     Taken before a skill copy so the integrator can tell a rewrite that changed
     bytes from one that left the destination identical. Links are never read.
+    The same walk appends each outermost ``__pycache__`` it meets to *caches*,
+    so the bytecode prune never walks the folder again (#5838).
     """
     from apm_cli.utils.content_hash import compute_file_hash
 
     hashes: dict[str, str] = {}
     if not root.is_dir() or _is_link_like(root):
         return hashes
-    for directory, _dirs, files in os.walk(root):
+    for directory, dirs, files in os.walk(root):
+        if caches is not None and "__pycache__" in dirs:
+            if "__pycache__" not in Path(directory).relative_to(root).parts:
+                caches.append(Path(directory) / "__pycache__")
         for name in files:
             path = Path(directory) / name
             if not _is_link_like(path) and path.is_file():

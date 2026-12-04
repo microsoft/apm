@@ -21,6 +21,11 @@ A second world, one local package of 50 skills, budgets the per-skill path cost:
 Their ``fs.stat_calls`` and ``fs.lstat_calls`` rows hold v0.39.2's count, so a
 release may not spend more than 5% over it (QL R198).
 
+A third world is the #5838 shape: 14 new local Claude-style plugins (39 skills,
+166 non-ASCII Markdown files) installed with ``install -g --target opencode``
+on top of 9 installed (install-g-14-plugins), then all 23 passed again
+(install-g-23-plugins-repass).
+
 Each journey's counters must stay within ``tests/perf/count_budgets.json``.
 Over budget, or a counter with no row, fails with the diff; a counter well under
 its budget prints a "tighten" note. Set ``APM_PERF_COUNT_BUDGETS_MEASURE=1`` to
@@ -46,6 +51,7 @@ import pytest
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
 from tests.fixtures.perf.count_budgets import (
+    PLUGIN_JOURNEYS,
     SKILL_JOURNEYS,
     TREE_JOURNEYS,
     compare,
@@ -53,6 +59,7 @@ from tests.fixtures.perf.count_budgets import (
     load_budgets,
 )
 from tests.fixtures.perf.counters import run_counted
+from tests.fixtures.perf.plugins import NEW_SKILLS, build_plugin_world
 
 pytestmark = [
     pytest.mark.e2e,
@@ -64,7 +71,9 @@ pytestmark = [
 ]
 
 _TREE = "tree-10"
-_FIXED_ROOT = "/tmp"
+# Link-free: on macOS /tmp is a link to /private/tmp, which defeats resolve_path's
+# per-command proofs and doubles lstat (identical "/tmp" on Linux, where rows run).
+_FIXED_ROOT = os.path.realpath("/tmp")
 # A fixed placeholder token the offline mirror accepts; auth is tried first.
 _AUTH = {"GITHUB_APM_PAT": "ghp_" + "0" * 36, "APM_GITHUB_AUTH_FIRST": "1"}
 _MEASURE = os.environ.get("APM_PERF_COUNT_BUDGETS_MEASURE") == "1"
@@ -255,6 +264,59 @@ def _run_linked_skill_journey(work: Path, apm: list[str]) -> tuple[tuple, tuple]
         return installed, uninstalled
 
 
+@pytest.fixture(scope="module")
+def plugin_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
+    """The #5838 world: 14 new local plugins on 9 installed, then all 23 again."""
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    try:
+        yield _run_plugin_journeys(work, list(apm_engine_command))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _run_plugin_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
+    with serve_offline((), work / "world") as world:
+        isolated = world.isolated
+        plugins = build_plugin_world(isolated.package_root / "plugins")
+        (isolated.home / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+        install = [*apm, "install", "-g", "--target", "opencode"]
+        pre, _ = run_counted(
+            [*install, *map(str, plugins.pre)],
+            cwd=isolated.home,
+            env=env,
+            log=work / "pre.jsonl",
+            fs=False,
+        )
+        assert pre.returncode == 0, pre.stdout[-3000:] + pre.stderr[-3000:]
+        skills = isolated.home / ".config" / "opencode" / "skills"
+        runs: dict[str, tuple] = {}
+        for journey, paths in (
+            ("install-g-14-plugins", plugins.new),
+            ("install-g-23-plugins-repass", (*plugins.pre, *plugins.new)),
+        ):
+            world.reset_traffic()
+            result, counts = run_counted(
+                [*install, *map(str, paths)],
+                cwd=isolated.home,
+                env=env,
+                log=work / f"{journey}.jsonl",
+                calls=True,
+            )
+            deployed = len(list(skills.glob("*/SKILL.md")))
+            locked = (isolated.config_root / "apm.lock.yaml").is_file() and deployed == (
+                NEW_SKILLS + 27
+            )
+            runs[journey] = (result, locked, flatten(counts, world.traffic().as_dict()))
+    return runs
+
+
+@pytest.mark.parametrize("journey", PLUGIN_JOURNEYS)
+def test_plugin_journey_stays_within_its_count_budget(journey: str, plugin_runs) -> None:
+    """#5838: local multi-plugin install -g stays within its count budget."""
+    _assert_within_budget(journey, *plugin_runs[journey])
+
+
 @pytest.mark.parametrize("journey", SKILL_JOURNEYS)
 def test_skill_journey_stays_within_its_count_budget(journey: str, skill_runs) -> None:
     """QL R198/R-198u: 50 skills cost no more stat/lstat than v0.39.2 plus 5%, to install and uninstall."""
@@ -299,6 +361,73 @@ def test_the_hash_counters_see_hashlib_new_and_file_digest(tmp_path: Path) -> No
     assert result.returncode == 0, result.stderr
     assert counts["fs"]["hash_objects"] == 2, counts["fs"]
     assert counts["fs"]["hashed_bytes"] == 3 + 1000, counts["fs"]
+
+
+def test_the_fs_counters_skip_the_interpreters_bytecode_writes(tmp_path: Path) -> None:
+    """A cold import writes __pycache__ bytecode; the counters see the same files as warm."""
+    package = tmp_path / "fresh"
+    package.mkdir()
+    (package / "probe_module_5838.py").write_text("VALUE = 1\n", encoding="utf-8")
+    script = (
+        "import os, sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import probe_module_5838\n"
+        "with open(os.path.join(sys.argv[1], 'out.txt'), 'w', encoding='utf-8') as handle:\n"
+        "    handle.write('x')\n"
+        "list(os.scandir(sys.argv[1]))\n"
+    )
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONDONTWRITEBYTECODE"}
+    runs = []
+    for name in ("cold", "warm"):
+        result, counts = run_counted(
+            [sys.executable, "-c", script, str(package)],
+            cwd=tmp_path,
+            env=env,
+            log=tmp_path / f"{name}.jsonl",
+        )
+        assert result.returncode == 0, result.stderr
+        runs.append(counts["fs"])
+        if name == "cold":
+            assert list((package / "__pycache__").glob("probe_module_5838.*.pyc"))
+
+    assert runs[0] == runs[1], runs
+    assert runs[0]["scandir_calls"] >= 1, runs
+
+
+def test_the_fs_counters_still_count_program_writes_into_bytecode_paths(tmp_path: Path) -> None:
+    """The filter keys on the import system as caller, not on the path written."""
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "writes_on_import_5838.py").write_text(
+        "import sys\n"
+        "with open(sys.argv[2], 'w', encoding='utf-8') as handle:\n"
+        "    handle.write('import-time')\n",
+        encoding="utf-8",
+    )
+    cache = tmp_path / "skill" / "__pycache__"
+    cache.mkdir(parents=True)
+    script = (
+        "import sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import writes_on_import_5838\n"
+        "with open(sys.argv[3], 'wb') as handle:\n"
+        "    handle.write(b'not bytecode')\n"
+    )
+    argv = [str(package), str(tmp_path / "import-time.txt"), str(cache / "run.cpython-312.pyc")]
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONDONTWRITEBYTECODE"}
+    counted = []
+    for name in ("bare", "with-program-writes"):
+        command = (
+            [sys.executable, "-c", "pass"]
+            if name == "bare"
+            else [sys.executable, "-c", script, *argv]
+        )
+        result, counts = run_counted(command, cwd=tmp_path, env=env, log=tmp_path / f"{name}.jsonl")
+        assert result.returncode == 0, result.stderr
+        counted.append(counts["fs"].get("files_written", 0))
+
+    # The import-time write and the write into a __pycache__ path both count.
+    assert counted[1] - counted[0] == 2, counted
 
 
 def test_cold_install_fetches_while_noop_fetches_nothing(journey_runs) -> None:

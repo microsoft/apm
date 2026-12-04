@@ -49,7 +49,17 @@ from ..utils.themed_console import _get_console, _rich_blank_line  # noqa: F401
 from ..utils.version_checker import check_for_updates
 from ..version import get_version
 from ..version_output import print_version  # noqa: F401 -- compatibility re-export
-from .deps._utils import _scan_installed_packages
+
+
+def __getattr__(name: str):
+    """Serve ``_scan_installed_packages`` lazily: ``commands.deps`` imports this
+    module, so an eager import here would load every deps verb with install."""
+    if name == "_scan_installed_packages":
+        from .deps._utils import _scan_installed_packages
+
+        return _scan_installed_packages
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 # Thin compatibility aliases only; core/project_name.py remains the AC18 owner.
 _resolve_bootstrap_project_name = _project_name.resolve_bootstrap_project_name
@@ -273,6 +283,8 @@ def _check_orphaned_packages():
             lockfile = LockFile.read(get_lockfile_path(Path.cwd()))
         except Exception:
             return []
+
+        from .deps._utils import _scan_installed_packages
 
         installed = _scan_installed_packages(apm_modules_dir)
         return list(

@@ -18,7 +18,9 @@ def test_dictionary_overlay_tags_strings_without_coercing_values(
     dep = MCPDependency.from_dict({"name": "github", "headers": {"Authorization": value}})
     info = {"remotes": [{"headers": {"X-Other": "preserved"}}]}
     MCPIntegrator._apply_overlay({dep.name: info}, dep)
-    headers = info["remotes"][0]["headers"]
+    entries = info["remotes"][0]["headers"]
+    headers = {entry["name"]: entry["value"] for entry in entries}
+    assert [entry["name"] for entry in entries] == ["X-Other", "Authorization"]
     assert headers["Authorization"] == value
     assert isinstance(headers["Authorization"], ManifestHeaderValue) == isinstance(value, str)
     assert headers["X-Other"] == "preserved"

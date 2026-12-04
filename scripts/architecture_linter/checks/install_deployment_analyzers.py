@@ -152,6 +152,10 @@ from scripts.architecture_linter.checks.install_manifest_snapshot import (
     GUARD_MANIFEST_SNAPSHOT,
     check_manifest_snapshot,
 )
+from scripts.architecture_linter.checks.install_manifest_text_read import (
+    GUARD_MANIFEST_TEXT_READ,
+    check_manifest_text_read,
+)
 from scripts.architecture_linter.checks.install_orphan_removal import (
     GUARD_ORPHAN_SELECTION,
     check_orphan_selection,
@@ -165,6 +169,10 @@ from scripts.architecture_linter.checks.install_package_content_hash import (
 )
 from scripts.architecture_linter.checks.install_package_content_hash import (
     check_package_content_hash,
+)
+from scripts.architecture_linter.checks.install_package_hash_writer import (
+    GUARD_PACKAGE_HASH_WRITER,
+    check_package_hash_writer,
 )
 from scripts.architecture_linter.checks.install_package_target_authorization import (
     _GUARD_PACKAGE_TARGET,
@@ -229,6 +237,10 @@ from scripts.architecture_linter.checks.install_single_file import (
 from scripts.architecture_linter.checks.install_skill_adoption_baseline import (
     GUARD_SKILL_ADOPTION_BASELINE,
     check_skill_adoption_baseline,
+)
+from scripts.architecture_linter.checks.install_skill_bytecode_cache import (
+    GUARD_SKILL_BYTECODE_CACHE,
+    check_skill_bytecode_cache,
 )
 from scripts.architecture_linter.checks.install_skill_layout import (
     GUARD_SKILL_LAYOUT,
@@ -312,6 +324,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_CLEANUP_TARGET_ROOTS,
         "Deploy cleanup prunes empty parents only through its owner, which keeps target roots.",
         check_cleanup_target_roots,
+    ),
+    _rule(
+        GUARD_SKILL_BYTECODE_CACHE,
+        "Python bytecode caches leave skill folders only through skill_bytecode.py.",
+        check_skill_bytecode_cache,
     ),
     Rule(
         id=GUARD_UNINSTALL_ABSENCE_PROOF,
@@ -501,6 +518,16 @@ RULES: tuple[Rule, ...] = (
         GUARD_MANIFEST_SNAPSHOT,
         "Acquired-manifest metadata and version authority route through their snapshot owners.",
         check_manifest_snapshot,
+    ),
+    _rule(
+        GUARD_MANIFEST_TEXT_READ,
+        "Package manifests are read only through the sealed manifest readers.",
+        check_manifest_text_read,
+    ),
+    _rule(
+        GUARD_PACKAGE_HASH_WRITER,
+        "Only source_helpers.record_package_digests writes ctx.package_hashes.",
+        check_package_hash_writer,
     ),
     _rule(
         _GUARD_DRY_RUN_PLAN,

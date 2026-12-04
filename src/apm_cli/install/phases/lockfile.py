@@ -30,6 +30,7 @@ from apm_cli.install.phases.lockfile_commit_guard import fail_install_on_refusal
 from apm_cli.install.phases.lockfile_commit_guard import refuse_throttle_unresolved_rows
 from apm_cli.install.phases.lockfile_deploy_records import (
     stage_deployed_file,
+    stage_instruction_records,
     stage_package_records,
 )
 from apm_cli.install.phases.lockfile_rekey import with_portable_local_keys
@@ -190,6 +191,7 @@ class LockfileBuilder:
             self._attach_content_hashes(lockfile)
             # Bind this run's deployed bytes to each verified package (committed later).
             stage_package_records(self.ctx, lockfile)
+            stage_instruction_records(self.ctx, lockfile)
             # Intact native plugins deployed for their dependency (#3191); after
             # content hashes, which decide whether an existing record carries over.
             self._attach_native_plugins(lockfile)
@@ -388,13 +390,14 @@ class LockfileBuilder:
             claim = package_claims[dep_key]
             current = list(claim.current_files)
             retained_hashes = cleanup_retained.get(dep_key, {})
+            completed = completed_reintegrations.get(dep_key)
+            verified = dict(getattr(self.ctx, "package_verified_hashes", {}).get(dep_key, ()))
             current_hashes = compute_deployed_hashes(
-                (path for path in current if path not in retained_hashes),
+                (path for path in current if path not in retained_hashes and path not in verified),
                 self.ctx.project_root,
-            )
+            ) | {p: h for p, h in verified.items() if p in current and p not in retained_hashes}
             prior_files = list(claim.prior_files)
             prior_hashes = claim.prior_hashes
-            completed = completed_reintegrations.get(dep_key)
 
             def _log_ghost_drop(path: str, package_key: str = dep_key) -> None:
                 nonlocal ghost_count

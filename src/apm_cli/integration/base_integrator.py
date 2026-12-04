@@ -26,6 +26,7 @@ from apm_cli.utils.path_security import (
 )
 from apm_cli.utils.paths import is_within, relative_to, stored_alias
 from apm_cli.utils.realpath import resolve_path
+from apm_cli.utils.sealed_files import member_digest
 
 if TYPE_CHECKING:
     from apm_cli.core.deployment_ledger import OverwriteGate
@@ -39,17 +40,22 @@ def discover_primitives(*args: Any, **kwargs: Any) -> Any:
 
 
 def _target_root_dirs(base: Path) -> frozenset[Path]:
-    """Every project-layout target root directory under *base*.
+    """Every project-layout target root directory under *base* that signals a target.
 
-    A project's target roots signal which harnesses it uses (opt-in targets
-    deploy only where their root exists), so project cleanup never removes
-    them. Cleanup bounded by the home directory is user scope, where roots
-    APM created itself (such as ``~/.claude``) go when their last file is
-    retired.
+    A detected target's root signals which harnesses a project uses (opt-in
+    targets deploy only where their root exists), so project cleanup never
+    removes it. A shared deploy root no target is detected by (``.agents``)
+    signals nothing and goes with its last file. Cleanup bounded by the home
+    directory is user scope, where roots APM created itself (such as
+    ``~/.claude``) go when their last file is retired.
     """
     from apm_cli.integration.targets import KNOWN_TARGETS
 
-    return frozenset((base / profile.root_dir).resolve() for profile in KNOWN_TARGETS.values())
+    return frozenset(
+        (base / profile.root_dir).resolve()
+        for profile in KNOWN_TARGETS.values()
+        if profile.detect_by_dir
+    )
 
 
 def _managed_absolute_target_root(
@@ -253,6 +259,16 @@ def _kept_reason(proven_edit: bool) -> str:
         "it differs from what APM renders and there is no local deployment "
         "receipt or locked render proving APM wrote it, so it may hold local edits"
     )
+
+
+def _sha256_or_none(path: Path) -> str | None:
+    """The sha256 of the regular file at *path*, or None when it is not one."""
+    import hashlib
+
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+    except OSError:
+        return None
 
 
 class BaseIntegrator:
@@ -573,9 +589,15 @@ class BaseIntegrator:
                     raise IsADirectoryError(
                         errno.EISDIR, os.strerror(errno.EISDIR), str(target_file)
                     )
+                # A sealed image member is judged by its verified digest, never re-read (#5838).
+                sealed_digest = member_digest(source_file)
                 if (
                     unchanged
-                    and self.is_content_identical_to_source(target_file, source_file)
+                    and (
+                        self.is_content_identical_to_source(target_file, source_file)
+                        if sealed_digest is None
+                        else _sha256_or_none(target_file) == sealed_digest
+                    )
                     and not (requires_write is not None and requires_write(target_file))
                 ):
                     copied.append(target_file)
