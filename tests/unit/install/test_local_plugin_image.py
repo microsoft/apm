@@ -216,6 +216,20 @@ def _tampered_receipt(image: Path) -> None:
     (image / ".apm" / ".plugin-skill-sources.json").write_text("{}", encoding="utf-8")
 
 
+def _tampered_raw_skill(image: Path) -> None:
+    member = image / "skills" / "probe-s0" / "SKILL.md"
+    member.write_bytes(member.read_bytes().replace(b"Body", b"Bodx"))
+
+
+def _tampered_raw_reference(image: Path) -> None:
+    (image / "skills" / "probe-s0" / "references" / "r.md").write_text("# x\n", encoding="utf-8")
+
+
+def _tampered_raw_manifest(image: Path) -> None:
+    manifest = image / ".claude-plugin" / "plugin.json"
+    manifest.write_bytes(manifest.read_bytes().replace(b"probe", b"prob3"))
+
+
 def _hardlink(image: Path) -> None:
     import os
 
@@ -249,6 +263,9 @@ def _linked_root(image: Path) -> None:
         _tampered_apm,
         _tampered_manifest,
         _tampered_receipt,
+        _tampered_raw_skill,
+        _tampered_raw_reference,
+        _tampered_raw_manifest,
         pytest.param(_hardlink, marks=_POSIX),
         pytest.param(_link_without_stamp, marks=_POSIX),
         pytest.param(_linked_root, marks=_POSIX),
