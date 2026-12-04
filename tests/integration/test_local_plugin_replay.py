@@ -166,6 +166,25 @@ def test_an_unchanged_plugin_replays_without_planning(world: _World) -> None:
         assert world.deployed(name) == world.source(name)
 
 
+def test_a_plugin_added_later_deploys_while_the_first_replays(world: _World) -> None:
+    """Replay never masks a new package: the added plugin deploys, the first one replays."""
+    _converged(world, ["alpha"])
+    alpha_before = world.deployed("alpha")
+    _plugin(world.plugins / "beta", "beta")
+    world.manifest(["alpha", "beta"])
+
+    again, calls = world.install()
+
+    assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
+    assert _planned(calls) == (1, 1), calls  # beta only
+    assert world.deployed("beta") == world.source("beta")
+    assert world.deployed("alpha") == alpha_before
+    assert {row.get("local_path") for row in world.lock()["dependencies"]} == {
+        "../plugins/alpha",
+        "../plugins/beta",
+    }
+
+
 def test_a_deleted_deployed_file_is_restored_from_the_source(world: _World) -> None:
     """The deployed bytes decide: a missing file sends only its package down the full path."""
     _converged(world, ["alpha", "beta"])
