@@ -1,8 +1,16 @@
 """Bundle creation and consumption for APM packages."""
 
-from .packer import PackResult, pack_bundle
-from .plugin_exporter import export_plugin_bundle
-from .unpacker import UnpackResult, unpack_bundle
+from apm_cli._lazy_exports import lazy_exports
+
+_EXPORTS = {
+    "PackResult": "packer",
+    "UnpackResult": "unpacker",
+    "export_plugin_bundle": "plugin_exporter",
+    "pack_bundle": "packer",
+    "unpack_bundle": "unpacker",
+}
+
+__getattr__ = lazy_exports(__name__, _EXPORTS)
 
 __all__ = [
     "PackResult",

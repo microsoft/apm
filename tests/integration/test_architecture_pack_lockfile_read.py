@@ -21,6 +21,8 @@ LOOKUP = "src/apm_cli/deps/lockfile_lookup.py"
 SUPPORT = "src/apm_cli/deps/lockfile_support.py"
 # #5619 registered the regular-file lockfile reader beside the lockfile owner.
 REGULAR = "src/apm_cli/deps/lockfile_regular.py"
+# #5838 keeps one snapshot of each read lockfile version beside the owner.
+READ_MEMO = "src/apm_cli/deps/lockfile_read_memo.py"
 
 
 def test_bundle_lockfile_reads_have_one_registered_owner() -> None:
@@ -34,7 +36,7 @@ def test_bundle_lockfile_reads_have_one_registered_owner() -> None:
 
     report = run_selected_rules(ROOT, (RULE_ID,))
 
-    assert owner.selectors == (OWNER, LOOKUP, SUPPORT, REGULAR)
+    assert owner.selectors == (OWNER, LOOKUP, SUPPORT, REGULAR, READ_MEMO)
     assert RULE_ID in owner.guards
     assert rule.guard_ids == (RULE_ID,)
     assert report.failures == ()
