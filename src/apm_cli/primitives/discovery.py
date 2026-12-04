@@ -105,6 +105,11 @@ def clear_discovery_cache() -> None:
     _DISCOVERY_CACHE.clear()
 
 
+def cached_primitives(base_dir: str) -> PrimitiveCollection | None:
+    """The collection this run already discovered for *base_dir*, without discovering."""
+    return _DISCOVERY_CACHE.get(_discovery_cache_key(base_dir, None))
+
+
 def _discovery_cache_key(
     base_dir: str, exclude_patterns: list[str] | None
 ) -> tuple[str, tuple[str, ...]]:
