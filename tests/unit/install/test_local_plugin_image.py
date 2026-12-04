@@ -996,3 +996,87 @@ def test_validation_consumes_the_callers_detection_before_normalizing(tmp_path: 
         fresh.errors,
         fresh.warnings,
     )
+
+
+def test_the_commit_gate_sees_every_replayed_plan() -> None:
+    """A replayed package's plan stays in the gate's input next to the planned ones (8b)."""
+    from apm_cli.install.local_plugin_replay import PluginReplay, gate_plans
+
+    planned = {"pkg-a": object()}
+    plan = object()
+    replay = PluginReplay(
+        dep_key="pkg-b",
+        targets=frozenset({"opencode"}),
+        current_values=frozenset({".agents/skills/b"}),
+        skill_values=frozenset(),
+        skill_dirs=frozenset({".agents/skills/b"}),
+        complete=True,
+        plan=plan,
+    )
+    gated = gate_plans(planned, {"pkg-b": replay})
+    assert gated == {"pkg-a": planned["pkg-a"], "pkg-b": plan}
+
+
+# -- slice 5b-a: integrate takes a seal made this command, never a second walk
+
+
+def _sealed_this_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Resolve's re-pass half: the image is sealed and validated in this command."""
+    from apm_cli.install import source_helpers
+    from apm_cli.install.local_plugin_image import reuse_unchanged_local_plugin
+    from apm_cli.utils import content_hash
+
+    source, image, modules, locked = _sealed_world(tmp_path)
+    ctx = _ctx()
+    ctx.sealed_local_plugins = {}
+    ctx.existing_lockfile = SimpleNamespace(
+        framed_content_hashes=True,
+        get_dependency=lambda key: SimpleNamespace(content_hash=locked),
+    )
+    dep_ref = SimpleNamespace(get_unique_key=lambda: "probe", get_display_name=lambda: "probe")
+    assert reuse_unchanged_local_plugin(ctx, dep_ref, source, image, modules, None)
+    _validate(ctx, {"probe": SimpleNamespace(package=SimpleNamespace(package_path=image))})
+    walks: list[str] = []
+    for module, name in (
+        (content_hash, "package_payload_paths"),
+        (source_helpers, "package_digests"),
+    ):
+        real = getattr(module, name)
+
+        def spy(*args, _real=real, _name=name, **kwargs):
+            walks.append(_name)
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(module, name, spy)
+    return ctx, source, image, walks
+
+
+def test_an_image_sealed_this_command_is_reused_without_a_second_walk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    with invocation_scope():
+        ctx, source, image, walks = _sealed_this_command(tmp_path, monkeypatch)
+        seal = ctx.sealed_local_plugins["probe"]
+        reused = reuse_resolved_local_plugin(ctx, "probe", image, source)
+    assert reused is not None
+    assert reused[0] == seal.digests
+    assert walks == []
+
+
+@pytest.mark.parametrize("rewrite", ["unsealed", "resealed"])
+def test_an_image_rewritten_after_its_seal_never_takes_the_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rewrite: str
+) -> None:
+    """S3: a re-copy drops (or replaces) the seal, so integrate walks the image again."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.utils import sealed_files
+
+    with invocation_scope():
+        ctx, source, image, walks = _sealed_this_command(tmp_path, monkeypatch)
+        sealed_files.unseal_image(image)
+        if rewrite == "resealed":
+            sealed_files.seal_image(image, {}, {}, owner="probe")
+        reuse_resolved_local_plugin(ctx, "probe", image, source)
+    assert "package_payload_paths" in walks
