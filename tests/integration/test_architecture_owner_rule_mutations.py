@@ -347,12 +347,12 @@ def test_manifest_rewrite_cannot_drop_the_atomic_publish(replacement: str) -> No
         ),
         pytest.param(
             "src/apm_cli/install/template.py",
-            "dep_target_subset=selection.target_subset,\n            ctx=ctx,\n"
-            "            allow_executables=effective_allow_map(ctx),\n"
-            "            trust_bin=ctx.trust_bin,",
-            "dep_target_subset=dependency.target_subset,\n            ctx=ctx,\n"
-            "            allow_executables=effective_allow_map(ctx),\n"
-            "            trust_bin=ctx.trust_bin,",
+            "dep_target_subset=selection.target_subset,\n        ctx=ctx,\n"
+            "        allow_executables=effective_allow_map(ctx),\n"
+            "        trust_bin=ctx.trust_bin,",
+            "dep_target_subset=dependency.target_subset,\n        ctx=ctx,\n"
+            "        allow_executables=effective_allow_map(ctx),\n"
+            "        trust_bin=ctx.trust_bin,",
             id="preflight-local-target-subset",
         ),
         pytest.param(
@@ -1342,11 +1342,11 @@ def test_local_source_compare_cannot_bypass_the_normalizing_owner(
     [
         pytest.param(
             "src/apm_cli/install/template.py",
-            "            logger=ctx.logger,\n            scope=ctx.scope,\n"
-            "            skill_subset=selection.skill_subset,\n"
-            "            skill_pairing=selection.skill_pairing,\n",
-            "            logger=ctx.logger,\n            scope=ctx.scope,\n"
-            "            skill_subset=selection.skill_subset,\n",
+            "        logger=ctx.logger,\n        scope=ctx.scope,\n"
+            "        skill_subset=selection.skill_subset,\n"
+            "        skill_pairing=selection.skill_pairing,\n",
+            "        logger=ctx.logger,\n        scope=ctx.scope,\n"
+            "        skill_subset=selection.skill_subset,\n",
             id="deploy-drops-pairing-integrate",
         ),
         pytest.param(
@@ -3177,7 +3177,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-install-commit-order",
         rule_id="install-deployment-install-commit-order",
         path="src/apm_cli/install/phases/integrate.py",
-        old="        check_before_deploy(ctx, _write_plan(ctx, materialized, deployment_plans, local_plan))\n",
+        old="        check_before_deploy(ctx, _write_plan(ctx, materialized, gated, local_plan))\n",
         new="        pass\n",
         intent="Integration deploys before the commit gate checks the install.",
     ),
@@ -3345,6 +3345,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Acquired metadata reuses the process-lifetime manifest path cache.",
     ),
     MutationCase(
+        guard_id="install-deployment-manifest-text-read",
+        rule_id="install-deployment-manifest-text-read",
+        path="src/apm_cli/install/local_plugin_image.py",
+        old="    if not apm_yml.is_file():\n",
+        new='    if not apm_yml.is_file() or not apm_yml.read_text(encoding="utf-8"):\n',
+        intent="A package manifest is read raw, bypassing the sealed manifest reader.",
+    ),
+    MutationCase(
         guard_id="install-deployment-mcp-admission",
         rule_id="install-deployment-mcp-admission",
         path="src/apm_cli/integration/mcp_config_view.py",
@@ -3408,6 +3416,17 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old='+ b"\\0" + mode',
         new="+ mode",
         intent="The shared tree framing drops the NUL that terminates each path.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-package-hash-writer",
+        rule_id="install-deployment-package-hash-writer",
+        path="src/apm_cli/install/local_plugin_replay.py",
+        old="    ctx.package_verified_hashes[dep_key] = replay.verified_hashes  # N1: never re-read\n",
+        new=(
+            "    ctx.package_verified_hashes[dep_key] = replay.verified_hashes  # N1: never re-read\n"
+            "    ctx.package_hashes[dep_key] = replay.verified_hashes[0][1]\n"
+        ),
+        intent="A second writer re-keys a package's accepted content hash.",
     ),
     MutationCase(
         guard_id="install-deployment-package-target-authorization",
@@ -3647,7 +3666,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-skill-preflight",
         rule_id="install-deployment-skill-preflight",
         path="src/apm_cli/install/phases/integrate.py",
-        old="deployment_plans, local_plan = preflight_skill_materializations(ctx, materialized)",
+        old="deployment_plans, local_plan = preflight_skill_materializations(ctx, planned)",
         new="deployment_plans, local_plan = {}, None",
         intent="Integration bypasses whole-plan unmanaged skill preflight before native writes.",
     ),
@@ -4291,6 +4310,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="        )\n        target_decision = resolve_effective_target_decision(\n",
         new="        )\n        target_decision = _resolve_effective_target_decision_REMOVED(\n",
         intent="Install pipeline stops resolving the shared EffectiveTargetDecision.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-lens-observation",
+        rule_id="registry_delegation.lens_observation",
+        path="src/apm_cli/lens/verdict.py",
+        old="def state(evidence: Evidence) -> State:",
+        new="def _state_removed(evidence: Evidence) -> State:",
+        intent="The apm list state owner loses its single evidence -> state judgment.",
     ),
     MutationCase(
         guard_id="registry-delegation-manifest-target-declaration",

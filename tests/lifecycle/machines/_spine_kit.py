@@ -49,6 +49,7 @@ from tests.integration.test_required_lifecycle_state_machine import (
     _skill,
 )
 from tests.lifecycle import driver
+from tests.lifecycle.machines import _list_observation
 from tests.lifecycle.oracles import (
     ExpectedCell,
     Observation,
@@ -1074,6 +1075,31 @@ class _LifecycleReferenceModel(RuleBasedStateMachine):
         assert output.count(refusal) == 1, output
         self.escaping_hook_refused = True
 
+    def list_world(self) -> _list_observation.ListWorld:
+        """What ``apm list`` must show now, from the reference model."""
+        states: dict[Path, str] = {}
+        if self.materialized:
+            states[self.skill_path] = "ok" if self.clean else "modified"
+        roots = {"project": self.fixture.invoke_cwd, "user": self.scenario.isolated.home}
+        if self.fixture.global_scope:
+            roots["target"] = self.fixture.external_roots[0].path
+        return _list_observation.ListWorld(
+            cwd=self.fixture.invoke_cwd,
+            env=self.fixture.environment,
+            entry_point=self.scenario.runner.entry_point,
+            scope=self.scope,
+            deploy_root=self.deploy_root,
+            lock_path=self.project.root / "apm.lock.yaml",
+            roots=roots,
+            expected_states=states,
+            planted=_list_observation.plant(self.scenario.isolated.home),
+        )
+
+    @invariant()
+    def list_observation_matches_model(self) -> None:
+        if _list_observation.every_step():
+            _list_observation.observe_list(self.list_world())
+
     @invariant()
     def durable_state_matches_reference_model(self) -> None:
         manifest = yaml.safe_load(self.project.manifest_path.read_text(encoding="utf-8"))
@@ -1241,3 +1267,5 @@ def mandatory_replay(model: _LifecycleReferenceModel) -> None:
         assert all(condition(model) for condition in transition.preconditions)
         operation()
         model.durable_state_matches_reference_model()
+        model.list_observation_matches_model()
+    _list_observation.observe_list(model.list_world())

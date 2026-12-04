@@ -327,9 +327,6 @@ class PromptIntegrator(BaseIntegrator):
             from apm_cli.integration.targets import KNOWN_TARGETS
 
             target = KNOWN_TARGETS["copilot"]
-        self.init_target_link_resolver(
-            package_info, project_root, target, source_plan, skill_pairing, skill_targets
-        )
         mapping = target.primitives.get("prompts")
         if mapping is None:
             return IntegrationResult(0, 0, 0, [])
@@ -344,6 +341,10 @@ class PromptIntegrator(BaseIntegrator):
                 files_skipped=0,
                 target_paths=[],
             )
+        # Only a primitive with files to deploy renders links (#5838).
+        self.init_target_link_resolver(
+            package_info, project_root, target, source_plan, skill_pairing, skill_targets
+        )
 
         effective_root = mapping.deploy_root or target.root_dir
         prompts_dir = self._prompts_dir(target, mapping, project_root)

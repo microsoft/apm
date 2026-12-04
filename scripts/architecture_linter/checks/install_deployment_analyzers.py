@@ -152,6 +152,10 @@ from scripts.architecture_linter.checks.install_manifest_snapshot import (
     GUARD_MANIFEST_SNAPSHOT,
     check_manifest_snapshot,
 )
+from scripts.architecture_linter.checks.install_manifest_text_read import (
+    GUARD_MANIFEST_TEXT_READ,
+    check_manifest_text_read,
+)
 from scripts.architecture_linter.checks.install_orphan_removal import (
     GUARD_ORPHAN_SELECTION,
     check_orphan_selection,
@@ -165,6 +169,10 @@ from scripts.architecture_linter.checks.install_package_content_hash import (
 )
 from scripts.architecture_linter.checks.install_package_content_hash import (
     check_package_content_hash,
+)
+from scripts.architecture_linter.checks.install_package_hash_writer import (
+    GUARD_PACKAGE_HASH_WRITER,
+    check_package_hash_writer,
 )
 from scripts.architecture_linter.checks.install_package_target_authorization import (
     _GUARD_PACKAGE_TARGET,
@@ -501,6 +509,16 @@ RULES: tuple[Rule, ...] = (
         GUARD_MANIFEST_SNAPSHOT,
         "Acquired-manifest metadata and version authority route through their snapshot owners.",
         check_manifest_snapshot,
+    ),
+    _rule(
+        GUARD_MANIFEST_TEXT_READ,
+        "Package manifests are read only through the sealed manifest readers.",
+        check_manifest_text_read,
+    ),
+    _rule(
+        GUARD_PACKAGE_HASH_WRITER,
+        "Only source_helpers.record_package_digests writes ctx.package_hashes.",
+        check_package_hash_writer,
     ),
     _rule(
         _GUARD_DRY_RUN_PLAN,

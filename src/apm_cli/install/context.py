@@ -199,6 +199,13 @@ class InstallContext:
     intended_dep_keys: set[str] = field(default_factory=set)
     # An empty result can also mean refusal; completeness is recorded separately.
     package_deployed_files: dict[str, list[str]] = field(default_factory=dict)
+    # Local legacy plugins resolve copied and hashed this run: integrate reuses the image (#5838).
+    resolved_local_plugins: dict[str, Any] = field(default_factory=dict)
+    # Unchanged local plugins whose cached image proved itself this run (#5838).
+    sealed_local_plugins: dict[str, Any] = field(default_factory=dict)
+    # dep_key -> ((value, "sha256:<hex>"), ...) a replay verified against sealed bytes:
+    # the lock records these instead of re-reading the deployed files (#5838).
+    package_verified_hashes: dict[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)
     package_completed_reintegrations: dict[str, CompletedReintegration] = field(
         default_factory=dict
     )
@@ -263,6 +270,9 @@ class InstallContext:
     total_commands_integrated: int = 0  # integrate
     total_hooks_integrated: int = 0  # integrate
     total_links_resolved: int = 0  # integrate
+    # Package root -> (instruction hint record key, this run's list or None) for
+    # the install -g compile hint (lockfile -> finalize, #5838).
+    root_context_lists: dict[str, tuple[str, list | None]] = field(default_factory=dict)
     direct_dep_failed: bool = False  # integrate -- set when any direct dep fails
     skill_baseline_refused: bool = False  # integrate -- preflight refused before any write
     overwrite_preflight_refused: bool = False  # commit gate -- unproven overwrite (#4381)

@@ -105,6 +105,11 @@ def clear_discovery_cache() -> None:
     _DISCOVERY_CACHE.clear()
 
 
+def cached_primitives(base_dir: str) -> PrimitiveCollection | None:
+    """The collection this run already discovered for *base_dir*, without discovering."""
+    return _DISCOVERY_CACHE.get(_discovery_cache_key(base_dir, None))
+
+
 def _discovery_cache_key(
     base_dir: str, exclude_patterns: list[str] | None
 ) -> tuple[str, tuple[str, ...]]:
@@ -153,6 +158,12 @@ def discover_primitives(
 
     collection = PrimitiveCollection()
     safe_patterns = validate_exclude_patterns(exclude_patterns)
+    snapshot = inventory
+    if snapshot is None and os.path.isdir(base_dir):
+        from ..compilation.inventory import CompileInventory
+
+        # One walk serves every primitive type (#5838): the snapshot is pattern-independent.
+        snapshot = CompileInventory.collect(Path(base_dir), exclude_patterns=safe_patterns)
 
     # Find and parse files for each primitive type
     for primitive_type, patterns in LOCAL_PRIMITIVE_PATTERNS.items():  # noqa: B007
@@ -160,7 +171,7 @@ def discover_primitives(
             base_dir,
             patterns,
             exclude_patterns=safe_patterns,
-            inventory=inventory,
+            inventory=snapshot,
         )
 
         for file_path in files:
