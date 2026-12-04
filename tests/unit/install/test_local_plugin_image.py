@@ -245,6 +245,41 @@ def _link_without_stamp(image: Path) -> None:
     forget_normalized_image(image)
 
 
+def _same_bytes_link(image: Path) -> None:
+    """A member swapped for a link to a copy of its own bytes: a link, never followed."""
+    member = image / "skills" / "probe-s0" / "references" / "r.md"
+    copy = image.parent / "r-copy.md"
+    copy.write_bytes(member.read_bytes())
+    member.unlink()
+    member.symlink_to(copy)
+
+
+def _link_in_pycache(image: Path) -> None:
+    """A link hidden in an excluded directory is still refused by the strict scan."""
+    cache = image / "skills" / "probe-s0" / "__pycache__"
+    cache.mkdir()
+    outside = image.parent / "outside.pyc"
+    outside.write_bytes(b"\x00")
+    (cache / "x.pyc").symlink_to(outside)
+
+
+_LOCKED_DIRS: list[Path] = []
+
+
+def _unreadable_dir(image: Path) -> None:
+    """A directory the strict scan cannot list is refused, never skipped."""
+    cache = image / "skills" / "probe-s0" / "__pycache__"
+    cache.mkdir()
+    (cache / "x.pyc").write_bytes(b"\x00")
+    cache.chmod(0)
+    _LOCKED_DIRS.append(cache)
+
+
+_NOT_ROOT = pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="POSIX permissions; root reads anything"
+)
+
+
 def _linked_root(image: Path) -> None:
     import shutil
 
@@ -269,6 +304,9 @@ def _linked_root(image: Path) -> None:
         pytest.param(_hardlink, marks=_POSIX),
         pytest.param(_link_without_stamp, marks=_POSIX),
         pytest.param(_linked_root, marks=_POSIX),
+        pytest.param(_same_bytes_link, marks=_POSIX),
+        pytest.param(_link_in_pycache, marks=_POSIX),
+        pytest.param(_unreadable_dir, marks=_NOT_ROOT),
     ],
     ids=lambda f: getattr(f, "__name__", str(f)).strip("_"),
 )
@@ -277,8 +315,12 @@ def test_an_image_that_is_not_the_sources_normalization_differs(tmp_path: Path, 
     from apm_cli.install.local_plugin_image import IMAGE_DIFFERS
 
     source, image, modules, locked = _sealed_world(tmp_path)
-    tamper(image)
-    assert _verify(source, image, modules, locked) == (None, IMAGE_DIFFERS)
+    try:
+        tamper(image)
+        assert _verify(source, image, modules, locked) == (None, IMAGE_DIFFERS)
+    finally:
+        while _LOCKED_DIRS:
+            _LOCKED_DIRS.pop().chmod(0o755)
 
 
 def test_another_build_of_the_same_version_does_not_reuse(tmp_path: Path) -> None:
