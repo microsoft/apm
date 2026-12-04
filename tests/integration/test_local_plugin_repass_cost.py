@@ -220,17 +220,17 @@ def _swap(install_path):
     action = "{action}"
     member = install_path.joinpath(*_SKILL)
     if action == "append":
-        member.write_bytes(member.read_bytes() + b"\\nswapped\\n")
+        member.write_bytes(member.read_bytes() + b"\\nswapped-5838\\n")
     elif action == "hidden":
-        member.write_bytes(member.read_bytes() + "\\nswapped \\u202e\\n".encode())
+        member.write_bytes(member.read_bytes() + "\\nswapped-5838 \\u202e\\n".encode())
     elif action == "delete":
         install_path.joinpath("skills", "np00-s0", "references", "ref0.md").unlink()
     elif action == "add":
-        install_path.joinpath("skills", "np00-s0", "added.md").write_bytes(b"# swapped\\n")
+        install_path.joinpath("skills", "np00-s0", "added.md").write_bytes(b"# swapped-5838\\n")
     elif action == "schema":
         manifest = install_path / ".claude-plugin" / "plugin.json"
         data = json.loads(manifest.read_text(encoding="utf-8"))
-        data["$schema"] = "https://swapped.invalid/plugin.json"
+        data["$schema"] = "https://swapped-5838.invalid/plugin.json"
         manifest.write_text(json.dumps(data), encoding="utf-8")
 
 
@@ -293,11 +293,18 @@ def _swap_run(apm: list[str], tmp_path: Path, point: str, action: str = "append"
             argv, cwd=isolated.home, env={**env, "PYTHONPATH": path}, capture_output=True, text=True
         )
         image = isolated.config_root / "apm_modules" / "_local" / _EDITED / "skills" / _SKILL
+        after = _state(isolated.home, isolated.config_root)
+        was_deployed = deployed.read_bytes() if deployed.exists() else None
+        # The printed hint, run as a new command with no injection.
+        hint = subprocess.run(argv, cwd=isolated.home, env=env, capture_output=True, text=True)
         return {
             "run": run,
             "before": before,
-            "after": _state(isolated.home, isolated.config_root),
-            "deployed": deployed.read_bytes() if deployed.exists() else None,
+            "after": after,
+            "deployed": was_deployed,
+            "hint": hint,
+            "healed": _state(isolated.home, isolated.config_root),
+            "healed_deployed": deployed.read_bytes() if deployed.exists() else None,
             "image": (image / "SKILL.md").read_bytes(),
             "source": (plugins.new[0] / "skills" / _SKILL / "SKILL.md").read_bytes(),
         }
@@ -310,8 +317,15 @@ def _assert_fails_closed(out: dict) -> None:
     assert run.returncode != 0, output[-3000:]
     assert "The cached copy of" in output and "changed while it was being installed" in output
     assert "Run 'apm install' to reinstall the plugin from its source." in output
+    assert f"{_EDITED} changed while it was being installed (" in output, output[-3000:]
     assert out["after"] == out["before"]
     assert out["deployed"] is None
+    # The hint heals it: a new install re-verifies, reinstalls from source, exits 0.
+    hint = out["hint"]
+    assert hint.returncode == 0, hint.stdout[-3000:] + hint.stderr[-3000:]
+    assert out["healed_deployed"] == out["source"]
+    assert not [path for path, data in out["healed"].items() if b"swapped-5838" in data]
+    assert not any(path.endswith("added.md") for path in out["healed"])
 
 
 @pytest.mark.parametrize("action", ["append", "delete", "add"])
@@ -327,15 +341,13 @@ def test_an_image_changed_after_the_resolve_seal_fails_closed(
 def test_a_parsed_manifest_changed_after_the_seal_never_takes_effect(
     apm_engine_command, tmp_path: Path
 ) -> None:
-    """5b-a (S4): plugin.json is parsed, never copied: integrate reads its sealed
-    bytes or refuses; the swapped declaration never reaches the output."""
+    """5b-a (S4): plugin.json is parsed, never copied: integrate reads it only through
+    the sealed reader, which refuses it; the swapped declaration never takes effect."""
     out = _swap_run(list(apm_engine_command), tmp_path, "resolve", "schema")
     output = out["run"].stdout + out["run"].stderr
-    assert "swapped.invalid" not in output, output[-3000:]
-    if out["run"].returncode != 0:
-        _assert_fails_closed(out)
-    else:
-        assert out["deployed"] == out["source"]
+    assert "swapped-5838" not in output, output[-3000:]
+    _assert_fails_closed(out)
+    assert "(.claude-plugin/plugin.json)" in output, output[-3000:]
 
 
 def test_the_scanner_reads_the_sealed_bytes(apm_engine_command, tmp_path: Path) -> None:
