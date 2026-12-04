@@ -66,3 +66,23 @@ def test_an_in_process_repass_replays_and_changes_no_byte(
     assert again.exit_code == 0, again.output
     assert "(files unchanged)" in again.output
     assert _state(consumer) == before
+
+
+def test_the_manifest_readers_import_cold() -> None:
+    """A fresh interpreter imports the lockfile phase and the seal readers on their own."""
+    import subprocess
+    import sys
+
+    for module in (
+        "apm_cli.install.phases.lockfile",
+        "apm_cli.utils.yaml_io",
+        "apm_cli.utils.sealed_files",
+        "apm_cli.install.local_plugin_replay",
+    ):
+        cold = subprocess.run(
+            [sys.executable, "-c", f"import {module}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert cold.returncode == 0, (module, cold.stderr[-2000:])

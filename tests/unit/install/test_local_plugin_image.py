@@ -775,3 +775,31 @@ def test_the_commit_gate_sees_every_replayed_plan() -> None:
     )
     gated = gate_plans(planned, {"pkg-b": replay})
     assert gated == {"pkg-a": planned["pkg-a"], "pkg-b": plan}
+
+
+def test_a_seal_registry_still_importing_in_another_thread_seals_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Readers and the scope reset treat a partially imported registry as holding no seals.
+
+    The resolve pool can import ``utils.sealed_files`` in one thread while another
+    reads a manifest: ``sys.modules`` then holds the module with
+    ``__spec__._initializing`` set and its functions not yet defined, which failed
+    ``apm lock`` with "partially initialized module ... has no attribute 'sealed'".
+    """
+    import importlib.machinery
+    import sys
+    import types
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.utils.yaml_io import load_yaml, sealed_bytes
+
+    manifest = tmp_path / "apm.yml"
+    manifest.write_text("name: probe\n", encoding="utf-8")
+    partial = types.ModuleType("apm_cli.utils.sealed_files")
+    partial.__spec__ = importlib.machinery.ModuleSpec("apm_cli.utils.sealed_files", None)
+    partial.__spec__._initializing = True
+    monkeypatch.setitem(sys.modules, "apm_cli.utils.sealed_files", partial)
+    with invocation_scope():
+        assert sealed_bytes(manifest) is None
+        assert load_yaml(manifest) == {"name": "probe"}
