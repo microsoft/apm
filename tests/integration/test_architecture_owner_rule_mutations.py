@@ -3649,7 +3649,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         path="src/apm_cli/integration/skill_integrator.py",
         old=(
             "        prune_deployed_skill_caches("
-            'destination, directory_entry, diagnostics, owner or "")  # #5829\n'
+            'destination, directory_entry, diagnostics, owner or "", caches)\n'
         ),
         new="",
         intent="Install stops pruning bytecode caches, so a refreshed skill keeps __pycache__.",
