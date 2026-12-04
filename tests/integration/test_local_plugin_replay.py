@@ -491,3 +491,36 @@ def test_the_lock_records_the_verified_digest_never_a_later_read(world: _World) 
     hashes = world.row("alpha")["deployed_file_hashes"]
     recorded = next(v for k, v in hashes.items() if k.endswith("alpha-s0/references/r.md"))
     assert recorded == f"sha256:{verified}"
+
+
+def test_a_crlf_member_replays_with_the_lock_domain_hash(world: _World) -> None:
+    """D1: the lock records the line-ending-normalized hash audit verifies (apm#1952)."""
+    import subprocess
+
+    from apm_cli.utils.content_hash import compute_file_hash
+
+    root = _plugin(world.plugins / "alpha", "alpha")
+    skill = root / "skills" / "alpha-s0" / "SKILL.md"
+    skill.write_bytes(skill.read_bytes().replace(b"\n", b"\r\n"))
+    world.manifest(["alpha"])
+    first, _ = world.install()
+    assert first.returncode == 0, first.stdout[-3000:] + first.stderr[-3000:]
+    deployed = world.consumer / _SKILLS / "alpha-s0" / "SKILL.md"
+    assert b"\r\n" in deployed.read_bytes()
+
+    again, calls = world.install()
+
+    assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
+    assert _planned(calls) == (0, 0), calls
+    hashes = world.row("alpha")["deployed_file_hashes"]
+    recorded = next(v for k, v in hashes.items() if k.endswith("alpha-s0/SKILL.md"))
+    assert recorded == compute_file_hash(deployed)
+    audit = subprocess.run(
+        [*world.apm, "audit"],
+        cwd=world.consumer,
+        env=world.env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert audit.returncode == 0, audit.stdout[-3000:] + audit.stderr[-3000:]

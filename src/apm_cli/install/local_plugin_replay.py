@@ -176,8 +176,12 @@ def _proven_replay(
     if set(row.deployed_files) != set(expected) | skill_dirs:
         return None
     # RP1/P7: every deployed file holds the sealed bytes (a rendered member never does).
-    if not all(_holds(path, scope, digest) for path, scope, digest in expected.values()):
-        return None
+    recorded: dict[str, str] = {}
+    for entry, (path, scope, digest) in expected.items():
+        lock_hash = _holds(path, scope, digest)
+        if lock_hash is None:
+            return None
+        recorded[entry] = lock_hash
     return PluginReplay(
         dep_key=dep_key,
         targets=frozenset(target.name for target in plan.projection_targets),
@@ -185,30 +189,37 @@ def _proven_replay(
         skill_values=frozenset(expected),
         skill_dirs=frozenset(skill_dirs),
         complete=plan.source_plan.skill_discovery_complete is True,
-        verified_hashes=tuple(
-            sorted((entry, f"sha256:{digest}") for entry, (_, _, digest) in expected.items())
-        ),
+        verified_hashes=tuple(sorted(recorded.items())),
         plan=plan,
     )
 
 
-def _holds(path: Path, skills_root: Path, digest: str) -> bool:
-    """Whether *path* is a regular file, unlinked below *skills_root*, hashing to *digest*."""
+def _holds(path: Path, skills_root: Path, digest: str) -> str | None:
+    """The lock hash of *path* if it is a regular file, unlinked below *skills_root*,
+    whose raw bytes hash to the sealed *digest*; else None.
+
+    Both digests come from one read: the raw sha256 the seal binds and the
+    line-ending-normalized one :func:`compute_file_hash` records (apm#1952).
+    """
     from apm_cli.integration.skill_layout import linked_below
+    from apm_cli.utils.content_hash import content_hash_of_bytes
 
     try:
         info = os.lstat(path)
     except OSError:
-        return False
+        return None
     if not stat.S_ISREG(info.st_mode) or linked_below(skills_root, path):
-        return False
+        return None
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(path, flags)
     except OSError:
-        return False
+        return None
     with os.fdopen(fd, "rb") as handle:
-        return hashlib.sha256(handle.read()).hexdigest() == digest
+        data = handle.read()
+    if hashlib.sha256(data).hexdigest() != digest:
+        return None
+    return content_hash_of_bytes(data)
 
 
 def _drop_claimed(
@@ -297,6 +308,8 @@ def record_replay(
     )
     dep_key = replay.dep_key
     ctx.package_deployed_files[dep_key] = sorted(replay.current_values)
+    if dep_key in ctx.package_verified_hashes:
+        raise RuntimeError(f"{dep_key} was replayed twice in one run")
     ctx.package_verified_hashes[dep_key] = replay.verified_hashes  # N1: never re-read
     if replay.complete:
         ctx.package_completed_reintegrations[dep_key] = CompletedReintegration(
