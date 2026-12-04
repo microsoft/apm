@@ -20,7 +20,7 @@
         "src/apm_cli/install/local_plugin_replay.py",
         "src/apm_cli/utils/sealed_files.py"
       ],
-      "guards": ["install-deployment-single-file-materialization"]
+      "guards": ["install-deployment-single-file-materialization", "install-deployment-package-hash-writer"]
     },
     {
       "id": "orphan-package-selection",

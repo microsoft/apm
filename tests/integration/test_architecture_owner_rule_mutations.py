@@ -3418,6 +3418,17 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The shared tree framing drops the NUL that terminates each path.",
     ),
     MutationCase(
+        guard_id="install-deployment-package-hash-writer",
+        rule_id="install-deployment-package-hash-writer",
+        path="src/apm_cli/install/local_plugin_replay.py",
+        old="    ctx.package_verified_hashes[dep_key] = replay.verified_hashes  # N1: never re-read\n",
+        new=(
+            "    ctx.package_verified_hashes[dep_key] = replay.verified_hashes  # N1: never re-read\n"
+            "    ctx.package_hashes[dep_key] = replay.verified_hashes[0][1]\n"
+        ),
+        intent="A second writer re-keys a package's accepted content hash.",
+    ),
+    MutationCase(
         guard_id="install-deployment-package-target-authorization",
         rule_id="install-deployment-package-target-authorization",
         path="src/apm_cli/install/target_filter.py",
