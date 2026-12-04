@@ -37,7 +37,11 @@ def prune_python_bytecode_caches(root: Path, caches: list[Path] | None = None) -
         return True
     pruned = True
     if caches is not None:
+        from apm_cli.integration.skill_layout import linked_below
+
         for cache in caches:
+            if linked_below(root, cache):  # a folder swapped to a link since the walk
+                continue
             pruned = _remove_cache(cache, root) and pruned
         return pruned
     for current, directories, _files in os.walk(root):
