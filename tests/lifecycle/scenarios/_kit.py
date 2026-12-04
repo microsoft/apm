@@ -1284,10 +1284,12 @@ def credit_problems(
     """Why a step may not credit *ids*: a declared refusal must refuse, nothing else may."""
     ids = sorted(ids)
     if not refusal:
+        if exit != 0:
+            return [f"the step exited {exit}; a success credit needs exit 0: {', '.join(ids)}"]
         return [
             f"{key}: declared refusal ({EXPECTED_REFUSALS[key].upholds}), but the step exited 0"
             for key in ids
-            if key in EXPECTED_REFUSALS and exit == 0
+            if key in EXPECTED_REFUSALS
         ]
     problems = [] if exit != 0 else ["a refusal credit needs a non-zero exit"]
     for key in ids:
@@ -1315,7 +1317,9 @@ def credit_step(
 ) -> None:
     """Credit the obligations *assignments* imply through ``check_obligation``.
 
-    A successful step credits success pairs; with *refusal*, a step credits
+    A successful step credits success pairs; a credited step that exits
+    non-zero without *refusal* fails with its output, never silently earning
+    nothing. With *refusal*, a step credits
     only pairs declared in ``EXPECTED_REFUSALS``, and only when it exits with
     the declared code, names the cause and changes nothing durable. The
     evidence is the step's exact changed set (present or absent after it)
@@ -1338,9 +1342,11 @@ def credit_step(
         for pattern in says
         if not re.search(pattern, step.output)
     ]
-    assert not problems, f"{step.line}:\n" + "\n".join(problems)
-    if step.result.returncode != 0 and not refusal:
-        return
+    assert not problems, (
+        f"{step.line}:\n"
+        + "\n".join(problems)
+        + f"\n--- stdout ---\n{step.result.stdout}\n--- stderr ---\n{step.result.stderr}"
+    )
     present: dict[str, set[str]] = {}
     absent: dict[str, set[str]] = {}
     after = step.after.artifacts
