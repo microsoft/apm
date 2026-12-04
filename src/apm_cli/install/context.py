@@ -270,6 +270,9 @@ class InstallContext:
     total_commands_integrated: int = 0  # integrate
     total_hooks_integrated: int = 0  # integrate
     total_links_resolved: int = 0  # integrate
+    # Package root -> (instruction hint record key, this run's list or None) for
+    # the install -g compile hint (lockfile -> finalize, #5838).
+    root_context_lists: dict[str, tuple[str, list | None]] = field(default_factory=dict)
     direct_dep_failed: bool = False  # integrate -- set when any direct dep fails
     skill_baseline_refused: bool = False  # integrate -- preflight refused before any write
     overwrite_preflight_refused: bool = False  # commit gate -- unproven overwrite (#4381)

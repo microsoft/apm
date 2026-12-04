@@ -30,6 +30,7 @@ from apm_cli.install.phases.lockfile_commit_guard import fail_install_on_refusal
 from apm_cli.install.phases.lockfile_commit_guard import refuse_throttle_unresolved_rows
 from apm_cli.install.phases.lockfile_deploy_records import (
     stage_deployed_file,
+    stage_instruction_records,
     stage_package_records,
 )
 from apm_cli.install.phases.lockfile_rekey import with_portable_local_keys
@@ -190,6 +191,7 @@ class LockfileBuilder:
             self._attach_content_hashes(lockfile)
             # Bind this run's deployed bytes to each verified package (committed later).
             stage_package_records(self.ctx, lockfile)
+            stage_instruction_records(self.ctx, lockfile)
             # Intact native plugins deployed for their dependency (#3191); after
             # content hashes, which decide whether an existing record carries over.
             self._attach_native_plugins(lockfile)

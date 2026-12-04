@@ -14,8 +14,9 @@ bytecode) are not counted. Those wrappers cost CPU, so timings taken with
 them are not comparable.
 
 ``APM_PERF_COUNT_CALLS=1`` also counts top-level ``shutil.copytree`` calls and
-``normalize_plugin_directory``, ``discover_primitives`` (link resolver init)
-and ``planned_skill_files`` calls, and ``Path.home()`` lookups (the ``calls``
+``normalize_plugin_directory``, ``discover_primitives`` (every primitive discovery)
+and ``planned_skill_files`` calls, the install hint's instruction walks
+(``_parsed_instructions``) and listed directories (``_hint_listing``) and ``Path.home()`` lookups (the ``calls``
 table, #5838). They are
 engine invariants, not budget rows.
 """
@@ -154,7 +155,8 @@ if _LOG:
         # module -> functions counted under their own name when it first loads.
         _COUNTED = {
             "apm_cli.deps.plugin_parser": ("normalize_plugin_directory",),
-            "apm_cli.integration.base_integrator": ("discover_primitives",),
+            "apm_cli.primitives.discovery": ("discover_primitives",),
+            "apm_cli.compilation.user_root_context": ("_parsed_instructions", "_hint_listing"),
             "apm_cli.integration.skill_preflight": ("planned_skill_files",),
         }
 
