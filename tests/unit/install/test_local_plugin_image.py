@@ -873,7 +873,10 @@ def test_the_verifier_walks_each_tree_once_and_reads_each_file_once(
     assert reason == ""
     assert [listings[leaf] for leaf in leaves] == [1, 1, 1], dict(listings)
     trees = (str(source.resolve()), str(image.resolve()))
-    repeated = {p: n for p, n in reads.items() if p.startswith(trees) and n > 1}
+    # Only the plugin manifest is read again: detection, the skills-only check and
+    # the in-memory synthesis each parse it. Payload bytes are read once per tree.
+    manifest = str((source / ".claude-plugin" / "plugin.json").resolve())
+    repeated = {p: n for p, n in reads.items() if p.startswith(trees) and n > 1 and p != manifest}
     assert repeated == {}, repeated
 
 
@@ -899,3 +902,38 @@ def test_the_verifier_classifies_the_source_once(tmp_path: Path) -> None:
 
     assert reason == ""
     assert calls == 1
+
+
+def test_validation_consumes_the_callers_detection_before_normalizing(tmp_path: Path) -> None:
+    """The resolver's detection is used as-is, before any synthesis writes, with equal results."""
+    import sys
+
+    from apm_cli.models import validation
+
+    fresh_plugin = _plugin(tmp_path / "fresh" / "probe")
+    hinted_plugin = _plugin(tmp_path / "hinted" / "probe")
+    detected = validation.detect_package_type(hinted_plugin)
+    calls = 0
+
+    def profiler(frame, event, _arg):
+        nonlocal calls
+        if event == "call" and frame.f_code is validation.detect_package_type.__code__:
+            calls += 1
+
+    fresh = validation.validate_apm_package(fresh_plugin)
+    previous = sys.getprofile()
+    sys.setprofile(profiler)
+    try:
+        hinted = validation.validate_apm_package(hinted_plugin, detected=detected)
+    finally:
+        sys.setprofile(previous)
+
+    assert detected[0] is PackageType.MARKETPLACE_PLUGIN
+    assert (hinted_plugin / "apm.yml").is_file()  # normalization ran after the hint was consumed
+    assert calls == 0
+    assert (hinted.is_valid, hinted.package_type, hinted.errors, hinted.warnings) == (
+        fresh.is_valid,
+        fresh.package_type,
+        fresh.errors,
+        fresh.warnings,
+    )
