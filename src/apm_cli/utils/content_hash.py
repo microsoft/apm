@@ -187,9 +187,9 @@ class PackageScan:
 
 def scan_package_tree(root: Path, *, strict: bool = False) -> PackageScan:
     """Walk *root* once, without following links, and read each payload file once."""
-    entries: list[tuple[str, Path, os.stat_result]] = []
+    entries: list[tuple[str, tuple[str, ...], str, os.stat_result]] = []
     refused = False
-    pending: list[tuple[Path, tuple[str, ...]]] = [(root, ())]
+    pending: list[tuple[str, tuple[str, ...]]] = [(os.fspath(root), ())]
     while pending:
         directory, parts = pending.pop()
         try:
@@ -204,33 +204,32 @@ def scan_package_tree(root: Path, *, strict: bool = False) -> PackageScan:
             rel_parts = (*parts, child.name)
             if stat.S_ISDIR(info.st_mode) and not getattr(info, "st_reparse_tag", 0):
                 if strict or child.name not in _EXCLUDED_DIRS:  # the payload never covers them
-                    pending.append((Path(child.path), rel_parts))
+                    pending.append((child.path, rel_parts))
                 continue
-            entries.append(("/".join(rel_parts), Path(child.path), info))
+            entries.append(("/".join(rel_parts), rel_parts, child.path, info))
     regular: dict[str, Path] | None = None
-    if strict:
+    if strict and not refused:
         regular = {}
-        for rel, path, info in entries:
+        for rel, _parts, path, info in entries:
             if getattr(info, "st_reparse_tag", 0) or not (
                 stat.S_ISREG(info.st_mode) and info.st_nlink == 1
             ):
                 regular = None
                 break
-            regular[rel] = path
-        if refused:
-            regular = None
+            regular[rel] = Path(path)
     payload = {
         rel: path
-        for rel, path, info in entries
+        for rel, rel_parts, path, info in entries
         if stat.S_ISREG(info.st_mode)
         and not getattr(info, "st_reparse_tag", 0)
-        and not _excluded_payload_path(PurePath(rel), _EXCLUDED_DIRS, ())
+        and not any(part in _EXCLUDED_DIRS for part in rel_parts)
         and rel not in _EXCLUDED_ROOT_FILES
     }
     kept: dict[str, bytes] = {}
     file_digests: dict[str, str] = {}
     for rel in sorted(payload):
-        data = payload[rel].read_bytes()
+        with open(payload[rel], "rb") as handle:
+            data = handle.read()
         kept[rel] = data
         file_digests[rel] = hashlib.sha256(data).hexdigest()
     return PackageScan(frozenset(payload), file_digests, regular, kept)
