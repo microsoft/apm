@@ -343,8 +343,13 @@ def validate_apm_package(
     agent_plugin_detection: AgentPluginDetection | None = None,
     read_only: bool = False,
     create_config: bool | None = None,
+    detected: tuple[PackageType, Path | None] | None = None,
 ) -> ValidationResult:
     """Validate that a directory contains a valid APM package or Claude Skill.
+
+    *detected* is the caller's :func:`detect_package_type` result for
+    *package_path*, taken immediately before this call with nothing written
+    in between; it is consumed before any normalization writes (#5838).
 
     Supports six package types:
     - APM_PACKAGE: Has apm.yml (with .apm/ for own primitives, or
@@ -388,10 +393,13 @@ def validate_apm_package(
     native_detection = agent_plugin_detection
     if native_detection is None:
         native_detection = detect_agent_plugin(package_path)
-    pkg_type, plugin_json_path = detect_package_type(
-        package_path,
-        agent_plugin_detection=native_detection,
-    )
+    if detected is None:
+        pkg_type, plugin_json_path = detect_package_type(
+            package_path,
+            agent_plugin_detection=native_detection,
+        )
+    else:
+        pkg_type, plugin_json_path = detected
     if pkg_type not in {PackageType.AGENT_PLUGIN, PackageType.INVALID}:
         native_detection = None
     result.package_type = pkg_type
