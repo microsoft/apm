@@ -23,10 +23,33 @@ _LOCK = threading.Lock()
 _FILES: dict[str, bytes] = {}
 _MEMBERS: dict[str, str] = {}
 _ROOTS: dict[str, str] = {}
+# Root -> (dependency key, the token its seal returned): integrate binds to that object.
+_SEALS: dict[str, tuple[str, object]] = {}
 
 
 class SealedImageChangedError(RuntimeError):
     """A sealed image member changed between its verification and its deployment."""
+
+
+def changed_error(path: str | Path) -> SealedImageChangedError:
+    """The one refusal for sealed member *path*: changed, deleted or added after its seal.
+
+    It names the plugin and the member path relative to its image.
+    """
+    from apm_cli.core.remediation import SEALED_IMAGE_CHANGED
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    key = _key(path)
+    with _LOCK:
+        roots = [root for root in _ROOTS if key.startswith(root + os.sep)]
+        root = max(roots, key=len) if roots else ""
+        owner = _ROOTS.get(root, "")
+    member = key[len(root) + 1 :].replace(os.sep, "/") if root else os.fspath(path)
+    return SealedImageChangedError(
+        f"The cached copy of {owner} changed while it was being installed "
+        f"({printable_ascii_text(member)}); nothing was recorded. "
+        f"{SEALED_IMAGE_CHANGED.sentence()}"
+    )
 
 
 def _key(path: str | Path) -> str:
@@ -43,22 +66,32 @@ def reset() -> None:
         _FILES.clear()
         _MEMBERS.clear()
         _ROOTS.clear()
+        _SEALS.clear()
 
 
 def seal_image(
-    root: str | Path, files: dict[str, bytes], members: dict[str, str], *, owner: str = ""
-) -> None:
+    root: str | Path,
+    files: dict[str, bytes],
+    members: dict[str, str],
+    *,
+    owner: str = "",
+    key: str = "",
+) -> object:
     """Serve *files* (relative path -> bytes) and bind *members* (relative path -> sha256).
 
-    *owner* names the plugin in a refusal.
+    *owner* names the plugin in a refusal. Returns this seal's token: :func:`seal_of`
+    answers it for (*root*, *key*) until the image is unsealed or sealed again.
     """
+    token = object()
     with _LOCK:
         for base in _forms(root):
             _ROOTS[base] = owner or Path(root).name
+            _SEALS[base] = (key, token)
             for relative, data in files.items():
                 _FILES[_key(os.path.join(base, relative))] = data
             for relative, digest in members.items():
                 _MEMBERS[_key(os.path.join(base, relative))] = digest
+    return token
 
 
 def unseal_image(root: str | Path) -> None:
@@ -66,6 +99,7 @@ def unseal_image(root: str | Path) -> None:
     with _LOCK:
         for base in _forms(root):
             _ROOTS.pop(base, None)
+            _SEALS.pop(base, None)
             prefix = base + os.sep
             for table in (_FILES, _MEMBERS):
                 for key in [key for key in table if key.startswith(prefix)]:
@@ -101,3 +135,48 @@ def member_digest(path: str | Path) -> str | None:
         if any(key.startswith(root + os.sep) for root in _ROOTS):
             return ""
         return None
+
+
+def seal_of(root: str | Path, key: str) -> object | None:
+    """The token of the seal on *root* made for *key*, or None."""
+    with _LOCK:
+        entry = _SEALS.get(_key(root))
+    return entry[1] if entry is not None and entry[0] == key else None
+
+
+def members_under(directory: str | Path) -> frozenset[str] | None:
+    """The bound members below *directory*, relative to it, or None when it is not sealed."""
+    base = _key(directory) + os.sep
+    with _LOCK:
+        if not any(base.startswith(root + os.sep) for root in _ROOTS):
+            return None
+        return frozenset(
+            key[len(base) :].replace(os.sep, "/") for key in _MEMBERS if key.startswith(base)
+        )
+
+
+def read_sealed(path: str | Path) -> bytes | None:
+    """The single reader of a sealed image member: the bytes to scan, parse or copy.
+
+    None when *path* is in no sealed image. A synthesized file is served from its
+    seal; any other member is read once and that buffer is returned only when it
+    hashes to the member's bound digest. A member changed, deleted or added after
+    the seal raises :func:`changed_error`; it is never skipped.
+    """
+    import hashlib
+
+    digest = member_digest(path)
+    if digest is None:
+        return None
+    synthesized = sealed(path)
+    if synthesized is not None:
+        return synthesized
+    if not digest:  # under a sealed image, but no member was verified there
+        raise changed_error(path)
+    try:
+        data = Path(path).read_bytes()
+    except OSError as exc:
+        raise changed_error(path) from exc
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise changed_error(path)
+    return data
