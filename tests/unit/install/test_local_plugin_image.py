@@ -824,3 +824,78 @@ def test_replay_is_allowed_only_inside_one_command() -> None:
     assert replay_allowed(ctx) is False
     with invocation_scope():
         assert replay_allowed(ctx) is True
+
+
+def _count_io(monkeypatch: pytest.MonkeyPatch, roots: tuple[Path, ...]):
+    """Spy (never alter) directory listings of *roots* and file opens below them."""
+    import collections
+    import io
+
+    listings: collections.Counter = collections.Counter()
+    reads: collections.Counter = collections.Counter()
+    resolved = {str(root.resolve()): root for root in roots}
+    real_scandir, real_listdir, real_open = os.scandir, os.listdir, io.open
+
+    def listed(path) -> None:
+        key = "fd" if isinstance(path, int) else os.path.realpath(os.fspath(path))
+        listings[resolved.get(key, "other")] += 1
+
+    def scandir(path=".", *a, **k):
+        listed(path)
+        return real_scandir(path, *a, **k)
+
+    def listdir(path=".", *a, **k):
+        listed(path)
+        return real_listdir(path, *a, **k)
+
+    def opened(file, *a, **k):
+        if not isinstance(file, int):
+            reads[os.path.realpath(os.fspath(file))] += 1
+        return real_open(file, *a, **k)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    monkeypatch.setattr(os, "listdir", listdir)
+    monkeypatch.setattr(io, "open", opened)
+    return listings, reads
+
+
+def test_the_verifier_walks_each_tree_once_and_reads_each_file_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One walk per tree yields refusals, payload, per-file and package digests (#5838)."""
+    source, image, modules, locked = _sealed_world(tmp_path)
+    refs = Path("skills") / "probe-s0" / "references"  # only a full walk lists a leaf
+    leaves = (source / refs, image / refs, image / ".apm" / refs)
+    listings, reads = _count_io(monkeypatch, leaves)
+
+    _seal, reason = _verify(source, image, modules, locked)
+
+    assert reason == ""
+    assert [listings[leaf] for leaf in leaves] == [1, 1, 1], dict(listings)
+    trees = (str(source.resolve()), str(image.resolve()))
+    repeated = {p: n for p, n in reads.items() if p.startswith(trees) and n > 1}
+    assert repeated == {}, repeated
+
+
+def test_the_verifier_classifies_the_source_once(tmp_path: Path) -> None:
+    import sys
+
+    from apm_cli.models import validation
+
+    source, image, modules, locked = _sealed_world(tmp_path)
+    calls = 0
+
+    def profiler(frame, event, _arg):
+        nonlocal calls
+        if event == "call" and frame.f_code is validation.detect_package_type.__code__:
+            calls += 1
+
+    previous = sys.getprofile()
+    sys.setprofile(profiler)
+    try:
+        _seal, reason = _verify(source, image, modules, locked)
+    finally:
+        sys.setprofile(previous)
+
+    assert reason == ""
+    assert calls == 1
