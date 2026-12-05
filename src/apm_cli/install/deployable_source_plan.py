@@ -336,7 +336,9 @@ class DeployableSourcePlan:
                 ):
                     continue
                 skill_source_roots.add(portable_relpath(skill_dir, source_root))
-                for path in tree_files(skill_dir):
+                skill_files = list(tree_files(skill_dir))
+                _require_sealed_members(skill_dir, skill_files)
+                for path in skill_files:
                     relative = path.relative_to(skill_dir)
                     if skip_bin and relative.parts[0] == "bin":
                         continue
@@ -396,3 +398,21 @@ class DeployableSourcePlan:
                 continue
             ignored.append(name)
         return ignored
+
+
+def _require_sealed_members(skill_dir: Path, files: list[Path]) -> None:
+    """Refuse a sealed skill directory whose files are not exactly its verified members (#5838).
+
+    A re-pass integrates a sealed image without walking it again; this walk is
+    the one that would see a member deleted or added after the seal.
+    """
+    import sys
+
+    registry = sys.modules.get("apm_cli.utils.sealed_files")
+    expected = None if registry is None else registry.members_under(skill_dir)
+    if expected is None:
+        return
+    walked = frozenset(portable_relpaths(files, skill_dir))
+    if walked != expected:
+        changed = sorted(walked ^ expected)[0]
+        raise registry.changed_error(skill_dir / changed)

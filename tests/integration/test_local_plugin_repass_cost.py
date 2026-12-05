@@ -171,6 +171,14 @@ def test_repass_normalizes_only_what_cannot_prove_itself(mutation: str, repasses
     assert run["calls"].get("copytree", 0) <= _EXPECTED_NORMALIZE[mutation], run["calls"]
 
 
+def test_an_unchanged_repass_never_walks_a_sealed_image_again(repasses) -> None:
+    """5b-a: integrate takes the payload and digests of the 23 sealed images from
+    their seals; the walks were 23 each before."""
+    calls = repasses["unchanged"]["calls"]
+    assert calls.get("package_payload_paths", 0) == 0, calls
+    assert calls.get("package_digests", 0) == 0, calls
+
+
 @pytest.mark.parametrize("mutation", list(_MUTATIONS))
 def test_repass_plans_only_what_cannot_replay(mutation: str, repasses) -> None:
     """A verified unchanged plugin replays its deploy: no discovery, no planning (#5838 8b)."""
@@ -201,14 +209,29 @@ def test_repass_deploys_the_source_bytes(mutation: str, repasses) -> None:
 
 
 _SWAP = """
+import json
+
 import apm_cli.install.local_plugin_image as image
 
 _SKILL = ("skills", "np00-s0", "SKILL.md")
 
 
 def _swap(install_path):
+    action = "{action}"
     member = install_path.joinpath(*_SKILL)
-    member.write_bytes(member.read_bytes() + b"\\nswapped\\n")
+    if action == "append":
+        member.write_bytes(member.read_bytes() + b"\\nswapped-5838\\n")
+    elif action == "hidden":
+        member.write_bytes(member.read_bytes() + "\\nswapped-5838 \\u202e\\n".encode())
+    elif action == "delete":
+        install_path.joinpath("skills", "np00-s0", "references", "ref0.md").unlink()
+    elif action == "add":
+        install_path.joinpath("skills", "np00-s0", "added.md").write_bytes(b"# swapped-5838\\n")
+    elif action == "schema":
+        manifest = install_path / ".claude-plugin" / "plugin.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data["$schema"] = "https://swapped-5838.invalid/plugin.json"
+        manifest.write_text(json.dumps(data), encoding="utf-8")
 
 
 _seal = image.reuse_unchanged_local_plugin
@@ -244,7 +267,7 @@ def _state(home: Path, config_root: Path) -> dict[str, bytes]:
     return state
 
 
-def _swap_run(apm: list[str], tmp_path: Path, point: str) -> dict:
+def _swap_run(apm: list[str], tmp_path: Path, point: str, action: str = "append") -> dict:
     import os
     import subprocess
 
@@ -262,34 +285,78 @@ def _swap_run(apm: list[str], tmp_path: Path, point: str) -> dict:
         before = _state(isolated.home, isolated.config_root)
         inject = tmp_path / "inject"
         inject.mkdir()
-        (inject / "sitecustomize.py").write_text(_SWAP.replace("{point}", point), encoding="ascii")
+        (inject / "sitecustomize.py").write_text(
+            _SWAP.replace("{point}", point).replace("{action}", action), encoding="ascii"
+        )
         path = os.pathsep.join(p for p in (str(inject), env.get("PYTHONPATH", "")) if p)
         run = subprocess.run(
             argv, cwd=isolated.home, env={**env, "PYTHONPATH": path}, capture_output=True, text=True
         )
         image = isolated.config_root / "apm_modules" / "_local" / _EDITED / "skills" / _SKILL
+        after = _state(isolated.home, isolated.config_root)
+        was_deployed = deployed.read_bytes() if deployed.exists() else None
+        # The printed hint, run as a new command with no injection.
+        hint = subprocess.run(argv, cwd=isolated.home, env=env, capture_output=True, text=True)
         return {
             "run": run,
             "before": before,
-            "after": _state(isolated.home, isolated.config_root),
-            "deployed": deployed.read_bytes() if deployed.exists() else None,
+            "after": after,
+            "deployed": was_deployed,
+            "hint": hint,
+            "healed": _state(isolated.home, isolated.config_root),
+            "healed_deployed": deployed.read_bytes() if deployed.exists() else None,
             "image": (image / "SKILL.md").read_bytes(),
             "source": (plugins.new[0] / "skills" / _SKILL / "SKILL.md").read_bytes(),
         }
 
 
-def test_a_member_swapped_after_the_resolve_seal_is_restored_from_source(
+def _assert_fails_closed(out: dict) -> None:
+    """The install stops with the sealed-image refusal before it writes or records anything."""
+    run = out["run"]
+    output = run.stdout + run.stderr
+    assert run.returncode != 0, output[-3000:]
+    assert "The cached copy of" in output and "changed while it was being installed" in output
+    assert "Run 'apm install' to reinstall the plugin from its source." in output
+    assert f"{_EDITED} changed while it was being installed (" in output, output[-3000:]
+    assert out["after"] == out["before"]
+    assert out["deployed"] is None
+    # The hint heals it: a new install re-verifies, reinstalls from source, exits 0.
+    hint = out["hint"]
+    assert hint.returncode == 0, hint.stdout[-3000:] + hint.stderr[-3000:]
+    assert out["healed_deployed"] == out["source"]
+    assert not [path for path, data in out["healed"].items() if b"swapped-5838" in data]
+    assert not any(path.endswith("added.md") for path in out["healed"])
+
+
+@pytest.mark.parametrize("action", ["append", "delete", "add"])
+def test_an_image_changed_after_the_resolve_seal_fails_closed(
+    apm_engine_command, tmp_path: Path, action: str
+) -> None:
+    """5b-a (S1, S2): integrate takes the seal resolve made this command (no second
+    walk), so an edited, deleted or added member after it is refused at the plan or
+    the copy: nothing is deployed or recorded, and the next install restores it."""
+    _assert_fails_closed(_swap_run(list(apm_engine_command), tmp_path, "resolve", action))
+
+
+def test_a_parsed_manifest_changed_after_the_seal_never_takes_effect(
     apm_engine_command, tmp_path: Path
 ) -> None:
-    """C4, restore branch: integrate re-hashes the image (#5839), sees the swap, and
-    re-materializes the image from the local SOURCE; the deployment is copied from
-    that fresh copy. The swapped bytes are never deployed or recorded."""
-    out = _swap_run(list(apm_engine_command), tmp_path, "resolve")
-    run = out["run"]
-    assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-3000:]
-    assert out["image"] == out["source"]  # re-copied from source, the swap is gone
-    assert out["deployed"] == out["source"]
-    assert not any(b"\nswapped\n" in data for data in out["after"].values())
+    """5b-a (S4): plugin.json is parsed, never copied: integrate reads it only through
+    the sealed reader, which refuses it; the swapped declaration never takes effect."""
+    out = _swap_run(list(apm_engine_command), tmp_path, "resolve", "schema")
+    output = out["run"].stdout + out["run"].stderr
+    assert "swapped-5838" not in output, output[-3000:]
+    _assert_fails_closed(out)
+    assert "(.claude-plugin/plugin.json)" in output, output[-3000:]
+
+
+def test_the_scanner_reads_the_sealed_bytes(apm_engine_command, tmp_path: Path) -> None:
+    """5b-a (S5): the pre-deploy scan of a sealed image judges the verified bytes: a
+    member swapped after the seal is refused, never scanned in their place."""
+    out = _swap_run(list(apm_engine_command), tmp_path, "integrate", "hidden")
+    output = out["run"].stdout + out["run"].stderr
+    assert "hidden character" not in output, output[-3000:]
+    _assert_fails_closed(out)
 
 
 def test_a_member_swapped_after_integrate_trusted_the_image_fails_closed(
@@ -298,14 +365,7 @@ def test_a_member_swapped_after_integrate_trusted_the_image_fails_closed(
     """C4, refusal branch: integrate already reuses the sealed image, so neither the
     image (swapped) nor the source (not re-read) may serve the copy; the copy reads
     the member once, its digest differs, and the install stops before recording."""
-    out = _swap_run(list(apm_engine_command), tmp_path, "integrate")
-    run = out["run"]
-    output = run.stdout + run.stderr
-    assert run.returncode != 0, output[-3000:]
-    assert "The cached copy of" in output and "changed while it was being installed" in output
-    assert "Run 'apm install' to reinstall the plugin from its source." in output
-    assert out["after"] == out["before"]
-    assert out["deployed"] is None
+    _assert_fails_closed(_swap_run(list(apm_engine_command), tmp_path, "integrate"))
 
 
 _THREE_RUNS = """
