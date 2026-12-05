@@ -289,8 +289,9 @@ alternatives. Choose one hook route per dependency:
 native `cursor`, or `claude` with Cursor's existing import. APM never changes
 import settings. Reinstall and target retirement preserve unrelated user hooks.
 See the
-[Cursor native hooks guide](https://microsoft.github.io/apm/producer/write-primitives/#hooks-and-commands)
-for supported mappings and limitations. Test execution in each harness;
+[hooks and commands guide](https://microsoft.github.io/apm/producer/write-primitives/#hooks-and-commands)
+and the [Cursor target notes](https://microsoft.github.io/apm/reference/targets-matrix/#cursor)
+for how hooks are written. Test execution in each harness;
 configuration compatibility does not guarantee equivalent behavior.
 
 For Antigravity, APM translates `PreToolUse`/`PostToolUse` matchers to the
