@@ -434,14 +434,17 @@ def test_result_dataclass_defaults():
 # ---------------------------------------------------------------------------
 
 
-def test_cowork_stale_entry_deletes_real_file(tmp_path, diagnostics):
+@pytest.mark.parametrize("filename", ["SKILL.md", "[...slug].astro"])
+def test_cowork_stale_entry_deletes_real_file(
+    tmp_path: Path, diagnostics: DiagnosticCollector, filename: str
+) -> None:
     """Happy path: cowork:// stale entry with a real file in a temp cowork
     root -> file deleted, lockfile entry removed (in result.deleted)."""
     from unittest.mock import patch
 
     cowork_root = tmp_path / "cowork-skills"
     cowork_root.mkdir()
-    skill_md = cowork_root / "my-skill" / "SKILL.md"
+    skill_md = cowork_root / "my-skill" / filename
     skill_md.parent.mkdir(parents=True)
     skill_md.write_text("# My Skill\n", encoding="ascii")
     assert skill_md.exists()
@@ -449,12 +452,13 @@ def test_cowork_stale_entry_deletes_real_file(tmp_path, diagnostics):
     project_root = tmp_path / "project"
     project_root.mkdir()
 
+    stale_path = f"cowork://skills/my-skill/{filename}"
     with patch(
         "apm_cli.integration.copilot_cowork_paths.resolve_copilot_cowork_skills_dir",
         return_value=cowork_root,
     ):
         result = remove_stale_deployed_files(
-            ["cowork://skills/my-skill/SKILL.md"],
+            [stale_path],
             project_root,
             dep_key="pkg",
             targets=None,
@@ -463,7 +467,7 @@ def test_cowork_stale_entry_deletes_real_file(tmp_path, diagnostics):
         )
 
     assert not skill_md.exists(), "File should have been deleted"
-    assert "cowork://skills/my-skill/SKILL.md" in result.deleted
+    assert stale_path in result.deleted
     assert not result.failed
     assert not result.skipped_unmanaged
 

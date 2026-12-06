@@ -1467,7 +1467,7 @@ def remove_stale_deployed_files(
 
         if stale_path.startswith(COWORK_URI_SCHEME):
             # Basic security: reject path-traversal components.
-            if ".." in stale_path:
+            if ".." in stale_path.replace("\\", "/").split("/"):
                 result.reject(stale_path, REJECTED_TRAVERSAL)
                 continue
             # Verify the path starts with a known integration prefix.

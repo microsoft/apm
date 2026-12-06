@@ -212,8 +212,37 @@ class TestValidateDeployPath:
     def test_traversal_rejected(self):
         assert BaseIntegrator.validate_deploy_path("../evil.md", self.root) is False
 
-    def test_traversal_in_middle_rejected(self):
-        assert BaseIntegrator.validate_deploy_path(".github/../etc/passwd", self.root) is False
+    @pytest.mark.parametrize(
+        "suffix",
+        ["template/src/pages/[...slug].astro", "a..b.md"],
+    )
+    def test_skill_filenames_with_consecutive_dots_are_allowed(self, suffix: str) -> None:
+        """Accept consecutive dots within a skill filename."""
+        assert BaseIntegrator.validate_deploy_path(f".agents/skills/example/{suffix}", self.root)
+
+    @pytest.mark.windows_compat
+    @pytest.mark.parametrize("suffix", ["a/../b", "a/./b", r"a\..\b", r"a\.\b"])
+    def test_dot_components_in_middle_rejected(self, suffix: str) -> None:
+        """Reject explicit dot components with either path separator."""
+        assert not BaseIntegrator.validate_deploy_path(
+            f".agents/skills/example/{suffix}", self.root
+        )
+
+    def test_skill_filename_with_consecutive_dots_still_requires_containment(
+        self, tmp_path: Path
+    ) -> None:
+        """An allowed filename does not make an out-of-root symlink safe."""
+        outside = tmp_path / "outside.md"
+        outside.touch()
+        rel_path = ".agents/skills/example/a..b.md"
+        link = self.root / rel_path
+        link.parent.mkdir(parents=True)
+        try:
+            link.symlink_to(outside)
+        except (OSError, NotImplementedError):
+            pytest.skip("symbolic links are unavailable")
+
+        assert not BaseIntegrator.validate_deploy_path(rel_path, self.root)
 
     def test_unknown_prefix_rejected(self):
         assert BaseIntegrator.validate_deploy_path("random/file.md", self.root) is False
