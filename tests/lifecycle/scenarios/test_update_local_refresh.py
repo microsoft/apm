@@ -138,6 +138,84 @@ def test_update_without_local_change_writes_nothing(lifecycle_world: World) -> N
     assert _snapshot(world) == before
 
 
+@pytest.mark.parametrize("keep_mcp", [False, True], ids=["empty", "mcp-only"])
+def test_update_retires_the_last_removed_package(lifecycle_world: World, keep_mcp: bool) -> None:
+    """Removing the last package still previews and applies a dependency removal."""
+    world = lifecycle_world
+    _vendor(world, "a")
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    services = []
+    if keep_mcp:
+        services = [
+            {"name": "keep", "registry": False, "transport": "http", "url": "https://x.test/mcp"}
+        ]
+    data["dependencies"] = {"apm": ["./vendor/a"], "mcp": services}
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    _assert_ok(driver.run(world, ["install"]), "install")
+    assert _row(world, "a")["local_path"] == "./vendor/a"
+    assert "Use a v1." in _deployed(world, "a")
+    mcp_config = world.project / ".mcp.json"
+    if keep_mcp:
+        mcp_before = mcp_config.read_bytes()
+        assert b'"keep"' in mcp_before
+
+    data["dependencies"]["apm"] = []
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    before = _snapshot(world)
+
+    preview = driver.run(world, ["update", "--dry-run"])
+
+    _assert_ok(preview, "preview removal")
+    assert "1 removed" in _text(preview), _text(preview)
+    assert "[-] _local/a" in _text(preview), _text(preview)
+    assert _snapshot(world) == before
+
+    unconfirmed = driver.run(world, ["update"])
+
+    assert unconfirmed.returncode == 1, _text(unconfirmed)
+    assert "Cannot prompt for confirmation" in _text(unconfirmed), _text(unconfirmed)
+    assert _snapshot(world) == before
+
+    updated = driver.run(world, ["update", "--yes"])
+
+    _assert_ok(updated, "apply removal")
+    assert "Removed 1 APM dependency." in _text(updated), _text(updated)
+    assert not (world.project / ".agents" / "skills" / "a" / "SKILL.md").exists()
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    assert not lock["dependencies"]
+    assert manifest.read_bytes() == before.manifest_bytes
+    if keep_mcp:
+        assert mcp_config.read_bytes() == mcp_before
+        assert lock["mcp_servers"] == ["keep"]
+
+    converged = _snapshot(world)
+    _assert_ok(driver.run(world, ["update", "--yes"]), "converged update")
+    assert _snapshot(world) == converged
+
+
+def test_update_keeps_an_edited_skill_from_the_last_removed_package(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    _vendor(world, "a")
+    _assert_ok(driver.run(world, ["install", "./vendor/a"]), "install")
+    deployed = world.project / ".agents" / "skills" / "a" / "SKILL.md"
+    edited = deployed.read_bytes() + b"\nLocal notes.\n"
+    deployed.write_bytes(edited)
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"]["apm"] = []
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    row = _row(world, "a")
+
+    updated = driver.run(world, ["update", "--yes"])
+
+    _assert_ok(updated, "apply removal with edits")
+    assert "1 removed" in _text(updated), _text(updated)
+    assert "No dependency changes were applied." in _text(updated), _text(updated)
+    assert deployed.read_bytes() == edited
+    assert _row(world, "a") == row
+
+
 def test_update_named_local_refreshes_only_that_dependency(lifecycle_world: World) -> None:
     world = lifecycle_world
     _vendor(world, "a", "b")
