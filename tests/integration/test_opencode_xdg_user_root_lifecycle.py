@@ -1,0 +1,229 @@
+"""APMLifecycle: OpenCode's user root follows XDG_CONFIG_HOME (#5844).
+
+PROMISE: P-INV-I5 -- ``apm install -g --target opencode`` writes only where
+OpenCode reads: ``$XDG_CONFIG_HOME/opencode`` when the variable is set,
+non-empty and absolute, else ``~/.config/opencode``; ``apm uninstall -g``
+removes from that same root (source: #5844 scope record; OpenCode
+packages/util/src/global-roots.ts at 4c358e75).
+CELL: OP=install|uninstall SRC=local PRIM=skill|agent|command|mcp SCOPE=user
+TGT=opencode(XDG_CONFIG_HOME=set|unset|empty|relative)
+owner: integration/targets.py USER_ROOT_VARIABLES (harness-user-root-resolution)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+import yaml
+
+from apm_cli.utils.yaml_io import dump_yaml
+from tests.integration._harness_output_kit import HarnessScene, describe
+from tests.utils.apm_lifecycle_runner import CommandResult
+from tests.utils.local_package import LocalPackageFactory
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-INV-I1", "P-INV-I5", "P-INV-I7"),
+]
+
+_FILES = ("skills/demo/SKILL.md", "agents/helper.md", "commands/ship.md")
+
+
+@pytest.fixture
+def scene(tmp_path: Path, apm_binary_path: Path) -> Iterator[HarnessScene]:
+    result = HarnessScene.create(tmp_path / "scene", apm_binary_path, signal_dirs=())
+    packages = LocalPackageFactory(result.isolated.work_root / "packages")
+    package = packages.create(
+        "demo",
+        targets=("opencode", "codex"),
+        mcp_dependencies=(
+            {
+                "name": "demo-server",
+                "registry": False,
+                "transport": "stdio",
+                "command": "printf",
+                "args": ["hello"],
+            },
+        ),
+        lsp_dependencies=(
+            {
+                "name": "demo-lsp",
+                "command": "inert-language-server",
+                "args": ["--stdio"],
+                "extensionToLanguage": {".fixture": "fixture"},
+            },
+        ),
+    )
+    packages.add_skill(package, "demo", "---\nname: demo\ndescription: Demo\n---\nDemo.\n")
+    packages.add_agent(package, "helper", "---\ndescription: Helper\n---\nHelp.\n")
+    packages.add_command(package, "ship", "---\ndescription: Ship\n---\nShip it.\n")
+    dump_yaml(
+        {
+            "name": "user",
+            "version": "1.0.0",
+            "dependencies": {"apm": [str(package.root)], "mcp": []},
+        },
+        result.isolated.config_root / "apm.yml",
+    )
+    try:
+        yield result
+    finally:
+        result.close()
+
+
+def _run(scene: HarnessScene, env: dict[str, str], *args: str) -> CommandResult:
+    result = scene.run(*args, "--global", env=env)
+    assert result.returncode == 0, describe(result)
+    for stream in (result.stdout, result.stderr):
+        assert stream.isascii(), describe(result)
+    return result
+
+
+def _env(scene: HarnessScene, xdg: str | None) -> dict[str, str]:
+    env = dict(scene.env)
+    env.pop("XDG_CONFIG_HOME", None)
+    if xdg is not None:
+        env["XDG_CONFIG_HOME"] = xdg
+    return env
+
+
+def _tree(root: Path) -> list[str]:
+    if not root.exists():
+        return []
+    return sorted(path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file())
+
+
+def _servers(root: Path, key: str = "mcp") -> dict:
+    return json.loads((root / "opencode.json").read_text(encoding="utf-8")).get(key) or {}
+
+
+def _locked_files(lock_text: str) -> set[str]:
+    lock = yaml.safe_load(lock_text)
+    return {path for row in lock["dependencies"] for path in row.get("deployed_files", [])}
+
+
+def test_install_and_uninstall_follow_xdg_config_home(scene: HarnessScene) -> None:
+    """A set XDG_CONFIG_HOME selects OpenCode's root for every user-scope write."""
+    xdg = scene.isolated.root / "custom-xdg"
+    env = _env(scene, str(xdg))
+    selected, default = xdg / "opencode", scene.home / ".config" / "opencode"
+
+    _run(scene, env, "install", "--target", "opencode", "--no-policy")
+
+    assert set(_FILES) <= set(_tree(selected)), _tree(selected)
+    assert "demo-server" in _servers(selected)
+    assert "demo-lsp" in _servers(selected, "lsp")
+    assert _tree(default) == []
+    lock_text = (scene.isolated.config_root / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert {f"{selected.as_posix()}/{name}" for name in _FILES} <= _locked_files(lock_text)
+
+    _run(scene, env, "uninstall", str(scene.isolated.work_root / "packages" / "demo"))
+
+    assert not set(_FILES) & set(_tree(selected)), _tree(selected)
+    assert "demo-server" not in _servers(selected)
+    assert "demo-lsp" not in _servers(selected, "lsp")
+    assert _tree(default) == []
+
+
+@pytest.mark.parametrize(
+    "xdg",
+    [None, "", "relative/xdg", "~/xdg"],
+    ids=["unset", "empty", "relative", "tilde"],
+)
+def test_default_root_without_a_usable_xdg_config_home(
+    scene: HarnessScene, xdg: str | None
+) -> None:
+    """Unset, empty or relative XDG_CONFIG_HOME keeps ~/.config/opencode.
+
+    ``~`` is not expanded (XDG), so ``~/xdg`` is a relative value.
+    """
+    env = _env(scene, xdg)
+    default = scene.home / ".config" / "opencode"
+
+    _run(scene, env, "install", "--target", "opencode", "--no-policy")
+
+    assert set(_FILES) <= set(_tree(default)), _tree(default)
+    assert "demo-server" in _servers(default)
+    assert "demo-lsp" in _servers(default, "lsp")
+    assert not (scene.project / "relative").exists()
+    assert not (scene.home / "xdg").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+@pytest.mark.parametrize("owner", ["user", "foreign"])
+@pytest.mark.parametrize("harness", ["opencode", "codex"])
+def test_a_linked_root_outside_home_is_followed_like_codex_home(
+    scene: HarnessScene, harness: str, owner: str
+) -> None:
+    """XDG_CONFIG_HOME naming a link outside HOME behaves as CODEX_HOME does (#5578)."""
+    # Codex has no LSP surface: this cell installs a package without LSP.
+    packages = LocalPackageFactory(scene.isolated.work_root / "plain-packages")
+    plain = packages.create("plain", targets=("opencode", "codex"))
+    packages.add_agent(plain, "helper", "---\ndescription: Helper\n---\nHelp.\n")
+    packages.add_command(plain, "ship", "---\ndescription: Ship\n---\nShip it.\n")
+    dump_yaml(
+        {"name": "user", "version": "1.0.0", "dependencies": {"apm": [str(plain.root)]}},
+        scene.isolated.config_root / "apm.yml",
+    )
+    real = scene.isolated.root / "elsewhere-real"
+    link = scene.isolated.root / "elsewhere"
+    (real / harness).mkdir(parents=True)
+    link.symlink_to(real, target_is_directory=True)
+    env = _env(scene, None)
+    if harness == "opencode":
+        env["XDG_CONFIG_HOME"] = str(link)
+        expected = {"agents/helper.md", "commands/ship.md"}
+    else:
+        env["CODEX_HOME"] = str(link / "codex")
+        expected = {"agents/helper.toml"}
+    if owner == "foreign":
+        env["APM_TEST_FOREIGN_OWNED"] = os.pathsep.join(
+            dict.fromkeys(str(path) for path in (link, real, real.resolve()))
+        )
+
+    _run(scene, env, "install", "--target", harness, "--no-policy")
+
+    assert expected <= set(_tree(real / harness)), _tree(real / harness)
+    assert link.is_symlink() and os.readlink(link) == str(real)
+    assert _tree(scene.home / ".config") == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_an_alias_of_the_default_keeps_the_foreign_link_refusal(scene: HarnessScene) -> None:
+    """XDG_CONFIG_HOME spelling ~/.config through an alias is still the default root.
+
+    ~/.config is a link another user owns; the value reaches it through a link
+    to HOME. Install must refuse that link as it does for the default root
+    (R104b, #5578), never write through it as a configured root.
+    """
+    config = scene.home / ".config"
+    destination = scene.isolated.work_root / "someone-elses.config"
+    if config.exists():
+        config.rename(destination)
+    else:
+        destination.mkdir()
+    config.symlink_to(destination, target_is_directory=True)
+    alias = scene.isolated.root / "home-alias"
+    alias.symlink_to(scene.home, target_is_directory=True)
+    before = _tree(destination)
+    env = _env(scene, str(alias / ".config"))
+    env["APM_TEST_FOREIGN_OWNED"] = os.pathsep.join(
+        dict.fromkeys(str(path) for path in (config, destination, destination.resolve()))
+    )
+
+    result = scene.run("install", "--target", "opencode", "--no-policy", "--global", env=env)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
+    refusals = output.count("Refusing to write through the link") + output.count(
+        "symlinked path component: .config."
+    )
+    assert refusals == 1, output
+    assert _tree(destination) == before, output
+    assert config.is_symlink() and os.readlink(config) == str(destination)

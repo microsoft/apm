@@ -731,8 +731,8 @@ def _discover_installed_runtimes(project_root_path, *, user_scope: bool) -> list
     from apm_cli.integration.targets import KNOWN_TARGETS
 
     # Directory-signal opt-in runtimes: name -> required dir under the scope
-    # root.  OpenCode's user root (~/.config/opencode) differs from its
-    # project marker, so its signal comes from the target profile.
+    # root.  OpenCode's user root differs from its project marker; at user
+    # scope its signal is the root the user-root owner selects.
     dir_signal = {
         "cursor": ".cursor",
         "opencode": KNOWN_TARGETS["opencode"].effective_root(user_scope),
@@ -813,6 +813,15 @@ def _runtime_is_present(
     if runtime_name == "kiro" and user_scope:
         return True
     if runtime_name in dir_signal:
+        from apm_cli.integration.targets import USER_ROOT_VARIABLES, configured_user_root
+
+        configured = (
+            configured_user_root(runtime_name)
+            if user_scope and runtime_name in USER_ROOT_VARIABLES
+            else None
+        )
+        if configured is not None:
+            return configured.is_dir()
         return (project_root_path / dir_signal[runtime_name]).is_dir()
     if runtime_name == "claude":
         # .claude/ (project-scope) OR `claude` on PATH (user-scope). The PATH
