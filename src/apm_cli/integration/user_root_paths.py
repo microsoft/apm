@@ -17,21 +17,31 @@ OPENCODE_ROOTS_EVIDENCE = (
 )
 
 
-def xdg_user_root(raw: str, subdir: str, default: Path) -> Path | None:
+def xdg_user_root(raw: str, subdir: str, default_dir: str) -> Path | None:
     """Return ``<raw>/<subdir>`` for an XDG base value, or ``None`` for the default.
 
     Per the XDG Base Directory spec a relative value is ignored (the default
     applies), and the value is used as written (no ``~`` expansion). A value
-    naming the default root is the default root, so it keeps the default
-    root's link policy (a foreign ``~/.config`` link is refused). Neither
-    comparison resolves, which would follow that very link.
+    naming the default root ``~/<default_dir>`` is the default root, so it
+    keeps the default root's link policy (a foreign ``~/.config`` link is
+    refused). Neither comparison resolves, which would follow that very link.
+    The answer is memoized per command invocation, so HOME is read once.
     """
+    from apm_cli.core.invocation_memo import invocation_memo
+
     base = Path(raw)
     if not base.is_absolute():
         return None
-    root = base / subdir
+    memo = invocation_memo("xdg-user-root")
+    key = (raw, subdir, default_dir)
+    if memo is not None and key in memo:
+        return memo[key]
+    root: Path | None = base / subdir
+    default = Path.home() / default_dir
     if os.path.normpath(root) == os.path.normpath(default) or _same_entry(base, default.parent):
-        return None
+        root = None
+    if memo is not None:
+        memo[key] = root
     return root
 
 

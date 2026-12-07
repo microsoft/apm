@@ -191,7 +191,7 @@ def configured_user_root(target: str) -> Path | None:
     if not raw.strip():
         return None
     if variable.xdg_subdir:
-        return xdg_user_root(raw, variable.xdg_subdir, Path.home() / variable.default_dir)
+        return xdg_user_root(raw, variable.xdg_subdir, variable.default_dir)
     expanded = Path(raw if variable.verbatim else raw.strip()).expanduser()
     if not expanded.is_absolute():
         raise PathTraversalError(

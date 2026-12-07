@@ -1135,10 +1135,10 @@
         "pr": "#5849"
       },
       "calls.path_home": {
-        "budget": 65,
-        "measured": 62,
-        "reason": "49 -> 62: with XDG_CONFIG_HOME set (the isolated env pins it), each OpenCode user-root lookup reads HOME once to compare the value with ~/.config without resolving it (#5844 security clause); 0 when unset. Measured on PR CI merge commit of #5928@5b05ee06 over main d9e2fb18 (Linux Lifecycle Smoke run 47849702755)",
-        "pr": "#5928"
+        "budget": 52,
+        "measured": 49,
+        "reason": "71 -> 49: a verified unchanged local plugin replays its deploy, with no discovery or skill planning, and its install hint comes from its record (#5838 8b); train-11 tip cbc2f389 + #5870@7bed3053 (scratch #5874, Linux Lifecycle Smoke run 47241016951)",
+        "pr": "#5870"
       },
       "calls.planned_skill_files": {
         "budget": 1,
