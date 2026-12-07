@@ -130,6 +130,7 @@ def _render_update_completion_summary(
     *,
     installed: int,
     changed: int,
+    removed: int = 0,
     revision_pin_updates: list[Any],
     plan_state: _UpdateRunState,
     exec_reconcile_required: bool,
@@ -147,6 +148,9 @@ def _render_update_completion_summary(
         )
     elif applied:
         _rich_success(f"Updated {changed} APM {dep_noun}.")
+    elif removed:
+        removed_noun = "dependency" if removed == 1 else "dependencies"
+        _rich_success(f"Removed {removed} APM {removed_noun}.")
     elif plan_state.cache_rehydration_requested and installed:
         logger.success(
             _no_ref_change_summary(
@@ -169,6 +173,21 @@ def _render_update_completion_summary(
     # failed pins write is never hidden behind a revision-pin summary.
     if plan_state.pin_repairs:
         _report_pin_repairs(plan_state.pin_repairs, "")
+
+
+def _count_removal_only_changes(plan: UpdatePlan, lock_path: Path, installed: int) -> int:
+    """Count committed removals when the update materialized no packages."""
+    if installed:
+        return 0
+
+    removed_keys = {entry.dep_key for entry in plan.entries if entry.action == "remove"}
+    if not removed_keys:
+        return 0
+
+    from apm_cli.deps.lockfile import LockFile
+
+    lockfile = LockFile.read(lock_path)
+    return len(removed_keys.difference(lockfile.dependencies)) if lockfile else 0
 
 
 def _report_pin_repairs(staged: tuple[Any, ...], suffix: str) -> None:
@@ -604,7 +623,7 @@ def _handle_service_only_update(
     from apm_cli.policy.explicit_source import explicit_source_needs_standalone_check
 
     if explicit_source_needs_standalone_check(apm_package):
-        # No dependency gate runs here; a named --policy must still load (#1925).
+        # An update preview can stop before the dependency policy gate (#1925).
         _enforce_policy_without_changes(apm_package, scope, logger, dry_run)
 
     from apm_cli.core.scope import InstallScope, get_apm_dir, get_deploy_root
@@ -614,6 +633,10 @@ def _handle_service_only_update(
     apm_dir = get_apm_dir(scope)
     lock_path = get_lockfile_path(apm_dir)
     existing_lock = LockFile.read(lock_path)
+    # An empty manifest can still have package removals to plan and apply.
+    if existing_lock and existing_lock.get_package_dependencies():
+        return False
+
     has_services = bool(
         apm_package.get_all_mcp_dependencies()
         or apm_package.get_lsp_dependencies()
@@ -1408,13 +1431,13 @@ def _run_dep_update_locked(
 
     with _manifest_restored_on_failure(manifest_backup, _staged_migrations):
         try:
-            # Fire pre-update lifecycle scripts
             _fire_update_scripts(
                 "pre-update",
                 apm_package=staged_apm_package,
                 scope=scope,
                 logger=logger,
                 verbose=verbose,
+                enabled=bool(all_declared_deps),
             )
 
             result = _install_apm_dependencies(
@@ -1548,14 +1571,14 @@ def _run_dep_update_locked(
         # plan), not the total tree re-materialized (result.installed_count).
         # The latter counts unchanged deps that were re-integrated, which
         # contradicts the "N updated" line the plan just printed.
-        # installed_count is still the guard for whether anything materialized:
-        # a proceeded run that installed nothing reports the no-op outcome even
-        # if the plan predicted changes.
+        # A removal-only plan does not materialize packages. Check the final
+        # lock for deletions because cleanup can retain edited deployments.
         installed = getattr(result, "installed_count", 0)
         changed = len(plan.changed_entries)
         _render_update_completion_summary(
             installed=installed,
             changed=changed,
+            removed=_count_removal_only_changes(plan, _lock_path, installed),
             revision_pin_updates=revision_pin_updates,
             plan_state=plan_state,
             exec_reconcile_required=_exec_reconcile_required,
@@ -1563,13 +1586,13 @@ def _run_dep_update_locked(
             logger=logger,
         )
 
-        # Fire post-update lifecycle scripts
         _fire_update_scripts(
             "post-update",
             apm_package=staged_apm_package,
             scope=scope,
             logger=logger,
             verbose=verbose,
+            enabled=bool(all_declared_deps),
         )
 
 
@@ -1580,12 +1603,17 @@ def _fire_update_scripts(
     scope: Any,
     logger: CommandLogger | None,
     verbose: bool,
+    enabled: bool = True,
 ) -> None:
     """Build a script runner and fire an update lifecycle event.
 
     Best-effort: all exceptions are swallowed so scripts never block
     the update flow.
     """
+    # Empty manifests historically skip update scripts, including on preview.
+    if not enabled:
+        return
+
     import contextlib
 
     with contextlib.suppress(Exception):
