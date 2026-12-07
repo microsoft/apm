@@ -18,8 +18,9 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+import yaml
 
-from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from apm_cli.utils.yaml_io import dump_yaml
 from tests.integration._harness_output_kit import HarnessScene, describe
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.local_package import LocalPackageFactory
@@ -102,8 +103,8 @@ def _servers(root: Path, key: str = "mcp") -> dict:
     return json.loads((root / "opencode.json").read_text(encoding="utf-8")).get(key) or {}
 
 
-def _locked_files(scene: HarnessScene) -> set[str]:
-    lock = load_yaml(scene.isolated.config_root / "apm.lock.yaml")
+def _locked_files(lock_text: str) -> set[str]:
+    lock = yaml.safe_load(lock_text)
     return {path for row in lock["dependencies"] for path in row.get("deployed_files", [])}
 
 
@@ -119,7 +120,8 @@ def test_install_and_uninstall_follow_xdg_config_home(scene: HarnessScene) -> No
     assert "demo-server" in _servers(selected)
     assert "demo-lsp" in _servers(selected, "lsp")
     assert _tree(default) == []
-    assert {f"{selected.as_posix()}/{name}" for name in _FILES} <= _locked_files(scene)
+    lock_text = (scene.isolated.config_root / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert {f"{selected.as_posix()}/{name}" for name in _FILES} <= _locked_files(lock_text)
 
     _run(scene, env, "uninstall", str(scene.isolated.work_root / "packages" / "demo"))
 
