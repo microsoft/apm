@@ -8,7 +8,9 @@ was then deleted, unmerged.
 from __future__ import annotations
 
 import contextlib
+import errno
 import importlib
+import json
 import os
 import shutil
 import stat
@@ -444,6 +446,68 @@ class TestVerdictStorageSafety:
             in notice
         )
         assert "sshCommand" not in config.read_text(encoding="utf-8")
+
+
+class TestThrowawayReachabilityScratch:
+    """A read-only check fetches into scratch that is removed once it answers (#5888)."""
+
+    def test_a_throwaway_fetch_starts_no_background_maintenance(
+        self, tmp_path: Path, origin: _Origin, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from apm_cli.cache.commit_reachability import require_reachable_commit
+        from apm_cli.cache.url_normalize import cache_shard_key
+
+        trace = tmp_path / "trace2.json"
+        monkeypatch.setenv("GIT_TRACE2_EVENT", str(trace))
+
+        require_reachable_commit(
+            tmp_path / "cache", origin.url, cache_shard_key(origin.url), origin.m1, persist=False
+        )
+
+        events = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+        starts = [event.get("argv", []) for event in events if event.get("event") == "start"]
+        assert any("fetch" in argv for argv in starts), "the check must fetch into scratch"
+        children = [
+            event.get("argv", []) for event in events if event.get("event") == "child_start"
+        ]
+        assert [argv for argv in children if {"gc", "maintenance"} & set(argv)] == []
+        assert not (tmp_path / "cache").exists()
+
+    @pytest.mark.parametrize("reachable", [True, False], ids=["reached", "unreached"])
+    def test_a_racing_writer_in_scratch_keeps_the_verdict(
+        self, tmp_path: Path, origin: _Origin, monkeypatch: pytest.MonkeyPatch, reachable: bool
+    ) -> None:
+        """A Git process still writing objects makes scratch removal fail with ENOTEMPTY."""
+        from apm_cli.cache.commit_reachability import (
+            CommitNotReachableError,
+            require_reachable_commit,
+        )
+        from apm_cli.cache.url_normalize import cache_shard_key
+
+        real_rmdir = os.rmdir
+        raced: list[str] = []
+
+        def racing_rmdir(path, *args, **kwargs):
+            if not raced and os.path.basename(os.fsdecode(path)) == "objects":
+                raced.append(os.fsdecode(path))
+                raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY), path)
+            return real_rmdir(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "rmdir", racing_rmdir)
+        check = (
+            contextlib.nullcontext()
+            if reachable
+            else pytest.raises(CommitNotReachableError, match=_UNREACHABLE)
+        )
+        with check:
+            require_reachable_commit(
+                tmp_path / "cache",
+                origin.url,
+                cache_shard_key(origin.url),
+                origin.m1 if reachable else origin.f1,
+                persist=False,
+            )
+        assert raced, "the scratch repository must have been removed"
 
 
 class _RefDownloader(_PlanDownloader):
