@@ -14,7 +14,6 @@
     "tests/integration/test_marketplace_explicit_refresh_lifecycle.py::test_marketplace_update_still_rejects_malformed_entry",
     "tests/integration/test_marketplace_explicit_refresh_lifecycle.py::test_update_intent_reports_unsupported_source_entry_once",
     "tests/integration/test_marketplace_explicit_refresh_lifecycle.py::test_refresh_fails_closed_and_preserves_state",
-    "tests/unit/marketplace/test_marketplace_client.py::TestExplicitFreshness::test_required_refresh_accepts_only_unsupported_source_types",
-    "tests/unit/marketplace/test_marketplace_client.py::TestExplicitFreshness::test_unsupported_entries_are_claimed_once_per_refresh"
+    "tests/unit/marketplace/test_marketplace_client.py::TestExplicitFreshness::test_required_refresh_accepts_only_unsupported_source_types"
   ]
 }
