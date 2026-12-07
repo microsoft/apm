@@ -56,7 +56,8 @@ def _note_ignored_environment(variables: dict[str, dict]) -> None:
     for var_name, var_info in sorted(variables.items()):
         if var_info.get("declared_only") and var_name in os.environ:
             _rich_info(
-                f"Ignoring ${var_name} from the environment for project-scope MCP server "
+                f"Ignoring ${printable_ascii_text(var_name)} from the environment for "
+                "project-scope MCP server "
                 f"'{printable_ascii_text(var_info.get('server', ''))}'; "
                 f"{MCP_RUNTIME_ENV_IGNORED.clause()}.",
                 symbol="info",

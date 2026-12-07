@@ -448,7 +448,8 @@ class TestCollectRuntimeVariables:
         ops = _make_ops()
         cache = {"server-a": {"packages": [{"package_arguments": [{"variables": {"region": {}}}]}]}}
         monkeypatch.setenv("region", "env-region-sentinel")
-        monkeypatch.delenv("CI", raising=False)
+        for name in ("APM_E2E_TESTS", "CI", "GITHUB_ACTIONS", "TRAVIS", "JENKINS_URL", "BUILDKITE"):
+            monkeypatch.delenv(name, raising=False)
         monkeypatch.setattr("sys.stdin.isatty", lambda: True)
         with patch("rich.prompt.Prompt.ask", return_value="typed") as ask:
             result = ops.collect_runtime_variables(
