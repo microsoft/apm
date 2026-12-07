@@ -19,6 +19,7 @@ import pytest
 
 from apm_cli.core.command_logger import CommandLogger
 from apm_cli.integration.cleanup import (
+    REJECTED_TRAVERSAL,
     CleanupResult,
     remove_stale_deployed_files,
 )
@@ -470,6 +471,48 @@ def test_cowork_stale_entry_deletes_real_file(
     assert stale_path in result.deleted
     assert not result.failed
     assert not result.skipped_unmanaged
+
+
+@pytest.mark.parametrize(
+    ("stale_path", "target"),
+    [
+        ("cowork://skills/my-skill/../other/SKILL.md", ("other", "SKILL.md")),
+        (r"cowork://skills/my-skill\..\other\SKILL.md", ("other", "SKILL.md")),
+        ("cowork://skills/my-skill/.../SKILL.md", ("my-skill", "...", "SKILL.md")),
+        (r"cowork://skills/my-skill\....\SKILL.md", ("my-skill", "....", "SKILL.md")),
+    ],
+)
+def test_cowork_stale_entry_with_all_dot_component_is_refused(
+    tmp_path: Path,
+    diagnostics: DiagnosticCollector,
+    stale_path: str,
+    target: tuple[str, ...],
+) -> None:
+    """A cowork:// entry with an all-dot component is refused and deletes nothing."""
+    cowork_root = tmp_path / "cowork-skills"
+    sentinel = cowork_root.joinpath(*target)
+    sentinel.parent.mkdir(parents=True)
+    sentinel.write_text("# Keep\n", encoding="ascii")
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+
+    with patch(
+        "apm_cli.integration.copilot_cowork_paths.resolve_copilot_cowork_skills_dir",
+        return_value=cowork_root,
+    ):
+        result = remove_stale_deployed_files(
+            [stale_path],
+            project_root,
+            dep_key="pkg",
+            targets=None,
+            diagnostics=diagnostics,
+            evidence=receipted_evidence(cowork_root, deploy_root=project_root),
+        )
+
+    assert result.rejected == {stale_path: REJECTED_TRAVERSAL}
+    assert result.skipped_unmanaged == [stale_path]
+    assert result.deleted == []
+    assert sentinel.read_text(encoding="ascii") == "# Keep\n"
 
 
 def test_cowork_stale_entry_resolver_returns_none(tmp_path, diagnostics):

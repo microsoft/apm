@@ -1140,6 +1140,20 @@ def validate_path_segments(
             )
 
 
+def has_all_dot_component(path_str: str, *, min_dots: int = 1) -> bool:
+    """Return whether a literal ``/`` or ``\\`` component is made only of dots.
+
+    Only components of at least *min_dots* dots count, so ``a..b.md`` and
+    ``[...slug].astro`` never match. No percent-decoding is applied. Windows
+    drops trailing dots from names, so ``...`` would alias its parent.
+    """
+    return any(
+        len(part) >= min_dots and not part.strip(".")
+        for part in path_str.replace("\\", "/").split("/")
+        if part
+    )
+
+
 def is_anchored_path(path_str: str) -> bool:
     """Return whether *path_str* is anchored at a root, drive or UNC share on any OS.
 

@@ -1066,16 +1066,16 @@ class BaseIntegrator:
         Set *allow_final_symlink* only when unlinking the final path itself.
 
         Checks:
-        1. No ``..`` or ``.`` components with either slash direction;
-           consecutive dots within a name are allowed
+        1. No component made only of dots (``.``, ``..``, ``...``) with
+           either slash direction; consecutive dots within a name are allowed
         2. Starts with an allowed integration prefix
         3. Resolves within *project_root*, a configured absolute target root,
            or the cowork root for ``cowork://`` paths
         """
         from apm_cli.integration.copilot_cowork_paths import COWORK_URI_SCHEME
+        from apm_cli.utils.path_security import has_all_dot_component
 
-        parts = rel_path.replace("\\", "/").split("/")
-        if ".." in parts or "." in parts:
+        if has_all_dot_component(rel_path):
             return False
 
         candidate = Path(rel_path)

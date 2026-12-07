@@ -221,9 +221,12 @@ class TestValidateDeployPath:
         assert BaseIntegrator.validate_deploy_path(f".agents/skills/example/{suffix}", self.root)
 
     @pytest.mark.windows_compat
-    @pytest.mark.parametrize("suffix", ["a/../b", "a/./b", r"a\..\b", r"a\.\b"])
+    @pytest.mark.parametrize(
+        "suffix",
+        ["a/../b", "a/./b", r"a\..\b", r"a\.\b", ".../x", "a/.../b", r"a\....\b"],
+    )
     def test_dot_components_in_middle_rejected(self, suffix: str) -> None:
-        """Reject explicit dot components with either path separator."""
+        """Reject all-dot components with either path separator."""
         assert not BaseIntegrator.validate_deploy_path(
             f".agents/skills/example/{suffix}", self.root
         )
