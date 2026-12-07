@@ -368,6 +368,7 @@
         "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_a_deployed_replaced_lfs_file_hashes_as_its_pointer",
         "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_an_edited_deployed_lfs_file_hashes_its_own_bytes[edited-bytes-under-an-unchanged-record]",
         "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_an_edited_deployed_lfs_file_hashes_its_own_bytes[record-forged-to-the-edited-bytes]",
+        "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_replaced_files_that_share_a_path_suffix_each_hash_as_their_own_pointer",
         "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_the_canonical_pointer_is_the_pinned_three_line_form"
       ],
       "conformance_class": "consumer",
@@ -375,12 +376,13 @@
       "keyword": "MUST",
       "section": "5.2",
       "status": "active",
-      "test_count": 6,
+      "test_count": 7,
       "tests": [
         "tests/spec_conformance/test_cowork_deployed_hash_reqs.py::test_cowork_deployed_file_hash_is_canonical_sha256_envelope",
         "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_a_deployed_replaced_lfs_file_hashes_as_its_pointer",
         "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_an_edited_deployed_lfs_file_hashes_its_own_bytes[edited-bytes-under-an-unchanged-record]",
         "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_an_edited_deployed_lfs_file_hashes_its_own_bytes[record-forged-to-the-edited-bytes]",
+        "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_replaced_files_that_share_a_path_suffix_each_hash_as_their_own_pointer",
         "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_the_canonical_pointer_is_the_pinned_three_line_form",
         "tests/spec_conformance/test_lockfile_reqs.py::test_lockfile_canonical_tree_sha256_field_present"
       ]

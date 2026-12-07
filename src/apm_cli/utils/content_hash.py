@@ -94,9 +94,9 @@ def read_lfs_sidecar(package_path: Path) -> dict[str, tuple[str, int]]:
     return entries
 
 
-# Normalized deployed path -> (oid, size) of the hydrated LFS file it was
-# deployed from. Bound by provenance, never by content alone (#5828).
-_LFS_DEPLOYED: dict[str, tuple[str, int]] = {}
+# Normalized deployed path -> (oid, size) of each hydrated LFS file it may have
+# been deployed from. Bound by provenance, never by content alone (#5828).
+_LFS_DEPLOYED: dict[str, frozenset[tuple[str, int]]] = {}
 
 
 def _deployed_key(path: Path) -> str:
@@ -126,19 +126,23 @@ def register_deployed_lfs(
     package's deployed paths. A deployed file is bound when its last path
     components equal the hydrated path's (a deployed skill keeps its own
     layout). Another package's file, project content, or another path with
-    the same bytes stays raw; a bound file still hashes in pointer form only
-    when its bytes match (:func:`lfs_canonical_bytes`).
+    the same bytes stays raw. Paths that share a suffix keep every candidate,
+    and a bound file hashes in pointer form only when its own bytes match one
+    candidate's ``(oid, size)`` (:func:`lfs_canonical_bytes`).
     """
     if not objects:
         return
-    tails = {PurePosixPath(rel).parts[-2:]: entry for rel, entry in objects.items()}
+    tails: dict[tuple[str, ...], set[tuple[str, int]]] = {}
+    for rel, entry in objects.items():
+        tails.setdefault(PurePosixPath(rel).parts[-2:], set()).add(entry)
     for rel in deployed_files or ():
         if not isinstance(rel, str) or "://" in rel:
             continue
         parts = PurePosixPath(rel.replace("\\", "/")).parts
-        entry = tails.get(parts[-2:]) or tails.get(parts[-1:])
-        if entry is not None:
-            _LFS_DEPLOYED[_deployed_key(Path(deploy_root) / rel)] = entry
+        candidates = tails.get(parts[-2:]) or tails.get(parts[-1:])
+        if candidates:
+            key = _deployed_key(Path(deploy_root) / rel)
+            _LFS_DEPLOYED[key] = _LFS_DEPLOYED.get(key, frozenset()) | candidates
 
 
 def load_locked_lfs_objects(deploy_root: Path, dependencies, claims=None) -> None:
@@ -602,8 +606,10 @@ def canonical_digest(raw: bytes, path: Path | None = None) -> str:
     (:func:`load_locked_lfs_objects`) is digested in its pointer form, so every
     record and verify site sees one hash with and without git-lfs (#5828).
     """
-    if _LFS_DEPLOYED and path is not None:
-        raw = lfs_canonical_bytes(raw, _LFS_DEPLOYED.get(_deployed_key(path)))
+    candidates = _LFS_DEPLOYED.get(_deployed_key(path)) if _LFS_DEPLOYED and path else None
+    if candidates:
+        own = (hashlib.sha256(raw).hexdigest(), len(raw))
+        raw = lfs_canonical_bytes(raw, own if own in candidates else None)
     return hashlib.sha256(_canonical_hash_bytes(raw)).hexdigest()
 
 

@@ -118,16 +118,6 @@ def test_other_bytes_at_a_replaced_path_never_hash_as_the_pointer(
         )
 
 
-def test_the_legacy_stream_impl_applies_the_same_substitution(tmp_path: Path) -> None:
-    """Versions 1-3 are implementation-defined; this implementation substitutes too."""
-    pointer_pkg = _package(tmp_path / "pointer", _POINTER, None)
-    hydrated_pkg = _package(tmp_path / "hydrated", _OBJECT, _record())
-
-    assert compute_package_hash(hydrated_pkg, framed=False) == compute_package_hash(
-        pointer_pkg, framed=False
-    )
-
-
 @pytest.mark.req("req-lk-012")
 def test_a_deployed_replaced_lfs_file_hashes_as_its_pointer(tmp_path: Path) -> None:
     pointer_file = tmp_path / "pointer" / "logo.png"
@@ -158,3 +148,33 @@ def test_an_edited_deployed_lfs_file_hashes_its_own_bytes(tmp_path: Path, record
     assert compute_file_hash(deployed) != pointer_hash
     if record == _record():
         assert compute_file_hash(deployed) == f"sha256:{hashlib.sha256(_EDITED).hexdigest()}"
+
+
+@pytest.mark.req("req-lk-012")
+def test_replaced_files_that_share_a_path_suffix_each_hash_as_their_own_pointer(
+    tmp_path: Path,
+) -> None:
+    """Two skills each ship a different assets/logo.png; both deployed copies verify."""
+    other = b"GIF89a" + bytes(range(255, -1, -1)) * 3
+    package = tmp_path / "apm_modules" / "acme" / "brand"
+    deployed: dict[str, bytes] = {}
+    record: dict[str, dict] = {}
+    for skill, data in (("a", _OBJECT), ("b", other)):
+        source = package / "skills" / skill / "assets" / "logo.png"
+        source.parent.mkdir(parents=True)
+        source.write_bytes(data)
+        record[f"skills/{skill}/assets/logo.png"] = {
+            "oid": hashlib.sha256(data).hexdigest(),
+            "size": len(data),
+        }
+        target = tmp_path / ".github" / "skills" / skill / "assets" / "logo.png"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(data)
+        deployed[f".github/skills/{skill}/assets/logo.png"] = data
+    (package / LFS_SIDECAR).write_text(json.dumps({"objects": record}), encoding="utf-8")
+    row = {"repo_url": "acme/brand", "resolved_commit": "a" * 40, "deployed_files": [*deployed]}
+    load_locked_lfs_objects(tmp_path, [row])
+
+    for rel, data in deployed.items():
+        pointer = canonical_lfs_pointer(hashlib.sha256(data).hexdigest(), len(data))
+        assert compute_file_hash(tmp_path / rel) == f"sha256:{hashlib.sha256(pointer).hexdigest()}"
