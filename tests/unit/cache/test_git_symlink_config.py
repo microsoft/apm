@@ -128,6 +128,9 @@ def test_network_env_symlink_pin_preserves_auth_isolation(
     config_env["GIT_CONFIG_VALUE_3"] = "false"
     config_env["GIT_CONFIG_KEY_4"] = "credential.helper"
     config_env["GIT_CONFIG_VALUE_4"] = "!stale-helper"
+    # APM scrubbed this env (provenance marker, #5740): a later helper entry
+    # cannot reopen it, unlike a user's own "helper =" then "helper = <cmd>".
+    config_env[git_env._HELPER_FENCE_INTENT_ENV] = "1"
 
     child = git_env.git_network_env("https://example.test/org/repo.git", config_env, worktree=repo)
 

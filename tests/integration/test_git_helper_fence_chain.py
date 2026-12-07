@@ -172,10 +172,12 @@ def _helper_runs(world: _World, env: dict[str, str], url: str) -> bool:
     """Ask real Git for a credential; True when the fixture helper answered."""
     before = len(world.helper_actions())
     parts = urlsplit(url)
+    # The helper logs through this variable; without it "not run" is vacuous.
+    probe_env = {**env, "APM_TEST_HELPER_LOG": str(world.log), "PATH": os.environ["PATH"]}
     subprocess.run(
         (get_git_executable(), "credential", "fill"),
         input=f"protocol={parts.scheme}\nhost={parts.netloc}\npath={parts.path.lstrip('/')}\n\n",
-        env=env,
+        env=probe_env,
         capture_output=True,
         text=True,
         check=False,
@@ -308,6 +310,43 @@ def test_k3_apm_fence_survives_a_later_command_scope_helper(world: _World) -> No
     assert not _helper_runs(world, again, _FENCE_URL)
     assert _config(again)[-1:] != [("credential.helper", f"!{world.helper.as_posix()}")]
     assert ("credential.helper", "") in _config(again)
+
+
+@pytest.mark.parametrize("first_pass", ("positional-reset", "managed-header"))
+def test_k3b_a_suppressing_pass_fences_every_later_pass(world: _World, first_pass: str) -> None:
+    """Pass 1 suppresses without fence_git_credential_helpers; its fence still holds."""
+    if first_pass == "positional-reset":
+        env = git_subprocess_env(
+            {
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "credential.helper",
+                "GIT_CONFIG_VALUE_0": "",
+            }
+        )
+    else:
+        env = git_subprocess_env(
+            {
+                "GIT_CONFIG_COUNT": "2",
+                "GIT_CONFIG_KEY_0": "credential.helper",
+                "GIT_CONFIG_VALUE_0": "",
+                "GIT_CONFIG_KEY_1": "http.extraheader",
+                "GIT_CONFIG_VALUE_1": "Authorization: Basic bWFuYWdlZDpzZWNyZXQ=",
+                git_env._MANAGED_GIT_AUTH_INTENT_ENV: "1",
+            }
+        )
+    assert git_env._HELPER_FENCE_INTENT_ENV not in env
+    prepared = git_network_env(_FENCE_URL, env)
+    assert not _helper_runs(world, prepared, _FENCE_URL)
+    attacked = dict(prepared)
+    attacked.pop(git_env._MANAGED_GIT_AUTH_INTENT_ENV, None)
+    index = int(attacked.get("GIT_CONFIG_COUNT", "0"))
+    attacked["GIT_CONFIG_COUNT"] = str(index + 1)
+    attacked[f"GIT_CONFIG_KEY_{index}"] = "credential.helper"
+    attacked[f"GIT_CONFIG_VALUE_{index}"] = f"!{world.helper.as_posix()}"
+
+    again = git_network_env(_FENCE_URL, attacked)
+
+    assert not _helper_runs(world, again, _FENCE_URL)
 
 
 def test_k4_ado_without_a_token_stays_fenced(world: _World) -> None:
