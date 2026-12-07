@@ -860,6 +860,118 @@
         "reason": "baseline: 50 skills, one local package, uninstalled right after its install; main 100d05d0, CI probe run 46647939434",
         "pr": "#5720"
       }
+    },
+    "install-g-14-plugins": {
+      "calls.copytree": {
+        "budget": 15,
+        "measured": 14,
+        "reason": "#5838 slice 1: top-level copytree calls, one per local plugin; main 28; counted per thread by the calls table, platform-independent",
+        "pr": "#5839"
+      },
+      "calls.normalize_plugin_directory": {
+        "budget": 14,
+        "measured": 14,
+        "reason": "#5838 slice 1: one normalization and one skill-tree copy per local plugin; main normalizes 28 times; counted by the calls table, platform-independent",
+        "pr": "#5839"
+      },
+      "fs.files_written": {
+        "budget": 823,
+        "measured": 783,
+        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; integrate no longer deletes and re-copies each local plugin image (main writes about 42% more files on this world)",
+        "pr": "#5839"
+      },
+      "fs.hash_objects": {
+        "budget": 1766,
+        "measured": 1681,
+        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; first row for the local plugin world",
+        "pr": "#5839"
+      },
+      "fs.hashed_bytes": {
+        "budget": 13133150,
+        "measured": 12507761,
+        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; first row for the local plugin world",
+        "pr": "#5839"
+      },
+      "fs.lockfile_reads": {
+        "budget": 20,
+        "measured": 19,
+        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; first row for the local plugin world",
+        "pr": "#5839"
+      },
+      "fs.lstat_calls": {
+        "budget": 17804,
+        "measured": 16956,
+        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; first row for the local plugin world",
+        "pr": "#5839"
+      },
+      "fs.realpath_calls": {
+        "budget": 1201,
+        "measured": 1143,
+        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; first row for the local plugin world",
+        "pr": "#5839"
+      },
+      "fs.stat_calls": {
+        "budget": 29251,
+        "measured": 27858,
+        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; one copy and one normalization per local plugin (main stats about 14% more)",
+        "pr": "#5839"
+      }
+    },
+    "install-g-23-plugins-repass": {
+      "calls.copytree": {
+        "budget": 25,
+        "measured": 23,
+        "reason": "#5838 slice 1: top-level copytree calls, one per local plugin; main 46; counted per thread by the calls table, platform-independent",
+        "pr": "#5839"
+      },
+      "calls.normalize_plugin_directory": {
+        "budget": 23,
+        "measured": 23,
+        "reason": "#5838 slice 1: one normalization and one skill-tree copy per local plugin; main normalizes 46 times; counted by the calls table, platform-independent",
+        "pr": "#5839"
+      },
+      "fs.files_written": {
+        "budget": 633,
+        "measured": 602,
+        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; integrate no longer deletes and re-copies each local plugin image (main writes about 42% more files on this world)",
+        "pr": "#5839"
+      },
+      "fs.hash_objects": {
+        "budget": 3034,
+        "measured": 2889,
+        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; first row for the local plugin world",
+        "pr": "#5839"
+      },
+      "fs.hashed_bytes": {
+        "budget": 20489588,
+        "measured": 19513893,
+        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; first row for the local plugin world",
+        "pr": "#5839"
+      },
+      "fs.lockfile_reads": {
+        "budget": 26,
+        "measured": 24,
+        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; first row for the local plugin world",
+        "pr": "#5839"
+      },
+      "fs.lstat_calls": {
+        "budget": 24164,
+        "measured": 23013,
+        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; first row for the local plugin world",
+        "pr": "#5839"
+      },
+      "fs.realpath_calls": {
+        "budget": 1562,
+        "measured": 1487,
+        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; first row for the local plugin world",
+        "pr": "#5839"
+      },
+      "fs.stat_calls": {
+        "budget": 47142,
+        "measured": 44897,
+        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; one copy and one normalization per local plugin (main stats about 14% more)",
+        "pr": "#5839"
+      }
     }
   }
 }

@@ -199,6 +199,8 @@ class InstallContext:
     intended_dep_keys: set[str] = field(default_factory=set)
     # An empty result can also mean refusal; completeness is recorded separately.
     package_deployed_files: dict[str, list[str]] = field(default_factory=dict)
+    # Local legacy plugins resolve copied and hashed this run: integrate reuses the image (#5838).
+    resolved_local_plugins: dict[str, Any] = field(default_factory=dict)
     package_completed_reintegrations: dict[str, CompletedReintegration] = field(
         default_factory=dict
     )
