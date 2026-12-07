@@ -607,9 +607,10 @@ def canonical_digest(raw: bytes, path: Path | None = None) -> str:
     record and verify site sees one hash with and without git-lfs (#5828).
     """
     candidates = _LFS_DEPLOYED.get(_deployed_key(path)) if _LFS_DEPLOYED and path else None
-    if candidates:
+    if candidates and any(size == len(raw) for _, size in candidates):
         own = (hashlib.sha256(raw).hexdigest(), len(raw))
-        raw = lfs_canonical_bytes(raw, own if own in candidates else None)
+        if own in candidates:  # the bytes are the object: one hash, no re-check
+            raw = canonical_lfs_pointer(*own)
     return hashlib.sha256(_canonical_hash_bytes(raw)).hexdigest()
 
 

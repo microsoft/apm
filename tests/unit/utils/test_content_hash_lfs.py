@@ -92,6 +92,32 @@ def test_bindings_last_one_invocation(tmp_path: Path) -> None:
     assert canonical_digest(_CONTENT, deployed) == hashlib.sha256(_CONTENT).hexdigest()
 
 
+@pytest.mark.parametrize(
+    "data", (_CONTENT, _CONTENT + b"!"), ids=("matching-object", "size-mismatch")
+)
+def test_a_bound_file_is_hashed_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, data: bytes
+) -> None:
+    """AUD cost nit: one sha256 over a matching object, none extra for another size."""
+    deployed = tmp_path / "a.bin"
+    real_sha256 = hashlib.sha256
+    sizes: list[int] = []
+
+    def counted(payload=b"", *args, **kwargs):
+        sizes.append(len(payload))
+        return real_sha256(payload, *args, **kwargs)
+
+    with _scope():
+        content_hash.register_deployed_lfs(tmp_path, ["a.bin"], {"a.bin": (_OID, len(_CONTENT))})
+        monkeypatch.setattr(hashlib, "sha256", counted)
+        digest = canonical_digest(data, deployed)
+        monkeypatch.undo()
+    assert sizes.count(len(data)) == 1, sizes
+    pointer = canonical_lfs_pointer(_OID, len(_CONTENT))
+    expected = pointer if data == _CONTENT else data
+    assert digest == real_sha256(expected).hexdigest()
+
+
 def _scope():
     from apm_cli.core.invocation_memo import invocation_scope
 
