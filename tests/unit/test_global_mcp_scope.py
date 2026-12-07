@@ -664,3 +664,28 @@ class TestRegistryUserScopeDiscovery(unittest.TestCase):
                 with patch.object(Path, "home", return_value=home), patch.dict(os.environ, env):
                     for runtimes in self._discover_both_paths(home):
                         self.assertIn(name, runtimes)
+
+    def test_a_user_root_does_not_select_the_target_at_project_scope(self):
+        from apm_cli.integration.mcp_integrator import _is_vscode_available
+        from apm_cli.integration.mcp_integrator_install import (
+            _discover_installed_runtimes,
+            _discover_installed_runtimes_fallback,
+        )
+        from apm_cli.integration.targets import USER_ROOT_VARIABLES, resolve_user_root
+
+        for name in self._registry_targets():
+            with tempfile.TemporaryDirectory() as directory:
+                home = Path(directory) / "home"
+                project = Path(directory) / "project"
+                project.mkdir()
+                variable = USER_ROOT_VARIABLES.get(name)
+                env = {variable.env_var: ""} if variable else {}
+                with patch.object(Path, "home", return_value=home), patch.dict(os.environ, env):
+                    resolve_user_root(name).mkdir(parents=True)
+                    for runtimes in (
+                        _discover_installed_runtimes(project, user_scope=False),
+                        _discover_installed_runtimes_fallback(
+                            project, _is_vscode_available, user_scope=False
+                        ),
+                    ):
+                        self.assertNotIn(name, runtimes)
