@@ -212,9 +212,9 @@ def test_target_is_a_filter_over_the_unfiltered_list(scenario: Scenario) -> None
         [target], cwd=Path(scenario.world.project), home=Path(scenario.world.home)
     )
     outside = os.path.realpath(_elsewhere(scenario, folders))
-    every = list_oracle.rows(_listed(scenario, "list"))
+    every = list_oracle.rows(_listed(scenario, "list").stdout)
     assert outside in {_absolute(row[0], scenario) + "/" + row[1] for row in every}
-    narrowed = list_oracle.rows(_listed(scenario, f"list -t {target}"))
+    narrowed = list_oracle.rows(_listed(scenario, f"list -t {target}").stdout)
 
     def kept(row: tuple[str, ...]) -> bool:
         return any(_under(_absolute(row[0], scenario), folder) for folder in folders)
@@ -235,7 +235,7 @@ def test_every_copy_is_one_row_under_its_folder(lifecycle_world: World) -> None:
     )
     run = Scenario(lifecycle_world, [_PACKAGE], targets=(first, second))
     run.run(f"install {_PACKAGE}")
-    doc = list_oracle.document(_listed(run, "list -f json"))
+    doc = list_oracle.document(_listed(run, "list -f json").stdout)
     locations = [
         (item["kind"], os.path.realpath(location["path"]), location.get("entry"))
         for item in doc["items"]
@@ -243,7 +243,7 @@ def test_every_copy_is_one_row_under_its_folder(lifecycle_world: World) -> None:
     ]
     assert len(locations) == len(set(locations))
     assert any(len(item["locations"]) > 1 for item in doc["items"]), "precondition"
-    rows = list_oracle.rows(_listed(run, "list"))
+    rows = list_oracle.rows(_listed(run, "list").stdout)
     assert len(rows) == len(locations)
     assert {(row[0], row[1]) for row in rows} >= {
         (f"./{_skills_dir(name, user=False)}", "p-skill") for name in (first, second)
