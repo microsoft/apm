@@ -756,6 +756,14 @@ class GitHubPackageDownloader:
             is_commit_sha=is_commit_sha,
         )
 
+    def _report_lfs_pointers(self, package_dir: Path, dep_ref: DependencyReference) -> None:
+        """Never leave a Git LFS pointer in a package silently (#5828)."""
+        from .lfs_hydration import report_lfs_pointers
+
+        report_lfs_pointers(
+            package_dir, dep_ref.get_unique_key(), getattr(self, "install_logger", None)
+        )
+
     def _materialize_from_bare(
         self,
         bare_path: Path,
@@ -1675,6 +1683,7 @@ class GitHubPackageDownloader:
             require_verified_copy(
                 target_path, temp_clone_path, _ws2_resolved_commit, subdir_path, _env
             )
+            self._report_lfs_pointers(target_path, dep_ref)
             # Sparse cones keep ancestor-directory files, so read the repository
             # licence before cleanup; it is written after validation (#3556).
             repository_license = checked_license(temp_clone_path, subdir_path, _ws2_resolved_commit)
@@ -1923,6 +1932,7 @@ class GitHubPackageDownloader:
                         continue
                     robust_copy_entry(_cached / item.name, target_path / item.name)
                 require_verified_copy(target_path, _cached, _cached.parent.name)
+                self._report_lfs_pointers(target_path, dep_ref)
 
                 # Validate, then return without cloning.
                 route_agent_plugin_package(target_path)
@@ -2016,6 +2026,7 @@ class GitHubPackageDownloader:
             # Links become their Git-object content while .git exists (#3457).
             materialize_tracked_symlinks("git", target_path, None, env=self._git_env_dict())
             require_verified_checkout(target_path, resolved_ref.resolved_commit)
+            self._report_lfs_pointers(target_path, dep_ref)
 
             # Remove .git directory to save space and prevent treating as a Git repository
             git_dir = target_path / ".git"
