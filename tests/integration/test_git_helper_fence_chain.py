@@ -84,12 +84,13 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _World:
     home.mkdir()
     log = tmp_path / "helper.log"
     helper = tmp_path / "helper.py"
+    # The log and silent-flag paths are baked in: APM's own fill may scrub env.
     helper.write_text(
         f"#!{sys.executable}\n"
         "import os, sys\n"
-        "with open(os.environ['APM_TEST_HELPER_LOG'], 'a', encoding='ascii') as log:\n"
+        f"with open({str(log)!r}, 'a', encoding='ascii') as log:\n"
         "    log.write(sys.argv[-1] + '\\n')\n"
-        "if sys.argv[-1] == 'get':\n"
+        f"if sys.argv[-1] == 'get' and not os.path.exists({str(tmp_path / 'helper.silent')!r}):\n"
         f"    print('username={_USER}')\n"
         f"    print('password={_PASSWORD}')\n",
         encoding="ascii",
@@ -283,6 +284,44 @@ def test_k2_throttle_never_runs_the_user_helper(
     # The helper also answers APM's own credential fill: D1 resolves nothing here.
     assert not world.log.exists(), world.log.read_text(encoding="ascii")
     assert server.observations, "the ls-remote fallback must reach the stub"
+    assert not any(o.authorization_present for o in server.observations)
+
+
+def test_k2c_challenge_after_throttle_reaches_only_apms_own_fill(
+    world: _World, served: tuple, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#3185/D1: a 401 after a throttle unlocks APM's resolver fill, never git's helper."""
+    server, private, _public = served
+    (tmp_path / "helper.silent").write_text("no password for this host", encoding="ascii")
+    stub_url = server.remote_url(private)
+    real_remote_refs = git_env.git_remote_refs
+    monkeypatch.setattr(
+        "apm_cli.deps.anonymous_ref_listing.list_refs_anonymously", lambda *a, **k: None
+    )
+    monkeypatch.setattr(
+        "apm_cli.deps.anonymous_ref_listing.list_refs_authenticated", lambda *a, **k: None
+    )
+
+    def ls_remote_on_stub(url: str, *patterns: str, env: dict[str, str], **kwargs: object):
+        return real_remote_refs(stub_url, *patterns, env=git_network_env(stub_url, env), **kwargs)
+
+    dep = DependencyReference(
+        repo_url="acme/widgets", virtual_path="prompts/example.prompt.md", is_virtual=True
+    )
+    with (
+        patch("requests.get", side_effect=_throttled_http),
+        patch("requests.Session.get", side_effect=_throttled_http),
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote_on_stub),
+        pytest.raises(CommitResolutionThrottledError),
+    ):
+        GitHubPackageDownloader(auth_resolver=AuthResolver()).download_virtual_file_package(
+            dep, tmp_path / "pkg"
+        )
+
+    assert not (tmp_path / "pkg").exists()
+    # Exactly APM's one policy-authorized fill; git's fenced child never asks.
+    assert world.helper_actions() == ["get"], world.helper_actions()
+    assert server.observations, "the anonymous ls-remote must reach the stub"
     assert not any(o.authorization_present for o in server.observations)
 
 
