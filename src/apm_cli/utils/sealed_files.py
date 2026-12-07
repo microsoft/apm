@@ -43,8 +43,7 @@ def changed_error(path: str | Path) -> SealedImageChangedError:
 
     key = _key(path)
     with _LOCK:
-        roots = [root for root in _ROOTS if key.startswith(root + os.sep)]
-        root = max(roots, key=len) if roots else ""
+        root = _sealed_root(os.path.dirname(key)) or ""
         owner = _ROOTS.get(root, "")
     member = key[len(root) + 1 :].replace(os.sep, "/") if root else os.fspath(path)
     return SealedImageChangedError(
@@ -123,10 +122,8 @@ def sealed_owner(path: str | Path) -> str:
     """The plugin whose sealed image holds *path* ("" when none does)."""
     key = _key(path)
     with _LOCK:
-        for root, owner in _ROOTS.items():
-            if key.startswith(root + os.sep):
-                return owner
-    return ""
+        root = _sealed_root(os.path.dirname(key))
+        return "" if root is None else _ROOTS[root]
 
 
 def member_digest(path: str | Path) -> str | None:
@@ -139,9 +136,7 @@ def member_digest(path: str | Path) -> str | None:
     with _LOCK:
         if key in _MEMBERS:
             return _MEMBERS[key]
-        if any(key.startswith(root + os.sep) for root in _ROOTS):
-            return ""
-        return None
+        return None if _sealed_root(os.path.dirname(key)) is None else ""
 
 
 def seal_of(root: str | Path, key: str) -> object | None:
