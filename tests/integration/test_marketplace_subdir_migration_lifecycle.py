@@ -668,3 +668,82 @@ def test_a_leading_slash_subdir_migrates_to_the_repository_relative_path(
     line = _one_line(text, "Migrating tool@mk")
     assert line.endswith(f"{_ROOT_KEY} -> {_ROOT_KEY}/etc"), text
     _assert_migrated_to(world, project, "etc")  # path: "etc", never "/etc"
+
+
+# #5880: the catalog moves an in-repository plugin from one subdirectory to another.
+_MOVED = "packages/tool2"
+_SUB_KEY = f"{_ROOT_KEY}/{_SUBDIR}"
+
+
+def _locked_subdir(world: MarketplacePackWorld, name: str) -> tuple[Path, object]:
+    """A consumer locked at ``packages/tool`` and a catalog that now names
+    ``packages/tool2`` in the same repository; ``packages/tool`` stays in place."""
+    repository = _market(world, {"source": "github", "repo": _PACKED_REPO, "subdir": _SUBDIR})
+    project = _consumer(world, name)
+    world.apm(project, "install", "tool@mk")
+    assert lock_dep(world.lock(project), _IN_MARKET, _SUBDIR)
+    moved = repository.worktree / _MOVED
+    write(moved / "apm.yml", "name: tool\nversion: 1.0.0\ndescription: tool two\n")
+    write(moved / ".apm" / "skills" / "tool2-skill" / "SKILL.md", skill_md("tool2-skill"))
+    _to_subdir(world, repository, subdir=_MOVED)
+    return project, repository
+
+
+def test_update_migrates_a_subdir_the_catalog_moved(tmp_path: Path, apm_binary_path: Path) -> None:
+    """#5880: update never deploys the old subdirectory at the new commit; it migrates the
+    row and the apm.yml ``path:`` to the subdirectory the catalog names, a fixed point."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    project, _ = _locked_subdir(world, "subdir-moved")
+    manifest = (project / "apm.yml").read_text(encoding="utf-8")
+    assert manifest.count(_SUBDIR) == 1, manifest
+
+    result = world.apm(project, "update", "--yes", expect=None)
+
+    text = output(result)
+    assert result.returncode == 0, text
+    assert text.count(f"{_SUB_KEY} -> {_ROOT_KEY}/{_MOVED}") == 1, text
+    rows = [row for row in world.lock(project)["dependencies"] if row["repo_url"] == _IN_MARKET]
+    assert [row.get("virtual_path") for row in rows] == [_MOVED], rows
+    skills = _skills(project)
+    assert any(rel.endswith("/tool2-skill/SKILL.md") for rel in skills), skills
+    assert not any(rel.endswith("/tool-skill/SKILL.md") for rel in skills), skills
+    # The rewriter changes only the path value; every other byte of apm.yml stays.
+    assert (project / "apm.yml").read_text(encoding="utf-8") == manifest.replace(
+        _SUBDIR, _MOVED
+    ).replace(f"path: {_MOVED}", f'path: "{_MOVED}"')
+    settled = _state(project)
+
+    again = world.apm(project, "update", "--yes", expect=None)
+
+    assert again.returncode == 0, output(again)
+    assert "Migrating" not in output(again), output(again)
+    assert _state(project) == settled
+
+
+def test_a_subdir_moved_to_another_repository_is_kept_with_one_remedy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5880: a locked subdirectory the catalog moves to another repository is kept and
+    named once with the switch; apm.yml stays byte-identical."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    repository = _market(world, {"source": "github", "repo": _PACKED_REPO, "subdir": _SUBDIR})
+    project = _consumer(world, "subdir-other-repo")
+    world.apm(project, "install", "tool@mk")
+    other = world.isolated.package_root / "other"
+    write(other / _SUBDIR / "apm.yml", "name: tool\nversion: 1.0.0\ndescription: tool\n")
+    write(other / _SUBDIR / ".apm" / "skills" / "tool-skill" / "SKILL.md", skill_md("tool-skill"))
+    write(other / "apm.yml", "name: other\nversion: 1.0.0\ndescription: other root\n")
+    world.publish("other", other)
+    _sealed(world)
+    _to_subdir(world, repository, repo=f"{HOST}/acme/other", subdir=_SUBDIR)
+    manifest_bytes = (project / "apm.yml").read_bytes()
+
+    result = world.apm(project, "update", "--yes", expect=None)
+
+    text = output(result)
+    assert result.returncode == 0, text
+    line = _one_line(text, f"{_SUB_KEY} stays the locked root of tool@mk")
+    assert line.lstrip().startswith("[!]") and _SWITCH in line, text
+    assert "Migrating" not in text, text
+    assert (project / "apm.yml").read_bytes() == manifest_bytes
+    assert lock_dep(world.lock(project), _IN_MARKET, _SUBDIR)
