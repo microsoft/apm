@@ -182,3 +182,38 @@ def test_a_linked_root_outside_home_is_followed_like_codex_home(
     assert expected <= set(_tree(real / harness)), _tree(real / harness)
     assert link.is_symlink() and os.readlink(link) == str(real)
     assert _tree(scene.home / ".config") == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_an_alias_of_the_default_keeps_the_foreign_link_refusal(scene: HarnessScene) -> None:
+    """XDG_CONFIG_HOME spelling ~/.config through an alias is still the default root.
+
+    ~/.config is a link another user owns; the value reaches it through a link
+    to HOME. Install must refuse that link as it does for the default root
+    (R104b, #5578), never write through it as a configured root.
+    """
+    config = scene.home / ".config"
+    destination = scene.isolated.work_root / "someone-elses.config"
+    if config.exists():
+        config.rename(destination)
+    else:
+        destination.mkdir()
+    config.symlink_to(destination, target_is_directory=True)
+    alias = scene.isolated.root / "home-alias"
+    alias.symlink_to(scene.home, target_is_directory=True)
+    before = _tree(destination)
+    env = _env(scene, str(alias / ".config"))
+    env["APM_TEST_FOREIGN_OWNED"] = os.pathsep.join(
+        dict.fromkeys(str(path) for path in (config, destination, destination.resolve()))
+    )
+
+    result = scene.run("install", "--target", "opencode", "--no-policy", "--global", env=env)
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
+    refusals = output.count("Refusing to write through the link") + output.count(
+        "symlinked path component: .config."
+    )
+    assert refusals == 1, output
+    assert _tree(destination) == before, output
+    assert config.is_symlink() and os.readlink(config) == str(destination)

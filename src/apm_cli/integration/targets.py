@@ -201,9 +201,11 @@ def configured_user_root(target: str) -> Path | None:
         root = base / variable.xdg_subdir
         # The spec default ($HOME/.config) is the default root, so it keeps the
         # default root's link policy (a foreign ~/.config link is refused). The
-        # comparison is lexical: resolving would follow that very link.
+        # comparison never resolves, which would follow that very link.
         default = Path.home() / variable.default_dir
-        return None if os.path.normpath(root) == os.path.normpath(default) else root
+        if os.path.normpath(root) == os.path.normpath(default) or _same_entry(base, default.parent):
+            return None
+        return root
     expanded = Path(raw if variable.verbatim else raw.strip()).expanduser()
     if not expanded.is_absolute():
         raise PathTraversalError(
@@ -212,6 +214,21 @@ def configured_user_root(target: str) -> Path | None:
             f"an absolute path; set one or unset it to use ~/{variable.default_dir}."
         )
     return expanded
+
+
+def _same_entry(first: Path, second: Path) -> bool:
+    """Whether two spellings name one directory entry (a case or ancestor alias).
+
+    ``lstat`` follows every component but the last, so a link at either path
+    is compared as the link itself, never as its target.
+    """
+    import os
+
+    try:
+        a, b = os.lstat(first), os.lstat(second)
+    except OSError:
+        return False
+    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
 
 
 def _resolve_configured_root(configured: Path) -> Path:
