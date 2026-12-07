@@ -559,6 +559,13 @@
       "owner": "models/dependency/server_names.py (validate_server_name, RESERVED_OBJECT_KEYS); consumers: models/dependency/mcp.py MCPDependency.validate, models/dependency/lsp.py LSPDependency.validate",
       "selectors": ["src/apm_cli/models/dependency/server_names.py"],
       "guards": ["install-deployment-server-name-rule"]
+    },
+    {
+      "id": "carry-equivalence",
+      "decision": "Which target primitives carry a package primitive kind (prompts deploy as commands; a compile-family target carries instructions), read by the unsupported-primitive install warning and the harness conformance contract (#5797)",
+      "owner": "integration/primitive_carriers.py (PRIMITIVE_CARRIERS, COMPILE_CARRIED, carries, uncarried_primitives); consumers: install/target_warnings.py warn_unsupported_primitives, tests/lifecycle/harness_contract.py any_command_primitive",
+      "selectors": ["src/apm_cli/integration/primitive_carriers.py", "src/apm_cli/install/target_warnings.py"],
+      "guards": ["install-deployment-carry-equivalence"]
     }
   ]
 }
