@@ -172,6 +172,15 @@ def test_repass_normalizes_only_what_cannot_prove_itself(mutation: str, repasses
 
 
 @pytest.mark.parametrize("mutation", list(_MUTATIONS))
+def test_repass_plans_only_what_cannot_replay(mutation: str, repasses) -> None:
+    """A verified unchanged plugin replays its deploy: no discovery, no planning (#5838 8b)."""
+    run = repasses[mutation]
+    assert run["result"].returncode == 0, run["result"].stderr[-3000:]
+    for call in ("discover_primitives", "planned_skill_files"):
+        assert run["calls"].get(call, 0) == _EXPECTED_NORMALIZE[mutation], (call, run["calls"])
+
+
+@pytest.mark.parametrize("mutation", list(_MUTATIONS))
 def test_only_a_differing_image_is_reported(mutation: str, repasses) -> None:
     """A tampered or planted image is named once; a source edit or new build is silent."""
     result = repasses[mutation]["result"]

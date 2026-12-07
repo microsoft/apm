@@ -756,3 +756,71 @@ def test_a_junction_inside_the_image_differs(tmp_path: Path) -> None:
     outside.mkdir()
     _winapi.CreateJunction(str(outside), str(image / "skills" / "probe-s0" / "elsewhere"))
     assert _verify(source, image, modules, locked) == (None, IMAGE_DIFFERS)
+
+
+def test_the_commit_gate_sees_every_replayed_plan() -> None:
+    """A replayed package's plan stays in the gate's input next to the planned ones (8b)."""
+    from apm_cli.install.local_plugin_replay import PluginReplay, gate_plans
+
+    planned = {"pkg-a": object()}
+    plan = object()
+    replay = PluginReplay(
+        dep_key="pkg-b",
+        targets=frozenset({"opencode"}),
+        current_values=frozenset({".agents/skills/b"}),
+        skill_values=frozenset(),
+        skill_dirs=frozenset({".agents/skills/b"}),
+        complete=True,
+        plan=plan,
+    )
+    gated = gate_plans(planned, {"pkg-b": replay})
+    assert gated == {"pkg-a": planned["pkg-a"], "pkg-b": plan}
+
+
+def test_a_seal_registry_still_importing_in_another_thread_seals_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Readers and the scope reset treat a partially imported registry as holding no seals.
+
+    The resolve pool can import ``utils.sealed_files`` in one thread while another
+    reads a manifest: ``sys.modules`` then holds the module with
+    ``__spec__._initializing`` set and its functions not yet defined, which failed
+    ``apm lock`` with "partially initialized module ... has no attribute 'sealed'".
+    """
+    import importlib.machinery
+    import sys
+    import types
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.utils.yaml_io import load_yaml, sealed_bytes
+
+    manifest = tmp_path / "apm.yml"
+    manifest.write_text("name: probe\n", encoding="utf-8")
+    partial = types.ModuleType("apm_cli.utils.sealed_files")
+    partial.__spec__ = importlib.machinery.ModuleSpec("apm_cli.utils.sealed_files", None)
+    partial.__spec__._initializing = True
+    monkeypatch.setitem(sys.modules, "apm_cli.utils.sealed_files", partial)
+    with invocation_scope():
+        assert sealed_bytes(manifest) is None
+        assert load_yaml(manifest) == {"name": "probe"}
+
+
+def test_replay_is_allowed_only_inside_one_command() -> None:
+    """Q5: outside an invocation scope (no command running) nothing replays."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.local_plugin_replay import replay_allowed
+
+    ctx = SimpleNamespace(
+        targets=[object()],
+        existing_lockfile=object(),
+        sealed_local_plugins={"probe": object()},
+        dry_run=False,
+        force=False,
+        policy_enforcement_active=False,
+        policy_fetch=None,
+        skill_subset_from_cli=False,
+        skill_subset=None,
+    )
+    assert replay_allowed(ctx) is False
+    with invocation_scope():
+        assert replay_allowed(ctx) is True
