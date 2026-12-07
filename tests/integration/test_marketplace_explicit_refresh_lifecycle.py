@@ -84,6 +84,9 @@ class _Catalogs:
                 catalog = catalogs.bodies[name]
                 if mode == "malformed-entry":
                     catalog = {**catalog, "plugins": [None, *catalog["plugins"]]}
+                if mode == "missing-repo":
+                    broken = {"name": "broken", "source": {"source": "github"}}
+                    catalog = {**catalog, "plugins": [*catalog["plugins"], broken]}
                 body = json.dumps(catalog).encode()
                 etag = '"' + hashlib.sha256(body).hexdigest()[:16] + '"'
                 if self.headers.get("If-None-Match") == etag:
@@ -271,7 +274,7 @@ def test_deprecated_deps_update_follows_a_repinned_catalog(world: _World) -> Non
     assert world.deployed("foo") == _skill("foo", "v2")
 
 
-@pytest.mark.parametrize("mode", ["unavailable", "invalid", "malformed-entry"])
+@pytest.mark.parametrize("mode", ["unavailable", "invalid", "malformed-entry", "missing-repo"])
 def test_refresh_fails_closed_and_preserves_state(world: _World, mode: str) -> None:
     """An unverifiable catalog fails --refresh and update without touching any bytes."""
     _register(world, "acme")
@@ -485,3 +488,34 @@ def test_marketplace_update_still_rejects_malformed_entry(world: _World) -> None
     assert "Skipped plugin" not in output
     assert world.state() == before
     assert _catalog_cache(world, "acme") == cached
+
+
+def test_update_intent_reports_unsupported_source_entry_once(world: _World) -> None:
+    """Every update-intent command refreshes past the entry and reports it once (#5886)."""
+    _register(world, "acme")
+    _declare_from_catalog(world, "foo", "bar")
+    seeded = world.run("install", *_INSTALL, scenario="seed")
+    assert seeded.returncode == 0, _evidence(seeded)
+    world.catalogs.publish("acme", [_entry("foo", "v2"), _entry("bar", "v2"), _COMMAND_ENTRY])
+
+    for args in (
+        ("install", "--refresh", *_INSTALL),
+        ("install", "--refresh", "foo@acme", "bar@acme", *_INSTALL),
+        ("update", "--yes", "--target", "codex"),
+        ("deps", "update", "--target", "codex"),
+        ("lock", "--update"),
+    ):
+        result = world.run(*args, scenario=" ".join(args))
+        assert result.returncode == 0, _evidence(result)
+        lines = (result.stdout + result.stderr).splitlines()
+        reported = [line.strip() for line in lines if "xcode" in line]
+        assert reported == [
+            "[!] Skipped plugin 'xcode' in marketplace 'acme': unsupported source type 'command'"
+        ], _evidence(result)
+        assert all(line.isascii() for line in lines)
+    assert world.deployed("foo") == _skill("foo", "v2")
+    assert world.deployed("bar") == _skill("bar", "v2")
+
+    ordinary = world.run("install", *_INSTALL, scenario="ordinary-cached")
+    assert ordinary.returncode == 0, _evidence(ordinary)
+    assert "xcode" not in ordinary.stdout + ordinary.stderr

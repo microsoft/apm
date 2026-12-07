@@ -1,7 +1,7 @@
 {
   "issue": 5886,
   "fixed_in": "Unreleased",
-  "summary": "apm marketplace update no longer rejects a whole catalog over a well-formed entry whose source type apm cannot install (Claude Code's command source); the refresh succeeds and reports the skipped entry once by name and reason, while a malformed entry still fails the refresh and keeps the last valid cache.",
+  "summary": "apm marketplace update and every update-intent command (install --refresh, update, deps update, lock --update) no longer reject a whole catalog over a well-formed entry whose source type apm cannot install (Claude Code's command source); the refresh succeeds and reports the skipped entry once by name and reason, while a malformed entry still fails the refresh and keeps the last valid cache.",
   "failure_modes": [
     "outcome"
   ],
@@ -12,6 +12,9 @@
   "regression_tests": [
     "tests/integration/test_marketplace_explicit_refresh_lifecycle.py::test_marketplace_update_reports_unsupported_source_entry_once",
     "tests/integration/test_marketplace_explicit_refresh_lifecycle.py::test_marketplace_update_still_rejects_malformed_entry",
-    "tests/unit/marketplace/test_marketplace_client.py::TestExplicitFreshness::test_required_refresh_accepts_only_unsupported_source_types"
+    "tests/integration/test_marketplace_explicit_refresh_lifecycle.py::test_update_intent_reports_unsupported_source_entry_once",
+    "tests/integration/test_marketplace_explicit_refresh_lifecycle.py::test_refresh_fails_closed_and_preserves_state",
+    "tests/unit/marketplace/test_marketplace_client.py::TestExplicitFreshness::test_required_refresh_accepts_only_unsupported_source_types",
+    "tests/unit/marketplace/test_marketplace_client.py::TestExplicitFreshness::test_unsupported_entries_are_claimed_once_per_refresh"
   ]
 }

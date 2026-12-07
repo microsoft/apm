@@ -317,6 +317,24 @@ class TestExplicitFreshness:
         ]
         assert fresh.malformed_errors == ()
 
+    def test_unsupported_entries_are_claimed_once_per_refresh(self):
+        """One refreshing invocation reports a catalog's skipped entries once (#5886)."""
+        source = _make_source()
+        catalog = {
+            "name": "Cat",
+            "plugins": [{"name": "xcode", "source": {"source": "command", "command": "x"}}],
+        }
+        resolver = _api_resolver(data=catalog)
+        manifest = client_mod.fetch_marketplace(source, auth_resolver=resolver)
+        line = f"Skipped plugin 'xcode' in marketplace '{source.name}': unsupported source type 'command'"
+
+        assert client_mod.claim_unsupported_plugin_warnings(source, manifest) == ()
+        with client_mod.catalog_freshness_scope(require_fresh=False):
+            assert client_mod.claim_unsupported_plugin_warnings(source, manifest) == ()
+        with client_mod.catalog_freshness_scope(require_fresh=True):
+            assert client_mod.claim_unsupported_plugin_warnings(source, manifest) == (line,)
+            assert client_mod.claim_unsupported_plugin_warnings(source, manifest) == ()
+
     def test_scope_shares_one_failure_per_source(self):
         source = _make_source()
         client_mod._write_cache(source.name, {"name": "Old", "plugins": []})

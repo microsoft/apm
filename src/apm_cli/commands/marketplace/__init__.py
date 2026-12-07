@@ -882,10 +882,7 @@ def browse(name, verbose, offline=False):
 def _warn_unsupported_plugins(logger, marketplace_name, manifest):
     """Report each catalog entry a refresh skipped for its source type (#5886)."""
     for plugin in manifest.unsupported_plugins:
-        logger.warning(
-            f"Skipped plugin '{plugin.name}' in marketplace '{marketplace_name}': {plugin.reason}",
-            symbol="warning",
-        )
+        logger.warning(plugin.warning(marketplace_name), symbol="warning")
 
 
 @marketplace.command(

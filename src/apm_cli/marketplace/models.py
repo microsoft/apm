@@ -453,6 +453,10 @@ class UnsupportedPlugin:
     reason: str
     diagnostic: str
 
+    def warning(self, marketplace_name: str) -> str:
+        """Return the one-line report every refreshing command prints."""
+        return f"Skipped plugin '{self.name}' in marketplace '{marketplace_name}': {self.reason}"
+
 
 @dataclass(frozen=True)
 class MarketplaceManifest:

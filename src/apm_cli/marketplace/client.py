@@ -37,7 +37,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import quote, urlsplit
@@ -1524,6 +1524,7 @@ class _CatalogInvocation:
 
     require_fresh: bool
     results: dict[str, MarketplaceManifest | MarketplaceFetchError]
+    reported_unsupported: set[str] = field(default_factory=set)
 
 
 _INVOCATION_LOCK = threading.RLock()
@@ -1670,6 +1671,27 @@ def fetch_or_cache(
     if isinstance(known, MarketplaceFetchError):
         raise known
     return known
+
+
+def claim_unsupported_plugin_warnings(
+    source: MarketplaceSource, manifest: MarketplaceManifest
+) -> tuple[str, ...]:
+    """Return a revalidated catalog's skipped-entry reports once per invocation.
+
+    Inside a :func:`catalog_freshness_scope` that requires freshness, the
+    first caller for *source* receives one line per entry whose source type
+    apm cannot install (#5886); later callers receive nothing. Ordinary
+    cached reads report nothing.
+    """
+    invocation = _invocation
+    if invocation is None or not invocation.require_fresh or not manifest.unsupported_plugins:
+        return ()
+    key = f"{source.kind}:{_cache_key(source)}"
+    with _INVOCATION_LOCK:
+        if key in invocation.reported_unsupported:
+            return ()
+        invocation.reported_unsupported.add(key)
+    return tuple(plugin.warning(source.name) for plugin in manifest.unsupported_plugins)
 
 
 def search_marketplace(
