@@ -147,6 +147,9 @@ class Location:
 
     ``harnesses`` are the readers the reader records document for this path;
     ``targets`` are the APM targets the ledger recorded for it (kept apart).
+    ``content_class`` groups same-name copies by content for this run: copies
+    with equal classes have the same files; None means not compared. It is a
+    per-run label, never a digest, and is not part of the JSON.
     """
 
     path: str
@@ -154,6 +157,7 @@ class Location:
     harnesses: tuple[HarnessRef, ...]
     targets: tuple[str, ...]
     evidence: Evidence
+    content_class: int | None = None
 
 
 @dataclass(frozen=True)
