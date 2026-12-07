@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
@@ -11,6 +9,9 @@ from contextvars import ContextVar
 from enum import Enum
 from pathlib import Path
 from typing import Any
+
+from apm_cli.install.mcp.fingerprint import _legacy_fingerprint_proof, proves_managed_fingerprint
+from apm_cli.install.mcp.fingerprint import mcp_native_hash as mcp_native_hash
 
 logger = logging.getLogger(__name__)
 
@@ -99,12 +100,6 @@ def native_comparison_clients(
     return clients
 
 
-def mcp_native_hash(native: dict) -> str:
-    """Fingerprint a written native entry without retaining its resolved secrets."""
-    encoded = json.dumps(native, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
-    return "sha256:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-
-
 def _recorded_write_keys(
     client: Any, native: object, baseline: dict, native_hash: str | None, *, removal: bool
 ) -> set[str] | None:
@@ -114,11 +109,15 @@ def _recorded_write_keys(
     if native_hash is None or not isinstance(native, dict):
         return None
     comparable = client.managed_server_config(native)
-    if mcp_native_hash(comparable) == native_hash:
+    if proves_managed_fingerprint(client, comparable, native_hash):
         return set(comparable)
     written = {key: value for key, value in comparable.items() if key in baseline}
     if not removal and getattr(client, "proves_written_keys_only", False) and written != comparable:
-        return set(written) if written and mcp_native_hash(written) == native_hash else None
+        return (
+            set(written)
+            if written and proves_managed_fingerprint(client, written, native_hash)
+            else None
+        )
     return None
 
 
@@ -176,9 +175,7 @@ def written_native_hash(
         else existing_configs
     )
     native = existing.get(_native_config_key(client, name, requested_info=requested_info))
-    return (
-        mcp_native_hash(client.managed_server_config(native)) if isinstance(native, dict) else None
-    )
+    return client.managed_fingerprint(native) if isinstance(native, dict) else None
 
 
 def _requested_plugin_root(requested_info: dict | None) -> str | None:
@@ -327,16 +324,14 @@ def compare_native_mcp_connection(
                     and native_hash is not None
                     and isinstance(native, dict)
                     and client.matches_managed_server_config(native, expected)
-                    and mcp_native_hash(client.managed_server_config(native)) != native_hash
+                    and client.managed_fingerprint(native) != native_hash
                 ):
                     # A --frozen heal rewrote the entry but kept the lock receipt.
                     stale_receipts.add(name)
                 if not matches_baseline and native_hash is not None and isinstance(native, dict):
                     # The entry is exactly what APM recorded writing; its render
                     # moved since (a re-pointed skill launcher), so update it.
-                    matches_baseline = (
-                        mcp_native_hash(client.managed_server_config(native)) == native_hash
-                    )
+                    matches_baseline = client.proves_managed_fingerprint(native, native_hash)
                     if matches_baseline:
                         comparison = native
                 if not matches_baseline and isinstance(native, dict):
@@ -354,7 +349,7 @@ def compare_native_mcp_connection(
                     managed_fields.update(expected)
             elif native_hash is not None and isinstance(native, dict):
                 comparable = client.managed_server_config(native)
-                matches_baseline = mcp_native_hash(comparable) == native_hash
+                matches_baseline = proves_managed_fingerprint(client, comparable, native_hash)
                 if not matches_baseline:
                     # A --frozen heal rewrote the shape but kept the lock receipt.
                     matches_baseline = _healed_since_receipt(
@@ -402,7 +397,7 @@ def compare_native_mcp_connection(
                 current=legacy_baseline,
                 fingerprint=None
                 if native_hash is None or not isinstance(native, dict)
-                else mcp_native_hash(client.managed_server_config(native)) == native_hash,
+                else client.proves_managed_fingerprint(native, native_hash),
                 render_env=render_env,
             )
             if retired_shape and not matches_baseline:
@@ -416,9 +411,17 @@ def compare_native_mcp_connection(
         # wrote the entry earlier in this first install): the peer's recorded
         # fingerprint is the proof. Removal (no request) still needs a baseline.
         comparable = client.managed_server_config(native)
-        matches_baseline = mcp_native_hash(comparable) == native_hash
+        matches_baseline = proves_managed_fingerprint(client, comparable, native_hash)
         if matches_baseline and managed_fields is not None:
             managed_fields.update(comparable)
+    if (
+        matches_baseline
+        and stale_receipts is not None
+        and isinstance(native, dict)
+        and _legacy_fingerprint_proof(client, client.managed_server_config(native), native_hash)
+    ):
+        # An earlier release's fingerprint form: record the current one.
+        stale_receipts.add(name)
     if requested is not None:
         requested_native = comparison if matches_baseline else native
         matches_request = (
@@ -470,7 +473,7 @@ def managed_unsupported_connection(
     if native_hash is not None:
         # A recorded fingerprint is the proof: a mismatch means the entry was
         # edited after APM wrote it, so no earlier render can claim it.
-        matches = mcp_native_hash(client.managed_server_config(native)) == native_hash
+        matches = client.proves_managed_fingerprint(native, native_hash)
         return key if matches else None
     info = requested_info
     try:
@@ -553,7 +556,7 @@ def _healed_since_receipt(
             continue
         unhealed = {key: value for key, value in native.items() if key not in shape_keys}
         unhealed.update({key: legacy[key] for key in shape_keys if key in legacy})
-        if mcp_native_hash(client.managed_server_config(unhealed)) == native_hash:
+        if client.proves_managed_fingerprint(unhealed, native_hash):
             return True
     return False
 
@@ -577,7 +580,7 @@ def _moved_since_receipt(
     if info is None or current is None or not client.matches_managed_server_config(native, current):
         return False
     return any(
-        mcp_native_hash(legacy) == native_hash
+        client.proves_managed_fingerprint(legacy, native_hash)
         for legacy in client.legacy_managed_renders(info, **render_env)
     )
 

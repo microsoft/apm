@@ -1,5 +1,5 @@
 {
-  "antigravity/project": "resolves-at-install",
+  "antigravity/project": "no-references",
   "antigravity/user": "resolves-at-install",
   "claude/project": "interpolate",
   "claude/user": "interpolate",

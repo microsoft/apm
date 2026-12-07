@@ -13,7 +13,7 @@
   ],
   "regression_tests": [
     "tests/lifecycle/scenarios/test_recreated_home_receipts.py::test_recreated_home_with_two_untouched_hermes_profiles_rebinds",
-    "tests/lifecycle/scenarios/test_recreated_home_receipts.py::test_recreated_home_with_an_edited_hermes_entry_is_not_rebound",
+    "tests/lifecycle/scenarios/test_recreated_home_receipts.py::test_recreated_home_with_a_structurally_edited_hermes_entry_is_not_rebound",
     "tests/unit/install/test_mcp_write_receipts.py::test_a_recreated_root_reverifies_another_profile_through_its_harness_adapter",
     "tests/unit/test_deployment_materialization_receipts.py::test_another_profiles_mcp_config_is_read_only_as_a_singly_linked_regular_file",
     "tests/lifecycle/scenarios/test_mcp_server_table_shape.py::test_uninstall_refuses_a_list_server_table_by_name",
