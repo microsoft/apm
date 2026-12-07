@@ -102,14 +102,89 @@ def test_a_github_catalog_entry_in_another_case_migrates_its_canonical_root():
     ("row", "catalog"),
     [
         (_row(discovered_via=None, marketplace_plugin_name=None), "acme/market:packages/tool"),
-        (_row(virtual_path="packages/tool"), "acme/market:packages/other"),
         (_row(), "acme/market:"),
         (_row(), None),
     ],
-    ids=["user-written-entry", "already-a-subdir", "catalog-still-root", "catalog-unreadable"],
+    ids=["user-written-entry", "catalog-still-root", "catalog-unreadable"],
 )
 def test_no_migration_outside_the_v0392_shape(row, catalog):
     assert _plan(row, catalog) == ()
+
+
+def _subdir_row(**fields) -> SimpleNamespace:
+    row = _row(virtual_path="packages/tool", **fields)
+    row.get_unique_key = lambda: f"{row.host}/{row.repo_url}/{row.virtual_path}"
+    return row
+
+
+def _plan_subdir(row, catalog: str | None, warnings: list[str] | None = None, **kwargs):
+    declared = [_ref("acme/market:packages/tool")]
+    lock = SimpleNamespace(dependencies={"row": row})
+    return plan_subdir_migrations(
+        lock,
+        declared,
+        warn=None if warnings is None else warnings.append,
+        catalog_reference=lambda plugin, mk, lock: _ref(catalog) if catalog else None,
+        **kwargs,
+    )
+
+
+def test_a_subdir_the_catalog_moved_in_the_same_repo_migrates():
+    """#5880: the locked subdirectory moves to the one the catalog now names."""
+    (migration,) = _plan_subdir(_subdir_row(), "acme/market:packages/tool2")
+    assert (migration.old_key, migration.new_key) == (
+        f"{_KEY}/packages/tool",
+        f"{_KEY}/packages/tool2",
+    )
+    assert migration.from_subdir == "packages/tool"
+    assert migration.notice().startswith(f"{_KEY}/packages/tool is a stale subdirectory for")
+
+
+@pytest.mark.parametrize(
+    ("catalog", "kept"),
+    [("acme/market:packages/tool", False), ("acme/market:", True), ("acme/other:x", True)],
+    ids=["unchanged", "back-to-root", "another-repository"],
+)
+def test_a_subdir_the_catalog_did_not_move_within_the_repo_is_not_migrated(catalog, kept):
+    warnings: list[str] = []
+    assert _plan_subdir(_subdir_row(), catalog, warnings) == ()
+    assert len(warnings) == int(kept), warnings
+    if kept:
+        assert warnings[0].startswith(f"{_KEY}/packages/tool stays the locked root of tool@mk")
+
+
+def test_a_plain_install_plan_judges_locked_roots_only():
+    """#5880: subdirectory rows are judged under apm update only (no catalog read here)."""
+
+    def unread(*_):
+        raise AssertionError("catalog read")
+
+    lock = SimpleNamespace(dependencies={"row": _subdir_row()})
+    declared = [_ref("acme/market:packages/tool")]
+    assert plan_subdir_migrations(lock, declared, catalog_reference=unread, subdirs=False) == ()
+
+
+def test_a_moved_subdir_rewrites_only_its_path_value():
+    """#5880: the same writer retargets the entry's path; comments and bytes stay."""
+    text = (
+        "dependencies:\n"
+        "  apm:\n"
+        "    - git: https://git.example.invalid/acme/market  # the market\n"
+        "      path: packages/tool  # pinned plugin\n"
+        "    - git: https://git.example.invalid/acme/market\n"
+        "      path: packages/other\n"
+    )
+    migration = SubdirMigration(
+        old_key=f"{_KEY}/packages/tool",
+        subdir="packages/tool2",
+        plugin="tool",
+        marketplace="mk",
+        locked_commit="a" * 40,
+        from_subdir="packages/tool",
+    )
+    assert rewrite_manifest_text(text, [migration]) == text.replace(
+        "path: packages/tool  #", 'path: "packages/tool2"  #'
+    )
 
 
 def test_another_repository_is_kept_and_named_once_with_the_switch():
