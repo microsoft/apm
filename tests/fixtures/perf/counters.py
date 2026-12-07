@@ -26,10 +26,12 @@ import subprocess
 from pathlib import Path
 
 SPAWN_COUNTER_DIR = Path(__file__).resolve().parents[2] / "benchmarks" / "spawn_counter"
-_TABLES = ("spawns", "git_verbs", "fs")
+_TABLES = ("spawns", "git_verbs", "fs", "calls")
 
 
-def counted_env(env: dict[str, str], log: Path, *, fs: bool = True) -> dict[str, str]:
+def counted_env(
+    env: dict[str, str], log: Path, *, fs: bool = True, calls: bool = False
+) -> dict[str, str]:
     """*env* with the counters on, appending one JSON line per process to *log*."""
     counted = dict(env)
     counted["APM_PERF_SPAWN_LOG"] = str(log)
@@ -39,6 +41,8 @@ def counted_env(env: dict[str, str], log: Path, *, fs: bool = True) -> dict[str,
     )
     if fs:
         counted["APM_PERF_COUNT_FS"] = "1"
+    if calls:
+        counted["APM_PERF_COUNT_CALLS"] = "1"
     return counted
 
 
@@ -60,14 +64,20 @@ def read_spawn_log(path: Path | None) -> dict:
 
 
 def run_counted(
-    argv: list[str], *, cwd: Path, env: dict[str, str], log: Path, fs: bool = True
+    argv: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str],
+    log: Path,
+    fs: bool = True,
+    calls: bool = False,
 ) -> tuple[subprocess.CompletedProcess, dict]:
     """Run *argv* with the counters on; return the result and its counters."""
     log.unlink(missing_ok=True)
     result = subprocess.run(
         argv,
         cwd=cwd,
-        env=counted_env(env, log, fs=fs),
+        env=counted_env(env, log, fs=fs, calls=calls),
         capture_output=True,
         text=True,
         check=False,
