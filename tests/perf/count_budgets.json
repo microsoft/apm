@@ -1042,6 +1042,18 @@
         "reason": "#5838 slice 1: one normalization and one skill-tree copy per local plugin; main normalizes 28 times; counted by the calls table, platform-independent",
         "pr": "#5839"
       },
+      "calls.package_digests": {
+        "budget": 30,
+        "measured": 28,
+        "reason": "28: measured on main b85de33b + signed #5870@0d52571a + #5876@187d35a9 + #5877 (scratch #5921 and #5877 CI, Linux Lifecycle Smoke); one per resolve copy record and one per integrate re-hash of a plugin image resolve copied this run (28 = 2 x 14)",
+        "pr": "#5877"
+      },
+      "calls.package_payload_paths": {
+        "budget": 30,
+        "measured": 28,
+        "reason": "28: measured on main b85de33b + signed #5870@0d52571a + #5876@187d35a9 + #5877 (scratch #5921 and #5877 CI, Linux Lifecycle Smoke); one per resolve copy record and one per integrate re-hash of a plugin image resolve copied this run (28 = 2 x 14)",
+        "pr": "#5877"
+      },
       "calls.path_home": {
         "budget": 354,
         "measured": 337,
@@ -1133,6 +1145,18 @@
         "measured": 0,
         "reason": "23 -> 0: an unchanged local plugin keeps its verified image (no copy, no normalize); train-7 tip 23a15862 + #5849@1e219817 (scratch #5859, Linux Lifecycle Smoke run 47195071297)",
         "pr": "#5849"
+      },
+      "calls.package_digests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "0: measured on main b85de33b + signed #5870@0d52571a + #5876@187d35a9 + #5877 (scratch #5921 and #5877 CI, Linux Lifecycle Smoke); #5877: integrate takes each image's payload and digests from the seal made this command; was 23 each",
+        "pr": "#5877"
+      },
+      "calls.package_payload_paths": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "0: measured on main b85de33b + signed #5870@0d52571a + #5876@187d35a9 + #5877 (scratch #5921 and #5877 CI, Linux Lifecycle Smoke); #5877: integrate takes each image's payload and digests from the seal made this command; was 23 each",
+        "pr": "#5877"
       },
       "calls.path_home": {
         "budget": 52,
