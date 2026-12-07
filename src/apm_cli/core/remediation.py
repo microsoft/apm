@@ -951,6 +951,12 @@ MARKETPLACE_ADD_FAILED = _entry(
     "register the marketplace",
     before="fix the cause",
 )
+LFS_POINTER_NOT_FETCHED = _entry(
+    "lfs-pointer-not-fetched",
+    "apm install",
+    "deploy the file content",
+    before="install Git LFS and run 'git lfs install'",
+)
 MARKETPLACES_NONE_REGISTERED = _entry(
     "marketplaces-none-registered",
     "apm marketplace add <source>",

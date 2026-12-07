@@ -232,31 +232,3 @@ def without_askpass_noise(text: str) -> str:
     """*text* without git's "unable to read askpass response from <path>" lines."""
     stripped, count = _ASKPASS_NOISE_RE.subn("", text)
     return stripped.strip() if count else text
-
-
-def git_no_templates_args() -> tuple[str]:
-    """Return the canonical clone fence against template-provided config."""
-    return ("--template=",)
-
-
-_LFS_PIN_ENTRIES: tuple[tuple[str, str], ...] = (
-    ("filter.lfs.smudge", ""),
-    ("filter.lfs.clean", ""),
-    ("filter.lfs.process", ""),
-    ("filter.lfs.required", "false"),
-)
-
-
-def git_lfs_pin_args() -> tuple[str, ...]:
-    """Return the canonical per-command pins that keep Git LFS filters inert.
-
-    A user's ``git lfs install`` sets ``filter.lfs.required=true``. APM's bare
-    caches hold no LFS objects, so a checkout that runs the smudge filter
-    fails or downloads every object of the repository (#5828). With these pins
-    a checkout writes each LFS file's committed pointer, the exact blob bytes
-    ``cache/checkout_verify`` proves; ``deps/lfs_hydration`` then fetches the
-    content a package needs. The empty value works on every host (``cat`` is
-    not on the Windows PATH), and ``-c`` outranks every config file and
-    ``GIT_CONFIG_KEY_n`` snapshot.
-    """
-    return tuple(arg for key, value in _LFS_PIN_ENTRIES for arg in ("-c", f"{key}={value}"))
