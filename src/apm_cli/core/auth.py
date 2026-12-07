@@ -1621,7 +1621,16 @@ class AuthResolver:
         env = dict(base_env) if base_env is not None else os.environ.copy()
         AuthResolver._clear_platform_token_env(env)
         AuthResolver._clear_git_auth_env(env)
-        from ..utils.git_env import set_non_answering_prompts
+        from ..utils.git_env import (
+            drop_git_helper_fence_intent,
+            fence_git_credential_helpers,
+            set_non_answering_prompts,
+        )
+
+        # Every attempt, including the #3185 credentialed retry, starts from the
+        # caller's base without an inherited APM helper fence; this builder
+        # re-fences where its own policy requires it.
+        drop_git_helper_fence_intent(env)
 
         # A 401 fails with "could not read Username": never prompt text as Basic.
         set_non_answering_prompts(env)
@@ -1631,7 +1640,7 @@ class AuthResolver:
 
             env["GIT_CONFIG_NOSYSTEM"] = "1"
             env["GIT_CONFIG_GLOBAL"] = GitAuthEnvBuilder.isolated_global_config_path()
-            AuthResolver._append_git_config(env, "credential.helper", "")
+            fence_git_credential_helpers(env)
             AuthResolver._append_git_config(env, "http.extraheader", "")
         github_kinds = {"github", "ghe_cloud", "ghes"}
         header_auth = host_kind in {"ado", "gitlab", *github_kinds} or scheme == "github-basic"
@@ -1726,7 +1735,9 @@ class AuthResolver:
                 "GIT_CONFIG_GLOBAL",
                 GitAuthEnvBuilder.isolated_global_config_path(),
             )
-        cls._append_git_config(env, "credential.helper", "")
+        from ..utils.git_env import fence_git_credential_helpers
+
+        fence_git_credential_helpers(env)
         cls._append_git_config(env, "http.extraheader", "")
         cls._inherit_ambient_github_tls(env)
         return env
@@ -1858,7 +1869,9 @@ class AuthResolver:
         if policy.use_resolved_credentials:
             env = self.git_env_for_context(ctx, base_env=base_env)
             if not ctx.token and ctx.host_info.kind != "ado":
-                self._append_git_config(env, "credential.helper", "")
+                from apm_cli.utils.git_env import fence_git_credential_helpers
+
+                fence_git_credential_helpers(env)
                 self._append_git_config(env, "http.extraheader", "")
         else:
             env = self.build_noninteractive_git_env(

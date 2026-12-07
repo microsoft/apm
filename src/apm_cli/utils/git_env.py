@@ -107,6 +107,8 @@ _GIT_CHILD_TOKEN_ENV_PREFIXES = (
     "GITHUB_APM_PAT_",
 )
 _MANAGED_GIT_AUTH_INTENT_ENV = "APM_GIT_MANAGED_AUTH_INTENT"
+# Provenance of APM's own helper fence: flattened config cannot tell it apart (#5740).
+_HELPER_FENCE_INTENT_ENV = "APM_GIT_HELPER_FENCE_INTENT"
 _NO_REDIRECTS = ("http.followRedirects", "false")  # a managed credential stays on its origin
 _AUTH_HEADER_RE = re.compile(r"(?im)(authorization:\s*)[^\r\n]+")
 _DIAGNOSTIC_GIT_URL_RE = re.compile(r"(?i)\b(?:https?|ssh|git)://[^\s'\"<>]+")
@@ -1293,9 +1295,25 @@ def set_git_authorization_header(
     if "\r" in scheme or "\n" in scheme or "\r" in credential or "\n" in credential:
         raise ValueError("scheme and credential must not contain CR or LF")
     clear_git_auth_env(env, remove_helpers=True)
-    _append_git_config_entry(env, "credential.helper", "")
+    fence_git_credential_helpers(env)
     _append_git_config_entry(env, "http.extraheader", f"Authorization: {scheme} {credential}")
     env[_MANAGED_GIT_AUTH_INTENT_ENV] = "1"
+
+
+def fence_git_credential_helpers(env: dict[str, str]) -> None:
+    """Disable native credential helpers as APM's own decision.
+
+    The empty helper resets Git's list; the marker records that APM set it, so
+    every later ``git_network_env`` pass keeps the fence even after the reset is
+    flattened beside a user's own ``helper =`` / ``helper = <cmd>`` idiom (#5740).
+    """
+    _append_git_config_entry(env, "credential.helper", "")
+    env[_HELPER_FENCE_INTENT_ENV] = "1"
+
+
+def drop_git_helper_fence_intent(env: dict[str, str]) -> None:
+    """Forget an inherited APM helper fence before building a fresh attempt env."""
+    env.pop(_HELPER_FENCE_INTENT_ENV, None)
 
 
 def _append_parent_git_config(
@@ -1393,6 +1411,7 @@ def _materialize_git_config_snapshot(
     if auth_fence is not None:
         if auth_fence.suppress_helpers:
             retained.append(("credential.helper", ""))
+            env[_HELPER_FENCE_INTENT_ENV] = "1"
         if header_key is None:
             raise GitUrlRewriteProbeError("Git auth fence lost its HTTP(S) scope")
         if auth_fence.reset_headers:
@@ -1466,11 +1485,17 @@ def _build_git_auth_fence(
     if managed_auth_intent and not managed:
         raise GitUrlRewriteProbeError("managed Git auth intent lost its Authorization header")
     reset_headers = any(not entry.value.strip() for entry in command_group)
-    helper_reset = any(
-        entry.scope == "command"
-        and _is_credential_helper_key(entry.key)
-        and not entry.value.strip()
+    # APM's own fence is provenance (marker). Otherwise Git semantics: a later
+    # helper supersedes an empty reset, so only a command-scope helper list that
+    # ends empty disables helpers; a flattened global "helper =" then
+    # "helper = <cmd>" pair keeps its helper on every pass (#5740).
+    command_helpers = [
+        entry
         for entry in intent.entries
+        if entry.scope == "command" and _is_credential_helper_key(entry.key)
+    ]
+    helper_reset = env.get(_HELPER_FENCE_INTENT_ENV) == "1" or (
+        bool(command_helpers) and not command_helpers[-1].value.strip()
     )
     if not managed and not reset_headers and not helper_reset:
         return None
