@@ -491,9 +491,20 @@ def _split(item: Item, loc: Location) -> tuple[str, str]:
     return os.path.dirname(loc.path), os.path.basename(loc.path)
 
 
+_HEX = frozenset("0123456789abcdef")
+_COMMIT_LENGTHS = (40, 64)
+
+
+def _short(ref: str) -> str:
+    """A full commit id as its 7-character prefix (a branch, tag or version is kept)."""
+    if len(ref) in _COMMIT_LENGTHS and set(ref.lower()) <= _HEX:
+        return ref[:7]
+    return ref
+
+
 def _pin(item: Item) -> str:
     locked = item.source.locked or {}
-    ref = locked.get("ref") or ""
+    ref = _short(str(locked.get("ref") or ""))
     commit = str(locked.get("commit") or "")[:7]
     version = locked.get("version") or ""
     return str(ref or commit or version)
@@ -1142,7 +1153,7 @@ def folder_view(inv: Inventory, opts: RenderOptions) -> list[str]:
     exact, cps, every = folder_copies(inv, opts)
     shown = clean(show(os.path.abspath(opts.folder or ""), places))
     if not cps:
-        return [f"{shown}: no agent config found here", NOT_VISIBLE]
+        return [f"[x] No agent config found in {shown}", NOT_VISIBLE]
     scopes = " and ".join(sorted({cp.scope for cp in cps}, key=lambda s: s != "project"))
 
     def others(cp) -> list[str]:

@@ -19,9 +19,6 @@ world:
     - apm install p-skill@lifecycle-market
     - git add -A
     - git -c maintenance.auto=false -c gc.auto=0 -c user.name=apm -c user.email=apm@example.invalid commit -qm base
-# apm list: the 40-hex release-kit pin wraps to its own line under each of its
-# rows, and the folder view prints one sub-line per copy.
-allow_repeat: ["release-kit@<SHA40>", "other copies of this name: none"]
 steps:
   - n: 1
     run: [apm outdated]
@@ -84,7 +81,7 @@ steps:
     files: []
     key_lines: ["[i] Current version:", "[+] You're already on the latest version:"]
   - n: 7
-    run: [apm list, apm list triage, apm list ./.agents/skills, apm list -t claude]
+    run: [apm list, apm list triage, apm list ./.github/instructions, apm list -t claude]
     exit: 0
     files: []
     note: the update dropped legacy and added triage; list shows the new set, all locked
@@ -93,6 +90,6 @@ steps:
       - "  review   skill  project  locked"
       - "[+] 5 copies from APM packages checked: 5 locked, 0 modified, 0 missing."
       - "triage (skill): 1 copy"
-      - "Everything in ./.agents/skills (project scope)"
+      - "Everything in ./.github/instructions (project scope)"
     forbidden_lines: ["  legacy ", "[x]", "[!]"]
 known_cells:

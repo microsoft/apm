@@ -82,6 +82,8 @@ def test_a_list_that_cannot_answer_refuses_and_writes_nothing(scenario: Scenario
     ]
     missing = _listed(scenario, "list no-such-item", exit=1)
     assert missing.stdout.splitlines()[0] == "no-such-item: not found"
+    nowhere = _listed(scenario, "list ./no-such-folder", exit=1)
+    assert nowhere.stdout.splitlines()[0] == "[x] No agent config found in ./no-such-folder"
 
 
 def _statuses(result) -> dict[str, str]:

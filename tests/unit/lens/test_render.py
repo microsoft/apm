@@ -404,6 +404,36 @@ def test_json_carries_the_scope_note():
     assert doc["scope_note"] == "local files only; not the effective org-managed policy"
 
 
+def test_a_commit_pin_prints_as_seven_characters_on_one_line():
+    sha = "c9663563" + "ab" * 16
+    pinned = Item(
+        "skill",
+        "review",
+        "project",
+        _apm("acme/release-kit", locked={"ref": sha, "commit": sha}),
+        "ok",
+        (_loc(f"{P}/.agents/skills/review", _refs("codex")),),
+    )
+    other = replace(pinned, name="triage", locations=(_loc(f"{P}/.agents/skills/triage", ()),))
+    inv = Inventory(_context(harnesses=["codex"]), (pinned, other))
+    out = render.text(inv, _opts()).splitlines()
+    left = "  review  skill  project  locked"
+    assert left + "release-kit@c966356".rjust(80 - len(left)) in out
+    filled = [line for line in out if line]
+    assert len(filled) == len(set(filled))
+    doc = render.json(inv, apm_version="0")
+    assert doc["items"][0]["source"]["locked"]["ref"] == sha
+    assert doc["items"][0]["locations"][0]["package"] == "release-kit@c966356"
+
+
+def test_a_folder_with_no_agent_config_names_the_cause():
+    out = render.text(_s1(), _opts(folder=f"{H}/no-such-folder")).splitlines()
+    assert out == [
+        "[x] No agent config found in ~/no-such-folder",
+        "[i] Some agent config is not visible to APM: microsoft.github.io/apm/not-visible",
+    ]
+
+
 def test_rendered_words_avoid_the_banned_vocabulary():
     def words(text: str) -> set[str]:
         return {w.strip(".,;:()[]'\"").lower() for w in text.split()}
