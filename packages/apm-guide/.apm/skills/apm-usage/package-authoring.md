@@ -387,7 +387,7 @@ references so the user-scope config resolves without a fixed cwd. Where the
 harness documents POSIX shell execution, the path is anchored to `$HOME` on
 macOS/Linux (for example `$HOME/.claude/hooks/<pkg>/run.sh`) so the file stays
 identical across machines: Claude Code shell-form `command` (not `args` exec
-form or `shell: "powershell"`), Copilot CLI `bash`, Gemini CLI `command`, and
+form or `shell: "powershell"`), Copilot CLI `bash`, `command` and `powershell`, Gemini CLI `command`, and
 Kiro command actions. Cursor, Codex, and Windsurf keep absolute paths, as do
 Windows hosts, single-quoted references, and config roots outside the home
 directory such as `CLAUDE_CONFIG_DIR`. If a manifest in `hooks/` or `.apm/hooks/` uses
