@@ -1,0 +1,16 @@
+{
+  "issue": 5828,
+  "fixed_in": "Unreleased",
+  "summary": "For a user who ran 'git lfs install', fetching a marketplace catalog and resolving or installing a package from a repository with Git LFS files no longer runs the LFS filter against APM's LFS-less caches (which failed as 'git fetch failed' or downloaded every LFS object); an LFS file left as its pointer is reported once per file with the fix instead of being deployed silently.",
+  "failure_modes": [
+    "outcome",
+    "observation"
+  ],
+  "properties": [
+    "portability.byte_deterministic"
+  ],
+  "regression_tests": [
+    "tests/integration/test_git_lfs_package_lifecycle.py::test_marketplace_plugin_with_lfs_files_installs_and_reports_pointers",
+    "tests/integration/test_git_lfs_checkout_pin.py::test_clone_and_checkout_write_pointers_without_running_the_lfs_filter"
+  ]
+}
