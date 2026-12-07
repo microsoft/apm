@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bare `apm list` now prints the agent config inventory instead of `apm.yml` scripts; use `apm run --list` for scripts. (#5812, #5806)
 - In `apm list -f json`, the per-location `harnesses` field is deprecated; use `lock_target`. It stays in schema_version 1 and is removed in schema 2. (#5916)
 - Non-interactive installs no longer fill a required registry MCP variable from other environment variables; it stays unset and is named in a warning. Set it explicitly where the harness starts. GitHub's own MCP server keeps its documented token variable.
+- Claude Code user scope (`apm install -g`) now writes `${VAR}` MCP references, so `~/.claude.json` holds no MCP env or header values; set them where Claude Code starts, run `apm install -g` once, and rotate tokens if that file was synced or committed. (#5919)
+- An Antigravity project `.agents/mcp_config.json` no longer receives values resolved from the environment; such servers are skipped with a warning and the next `apm install` removes old entries. Rotate any secret that was committed there. (#5915)
 
 ### Added
 
@@ -30,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Copilot user-scope hooks now anchor `command` and `powershell` script paths to `$HOME` on macOS and Linux, so they survive a home move. (#5933)
+- On Antigravity user scope, Hermes and Windsurf, a hand edit that changes only an MCP value is no longer reported on install, and `apm uninstall` removes that server's entry. (#5915)
 - `apm install` does less repeated work: fewer modules at start-up, one walk per package, copy-on-write clones, reuse of verified local plugin copies and stored records for the `apm compile -g` hint. (#5839, #5840, #5841, #5842, #5843, #5849, #5852, #5858, #5866, #5870, #5876)
 
 ### Fixed
@@ -42,8 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `apm install` removes skill copies an earlier APM layout left in per-client folders, only when their bytes match. (#5836)
 - `apm install` and `apm update` remove `__pycache__` folders from deployed skills, as `apm uninstall` already did. (#5837)
 - Local plugin reuse refuses any path that points into the staging area. (#5850)
-- The apm-usage skill's documentation links resolve after install. (#5884)
-- `apm install` deploys skill files with consecutive dots in their names, such as Astro's `[...slug].astro`. (#5890)
+- The apm-usage skill's documentation links resolve after install. -- by @SihanUdayaratna03 (closes #5848, #5884)
+- `apm install` deploys skill files with consecutive dots in their names, such as Astro's `[...slug].astro`. -- by @sergio-sisternes-epam (closes #5889, #5890)
 - `apm update` previews and removes the final dependency dropped from `apm.yml`, preserving edited deployments and configured services. -- by @dcaayushd (closes #5892, #5893)
 - Explicit marketplace refreshes succeed for catalogs that list a source type APM cannot install, naming each skipped plugin once. (#5910)
 - Commit-pinned HTTPS dependencies authenticate again when Git config resets the credential helper list and then adds a helper. (#5913)
