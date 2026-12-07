@@ -84,6 +84,15 @@ class UserRootVariable:
     verbatim: bool = False
     """Use a nonblank value untrimmed, as the harness's own resolver does."""
 
+    xdg_subdir: str = ""
+    """Set when the variable is an XDG base directory (``XDG_CONFIG_HOME``).
+
+    The root is ``<value>/<xdg_subdir>``. Per the XDG Base Directory spec a
+    relative value is ignored (the default applies) rather than refused, and
+    the value is used as written (no trimming or ``~`` expansion). A value
+    naming the default root selects the default.
+    """
+
 
 _PI_DOCS = (
     "https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/"
@@ -117,6 +126,18 @@ USER_ROOT_VARIABLES: dict[str, UserRootVariable] = {
         evidence_url=_PI_DOCS + "configuration.md",
         verbatim=True,  # getAgentDir() does not trim (Pi 1.6.0 config.ts)
     ),
+    "opencode": UserRootVariable(
+        env_var="XDG_CONFIG_HOME",
+        default_dir=".config/opencode",
+        tool_label="OpenCode",
+        # OpenCode's docs name only ~/.config/opencode; its global root is
+        # XDG_CONFIG_HOME || ~/.config, plus "opencode" (checked 2026-12-07).
+        evidence_url=(
+            "https://github.com/anomalyco/opencode/blob/"
+            "4c358e75ce793f984bab56e81d5b51cda817f6fd/packages/util/src/global-roots.ts"
+        ),
+        xdg_subdir="opencode",
+    ),
     "copilot": UserRootVariable(
         env_var="COPILOT_HOME",
         default_dir=".copilot",
@@ -143,7 +164,7 @@ USER_ROOT_ENV_VARS: dict[str, str] = {
 def _default_user_dir(target: str) -> str:
     """Return *target*'s home-relative default user root.
 
-    Targets without a user-root variable (OpenCode's ``.config/opencode``) use
+    Targets without a user-root variable (OpenClaw's ``.openclaw``) use
     their profile's documented ``user_root_dir``.
     """
     variable = USER_ROOT_VARIABLES.get(target)
@@ -173,6 +194,16 @@ def configured_user_root(target: str) -> Path | None:
     raw = os.environ.get(variable.env_var, "")
     if not raw.strip():
         return None
+    if variable.xdg_subdir:
+        base = Path(raw)
+        if not base.is_absolute():
+            return None
+        root = base / variable.xdg_subdir
+        # The spec default ($HOME/.config) is the default root, so it keeps the
+        # default root's link policy (a foreign ~/.config link is refused). The
+        # comparison is lexical: resolving would follow that very link.
+        default = Path.home() / variable.default_dir
+        return None if os.path.normpath(root) == os.path.normpath(default) else root
     expanded = Path(raw if variable.verbatim else raw.strip()).expanduser()
     if not expanded.is_absolute():
         raise PathTraversalError(

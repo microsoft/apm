@@ -1,0 +1,17 @@
+{
+  "issue": 5844,
+  "fixed_in": "Unreleased",
+  "summary": "apm install -g --target opencode wrote to ~/.config/opencode even when XDG_CONFIG_HOME selected another directory, so OpenCode never saw the installed skills, agents, commands, MCP or LSP servers; an absolute XDG_CONFIG_HOME now selects $XDG_CONFIG_HOME/opencode for install and uninstall, while an unset, blank, relative or default-equal value keeps ~/.config/opencode and its link policy.",
+  "failure_modes": [
+    "routing"
+  ],
+  "properties": [
+    "routing.authorized_targets_only"
+  ],
+  "regression_tests": [
+    "tests/integration/test_opencode_xdg_user_root_lifecycle.py::test_install_and_uninstall_follow_xdg_config_home",
+    "tests/integration/test_opencode_xdg_user_root_lifecycle.py::test_default_root_without_a_usable_xdg_config_home",
+    "tests/integration/test_opencode_xdg_user_root_lifecycle.py::test_a_linked_root_outside_home_is_followed_like_codex_home",
+    "tests/integration/test_global_cursor_opencode_mcp_lifecycle.py::test_install_g_refuses_a_nested_root_behind_a_foreign_parent_link"
+  ]
+}

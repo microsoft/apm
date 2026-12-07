@@ -1,7 +1,8 @@
 """OpenCode implementation of MCP client adapter.
 
-OpenCode uses ``opencode.json`` at the project root or
-``~/.config/opencode/opencode.json`` at user scope, with an ``mcp`` key.
+OpenCode uses ``opencode.json`` at the project root or under its user root
+(``$XDG_CONFIG_HOME/opencode``, default ``~/.config/opencode``) at user scope,
+with an ``mcp`` key.
 The schema differs from VSCode/Cursor:
 
 .. code-block:: json
@@ -102,12 +103,15 @@ class OpenCodeClientAdapter(CopilotClientAdapter):
     def config_path_for(project_root: Path, user_scope: bool) -> Path:
         """Return the OpenCode config path for a scope.
 
-        ``~/.config/opencode/opencode.json`` at user scope, else
-        ``opencode.json`` under *project_root*.  Static so stale cleanup can
-        locate the file without constructing an adapter.
+        ``opencode.json`` under OpenCode's user root at user scope
+        (``$XDG_CONFIG_HOME/opencode`` or ``~/.config/opencode``), else under
+        *project_root*.  Static so stale cleanup can locate the file without
+        constructing an adapter.
         """
         if user_scope:
-            return Path.home() / ".config" / "opencode" / "opencode.json"
+            from ...integration.targets import resolve_user_root
+
+            return resolve_user_root("opencode") / "opencode.json"
         return Path(project_root) / "opencode.json"
 
     def get_config_path(self):

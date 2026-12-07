@@ -259,7 +259,7 @@ Google Antigravity CLI (`agy`), successor to Gemini CLI.
 OpenCode.
 
 - **Detection.** `.opencode/` directory.
-- **Deploy directory.** `.opencode/` at project scope; `~/.config/opencode/` at user scope.
+- **Deploy directory.** `.opencode/` at project scope; `~/.config/opencode/` at user scope, or `$XDG_CONFIG_HOME/opencode/` when `XDG_CONFIG_HOME` is an absolute path.
 - **Supported primitives.** agents, commands, skills, mcp.
 - **File conventions.**
   - agents: `.opencode/agents/<name>.md`
