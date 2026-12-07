@@ -1080,3 +1080,77 @@ def test_an_image_rewritten_after_its_seal_never_takes_the_record(
             sealed_files.seal_image(image, {}, {}, owner="probe")
         reuse_resolved_local_plugin(ctx, "probe", image, source)
     assert "package_payload_paths" in walks
+
+
+class _CountingMembers(dict):
+    """A per-root member table that counts the keys a lookup walks."""
+
+    walked = 0
+
+    def __iter__(self):
+        for key in super().__iter__():
+            type(self).walked += 1
+            yield key
+
+
+def test_a_member_listing_walks_only_its_own_images_members(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """5b-a big-O: the plan's member check is O(members of one image), never all seals."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.utils import sealed_files
+
+    big = {f"skills/big-s{i}/SKILL.md": "0" * 64 for i in range(400)}
+    small = {"skills/s0/SKILL.md": "1" * 64, "skills/s0/r.md": "2" * 64}
+    with invocation_scope():
+        sealed_files.seal_image(tmp_path / "big", {}, big, owner="big")
+        sealed_files.seal_image(tmp_path / "small", {}, small, owner="small")
+        for root in list(sealed_files._ROOT_MEMBERS):
+            sealed_files._ROOT_MEMBERS[root] = _CountingMembers(sealed_files._ROOT_MEMBERS[root])
+        monkeypatch.setattr(sealed_files, "_MEMBERS", _CountingMembers(sealed_files._MEMBERS))
+        _CountingMembers.walked = 0
+        listed = sealed_files.members_under(tmp_path / "small" / "skills" / "s0")
+        assert listed == {"SKILL.md", "r.md"}
+        assert _CountingMembers.walked <= len(small)
+        assert sealed_files.members_under(tmp_path / "unsealed") is None
+
+
+def test_preflight_compares_a_sealed_member_in_its_verified_bytes(tmp_path: Path) -> None:
+    """N1: the preflight's comparison reads a sealed member through the single reader."""
+    import hashlib
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration.skill_preflight import _matches_deployed_file
+    from apm_cli.utils import sealed_files
+
+    image = tmp_path / "image"
+    member = image / "skills" / "s0" / "run.sh"
+    member.parent.mkdir(parents=True)
+    member.write_bytes(b"echo ok\n")
+    target = tmp_path / "deployed" / "run.sh"
+    target.parent.mkdir()
+    target.write_bytes(b"echo ok\n")
+    digest = hashlib.sha256(b"echo ok\n").hexdigest()
+    with invocation_scope():
+        sealed_files.seal_image(image, {}, {"skills/s0/run.sh": digest}, owner="probe")
+        assert _matches_deployed_file(None, member, target, image)
+        member.write_bytes(b"echo swapped\n")
+        with pytest.raises(sealed_files.SealedImageChangedError, match=r"skills/s0/run\.sh"):
+            _matches_deployed_file(None, member, target, image)
+
+
+def test_a_registry_another_thread_is_still_importing_reads_as_absent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A half-built sealed_files (its import still running) holds no seal: readers skip it."""
+    import sys
+    import types
+
+    from apm_cli.utils.sealed_probe import loaded_sealed_files
+
+    half = types.ModuleType("apm_cli.utils.sealed_files")
+    half.__spec__ = SimpleNamespace(_initializing=True)
+    monkeypatch.setitem(sys.modules, "apm_cli.utils.sealed_files", half)
+    assert loaded_sealed_files() is None
+    half.__spec__ = SimpleNamespace(_initializing=False)
+    assert loaded_sealed_files() is half

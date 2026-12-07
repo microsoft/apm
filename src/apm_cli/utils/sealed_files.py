@@ -25,6 +25,8 @@ _MEMBERS: dict[str, str] = {}
 _ROOTS: dict[str, str] = {}
 # Root -> (dependency key, the token its seal returned): integrate binds to that object.
 _SEALS: dict[str, tuple[str, object]] = {}
+# Root -> its members' keys and digests, so a lookup touches one image only.
+_ROOT_MEMBERS: dict[str, dict[str, str]] = {}
 
 
 class SealedImageChangedError(RuntimeError):
@@ -67,6 +69,7 @@ def reset() -> None:
         _MEMBERS.clear()
         _ROOTS.clear()
         _SEALS.clear()
+        _ROOT_MEMBERS.clear()
 
 
 def seal_image(
@@ -89,8 +92,11 @@ def seal_image(
             _SEALS[base] = (key, token)
             for relative, data in files.items():
                 _FILES[_key(os.path.join(base, relative))] = data
-            for relative, digest in members.items():
-                _MEMBERS[_key(os.path.join(base, relative))] = digest
+            bound = {
+                _key(os.path.join(base, relative)): digest for relative, digest in members.items()
+            }
+            _MEMBERS.update(bound)
+            _ROOT_MEMBERS.setdefault(base, {}).update(bound)
     return token
 
 
@@ -100,10 +106,11 @@ def unseal_image(root: str | Path) -> None:
         for base in _forms(root):
             _ROOTS.pop(base, None)
             _SEALS.pop(base, None)
+            for key in _ROOT_MEMBERS.pop(base, {}):
+                _MEMBERS.pop(key, None)
             prefix = base + os.sep
-            for table in (_FILES, _MEMBERS):
-                for key in [key for key in table if key.startswith(prefix)]:
-                    del table[key]
+            for key in [key for key in _FILES if key.startswith(prefix)]:
+                del _FILES[key]
 
 
 def sealed(path: str | Path) -> bytes | None:
@@ -146,13 +153,28 @@ def seal_of(root: str | Path, key: str) -> object | None:
 
 def members_under(directory: str | Path) -> frozenset[str] | None:
     """The bound members below *directory*, relative to it, or None when it is not sealed."""
-    base = _key(directory) + os.sep
+    directory_key = _key(directory)
+    base = directory_key + os.sep
     with _LOCK:
-        if not any(base.startswith(root + os.sep) for root in _ROOTS):
+        root = _sealed_root(directory_key)
+        if root is None:
             return None
         return frozenset(
-            key[len(base) :].replace(os.sep, "/") for key in _MEMBERS if key.startswith(base)
+            key[len(base) :].replace(os.sep, "/")
+            for key in _ROOT_MEMBERS.get(root, {})
+            if key.startswith(base)
         )
+
+
+def _sealed_root(key: str) -> str | None:
+    """The sealed image root at or above *key*, found by its parents (O(depth))."""
+    while True:
+        if key in _ROOTS:
+            return key
+        parent = os.path.dirname(key)
+        if parent == key:
+            return None
+        key = parent
 
 
 def read_sealed(path: str | Path) -> bytes | None:
