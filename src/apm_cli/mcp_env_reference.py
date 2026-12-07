@@ -79,10 +79,7 @@ def _both(row: EnvReference) -> dict[str, EnvReference]:
 ENV_REFERENCES: Mapping[tuple[str, str], EnvReference] = {
     (target, scope): row
     for target, rows in {
-        "claude": {
-            "project": _interpolate("${{{name}}}", _ALL_FIELDS, keep_literals=True),
-            "user": _RESOLVES,
-        },
+        "claude": _both(_interpolate("${{{name}}}", _ALL_FIELDS, keep_literals=True)),
         "copilot": {
             "project": _interpolate("${{{name}}}", _ALL_FIELDS, keep_literals=True),
             "user": _interpolate(
