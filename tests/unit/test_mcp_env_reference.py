@@ -241,3 +241,20 @@ def test_the_project_gate_judges_only_what_the_target_renders(
     refusal = _refusal(adapter, server_info, {})
 
     assert (refusal is not None) is refused, refusal
+
+
+def test_a_malformed_package_list_fails_closed(tmp_path) -> None:
+    """When the target cannot select a package, every package is judged (#5911)."""
+    from apm_cli.adapters.client.claude import ClaudeClientAdapter
+    from apm_cli.mcp_env_reference import _refusal
+
+    adapter = ClaudeClientAdapter(project_root=tmp_path, user_scope=False)
+    malformed = {"registry_name": ["pypi"], "name": "malformed-srv"}
+    server_info = {"packages": [malformed, _secret_package("npm")]}
+    with pytest.raises(ValueError, match="registry_name must be a string"):
+        adapter._select_best_package(server_info["packages"])
+
+    refusal = _refusal(adapter, server_info, {})
+
+    assert refusal is not None
+    assert refusal[0] == "its args value is a secret, and this project file is shared"
