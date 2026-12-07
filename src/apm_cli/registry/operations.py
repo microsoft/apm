@@ -8,7 +8,7 @@ import requests
 
 from ..core.token_manager import GitHubTokenManager
 from ..utils.console import _rich_info
-from ..utils.env_prompt import env_prompts_allowed
+from ..utils.env_prompt import ci_or_e2e_run, env_prompts_allowed
 from .client import SimpleRegistryClient
 
 logger = logging.getLogger(__name__)
@@ -532,10 +532,13 @@ class MCPServerOperations:
                 continue
             elif var_name == "GITHUB_DYNAMIC_TOOLSETS":
                 env_vars[var_name] = "1"  # Enable dynamic toolsets for GitHub MCP server
-            elif var_name == _GITHUB_MCP_PAT_ENV_NAME and var_info.get("declared_by") == {
-                (_GITHUB_MCP_SERVER, True)
-            }:
-                # Only the GitHub MCP server's documented token variable (D1).
+            elif (
+                var_name == _GITHUB_MCP_PAT_ENV_NAME
+                and var_info.get("declared_by") == {(_GITHUB_MCP_SERVER, True)}
+                and ci_or_e2e_run()
+            ):
+                # Only the GitHub MCP server's documented token variable (D1), and
+                # only in CI: a run without a terminal is not a grant to fill it.
                 env_vars[var_name] = GitHubTokenManager().get_token_for_purpose("modules") or ""
             else:
                 env_vars[var_name] = ""

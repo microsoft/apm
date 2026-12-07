@@ -27,6 +27,18 @@ def _is_tty(stream: IO[str] | None) -> bool:
         return False
 
 
+def ci_or_e2e_run(environ: Mapping[str, str] | None = None) -> bool:
+    """True in a CI run or the E2E harness (a CI marker or ``APM_E2E_TESTS`` is set).
+
+    A run with no terminal is not CI: only CI may fill a credential nobody
+    was asked for.
+    """
+    env = os.environ if environ is None else environ
+    return env.get("APM_E2E_TESTS", "").lower() in _TRUTHY or any(
+        env.get(marker) for marker in CI_ENV_MARKERS
+    )
+
+
 def env_prompts_allowed(
     *,
     require_stdout_tty: bool = False,
@@ -39,10 +51,7 @@ def env_prompts_allowed(
     ``require_stdout_tty`` keeps the client adapters' existing rule that the
     prompt must also be visible on a terminal.
     """
-    env = os.environ if environ is None else environ
-    if env.get("APM_E2E_TESTS", "").lower() in _TRUTHY:
-        return False
-    if any(env.get(marker) for marker in CI_ENV_MARKERS):
+    if ci_or_e2e_run(environ):
         return False
     if not _is_tty(sys.stdin if stdin is None else stdin):
         return False

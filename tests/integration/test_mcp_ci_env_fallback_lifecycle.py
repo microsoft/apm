@@ -187,3 +187,24 @@ def test_a_root_declared_github_server_still_gets_the_token_in_ci(scene: Harness
     assert result.returncode == 0, describe(result)
     servers = scene.servers("windsurf", user=False)
     assert servers["github-mcp-server"]["env"] == {_GITHUB_VAR: _SENTINEL}, servers
+
+
+def test_a_run_without_a_terminal_outside_ci_never_fills_the_github_token(
+    scene: HarnessScene,
+) -> None:
+    """#5822 G1: no terminal is not CI; the token is never inferred, only named as unset."""
+    from apm_cli.utils.env_prompt import CI_ENV_MARKERS
+
+    scene.env["MCP_REGISTRY_URL"] = scene.start_registry(_github_document())
+    for marker in (*CI_ENV_MARKERS, _GITHUB_VAR, "GITHUB_APM_PAT", "GH_TOKEN", "APM_E2E_TESTS"):
+        scene.env.pop(marker, None)
+    scene.env.update({"GITHUB_TOKEN": _SENTINEL, "MCP_REGISTRY_ALLOW_HTTP": "1"})
+    scene.write_manifest([_GITHUB], user=False)
+
+    result = scene.install("windsurf", user=False)
+
+    assert result.returncode == 0, describe(result)
+    assert _files_holding((scene.project, scene.home), _SENTINEL) == []
+    assert _SENTINEL not in result.stdout + result.stderr
+    named = [s for s in warning_segments(result) if _GITHUB_VAR in s]
+    assert len(named) == 1, describe(result)
