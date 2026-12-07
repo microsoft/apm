@@ -2,12 +2,14 @@
 
 import logging
 import os
+import sys
 from pathlib import Path
 
 import requests
 
 from ..core.token_manager import GitHubTokenManager
 from ..utils.console import _rich_info
+from ..utils.diagnostics import printable_ascii_text
 from .client import SimpleRegistryClient
 
 logger = logging.getLogger(__name__)
@@ -33,6 +35,32 @@ def _environment_value(var_name: str, var_info: dict) -> str | None:
     if var_info.get("declared_only"):
         return None
     return os.getenv(var_name)
+
+
+def _may_prompt(var_info: dict) -> bool:
+    """A declared-only (project-scope) variable is asked for only on a terminal."""
+    return not var_info.get("declared_only") or sys.stdin.isatty()
+
+
+def _prompt_text(var_name: str, description: str, var_info: dict) -> str:
+    text = f"  {var_name}" + (f" ({description})" if description else "")
+    if var_info.get("declared_only") and var_info.get("saved_in"):
+        text += f" [saved in {var_info['saved_in']}]"
+    return text
+
+
+def _note_ignored_environment(variables: dict[str, dict]) -> None:
+    """Name, once, each project-scope variable whose environment value is not used."""
+    from apm_cli.core.remediation import MCP_RUNTIME_ENV_IGNORED
+
+    for var_name, var_info in sorted(variables.items()):
+        if var_info.get("declared_only") and var_name in os.environ:
+            _rich_info(
+                f"Ignoring ${var_name} from the environment for project-scope MCP server "
+                f"'{printable_ascii_text(var_info.get('server', ''))}'; "
+                f"{MCP_RUNTIME_ENV_IGNORED.clause()}.",
+                symbol="info",
+            )
 
 
 class MCPServerOperations:
@@ -348,6 +376,7 @@ class MCPServerOperations:
         server_info_cache: dict[str, dict | None] = None,  # noqa: RUF013
         *,
         project_scope: bool = False,
+        saved_in: str = "",
     ) -> dict[str, str]:
         """Collect runtime variables from runtime_arguments.variables fields.
 
@@ -362,7 +391,9 @@ class MCPServerOperations:
             Dictionary mapping runtime variable names to their values
 
         At project scope a non-secret variable takes only its declared value or
-        an answer, never a value from the environment: the project file is shared.
+        an answer (prompted on a terminal and saved in *saved_in*), never a value
+        from the environment: the project file is shared. Without a terminal, a
+        variable with no declared value stays unset and its server is skipped.
         """
         collected_runtime_vars = {}  # var_name -> {description, required, etc.}
 
@@ -422,12 +453,17 @@ class MCPServerOperations:
                                                 "value": configured_value,
                                                 "secret": secret,
                                                 "declared_only": project_scope,
+                                                "saved_in": saved_in,
+                                                "server": str(
+                                                    server_info.get("name") or server_ref
+                                                ),
                                             }
 
             except Exception:  # noqa: S112
                 # Skip servers we can't analyze
                 continue
 
+        _note_ignored_environment(collected_runtime_vars)
         # Prompt user for collected runtime variables.
         if collected_runtime_vars:
             return self._prompt_for_environment_variables(
@@ -575,7 +611,7 @@ class MCPServerOperations:
                     if var_name == "GITHUB_DYNAMIC_TOOLSETS":
                         env_vars[var_name] = "1"  # Enable dynamic toolsets for GitHub MCP server
                     elif var_info.get("declared_only"):
-                        env_vars[var_name] = ""
+                        continue  # no declared value: the server is skipped
                     elif var_name == _GITHUB_MCP_PAT_ENV_NAME and var_info.get("declared_by") == {
                         (_GITHUB_MCP_SERVER, True)
                     }:
@@ -615,13 +651,11 @@ class MCPServerOperations:
                 if existing_value:
                     console.print(f"  [+] {var_name}: [dim]using existing value[/dim]")
                     env_vars[var_name] = existing_value
-                elif default_value and not (
-                    prompt_defaults and required and not var_info.get("declared_only")
-                ):
+                elif default_value and not (prompt_defaults and required and _may_prompt(var_info)):
                     if var_info.get("secret", False) is True:
                         _rich_info(f"Using registry default for secret MCP variable '{var_name}'.")
                     env_vars[var_name] = default_value
-                elif not required:
+                elif not required or not _may_prompt(var_info):
                     continue
                 else:
                     # Determine if this looks like a password/secret
@@ -630,9 +664,7 @@ class MCPServerOperations:
                         for keyword in ["password", "secret", "key", "token", "api"]
                     )
 
-                    prompt_text = f"  {var_name}"
-                    if description:
-                        prompt_text += f" ({description})"
+                    prompt_text = _prompt_text(var_name, description, var_info)
 
                     prompt_default = "" if is_sensitive else default_value
                     value = Prompt.ask(
@@ -669,18 +701,14 @@ class MCPServerOperations:
                 if existing_value:
                     click.echo(f"  [+] {var_name}: using existing value")
                     env_vars[var_name] = existing_value
-                elif default_value and not (
-                    prompt_defaults and required and not var_info.get("declared_only")
-                ):
+                elif default_value and not (prompt_defaults and required and _may_prompt(var_info)):
                     if var_info.get("secret", False) is True:
                         _rich_info(f"Using registry default for secret MCP variable '{var_name}'.")
                     env_vars[var_name] = default_value
-                elif not required:
+                elif not required or not _may_prompt(var_info):
                     continue
                 else:
-                    prompt_text = f"  {var_name}"
-                    if description:
-                        prompt_text += f" ({description})"
+                    prompt_text = _prompt_text(var_name, description, var_info)
 
                     # Simple input for fallback
                     is_sensitive = var_info.get("secret", False) is True or any(

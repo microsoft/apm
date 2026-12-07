@@ -335,14 +335,14 @@ def _registry_packages(server_info: Mapping[str, Any]) -> Iterator[Mapping[str, 
             yield package
 
 
-def _runtime_variables(package: Mapping[str, Any]) -> Iterator[Mapping[str, Any]]:
-    """The metadata of each ``{name}`` variable a registry package's arguments declare."""
+def _runtime_variables(package: Mapping[str, Any]) -> Iterator[tuple[str, Mapping[str, Any]]]:
+    """Each ``{name}`` variable a registry package's arguments declare, with its metadata."""
     for field_name in ("runtime_arguments", "package_arguments"):
         for argument in package.get(field_name) or []:
             variables = argument.get("variables") if isinstance(argument, Mapping) else None
-            for metadata in (variables or {}).values():
+            for name, metadata in (variables or {}).items():
                 if isinstance(metadata, Mapping):
-                    yield metadata
+                    yield str(name), metadata
 
 
 def _is_secret(metadata: Mapping[str, Any]) -> bool:
@@ -360,10 +360,21 @@ def _declared_runtime_sources(server_info: Mapping[str, Any]) -> set[str]:
     for package in _registry_packages(server_info):
         if package.get("environment_variables"):
             fields.add("env")
-        for metadata in _runtime_variables(package):
+        for _name, metadata in _runtime_variables(package):
             if _is_secret(metadata) or not metadata.get("value", metadata.get("default")):
                 fields.add("args")
     return fields
+
+
+def _unset_argument(server_info: Mapping[str, Any], runtime_vars: Mapping[str, Any]) -> bool:
+    """Whether a non-secret argument variable has no declared value and was not answered."""
+    return any(
+        not _is_secret(metadata)
+        and not metadata.get("value", metadata.get("default"))
+        and not runtime_vars.get(name)
+        for package in _registry_packages(server_info)
+        for name, metadata in _runtime_variables(package)
+    )
 
 
 def _declares_secret_argument(server_info: Mapping[str, Any]) -> bool:
@@ -371,7 +382,7 @@ def _declares_secret_argument(server_info: Mapping[str, Any]) -> bool:
     return any(
         _is_secret(metadata)
         for package in _registry_packages(server_info)
-        for metadata in _runtime_variables(package)
+        for _name, metadata in _runtime_variables(package)
     )
 
 
@@ -412,6 +423,9 @@ def no_reference_notice(adapter: Any, name: object, field: str) -> str:
 # A project file is shared, so an argument filled from a secret variable is
 # never written into it, at any target (user scope keeps today's output).
 _SHARED_FILE_REASON = "its args value is a secret, and this project file is shared"
+# Off a terminal, a project-scope variable with no declared value stays unset:
+# the environment is never read for a shared project file.
+_UNSET_REASON = "its args value has no declared default, and this project file is shared"
 
 
 def _is_user_scope(adapter: Any) -> bool:
@@ -456,7 +470,9 @@ def mask_resolved_values(adapter: Any, managed: Mapping[str, Any]) -> dict:
     }
 
 
-def _refusal(adapter: Any, server_info: Any) -> tuple[str, bool] | None:
+def _refusal(
+    adapter: Any, server_info: Any, runtime_vars: Mapping[str, Any] | None = None
+) -> tuple[str, bool] | None:
     if not isinstance(server_info, Mapping):
         return None
     row = adapter_env_reference(adapter)
@@ -478,6 +494,14 @@ def _refusal(adapter: Any, server_info: Any) -> tuple[str, bool] | None:
         and _declares_secret_argument(server_info)
     ):
         return _SHARED_FILE_REASON, False
+    if (
+        reason is None
+        and runtime_vars is not None
+        and not _is_user_scope(adapter)
+        and not getattr(type(adapter), "writes_own_env_references", False)
+        and _unset_argument(server_info, runtime_vars)
+    ):
+        return _UNSET_REASON, False
     # An adapter may refuse what its harness cannot hold (read on the class, so
     # a test double without the hook adds nothing).
     hook = getattr(type(adapter), "server_refusal", None)
@@ -493,13 +517,16 @@ def render_refusal(adapter: Any, server_info: Any) -> str | None:
 
 
 def refuses_render(
-    adapter: Any, server_info: Any, warn: Callable[[str], Any] | None = None
+    adapter: Any,
+    server_info: Any,
+    warn: Callable[[str], Any] | None = None,
+    runtime_vars: Mapping[str, Any] | None = None,
 ) -> bool:
     """Warn once and return True when *adapter* must not write this server.
 
     A refusal that holds for every target is named once, without a target.
     """
-    refusal = _refusal(adapter, server_info)
+    refusal = _refusal(adapter, server_info, runtime_vars)
     if refusal is None:
         return False
     reason, every_target = refusal
@@ -507,7 +534,10 @@ def refuses_render(
     if not getattr(adapter, "_comparison_render_depth", 0) and no_reference:
         name = server_info.get("name", "")
         _warn_once(no_reference_notice(adapter, name, no_reference.group(1)), warn)
-    elif not getattr(adapter, "_comparison_render_depth", 0) and reason == _SHARED_FILE_REASON:
+    elif not getattr(adapter, "_comparison_render_depth", 0) and reason in (
+        _SHARED_FILE_REASON,
+        _UNSET_REASON,
+    ):
         _warn_once(_project_skip_notice(adapter, server_info.get("name", ""), reason), warn)
     elif not getattr(adapter, "_comparison_render_depth", 0):
         where = "" if every_target else f" for {_safe(getattr(adapter, 'target_name', ''))}"

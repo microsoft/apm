@@ -68,6 +68,21 @@ def _notice() -> str:
     )
 
 
+def _ignored() -> str:
+    return (
+        f"[i] Ignoring ${VARIABLE} from the environment for project-scope MCP server "
+        f"'{SERVER}'; run 'apm install -g' to apply it at user scope."
+    )
+
+
+def _unset_notice() -> str:
+    return (
+        f"Skipping MCP server '{SERVER}' for {TARGET}: its args value has no declared "
+        "default, and this project file is shared; nothing was written for it. Install it "
+        "at user scope with 'apm install -g', or add it in Claude Code's own settings."
+    )
+
+
 def _scene(world: World, variable: dict, scope: str) -> Path:
     """Publish the server, declare it for Claude at *scope*; return the manifest."""
     use_policy(world, "allow")
@@ -136,6 +151,8 @@ def test_a_non_secret_default_is_still_written(lifecycle_world: World) -> None:
     output = _flat(result)
     assert result.returncode == 0, output
     assert "is a secret" not in output, output
+    assert output.count(_ignored()) == 1, output
+    assert SENTINEL not in output, output
     entry = _servers(world.project / ".mcp.json").get(KEY) or {}
     assert DEFAULT in json.dumps(entry), (entry, output)
     assert not _hits(world.project, SENTINEL), "an environment value reached the project"
@@ -153,3 +170,21 @@ def test_user_scope_keeps_writing_the_server(lifecycle_world: World) -> None:
     assert "is a secret" not in output, output
     config = Path(world.env.get("CLAUDE_CONFIG_DIR") or world.home) / ".claude.json"
     assert KEY in _servers(config), output
+
+
+def test_a_non_secret_variable_without_a_default_is_skipped_off_a_terminal(
+    lifecycle_world: World,
+) -> None:
+    """S4: with no declared value and no terminal to ask on, the environment is not used:
+    the server is skipped for the project file with one line, and nothing is written."""
+    world = lifecycle_world
+    _scene(world, {"isSecret": False}, "project")
+
+    result = _install(world, "project")
+
+    output = _flat(result)
+    assert result.returncode == 0, output
+    assert output.count(_unset_notice()) == 1, output
+    assert KEY not in _servers(world.project / ".mcp.json"), output
+    assert not _hits(world.project, SENTINEL), "an environment value reached the project"
+    assert SENTINEL not in output, output
