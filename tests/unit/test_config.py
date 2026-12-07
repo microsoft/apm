@@ -14,7 +14,6 @@ from pathlib import Path
 import pytest
 
 from apm_cli import config as config_mod
-from tests.utils.config_cache import config_cache_for
 
 
 def test_apm_home_selects_config_path_in_fresh_process(tmp_path):
@@ -447,16 +446,16 @@ def test_a_cached_value_from_another_apm_home_is_never_served(tmp_path, monkeypa
     first, second = tmp_path / "first-home", tmp_path / "second-home"
     first.mkdir()
     second.mkdir()
+    (first / "config.json").write_text(json.dumps({"env_name": "first"}), encoding="utf-8")
     monkeypatch.setenv("APM_HOME", str(first))
-    seeded = config_cache_for({"experimental": {"verbose_version": True}})
-    monkeypatch.setattr(config_mod, "_config_cache", seeded)
-    assert config_mod.get_config_if_exists() == {"experimental": {"verbose_version": True}}
+    assert config_mod.get_config_if_exists() == {"env_name": "first"}
 
     monkeypatch.setenv("APM_HOME", str(second))
     assert config_mod.get_config_if_exists() == {}
 
     # A cache holding config values rather than per-path entries is not served either.
-    monkeypatch.setattr(config_mod, "_config_cache", {"experimental": {"verbose_version": True}})
+    config_mod._config_cache.clear()
+    config_mod._config_cache.update({"env_name": "first"})
     assert config_mod.get_config_if_exists() == {}
     assert not (second / "config.json").exists()
 
