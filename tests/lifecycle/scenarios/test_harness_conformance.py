@@ -19,6 +19,7 @@ CLI output; no harness CLI runs here (that is ``scripts/real_harness``).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import pty
@@ -39,6 +40,7 @@ from apm_cli.integration.targets import KNOWN_TARGETS, USER_ROOT_VARIABLES
 from tests.lifecycle import driver, harness_contract
 from tests.lifecycle.harness_contract import PROJECT, USER
 from tests.lifecycle.harness_ratchet import load_ratchet
+from tests.lifecycle.known import KnownFailure
 from tests.lifecycle.oracles import Evidence, check_obligation
 from tests.lifecycle.world import World, use_policy
 from tests.utils.apm_lifecycle_runner import CommandResult
@@ -118,15 +120,65 @@ HOOK_MARKER = "hc-kit-hook-marker"
 CONTEXT_FILES = {"vscode": ".github/copilot-instructions.md"}
 
 
-def _hc(promise_id: str, scope: str | None = None) -> list:
-    """(target, scope) params of *promise_id*: required cells, or every applicable one."""
-    required = load_ratchet().required
+# The unsupported-primitive warning HC-UNSUP-01 expects, one [!] line per target.
+# TODO(#5797): import the warn_unsupported_primitives owner's template once every
+# target emits it; today only some profiles do (src/apm_cli/install/target_warnings.py).
+UNSUPPORTED_PRIMITIVES_WARNING = (
+    "{target} target does not support these primitives; {package} ({types}) will not deploy them"
+)
+_UNSUP_5797 = KnownFailure(
+    "#5797",
+    "install drops a primitive kind the target does not carry without a warning",
+    r"no unsupported-primitive warning names",
+)
+# Cells the old HC-UNSUP-01 oracle receipted on incidental output (surprise S137).
+_KNOWN = {
+    f"HC-UNSUP-01|{cell}": _UNSUP_5797
+    for cell in (
+        "agent-skills|project",
+        "agent-skills|user",
+        "antigravity|project",
+        "gemini|project",
+        "gemini|user",
+        "hermes|project",
+        "windsurf|project",
+        "windsurf|user",
+    )
+}
+
+
+def _hc(promise_id: str, scope: str | None = None, known: tuple[KnownFailure, ...] = ()) -> list:
+    """(target, scope) params of *promise_id*: required and known_failing cells (the latter
+    marked with the *known* entry citing the issue the ratchet names), or every
+    applicable one."""
+    ratchet = load_ratchet()
     discover = os.environ.get("HC_DISCOVER") == "1"
-    return [
-        pytest.param(target, cell_scope, id=f"{target}-{cell_scope}")
-        for target, cell_scope in harness_contract.applicable(promise_id, scope=scope)
-        if discover or harness_contract.cell_id(promise_id, target, cell_scope) in required
-    ]
+    params = []
+    for target, cell_scope in harness_contract.applicable(promise_id, scope=scope):
+        cell = harness_contract.cell_id(promise_id, target, cell_scope)
+        marks: tuple = ()
+        if cell in ratchet.known_failing:
+            issue = ratchet.known_failing[cell]
+            match = [k for k in known if k.tracking == issue]
+            assert match, f"{cell}: the witness has no KnownFailure citing {issue}"
+            marks = (match[0].mark(),)
+        elif discover or cell in ratchet.required:
+            ledgered = _KNOWN.get(cell)
+            marks = (ledgered.mark(),) if ledgered is not None else ()
+        else:
+            continue
+        params.append(pytest.param(target, cell_scope, id=f"{target}-{cell_scope}", marks=marks))
+    return params
+
+
+def _line(pattern: str) -> str:
+    """*pattern* as one whole output line (matched with re.M by the oracle)."""
+    return rf"^{pattern}$"
+
+
+def _has_line(stream: str, pattern: str) -> bool:
+    """Whether one line of *stream* (the owner's stream, CRLF-normalized) is *pattern*."""
+    return re.search(_line(pattern), stream.replace("\r\n", "\n"), re.M) is not None
 
 
 def _profile(name: str):
@@ -454,17 +506,24 @@ def test_hc_init_01(lifecycle_world: World, target, scope) -> None:
 
     result = _init_with_picker(lifecycle_world, project, target)
 
-    assert re.search(rf"\d+\. \[[ x]\] {re.escape(target)}\b", result.stdout), (
-        f"the init picker does not offer {target}:\n{result.stdout[-1500:]}"
+    # The picker row init renders (commands/init.py _render_choices), whole line.
+    row = rf"\s+\d+\. \[x\] {re.escape(target)}(?:  \(detected [^)]+\))?"
+    assert _has_line(result.stdout, row), (
+        f"the init picker does not select {target}:\n{result.stdout[-1500:]}"
     )
     assert result.returncode == 0, result.stdout[-1500:]
     declared = yaml.safe_load((project / "apm.yml").read_text(encoding="utf-8")).get("targets")
-    assert target in (declared or []), declared
     scene.witness(
         "HC-INIT-01",
         before,
         result,
-        Evidence(exit=0, present={"fresh": ["apm.yml"]}, output_matches=[re.escape(target)]),
+        Evidence(
+            exit=0,
+            present={"fresh": ["apm.yml"]},
+            output_matches=[_line(row)],
+            expected=[target],
+            observed=declared,
+        ),
     )
 
     detected = _fresh(lifecycle_world, target, "detected")
@@ -612,6 +671,11 @@ def test_hc_audit_01(lifecycle_world: World, target, scope) -> None:
     )
 
 
+_FROZEN_HASH_REFUSAL = re.escape(
+    "[x] --frozen: deployed files do not match the hashes recorded in apm.lock.yaml."
+)
+
+
 @pytest.mark.parametrize(("target", "scope"), _hc("HC-LOCK-01"))
 def test_hc_lock_01(lifecycle_world: World, target, scope) -> None:
     """A fresh clone (manifest + lock, no deployed files, no modules) reproduces the
@@ -639,14 +703,24 @@ def test_hc_lock_01(lifecycle_world: World, target, scope) -> None:
     )
 
     rel = _skill_file(scene)
-    (scene.deploy_root / rel).write_bytes(deployed[rel] + b"\nedited\n")
+    edited = deployed[rel] + b"\nedited\n"
+    (scene.deploy_root / rel).write_bytes(edited)
     before = scene.snapshot()
     refused = scene.apm("install", "--frozen", expect=1)
+    # The FrozenInstallError headline and its per-file reason (install/service.py).
+    expected, observed = (hashlib.sha256(b).hexdigest() for b in (deployed[rel], edited))
+    reason = rf"  - {re.escape(rel)}: expected sha256:{expected}, observed sha256:{observed}"
+    assert _has_line(refused.stderr, _FROZEN_HASH_REFUSAL), refused.stderr
+    assert _has_line(refused.stdout, reason), refused.stdout
     scene.witness(
         "HC-LOCK-01",
         before,
         refused,
-        Evidence(exit=1, output_matches=[re.escape(rel)], unchanged={scene.root_id: [rel]}),
+        Evidence(
+            exit=1,
+            output_matches=[_line(_FROZEN_HASH_REFUSAL), _line(reason)],
+            unchanged={scene.root_id: [rel]},
+        ),
     )
 
 
@@ -668,6 +742,19 @@ def test_hc_prune_01(lifecycle_world: World, target, scope) -> None:
 # -- HC-INVENTORY-01 / HC-TARGETCHANGE-01 ---------------------------------------
 
 
+def _table_rows(text: str) -> list[dict[str, str]]:
+    """The body rows of the first ``|``-bordered table in *text*, keyed by header."""
+    cells = [
+        [cell.strip() for cell in line.strip().strip("|").split("|")]
+        for line in text.splitlines()
+        if line.startswith("|") and not line.startswith("|-")
+    ]
+    if not cells:
+        return []
+    header, *body = cells
+    return [dict(zip(header, row, strict=True)) for row in body]
+
+
 @pytest.mark.parametrize(("target", "scope"), _hc("HC-INVENTORY-01"))
 def test_hc_inventory_01(lifecycle_world: World, target, scope) -> None:
     scene = _scene(lifecycle_world, target, scope)
@@ -676,16 +763,20 @@ def test_hc_inventory_01(lifecycle_world: World, target, scope) -> None:
 
     listed = scene.apm("deps", "list")
 
-    row = [line for line in listed.stdout.splitlines() if PACKAGE in line]
-    assert row and re.search(rf"\b{re.escape(target)}\b", row[0]), f"deps list row: {row}"
+    rows = _table_rows(listed.stdout.replace("\r\n", "\n"))
+    targets = [row["Targets"] for row in rows if row["Package"].endswith(f"/{PACKAGE}")]
+    # The package's table row, its Targets cell (the last column) exactly the target.
+    row = rf"\| \S*/{PACKAGE} +\|(?:[^|\n]*\|)+ {re.escape(target)} +\|"
     scene.witness(
         "HC-INVENTORY-01",
         before,
         listed,
         Evidence(
             exit=0,
-            output_matches=[rf"{PACKAGE}.*\b{re.escape(target)}\b"],
+            output_matches=[_line(row)],
             unchanged={scene.root_id: [""]},
+            expected=[target],
+            observed=targets,
         ),
     )
     if scope == "project":
@@ -751,6 +842,17 @@ def test_hc_targetchange_01(lifecycle_world: World, target, scope) -> None:
 # -- HC-UNSUP-01 ---------------------------------------------------------------
 
 
+def _unsupported_warning(target: str, primitive: str) -> str:
+    """The [!] line naming *primitive* among the kinds *target* cannot carry, as the
+    install summary renders a warning (DiagnosticCollector._render_warning_group)."""
+    others = r"(?:[a-z]+, )*"
+    return r"  \[!\] " + re.escape(UNSUPPORTED_PRIMITIVES_WARNING).replace(
+        re.escape("{target}"), re.escape(target)
+    ).replace(re.escape("{package}"), rf"\S*{PACKAGE}").replace(
+        re.escape("{types}"), rf"{others}{primitive}(?:, [a-z]+)*"
+    )
+
+
 @pytest.mark.parametrize(("target", "scope"), _hc("HC-UNSUP-01"))
 def test_hc_unsup_01(lifecycle_world: World, target, scope) -> None:
     """A package primitive the target cannot carry is reported, not written."""
@@ -764,9 +866,11 @@ def test_hc_unsup_01(lifecycle_world: World, target, scope) -> None:
 
     result = scene.apm("install", scene.spec)
 
-    output = _flat(result)
-    for primitive in missing:
-        assert re.search(rf"\[!\].*\b{primitive}\b", output), f"no [!] names {primitive}: {output}"
+    warnings = [_unsupported_warning(target, primitive) for primitive in missing]
+    for primitive, warning in zip(missing, warnings, strict=True):
+        assert _has_line(result.stdout, warning), (
+            f"no unsupported-primitive warning names {primitive}:\n{result.stdout}{result.stderr}"
+        )
     written = [
         p.relative_to(scene.deploy_root).as_posix()
         for p in scene.deploy_root.rglob("*")
@@ -786,7 +890,7 @@ def test_hc_unsup_01(lifecycle_world: World, target, scope) -> None:
         result,
         Evidence(
             exit=0,
-            output_matches=[rf"\b{p}\b" for p in missing],
+            output_matches=[_line(warning) for warning in warnings],
             absent={scene.root_id: [f"{root}/{p}/hc-agent.md" for p in missing]},
         ),
     )
@@ -855,20 +959,296 @@ def test_hc_mcp_02(lifecycle_world: World, target, scope, beside) -> None:
 
     output = _flat(result)
     assert "Unknown target" not in output and "Parked" not in output, output
-    assert re.search(rf"\b{re.escape(target)}\b", output), f"no line names {target}: {output}"
     assert not _mcp_files(scene, target), f"[{target}] an MCP file was written for it"
+    # The MCP installer's lines (integration/mcp_integrator_install.py), whole lines.
+    # Stream -> lines; stdout carries progress and warnings, stderr the error.
+    lines = {"stdout": [rf"\[i\] Skipped targets without MCP support: {re.escape(target)}"]}
     if beside:
         assert result.returncode == 0, output
-        assert re.search(rf"\[i\][^[]*MCP[^[]*\b{re.escape(target)}\b", output), output
-        evidence = Evidence(
-            exit=0, output_matches=[re.escape(target)], absent={"project": [mcp_json]}
-        )
     else:
         assert result.returncode == 1, output
-        assert "[x]" in output and re.search(
-            rf"\[!\][^[]*MCP[^[]*\b{re.escape(target)}\b", output
-        ), output
-        evidence = Evidence(
-            exit=1, output_matches=[re.escape(target)], absent={"project": [mcp_json]}
+        lines["stdout"].append(
+            re.escape("[!] No selected target supports MCP -- skipping MCP configuration. ")
+            + re.escape(f"Targets without an MCP client: {target}. ")
+            + re.escape("Re-run with an MCP-capable target (for example `--target copilot`) ")
+            + re.escape("to install MCP servers.")
         )
+        lines["stderr"] = [
+            re.escape(
+                "[x] MCP dependencies are declared, but no effective target can accept their "
+                "configuration. Choose a supported --target and retry."
+            )
+        ]
+    for stream, patterns in lines.items():
+        text = getattr(result, stream)
+        for line in patterns:
+            assert _has_line(text, line), f"{stream} has no line /{line}/:\n{text}"
+    evidence = Evidence(
+        exit=0 if beside else 1,
+        output_matches=[_line(line) for patterns in lines.values() for line in patterns],
+        absent={"project": [mcp_json]},
+    )
     scene.witness("HC-MCP-02", before, result, evidence)
+
+
+# -- HC-AUDIT-02 / HC-POLICY-01 --------------------------------------------------
+
+HIDDEN = "\u202e"
+
+
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-AUDIT-02"))
+def test_hc_audit_02(lifecycle_world: World, target, scope) -> None:
+    """A hidden character planted in each deployed primitive file is a finding."""
+    scene = _scene(lifecycle_world, target, scope)
+    scene.apm("install", scene.spec)
+    planted = sorted(set(scene.deployed()))
+    for rel in planted:
+        path = scene.deploy_root / rel
+        path.write_text(path.read_text(encoding="utf-8") + f"Hidden {HIDDEN} text.\n", "utf-8")
+    before = scene.snapshot()
+
+    if scope == USER:  # audit has no -g form: scan each user-scope file by path
+        runs = [
+            driver.run(lifecycle_world, ("audit", "--file", str(scene.deploy_root / rel)))
+            for rel in planted
+        ]
+        clean = [rel for rel, r in zip(planted, runs, strict=True) if r.returncode == 0]
+        assert not clean, f"[{target}/{scope}] audit --file found nothing in {clean}"
+        result, shown = runs[-1], planted[-1:]
+        output = " ".join(_flat(r) for r in runs)
+    else:
+        result, shown = scene.apm("audit", expect=None), planted
+        output = _flat(result)
+    assert result.returncode != 0, output
+    missed = [rel for rel in planted if Path(rel).name not in output]
+    assert not missed, f"[{target}/{scope}] audit did not report {missed}: {output}"
+    scene.witness(
+        "HC-AUDIT-02",
+        before,
+        result,
+        Evidence(
+            exit=result.returncode,
+            output_matches=[re.escape(Path(rel).name) for rel in shown],
+            unchanged={scene.root_id: planted},
+        ),
+    )
+
+
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-POLICY-01"))
+def test_hc_policy_01(lifecycle_world: World, target, scope) -> None:
+    """A hand-written file under the target root is surfaced by an unmanaged_files deny."""
+    scene = _scene(lifecycle_world, target, scope)
+    scene.apm("install", scene.spec)
+    use_policy(lifecycle_world, "unmanaged-deny")
+    profile = _profile(target)
+    kind = next(
+        k
+        for k in ("instructions", "commands", "agents", "skills", *profile.primitives)
+        if k in profile.primitives and not profile.primitives[k].deploy_root
+    )
+    rel = scene.primitive_path(kind, "hc-hand-written")
+    (scene.deploy_root / rel).parent.mkdir(parents=True, exist_ok=True)
+    (scene.deploy_root / rel).write_text("hand written\n", encoding="utf-8")
+    before = scene.snapshot()
+
+    result = scene.apm("audit", "--ci", "--no-cache", expect=1)
+
+    output = _flat(result)
+    assert result.returncode == 1, output
+    assert "hc-hand-written" in output, f"[{target}] {rel} was not surfaced: {output}"
+    scene.witness(
+        "HC-POLICY-01",
+        before,
+        result,
+        Evidence(exit=1, output_matches=[r"hc-hand-written"], unchanged={scene.root_id: [rel]}),
+    )
+
+
+# -- HC-PLUGIN-01.refuse / HC-PLUGIN-03 ------------------------------------------
+
+AGENT_PLUGIN = "hc-ap-kit"
+CLAUDE_PLUGIN = "hc-claude-kit"
+PLUGIN_SKILL = "hc-plugin-skill"
+PLUGIN_COMMAND = "hc-plugin-command"
+
+
+def _plugin_root(scene: Scene, name: str) -> Path:
+    base = scene.world.root / "hc-src" if scene.scope == "user" else scene.world.project / "vendor"
+    root = base / name
+    skill = root / "skills" / PLUGIN_SKILL / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text(f"---\nname: {PLUGIN_SKILL}\ndescription: hc\n---\n\nUse hc.\n", "utf-8")
+    return root
+
+
+def _plugin_spec(scene: Scene, root: Path) -> str:
+    if scene.scope == "user":
+        return str(root)
+    return "./" + root.relative_to(scene.world.project).as_posix()
+
+
+def _agent_plugin(scene: Scene) -> str:
+    root = _plugin_root(scene, AGENT_PLUGIN)
+    manifest = {
+        "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+        "name": AGENT_PLUGIN,
+        "version": "1.0.0",
+        "description": "hc",
+        "license": "MIT",
+    }
+    (root / "plugin.json").write_text(json.dumps(manifest, indent=2) + "\n", "utf-8")
+    return _plugin_spec(scene, root)
+
+
+def _claude_plugin(scene: Scene) -> str:
+    root = _plugin_root(scene, CLAUDE_PLUGIN)
+    (root / ".claude-plugin").mkdir()
+    manifest = {"name": CLAUDE_PLUGIN, "version": "1.0.0", "description": "hc"}
+    (root / ".claude-plugin" / "plugin.json").write_text(json.dumps(manifest) + "\n", "utf-8")
+    (root / "commands").mkdir()
+    (root / "commands" / f"{PLUGIN_COMMAND}.md").write_text(
+        "---\ndescription: hc\n---\n\nReview hc.\n", "utf-8"
+    )
+    return _plugin_spec(scene, root)
+
+
+def _skill_copies(scene: Scene) -> list[str]:
+    return sorted(
+        p.relative_to(scene.deploy_root).as_posix()
+        for p in scene.deploy_root.rglob(f"{PLUGIN_SKILL}/SKILL.md")
+        if "apm_modules" not in p.parts and "vendor" not in p.parts
+    )
+
+
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-PLUGIN-01.refuse", USER))
+def test_hc_plugin_01_refuse(lifecycle_world: World, target, scope) -> None:
+    """An Agent Plugins dependency is skipped with one [!] line; nothing is written."""
+    scene = _scene(lifecycle_world, target, scope)
+    scene.package = Path(_agent_plugin(scene))
+    scene.drop_dependencies()
+    manifest = scene.manifest_root / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"]["apm"] = [str(scene.package)]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    skill = scene.primitive_path("skills", PLUGIN_SKILL)
+    before = scene.snapshot()
+
+    result = scene.apm("install", expect=None)
+
+    output = f"{result.stdout}\n{result.stderr}"
+    lines = [line for line in output.splitlines() if "[!]" in line and "Agent Plugins" in line]
+    assert len(lines) == 1, f"[{target}/{scope}] expected one Agent Plugins line: {output}"
+    assert not _skill_copies(scene), f"[{target}/{scope}] a plugin skill was written"
+    scene.witness(
+        "HC-PLUGIN-01.refuse",
+        before,
+        result,
+        Evidence(exit=result.returncode, absent={scene.root_id: [skill]}, expected=1, observed=1),
+    )
+
+
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-PLUGIN-03"))
+def test_hc_plugin_03(lifecycle_world: World, target, scope) -> None:
+    """A Claude-format plugin splits into the target's skill and command files."""
+    scene = _scene(lifecycle_world, target, scope)
+    spec = _claude_plugin(scene)
+    expected = [scene.primitive_path("skills", PLUGIN_SKILL)]
+    if "commands" in (_profile(target).for_scope(user_scope=scope == USER).primitives or {}):
+        expected.append(scene.primitive_path("commands", PLUGIN_COMMAND))
+    before = scene.snapshot()
+
+    result = scene.apm("install", spec)
+
+    missing = [rel for rel in expected if not (scene.deploy_root / rel).is_file()]
+    assert not missing, f"[{target}/{scope}] plugin not split into {missing}"
+    scene.witness(
+        "HC-PLUGIN-03", before, result, Evidence(exit=0, present={scene.root_id: expected})
+    )
+
+
+def _native_neighbour(target: str) -> str:
+    """A native plugin harness whose skills root is *target*'s (registry data)."""
+    profile = _profile(target)
+    shared = harness_contract._skills_root(profile)
+    return next(
+        name
+        for name, other in KNOWN_TARGETS.items()
+        if other is not profile
+        and harness_contract._native_plugin_harness(other)
+        and harness_contract._skills_root(other) == shared
+    )
+
+
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-PLUGIN-03.overlap"))
+def test_hc_plugin_03_overlap(lifecycle_world: World, target, scope) -> None:
+    """With a native harness on the same skills root, each plugin skill lands once."""
+    scene = _scene(lifecycle_world, target, scope)
+    neighbour = _native_neighbour(target)
+    _enable_flag(lifecycle_world, _profile(neighbour))
+    scene.set_targets(target, neighbour)
+    spec = _claude_plugin(scene)
+    before = scene.snapshot()
+
+    result = scene.apm("install", spec)
+
+    assert result.returncode == 0, _flat(result)
+    copies = _skill_copies(scene)
+    assert len(copies) == 1, f"[{target}+{neighbour}] plugin skill copies: {copies}"
+    scene.witness(
+        "HC-PLUGIN-03.overlap",
+        before,
+        result,
+        Evidence(exit=0, present={scene.root_id: copies}, expected=1, observed=len(copies)),
+    )
+
+
+# -- HC-PLUGIN-01.dryrun ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-PLUGIN-01.dryrun"))
+def test_hc_plugin_01_dryrun(lifecycle_world: World, target, scope) -> None:
+    """req-tg-011: --dry-run reports the per-dependency decision of the real install (the
+    Agent Plugins dependency skipped, the ordinary one installed) and writes nothing."""
+    scene = _scene(lifecycle_world, target, scope)
+    ordinary = scene.spec
+    plugin = _agent_plugin(scene)
+    manifest = scene.manifest_root / "apm.yml"
+    holder = next(
+        (rid, base)
+        for rid, base in (
+            ("project", lifecycle_world.project),
+            ("home", lifecycle_world.home),
+            ("apm-home", lifecycle_world.apm_home),
+        )
+        if manifest.resolve().is_relative_to(base.resolve())
+    )
+    manifest_rel = manifest.resolve().relative_to(holder[1].resolve()).as_posix()
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    data["dependencies"] = {"apm": [ordinary, plugin]}
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    before = scene.snapshot()
+
+    result = scene.apm("install", "--dry-run")
+
+    assert scene.snapshot() == before, f"[{target}/{scope}] install --dry-run changed files"
+    # The preview's owner stream is stdout (logger.progress); compare whole lines.
+    lines = result.stdout.replace("\r\n", "\n").split("\n")
+    shown = [line for line in lines if PACKAGE in line and "->" in line]
+    assert shown and "install" in shown[0], f"[{target}/{scope}] no decision for {PACKAGE}"
+    decided = [line for line in lines if AGENT_PLUGIN in line and "->" in line]
+    assert decided, f"[{target}/{scope}] no decision for {AGENT_PLUGIN}: {lines}"
+    assert all("-> install" not in line for line in decided), (
+        f"dry-run reports {AGENT_PLUGIN} as installed, not skipped: {decided}"
+    )
+    skip_line = f"[i]   - {plugin} -> skip"
+    assert skip_line in lines, f"[{target}/{scope}] no exact line {skip_line!r}: {decided}"
+    scene.witness(
+        "HC-PLUGIN-01.dryrun",
+        before,
+        result,
+        Evidence(
+            exit=0,
+            output_matches=[rf"(?m)^{re.escape(skip_line)}$"],
+            unchanged={holder[0]: [manifest_rel]},
+        ),
+    )

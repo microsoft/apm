@@ -1213,8 +1213,10 @@ class HookIntegrator(BaseIntegrator):
         target_dir = project_root / root_dir
         container = config.event_container_key
 
-        # Opt-in check: some targets only deploy when their dir exists
-        if config.require_dir and not target_dir.exists():
+        # Opt-in check: some targets only deploy when their dir exists. A target
+        # whose root APM creates on demand (auto_create) is opted in by selection.
+        auto_create = bool(getattr(target, "auto_create", False))
+        if config.require_dir and not auto_create and not target_dir.exists():
             return _empty
 
         _deploy_root_for_rewrite = self._deploy_root_for_hook_rewrite(project_root, user_scope)

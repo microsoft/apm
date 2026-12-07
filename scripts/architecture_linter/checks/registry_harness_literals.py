@@ -1,7 +1,9 @@
 """Harness knowledge stays in the target registry.
 
 ``registry_delegation.harness_name_literals``: a harness (target) is declared
-as data in ``core/target_catalog.py`` and ``integration/targets.py``. Outside
+as data in ``core/target_catalog.py`` and ``integration/targets.py``, with its
+MCP env reference row in ``mcp_env_reference.py`` and its reader record in
+``lens/readers/records.py``. Outside
 those registry files, no ``src/apm_cli`` string literal may equal the name, an
 alias, or the root directory (with or without a trailing ``/``) of a target
 that is not in the frozen legacy allowlist ``HARNESS_LITERAL_LEGACY_PATH``.
@@ -29,13 +31,19 @@ from scripts.architecture_linter.models import Rule, Violation
 
 RULE_HARNESS_LITERALS = "registry_delegation.harness_name_literals"
 GUARD_HARNESS_LITERALS = "registry-delegation-harness-name-literals"
+RULE_MCP_JSON_VALUES = "registry_delegation.mcp_json_value_encoding"
+GUARD_MCP_JSON_VALUES = "registry-delegation-mcp-json-value-encoding"
 RULE_NATIVE_SETTINGS = "registry_delegation.native_settings_writer"
 GUARD_NATIVE_SETTINGS = "registry-delegation-native-settings-writer"
 
 HARNESS_LITERAL_LEGACY_PATH = ".apm/architecture/harness-literal-legacy.json"
 _CATALOG = "src/apm_cli/core/target_catalog.py"
 _PROFILES = "src/apm_cli/integration/targets.py"
-_REGISTRY_FILES = frozenset({_CATALOG, _PROFILES})
+_ENV_REFERENCES = "src/apm_cli/mcp_env_reference.py"
+# Per-harness reader records (what each harness documents reading) are registry
+# data keyed like KNOWN_TARGETS, pinned to it by tests/unit/lens/readers.
+_READERS = "src/apm_cli/lens/readers/records.py"
+_REGISTRY_FILES = frozenset({_CATALOG, _PROFILES, _ENV_REFERENCES, _READERS})
 # Import-light mirror of the registry roots, pinned to KNOWN_TARGETS by the
 # coverage cell in tests/integration/test_verdict_record.py.
 _LITERAL_MIRRORS = frozenset({"src/apm_cli/install/verdict_record.py"})
@@ -201,7 +209,55 @@ def check_native_settings_writer(provider: FactsProvider) -> Iterable[Violation]
     return tuple(findings)
 
 
+_MCP_JSON_OWNER = "src/apm_cli/adapters/client/mcp_json_values.py"
+_MCP_JSON_WRITER = "src/apm_cli/adapters/client/kiro.py"
+_MCP_JSON_DEFS = ("encode_mcp_server", "declared_refusal", "name_collision")
+
+
+def check_mcp_json_value_encoding(provider: FactsProvider) -> tuple[Violation, ...]:
+    """One owner encodes registry-declared MCP JSON values; the shared writer applies it."""
+    findings: list[Violation] = []
+    for path in _python_paths(provider, under=_SRC):
+        facts, read_failures = checked_facts(provider, path, RULE_MCP_JSON_VALUES)
+        findings.extend(read_failures)
+        findings.extend(
+            violation(RULE_MCP_JSON_VALUES, path, f"{d.name} is owned by {_MCP_JSON_OWNER}")
+            for d in facts.definitions
+            if d.name in _MCP_JSON_DEFS and path != _MCP_JSON_OWNER
+        )
+    writer, read_failures = checked_facts(provider, _MCP_JSON_WRITER, RULE_MCP_JSON_VALUES)
+    called = {call.qualname.split(".")[-1] for call in writer.calls}
+    # The formatter itself encodes, so writes and comparisons render one entry.
+    formatted = {
+        call.qualname.split(".")[-1]
+        for call in writer.calls
+        if call.scope == "_format_server_config"
+    }
+    findings.extend(read_failures)
+    findings.extend(
+        violation(RULE_MCP_JSON_VALUES, _MCP_JSON_WRITER, f"the MCP JSON writer must call {name}")
+        for name in _MCP_JSON_DEFS
+        if name not in called
+    )
+    if "encode_mcp_server" not in formatted:
+        findings.append(
+            violation(
+                RULE_MCP_JSON_VALUES,
+                _MCP_JSON_WRITER,
+                "the MCP JSON formatter must apply encode_mcp_server",
+            )
+        )
+    return tuple(findings)
+
+
 RULES: tuple[Rule, ...] = (
+    Rule(
+        id=RULE_MCP_JSON_VALUES,
+        group=GROUP,
+        guard_ids=(GUARD_MCP_JSON_VALUES,),
+        description="MCP JSON value encoding has one owner and the shared writer applies it.",
+        check=check_mcp_json_value_encoding,
+    ),
     Rule(
         id=RULE_HARNESS_LITERALS,
         group=GROUP,

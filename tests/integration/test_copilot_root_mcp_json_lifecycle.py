@@ -279,6 +279,7 @@ def _suggested_targets(output: str) -> list[str]:
         ("vscode", ["copilot"]),
         (
             "all",
+            # Literal on purpose: an independent oracle for what 'all' resolves to.
             [
                 "claude",
                 "codex",
@@ -288,6 +289,7 @@ def _suggested_targets(output: str) -> list[str]:
                 "grok-build",
                 "kiro",
                 "opencode",
+                "pi",
                 "windsurf",
             ],
         ),

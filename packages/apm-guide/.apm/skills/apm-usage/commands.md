@@ -390,7 +390,7 @@ such as `plugins/my-plugin-1.2.3`, including positional `--dry-run` previews.
 Directory content and path validation still apply. Git directory probes reject
 files, symbolic links, and submodules.
 
-`apm install` validates subdirectory packages (`owner/repo/path#ref`) before writing to `apm.yml` using the same credential chain as the actual install. Git-source semver ranges (for example, `owner/repo/path#^1.2.0`) defer raw-ref validation to semver tag resolution; registry-routed dependencies retain registry version validation. See [Authentication > Install validation chain](../authentication/) for the full probe sequence and troubleshooting.
+`apm install` validates subdirectory packages (`owner/repo/path#ref`) before writing to `apm.yml` using the same credential chain as the actual install. Git-source semver ranges (for example, `owner/repo/path#^1.2.0`) defer raw-ref validation to semver tag resolution; registry-routed dependencies retain registry version validation. See [Authentication > Install validation chain](./authentication.md#install-validation-chain) for the full probe sequence and troubleshooting.
 
 When a default registry is configured, plain shorthand deps (`owner/repo#<ref>`) bypass the GitHub probe. `apm install` requires a version selector before writing to `apm.yml`; deps with no `#<ref>` at all are rejected. Semver selectors (`1.0.0`, `^1.2.3`) use range matching; non-semver selectors (`stable`, `v1.4.2`, any opaque label) are matched exactly against the registry's published versions.
 
@@ -479,7 +479,7 @@ A missing required value declines that target configuration.
 1. `--target` flag (highest; CSV form: `--target claude,cursor`).
 2. `apm.yml` `targets:` list (the singular `target:` key is deprecated: it still works but warns once per run on stderr, naming the exact `targets:` replacement; `vscode` is a deprecated alias of `copilot` and warns too).
 3. `apm config set target <value>` default.
-4. Auto-detect file-primitive targets from project signals (`.github/copilot-instructions.md` or any of `.github/instructions/`, `.github/agents/`, `.github/prompts/`, `.github/hooks/` -> copilot, `.claude/` or `CLAUDE.md` -> claude, `.grok/` -> grok-build, `.cursor/` or legacy `.cursorrules` -> cursor, `.codex/` -> codex, `.gemini/` or `GEMINI.md` -> gemini, `.opencode/` -> opencode, `.windsurf/` -> windsurf, `.kiro/` -> kiro).
+4. Auto-detect file-primitive targets from project signals (`.github/copilot-instructions.md` or any of `.github/instructions/`, `.github/agents/`, `.github/prompts/`, `.github/hooks/` -> copilot, `.claude/` or `CLAUDE.md` -> claude, `.grok/` -> grok-build, `.cursor/` or legacy `.cursorrules` -> cursor, `.codex/` -> codex, `.gemini/` or `GEMINI.md` -> gemini, `.opencode/` -> opencode, `.windsurf/` -> windsurf, `.kiro/` -> kiro, `.pi/` -> pi).
 
 MCP runtime discovery separately recognizes the user-scope JetBrains Copilot
 config directory (`github-copilot/intellij/`). That machine-global signal can
@@ -715,7 +715,8 @@ descendants, are skipped.
 |---------|---------|-----------|
 | `apm run SCRIPT` | Execute a named script (experimental; the interface may change, so do not depend on it in automation) | `-p name=value` (repeatable) |
 | `apm preview SCRIPT` | Preview script without running | `-p name=value` |
-| `apm list` | List available scripts | -- |
+| `apm run --list` | List the scripts in `apm.yml`; runs nothing | -- |
+| `apm list [NAME]` | Offline, read-only inventory of skills, agents, instructions, prompts, hooks, MCP servers and plugins on disk: APM-installed items with a STATE (`ok`, `modified`, `missing`, `orphaned`, `unverifiable`) and items other tools placed in each detected harness's documented locations (STATE `-`). Columns NAME, SCOPE, SOURCE, HARNESSES, STATE. Exits 0 whenever it renders (1 = NAME matched nothing, 2 = usage error); `apm audit --ci` is the gate. In CI it reads project scope only. Scripts moved to `apm run --list`. | `-t TARGET[,TARGET]` (one target adds ORDER), `-g` user + system scope, `-f json` (`schema_version` envelope), `-v` evidence + sources read |
 
 ## Security and audit
 

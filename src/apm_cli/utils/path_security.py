@@ -218,20 +218,27 @@ def _user_owned_link(link: Path) -> bool:
         return False
 
 
-def _on_root_path(text: str, roots: Iterable[str]) -> bool:
-    """Whether the absolute *text* is a root, below one, or between HOME and one (R193)."""
+def _on_root_path(text: str, roots: Iterable[str], home: str | None = None) -> bool:
+    """Whether the absolute *text* is a root, below one, or between HOME and one (R193).
+
+    *home* is :func:`_home_prefix` as the caller read it for this call (a walk
+    reads HOME once, not once per component and root); read here otherwise.
+    """
     for root in roots:
         stem = root.rstrip(os.sep)
         if text == root or text.startswith(stem + os.sep):
             return True
-        if stem.startswith(text.rstrip(os.sep) + os.sep) and _strictly_below_home(text):
-            return True
+        if stem.startswith(text.rstrip(os.sep) + os.sep):
+            if home is None:
+                home = _home_prefix()
+            if text.startswith(home):
+                return True
     return False
 
 
-def _strictly_below_home(text: str) -> bool:
-    home = os.path.abspath(Path.home()).rstrip(os.sep)
-    return text.startswith(home + os.sep)
+def _home_prefix() -> str:
+    """HOME, absolute, with one trailing separator: the prefix of every path strictly below it."""
+    return os.path.abspath(Path.home()).rstrip(os.sep) + os.sep
 
 
 def followed_user_link(link: Path) -> bool:
@@ -344,16 +351,15 @@ def foreign_user_link(path: Path) -> Path | None:
     roots = _USER_LINK_ROOTS.get()
     if not roots:
         return None
-    home = os.path.abspath(Path.home()).rstrip(os.sep) + os.sep
     current = Path(os.path.abspath(path))
-    return _walk_foreign_link(current, roots, home)
+    return _walk_foreign_link(current, roots, _home_prefix())
 
 
 def _walk_foreign_link(current: Path, roots: tuple[str, ...], home: str) -> Path | None:
     """:func:`foreign_user_link`'s walk: one ``lstat`` per component under HOME."""
     for candidate in reversed((current, *current.parents)):
         text = str(candidate)
-        on_root_path = _on_root_path(text, roots)
+        on_root_path = _on_root_path(text, roots, home)
         if not on_root_path and not text.startswith(home):
             continue
         try:
@@ -589,8 +595,8 @@ def _home_spellings() -> tuple[str, str]:
 
 def _judged_region(text: str, roots: tuple[str, ...]) -> bool:
     """Whether the walk judges a link at *text*: on a root path or under HOME."""
-    home = os.path.abspath(Path.home()).rstrip(os.sep) + os.sep
-    return _on_root_path(text, roots) or text.startswith(home)
+    home = _home_prefix()
+    return _on_root_path(text, roots, home) or text.startswith(home)
 
 
 def _is_ancestor_or_self(candidate: str, directory: str) -> bool:
@@ -1197,6 +1203,13 @@ def ensure_path_within(path: Path, base_dir: Path) -> Path:
 def resolve_for_containment(path: Path) -> Path:
     """Resolve *path* once (symlinks followed) for a containment check made now."""
     return _strip_extended_prefix(resolve_path(path))
+
+
+def resolve_root_for_containment(root: Path) -> Path:
+    """:func:`resolve_for_containment` of a project or deploy root, once per command."""
+    from apm_cli.utils.realpath import resolve_root
+
+    return _strip_extended_prefix(resolve_root(root))
 
 
 def resolved_relative_within(resolved: Path, resolved_base: Path) -> str | None:

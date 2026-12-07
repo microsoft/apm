@@ -685,7 +685,8 @@ class TestMcpInstallAlias:
         assert "--no-trust-bin" in forwarded
         help_result = runner.invoke(mcp, ["install", "--help"])
         option_lines = [line.strip() for line in help_result.output.splitlines()]
-        assert not any(line.startswith(("--runtime", "--trust-bin")) for line in option_lines)
+        # An option entry, not help prose that wraps onto "--runtime/--target".
+        assert not any(re.match(r"--(runtime|trust-bin)(\s|,|$)", line) for line in option_lines)
 
     def test_forwards_raw_option_values_verbatim(self):
         """Forwarded options reach apm install as typed, before the ``--``."""

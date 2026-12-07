@@ -289,3 +289,29 @@ def test_target_singular_with_yaml_list_deduplicates():
 # ---------------------------------------------------------------------------
 # Three-guard collapse: explicit always materializes
 # ---------------------------------------------------------------------------
+
+
+_EXPERIMENTAL = sorted(
+    capability.name
+    for capability in TARGET_CAPABILITIES.values()
+    if capability.experimental_flag is not None and not capability.mcp_only
+)
+
+
+@pytest.mark.parametrize("target", _EXPERIMENTAL)
+def test_manifest_accepts_an_experimental_target_only_while_enabled(target: str) -> None:
+    """#5815: apm.yml accepts what --target accepts, gated on the same flag."""
+    from apm_cli.core import experimental
+
+    flag = TARGET_CAPABILITIES[target].experimental_flag
+    with pytest.raises(UnknownTargetError, match=rf"Unknown target '{target}'") as disabled:
+        parse_targets_field({"targets": [target]})
+    experimental.enable(flag)
+    try:
+        assert parse_targets_field({"targets": [target]}) == [target]
+        assert parse_targets_field({"target": target}) == [target]
+    finally:
+        experimental.disable(flag)
+    with pytest.raises(UnknownTargetError) as again:
+        parse_targets_field({"targets": [target]})
+    assert str(again.value) == str(disabled.value)

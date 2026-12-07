@@ -49,3 +49,11 @@ steps:
     converged: true
     files: []
     forbidden_lines: [integrated, adopted]
+harness_variants:
+  targets: [pi]
+  replace:
+    ".claude/skills/style-checker": "{harness:skills}/style-checker"
+  steps:
+    # The frozen replay repeats the unsupported-primitive report for the package's agents.
+    2:
+      forbidden_lines: ["[x]", Skipped inactive experimental resolver]

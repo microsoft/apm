@@ -50,10 +50,6 @@ ALLOWLIST: dict[tuple[str, str], str] = {
         "skill_summary_paths",
     ): "display labels and fallback for external roots that have no TargetProfile root",
     (
-        "src/apm_cli/install/skill_path_migration.py",
-        "detect_legacy_skill_deployments",
-    ): "matches legacy lockfile prefixes and the fixed .agents convergence destination",
-    (
         "src/apm_cli/install/template.py",
         "agent_plugin_target_skip_message",
     ): "builds a remote dependency reference, not a filesystem path",
