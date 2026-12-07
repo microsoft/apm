@@ -190,12 +190,19 @@ def manifest_effective_registries(
 ) -> dict[str, str] | None:
     """Return the registry map an install of *manifest_path* resolves (#5779).
 
-    The manifest's ``registries:`` block merged with ``apm config`` and the
-    user workspace, as :func:`resolve_effective_registries` merges them for
-    the package pipeline; ``None`` when no layer configures a registry.
+    The manifest's ``registries:`` block, parsed by the manifest owner under
+    its contract, merged with ``apm config`` and the user workspace as
+    :func:`resolve_effective_registries` merges them for the package
+    pipeline. ``None`` when no layer configures a registry, or when the
+    manifest cannot be parsed (the registry-source check then fails closed).
     """
-    project = _load_yaml_registries(manifest_path) if manifest_path.is_file() else {}
-    merged, _default = resolve_effective_registries(
-        project or None, None, create_config=create_config
-    )
+    project = None
+    if manifest_path.is_file():
+        from ...models.apm_package import manifest_registries
+
+        try:
+            project = manifest_registries(manifest_path)
+        except Exception:
+            return None
+    merged, _default = resolve_effective_registries(project, None, create_config=create_config)
     return merged

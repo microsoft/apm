@@ -154,6 +154,7 @@ def enforce_mcp_policy(
     dry_run: bool = False,
     effective_target: tuple[str, ...] | None = None,
     effective_target_source: str = "effective target",
+    registries: dict[str, str] | None = None,
 ) -> None:
     """Enforce org MCP policy on the merged direct and transitive server set.
 
@@ -184,6 +185,7 @@ def enforce_mcp_policy(
         dry_run=dry_run,
         effective_target=effective_target,
         effective_target_source=effective_target_source,
+        registries=registries,
     )
 
 

@@ -364,4 +364,5 @@ def check_merged_mcp(
         no_policy=False,
         logger=_AnnouncedPolicyLogger(logger),
         dry_run=False,
+        registries=manifest.registries,
     )

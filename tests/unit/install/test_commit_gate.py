@@ -146,6 +146,7 @@ def test_policy_judges_the_subjects_from_the_scope_manifest(
         dry_run=True,
         effective_target=None,
         effective_target_source="effective target",
+        registries=None,
     )
 
 
