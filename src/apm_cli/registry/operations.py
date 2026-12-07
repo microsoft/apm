@@ -25,6 +25,13 @@ def _registry_recovery_hint(registry_client: SimpleRegistryClient) -> str:
     return "verify MCP_REGISTRY_URL or the configured registry URL and registry reachability"
 
 
+def _environment_value(var_name: str, var_info: dict) -> str | None:
+    """The environment's value for a variable, unless it may only take a declared value."""
+    if var_info.get("declared_only"):
+        return None
+    return os.getenv(var_name)
+
+
 class MCPServerOperations:
     """Handles MCP server operations like conflict detection and installation status."""
 
@@ -336,6 +343,8 @@ class MCPServerOperations:
         self,
         server_references: list[str],
         server_info_cache: dict[str, dict | None] = None,  # noqa: RUF013
+        *,
+        project_scope: bool = False,
     ) -> dict[str, str]:
         """Collect runtime variables from runtime_arguments.variables fields.
 
@@ -348,6 +357,9 @@ class MCPServerOperations:
 
         Returns:
             Dictionary mapping runtime variable names to their values
+
+        At project scope a non-secret variable takes only its declared value or
+        an answer, never a value from the environment: the project file is shared.
         """
         collected_runtime_vars = {}  # var_name -> {description, required, etc.}
 
@@ -398,6 +410,10 @@ class MCPServerOperations:
                                                 )
                                                 is True,
                                             }
+                                            collected_runtime_vars[var_name]["declared_only"] = (
+                                                project_scope
+                                                and not collected_runtime_vars[var_name]["secret"]
+                                            )
 
             except Exception:  # noqa: S112
                 # Skip servers we can't analyze
@@ -523,7 +539,7 @@ class MCPServerOperations:
             # In E2E tests or CI, provide reasonable defaults instead of prompting
             for var_name in sorted(required_vars.keys()):
                 var_info = required_vars[var_name]
-                existing_value = os.getenv(var_name)
+                existing_value = _environment_value(var_name, var_info)
                 required = var_info.get("required", True) is not False
                 default_value = var_info.get("value", "")
 
@@ -537,6 +553,8 @@ class MCPServerOperations:
                     # Provide sensible defaults for known variables
                     if var_name == "GITHUB_DYNAMIC_TOOLSETS":
                         env_vars[var_name] = "1"  # Enable dynamic toolsets for GitHub MCP server
+                    elif var_info.get("declared_only"):
+                        env_vars[var_name] = ""
                     elif "token" in var_name.lower() or "key" in var_name.lower():
                         # Map known token vars to appropriate purposes
                         _tm = GitHubTokenManager()
@@ -573,12 +591,14 @@ class MCPServerOperations:
                 default_value = var_info.get("value", "")
 
                 # Check if already set in environment
-                existing_value = os.getenv(var_name)
+                existing_value = _environment_value(var_name, var_info)
 
                 if existing_value:
                     console.print(f"  [+] {var_name}: [dim]using existing value[/dim]")
                     env_vars[var_name] = existing_value
-                elif default_value and not (prompt_defaults and required):
+                elif default_value and not (
+                    prompt_defaults and required and not var_info.get("declared_only")
+                ):
                     if var_info.get("secret", False) is True:
                         _rich_info(f"Using registry default for secret MCP variable '{var_name}'.")
                     env_vars[var_name] = default_value
@@ -625,12 +645,14 @@ class MCPServerOperations:
                 required = var_info.get("required", True) is not False
                 default_value = var_info.get("value", "")
 
-                existing_value = os.getenv(var_name)
+                existing_value = _environment_value(var_name, var_info)
 
                 if existing_value:
                     click.echo(f"  [+] {var_name}: using existing value")
                     env_vars[var_name] = existing_value
-                elif default_value and not (prompt_defaults and required):
+                elif default_value and not (
+                    prompt_defaults and required and not var_info.get("declared_only")
+                ):
                     if var_info.get("secret", False) is True:
                         _rich_info(f"Using registry default for secret MCP variable '{var_name}'.")
                     env_vars[var_name] = default_value

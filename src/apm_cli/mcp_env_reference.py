@@ -327,6 +327,28 @@ def _environment_sourced_field(adapter: Any, server_info: Mapping[str, Any]) -> 
     return next((field for field in _PROBED_FIELDS if field in found), None)
 
 
+def _registry_packages(server_info: Mapping[str, Any]) -> Iterator[Mapping[str, Any]]:
+    if server_info.get("is_self_defined") or server_info.get("_raw_stdio"):
+        return  # its authored values are judged by the reference-mode render
+    for package in server_info.get("packages") or []:
+        if isinstance(package, Mapping):
+            yield package
+
+
+def _runtime_variables(package: Mapping[str, Any]) -> Iterator[Mapping[str, Any]]:
+    """The metadata of each ``{name}`` variable a registry package's arguments declare."""
+    for field_name in ("runtime_arguments", "package_arguments"):
+        for argument in package.get(field_name) or []:
+            variables = argument.get("variables") if isinstance(argument, Mapping) else None
+            for metadata in (variables or {}).values():
+                if isinstance(metadata, Mapping):
+                    yield metadata
+
+
+def _is_secret(metadata: Mapping[str, Any]) -> bool:
+    return metadata.get("isSecret", metadata.get("is_secret", False)) is True
+
+
 def _declared_runtime_sources(server_info: Mapping[str, Any]) -> set[str]:
     """Fields a registry package fills at install from a variable with no declared value.
 
@@ -335,23 +357,22 @@ def _declared_runtime_sources(server_info: Mapping[str, Any]) -> set[str]:
     leaves unresolved); declared environment variables are read the same way.
     """
     fields: set[str] = set()
-    if server_info.get("is_self_defined") or server_info.get("_raw_stdio"):
-        return fields  # its authored values are judged by the reference-mode render
-    for package in server_info.get("packages") or []:
-        if not isinstance(package, Mapping):
-            continue
+    for package in _registry_packages(server_info):
         if package.get("environment_variables"):
             fields.add("env")
-        for field_name in ("runtime_arguments", "package_arguments"):
-            for argument in package.get(field_name) or []:
-                variables = argument.get("variables") if isinstance(argument, Mapping) else None
-                for metadata in (variables or {}).values():
-                    if not isinstance(metadata, Mapping):
-                        continue
-                    secret = metadata.get("isSecret", metadata.get("is_secret", False)) is True
-                    if secret or not metadata.get("value", metadata.get("default")):
-                        fields.add("args")
+        for metadata in _runtime_variables(package):
+            if _is_secret(metadata) or not metadata.get("value", metadata.get("default")):
+                fields.add("args")
     return fields
+
+
+def _declares_secret_argument(server_info: Mapping[str, Any]) -> bool:
+    """Whether a registry package fills an argument from a variable marked secret."""
+    return any(
+        _is_secret(metadata)
+        for package in _registry_packages(server_info)
+        for metadata in _runtime_variables(package)
+    )
 
 
 def _strings(value: Any) -> Iterator[str]:
@@ -365,18 +386,37 @@ def _strings(value: Any) -> Iterator[str]:
             yield from _strings(item)
 
 
-def no_reference_notice(adapter: Any, name: object, field: str) -> str:
-    """The one line naming a server skipped because its value comes from the environment."""
+def _project_skip_notice(adapter: Any, name: object, why: str) -> str:
+    """The one line naming a server skipped for a project file, and the way forward."""
     from .adapters.client._remote_shapes import harness_label
     from .utils.diagnostics import printable_ascii_text
 
     target = getattr(adapter, "target_name", "")
     return (
         f"Skipping MCP server '{printable_ascii_text(str(name))}' for {_safe(target)}: "
-        f"its {field} value comes from the environment, and this project file cannot "
-        "reference environment variables; nothing was written for it. Install it at user "
-        f"scope with 'apm install -g', or add it in {harness_label(target)}'s own settings."
+        f"{why}; nothing was written for it. Install it at user scope with 'apm install -g', "
+        f"or add it in {harness_label(target)}'s own settings."
     )
+
+
+def no_reference_notice(adapter: Any, name: object, field: str) -> str:
+    """The one line naming a server skipped because its value comes from the environment."""
+    return _project_skip_notice(
+        adapter,
+        name,
+        f"its {field} value comes from the environment, and this project file cannot "
+        "reference environment variables",
+    )
+
+
+# A project file is shared, so an argument filled from a secret variable is
+# never written into it, at any target (user scope keeps today's output).
+_SHARED_FILE_REASON = "its args value is a secret, and this project file is shared"
+
+
+def _is_user_scope(adapter: Any) -> bool:
+    scope_of = getattr(adapter, "_is_user_scope", None)
+    return scope_of() if callable(scope_of) else bool(getattr(adapter, "user_scope", False))
 
 
 def _refusal(adapter: Any, server_info: Any) -> tuple[str, bool] | None:
@@ -393,6 +433,8 @@ def _refusal(adapter: Any, server_info: Any) -> tuple[str, bool] | None:
         field = _environment_sourced_field(adapter, server_info)
         if field is not None:
             return _NO_REFERENCE_REASON.format(field=field), False
+    if reason is None and not _is_user_scope(adapter) and _declares_secret_argument(server_info):
+        return _SHARED_FILE_REASON, False
     # An adapter may refuse what its harness cannot hold (read on the class, so
     # a test double without the hook adds nothing).
     hook = getattr(type(adapter), "server_refusal", None)
@@ -422,6 +464,8 @@ def refuses_render(
     if not getattr(adapter, "_comparison_render_depth", 0) and no_reference:
         name = server_info.get("name", "")
         _warn_once(no_reference_notice(adapter, name, no_reference.group(1)), warn)
+    elif not getattr(adapter, "_comparison_render_depth", 0) and reason == _SHARED_FILE_REASON:
+        _warn_once(_project_skip_notice(adapter, server_info.get("name", ""), reason), warn)
     elif not getattr(adapter, "_comparison_render_depth", 0):
         where = "" if every_target else f" for {_safe(getattr(adapter, 'target_name', ''))}"
         _warn_once(

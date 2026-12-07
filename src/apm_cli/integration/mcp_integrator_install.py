@@ -302,7 +302,7 @@ def _install_registry_group(  # noqa: PLR0913
                 if dep and dep.env:
                     shared_env_vars.update(dep.env)
             shared_runtime_vars = operations.collect_runtime_variables(
-                servers_to_install, server_info_cache
+                servers_to_install, server_info_cache, project_scope=not user_scope
             )
 
             # Install for each target runtime

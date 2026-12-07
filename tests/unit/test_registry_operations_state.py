@@ -442,6 +442,7 @@ class TestCollectRuntimeVariables:
                     "required": True,
                     "value": "registry-default",
                     "secret": True,
+                    "declared_only": False,
                 }
             },
             prompt_defaults=True,

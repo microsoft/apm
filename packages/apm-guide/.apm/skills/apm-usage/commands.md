@@ -467,8 +467,12 @@ When replacing a declaration with `--mcp NAME`, `--force` permits changing
 
 ### Registry MCP runtime variables
 
-For registry MCP runtime variables, `apm install` prompts once for a required
-non-secret default and accepts an override; secret defaults remain hidden.
+For registry MCP runtime variables, `apm install -g` prompts once for a
+required non-secret default and accepts an override; secret defaults remain
+hidden. At project scope a non-secret variable takes its declared default and
+never a value from the environment, and a server whose argument comes from a
+variable the registry marks secret is skipped with one `[!]` line: the project
+file is shared, so install that server with `apm install -g`.
 Non-secret values resolve every matching `{variable}` launcher reference.
 A missing required value declines that target configuration.
 

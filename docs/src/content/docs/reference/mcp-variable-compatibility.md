@@ -96,6 +96,14 @@ values there.
 3. If `~/.claude.json` was synced, backed up or committed, rotate the affected
    tokens: the rewrite does not remove old copies.
 
+## Secret registry arguments
+
+A project MCP config file is shared. APM does not configure a registry server
+there when one of its arguments comes from a variable the registry marks
+secret; `apm install` names the server and target once. Install it at user
+scope with `apm install -g`. At project scope a non-secret variable takes its
+declared default, never a value from the environment.
+
 ## Values a dependency declares
 
 An MCP server that a dependency (not your own `apm.yml`) declares with an
