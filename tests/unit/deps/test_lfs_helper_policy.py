@@ -89,7 +89,10 @@ def test_t_a_positive_control_the_clone_policy_re_admits_the_user_helper(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     helpers = _helpers_handed_to_git_lfs(
-        monkeypatch, tmp_path, "git.example.test/owner/repo", _Resolver(anonymous_first=False, token=None)
+        monkeypatch,
+        tmp_path,
+        "git.example.test/owner/repo",
+        _Resolver(anonymous_first=False, token=None),
     )
     assert helpers == [_SENTINEL]
 
@@ -97,7 +100,9 @@ def test_t_a_positive_control_the_clone_policy_re_admits_the_user_helper(
 @pytest.mark.parametrize(
     ("spec", "anonymous_first", "token"),
     [
-        pytest.param("git.example.test/owner/repo", True, None, id="anonymous-first-throttle-attempt"),
+        pytest.param(
+            "git.example.test/owner/repo", True, None, id="anonymous-first-throttle-attempt"
+        ),
         pytest.param("git.example.test/owner/repo", True, "ghp_t_a_token", id="token-attempt"),
         pytest.param("dev.azure.com/org/proj/_git/repo", False, None, id="azure-devops"),
     ],
