@@ -863,12 +863,16 @@ jobs:
         package-manager-cache: false
 
     - name: Install uv
+      # A stalled install fails as a named step, not at the 20-minute job cap (#5824).
+      timeout-minutes: 5
       uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       with:
         enable-cache: true
         save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
 
     - name: Install Unix shell startup test runtimes
+      # Bounds both apt attempts in scripts/ci-apt-install.sh (#5824).
+      timeout-minutes: 11
       run: bash scripts/ci-apt-install.sh fish zsh
 
     - name: Install dependencies
