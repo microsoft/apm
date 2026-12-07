@@ -478,7 +478,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
 
     from .errors import reject_manifest_before_write
 
-    reject_manifest_before_write(apm_package, logger, get_source_root(scope))
+    reject_manifest_before_write(apm_package, logger)
 
     apm_deps = apm_package.get_apm_dependencies()
     dev_apm_deps = apm_package.get_dev_apm_dependencies()

@@ -27,7 +27,6 @@ external callers keep working.
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # pragma: no cover - import for type hints only
@@ -47,13 +46,12 @@ class DirectDependencyError(RuntimeError):
     """
 
 
-def reject_duplicate_local_declarations(apm_package: Any, source_root: Path) -> None:
+def reject_duplicate_local_declarations(apm_package: Any) -> None:
     """Refuse a manifest that names one local dependency directory twice (#5455)."""
     from apm_cli.deps.local_identity import find_duplicate_local_declarations
 
     duplicates = find_duplicate_local_declarations(
-        [*apm_package.get_apm_dependencies(), *apm_package.get_dev_apm_dependencies()],
-        source_root,
+        [*apm_package.get_apm_dependencies(), *apm_package.get_dev_apm_dependencies()]
     )
     if duplicates:
         details = "; ".join(f"{first!r} and {second!r}" for first, second in duplicates)
@@ -63,7 +61,7 @@ def reject_duplicate_local_declarations(apm_package: Any, source_root: Path) -> 
         )
 
 
-def reject_manifest_before_write(apm_package: Any, logger: Any, source_root: Path) -> None:
+def reject_manifest_before_write(apm_package: Any, logger: Any) -> None:
     """Refuse a manifest install cannot honour, before the pipeline writes anything.
 
     An undeployable manifest target exits 2 (``phases.targets``); one local
@@ -72,7 +70,7 @@ def reject_manifest_before_write(apm_package: Any, logger: Any, source_root: Pat
     from apm_cli.install.phases.targets import reject_undeployable_manifest_targets
 
     reject_undeployable_manifest_targets(apm_package, logger)
-    reject_duplicate_local_declarations(apm_package, source_root)
+    reject_duplicate_local_declarations(apm_package)
 
 
 class PreviewIncomplete(Exception):

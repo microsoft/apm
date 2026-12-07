@@ -584,9 +584,7 @@ class TestOneAnchoredDirectoryIsOneDependency:
             DependencyReference.parse(second_spelling),
         ]
 
-        assert find_duplicate_local_declarations(refs, tmp_path) == [
-            ("./vendor/a", second_spelling)
-        ]
+        assert find_duplicate_local_declarations(refs) == [("./vendor/a", second_spelling)]
 
     def test_find_duplicate_local_declarations_allows_distinct_or_single(
         self, tmp_path: Path
@@ -601,11 +599,28 @@ class TestOneAnchoredDirectoryIsOneDependency:
             DependencyReference.parse("./vendor/b"),
         ]
 
-        assert find_duplicate_local_declarations(refs, tmp_path) == []
-        assert (
-            find_duplicate_local_declarations([DependencyReference.parse("./vendor/a")], tmp_path)
-            == []
-        )
+        assert find_duplicate_local_declarations(refs) == []
+        assert find_duplicate_local_declarations([DependencyReference.parse("./vendor/a")]) == []
+
+    @pytest.mark.parametrize(
+        ("first", "second", "expected"),
+        [
+            ("./vendor/a", "./vendor/a", []),
+            ("./vendor/a", "./vendor/x/../a", []),
+            ("./vendor/a", ".\\vendor\\a\\", [("./vendor/a", "./vendor/a/")]),
+        ],
+        ids=["same-spelling-twice", "dot-dot-not-folded", "backslash-trailing"],
+    )
+    def test_find_duplicate_local_declarations_is_lexical(
+        self, first: str, second: str, expected: list[tuple[str, str]]
+    ) -> None:
+        """#5455: only a trailing separator or a '.' segment makes two spellings one;
+        the same spelling twice is left to the existing dedupe and '..' is not folded."""
+        from apm_cli.deps.local_identity import find_duplicate_local_declarations
+
+        refs = [DependencyReference.parse(first), DependencyReference.parse(second)]
+
+        assert find_duplicate_local_declarations(refs) == expected
 
     @staticmethod
     def _lockfile(*rows: tuple[str, str, str | None]) -> LockFile:
