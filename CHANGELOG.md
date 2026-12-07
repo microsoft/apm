@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-07
+
+### Highlights
+
+- `apm list` is the new inventory of your agent config: every skill, agent, instruction, hook, plugin and MCP server on disk, for the project and user scope, grouped by folder, with each copy's package, pin and lock state. Offline; `-f json` gives a versioned document. (#5812, #5916)
+- New `pi` target for the Pi coding agent, including MCP servers. (closes #2908, #5771, #5785)
+- `apm install` is faster on large and repeated installs, especially with many local plugins. (#5840, #5849, #5852, #5870, #5876)
+
+### Breaking changes and upgrade notes
+
+- Bare `apm list` now prints the agent config inventory instead of `apm.yml` scripts; use `apm run --list` for scripts. (#5812, #5806)
+- In `apm list -f json`, the per-location `harnesses` field is deprecated; use `lock_target`. It stays in schema_version 1 and is removed in schema 2. (#5916)
+- Non-interactive installs no longer fill a required registry MCP variable from other environment variables; it stays unset and is named in a warning. Set it explicitly where the harness starts. GitHub's own MCP server keeps its documented token variable.
+
+### Added
+
+- New `pi` target: skills deploy to `.agents/skills/` (user scope `~/.pi/agent/skills/` or `$PI_CODING_AGENT_DIR`), prompts to `.pi/prompts/`, instructions compile into `AGENTS.md`; `.pi/` is auto-detected and included in `--target all`. (closes #2908, #5771)
+- The `pi` target deploys MCP servers to `.pi/mcp.json` (user scope `~/.pi/agent/mcp.json`) with `${VAR}` placeholders; `apm install -g --mcp` configures Pi when `~/.pi/agent` exists. (#5785, #5906)
+- `apm list` lists agent config on disk for every detected harness, with each item's origin and state, grouped by folder, comparing same-name copies by content. (#5812, #5916)
+- `apm run --list` prints the scripts in `apm.yml` and runs nothing. (#5806)
+
+### Changed
+
+- `apm install` does less repeated work: fewer modules at start-up, one walk per package, copy-on-write clones, reuse of verified local plugin copies and stored records for the `apm compile -g` hint. (#5839, #5840, #5841, #5842, #5843, #5849, #5852, #5858, #5866, #5870, #5876)
+
+### Fixed
+
+- `apm compile --target all` describes `.grok/` and places `applyTo` instructions there like other harness roots. (#5743)
+- `apm uninstall` removes empty shared deploy roots (`.agents/`, `agent-data/`); `apm init` offers `kiro` and `grok-build`; unsupported-primitive warnings print once. (#5771)
+- `apm install --dry-run` shows an Agent Plugins dependency the selected targets exclude as skipped, with the real install's diagnostic. (#5784)
+- MCP header values given as a mapping are checked like list-form headers, and `--frozen` skips registry servers a normal install skips. (#5814)
+- Enabled experimental targets work in `apm.yml` `targets:` like `--target`, and are retired by the next `apm install` when removed. (#5816)
+- `apm install` removes skill copies an earlier APM layout left in per-client folders, only when their bytes match. (#5836)
+- `apm install` and `apm update` remove `__pycache__` folders from deployed skills, as `apm uninstall` already did. (#5837)
+- Local plugin reuse refuses any path that points into the staging area. (#5850)
+- The apm-usage skill's documentation links resolve after install. (#5884)
+- `apm install` deploys skill files with consecutive dots in their names, such as Astro's `[...slug].astro`. (#5890)
+- `apm update` previews and removes the final dependency dropped from `apm.yml`, preserving edited deployments and configured services. -- by @dcaayushd (closes #5892, #5893)
+- Explicit marketplace refreshes succeed for catalogs that list a source type APM cannot install, naming each skipped plugin once. (#5910)
+- Commit-pinned HTTPS dependencies authenticate again when Git config resets the credential helper list and then adds a helper. (#5913)
+- `apm audit --ci` no longer fails intermittently with "Directory not empty" after a read-only commit reachability check. -- reported by @hcoona (closes #5888, #5917)
+- `apm update <key>` always updates the dependency with that exact key, even when a virtual package of the same repository is declared first. (#5925)
+- `apm update` moves a marketplace plugin to the subdirectory its catalog now names. (#5926)
+- Claude-style plugin agents deployed to OpenCode without `mode:` get `mode: all`, so OpenCode can run them as subagents. (#5932)
+
 ## [0.39.4] - 2026-12-02
 
 ### Highlights
