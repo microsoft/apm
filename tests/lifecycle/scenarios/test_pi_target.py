@@ -1392,3 +1392,40 @@ def test_pi_user_scope_honours_its_root_variable(lifecycle_world: World) -> None
     scene.apm("uninstall", scene.spec)
     left = sorted(path for path in under_variable if (sandbox / path).exists())
     assert not left, f"uninstall -g kept {left} under {variable.env_var}"
+
+
+@pytest.mark.parametrize("root", ["default", "variable"])
+def test_pi_user_mcp_install_without_target_discovers_pi(lifecycle_world: World, root: str) -> None:
+    """#5835: with only Pi's user root present, install -g --mcp without --target
+    configures Pi there (its root variable selects which root), writes nothing in
+    the project, and a converged reinstall keeps Pi's file bytes."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    # No declared user target: discovery, not apm.yml, selects the runtimes.
+    manifest = world.apm_home / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data.pop("targets", None)
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    if root == "variable":
+        agent = world.root / PI_AGENT_ROOT
+        world.env["PI_CODING_AGENT_DIR"] = str(agent)
+    else:
+        agent = world.home / ".pi" / "agent"
+    agent.mkdir(parents=True)
+    config = agent / "mcp.json"
+    project_before = _all_files({"project": world.project})
+
+    result = driver.run(world, ("install", "--mcp", MCP_SERVER, "--", INERT), scope="user")
+
+    output = f"{result.stdout}\n{result.stderr}"
+    assert result.returncode == 0, output
+    assert _servers(config).get(MCP_SERVER, {}).get("command") == INERT, output
+    assert _all_files({"project": world.project}) == project_before, "I5: project written"
+    if root == "variable":
+        assert not (world.home / ".pi").exists(), "PI_CODING_AGENT_DIR must replace ~/.pi"
+    written = config.read_bytes()
+
+    again = driver.run(world, ("install",), scope="user")
+
+    assert again.returncode == 0, f"{again.stdout}\n{again.stderr}"
+    assert config.read_bytes() == written, "I2: a converged reinstall rewrote Pi's mcp.json"
