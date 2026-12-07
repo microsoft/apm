@@ -331,6 +331,8 @@ jobs:
           save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
 
       - name: Install Unix shell startup test runtimes
+        # Bounds both apt attempts in scripts/ci-apt-install.sh (#5824).
+        timeout-minutes: 11
         run: bash scripts/ci-apt-install.sh fish zsh
 
       - name: Install test dependencies
@@ -449,6 +451,8 @@ jobs:
           save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
 
       - name: Install Unix shell startup test runtimes
+        # Bounds both apt attempts in scripts/ci-apt-install.sh (#5824).
+        timeout-minutes: 11
         run: bash scripts/ci-apt-install.sh fish zsh
 
       - name: Install test dependencies
