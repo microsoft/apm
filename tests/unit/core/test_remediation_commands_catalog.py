@@ -77,6 +77,8 @@ COMPONENT_ONLY: dict[str, str] = {
     "local-dependency-unmapped": "needs a hand-edited lockfile local key",
     "local-dependency-unresolved": _FAULT,
     "lockfile-records-inconsistent": "needs duplicate or invalid lockfile rows",
+    "lfs-pointer-not-fetched": "its fix installs git-lfs on the host first; "
+    "tests/integration/test_git_lfs_package_lifecycle.py asserts the rendered advice",
     "lockfile-version-upgrade-apm": _NETWORK,
     "lockfile-state-unreconciled": _FAULT,
     "marketplace-add-failed": _OUTSIDE,

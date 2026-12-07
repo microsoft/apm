@@ -2,6 +2,16 @@
 
 from __future__ import annotations
 
+# The git-lfs pointer spec caps a pointer file at 1024 bytes.
+LFS_POINTER_MAX_BYTES = 1024
+_POINTER_HEAD = b"version https://git-lfs.github.com/spec/v1\n"
+
+
+def may_be_lfs_pointer(data: bytes) -> bool:
+    """Whether *data* has the shape of a git-lfs pointer (a cheap pre-filter)."""
+    return len(data) <= LFS_POINTER_MAX_BYTES and data.startswith(_POINTER_HEAD)
+
+
 _LFS_PIN_ENTRIES: tuple[tuple[str, str], ...] = (
     ("filter.lfs.smudge", ""),
     ("filter.lfs.clean", ""),

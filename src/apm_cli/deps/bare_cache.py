@@ -750,7 +750,8 @@ def materialize_from_bare(
     env = git_subprocess_env(env)
     # A partial bare may fetch missing objects on demand: no prompt is answered.
     set_non_answering_prompts(env)
-    pin_args = [*git_symlink_pin_args(), *git_line_ending_pin_args(), *git_lfs_pin_args()]
+    pin_args = [*git_symlink_pin_args(), *git_line_ending_pin_args()]
+    pin_args += git_lfs_pin_args()
 
     if known_sha:
         resolved_sha = known_sha

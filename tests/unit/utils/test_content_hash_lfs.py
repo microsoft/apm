@@ -121,7 +121,7 @@ def test_sidecar_loading_is_o_deps_and_once_per_invocation(
     import os
 
     from apm_cli.core.invocation_memo import invocation_scope
-    from apm_cli.deps.lfs_hydration import load_locked_lfs_objects
+    from apm_cli.utils.content_hash import load_locked_lfs_objects
 
     rows = _modules_world(tmp_path, 50)
     calls = {"scandir": 0, "open": 0}
@@ -149,7 +149,7 @@ def test_sidecar_loading_is_o_deps_and_once_per_invocation(
 
 def test_locked_sidecar_registers_its_objects(tmp_path: Path) -> None:
     from apm_cli.core.invocation_memo import invocation_scope
-    from apm_cli.deps.lfs_hydration import load_locked_lfs_objects
+    from apm_cli.utils.content_hash import load_locked_lfs_objects
 
     rows = _modules_world(tmp_path, 3, lfs_package=1)
     with invocation_scope():

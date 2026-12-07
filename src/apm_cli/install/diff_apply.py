@@ -183,9 +183,8 @@ def _plan_files(
     vouches for its locked digest; a raw receipt of the same bytes under
     another owner or claim (after a branch switch) does not.
     """
-    from apm_cli.deps.lfs_hydration import load_locked_lfs_objects
     from apm_cli.integration.base_integrator import BaseIntegrator
-    from apm_cli.utils.content_hash import canonical_digest
+    from apm_cli.utils.content_hash import canonical_digest, load_locked_lfs_objects
 
     load_locked_lfs_objects(project_root, lock.dependencies.values())
     prefixes = BaseIntegrator._get_integration_prefixes(targets=list(targets))

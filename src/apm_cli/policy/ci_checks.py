@@ -1001,9 +1001,8 @@ def verify_deployed_file_hashes(
     """
     from ..core.deployment_ledger import DeploymentLedgerCodec
     from ..core.deployment_state import LocatorKind
-    from ..deps.lfs_hydration import load_locked_lfs_objects
     from ..integration.targets import KNOWN_TARGETS
-    from ..utils.content_hash import compute_file_hash
+    from ..utils.content_hash import compute_file_hash, load_locked_lfs_objects
 
     load_locked_lfs_objects(deploy_root, lock.dependencies.values())
     ledger = DeploymentLedgerCodec.from_lockfile(lock)

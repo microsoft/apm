@@ -36,10 +36,9 @@ from urllib.parse import urlsplit
 
 from apm_cli.cache.inprocess_fetch import _MAX_INFLATED, _MAX_OBJECT
 from apm_cli.utils.content_hash import canonical_lfs_pointer
+from apm_cli.utils.git_lfs import LFS_POINTER_MAX_BYTES as _POINTER_MAX_BYTES
 from apm_cli.utils.paths import portable_relpath
 
-# The git-lfs pointer spec caps a pointer file at 1024 bytes.
-_POINTER_MAX_BYTES = 1024
 _POINTER_RE = re.compile(
     rb"\Aversion https://git-lfs\.github\.com/spec/v1\n"
     rb"(?:ext-[^\n]*\n)*"
@@ -77,23 +76,34 @@ def parse_lfs_pointer(data: bytes) -> tuple[str, int] | None:
 
 
 def find_lfs_pointers(package_dir: Path) -> tuple[LfsPointer, ...]:
-    """Every regular file in *package_dir* that holds an LFS pointer, sorted."""
+    """Every regular file in *package_dir* that holds an LFS pointer, sorted.
+
+    The verification that just accepted *package_dir* names the files shaped
+    like a pointer, so only those are read; a directory no verification
+    recorded is walked.
+    """
+    from apm_cli.cache.checkout_verify import verified_lfs_candidates
+
+    named = verified_lfs_candidates(package_dir)
+    if named is None:
+        named = (portable_relpath(path, package_dir) for path in package_dir.rglob("*"))
     found: list[LfsPointer] = []
-    for path in package_dir.rglob("*"):
-        relative = portable_relpath(path, package_dir)
-        if ".git" in relative.split("/"):
-            continue
-        if path.is_symlink() or not path.is_file():
-            continue
-        try:
-            if path.stat().st_size > _POINTER_MAX_BYTES:
-                continue
-            parsed = parse_lfs_pointer(path.read_bytes())
-        except OSError:
-            continue
+    for relative in named:
+        parsed = _read_pointer(package_dir / relative, relative)
         if parsed is not None:
             found.append(LfsPointer(relative, *parsed))
     return tuple(sorted(found, key=lambda pointer: pointer.path))
+
+
+def _read_pointer(path: Path, relative: str) -> tuple[str, int] | None:
+    if ".git" in relative.split("/") or path.is_symlink() or not path.is_file():
+        return None
+    try:
+        if path.stat().st_size > _POINTER_MAX_BYTES:
+            return None
+        return parse_lfs_pointer(path.read_bytes())
+    except OSError:
+        return None
 
 
 def hydrate_lfs_pointers(
@@ -383,10 +393,3 @@ def _install_root(modules: Path, dependency: Any) -> Path | None:
         return locked.to_dependency_ref().get_install_path(modules)
     except (AttributeError, KeyError, TypeError, ValueError):  # no sidecar to read
         return None
-
-
-def load_locked_lfs_objects(deploy_root: Path, dependencies) -> None:
-    """Register every locked dependency's hydrated LFS objects (O(deps), once per invocation)."""
-    from apm_cli.utils.content_hash import load_lfs_objects
-
-    load_lfs_objects(lfs_install_roots(deploy_root, dependencies))

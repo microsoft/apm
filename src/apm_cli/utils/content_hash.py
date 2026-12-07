@@ -128,6 +128,13 @@ def load_lfs_objects(install_roots) -> None:
         register_lfs_objects(dict(read_lfs_sidecar(root).values()))
 
 
+def load_locked_lfs_objects(deploy_root: Path, dependencies) -> None:
+    """Register every locked dependency's hydrated LFS objects (O(deps), once per invocation)."""
+    from apm_cli.deps.lfs_hydration import lfs_install_roots
+
+    load_lfs_objects(lfs_install_roots(deploy_root, dependencies))
+
+
 def lfs_canonical_bytes(payload: bytes, entry: tuple[str, int] | None) -> bytes:
     """*payload* in canonical git form: its LFS pointer when it is that object's content.
 
