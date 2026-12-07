@@ -331,8 +331,8 @@ def test_user_install_keeps_a_value_edited_after_an_earlier_install(
     _assert_kept_and_reported(world, before, output)
     flat = " ".join(output.split())
     hint = (
-        "Remove the 'http-key' entry from that file and run 'apm install -g' again; "
-        "if the file was synced or backed up, rotate those credentials."
+        "Remove the 'http-key' entry from that file, then run 'apm install -g' to write its "
+        "references. If the file was synced or backed up, rotate those credentials."
     )
     assert hint in flat, output
     assert "user-edited-5883" not in output and SENTINEL_T not in output, output

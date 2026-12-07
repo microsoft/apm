@@ -406,13 +406,16 @@ class ClaudeClientAdapter(CopilotClientAdapter):
         if not expanded:
             return None
         if self._is_user_scope():
+            from ...core.remediation import CLAUDE_USER_MCP_ENTRY_KEPT
+            from ...utils.diagnostics import printable_ascii_text
+
             # Names only: the fields, never a value.
-            fields = [path for path, _text in expanded]
+            fields = [printable_ascii_text(path) for path, _text in expanded]
+            remedy = CLAUDE_USER_MCP_ENTRY_KEPT.bind(name=printable_ascii_text(name))
             return (
                 f"{_holds(fields)} where apm.yml declares environment references, and APM "
-                f"cannot confirm it wrote them. Remove the '{name}' entry from that file and "
-                "run 'apm install -g' again; if the file was synced or backed up, rotate "
-                "those credentials."
+                f"cannot confirm it wrote them. {remedy.sentence()} If the file was synced "
+                "or backed up, rotate those credentials."
             )
         # APM's own project-root reference renders a package path (#3927): it
         # is neither an apm.yml environment reference nor a credential, and is
