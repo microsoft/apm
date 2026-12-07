@@ -25,6 +25,8 @@ from urllib.parse import unquote, urlparse
 
 from tests.utils.local_git_http_server import _stdlib_server_tls
 
+_REDIRECT_PATH = "/redirected.git/info/lfs/objects/batch"
+
 
 @dataclass(frozen=True)
 class LfsObservation:
@@ -118,7 +120,8 @@ class _Handler(SimpleHTTPRequestHandler):
             return
         if state.mode == "redirect" and state.redirect_to:
             self.send_response(302)
-            self.send_header("Location", state.redirect_to + urlparse(self.path).path)
+            # A fixed path: the request line never reaches a response header.
+            self.send_header("Location", state.redirect_to + _REDIRECT_PATH)
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
@@ -159,6 +162,7 @@ def lfs_git_server(
     server.state = state
     with _stdlib_server_tls():
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(certfile=certfile, keyfile=keyfile)
         server.socket = context.wrap_socket(server.socket, server_side=True)
     server.base_url = f"https://{host}:{server.server_port}"
