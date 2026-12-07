@@ -246,3 +246,14 @@ def test_an_empty_inventory_summary_has_only_zeros() -> None:
     assert set(list_oracle.summary(empty).values()) == {0}
     with pytest.raises(list_oracle.ListOutputError, match="bad summary clause"):
         list_oracle.summary("[+] 3 copies from APM packages checked: \n")
+
+
+def test_apm_list_classifies_as_the_read_only_list_op() -> None:
+    """The engine op table: apm list is op list (read-only); apm run --list is not."""
+    from tests.lifecycle.oracles import operation_for
+
+    for args in (("list",), ("list", "-f", "json"), ("list", "pdf", "-t", "copilot")):
+        op = operation_for(args)
+        assert (op.name, op.family, op.read_only, op.mutating) == ("list", "list", True, False)
+    scripts = operation_for(("run", "--list"))
+    assert (scripts.name, scripts.read_only) == ("run", False)
