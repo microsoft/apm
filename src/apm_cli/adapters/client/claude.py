@@ -169,6 +169,44 @@ class ClaudeClientAdapter(CopilotClientAdapter):
         "values does not remove them from Git history."
     )
 
+    # Set when this run recorded a user-scope (~/.claude.json) entry, so the
+    # run summary names that file and where Claude Code reads variables.
+    _summary_user_scope: ClassVar[bool] = False
+
+    @classmethod
+    def _summary_config_label(cls) -> str:
+        return "the user .claude.json" if cls._summary_user_scope else cls._runtime_config_label
+
+    @classmethod
+    def _summary_set_where(cls) -> str:
+        if cls._summary_user_scope:
+            return "set in the environment Claude Code starts in"
+        return super()._summary_set_where()
+
+    @classmethod
+    def _summary_upgrade_guidance(cls) -> str:
+        if cls._summary_user_scope:
+            return (
+                "If .claude.json was synced, backed up or committed, rotate these "
+                "credentials: the rewrite does not remove old copies."
+            )
+        return cls._runtime_upgrade_guidance
+
+    @classmethod
+    def _summary_unset_guidance(cls, count: int) -> str:
+        if cls._summary_user_scope:
+            pronoun = "it" if count == 1 else "them"
+            return (
+                f"Set {pronoun} in the environment Claude Code starts in "
+                "(an app launcher does not see shell exports)"
+            )
+        return super()._summary_unset_guidance(count)
+
+    @classmethod
+    def reset_install_run_state(cls):
+        super().reset_install_run_state()
+        cls._summary_user_scope = False
+
     def _format_runtime_env_placeholder(self, name: str) -> str:
         """Return Claude Code's native reference syntax, ``${NAME}``."""
         return "${" + name + "}"
@@ -303,6 +341,8 @@ class ClaudeClientAdapter(CopilotClientAdapter):
     def _record_env_diagnostics(self, config_key, server_config, previously_baked):
         """Record replaced values and missing variables for the run summary."""
         if self._supports_runtime_env_substitution:
+            if self._is_user_scope():
+                type(self)._summary_user_scope = True
             if self._last_legacy_angle_vars:
                 self._legacy_angle_offenders_by_server[config_key] = set(
                     self._last_legacy_angle_vars
@@ -335,18 +375,23 @@ class ClaudeClientAdapter(CopilotClientAdapter):
     ) -> bool:
         """Whether *native* is the expanded form APM wrote for *expected*.
 
-        Earlier releases expanded references at install time. Such an entry is
-        treated as APM-generated only when it is unchanged since APM recorded
-        its write fingerprint, or when expanding the references in *expected*
-        (the current rendering of the same declaration) from this environment
-        reproduces it exactly. Anything else may hold user edits.
+        Earlier releases expanded references at install time (at user scope,
+        before user scope wrote references too). Such an entry is treated as
+        APM-generated when APM's recorded write fingerprint still matches the
+        keys it wrote. At project scope, an entry whose references expanded
+        from this environment reproduce it exactly is accepted too. Anything
+        else may hold user edits.
         """
-        if self._is_user_scope() or not isinstance(native, dict):
+        if not isinstance(native, dict):
             return False
         if not any(_CLAUDE_REFERENCE_RE.search(text) for text in _string_leaves(expected)):
             return False
         if recorded_write:
             return True
+        if self._is_user_scope():
+            # ~/.claude.json is not version-controlled: only APM's recorded
+            # fingerprint proves it wrote an entry, never a matching render.
+            return False
         return _legacy_equivalent(self.managed_server_config(native), expected, os.environ)
 
     def native_conflict_guidance(self, name: str, expected: dict) -> str | None:

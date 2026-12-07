@@ -105,6 +105,26 @@ def mcp_native_hash(native: dict) -> str:
     return "sha256:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def _recorded_write_keys(
+    client: Any, native: object, baseline: dict, native_hash: str | None
+) -> set[str] | None:
+    """The keys of *native* that APM's recorded write fingerprint covers, or ``None``.
+
+    The whole entry when it still matches the fingerprint; otherwise the keys
+    the current render writes, when those alone match it (a key added by hand
+    after APM wrote the entry is not APM's).
+    """
+    if native_hash is None or not isinstance(native, dict):
+        return None
+    comparable = client.managed_server_config(native)
+    if mcp_native_hash(comparable) == native_hash:
+        return set(comparable)
+    written = {key: value for key, value in comparable.items() if key in baseline}
+    if written and written != comparable and mcp_native_hash(written) == native_hash:
+        return set(written)
+    return None
+
+
 def _native_config_key(
     client: Any,
     name: str,
@@ -362,17 +382,28 @@ def compare_native_mcp_connection(
             # references, values later moved to env_vars) is still managed when
             # the adapter can prove that release wrote it.
             if not matches_baseline and legacy_baseline is not None:
+                proven = _recorded_write_keys(client, native, legacy_baseline, native_hash)
                 recorded_write = (
                     None
                     if native_hash is None or not isinstance(native, dict)
-                    else mcp_native_hash(client.managed_server_config(native)) == native_hash
+                    else proven is not None
                 )
                 if client.matches_legacy_managed_server_config(
                     native, legacy_baseline, recorded_write=recorded_write
                 ):
                     matches_baseline = True
                     if managed_fields is not None:
-                        managed_fields.update(client.managed_server_config(native))
+                        # The keys the fingerprint covers (else the baseline's):
+                        # a key added by hand since survives the rewrite.
+                        managed_fields.update(
+                            proven
+                            if proven is not None
+                            else (
+                                k
+                                for k in client.managed_server_config(native)
+                                if k in legacy_baseline
+                            )
+                        )
             # An APM-written entry in a remote shape an earlier release used
             # (retired_shape) is rewritten even when the declaration is unchanged.
             retired_shape = _in_retired_shape(
