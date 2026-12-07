@@ -249,6 +249,7 @@ def _publish(
     name: str,
     *,
     skill: str | None = None,
+    skill_files: Mapping[str, bytes] | None = None,
     instruction: str | None = None,
     instruction_content: str | None = None,
     agent: str | None = None,
@@ -273,7 +274,11 @@ def _publish(
         mcp_dependencies=mcp_dependencies,
     )
     if skill is not None:
-        scenario.sources.add_skill(package, skill, _skill(skill))
+        skill_md = scenario.sources.add_skill(package, skill, _skill(skill))
+        for relative, content in (skill_files or {}).items():
+            support = skill_md.parent / relative
+            support.parent.mkdir(parents=True, exist_ok=True)
+            support.write_bytes(content)
     if instruction is not None:
         scenario.sources.add_instruction(
             package, instruction, instruction_content or _instruction(instruction)
@@ -2714,6 +2719,70 @@ def test_required_invalid_receiptless_legacy_cache_fails_with_recovery(
         scenario_id=f"invalid-legacy-plugin-{invalid_cache}-recovered-audit",
     )
     assert recovered_audit["passed"] is True
+
+
+def test_required_skill_support_files_with_consecutive_dots_deploy_and_uninstall(
+    tmp_path: Path,
+    apm_binary_path: Path,
+) -> None:
+    """A skill file named like Astro's ``[...slug].astro`` deploys, converges and is removed."""
+    support_name = "template/src/pages/[...slug].astro"
+    support_bytes = b"---\nconst { slug } = Astro.params;\n---\n<h1>{slug}</h1>\n"
+    scenario = _new_scenario(tmp_path / "dotted-skill-file", apm_binary_path)
+    source = _publish(
+        scenario,
+        "astro-kit",
+        skill="astro",
+        skill_files={support_name: support_bytes},
+    )
+    consumer = scenario.consumers.create(
+        "astro-consumer",
+        dependencies=(source.dependency,),
+        targets=("copilot",),
+    )
+    profile = KNOWN_TARGETS["copilot"]
+    mapping = profile.primitives["skills"]
+    skill_dir = PurePosixPath(mapping.deploy_root or profile.root_dir) / mapping.subdir / "astro"
+    deployed = (skill_dir / support_name).as_posix()
+
+    _run_success(
+        scenario,
+        consumer,
+        _INSTALL_ARGS,
+        environment=source.environment,
+        scenario_id="dotted-skill-file-install-first",
+    )
+    first = LifecycleStateSnapshot.capture(consumer.root, targets=("copilot",))
+    first_artifacts = ArtifactSnapshot.capture(consumer.root)
+
+    assert (consumer.root / deployed).read_bytes() == support_bytes
+    _, locked = _single_locked_dependency(consumer.root)
+    assert deployed in locked.deployed_files
+    assert deployed in _deployment_paths(first)
+
+    _run_success(
+        scenario,
+        consumer,
+        _INSTALL_ARGS,
+        environment=source.environment,
+        scenario_id="dotted-skill-file-install-second",
+    )
+    _assert_same_state(first, LifecycleStateSnapshot.capture(consumer.root, targets=("copilot",)))
+    assert_unchanged(first_artifacts, ArtifactSnapshot.capture(consumer.root))
+
+    _run_success(
+        scenario,
+        consumer,
+        ("uninstall", f"{_OWNER}/astro-kit"),
+        environment=scenario.environment,
+        scenario_id="dotted-skill-file-uninstall",
+    )
+    after_uninstall = LifecycleStateSnapshot.capture(consumer.root, targets=("copilot",))
+
+    assert not (consumer.root / deployed).exists()
+    assert not (consumer.root / skill_dir).exists()
+    assert after_uninstall.lockfile_bytes is None
+    assert not after_uninstall.deployment_records
 
 
 def test_required_dependency_prune_then_uninstall_cascades_owned_state(

@@ -767,6 +767,11 @@ and emits an install-time warning when it detects either of these
 known incompatibilities -- the file is still copied so you can fix
 it in place, but OpenCode will fail to start until you do.
 
+One exception: an agent from a Claude-style plugin (`.claude-plugin/`)
+that declares no `mode:` is deployed with `mode: all`, because OpenCode
+treats a custom agent without `mode` as `primary`, which cannot run as a
+subagent. An authored `mode:` and agents from APM packages stay as written.
+
 - `tools:` must be a **mapping of tool-name to boolean**, not a list
   or comma-separated string:
 

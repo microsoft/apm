@@ -240,6 +240,23 @@ journeys:
     oracles:
     - O13
     - O4
+  - n: 8
+    cmd: apm list -t claude
+    argv:
+    - - apm
+      - list
+      - -t
+      - claude
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O9
 - id: J02
   persona: consumer
   title: Team onboarding from a committed lock
@@ -891,6 +908,31 @@ journeys:
     oracles:
     - O3
     - O5
+  - n: 7
+    cmd: apm list; apm list triage; apm list ./.agents/skills; apm list -t claude
+    argv:
+    - - apm
+      - list
+    - - apm
+      - list
+      - triage
+    - - apm
+      - list
+      - ./.agents/skills
+    - - apm
+      - list
+      - -t
+      - claude
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O9
 - id: J08
   persona: consumer
   title: Uninstall and cleanup
@@ -974,6 +1016,25 @@ journeys:
     oracles:
     - O5
     - I3
+  - n: 6
+    cmd: apm list; apm list -t claude
+    argv:
+    - - apm
+      - list
+    - - apm
+      - list
+      - -t
+      - claude
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O9
 - id: J09
   persona: consumer
   title: Switch or add a harness
@@ -1484,6 +1545,34 @@ journeys:
     oracles:
     - O5
     - O8a
+  - n: 6
+    cmd: apm list; apm list p-skill; apm list ./.agents/skills; apm list -t claude; apm list -v
+    argv:
+    - - apm
+      - list
+    - - apm
+      - list
+      - p-skill
+    - - apm
+      - list
+      - ./.agents/skills
+    - - apm
+      - list
+      - -t
+      - claude
+    - - apm
+      - list
+      - -v
+    kind: apm
+    exit: 0
+    key_lines: []
+    forbidden_lines: []
+    files: []
+    oracles:
+    - O3
+    - O4
+    - O5
+    - O9
 - id: J15
   persona: consumer
   title: Adopt existing agent files and migrate

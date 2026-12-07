@@ -262,7 +262,9 @@ OpenCode.
 - **Deploy directory.** `.opencode/` at project scope; `~/.config/opencode/` at user scope.
 - **Supported primitives.** agents, commands, skills, mcp.
 - **File conventions.**
-  - agents: `.opencode/agents/<name>.md`
+  - agents: `.opencode/agents/<name>.md`. An agent from a Claude-style plugin
+    that declares no `mode:` gets `mode: all`, so OpenCode can run it as a
+    subagent; an authored `mode:` and APM-package agents are copied as written.
   - commands: `.opencode/commands/<name>.md`
   - skills: `.agents/skills/<name>/SKILL.md` (project) or
     `~/.config/opencode/skills/<name>/SKILL.md` (user)
