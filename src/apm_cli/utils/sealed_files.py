@@ -146,8 +146,20 @@ def seal_of(root: str | Path, key: str) -> object | None:
     return entry[1] if entry is not None and entry[0] == key else None
 
 
+def member_name(relative: str) -> str:
+    """*relative* (a "/"-separated path) in the form :func:`members_under` lists it.
+
+    Seal keys are case-folded where the platform folds case (Windows), so a
+    walked name is compared only after the same folding.
+    """
+    return os.path.normcase(relative).replace(os.sep, "/")
+
+
 def members_under(directory: str | Path) -> frozenset[str] | None:
-    """The bound members below *directory*, relative to it, or None when it is not sealed."""
+    """The bound members below *directory*, relative to it, or None when it is not sealed.
+
+    Names are "/"-separated and case-folded as :func:`member_name` folds them.
+    """
     directory_key = _key(directory)
     base = directory_key + os.sep
     with _LOCK:

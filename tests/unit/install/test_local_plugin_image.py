@@ -1091,7 +1091,7 @@ def test_a_member_listing_walks_only_its_own_images_members(
         monkeypatch.setattr(sealed_files, "_MEMBERS", _CountingMembers(sealed_files._MEMBERS))
         _CountingMembers.walked = 0
         listed = sealed_files.members_under(tmp_path / "small" / "skills" / "s0")
-        assert listed == {"SKILL.md", "r.md"}
+        assert listed == {sealed_files.member_name(n) for n in ("SKILL.md", "r.md")}
         assert _CountingMembers.walked <= len(small)
         assert sealed_files.members_under(tmp_path / "unsealed") is None
 
@@ -1156,13 +1156,15 @@ def test_unsealing_and_reset_forget_every_trace_of_an_image(tmp_path: Path) -> N
         assert sealed_files.read_sealed(member) is None
         assert sealed_files.members_under(a / "skills" / "s0") is None
         assert sealed_files.member_digest(b / "skills" / "s0" / "SKILL.md") == digest
-        assert sealed_files.members_under(b / "skills" / "s0") == {"SKILL.md"}
+        assert sealed_files.members_under(b / "skills" / "s0") == {
+            sealed_files.member_name("SKILL.md")
+        }
         assert sealed_files.sealed_owner(b / "skills" / "s0" / "SKILL.md") == "b"
 
         sealed_files.seal_image(a, {}, {"skills/s0/SKILL.md": digest}, owner="a")
         sealed_files.reset()
         sealed_files.seal_image(a, {}, {"skills/s1/SKILL.md": digest}, owner="a")
-        assert sealed_files.members_under(a / "skills") == {"s1/SKILL.md"}
+        assert sealed_files.members_under(a / "skills") == {sealed_files.member_name("s1/SKILL.md")}
         assert sealed_files.member_digest(b / "skills" / "s0" / "SKILL.md") is None
 
 
@@ -1198,3 +1200,24 @@ def test_a_member_lookup_finds_its_image_without_scanning_every_seal(
         assert sealed_files.sealed_owner(added) == "p7"
         assert "(added.md)" in str(sealed_files.changed_error(added))
         assert _CountingRoots.scans == 0
+
+
+def test_a_walked_name_matches_its_sealed_member_where_the_platform_folds_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows folds seal keys; the plan's membership check folds walked names the same way."""
+    import ntpath
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.deployable_source_plan import _require_sealed_members
+    from apm_cli.utils import sealed_files
+
+    monkeypatch.setattr(
+        sealed_files.os.path, "normcase", lambda p: ntpath.normcase(p).replace("\\", "/")
+    )
+    skill = tmp_path / "image" / "skills" / "s0"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_bytes(b"x\n")
+    with invocation_scope():
+        sealed_files.seal_image(tmp_path / "image", {}, {"skills/s0/SKILL.md": "0" * 64}, owner="p")
+        _require_sealed_members(skill, [skill / "SKILL.md"])

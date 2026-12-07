@@ -413,7 +413,7 @@ def _require_sealed_members(skill_dir: Path, files: list[Path]) -> None:
     expected = None if registry is None else registry.members_under(skill_dir)
     if expected is None:
         return
-    walked = frozenset(portable_relpaths(files, skill_dir))
+    walked = frozenset(map(registry.member_name, portable_relpaths(files, skill_dir)))
     if walked != expected:
         changed = sorted(walked ^ expected)[0]
         raise registry.changed_error(skill_dir / changed)
