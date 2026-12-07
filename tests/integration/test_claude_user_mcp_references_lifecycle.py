@@ -385,4 +385,5 @@ def test_removing_a_server_keeps_an_entry_with_a_hand_key(
     result = world.run("install", "-g")
 
     output = f"{result.stdout}\n{result.stderr}"
-    assert world.claude_user()["mcpServers"].get("http-key") == kept, output
+    stored = json.loads((world.home / ".claude.json").read_text(encoding="utf-8"))
+    assert stored["mcpServers"].get("http-key") == kept, output
