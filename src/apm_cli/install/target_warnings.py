@@ -6,11 +6,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.remediation import HOOKS_SKIPPED_UNAPPROVED
-from apm_cli.integration.targets import (
-    target_compile_family,
-    target_supports_primitive,
-    target_warns_unsupported_primitives,
-)
+from apm_cli.integration.primitive_carriers import PRIMITIVE_CARRIERS, uncarried_primitives
+from apm_cli.integration.targets import target_warns_unsupported_primitives
 
 if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
@@ -89,8 +86,8 @@ def warn_unsupported_primitives(
     """Warn once per target for profiles that intentionally omit package primitives.
 
     The warning goes through *diagnostics* only; the install summary renders
-    it once. Instructions are not named for a target with a compile family: they
-    reach it through ``apm compile``.
+    it once. Which kinds a target carries is the carry-equivalence rule of
+    ``integration.primitive_carriers``.
     """
     flagged = [target for target in targets if target_warns_unsupported_primitives(target)]
     if not flagged or ctx is None:
@@ -103,27 +100,17 @@ def warn_unsupported_primitives(
     if not limited_targets:
         return
     apm_dir = Path(package_info.install_path) / ".apm"
-    # Each package dir and the target primitives that can carry it: prompts
-    # deploy as commands where a target declares them.
-    primitive_dirs = {
-        "agents": ("agents",),
-        "prompts": ("prompts", "commands"),
-        "instructions": ("instructions",),
-        "hooks": ("hooks",),
-    }
+    shipped = [
+        kind
+        for kind in PRIMITIVE_CARRIERS
+        if (apm_dir / kind).is_dir() and any((apm_dir / kind).iterdir())
+    ]
     for target in limited_targets:
-        found_types = [
-            subdir
-            for subdir, carriers in primitive_dirs.items()
-            if not any(target_supports_primitive(target, carrier) for carrier in carriers)
-            and not (subdir == "instructions" and target_compile_family(target))
-            and (apm_dir / subdir).is_dir()
-            and any((apm_dir / subdir).iterdir())
-        ]
+        found_types = uncarried_primitives(target, shipped)
         if not found_types:
             continue
         package_label = package_name or getattr(package_info, "name", "unknown")
-        types_text = ", ".join(sorted(set(found_types)))
+        types_text = ", ".join(found_types)
         message = (
             f"{target.name} target does not support these primitives; "
             f"{package_label} ({types_text}) will not deploy them"
