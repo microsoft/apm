@@ -505,6 +505,8 @@ class TestThrowawayReachabilityScratch:
         assert fetches, "the attempt must fetch into its stage scratch"
         assert all(set(argv) >= _MAINTENANCE_OFF for argv in fetches), fetches
         assert _trace2_maintenance_children(trace) == []
+        # A discarded attempt leaves no reachability state in the cache.
+        assert not (tmp_path / "cache").exists()
 
     def test_the_persisted_reachability_cache_keeps_git_maintenance(
         self, tmp_path: Path, origin: _Origin, monkeypatch: pytest.MonkeyPatch
