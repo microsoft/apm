@@ -656,6 +656,7 @@ install-deployment-cleanup-target-roots
 install-deployment-skill-bytecode-cache
 install-deployment-cleanup-retains-kept-members
 install-deployment-cached-claude-skill-metadata
+install-deployment-carry-equivalence
 install-deployment-gate-retirement
 install-deployment-codex-agent-link-resolution
 install-deployment-claude-agents-md-routing

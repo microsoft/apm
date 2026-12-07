@@ -3014,6 +3014,17 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A -g local bundle keeps its lock under the home directory instead of APM_HOME.",
     ),
     MutationCase(
+        guard_id="install-deployment-carry-equivalence",
+        rule_id="install-deployment-carry-equivalence",
+        path="src/apm_cli/install/target_warnings.py",
+        old="        found_types = uncarried_primitives(target, shipped)\n",
+        new=(
+            "        found_types = [kind for kind in shipped "
+            "if not target_supports_primitive(target, kind)]\n"
+        ),
+        intent="The unsupported-primitive warning re-derives carriage from declared primitives.",
+    ),
+    MutationCase(
         guard_id="install-deployment-claude-agents-md-routing",
         rule_id="install-deployment-claude-agents-md-routing",
         path="src/apm_cli/integration/instruction_integrator.py",

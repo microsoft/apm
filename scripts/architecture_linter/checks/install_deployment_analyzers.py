@@ -35,6 +35,10 @@ from scripts.architecture_linter.checks.install_bundle_compile_staging import (
 from scripts.architecture_linter.checks.install_bundle_compile_staging import (
     check_bundle_compile_staging,
 )
+from scripts.architecture_linter.checks.install_carry_equivalence import (
+    GUARD_CARRY_EQUIVALENCE,
+    check_carry_equivalence,
+)
 from scripts.architecture_linter.checks.install_checkout_skill_trust import (
     GUARD_KEPT_MEMBERS,
     GUARD_TRUSTED_RECEIPT,
@@ -349,6 +353,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_REANCHOR_RECEIPT_HISTORY,
         "A re-anchored local owner's receipts keep their hash history.",
         check_reanchor_receipt_history,
+    ),
+    _rule(
+        GUARD_CARRY_EQUIVALENCE,
+        "The unsupported-primitive warning reads carry-equivalence from its one owner.",
+        check_carry_equivalence,
     ),
     _rule(
         GUARD_REANCHOR_WRITER_PREDICTION,
