@@ -2,15 +2,13 @@
 
 The parity cell pins the refactor that moved the rule out of the install
 warning: for every registry target and every set of shipped kinds, the owner
-gives exactly what the removed inline expression gave. The guard cell keeps
-the install warning and the harness contract on the owner.
+gives exactly what the removed inline expression gave. The owner guard lives
+in test_primitive_carriers_owner_guard.py.
 """
 
 from __future__ import annotations
 
-import ast
 from itertools import combinations
-from pathlib import Path
 
 import pytest
 
@@ -22,15 +20,6 @@ from apm_cli.integration.targets import (
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-COMPAT-harness-conformance")]
-
-ROOT = Path(__file__).resolve().parents[3]
-OWNER = "apm_cli.integration.primitive_carriers"
-CONSUMERS = (
-    "src/apm_cli/install/target_warnings.py",
-    "tests/lifecycle/harness_contract.py",
-)
-# Modules that read carry-equivalence and must not re-declare it.
-NO_REDERIVATION = (*CONSUMERS, "tests/lifecycle/obligations.py")
 
 _KINDS = ("agents", "prompts", "instructions", "hooks")
 
@@ -68,36 +57,3 @@ def test_the_owner_matches_the_removed_inline_rule(name: str) -> None:
 
 def test_the_owner_covers_every_kind_the_warning_scans() -> None:
     assert tuple(PRIMITIVE_CARRIERS) == _KINDS
-
-
-def _imports(tree: ast.Module) -> set[str]:
-    names = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module:
-            names.add(node.module)
-        elif isinstance(node, ast.Import):
-            names.update(alias.name for alias in node.names)
-    return names
-
-
-def _carrier_literals(tree: ast.Module) -> list[int]:
-    """Lines of a str collection naming both prompts and commands (a carry re-derivation)."""
-    lines = []
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Set, ast.Tuple, ast.List)):
-            values = {e.value for e in node.elts if isinstance(e, ast.Constant)}
-            if {"prompts", "commands"} <= values:
-                lines.append(node.lineno)
-    return lines
-
-
-@pytest.mark.parametrize("path", CONSUMERS)
-def test_consumers_import_the_owner(path: str) -> None:
-    tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
-    assert OWNER in _imports(tree), f"{path} does not import {OWNER}"
-
-
-@pytest.mark.parametrize("path", NO_REDERIVATION)
-def test_no_consumer_re_derives_carry_equivalence(path: str) -> None:
-    tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
-    assert _carrier_literals(tree) == [], f"{path} re-declares a prompts/commands carrier"
