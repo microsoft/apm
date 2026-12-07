@@ -327,4 +327,20 @@ def test_user_install_keeps_a_value_edited_after_an_earlier_install(
 
     result = world.run("install", "-g")
 
-    _assert_kept_and_reported(world, before, f"{result.stdout}\n{result.stderr}")
+    output = f"{result.stdout}\n{result.stderr}"
+    _assert_kept_and_reported(world, before, output)
+    flat = " ".join(output.split())
+    hint = (
+        "Remove the 'http-key' entry from that file and run 'apm install -g' again; "
+        "if the file was synced or backed up, rotate those credentials."
+    )
+    assert hint in flat, output
+    assert "user-edited-5883" not in output and SENTINEL_T not in output, output
+    # The printed hint, executed: remove the entry, then install again.
+    document = world.claude_user()
+    del document["mcpServers"]["http-key"]
+    (world.home / ".claude.json").write_text(json.dumps(document, indent=2) + "\n", "utf-8")
+
+    _ok(world.run("install", "-g"))
+
+    _assert_references(world.claude_user()["mcpServers"])

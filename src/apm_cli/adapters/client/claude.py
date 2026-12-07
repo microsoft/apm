@@ -396,8 +396,6 @@ class ClaudeClientAdapter(CopilotClientAdapter):
 
     def native_conflict_guidance(self, name: str, expected: dict) -> str | None:
         """Explain a preserved entry where apm.yml has references or APM writes a path."""
-        if self._is_user_scope():
-            return None
         from ...core.conflict_detector import object_server_table
 
         servers = object_server_table(self.get_current_config(), self.mcp_servers_key) or {}
@@ -407,6 +405,15 @@ class ClaudeClientAdapter(CopilotClientAdapter):
         expanded = sorted(_expanded_leaves(native, expected))
         if not expanded:
             return None
+        if self._is_user_scope():
+            # Names only: the fields, never a value.
+            fields = [path for path, _text in expanded]
+            return (
+                f"{_holds(fields)} where apm.yml declares environment references, and APM "
+                f"cannot confirm it wrote them. Remove the '{name}' entry from that file and "
+                "run 'apm install -g' again; if the file was synced or backed up, rotate "
+                "those credentials."
+            )
         # APM's own project-root reference renders a package path (#3927): it
         # is neither an apm.yml environment reference nor a credential, and is
         # named verbatim so its ``:-.`` default survives.
