@@ -78,6 +78,7 @@ from apm_cli.models.dependency.host_virtual import (
     repository_owner_from_reference_text,
 )
 from apm_cli.utils.credential_rendering import redact_secrets as _redact_secrets  # noqa: F401
+from apm_cli.utils.git_env_support import drop_git_helper_fence_intent, fence_git_credential_helpers
 from apm_cli.utils.github_host import (
     default_host,
     is_gitlab_hostname,
@@ -1623,6 +1624,8 @@ class AuthResolver:
         AuthResolver._clear_git_auth_env(env)
         from ..utils.git_env import set_non_answering_prompts
 
+        drop_git_helper_fence_intent(env)  # every attempt (the #3185 retry too) re-fences itself
+
         # A 401 fails with "could not read Username": never prompt text as Basic.
         set_non_answering_prompts(env)
         env.update(_GIT_MESSAGE_LOCALE_ENV)
@@ -1631,7 +1634,7 @@ class AuthResolver:
 
             env["GIT_CONFIG_NOSYSTEM"] = "1"
             env["GIT_CONFIG_GLOBAL"] = GitAuthEnvBuilder.isolated_global_config_path()
-            AuthResolver._append_git_config(env, "credential.helper", "")
+            fence_git_credential_helpers(env)
             AuthResolver._append_git_config(env, "http.extraheader", "")
         github_kinds = {"github", "ghe_cloud", "ghes"}
         header_auth = host_kind in {"ado", "gitlab", *github_kinds} or scheme == "github-basic"
@@ -1726,7 +1729,7 @@ class AuthResolver:
                 "GIT_CONFIG_GLOBAL",
                 GitAuthEnvBuilder.isolated_global_config_path(),
             )
-        cls._append_git_config(env, "credential.helper", "")
+        fence_git_credential_helpers(env)
         cls._append_git_config(env, "http.extraheader", "")
         cls._inherit_ambient_github_tls(env)
         return env
@@ -1858,7 +1861,7 @@ class AuthResolver:
         if policy.use_resolved_credentials:
             env = self.git_env_for_context(ctx, base_env=base_env)
             if not ctx.token and ctx.host_info.kind != "ado":
-                self._append_git_config(env, "credential.helper", "")
+                fence_git_credential_helpers(env)
                 self._append_git_config(env, "http.extraheader", "")
         else:
             env = self.build_noninteractive_git_env(
