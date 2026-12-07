@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from apm_cli.core.scope import is_user_scope
+from apm_cli.deps.lfs_hydration import load_locked_lfs_objects
 from apm_cli.install.package_resolution import effective_dependency_selection, is_implicit_local
 from apm_cli.install.phases.lockfile_cache_pins import (
     sync_cache_pin_markers,
@@ -59,10 +60,8 @@ def compute_deployed_hashes(rel_paths, project_root: Path) -> dict:
         from_lockfile_path,
         resolve_copilot_cowork_skills_dir,
     )
-    from apm_cli.utils.content_hash import load_lfs_objects
     from apm_cli.utils.path_security import PathTraversalError
 
-    load_lfs_objects(project_root)
     out: dict = {}
     cowork_root: Path | None = None
     cowork_resolved = False
@@ -386,6 +385,7 @@ class LockfileBuilder:
         }
         authoritative_empty = False
         ghost_count = 0
+        load_locked_lfs_objects(self.ctx.project_root, lockfile.dependencies.values())
         for dep_key in lockfile.dependencies:
             if dep_key in carried_keys:
                 continue

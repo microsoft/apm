@@ -114,7 +114,8 @@ APM's own Git commands never run the Git LFS filter, so catalog fetches and ref
 resolution work in repositories with LFS files. After install verifies a
 package, APM fetches each LFS file's content with `git lfs` from the
 dependency's HTTPS origin and checks it against the pointer's SHA-256 and size.
-Only APM's own credential for that host authenticates the LFS store. When the
+It authenticates with the credential the clone used; a Git credential helper
+is asked for the origin host only, never for a redirect or download host. When the
 content cannot be fetched (no git-lfs, SSH origin, size limit, server error),
 the pointer stays and install warns once per file. `content_hash` counts a
 fetched file as its pointer, so one lockfile verifies with and without git-lfs.

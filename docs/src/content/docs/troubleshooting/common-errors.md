@@ -164,14 +164,17 @@ See also: [Install failures](../install-failures/), [Lockfile specification](../
 
 The dependency tracks `<path>` with Git LFS and APM could not fetch its content,
 so the file was installed as its small pointer file. APM fetches LFS content only
-when `git lfs` is installed, from the dependency's own HTTPS origin, with APM's
-own credential for that host (`GITHUB_APM_PAT`, `GITLAB_APM_PAT`, `ADO_APM_PAT`
-or the host's token); a credential helper alone does not unlock the LFS store.
-SSH origins, objects over APM's size limit and unreachable or throttled LFS
-servers also keep the pointer. The reason is shown in parentheses.
+when `git lfs` is installed, and only from the dependency's own HTTPS origin.
+It authenticates with the credential the clone used: APM's token for the host,
+or your Git credential helper, which is asked for that host only (never for a
+redirect or download host). SSH origins, objects over APM's size limit and
+unreachable or throttled LFS servers keep the pointer. The reason is shown in
+parentheses.
 
 Fix the cause, then run `apm install` again. The lockfile hash is the same either
-way, so `--frozen` and `apm audit --ci` keep passing.
+way, so `--frozen` and `apm audit --ci` keep passing. On a machine that fetched
+the content, a deployed file whose bytes equal a fetched LFS object is hashed as
+that object's pointer; any other bytes at that path are reported as drift.
 
 ### `Install blocked by org policy -- see violations above`
 

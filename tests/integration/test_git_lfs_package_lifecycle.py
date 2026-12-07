@@ -19,6 +19,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,6 +56,7 @@ _CONTENT = bytes(range(256)) * 37
 _OID = hashlib.sha256(_CONTENT).hexdigest()
 _USER = "x-access-token"
 _PASSWORD = "fixture-lfs-password"
+_ORIGIN_HOST = [""]  # the origin's host:port, as the credential helper sees it
 _LFS_FILTER = (
     ("filter.lfs.clean", "git-lfs clean -- %f"),
     ("filter.lfs.smudge", "git-lfs smudge -- %f"),
@@ -76,6 +78,7 @@ class _Outcome:
     other: tuple[LfsObservation, ...]
     deployed: tuple[bytes, ...]
     then: object = None
+    helper_hosts: tuple[str, ...] = ()
 
     @property
     def output(self) -> str:
@@ -97,6 +100,7 @@ def _run(
     redirect_to_other: bool = False,
     private: bool = False,
     lfs_private: bool = False,
+    other_private: bool = False,
     then: Callable[..., object] | None = None,
 ) -> _Outcome:
     if (
@@ -137,12 +141,33 @@ def _run(
         origin_state.expected_authorization = basic_authorization(_USER, _PASSWORD)
     if lfs_private:
         origin_state.private_prefixes += ("acme/agent-resources.git/info/lfs",)
+    if other_private:
+        other_state.private_prefixes = ("acme/",)
+        other_state.expected_authorization = basic_authorization(_USER, _PASSWORD)
     root = isolated.repository_root
+    helper_log = isolated.root / "helper-hosts.log"
+    helper = isolated.root / "helper.py"
+    # Logs the host it is asked for (path baked in) and answers with the sentinel.
+    helper.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "if sys.argv[-1] == 'get':\n"
+        "    host = next((l[5:].strip() for l in sys.stdin if l.startswith('host=')), '')\n"
+        f"    open({str(helper_log)!r}, 'a').write(host + '\\n')\n"
+        f"    print('username={_USER}')\n"
+        f"    print('password={_PASSWORD}')\n",
+        encoding="ascii",
+        newline="\n",
+    )
+    helper.chmod(0o755)
     with (
         lfs_git_server(root, origin_state, certfile=certificate, keyfile=key) as origin,
-        lfs_git_server(root, other_state, certfile=certificate, keyfile=key) as other,
+        lfs_git_server(
+            root, other_state, certfile=certificate, keyfile=key, host="localhost"
+        ) as other,
     ):
         remote_url = f"{origin.base_url}/acme/agent-resources.git"
+        _ORIGIN_HOST[0] = origin.base_url.removeprefix("https://")
         if href_to_other:
             origin_state.href_base = other.base_url
         if redirect_to_other:
@@ -183,13 +208,17 @@ def _run(
             for name, value in _LFS_FILTER:
                 _git(git, env, "config", "--file", str(config), name, value)
             if private:
-                helper = isolated.root / "helper.sh"
-                helper.write_text(
-                    f"#!/bin/sh\necho username={_USER}\necho password={_PASSWORD}\n",
-                    encoding="ascii",
+                _git(git, env, "config", "--file", str(config), "credential.helper", "")
+                _git(
+                    git,
+                    env,
+                    "config",
+                    "--file",
+                    str(config),
+                    "--add",
+                    "credential.helper",
+                    f"!{helper.as_posix()}",
                 )
-                helper.chmod(0o755)
-                _git(git, env, "config", "--file", str(config), "credential.helper", str(helper))
         (isolated.work_root / "apm.yml").write_text(
             "name: consumer\nversion: 0.0.1\ntargets: [copilot]\n", encoding="utf-8"
         )
@@ -217,6 +246,7 @@ def _run(
         tuple(other_state.observations),
         deployed,
         after,
+        tuple(helper_log.read_text().split()) if helper_log.exists() else (),
     )
 
 
@@ -250,35 +280,40 @@ def test_lfs_content_is_hydrated_from_the_origin(tmp_path: Path, apm_binary_path
     assert not outcome.other
 
 
-def test_private_repo_credentials_never_reach_the_lfs_download_host(
+def test_bc1_helper_only_lfs_store_is_hydrated_through_the_scoped_helper(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """L2: with the user's helper opening the repository, the download href on
-    another host gets no Authorization, and neither does the LFS batch."""
-    outcome = _run(tmp_path, apm_binary_path, private=True, href_to_other=True)
+    """BC1: an origin only the user's helper opens hydrates; the helper sees only it."""
+    outcome = _run(tmp_path, apm_binary_path, private=True, lfs_private=True)
 
     _assert_installed(outcome)
     assert all(data == _CONTENT for data in outcome.deployed)
-    assert any(o.authorization for o in outcome.origin), "the helper opened the repository"
-    assert not any(o.authorization for o in _batch_posts(outcome.origin))
+    assert any(o.authorization for o in _batch_posts(outcome.origin))
+    assert outcome.helper_hosts and set(outcome.helper_hosts) == {_ORIGIN_HOST[0]}
+
+
+def test_bc3_download_href_on_another_host_gets_no_credential(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """BC3/B-4: no helper query and no APM Authorization for the href host."""
+    outcome = _run(tmp_path, apm_binary_path, private=True, lfs_private=True, href_to_other=True)
+
+    _assert_installed(outcome)
+    assert all(data == _CONTENT for data in outcome.deployed)
     assert outcome.other and not any(o.authorization for o in outcome.other)
+    assert set(outcome.helper_hosts) == {_ORIGIN_HOST[0]}
 
 
-def test_helper_only_lfs_store_keeps_the_pointer(tmp_path: Path, apm_binary_path: Path) -> None:
-    """L9: an LFS store only a native helper can open is not hydrated (documented)."""
-    outcome = _run(tmp_path, apm_binary_path, private=True, lfs_private=True)
-
-    _assert_pointer_kept(outcome, "could not be fetched")
-    assert not any(o.authorization for o in _batch_posts(outcome.origin))
-
-
-def test_lfsconfig_cannot_move_the_lfs_endpoint(tmp_path: Path, apm_binary_path: Path) -> None:
-    """L1: a repository .lfsconfig naming another host gets zero requests."""
-    outcome = _run(tmp_path, apm_binary_path, lfsconfig_to_other=True)
+def test_bc5_lfsconfig_cannot_move_the_lfs_endpoint(tmp_path: Path, apm_binary_path: Path) -> None:
+    """BC5/L1: a .lfsconfig naming another host gets zero requests and no helper query."""
+    outcome = _run(
+        tmp_path, apm_binary_path, lfsconfig_to_other=True, private=True, lfs_private=True
+    )
 
     _assert_installed(outcome)
     assert all(data == _CONTENT for data in outcome.deployed)
     assert outcome.other == ()
+    assert set(outcome.helper_hosts) == {_ORIGIN_HOST[0]}
 
 
 def test_throttled_lfs_endpoint_keeps_the_pointer(tmp_path: Path, apm_binary_path: Path) -> None:
@@ -289,8 +324,8 @@ def test_throttled_lfs_endpoint_keeps_the_pointer(tmp_path: Path, apm_binary_pat
     assert not any(o.authorization for o in outcome.origin)
 
 
-def test_off_origin_redirect_carries_no_credential(tmp_path: Path, apm_binary_path: Path) -> None:
-    """L3: a 302 from the LFS endpoint to another host carries no credential."""
+def test_bc2_off_origin_redirect_gets_no_credential(tmp_path: Path, apm_binary_path: Path) -> None:
+    """BC2/L3: a 302 from the LFS API to another host: no Authorization, no helper query."""
     outcome = _run(
         tmp_path,
         apm_binary_path,
@@ -298,11 +333,12 @@ def test_off_origin_redirect_carries_no_credential(tmp_path: Path, apm_binary_pa
         redirect_to_other=True,
         private=True,
         lfs_private=True,
+        other_private=True,
     )
 
     _assert_pointer_kept(outcome, "could not be fetched")
     assert not any(o.authorization for o in outcome.other)
-    assert not any(o.authorization for o in _batch_posts(outcome.origin))
+    assert set(outcome.helper_hosts) <= {_ORIGIN_HOST[0]}
 
 
 def test_missing_lfs_object_keeps_the_pointer(tmp_path: Path, apm_binary_path: Path) -> None:

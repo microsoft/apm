@@ -57,15 +57,26 @@ def canonical_lfs_pointer(oid: str, size: int) -> bytes:
     )
 
 
+_LFS_SIDECAR_MAX_BYTES = 1024 * 1024
+
+
 def read_lfs_sidecar(package_path: Path) -> dict[str, tuple[str, int]]:
     """Package-relative path -> ``(oid, size)`` from a package's LFS sidecar.
 
     The sidecar lives in user-writable ``apm_modules``, so it only names paths
     to check: a path is hashed in pointer form solely when its bytes have
-    exactly that sha256 and size (:func:`lfs_canonical_bytes`).
+    exactly that sha256 and size (:func:`lfs_canonical_bytes`). It is read
+    no-follow and bounded; a link, a non-regular or oversized file reads as
+    empty, so every file hashes raw.
     """
+    from apm_cli.utils.path_security import open_regular_file
+
     try:
-        data = json.loads((package_path / LFS_SIDECAR).read_text(encoding="utf-8"))
+        with open_regular_file(package_path / LFS_SIDECAR) as handle:
+            raw = handle.read(_LFS_SIDECAR_MAX_BYTES + 1)
+        if len(raw) > _LFS_SIDECAR_MAX_BYTES:
+            return {}
+        data = json.loads(raw.decode("utf-8"))
     except (OSError, TypeError, ValueError):
         return {}
     entries: dict[str, tuple[str, int]] = {}
@@ -97,19 +108,24 @@ def register_lfs_objects(objects: dict[str, int]) -> None:
     _LFS_OBJECTS.update(objects)
 
 
-def load_lfs_objects(deploy_root: Path) -> None:
-    """Register the LFS objects every package under *deploy_root*'s modules lists.
+def load_lfs_objects(install_roots) -> None:
+    """Register the LFS objects the sidecars at these package install roots list.
 
-    Called where deployed-file digests are recorded or verified; a forged
-    sidecar entry can only move a file whose bytes carry that very oid to its
+    One no-follow open per root, each root at most once per invocation: a
+    project without LFS content costs one failed open per dependency and no
+    read. Called where deployed-file digests are recorded or verified; a
+    forged entry can only move a file whose bytes carry that very oid to its
     pointer form, which then mismatches the lock, so it never hides an edit.
     """
-    for modules_root in (deploy_root / "apm_modules", deploy_root / ".apm" / "apm_modules"):
-        if not isinstance(modules_root, Path) or not modules_root.is_dir():
-            continue
-        for sidecar in modules_root.rglob(LFS_SIDECAR):
-            if sidecar.is_file() and not sidecar.is_symlink():
-                register_lfs_objects(dict(read_lfs_sidecar(sidecar.parent).values()))
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    loaded = invocation_memo("lfs-sidecars")
+    for root in install_roots:
+        if loaded is not None:
+            if root in loaded:
+                continue
+            loaded[root] = True
+        register_lfs_objects(dict(read_lfs_sidecar(root).values()))
 
 
 def lfs_canonical_bytes(payload: bytes, entry: tuple[str, int] | None) -> bytes:

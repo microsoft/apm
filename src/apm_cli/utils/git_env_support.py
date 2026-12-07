@@ -11,7 +11,7 @@ import re
 import stat
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
 from urllib.parse import urlsplit
@@ -136,6 +136,63 @@ def _ends_in_helper_reset(entries: Sequence[GitConfigEntry]) -> bool:
     """Git order: whether the command-scope helper list ends with an empty reset."""
     values = [e.value for e in entries if e.scope == "command" and _is_credential_helper_key(e.key)]
     return bool(values) and not values[-1].strip()
+
+
+def git_helpers_fenced(env: Mapping[str, str]) -> bool:
+    """Whether APM fenced native credential helpers for this env (marker or managed header)."""
+    return (
+        env.get(_HELPER_FENCE_INTENT_ENV) == "1"
+        or env.get("APM_GIT_MANAGED_AUTH_INTENT") == "1"
+        or any(
+            _is_http_extraheader_key(env.get(f"GIT_CONFIG_KEY_{index}", ""))
+            and env.get(f"GIT_CONFIG_VALUE_{index}", "").lower().startswith("authorization:")
+            for index in range(_config_count(env))
+        )
+    )
+
+
+def origin_credential_helpers(env: Mapping[str, str], origin: str) -> list[str]:
+    """The helpers Git would run for *origin* under *env*'s flattened config.
+
+    Git order with last-reset-wins: an empty value clears the list. Only
+    ``credential.helper`` and ``credential.<url>.helper`` whose scheme, host
+    and port equal *origin*'s and whose path prefixes it count; wildcard and
+    parent-domain patterns are ignored. Empty when APM fenced the env (#5828).
+    """
+    if git_helpers_fenced(env) or env.get("GIT_CONFIG_PARAMETERS"):
+        return []
+    target = urlsplit(origin)
+    active: list[str] = []
+    for index in range(_config_count(env)):
+        key = env.get(f"GIT_CONFIG_KEY_{index}", "")
+        if not _is_credential_helper_key(key):
+            continue
+        scope = (
+            key[len("credential.") : -len(".helper")] if key.lower() != "credential.helper" else ""
+        )
+        if scope and not _same_credential_origin(scope, target):
+            continue
+        value = env.get(f"GIT_CONFIG_VALUE_{index}", "")
+        active = [*active, value] if value.strip() else []
+    return active
+
+
+def _config_count(env: Mapping[str, str]) -> int:
+    try:
+        return max(0, int(env.get("GIT_CONFIG_COUNT", "0") or "0"))
+    except ValueError:
+        return 0
+
+
+def _same_credential_origin(scope: str, target) -> bool:
+    parts = urlsplit(scope)
+    if "*" in scope or not parts.hostname or parts.scheme.lower() != target.scheme.lower():
+        return False
+    if parts.hostname.lower() != (target.hostname or "").lower() or parts.port != target.port:
+        return False
+    prefix = parts.path.strip("/")
+    path = target.path.strip("/")
+    return not prefix or path == prefix or path.startswith(prefix + "/")
 
 
 def drop_git_helper_fence_intent(env: dict[str, str]) -> None:

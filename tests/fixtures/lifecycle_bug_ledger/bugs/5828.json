@@ -12,17 +12,22 @@
   ],
   "regression_tests": [
     "tests/integration/test_git_lfs_package_lifecycle.py::test_lfs_content_is_hydrated_from_the_origin",
-    "tests/integration/test_git_lfs_package_lifecycle.py::test_private_repo_credentials_never_reach_the_lfs_download_host",
-    "tests/integration/test_git_lfs_package_lifecycle.py::test_helper_only_lfs_store_keeps_the_pointer",
-    "tests/integration/test_git_lfs_package_lifecycle.py::test_lfsconfig_cannot_move_the_lfs_endpoint",
+    "tests/integration/test_git_lfs_package_lifecycle.py::test_bc3_download_href_on_another_host_gets_no_credential",
+    "tests/integration/test_git_lfs_package_lifecycle.py::test_bc1_helper_only_lfs_store_is_hydrated_through_the_scoped_helper",
+    "tests/integration/test_git_lfs_package_lifecycle.py::test_bc5_lfsconfig_cannot_move_the_lfs_endpoint",
     "tests/integration/test_git_lfs_package_lifecycle.py::test_throttled_lfs_endpoint_keeps_the_pointer",
-    "tests/integration/test_git_lfs_package_lifecycle.py::test_off_origin_redirect_carries_no_credential",
+    "tests/integration/test_git_lfs_package_lifecycle.py::test_bc2_off_origin_redirect_gets_no_credential",
     "tests/integration/test_git_lfs_package_lifecycle.py::test_missing_lfs_object_keeps_the_pointer",
     "tests/integration/test_git_lfs_package_lifecycle.py::test_over_limit_object_is_never_requested",
     "tests/integration/test_git_lfs_package_lifecycle.py::test_the_same_lock_verifies_with_and_without_lfs_content",
     "tests/integration/test_git_lfs_package_lifecycle.py::test_forged_lfs_sidecar_fails_audit",
     "tests/integration/test_git_lfs_checkout_pin.py::test_clone_and_checkout_write_pointers_without_running_the_lfs_filter",
     "tests/unit/utils/test_content_hash_lfs.py::test_hydrated_and_pointer_packages_hash_the_same",
-    "tests/unit/utils/test_content_hash_lfs.py::test_forged_sidecar_entry_hashes_the_raw_bytes"
+    "tests/unit/utils/test_content_hash_lfs.py::test_forged_sidecar_entry_hashes_the_raw_bytes",
+    "tests/integration/test_lfs_helper_readmission.py::test_bc4_policy_fenced_attempt_readmits_no_helper",
+    "tests/integration/test_lfs_helper_readmission.py::test_user_helper_answers_the_origin_only",
+    "tests/unit/utils/test_content_hash_lfs.py::test_sidecar_loading_is_o_deps_and_once_per_invocation",
+    "tests/unit/utils/test_content_hash_lfs.py::test_unsafe_sidecar_reads_as_empty",
+    "tests/unit/utils/test_content_hash_lfs.py::test_registered_objects_last_one_invocation"
   ]
 }

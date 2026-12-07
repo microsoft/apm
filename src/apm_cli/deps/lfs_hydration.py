@@ -206,23 +206,35 @@ def _lfs_endpoint(origin: str) -> str:
     return f"{base if base.endswith('.git') else base + '.git'}/info/lfs"
 
 
-def _lfs_fetch_argv(source_repo: Path, origin: str, storage: Path, include: str) -> list[str]:
-    """``git lfs fetch`` for *origin*, its endpoint pinned and native helpers fenced."""
-    from apm_cli.utils.git_env import get_git_executable, git_no_hooks_args
+def _lfs_fetch_argv(
+    source_repo: Path, origin: str, storage: Path, include: str, helpers: list[str]
+) -> list[str]:
+    """``git lfs fetch`` for *origin*: endpoint pinned, helpers re-admitted for the origin only.
 
-    pins = {
-        # Native helpers would answer any host git-lfs is redirected to: only
-        # APM's own credential, scoped to the endpoint, may authenticate.
-        "credential.helper": "",
-        "lfs.url": _lfs_endpoint(origin),
-        "lfs.storage": str(storage),
-        "lfs.standalonetransferagent": "",
-        "lfs.fetchrecentalways": "false",
-        "lfs.fetchrecentrefsdays": "0",
-        "lfs.fetchrecentcommitsdays": "0",
-    }
+    The one place that decides which native helpers git-lfs may ask. Every
+    unscoped helper is fenced first (one would answer any host git-lfs is
+    redirected or sent to); *helpers*, the user's helpers Git would run for the
+    origin, come back only as ``credential.<scheme>://<host[:port]>.helper``,
+    so no other host can ever get a credential from them.
+    """
+    from apm_cli.utils.git_env import _NO_REDIRECTS, get_git_executable, git_no_hooks_args
+
+    parts = urlsplit(origin)
+    host = f"[{parts.hostname}]" if ":" in (parts.hostname or "") else parts.hostname
+    scope = f"{parts.scheme}://{host}{f':{parts.port}' if parts.port else ''}"
+    pins = [
+        ("credential.helper", ""),
+        *((f"credential.{scope}.helper", helper) for helper in helpers),
+        _NO_REDIRECTS,
+        ("lfs.url", _lfs_endpoint(origin)),
+        ("lfs.storage", str(storage)),
+        ("lfs.standalonetransferagent", ""),
+        ("lfs.fetchrecentalways", "false"),
+        ("lfs.fetchrecentrefsdays", "0"),
+        ("lfs.fetchrecentcommitsdays", "0"),
+    ]
     argv = [get_git_executable(), *git_no_hooks_args(), "-C", str(source_repo)]
-    for key, value in pins.items():
+    for key, value in pins:
         argv += ["-c", f"{key}={value}"]
     return [*argv, "lfs", "fetch", f"--include={include}", "--exclude=", "--", origin, "HEAD"]
 
@@ -240,9 +252,19 @@ def _fetch_objects(
     from apm_cli.models.dependency.host_virtual import dependency_repository_owner
     from apm_cli.utils.git_credential_origin import run_moved_once
     from apm_cli.utils.git_env import git_network_env
+    from apm_cli.utils.git_env_support import origin_credential_helpers
 
     prefix = f"{subdir.strip('/')}/" if subdir.strip("/") else ""
     include = ",".join(f"{prefix}{pointer.path}" for pointer in candidates)
+
+    host = dep_ref.host or urlsplit(origin).hostname or ""
+    resolver = downloader.auth_resolver
+    anonymous_first = resolver.uses_public_github_anonymous_first(
+        host, port=dep_ref.port, host_type=dep_ref.host_type
+    )
+    # Only the user-helper policy the clone used may re-admit native helpers:
+    # never an anonymous-first (throttle) attempt, a token, or Azure DevOps.
+    user_helper_policy = not anonymous_first and not dep_ref.is_azure_devops()
 
     def attempt(token: str | None, env: dict[str, str]) -> None:
         from .git_auth_env import GitAuthEnvBuilder
@@ -257,9 +279,12 @@ def _fetch_objects(
             return git_network_env(_lfs_endpoint(url), attempt_env)
 
         def run(url: str) -> subprocess.CompletedProcess[bytes]:
+            prepared = child_env(url)
+            allowed = user_helper_policy and not token
+            helpers = origin_credential_helpers(prepared, url) if allowed else []
             return subprocess.run(
-                _lfs_fetch_argv(source_repo, url, storage, include),
-                env=child_env(url),
+                _lfs_fetch_argv(source_repo, url, storage, include, helpers),
+                env=prepared,
                 capture_output=True,
                 stdin=subprocess.DEVNULL,
                 timeout=_FETCH_TIMEOUT_SECONDS,
@@ -268,12 +293,8 @@ def _fetch_objects(
 
         run_moved_once(run, origin, child_env, timeout=_FETCH_TIMEOUT_SECONDS)
 
-    host = dep_ref.host or urlsplit(origin).hostname or ""
-    resolver = downloader.auth_resolver
     try:
-        if resolver.uses_public_github_anonymous_first(
-            host, port=dep_ref.port, host_type=dep_ref.host_type
-        ):
+        if anonymous_first:
             resolver.try_with_fallback(
                 host,
                 attempt,
@@ -331,3 +352,41 @@ def _report(
             from apm_cli.utils.console import _rich_warning
 
             _rich_warning(f"{package}: {message}", symbol="warning")
+
+
+def lfs_install_roots(deploy_root: Path, dependencies) -> list[Path]:
+    """Each locked dependency's install root, where its LFS sidecar would be.
+
+    *dependencies* holds lock rows (``LockedDependency`` or their dicts).
+    """
+    modules = next(
+        (
+            m
+            for m in (deploy_root / "apm_modules", deploy_root / ".apm" / "apm_modules")
+            if m.is_dir()
+        ),
+        None,
+    )
+    if modules is None:
+        return []
+    roots = (_install_root(modules, dependency) for dependency in dependencies)
+    return [root for root in roots if root is not None]
+
+
+def _install_root(modules: Path, dependency: Any) -> Path | None:
+    from .lockfile import LockedDependency
+
+    try:
+        locked = (
+            LockedDependency.from_dict(dependency) if isinstance(dependency, dict) else dependency
+        )
+        return locked.to_dependency_ref().get_install_path(modules)
+    except (AttributeError, KeyError, TypeError, ValueError):  # no sidecar to read
+        return None
+
+
+def load_locked_lfs_objects(deploy_root: Path, dependencies) -> None:
+    """Register every locked dependency's hydrated LFS objects (O(deps), once per invocation)."""
+    from apm_cli.utils.content_hash import load_lfs_objects
+
+    load_lfs_objects(lfs_install_roots(deploy_root, dependencies))

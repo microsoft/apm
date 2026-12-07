@@ -146,7 +146,12 @@ class _Handler(SimpleHTTPRequestHandler):
 
 @contextlib.contextmanager
 def lfs_git_server(
-    root: Path, state: LfsServerState, *, certfile: Path, keyfile: Path
+    root: Path,
+    state: LfsServerState,
+    *,
+    certfile: Path,
+    keyfile: Path,
+    host: str = "127.0.0.1",
 ) -> Iterator[_Server]:
     """Serve *root* over loopback HTTPS with the LFS batch API until exit."""
     handler = functools.partial(_Handler, directory=str(root))
@@ -156,7 +161,7 @@ def lfs_git_server(
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(certfile=certfile, keyfile=keyfile)
         server.socket = context.wrap_socket(server.socket, server_side=True)
-    server.base_url = f"https://127.0.0.1:{server.server_port}"
+    server.base_url = f"https://{host}:{server.server_port}"
     thread = threading.Thread(target=server.serve_forever, name="local-lfs", daemon=True)
     thread.start()
     try:
