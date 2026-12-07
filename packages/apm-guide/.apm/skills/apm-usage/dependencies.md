@@ -246,7 +246,7 @@ and records each copy under `carried_licenses` in `apm.lock.yaml`. Whole-repo
 skills below the root get the root licence the same way. Uninstall removes the
 copies; `apm audit` flags missing or edited ones.
 
-Git [skill collections](../../../../../docs/src/content/docs/reference/package-types.md)
+Git [skill collections](https://microsoft.github.io/apm/reference/package-types/)
 with `skills/<name>/SKILL.md` support `skills: [name]` without root `apm.yml` or `SKILL.md`.
 
 `skills: ["*"]` installs every skill the package ships, including skills added
@@ -496,7 +496,7 @@ marketplace dependencies when downloaded source has no package manifest. Keep
 the consumer declaration in the object form above; catalog server fields do not
 belong in `dependencies.apm`. APM ignores unrelated catalog dependency fields
 and rejects the package if any declared server is invalid. See
-[Catalog-only marketplace packages](../../../../../docs/src/content/docs/reference/package-types.md#catalog-only-marketplace-package).
+[Catalog-only marketplace packages](https://microsoft.github.io/apm/reference/package-types/#catalog-only-marketplace-package).
 
 If the marketplace plugin entry declares `registry`, APM creates a
 registry-sourced dependency instead of Git coordinates. Enable registry support
@@ -516,7 +516,7 @@ registry intent fails closed and never falls back to Git.
 ## Registry-sourced APM dependencies (experimental)
 
 Behind `apm experimental enable registries`. Registry deps resolve over the
-REST [Registry HTTP API](../../../../../docs/src/content/docs/reference/registry-http-api.md)
+REST [Registry HTTP API](https://microsoft.github.io/apm/reference/registry-http-api/)
 alongside the Git resolver -- declare registries in `apm.yml` (or in
 `~/.apm/config.json`) and reference them from `dependencies.apm`. See
 `authentication.md` (Registry tokens) for the required user-owned URL
@@ -726,7 +726,7 @@ use different `alias:` values, the shallowest declaration wins with a warning.
 
 ## MCP dependency formats
 
-See also: [MCP Servers guide](../../../../../docs/src/content/docs/consumer/install-mcp-servers.md) for the CLI-first `apm install --mcp` workflow.
+See also: [MCP Servers guide](https://microsoft.github.io/apm/consumer/install-mcp-servers/) for the CLI-first `apm install --mcp` workflow.
 
 ```yaml
 dependencies:
@@ -853,11 +853,11 @@ provenance; this compatibility is not upstream registry schema certification.
 Follow [Repairing existing credentials](https://microsoft.github.io/apm/consumer/install-mcp-servers/#repairing-existing-credentials)
 to replace previously written credentials without losing custom fields.
 See the [MCP
-Servers guide](../../../../../docs/src/content/docs/consumer/install-mcp-servers.md#token-injection-github-mcp-server)
+Servers guide](https://microsoft.github.io/apm/consumer/install-mcp-servers/#token-injection-github-mcp-server)
 for token selection details.
 
 OpenCode requires referenced variables in its launch environment. See the
-[variable reference rules](../../../../../docs/src/content/docs/reference/manifest-schema.md#424-variable-references-in-headers-and-env)
+[variable reference rules](https://microsoft.github.io/apm/reference/manifest-schema/#424-variable-references-in-headers-and-env)
 for supported fields and literal-value handling.
 
 For OpenCode, top-level `enabled` passes the supplied value and JSON type
