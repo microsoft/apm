@@ -38,19 +38,17 @@ def invocation_scope() -> Iterator[None]:
     survives the scopes.
     """
     global _memos, _depth, _overlapped, _generation
-    import sys
+    from apm_cli.utils.sealed_probe import loaded_sealed_files
 
-    sealed_files = sys.modules.get("apm_cli.utils.sealed_files")  # loaded only by install
-    content_hash = sys.modules.get("apm_cli.utils.content_hash")
+    registry = loaded_sealed_files()
     with _lock:
         _generation += 1
         _depth += 1
         if _depth == 1:
             _memos, _overlapped = {}, False
-            if sealed_files is not None:
-                sealed_files.reset()
-            if content_hash is not None:  # hydrated LFS objects are per command (#5828)
-                content_hash.reset_lfs_objects()
+            if registry is not None:
+                registry.reset()
+            _reset_lfs_objects()
         else:
             _memos, _overlapped = None, True
     if _overlapped:
@@ -63,13 +61,24 @@ def invocation_scope() -> Iterator[None]:
             _depth -= 1
             if _depth == 0:
                 _memos, _overlapped = None, False
-                sealed_files = sys.modules.get("apm_cli.utils.sealed_files")
-                if sealed_files is not None:  # install loaded it during the command
-                    sealed_files.reset()
-                content_hash = sys.modules.get("apm_cli.utils.content_hash")
-                if content_hash is not None:
-                    content_hash.reset_lfs_objects()
+                registry = loaded_sealed_files()  # install may have loaded it meanwhile
+                if registry is not None:
+                    registry.reset()
+                _reset_lfs_objects()
         release_held()
+
+
+def _reset_lfs_objects() -> None:
+    """Forget hydrated LFS objects per command (#5828), never importing content_hash.
+
+    Like ``sealed_probe``: a copy another thread is still importing has
+    registered nothing yet, so it is skipped rather than half-read.
+    """
+    module = sys.modules.get("apm_cli.utils.content_hash")
+    if module is not None and not getattr(
+        getattr(module, "__spec__", None), "_initializing", False
+    ):
+        module.reset_lfs_objects()
 
 
 def invocation_active() -> bool:

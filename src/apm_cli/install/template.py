@@ -163,6 +163,28 @@ def preflight_agent_plugin_materializations(
             continue
 
 
+def dependency_deployment_plan(
+    ctx: InstallContext, source: DependencySource, materialization: Materialization
+) -> PackageDeploymentPlan:
+    """One dependency's authorized deployment plan for this run (preflight and replay)."""
+    selection = effective_dependency_selection(source.dep_ref, ctx)
+    return prepare_package_deployment(
+        materialization.package_info,
+        ctx.project_root,
+        targets=ctx.targets,
+        diagnostics=ctx.diagnostics,
+        package_name=materialization.dep_key,
+        logger=ctx.logger,
+        scope=ctx.scope,
+        skill_subset=selection.skill_subset,
+        skill_pairing=selection.skill_pairing,
+        dep_target_subset=selection.target_subset,
+        ctx=ctx,
+        allow_executables=effective_allow_map(ctx),
+        trust_bin=ctx.trust_bin,
+    )
+
+
 def preflight_skill_materializations(
     ctx: InstallContext,
     prepared: list[tuple[DependencySource, Materialization]],
@@ -207,21 +229,7 @@ def preflight_skill_materializations(
         except AgentPluginTargetExcludedError:
             continue
         selection = effective_dependency_selection(source.dep_ref, ctx)
-        plan = prepare_package_deployment(
-            materialization.package_info,
-            ctx.project_root,
-            targets=ctx.targets,
-            diagnostics=ctx.diagnostics,
-            package_name=materialization.dep_key,
-            logger=ctx.logger,
-            scope=ctx.scope,
-            skill_subset=selection.skill_subset,
-            skill_pairing=selection.skill_pairing,
-            dep_target_subset=selection.target_subset,
-            ctx=ctx,
-            allow_executables=effective_allow_map(ctx),
-            trust_bin=ctx.trust_bin,
-        )
+        plan = dependency_deployment_plan(ctx, source, materialization)
         plans[materialization.dep_key] = plan
         check(materialization.package_info, plan, selection.skill_pairing)
 

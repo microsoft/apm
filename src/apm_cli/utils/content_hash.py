@@ -251,6 +251,92 @@ def package_payload_paths(package_path: Path) -> frozenset[str]:
     return frozenset(path.as_posix() for path in _package_files(package_path))
 
 
+@dataclass(frozen=True)
+class PackageScan:
+    """One walk of a package tree: every view the local-plugin verifier needs (#5838).
+
+    ``payload`` and ``file_digests`` follow :func:`package_payload_paths`
+    (links and special files skipped, ``.git``/``__pycache__`` and the root pin
+    left out); each payload file is read once and ``file_digests`` holds the
+    SHA-256 of exactly those bytes. ``regular`` maps every entry to its path
+    when the tree holds only regular, singly-linked files, and is ``None`` on
+    any link, junction, special or hard-linked file (``strict`` scans only).
+    """
+
+    payload: frozenset[str]
+    file_digests: dict[str, str]
+    regular: dict[str, Path] | None
+    kept: dict[str, bytes]
+
+    def digests(self, *, exclude: Collection[str] = (), legacy: bool = True) -> PackageDigests:
+        """The package digests of the payload minus *exclude*, from the bytes already read."""
+        legacy_hasher = hashlib.sha256() if legacy else None
+        framed_hasher = hashlib.sha256()
+        for rel in sorted(self.payload):
+            if rel in exclude:
+                continue
+            if legacy_hasher is not None:
+                legacy_hasher.update(rel.encode("utf-8"))
+                legacy_hasher.update(self.kept[rel])
+            framed_hasher.update(
+                rel.encode("utf-8") + b"\0" + bytes.fromhex(self.file_digests[rel])
+            )
+        return PackageDigests(
+            f"sha256:{legacy_hasher.hexdigest()}" if legacy_hasher else "",
+            f"sha256:{framed_hasher.hexdigest()}",
+        )
+
+
+def scan_package_tree(root: Path, *, strict: bool = False) -> PackageScan:
+    """Walk *root* once, without following links, and read each payload file once."""
+    entries: list[tuple[str, tuple[str, ...], str, os.stat_result]] = []
+    refused = False
+    pending: list[tuple[str, tuple[str, ...]]] = [(os.fspath(root), ())]
+    while pending:
+        directory, parts = pending.pop()
+        try:
+            children = list(os.scandir(directory))
+        except OSError:
+            refused = True
+            continue
+        for child in children:
+            info = child.stat(follow_symlinks=False)
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 0:
+                info = os.lstat(child.path)  # Windows scandir leaves st_nlink at 0
+            rel_parts = (*parts, child.name)
+            if stat.S_ISDIR(info.st_mode) and not getattr(info, "st_reparse_tag", 0):
+                if strict or child.name not in _EXCLUDED_DIRS:  # the payload never covers them
+                    pending.append((child.path, rel_parts))
+                continue
+            entries.append(("/".join(rel_parts), rel_parts, child.path, info))
+    regular: dict[str, Path] | None = None
+    if strict and not refused:
+        regular = {}
+        for rel, _parts, path, info in entries:
+            if getattr(info, "st_reparse_tag", 0) or not (
+                stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+            ):
+                regular = None
+                break
+            regular[rel] = Path(path)
+    payload = {
+        rel: path
+        for rel, rel_parts, path, info in entries
+        if stat.S_ISREG(info.st_mode)
+        and not getattr(info, "st_reparse_tag", 0)
+        and not any(part in _EXCLUDED_DIRS for part in rel_parts)
+        and rel not in _EXCLUDED_ROOT_FILES
+    }
+    kept: dict[str, bytes] = {}
+    file_digests: dict[str, str] = {}
+    for rel in sorted(payload):
+        with open(payload[rel], "rb") as handle:
+            data = handle.read()
+        kept[rel] = data
+        file_digests[rel] = hashlib.sha256(data).hexdigest()
+    return PackageScan(frozenset(payload), file_digests, regular, kept)
+
+
 def compute_native_bundle_hash(package_path: Path) -> str:
     """Fingerprint all native payload bytes and Git executable bits.
 
