@@ -153,6 +153,22 @@ def test_a_subdir_the_catalog_did_not_move_within_the_repo_is_not_migrated(catal
         assert warnings[0].startswith(f"{_KEY}/packages/tool stays the locked root of tool@mk")
 
 
+def test_a_virtual_file_is_never_planned_as_a_subdir_move():
+    """#5880 (QL V2): a locked single-file row stays as locked under apm update."""
+    row = _row(virtual_path="prompts/x.prompt.md")
+    row.get_unique_key = lambda: f"{row.host}/{row.repo_url}/{row.virtual_path}"
+    declared = [_ref("acme/market:prompts/x.prompt.md")]
+    assert declared[0].is_virtual_file()
+    warnings: list[str] = []
+    planned = plan_subdir_migrations(
+        SimpleNamespace(dependencies={"row": row}),
+        declared,
+        warn=warnings.append,
+        catalog_reference=lambda *_: _ref("acme/market:prompts/y.prompt.md"),
+    )
+    assert (planned, warnings) == ((), [])
+
+
 def test_a_plain_install_plan_judges_locked_roots_only():
     """#5880: subdirectory rows are judged under apm update only (no catalog read here)."""
 

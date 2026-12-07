@@ -747,3 +747,38 @@ def test_a_subdir_moved_to_another_repository_is_kept_with_one_remedy(
     assert "Migrating" not in text, text
     assert (project / "apm.yml").read_bytes() == manifest_bytes
     assert lock_dep(world.lock(project), _IN_MARKET, _SUBDIR)
+
+
+def test_a_plain_install_never_judges_a_moved_subdir(tmp_path: Path, apm_binary_path: Path) -> None:
+    """#5880 (QL V1): only apm update judges subdirectory rows. With a locked marketplace
+    root in the project (so the catalog is read), a plain install names nothing for a
+    subdirectory the catalog moved and changes no byte."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    other = world.isolated.package_root / "other"
+    write(other / "apm.yml", "name: other\nversion: 1.0.0\ndescription: other root\n")
+    write(other / ".apm" / "skills" / "other-skill" / "SKILL.md", skill_md("other-skill"))
+    world.publish("other", other)
+    root_entry = {"source": "github", "repo": f"{HOST}/acme/other"}
+    repository = _market(
+        world,
+        {"source": "github", "repo": _PACKED_REPO, "subdir": _SUBDIR},
+        rooted=root_entry,
+    )
+    project = _consumer(world, "plain-install")
+    world.apm(project, "install", "tool@mk")
+    world.apm(project, "install", "rooted@mk")
+    assert lock_dep(world.lock(project), "acme/other").get("virtual_path") is None
+    moved = repository.worktree / _MOVED
+    write(moved / "apm.yml", "name: tool\nversion: 1.0.0\ndescription: tool two\n")
+    write(moved / ".apm" / "skills" / "tool2-skill" / "SKILL.md", skill_md("tool2-skill"))
+    entry = {"source": "github", "repo": _PACKED_REPO, "subdir": _MOVED}
+    write(repository.worktree / _CATALOG, _catalog(entry, {"rooted": root_entry}) + "\n")
+    world.repos.commit(repository, message="the catalog moves tool")
+    before = _state(project)
+
+    result = world.apm(project, "install", expect=None)
+
+    text = output(result)
+    assert result.returncode == 0, text
+    assert "stale subdirectory" not in text and "Migrating" not in text, text
+    assert _state(project) == before
