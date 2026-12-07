@@ -216,6 +216,40 @@ def test_update_keeps_an_edited_skill_from_the_last_removed_package(lifecycle_wo
     assert _row(world, "a") == row
 
 
+def test_update_skips_scripts_when_retiring_the_last_package(lifecycle_world: World) -> None:
+    """An empty manifest still fires no update scripts while its removal applies (#5892)."""
+    world = lifecycle_world
+    _vendor(world, "a")
+    marker = world.project.parent / "update-scripts.log"
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"] = {"apm": ["./vendor/a"]}
+    data["lifecycle"] = {
+        event: [{"type": "command", "bash": f"echo {event} >> '{marker}'"}]
+        for event in ("pre-update", "post-update")
+    }
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    _assert_ok(driver.run(world, ["lifecycle", "trust"]), "trust scripts")
+    _assert_ok(driver.run(world, ["install"]), "install")
+
+    control = driver.run(world, ["update", "--yes"])
+
+    _assert_ok(control, "update with a declared package")
+    assert "pre-update" in marker.read_text(encoding="utf-8").split(), _text(control)
+    marker.unlink()
+
+    data["dependencies"]["apm"] = []
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    updated = driver.run(world, ["update", "-y"])
+
+    _assert_ok(updated, "retire the last package")
+    assert not marker.exists(), _text(updated)
+    assert "Removed 1 APM dependency." in _text(updated), _text(updated)
+    assert not (world.project / ".agents" / "skills" / "a" / "SKILL.md").exists()
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    assert not lock["dependencies"]
+
+
 def test_update_named_local_refreshes_only_that_dependency(lifecycle_world: World) -> None:
     world = lifecycle_world
     _vendor(world, "a", "b")
