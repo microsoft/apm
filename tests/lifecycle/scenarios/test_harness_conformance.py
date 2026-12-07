@@ -28,6 +28,7 @@ import select
 import shutil
 import subprocess
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -36,6 +37,7 @@ import yaml
 
 from apm_cli.core import target_detection
 from apm_cli.deps.lockfile import LockFile
+from apm_cli.install.target_warnings import UNSUPPORTED_PRIMITIVES_WARNING
 from apm_cli.integration.targets import KNOWN_TARGETS, USER_ROOT_VARIABLES
 from tests.lifecycle import driver, harness_contract
 from tests.lifecycle.harness_contract import PROJECT, USER
@@ -120,31 +122,9 @@ HOOK_MARKER = "hc-kit-hook-marker"
 CONTEXT_FILES = {"vscode": ".github/copilot-instructions.md"}
 
 
-# The unsupported-primitive warning HC-UNSUP-01 expects, one [!] line per target.
-# TODO(#5797): import the warn_unsupported_primitives owner's template once every
-# target emits it; today only some profiles do (src/apm_cli/install/target_warnings.py).
-UNSUPPORTED_PRIMITIVES_WARNING = (
-    "{target} target does not support these primitives; {package} ({types}) will not deploy them"
-)
-_UNSUP_5797 = KnownFailure(
-    "#5797",
-    "install drops a primitive kind the target does not carry without a warning",
-    r"no unsupported-primitive warning names",
-)
-# Cells the old HC-UNSUP-01 oracle receipted on incidental output (surprise S137).
-_KNOWN = {
-    f"HC-UNSUP-01|{cell}": _UNSUP_5797
-    for cell in (
-        "agent-skills|project",
-        "agent-skills|user",
-        "antigravity|project",
-        "gemini|project",
-        "gemini|user",
-        "hermes|project",
-        "windsurf|project",
-        "windsurf|user",
-    )
-}
+# Required cells whose witness is a strict KnownFailure the ratchet ledger
+# (required_known_failing) lists; empty while every required witness earns a receipt.
+_KNOWN: dict[str, KnownFailure] = {}
 
 
 def _hc(promise_id: str, scope: str | None = None, known: tuple[KnownFailure, ...] = ()) -> list:
@@ -299,11 +279,19 @@ def _author(root: Path, *, extras: bool = False) -> Path:
     return package.root
 
 
-def _scene(world: World, target: str, scope: str = "project", *, extras: bool = False) -> Scene:
+def _scene(
+    world: World,
+    target: str,
+    scope: str = "project",
+    *,
+    extras: bool = False,
+    author: Callable[[Path], Path] | None = None,
+) -> Scene:
     use_policy(world, "allow")
     _enable_flag(world, _profile(target))
     base = world.root / "hc-src" if scope == "user" else world.project / "vendor"
-    scene = Scene(world, target, scope, _author(base, extras=extras))
+    package = author(base) if author is not None else _author(base, extras=extras)
+    scene = Scene(world, target, scope, package)
     scene.set_targets(target)
     return scene
 
@@ -842,58 +830,105 @@ def test_hc_targetchange_01(lifecycle_world: World, target, scope) -> None:
 # -- HC-UNSUP-01 ---------------------------------------------------------------
 
 
-def _unsupported_warning(target: str, primitive: str) -> str:
-    """The [!] line naming *primitive* among the kinds *target* cannot carry, as the
-    install summary renders a warning (DiagnosticCollector._render_warning_group)."""
-    others = r"(?:[a-z]+, )*"
-    return r"  \[!\] " + re.escape(UNSUPPORTED_PRIMITIVES_WARNING).replace(
-        re.escape("{target}"), re.escape(target)
-    ).replace(re.escape("{package}"), rf"\S*{PACKAGE}").replace(
-        re.escape("{types}"), rf"{others}{primitive}(?:, [a-z]+)*"
+# The kit file each package primitive kind deploys with a marker in its body.
+_KIND_MARKERS = {
+    "agents": AGENT_MARKER,
+    "hooks": HOOK_MARKER,
+    "instructions": MARKER,
+    "prompts": "Review hc.",
+}
+
+
+def _unsupported_warning(target: str, package: str, kinds: tuple[str, ...]) -> str:
+    """The exact install-summary line naming *kinds* (DiagnosticCollector._render_warning_group).
+
+    Built from the owner's template; *package* is the dependency as installed.
+    """
+    text = UNSUPPORTED_PRIMITIVES_WARNING.format(
+        target=target, package=package, types=", ".join(kinds)
     )
+    return f"  [!] {text}"
 
 
-@pytest.mark.parametrize(("target", "scope"), _hc("HC-UNSUP-01"))
-def test_hc_unsup_01(lifecycle_world: World, target, scope) -> None:
-    """A package primitive the target cannot carry is reported, not written."""
-    scene = _scene(lifecycle_world, target, scope, extras=True)
-    scoped = _profile(target).for_scope(user_scope=scope == USER)
-    carried = {"skills", "commands", "prompts", "instructions", "agents", "hooks"}
-    missing = sorted({"agents", "hooks"} - set(scoped.primitives))
-    if not missing:
-        pytest.skip("N/A: the target carries every primitive this package ships")
-    before = scene.snapshot()
+def _assert_reported_once(scene: Scene, result: CommandResult, kinds: tuple[str, ...]) -> str:
+    """The owner's line is printed, and its message appears on exactly one line (I9)."""
+    warning = _unsupported_warning(scene.target, scene.spec, kinds)
+    lines = result.stdout.replace("\r\n", "\n").splitlines()
+    context = f"[{scene.target}/{scene.scope}] {warning!r}:\n{result.stdout}{result.stderr}"
+    assert warning in lines, f"no unsupported-primitive line {context}"
+    stripped = [line.strip() for line in lines]
+    assert stripped.count(warning.strip()) == 1, f"repeated unsupported-primitive line {context}"
+    return warning
 
-    result = scene.apm("install", scene.spec)
 
-    warnings = [_unsupported_warning(target, primitive) for primitive in missing]
-    for primitive, warning in zip(missing, warnings, strict=True):
-        assert _has_line(result.stdout, warning), (
-            f"no unsupported-primitive warning names {primitive}:\n{result.stdout}{result.stderr}"
-        )
-    written = [
+def _uncarried_written(scene: Scene, kinds: tuple[str, ...]) -> list[str]:
+    markers = [_KIND_MARKERS[kind] for kind in kinds]
+    return [
         p.relative_to(scene.deploy_root).as_posix()
         for p in scene.deploy_root.rglob("*")
         if p.is_file()
         and not {"apm_modules", "vendor", "hc-src", ".apm"} & set(p.parts)
-        and any(
-            m in p.read_text(encoding="utf-8", errors="replace")
-            for m in (AGENT_MARKER, HOOK_MARKER)
-        )
+        and any(m in p.read_text(encoding="utf-8", errors="replace") for m in markers)
     ]
-    assert not written, f"[{target}/{scope}] unsupported primitives were written: {written}"
-    assert carried, "package kinds"
-    root = scoped.root_dir
+
+
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-UNSUP-01"))
+def test_hc_unsup_01(lifecycle_world: World, target, scope) -> None:
+    """A package primitive the target cannot carry is reported once, never written."""
+    scene = _scene(lifecycle_world, target, scope, extras=True)
+    kinds = harness_contract.uncarried_kinds(_profile(target), scope)
+    assert kinds, f"[{target}/{scope}] HC-UNSUP-01 applies only where a kind is uncarried"
+    before = scene.snapshot()
+
+    result = scene.apm("install", scene.spec)
+
+    warning = _assert_reported_once(scene, result, kinds)
+    written = _uncarried_written(scene, kinds)
+    assert not written, f"[{target}/{scope}] uncarried primitives were written: {written}"
     scene.witness(
         "HC-UNSUP-01",
         before,
         result,
-        Evidence(
-            exit=0,
-            output_matches=[_line(warning) for warning in warnings],
-            absent={scene.root_id: [f"{root}/{p}/hc-agent.md" for p in missing]},
-        ),
+        Evidence(exit=0, output_matches=[_line(re.escape(warning))]),
     )
+
+
+def _root_layout_kit(root: Path) -> Path:
+    """A kit shipping a root ``*.agent.md`` and Claude-native ``hooks/*.json`` only."""
+    factory = LocalPackageFactory(root)
+    package = factory.create(PACKAGE, version="1.0.0")
+    factory.add_skill(package, SKILL, f"---\nname: {SKILL}\ndescription: hc\n---\n\nUse hc.\n")
+    (package.root / "reviewer.agent.md").write_text(
+        f"---\nname: reviewer\ndescription: hc\n---\n\n{AGENT_MARKER}\n", encoding="utf-8"
+    )
+    (package.root / "hooks").mkdir()
+    hook = {"hooks": {"SessionStart": [{"hooks": [{"command": f"echo {HOOK_MARKER}"}]}]}}
+    (package.root / "hooks" / "session.json").write_text(json.dumps(hook), encoding="utf-8")
+    return package.root
+
+
+# A target that carries neither agents nor hooks at either scope (registry-derived).
+_ROOT_LAYOUT_TARGET = next(
+    name
+    for name in sorted(KNOWN_TARGETS)
+    if all(
+        {"agents", "hooks"} <= set(harness_contract.uncarried_kinds(KNOWN_TARGETS[name], scope))
+        for scope in (PROJECT, USER)
+    )
+)
+
+
+@pytest.mark.parametrize("scope", [PROJECT, USER])
+def test_hc_unsup_01_sees_root_agents_and_native_hooks(lifecycle_world: World, scope) -> None:
+    """The warning finds primitives where install deploys them from: a root
+    ``reviewer.agent.md`` and ``hooks/session.json``, not only ``.apm/<kind>/``."""
+    scene = _scene(lifecycle_world, _ROOT_LAYOUT_TARGET, scope, author=_root_layout_kit)
+
+    result = scene.apm("install", scene.spec)
+
+    _assert_reported_once(scene, result, ("agents", "hooks"))
+    written = _uncarried_written(scene, ("agents", "hooks"))
+    assert not written, f"[{scene.target}/{scope}] uncarried primitives were written: {written}"
 
 
 # -- HC-MCP-02 -----------------------------------------------------------------
