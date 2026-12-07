@@ -30,6 +30,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.lifecycle import driver
 from tests.lifecycle.world import use_policy
@@ -372,8 +373,21 @@ def test_recreated_home_with_two_untouched_hermes_profiles_rebinds(lifecycle_wor
     assert {name: _tree(home) for name, home in profiles.items()} == state
 
 
-def test_recreated_home_with_an_edited_hermes_entry_is_not_rebound(lifecycle_world) -> None:
-    """An edited entry in the unselected Hermes profile: exit 0, one named notice, no rebind.
+def _with_extra_argument(node):
+    """*node* with ``--edited`` appended to every ``["--stdio"]`` argument list."""
+    if isinstance(node, dict):
+        return {key: _with_extra_argument(value) for key, value in node.items()}
+    if node == ["--stdio"]:
+        return ["--stdio", "--edited"]
+    if isinstance(node, list):
+        return [_with_extra_argument(item) for item in node]
+    return node
+
+
+def test_recreated_home_with_a_structurally_edited_hermes_entry_is_not_rebound(
+    lifecycle_world,
+) -> None:
+    """A structurally edited entry in the unselected Hermes profile: one named notice, no rebind.
 
     The command stays fail-soft for MCP evidence (QL R136) but is never silent:
     exactly one console warning names the unrebound evidence and its remedy.
@@ -382,7 +396,9 @@ def test_recreated_home_with_an_edited_hermes_entry_is_not_rebound(lifecycle_wor
     profiles, evidence = _two_hermes_profiles(world)
     _recreate_home(world)
     config = profiles["a"] / "config.yaml"
-    config.write_text(config.read_text("utf-8").replace("--stdio", "--edited"), "utf-8")
+    config.write_text(
+        yaml.safe_dump(_with_extra_argument(yaml.safe_load(config.read_text("utf-8")))), "utf-8"
+    )
     state = {name: _tree(home) for name, home in profiles.items()}
     recorded = evidence.read_bytes()
 
@@ -395,4 +411,27 @@ def test_recreated_home_with_an_edited_hermes_entry_is_not_rebound(lifecycle_wor
     assert str(evidence) in notices[0]
     assert "run 'apm install -g' to write new receipts for this root" in notices[0]
     assert evidence.read_bytes() == recorded
+    assert {name: _tree(home) for name, home in profiles.items()} == state
+
+
+def test_recreated_home_with_a_value_only_hermes_edit_rebinds_silently(lifecycle_world) -> None:
+    """A value-only edit of a Hermes entry still proves it: the evidence rebinds, silently.
+
+    The entry fingerprint of a row whose values are resolved at install covers
+    its shape, not its values (#5911), so the edited entry re-verifies. Nothing
+    is written to either profile's config.
+    """
+    world = lifecycle_world
+    profiles, evidence = _two_hermes_profiles(world)
+    _recreate_home(world)
+    config = profiles["a"] / "config.yaml"
+    config.write_text(config.read_text("utf-8").replace("--stdio", "--edited"), "utf-8")
+    state = {name: _tree(home) for name, home in profiles.items()}
+
+    again = _hermes(world)
+
+    assert again.returncode == 0, _out(again)
+    assert "appears to have been recreated" not in _out(again)
+    rebound = json.loads(evidence.read_text("utf-8"))
+    assert rebound["root_identity"][1] == world.home.stat().st_ino
     assert {name: _tree(home) for name, home in profiles.items()} == state
