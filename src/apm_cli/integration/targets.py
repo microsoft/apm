@@ -44,6 +44,13 @@ from apm_cli.integration.target_locators import (
     _encode_copilot_app_locator,
     _encode_cowork_locator,
 )
+from apm_cli.integration.user_root_paths import (
+    OPENCODE_ROOTS_EVIDENCE,
+    xdg_user_root,
+)
+from apm_cli.integration.user_root_paths import (
+    resolve_configured_root as _resolve_configured_root,
+)
 from apm_cli.utils.file_ops import obstructed_path_message
 from apm_cli.utils.path_security import (
     PathTraversalError,
@@ -85,13 +92,7 @@ class UserRootVariable:
     """Use a nonblank value untrimmed, as the harness's own resolver does."""
 
     xdg_subdir: str = ""
-    """Set when the variable is an XDG base directory (``XDG_CONFIG_HOME``).
-
-    The root is ``<value>/<xdg_subdir>``. Per the XDG Base Directory spec a
-    relative value is ignored (the default applies) rather than refused, and
-    the value is used as written (no trimming or ``~`` expansion). A value
-    naming the default root selects the default.
-    """
+    """For an XDG base variable, the root is ``<value>/<xdg_subdir>`` (``xdg_user_root``)."""
 
 
 _PI_DOCS = (
@@ -130,12 +131,7 @@ USER_ROOT_VARIABLES: dict[str, UserRootVariable] = {
         env_var="XDG_CONFIG_HOME",
         default_dir=".config/opencode",
         tool_label="OpenCode",
-        # OpenCode's docs name only ~/.config/opencode; its global root is
-        # XDG_CONFIG_HOME || ~/.config, plus "opencode" (checked 2026-12-07).
-        evidence_url=(
-            "https://github.com/anomalyco/opencode/blob/"
-            "4c358e75ce793f984bab56e81d5b51cda817f6fd/packages/util/src/global-roots.ts"
-        ),
+        evidence_url=OPENCODE_ROOTS_EVIDENCE,
         xdg_subdir="opencode",
     ),
     "copilot": UserRootVariable(
@@ -195,17 +191,7 @@ def configured_user_root(target: str) -> Path | None:
     if not raw.strip():
         return None
     if variable.xdg_subdir:
-        base = Path(raw)
-        if not base.is_absolute():
-            return None
-        root = base / variable.xdg_subdir
-        # The spec default ($HOME/.config) is the default root, so it keeps the
-        # default root's link policy (a foreign ~/.config link is refused). The
-        # comparison never resolves, which would follow that very link.
-        default = Path.home() / variable.default_dir
-        if os.path.normpath(root) == os.path.normpath(default) or _same_entry(base, default.parent):
-            return None
-        return root
+        return xdg_user_root(raw, variable.xdg_subdir, Path.home() / variable.default_dir)
     expanded = Path(raw if variable.verbatim else raw.strip()).expanduser()
     if not expanded.is_absolute():
         raise PathTraversalError(
@@ -214,38 +200,6 @@ def configured_user_root(target: str) -> Path | None:
             f"an absolute path; set one or unset it to use ~/{variable.default_dir}."
         )
     return expanded
-
-
-def _same_entry(first: Path, second: Path) -> bool:
-    """Whether two spellings name one directory entry (a case or ancestor alias).
-
-    ``lstat`` follows every component but the last, so a link at either path
-    is compared as the link itself, never as its target.
-    """
-    import os
-
-    try:
-        a, b = os.lstat(first), os.lstat(second)
-    except OSError:
-        return False
-    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
-
-
-def _resolve_configured_root(configured: Path) -> Path:
-    """*configured* resolved; a link cycle there is refused, named once (#5648)."""
-    import errno
-
-    try:
-        return configured.resolve(strict=False)
-    except (RuntimeError, OSError) as exc:  # only a loop is named as one; EACCES & co surface
-        if isinstance(exc, OSError) and exc.errno != errno.ELOOP:
-            raise
-        from apm_cli.utils.path_security import SymlinkedDeployError
-
-        home = Path.home()
-        if configured.is_relative_to(home):
-            raise SymlinkedDeployError(configured.relative_to(home).as_posix(), home) from None
-        raise SymlinkedDeployError(configured.as_posix(), Path(configured.anchor)) from None
 
 
 def resolve_user_root(target: str) -> Path:
