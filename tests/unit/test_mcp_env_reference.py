@@ -187,3 +187,57 @@ def test_declared_package_environment_variables_count_as_environment_sourced() -
 
     assert _declared_runtime_sources(info) == {"env"}
     assert _declared_runtime_sources({**info, "is_self_defined": True}) == set()
+
+
+def _secret_package(registry_name: str) -> dict:
+    variables = {"token": {"isRequired": True, "isSecret": True}}
+    return {
+        "registry_name": registry_name,
+        "name": f"{registry_name}-srv",
+        "runtime_arguments": [{"value": "{token}", "variables": variables}],
+    }
+
+
+@pytest.mark.parametrize(
+    ("target", "server_info", "refused"),
+    [
+        pytest.param(
+            "claude",
+            {"remotes": [{"url": "https://mcp.example/x"}], "packages": [_secret_package("npm")]},
+            False,
+            id="remote-rendered",
+        ),
+        pytest.param(
+            "codex",
+            {"remotes": [{"url": "https://mcp.example/x"}], "packages": [_secret_package("npm")]},
+            True,
+            id="package-rendered",
+        ),
+        pytest.param(
+            "claude",
+            {"packages": [{"registry_name": "npm", "name": "npm-srv"}, _secret_package("pypi")]},
+            False,
+            id="secret-in-unselected-package",
+        ),
+        pytest.param(
+            "claude",
+            {"packages": [{"registry_name": "pypi", "name": "pypi-srv"}, _secret_package("npm")]},
+            True,
+            id="secret-in-selected-package",
+        ),
+    ],
+)
+def test_the_project_gate_judges_only_what_the_target_renders(
+    tmp_path, target: str, server_info: dict, refused: bool
+) -> None:
+    """A secret in a package the target does not render does not skip the server (#5911)."""
+    from apm_cli.adapters.client.claude import ClaudeClientAdapter
+    from apm_cli.adapters.client.codex import CodexClientAdapter
+    from apm_cli.mcp_env_reference import _refusal
+
+    adapter_class = {"claude": ClaudeClientAdapter, "codex": CodexClientAdapter}[target]
+    adapter = adapter_class(project_root=tmp_path, user_scope=False)
+
+    refusal = _refusal(adapter, server_info, {})
+
+    assert (refusal is not None) is refused, refusal

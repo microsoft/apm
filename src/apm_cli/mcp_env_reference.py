@@ -368,24 +368,39 @@ def _declared_runtime_sources(server_info: Mapping[str, Any]) -> set[str]:
     return fields
 
 
-def _unset_argument(server_info: Mapping[str, Any], runtime_vars: Mapping[str, Any]) -> bool:
+def _rendered_variables(
+    adapter: Any, server_info: Mapping[str, Any]
+) -> Iterator[tuple[str, Mapping[str, Any]]]:
+    """The argument variables of the one package *adapter* renders; none for a remote."""
+    if adapter.selected_remote(server_info) is not None:
+        return
+    packages = [dict(package) for package in _registry_packages(server_info)]
+    try:
+        selected = [adapter._select_best_package(packages)] if packages else []
+    except (TypeError, ValueError):
+        selected = packages  # malformed: judge every package; the renderer reports it
+    for package in selected:
+        if isinstance(package, Mapping):
+            yield from _runtime_variables(package)
+
+
+def _unset_argument(
+    adapter: Any, server_info: Mapping[str, Any], runtime_vars: Mapping[str, Any]
+) -> bool:
     """Whether a required non-secret argument variable has no declared value or answer."""
     return any(
         not _is_secret(metadata)
         and metadata.get("is_required", metadata.get("isRequired", True)) is not False
         and not metadata.get("value", metadata.get("default"))
         and not runtime_vars.get(name)
-        for package in _registry_packages(server_info)
-        for name, metadata in _runtime_variables(package)
+        for name, metadata in _rendered_variables(adapter, server_info)
     )
 
 
-def _declares_secret_argument(server_info: Mapping[str, Any]) -> bool:
-    """Whether a registry package fills an argument from a variable marked secret."""
+def _declares_secret_argument(adapter: Any, server_info: Mapping[str, Any]) -> bool:
+    """Whether the rendered package fills an argument from a variable marked secret."""
     return any(
-        _is_secret(metadata)
-        for package in _registry_packages(server_info)
-        for _name, metadata in _runtime_variables(package)
+        _is_secret(metadata) for _name, metadata in _rendered_variables(adapter, server_info)
     )
 
 
@@ -494,7 +509,7 @@ def _refusal(
         and not _is_user_scope(adapter)
         # An adapter that writes its own references (VS Code inputs) never holds the value.
         and not getattr(type(adapter), "writes_own_env_references", False)
-        and _declares_secret_argument(server_info)
+        and _declares_secret_argument(adapter, server_info)
     ):
         return _SHARED_FILE_REASON, False
     if (
@@ -502,7 +517,7 @@ def _refusal(
         and runtime_vars is not None
         and not _is_user_scope(adapter)
         and not getattr(type(adapter), "writes_own_env_references", False)
-        and _unset_argument(server_info, runtime_vars)
+        and _unset_argument(adapter, server_info, runtime_vars)
     ):
         return _UNSET_REASON, False
     # An adapter may refuse what its harness cannot hold (read on the class, so

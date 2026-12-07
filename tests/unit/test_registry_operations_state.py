@@ -441,6 +441,33 @@ class TestCollectRuntimeVariables:
         assert result == {"region": "eu-declared"}
         assert "api_key" not in reads and "region" not in reads
 
+    @pytest.mark.parametrize("order", [("public", "secret"), ("secret", "public")])
+    def test_a_shared_name_marked_secret_elsewhere_never_reads_the_environment(
+        self, monkeypatch: pytest.MonkeyPatch, order: tuple[str, str]
+    ) -> None:
+        """One server's secret declaration cannot pull an env value into another's file."""
+        ops = _make_ops()
+        declarations = {
+            "public": {"isRequired": True, "default": "declared"},
+            "secret": {"isRequired": True, "isSecret": True},
+        }
+        cache = {
+            name: {
+                "packages": [
+                    {"package_arguments": [{"variables": {"api_key": declarations[name]}}]}
+                ]
+            }
+            for name in order
+        }
+        monkeypatch.setenv("api_key", "env-secret-sentinel")
+        monkeypatch.setenv("CI", "1")
+        with patch("rich.prompt.Prompt.ask", side_effect=AssertionError("prompted")):
+            result = ops.collect_runtime_variables(
+                list(order), server_info_cache=cache, project_scope=True
+            )
+
+        assert result == {"api_key": "declared"}
+
     def test_a_project_prompt_names_the_file_that_stores_the_answer(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
