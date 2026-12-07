@@ -1718,8 +1718,8 @@ class APMDependencyResolver:
                 had_existing_install,
             )
 
-        package_type, _ = detect_package_type(install_path)
-        if package_type in (
+        detected = detect_package_type(install_path)
+        if detected[0] in (
             PackageType.MARKETPLACE_PLUGIN,
             PackageType.SKILL_BUNDLE,
             PackageType.HOOK_PACKAGE,
@@ -1729,6 +1729,7 @@ class APMDependencyResolver:
                 source_path=dep_source_path,
                 read_only=self._read_only,
                 create_config=self._create_config,
+                detected=detected,  # nothing is written to install_path in between (#5838)
             )
             if not validation.is_valid:
                 self._raise_downloaded_package_error(
