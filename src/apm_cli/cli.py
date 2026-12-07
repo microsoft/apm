@@ -243,7 +243,7 @@ _LAZY_COMMANDS: tuple[tuple[str, str, str, str | None, str | None, bool], ...] =
         "list",
         "apm_cli.commands.list_cmd",
         "list",
-        "List agent config on disk and its origin.",
+        "List the agent config on this machine, grouped by folder.",
         None,
         False,
     ),
