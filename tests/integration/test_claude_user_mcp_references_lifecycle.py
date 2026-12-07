@@ -365,3 +365,24 @@ def test_a_hand_key_on_another_targets_entry_keeps_it_unmanaged(
     output = " ".join(f"{result.stdout}\n{result.stderr}".split())
     assert config.read_bytes() == before
     assert "MCP server 'http-key' conflicts with the existing cursor connection" in output, output
+
+
+def test_removing_a_server_keeps_an_entry_with_a_hand_key(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """C2r: a key added by hand beside the keys APM wrote is APM's to rewrite, not to
+    delete: dropping the server from apm.yml keeps the whole entry, hand key included."""
+    world = _World(tmp_path, apm_binary_path)
+    manifest = world.home / ".apm" / "apm.yml"
+    world.manifest(manifest, [HTTP_KEY, STDIO_ENV], ["claude"])
+    _ok(world.run("install", "-g"))
+    document = world.claude_user()
+    document["mcpServers"]["http-key"]["oauth"] = HAND_OAUTH
+    (world.home / ".claude.json").write_text(json.dumps(document, indent=2) + "\n", "utf-8")
+    kept = world.claude_user()["mcpServers"]["http-key"]
+    world.manifest(manifest, [STDIO_ENV], ["claude"])
+
+    result = world.run("install", "-g")
+
+    output = f"{result.stdout}\n{result.stderr}"
+    assert world.claude_user()["mcpServers"].get("http-key") == kept, output

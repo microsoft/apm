@@ -106,17 +106,18 @@ def mcp_native_hash(native: dict) -> str:
 
 
 def _recorded_write_keys(
-    client: Any, native: object, baseline: dict, native_hash: str | None
+    client: Any, native: object, baseline: dict, native_hash: str | None, *, removal: bool
 ) -> set[str] | None:
     """Keys of *native* APM's recorded fingerprint covers: the whole entry or, where the
-    adapter ``proves_written_keys_only``, the rendered keys beside one added by hand."""
+    adapter ``proves_written_keys_only`` and nothing is removed, the rendered keys beside
+    one added by hand (a removal deletes the whole entry, so it must prove all of it)."""
     if native_hash is None or not isinstance(native, dict):
         return None
     comparable = client.managed_server_config(native)
     if mcp_native_hash(comparable) == native_hash:
         return set(comparable)
     written = {key: value for key, value in comparable.items() if key in baseline}
-    if getattr(client, "proves_written_keys_only", False) and written != comparable:
+    if not removal and getattr(client, "proves_written_keys_only", False) and written != comparable:
         return set(written) if written and mcp_native_hash(written) == native_hash else None
     return None
 
@@ -224,6 +225,7 @@ def compare_native_mcp_connection(
     runtime_vars: dict | None = None,
     declaration_changed: bool = True,
     stale_receipts: set[str] | None = None,
+    removal: bool = False,
 ) -> NativeMcpConnectionState:
     """Compare a connection with its requested and previously recorded native shapes.
 
@@ -378,7 +380,9 @@ def compare_native_mcp_connection(
             # references, values later moved to env_vars) is still managed when
             # the adapter can prove that release wrote it.
             if not matches_baseline and legacy_baseline is not None:
-                proven = _recorded_write_keys(client, native, legacy_baseline, native_hash)
+                proven = _recorded_write_keys(
+                    client, native, legacy_baseline, native_hash, removal=removal
+                )
                 recorded_write = (
                     None if native_hash is None or not isinstance(native, dict) else bool(proven)
                 )
@@ -614,6 +618,7 @@ def require_removable_mcp_connections(
             managed=True,
             existing_configs=existing,
             native_hash=(native_hashes or {}).get(name),
+            removal=True,
         )
         is NativeMcpConnectionState.CONFLICT
     ]
