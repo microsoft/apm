@@ -378,6 +378,8 @@ jobs:
           PYTEST_MARK_EXPR: ${{ env.HERMETIC_MARK_EXPR }}
           # --dist loadgroup keeps HOME-mutating xdist groups on one worker.
           PYTEST_TARGETS: "@shard-files.txt"
+          # A file-list shard preloads every apm_cli module (tests/conftest.py).
+          APM_TEST_PRELOAD_ALL_MODULES: "1"
           PYTEST_EXTRA_ARGS: >-
             -n 4 --dist loadgroup --cov --cov-fail-under=0 --durations=15
         run: |
