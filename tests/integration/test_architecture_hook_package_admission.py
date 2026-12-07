@@ -22,8 +22,8 @@ RULE = "marketplace-integrations-package-format-precedence"
         ),
         (
             "src/apm_cli/deps/apm_resolver.py",
-            "package_type, _ = detect_package_type(install_path)",
-            "package_type = PackageType.HOOK_PACKAGE if list(install_path.glob('*.json')) else None",
+            "detected = detect_package_type(install_path)",
+            "detected = (PackageType.HOOK_PACKAGE if list(install_path.glob('*.json')) else None, None)",
         ),
         (
             "src/apm_cli/models/validation.py",

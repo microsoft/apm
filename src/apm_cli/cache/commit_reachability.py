@@ -1248,23 +1248,32 @@ def _reached_in(
     stage = _stage()
     if persist and stage is not None:
         # An open install attempt fetches into its scratch, never the cache.
-        return _reached_by_refs(stage.scratch_root(), url, shard_key, sha, env)
+        return _reached_by_refs(stage.scratch_root(), url, shard_key, sha, env, scratch=True)
     if persist:
         return _reached_by_refs(cache_root, url, shard_key, sha, env)
     import tempfile
 
-    with tempfile.TemporaryDirectory(prefix="apm-reach-") as scratch:
-        return _reached_by_refs(Path(scratch), url, shard_key, sha, env)
+    # The answer stands even if the scratch cannot be fully removed (#5888).
+    with tempfile.TemporaryDirectory(prefix="apm-reach-", ignore_cleanup_errors=True) as scratch:
+        return _reached_by_refs(Path(scratch), url, shard_key, sha, env, scratch=True)
 
 
 def _reached_by_refs(
-    cache_root: Path, url: str, shard_key: str, sha: str, env: dict[str, str] | None
+    cache_root: Path,
+    url: str,
+    shard_key: str,
+    sha: str,
+    env: dict[str, str] | None,
+    *,
+    scratch: bool = False,
 ) -> bool:
     """Fetch the origin's heads and tags (commits only) and ask whether one contains *sha*.
 
     Containment, not object presence: objects a since-deleted ref brought in
     stay in the repository but no current head or tag contains them. The
     per-origin repository is held under its shard lock for the whole check.
+    With *scratch*, the repository is removed after the check, so Git starts
+    no automatic gc or maintenance in it.
 
     Raises:
         RuntimeError: The fetch failed.
@@ -1278,7 +1287,12 @@ def _reached_by_refs(
     from .locking import shard_lock
 
     repo = Path(cache_root) / "reachability" / shard_key / "refs.git"
-    git = [get_git_executable(), *_safe_git_args(), *inert_git_args(), "--git-dir", str(repo)]
+    git = [get_git_executable(), *_safe_git_args(), *inert_git_args()]
+    if scratch:
+        # Scratch is removed once the check answers: no detached gc or
+        # maintenance run may still be writing into it (#5888).
+        git += ["-c", "gc.auto=0", "-c", "maintenance.auto=false"]
+    git += ["--git-dir", str(repo)]
     try:
         # The ref cache never follows a link: a linked parent fails closed,
         # and a linked repository is unlinked (its target is never touched).

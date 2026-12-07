@@ -216,6 +216,20 @@ def _tampered_receipt(image: Path) -> None:
     (image / ".apm" / ".plugin-skill-sources.json").write_text("{}", encoding="utf-8")
 
 
+def _tampered_raw_skill(image: Path) -> None:
+    member = image / "skills" / "probe-s0" / "SKILL.md"
+    member.write_bytes(member.read_bytes().replace(b"Body", b"Bodx"))
+
+
+def _tampered_raw_reference(image: Path) -> None:
+    (image / "skills" / "probe-s0" / "references" / "r.md").write_text("# x\n", encoding="utf-8")
+
+
+def _tampered_raw_manifest(image: Path) -> None:
+    manifest = image / ".claude-plugin" / "plugin.json"
+    manifest.write_bytes(manifest.read_bytes().replace(b"probe", b"prob3"))
+
+
 def _hardlink(image: Path) -> None:
     import os
 
@@ -229,6 +243,41 @@ def _link_without_stamp(image: Path) -> None:
 
     _link(image)
     forget_normalized_image(image)
+
+
+def _same_bytes_link(image: Path) -> None:
+    """A member swapped for a link to a copy of its own bytes: a link, never followed."""
+    member = image / "skills" / "probe-s0" / "references" / "r.md"
+    copy = image.parent / "r-copy.md"
+    copy.write_bytes(member.read_bytes())
+    member.unlink()
+    member.symlink_to(copy)
+
+
+def _link_in_pycache(image: Path) -> None:
+    """A link hidden in an excluded directory is still refused by the strict scan."""
+    cache = image / "skills" / "probe-s0" / "__pycache__"
+    cache.mkdir()
+    outside = image.parent / "outside.pyc"
+    outside.write_bytes(b"\x00")
+    (cache / "x.pyc").symlink_to(outside)
+
+
+_LOCKED_DIRS: list[Path] = []
+
+
+def _unreadable_dir(image: Path) -> None:
+    """A directory the strict scan cannot list is refused, never skipped."""
+    cache = image / "skills" / "probe-s0" / "__pycache__"
+    cache.mkdir()
+    (cache / "x.pyc").write_bytes(b"\x00")
+    cache.chmod(0)
+    _LOCKED_DIRS.append(cache)
+
+
+_NOT_ROOT = pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="POSIX permissions; root reads anything"
+)
 
 
 def _linked_root(image: Path) -> None:
@@ -249,9 +298,15 @@ def _linked_root(image: Path) -> None:
         _tampered_apm,
         _tampered_manifest,
         _tampered_receipt,
+        _tampered_raw_skill,
+        _tampered_raw_reference,
+        _tampered_raw_manifest,
         pytest.param(_hardlink, marks=_POSIX),
         pytest.param(_link_without_stamp, marks=_POSIX),
         pytest.param(_linked_root, marks=_POSIX),
+        pytest.param(_same_bytes_link, marks=_POSIX),
+        pytest.param(_link_in_pycache, marks=_POSIX),
+        pytest.param(_unreadable_dir, marks=_NOT_ROOT),
     ],
     ids=lambda f: getattr(f, "__name__", str(f)).strip("_"),
 )
@@ -260,8 +315,12 @@ def test_an_image_that_is_not_the_sources_normalization_differs(tmp_path: Path, 
     from apm_cli.install.local_plugin_image import IMAGE_DIFFERS
 
     source, image, modules, locked = _sealed_world(tmp_path)
-    tamper(image)
-    assert _verify(source, image, modules, locked) == (None, IMAGE_DIFFERS)
+    try:
+        tamper(image)
+        assert _verify(source, image, modules, locked) == (None, IMAGE_DIFFERS)
+    finally:
+        while _LOCKED_DIRS:
+            _LOCKED_DIRS.pop().chmod(0o755)
 
 
 def test_another_build_of_the_same_version_does_not_reuse(tmp_path: Path) -> None:
@@ -756,3 +815,184 @@ def test_a_junction_inside_the_image_differs(tmp_path: Path) -> None:
     outside.mkdir()
     _winapi.CreateJunction(str(outside), str(image / "skills" / "probe-s0" / "elsewhere"))
     assert _verify(source, image, modules, locked) == (None, IMAGE_DIFFERS)
+
+
+def test_the_commit_gate_sees_every_replayed_plan() -> None:
+    """A replayed package's plan stays in the gate's input next to the planned ones (8b)."""
+    from apm_cli.install.local_plugin_replay import PluginReplay, gate_plans
+
+    planned = {"pkg-a": object()}
+    plan = object()
+    replay = PluginReplay(
+        dep_key="pkg-b",
+        targets=frozenset({"opencode"}),
+        current_values=frozenset({".agents/skills/b"}),
+        skill_values=frozenset(),
+        skill_dirs=frozenset({".agents/skills/b"}),
+        complete=True,
+        plan=plan,
+    )
+    gated = gate_plans(planned, {"pkg-b": replay})
+    assert gated == {"pkg-a": planned["pkg-a"], "pkg-b": plan}
+
+
+def test_a_seal_registry_still_importing_in_another_thread_seals_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Readers and the scope reset treat a partially imported registry as holding no seals.
+
+    The resolve pool can import ``utils.sealed_files`` in one thread while another
+    reads a manifest: ``sys.modules`` then holds the module with
+    ``__spec__._initializing`` set and its functions not yet defined, which failed
+    ``apm lock`` with "partially initialized module ... has no attribute 'sealed'".
+    """
+    import importlib.machinery
+    import sys
+    import types
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.utils.yaml_io import load_yaml, sealed_bytes
+
+    manifest = tmp_path / "apm.yml"
+    manifest.write_text("name: probe\n", encoding="utf-8")
+    partial = types.ModuleType("apm_cli.utils.sealed_files")
+    partial.__spec__ = importlib.machinery.ModuleSpec("apm_cli.utils.sealed_files", None)
+    partial.__spec__._initializing = True
+    monkeypatch.setitem(sys.modules, "apm_cli.utils.sealed_files", partial)
+    with invocation_scope():
+        assert sealed_bytes(manifest) is None
+        assert load_yaml(manifest) == {"name": "probe"}
+
+
+def test_replay_is_allowed_only_inside_one_command() -> None:
+    """Q5: outside an invocation scope (no command running) nothing replays."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.local_plugin_replay import replay_allowed
+
+    ctx = SimpleNamespace(
+        targets=[object()],
+        existing_lockfile=object(),
+        sealed_local_plugins={"probe": object()},
+        dry_run=False,
+        force=False,
+        policy_enforcement_active=False,
+        policy_fetch=None,
+        skill_subset_from_cli=False,
+        skill_subset=None,
+    )
+    assert replay_allowed(ctx) is False
+    with invocation_scope():
+        assert replay_allowed(ctx) is True
+
+
+def _count_io(monkeypatch: pytest.MonkeyPatch, roots: tuple[Path, ...]):
+    """Spy (never alter) directory listings of *roots* and file opens below them."""
+    import collections
+    import io
+
+    listings: collections.Counter = collections.Counter()
+    reads: collections.Counter = collections.Counter()
+    resolved = {str(root.resolve()): root for root in roots}
+    real_scandir, real_listdir, real_open = os.scandir, os.listdir, io.open
+
+    def listed(path) -> None:
+        key = "fd" if isinstance(path, int) else os.path.realpath(os.fspath(path))
+        listings[resolved.get(key, "other")] += 1
+
+    def scandir(path=".", *a, **k):
+        listed(path)
+        return real_scandir(path, *a, **k)
+
+    def listdir(path=".", *a, **k):
+        listed(path)
+        return real_listdir(path, *a, **k)
+
+    def opened(file, *a, **k):
+        if not isinstance(file, int):
+            reads[os.path.realpath(os.fspath(file))] += 1
+        return real_open(file, *a, **k)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    monkeypatch.setattr(os, "listdir", listdir)
+    monkeypatch.setattr(io, "open", opened)
+    return listings, reads
+
+
+def test_the_verifier_walks_each_tree_once_and_reads_each_file_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One walk per tree yields refusals, payload, per-file and package digests (#5838)."""
+    source, image, modules, locked = _sealed_world(tmp_path)
+    refs = Path("skills") / "probe-s0" / "references"  # only a full walk lists a leaf
+    leaves = (source / refs, image / refs, image / ".apm" / refs)
+    listings, reads = _count_io(monkeypatch, leaves)
+
+    _seal, reason = _verify(source, image, modules, locked)
+
+    assert reason == ""
+    assert [listings[leaf] for leaf in leaves] == [1, 1, 1], dict(listings)
+    trees = (str(source.resolve()), str(image.resolve()))
+    # Only the plugin manifest is read again: detection, the skills-only check and
+    # the in-memory synthesis each parse it. Payload bytes are read once per tree.
+    manifest = str((source / ".claude-plugin" / "plugin.json").resolve())
+    repeated = {p: n for p, n in reads.items() if p.startswith(trees) and n > 1 and p != manifest}
+    assert repeated == {}, repeated
+
+
+def test_the_verifier_classifies_the_source_once(tmp_path: Path) -> None:
+    import sys
+
+    from apm_cli.models import validation
+
+    source, image, modules, locked = _sealed_world(tmp_path)
+    calls = 0
+
+    def profiler(frame, event, _arg):
+        nonlocal calls
+        if event == "call" and frame.f_code is validation.detect_package_type.__code__:
+            calls += 1
+
+    previous = sys.getprofile()
+    sys.setprofile(profiler)
+    try:
+        _seal, reason = _verify(source, image, modules, locked)
+    finally:
+        sys.setprofile(previous)
+
+    assert reason == ""
+    assert calls == 1
+
+
+def test_validation_consumes_the_callers_detection_before_normalizing(tmp_path: Path) -> None:
+    """The resolver's detection is used as-is, before any synthesis writes, with equal results."""
+    import sys
+
+    from apm_cli.models import validation
+
+    fresh_plugin = _plugin(tmp_path / "fresh" / "probe")
+    hinted_plugin = _plugin(tmp_path / "hinted" / "probe")
+    detected = validation.detect_package_type(hinted_plugin)
+    calls = 0
+
+    def profiler(frame, event, _arg):
+        nonlocal calls
+        if event == "call" and frame.f_code is validation.detect_package_type.__code__:
+            calls += 1
+
+    fresh = validation.validate_apm_package(fresh_plugin)
+    previous = sys.getprofile()
+    sys.setprofile(profiler)
+    try:
+        hinted = validation.validate_apm_package(hinted_plugin, detected=detected)
+    finally:
+        sys.setprofile(previous)
+
+    assert detected[0] is PackageType.MARKETPLACE_PLUGIN
+    assert (hinted_plugin / "apm.yml").is_file()  # normalization ran after the hint was consumed
+    assert calls == 0
+    assert (hinted.is_valid, hinted.package_type, hinted.errors, hinted.warnings) == (
+        fresh.is_valid,
+        fresh.package_type,
+        fresh.errors,
+        fresh.warnings,
+    )

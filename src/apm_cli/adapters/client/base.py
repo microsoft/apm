@@ -14,6 +14,7 @@ from ...core.remediation import MCP_ENV_VARS_UNRESOLVED
 from ...mcp_env_reference import RuntimeEnvSubstitution
 from ...models.dependency.mcp import TrustedEnvLiteral, merge_passthrough_extra
 from ...utils.atomic_io import umask_file_mode
+from ...utils.diagnostics import printable_ascii_text
 from ...utils.json_config import json_config_text, write_json_config
 from ...utils.path_security import has_symlink_component, user_config_crosses_link
 from .config_journal import journal_config_write, journal_config_written
@@ -2027,7 +2028,7 @@ class MCPClientAdapter(ABC):
             ev for ev in env_vars if registry_field_is_required(ev) and not ev.get("value")
         ]
         if empty_value_vars and skip_prompting:
-            var_names = [ev.get("name") for ev in empty_value_vars]
+            var_names = [printable_ascii_text(str(ev.get("name"))) for ev in empty_value_vars]
             library_logger().warning(
                 f"Required environment variables have no default value and cannot be "
                 f"prompted in non-interactive mode: {var_names}. "
