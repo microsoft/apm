@@ -404,26 +404,56 @@ def test_json_carries_the_scope_note():
     assert doc["scope_note"] == "local files only; not the effective org-managed policy"
 
 
-def test_a_commit_pin_prints_as_seven_characters_on_one_line():
-    sha = "c9663563" + "ab" * 16
+_LEFT = "  review  skill  project  locked"
+_BRANCH = "feature-branch-for-the-release-kit-12345"
+
+
+@pytest.mark.parametrize(
+    ("ref", "rows"),
+    [
+        pytest.param(
+            "c9663563" + "ab" * 16,
+            [_LEFT + "release-kit@c966356".rjust(80 - len(_LEFT))],
+            id="sha1-40-hex-shortened",
+        ),
+        pytest.param(
+            "c9663563" + "ab" * 28,
+            [_LEFT + "release-kit@c966356".rjust(80 - len(_LEFT))],
+            id="sha256-64-hex-shortened",
+        ),
+        pytest.param(
+            _BRANCH,
+            [_LEFT, " " * 28 + "release-kit@" + _BRANCH],
+            id="40-char-branch-whole",
+        ),
+        pytest.param(
+            "v1.2.3-rc.10",
+            [_LEFT + "release-kit@v1.2.3-rc.10".rjust(80 - len(_LEFT))],
+            id="tag-whole",
+        ),
+    ],
+)
+def test_a_commit_pin_prints_as_seven_characters_and_other_refs_whole(ref, rows):
     pinned = Item(
         "skill",
         "review",
         "project",
-        _apm("acme/release-kit", locked={"ref": sha, "commit": sha}),
+        _apm("acme/release-kit", locked={"ref": ref, "commit": ref}),
         "ok",
         (_loc(f"{P}/.agents/skills/review", _refs("codex")),),
     )
     other = replace(pinned, name="triage", locations=(_loc(f"{P}/.agents/skills/triage", ()),))
     inv = Inventory(_context(harnesses=["codex"]), (pinned, other))
     out = render.text(inv, _opts()).splitlines()
-    left = "  review  skill  project  locked"
-    assert left + "release-kit@c966356".rjust(80 - len(left)) in out
-    filled = [line for line in out if line]
-    assert len(filled) == len(set(filled))
+    at = out.index(rows[0])
+    assert out[at : at + len(rows)] == rows
+    shown = rows[0].split()[-1] if len(rows) == 1 else rows[1].strip()
+    if len(rows) == 1:
+        filled = [line for line in out if line]
+        assert len(filled) == len(set(filled))
     doc = render.json(inv, apm_version="0")
-    assert doc["items"][0]["source"]["locked"]["ref"] == sha
-    assert doc["items"][0]["locations"][0]["package"] == "release-kit@c966356"
+    assert doc["items"][0]["source"]["locked"]["ref"] == ref
+    assert doc["items"][0]["locations"][0]["package"] == shown
 
 
 def test_a_folder_with_no_agent_config_names_the_cause():
