@@ -1177,10 +1177,10 @@
         "pr": "#5870"
       },
       "fs.open_reads": {
-        "budget": 2518,
-        "measured": 2398,
-        "reason": "2682 -> 2398: measured on main b85de33b + signed #5870@0d52571a + #5876 (scratch #5918, Linux Lifecycle Smoke); #5876: the local-plugin verifier walks each tree once (source + image) instead of ~6 times",
-        "pr": "#5876"
+        "budget": 2222,
+        "measured": 2116,
+        "reason": "2398 -> 2116: measured on main b85de33b + signed #5870@0d52571a + #5876@187d35a9 + #5877 (scratch #5921, Linux Lifecycle Smoke); #5877: integrate takes the seal resolve made this command instead of walking and hashing each image again",
+        "pr": "#5877"
       },
       "fs.realpath_calls": {
         "budget": 731,
@@ -1189,16 +1189,16 @@
         "pr": "#5870"
       },
       "fs.scandir_calls": {
-        "budget": 2826,
-        "measured": 2691,
-        "reason": "4052 -> 2691: measured on main b85de33b + signed #5870@0d52571a + #5876 (scratch #5918, Linux Lifecycle Smoke); #5876: the local-plugin verifier walks each tree once (source + image) instead of ~6 times",
-        "pr": "#5876"
+        "budget": 1234,
+        "measured": 1175,
+        "reason": "2691 -> 1175: measured on main b85de33b + signed #5870@0d52571a + #5876@187d35a9 + #5877 (scratch #5921, Linux Lifecycle Smoke); #5877: integrate takes the seal resolve made this command instead of walking and hashing each image again",
+        "pr": "#5877"
       },
       "fs.stat_calls": {
-        "budget": 17163,
-        "measured": 16345,
-        "reason": "21034 -> 16345: measured on main b85de33b + signed #5870@0d52571a + #5876 (scratch #5918, Linux Lifecycle Smoke); #5876: the local-plugin verifier walks each tree once (source + image) instead of ~6 times",
-        "pr": "#5876"
+        "budget": 13052,
+        "measured": 12430,
+        "reason": "16345 -> 12430: measured on main b85de33b + signed #5870@0d52571a + #5876@187d35a9 + #5877 (scratch #5921, Linux Lifecycle Smoke); #5877: integrate takes the seal resolve made this command instead of walking and hashing each image again",
+        "pr": "#5877"
       }
     }
   },
