@@ -20,6 +20,7 @@ from apm_cli.integration.targets import (
     active_targets,
     resolve_targets,
 )
+from tests.utils.config_cache import config_cache_for
 
 pytestmark = pytest.mark.component
 
@@ -38,7 +39,7 @@ def inject_config(monkeypatch: pytest.MonkeyPatch):
     import apm_cli.config as _conf
 
     def _set(cfg: dict[str, Any]) -> None:
-        monkeypatch.setattr(_conf, "_config_cache", cfg)
+        monkeypatch.setattr(_conf, "_config_cache", config_cache_for(cfg))
 
     return _set
 

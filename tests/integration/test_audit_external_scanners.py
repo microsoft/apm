@@ -20,6 +20,7 @@ from click.testing import CliRunner
 
 import apm_cli.config as _conf
 from apm_cli.commands.audit import audit
+from tests.utils.config_cache import config_cache_for
 
 pytestmark = pytest.mark.component
 
@@ -41,7 +42,7 @@ def _isolate_config(monkeypatch):
 
 def _inject_flag(monkeypatch, enabled: bool) -> None:
     cfg: dict[str, Any] = {"experimental": {"external_scanners": enabled}}
-    monkeypatch.setattr(_conf, "_config_cache", cfg)
+    monkeypatch.setattr(_conf, "_config_cache", config_cache_for(cfg))
 
 
 def _write_sarif(path: Path, level: str = "error") -> None:

@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli import config as config_mod
+from tests.utils.config_cache import config_cache_for
 
 
 def test_apm_home_selects_config_path_in_fresh_process(tmp_path):
@@ -441,11 +442,27 @@ def test_autouse_apm_home_isolation_and_override(tmp_path, monkeypatch):
     assert Path(config_mod.CONFIG_DIR) == tmp_path / ".apm"
 
 
-def test_legacy_flat_cache_and_config_dir_override_compatibility(tmp_path, monkeypatch):
-    """Flat _config_cache injections and legacy CONFIG_DIR patches stay compatible (#5420)."""
-    monkeypatch.setattr(config_mod, "_config_cache", {"experimental": {"verbose_version": True}})
+def test_a_cached_value_from_another_apm_home_is_never_served(tmp_path, monkeypatch):
+    """Values cached for one APM home, in any cache shape, never answer for another (#5420)."""
+    first, second = tmp_path / "first-home", tmp_path / "second-home"
+    first.mkdir()
+    second.mkdir()
+    monkeypatch.setenv("APM_HOME", str(first))
+    seeded = config_cache_for({"experimental": {"verbose_version": True}})
+    monkeypatch.setattr(config_mod, "_config_cache", seeded)
     assert config_mod.get_config_if_exists() == {"experimental": {"verbose_version": True}}
 
+    monkeypatch.setenv("APM_HOME", str(second))
+    assert config_mod.get_config_if_exists() == {}
+
+    # A cache holding config values rather than per-path entries is not served either.
+    monkeypatch.setattr(config_mod, "_config_cache", {"experimental": {"verbose_version": True}})
+    assert config_mod.get_config_if_exists() == {}
+    assert not (second / "config.json").exists()
+
+
+def test_a_legacy_config_dir_override_still_selects_the_file(tmp_path, monkeypatch):
+    """Tests that patch CONFIG_DIR directly keep writing there (#5420, out of scope to migrate)."""
     legacy_dir = tmp_path / "legacy_dir"
     legacy_dir.mkdir()
     monkeypatch.setattr(config_mod, "_config_cache", {})

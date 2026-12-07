@@ -13,6 +13,7 @@ from click.testing import CliRunner
 from apm_cli.cli import cli
 from apm_cli.deps.lockfile import LockedDependency, LockFile
 from apm_cli.models.dependency.types import GitReferenceType, RemoteRef
+from tests.utils.config_cache import config_cache_for
 
 pytestmark = pytest.mark.component
 
@@ -546,7 +547,7 @@ class TestOutdatedCommand:
         monkeypatch.setattr(
             _conf,
             "_config_cache",
-            {"experimental": {"registries": True}},
+            config_cache_for({"experimental": {"registries": True}}),
         )
 
         with self._chdir_tmp() as tmp:
