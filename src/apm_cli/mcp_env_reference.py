@@ -287,31 +287,66 @@ def _environment_sourced_field(adapter: Any, server_info: Mapping[str, Any]) -> 
     authored literals keep their bytes, so any reference left in that render was
     sourced from the environment. Nothing is read from the environment here.
     """
-    tracked = ("_last_env_placeholder_keys", "_last_legacy_angle_vars")
+    tracked = (
+        "_last_env_placeholder_keys",
+        "_last_legacy_angle_vars",
+        RuntimeEnvSubstitution._override,
+    )
     state = {key: adapter.__dict__[key] for key in tracked if key in adapter.__dict__}
     adapter.__dict__[_NO_REFERENCES_PROBE] = True
     adapter._supports_runtime_env_substitution = True
     adapter._comparison_render_depth = getattr(adapter, "_comparison_render_depth", 0) + 1
+    found: set[str] = set()
     try:
         rendered = adapter._format_server_config(dict(server_info), None, {})
+    except (TypeError, ValueError):
+        # A required runtime variable has no declared value: the install would
+        # read it from the environment or a prompt.
+        rendered, found = None, {"args"}
     finally:
         adapter._comparison_render_depth -= 1
-        adapter.__dict__.pop(RuntimeEnvSubstitution._override, None)
         adapter.__dict__.pop(_NO_REFERENCES_PROBE, None)
         for key in tracked:
             if key in state:
                 adapter.__dict__[key] = state[key]
             else:
                 adapter.__dict__.pop(key, None)
-    if not isinstance(rendered, Mapping):
-        return None
-    found = {
-        field
-        for key, value in rendered.items()
-        if (field := _field_of(str(key)))
-        and any(_ANY_REFERENCE_RE.search(text) for text in _strings(value))
-    }
+    if isinstance(rendered, Mapping):
+        found |= {
+            field
+            for key, value in rendered.items()
+            if (field := _field_of(str(key)))
+            and any(_ANY_REFERENCE_RE.search(text) for text in _strings(value))
+        }
+    found |= _declared_runtime_sources(server_info)
     return next((field for field in _PROBED_FIELDS if field in found), None)
+
+
+def _declared_runtime_sources(server_info: Mapping[str, Any]) -> set[str]:
+    """Fields a registry package fills at install from a variable with no declared value.
+
+    A secret argument variable, or one with neither a value nor a default, is read
+    from the environment or a prompt (an APM ``{name}`` runtime variable the probe
+    leaves unresolved); declared environment variables are read the same way.
+    """
+    fields: set[str] = set()
+    if server_info.get("is_self_defined") or server_info.get("_raw_stdio"):
+        return fields  # its authored values are judged by the reference-mode render
+    for package in server_info.get("packages") or []:
+        if not isinstance(package, Mapping):
+            continue
+        if package.get("environment_variables"):
+            fields.add("env")
+        for field_name in ("runtime_arguments", "package_arguments"):
+            for argument in package.get(field_name) or []:
+                variables = argument.get("variables") if isinstance(argument, Mapping) else None
+                for metadata in (variables or {}).values():
+                    if not isinstance(metadata, Mapping):
+                        continue
+                    secret = metadata.get("isSecret", metadata.get("is_secret", False)) is True
+                    if secret or not metadata.get("value", metadata.get("default")):
+                        fields.add("args")
+    return fields
 
 
 def _strings(value: Any) -> Iterator[str]:
