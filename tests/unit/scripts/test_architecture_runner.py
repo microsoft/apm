@@ -653,6 +653,7 @@ install-deployment-base-integrator
 install-deployment-cleanup-ownership-release
 install-deployment-cleanup-spelling-aliases
 install-deployment-cleanup-target-roots
+install-deployment-skill-bytecode-cache
 install-deployment-cleanup-retains-kept-members
 install-deployment-cached-claude-skill-metadata
 install-deployment-gate-retirement
@@ -846,6 +847,7 @@ registry_delegation.lifecycle_docs_aggregate
 registry_delegation.lockfile_version_authority
 registry_delegation.logger_redaction_attachment
 registry_delegation.manifest_schema_negotiation
+registry_delegation.mcp_json_value_encoding
 registry_delegation.module_ownership
 registry_delegation.native_locator_target_names
 registry_delegation.native_settings_writer

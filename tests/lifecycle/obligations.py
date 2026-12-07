@@ -21,10 +21,14 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from tests.lifecycle import receipts
+
+if TYPE_CHECKING:
+    from tests.lifecycle.harness_ratchet import Ratchet
 
 QUALITY_DIR = Path(__file__).parents[1] / "quality"
 OBLIGATIONS_PATH = QUALITY_DIR / "promise_obligations.json"
@@ -168,6 +172,7 @@ def _meets(earned: object, required: str) -> bool:
 def load_generated(
     path: Path = GENERATED_PATH,
     lifecycle_path: Path = LIFECYCLE_PATH,
+    harness: Ratchet | None = None,
 ) -> tuple[dict[str, Obligation], dict[str, str], dict[str, str], dict[str, str]]:
     """The generated universe, its required witnesses, baseline lanes and known-failing cells.
 
@@ -176,6 +181,7 @@ def load_generated(
     neither required nor known failing, mapped to the lane that owns it. The
     lifecycle interaction space (*lifecycle_path*, written by
     ``python -m tests.lifecycle.generator``) states each id's status itself.
+    *harness* is the harness ratchet to merge (default: the committed one).
     """
     from tests.lifecycle.obligation_space import generated_obligations
 
@@ -183,10 +189,13 @@ def load_generated(
     universe = {key: Obligation(key, strength=strength) for key, (strength, _) in rows.items()}
     data = json.loads(path.read_text(encoding="ascii")) if path.is_file() else {}
     required = dict(data.get("required", {}))
-    from tests.lifecycle.harness_ratchet import load_ratchet
+    if harness is None:
+        from tests.lifecycle.harness_ratchet import load_ratchet
 
-    required.update(load_ratchet().required)
+        harness = load_ratchet()
+    required.update(harness.required)
     known = dict(data.get("known_failing", {}))
+    known.update(harness.known_failing)
     baseline = {
         key: lane for key, (_, lane) in rows.items() if key not in required and key not in known
     }

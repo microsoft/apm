@@ -318,12 +318,14 @@ class InstallContext:
     old_local_deployed: list[str] = field(default_factory=list)  # pipeline setup
     local_deployed_files: list[str] = field(default_factory=list)  # integrate (root)
     local_hooks_merged: bool = False  # integrate (root merged hook entries, #4033)
+    local_files_changed: int = 0  # integrate (root .apm/ deployed files written this run)
     local_content_errors_before: int = 0  # integrate (pre-root)
 
     # ------------------------------------------------------------------
     # Cowork integration state
     # ------------------------------------------------------------------
     cowork_nonsupported_warned: bool = False  # integrate (once-per-run guard)
+    unsupported_warned_targets: set[str] = field(default_factory=set)  # integrate (per target)
 
     # ------------------------------------------------------------------
     # Failed-install residue report (#3525)

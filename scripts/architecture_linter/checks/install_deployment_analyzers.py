@@ -242,6 +242,10 @@ from scripts.architecture_linter.checks.install_skill_adoption_baseline import (
     GUARD_SKILL_ADOPTION_BASELINE,
     check_skill_adoption_baseline,
 )
+from scripts.architecture_linter.checks.install_skill_bytecode_cache import (
+    GUARD_SKILL_BYTECODE_CACHE,
+    check_skill_bytecode_cache,
+)
 from scripts.architecture_linter.checks.install_skill_layout import (
     GUARD_SKILL_LAYOUT,
     check_skill_layout,
@@ -324,6 +328,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_CLEANUP_TARGET_ROOTS,
         "Deploy cleanup prunes empty parents only through its owner, which keeps target roots.",
         check_cleanup_target_roots,
+    ),
+    _rule(
+        GUARD_SKILL_BYTECODE_CACHE,
+        "Python bytecode caches leave skill folders only through skill_bytecode.py.",
+        check_skill_bytecode_cache,
     ),
     Rule(
         id=GUARD_UNINSTALL_ABSENCE_PROOF,

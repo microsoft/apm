@@ -170,9 +170,8 @@ def test_registry_header_shapes_reach_shared_formatter(
     ] == [expected]
     assert config["headers"]["X-Other"] == "preserved"
     assert info == before
-    if header_shape == "dict":
-        for name, value in remote["headers"].items():
-            assert type(value) is type(before["remotes"][0]["headers"][name])
+    for entry, kept in zip(remote["headers"], before["remotes"][0]["headers"], strict=True):
+        assert type(entry["value"]) is type(kept["value"])
 
 
 @pytest.mark.parametrize(

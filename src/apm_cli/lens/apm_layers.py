@@ -552,6 +552,28 @@ def _walk_names(
     return names, True
 
 
+def _beside_recorded_source(rel: tuple[str, ...], recorded: set[tuple[str, ...]]) -> bool:
+    """Interpreter bytecode in ``__pycache__`` next to a recorded ``.py`` file.
+
+    The interpreter writes it on import, so it is not an edit. A loose
+    ``.pyc``, an orphan cache, or any other file in ``__pycache__`` stays extra.
+    """
+    if len(rel) < 2 or rel[-2] != "__pycache__":
+        return False
+    from ..security.gate import is_python_bytecode_cache_path
+
+    if not is_python_bytecode_cache_path(Path(*rel)):
+        return False
+    return (*rel[:-2], rel[-1].split(".")[0] + ".py") in recorded
+
+
+def _unrecorded(
+    names: set[tuple[str, ...]], recorded: set[tuple[str, ...]]
+) -> set[tuple[str, ...]]:
+    """Walked file names the install record does not list (bytecode caches aside)."""
+    return {rel for rel in names - recorded if not _beside_recorded_source(rel, recorded)}
+
+
 def _folder_evidence(
     entry: _ItemLocation, classify: _Classifier
 ) -> tuple[Content, str | None, bool]:
@@ -576,15 +598,15 @@ def _folder_evidence(
     names, complete = _walk_names(folder, classify.max_walk_entries)
     depth = len(entry.item_parts)
     recorded = {parts[depth:] for parts in entry.members}
-    extra = bool(names - recorded)
+    extra = bool(_unrecorded(names, recorded))
     extra_files = True if extra else (False if complete else None)
     content = verdict.folder_content(results, folder_present=True, extra_files=extra_files)
-    if extra:
+    if not entry.members:
+        reason = "no recorded member files to compare"
+    elif extra:
         reason = "files not in the install record"
     elif content == "unverifiable":
-        if not entry.members:
-            reason = "no recorded member files to compare"
-        elif not complete:
+        if not complete:
             reason = "folder walk incomplete (too many entries, too deep or unreadable)"
         else:
             reason = reasons[0] if reasons else None

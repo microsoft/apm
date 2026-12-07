@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[3]
 _CATALOG = "src/apm_cli/core/target_catalog.py"
 _PROFILES = "src/apm_cli/integration/targets.py"
 _CONSUMER = "src/apm_cli/utils/paths.py"
+_ENV_REFERENCES = "src/apm_cli/mcp_env_reference.py"
 
 # The 19 harness names whose literals predate the guard. Growing this set is a
 # reviewed decision: it needs an edit here and in the allowlist file.
@@ -136,6 +137,16 @@ def test_reader_records_may_spell_the_new_target() -> None:
     overrides = _with_new_target("")
     overrides[readers] = _source(readers) + '\n\n_ZETA = ("zeta", ".zeta", "zt")\n'
     assert _run(RULE_HARNESS_LITERALS, overrides) == []
+
+
+def test_the_mcp_env_reference_table_may_key_the_new_target() -> None:
+    """The MCP env reference row is registry data; the same key elsewhere is flagged."""
+    row = '\n_ZETA_ROW = {("zeta", "project"): None}\n'
+    overrides = _with_new_target("")
+    overrides[_ENV_REFERENCES] = _source(_ENV_REFERENCES) + row
+    assert _run(RULE_HARNESS_LITERALS, overrides) == []
+    found = _run(RULE_HARNESS_LITERALS, _with_new_target(row))
+    assert [v.path for v in found] == [_CONSUMER]
 
 
 def test_native_settings_keys_and_writer_outside_owners_are_flagged() -> None:

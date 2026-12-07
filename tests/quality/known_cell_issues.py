@@ -27,6 +27,7 @@ and fails naming each known cell whose issue is closed:
 from __future__ import annotations
 
 import ast
+import functools
 import importlib
 import json
 import pkgutil
@@ -35,6 +36,10 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tests.lifecycle.harness_ratchet import Ratchet
 
 ROOT = Path(__file__).parents[2]
 SNAPSHOT_PATH = Path(__file__).with_name("known_cell_issue_states.json")
@@ -141,7 +146,16 @@ def static_cells(root: Path = ROOT / "tests") -> dict[str, str]:
 
 
 def known_cells() -> dict[str, str]:
-    """``{cell label: "#<issue>"}`` for every strict known cell of the test suite."""
+    """``{cell label: "#<issue>"}`` for every strict known cell of the test suite.
+
+    The scan reads only committed files, so one process computes it once; each
+    caller gets its own copy.
+    """
+    return dict(_known_cells())
+
+
+@functools.cache
+def _known_cells() -> dict[str, str]:
     from tests.lifecycle.generator.rules import RULE_CELL_KNOWN
     from tests.lifecycle.journeys.test_journeys import journey_files, load_journey
 
@@ -158,8 +172,7 @@ def known_cells() -> dict[str, str]:
     cells.update(forward_law_cells())
     from tests.lifecycle.harness_ratchet import load_ratchet
 
-    ledger = load_ratchet().required_known_failing
-    cells.update({f"harness:{key}": tracking for key, tracking in ledger.items()})
+    cells.update(harness_cells(load_ratchet()))
     return dict(sorted(cells.items()))
 
 
@@ -173,6 +186,15 @@ def forward_law_cells() -> dict[str, str]:
 
     rows = read_ledger(ROOT)["property_catalog"]
     return {f"law:{row['id']}": str(row["forward"]) for row in rows if "forward" in row}
+
+
+def harness_cells(harness: Ratchet) -> dict[str, str]:
+    """``{"harness:<cell>": "#<issue>"}`` for the strict known cells of a harness ratchet."""
+    return {
+        f"harness:{key}": tracking
+        for section in (harness.known_failing, harness.required_known_failing)
+        for key, tracking in section.items()
+    }
 
 
 def cited_issues(cells: dict[str, str] | None = None) -> list[int]:

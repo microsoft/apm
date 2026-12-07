@@ -2865,8 +2865,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="hooks-integrations-mcp-remote-transport-normalization",
         rule_id="mutation_writes.mcp_remote_transport_normalization",
         path="src/apm_cli/adapters/client/kiro.py",
-        old='remote, runtime_label="Kiro", server_name=server_name',
-        new='{"transport": remote.get("transport_type")}, runtime_label="Kiro"',
+        old="remote, runtime_label=self._client_label, server_name=server_name",
+        new='{"transport": remote.get("transport_type")}, runtime_label=self._client_label',
         intent="Kiro re-derives the remote transport from the raw legacy key.",
     ),
     MutationCase(
@@ -3663,6 +3663,17 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Adoption bails on another checkout's receipt and refuses unchanged skill bytes.",
     ),
     MutationCase(
+        guard_id="install-deployment-skill-bytecode-cache",
+        rule_id="install-deployment-skill-bytecode-cache",
+        path="src/apm_cli/integration/skill_integrator.py",
+        old=(
+            "        prune_deployed_skill_caches("
+            'destination, directory_entry, diagnostics, owner or "")  # #5829\n'
+        ),
+        new="",
+        intent="Install stops pruning bytecode caches, so a refreshed skill keeps __pycache__.",
+    ),
+    MutationCase(
         guard_id="install-deployment-skill-layout",
         rule_id="install-deployment-skill-layout",
         path="src/apm_cli/commands/uninstall/engine.py",
@@ -4337,6 +4348,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
             '    raw_targets = vars(package).get("targets")\n'
         ),
         intent="Package-target authorization re-reads the raw manifest targets field.",
+    ),
+    MutationCase(
+        guard_id="registry-delegation-mcp-json-value-encoding",
+        rule_id="registry_delegation.mcp_json_value_encoding",
+        path="src/apm_cli/adapters/client/kiro.py",
+        old="encoded, reason = encode_mcp_server(spec, adapter_env_reference(self), name, config)",
+        new="encoded, reason = config, None",
+        intent="The shared MCP JSON formatter stops applying the registry encoding.",
     ),
     MutationCase(
         guard_id="registry-delegation-module-ownership",

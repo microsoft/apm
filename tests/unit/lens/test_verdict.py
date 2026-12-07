@@ -49,6 +49,9 @@ def test_item_state_takes_the_worst_location() -> None:
         (["modified"], True, None, "modified"),
         (["matches", "unverifiable"], True, False, "unverifiable"),
         ([], True, False, "unverifiable"),
+        ([], True, True, "unverifiable"),
+        ([], True, None, "unverifiable"),
+        ([], False, True, "missing"),
         (["matches"], False, False, "missing"),
     ],
 )

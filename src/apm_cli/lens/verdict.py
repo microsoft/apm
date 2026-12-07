@@ -62,9 +62,12 @@ def folder_content(
     if not folder_present:
         return "missing"
     results = tuple(members)
+    if not results:
+        # No baseline: extra files cannot be told from recorded ones.
+        return "unverifiable"
     if extra_files is True or any(result in {"modified", "missing"} for result in results):
         return "modified"
-    if not results or extra_files is None:
+    if extra_files is None:
         return "unverifiable"
     if all(result == "matches" for result in results):
         return "matches"

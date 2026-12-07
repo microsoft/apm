@@ -126,7 +126,10 @@ Copilot, Cursor and Codex read; Claude Code keeps its own.
 Some primitives have no equivalent in a harness and are skipped with a
 `[!]` line; for example, Claude Code commands drop prompt frontmatter keys
 they do not support. The full primitive-by-harness table, including Gemini,
-OpenCode, Windsurf and Kiro, is the [Targets matrix](../../reference/targets-matrix/).
+OpenCode, Windsurf, Kiro and Pi, is the [Targets matrix](../../reference/targets-matrix/).
+Pi loads project skills and prompts only after you trust the project
+(`pi --approve` or a saved decision); APM prints one `[i]` reminder and never
+trusts the project for you.
 To trace one file back to its package, run `apm find PATH`.
 
 ## Install for your user account
@@ -142,14 +145,14 @@ APM keeps the user manifest and lockfile in `~/.apm/` (or `$APM_HOME`) and
 writes files where each harness reads user settings: `~/.copilot/`,
 `~/.claude/`, `~/.cursor/`, `~/.codex/`. Skills go to `~/.claude/skills/` for Claude Code
 and to `~/.agents/skills/` for GitHub Copilot, Codex and Cursor.
-Point a harness at another profile with `COPILOT_HOME`, `CLAUDE_CONFIG_DIR` or
-`CODEX_HOME`; the value must be an absolute path. A selection with no
+Point a harness at another profile with `COPILOT_HOME`, `CLAUDE_CONFIG_DIR`,
+`CODEX_HOME` or `PI_CODING_AGENT_DIR`; the value must be an absolute path. A selection with no
 harness that supports user scope exits 2 before changing anything. Details:
 [Environment variables](../../reference/environment-variables/#harness-home-variables).
 
 ## Compiled outputs
 
-Codex, Gemini CLI and OpenCode read instructions from one root file
+Codex, Gemini CLI, OpenCode and Pi read instructions from one root file
 (`AGENTS.md`, or `GEMINI.md` for Gemini), not per-file rules. After an install
 that brings instructions for them, APM prints:
 

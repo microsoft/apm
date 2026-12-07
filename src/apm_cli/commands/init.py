@@ -21,6 +21,7 @@ from ..core.project_name import (
     resolve_bootstrap_project_name as _resolve_bootstrap_project_name,
 )
 from ..core.project_name import validate_project_name as _validate_project_name
+from ..core.target_catalog import AUTO_DETECT_ORDER
 from ..core.target_detection import (
     EXPLICIT_ONLY_TARGETS,
     TargetParamType,
@@ -67,16 +68,8 @@ def _detect_agentrc(project_root: Path) -> tuple[bool, bool]:
     return installed, has_instructions
 
 
-# Display order for the prompt (matches scope S1 UX spec)
-_PROMPT_TARGETS_ORDERED: list[str] = [
-    "copilot",
-    "claude",
-    "cursor",
-    "opencode",
-    "codex",
-    "gemini",
-    "windsurf",
-]
+# Display order for the prompt: every folder-detected target, in detection order.
+_PROMPT_TARGETS_ORDERED: list[str] = list(AUTO_DETECT_ORDER)
 
 
 def _invalid_project_name_message(name: str) -> str:

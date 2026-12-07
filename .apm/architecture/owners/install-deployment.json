@@ -287,6 +287,7 @@
       "selectors": [
         "src/apm_cli/integration/base_integrator.py",
         "src/apm_cli/integration/cleanup.py",
+        "src/apm_cli/integration/skill_bytecode.py",
         "src/apm_cli/integration/cleanup_support.py",
         "src/apm_cli/integration/cleanup_kept_links.py",
         "src/apm_cli/integration/cleanup_verdict.py",
@@ -306,6 +307,7 @@
         "install-deployment-cleanup-ownership-release",
         "install-deployment-cleanup-spelling-aliases",
         "install-deployment-cleanup-target-roots",
+        "install-deployment-skill-bytecode-cache",
         "install-deployment-cleanup-retains-kept-members",
         "install-deployment-codex-agent-link-resolution",
         "install-deployment-agent-render-then-adopt",

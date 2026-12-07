@@ -431,7 +431,7 @@ def _integrate_root_project(
         # Merged hook entries deploy no standalone file, yet audit replays them (#4033).
         ctx.local_hooks_merged = _root_result.get("hooks_contributed", 0) > 0
 
-        _local_changed = integration_changed_files(_root_result)
+        ctx.local_files_changed = _local_changed = integration_changed_files(_root_result)
         if _local_changed > 0 and logger:
             logger.verbose_detail(f"Deployed {_local_changed} local primitive(s) from .apm/")
             # Project-owned content is never an APM dependency (#4184): it is
