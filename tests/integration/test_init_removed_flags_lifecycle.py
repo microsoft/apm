@@ -137,3 +137,41 @@ def test_plugin_init_invalid_name_exits_nonzero_and_writes_nothing(
     assert result.returncode != 0
     assert error in result.stdout + result.stderr
     assert list(work.iterdir()) == []
+
+
+def test_plugin_init_without_name_keeps_the_directory_name(tmp_path, apm_binary_path) -> None:
+    """#4075: without --name, scaffolding in place still names the plugin after its directory."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    work = isolated.work_root / "fresh"
+    work.mkdir(parents=True)
+
+    result = runner.run(("plugin", "init", "--yes"), cwd=work, env=isolated.subprocess_env())
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [path for path in work.iterdir() if path.is_dir()] == []
+    assert load_yaml(work / "apm.yml")["name"] == "fresh"
+    plugin = json.loads((work / "plugin.json").read_text(encoding="utf-8"))
+    assert plugin["name"] == "fresh"
+
+
+def test_plugin_init_positional_project_name_wins_over_name(tmp_path, apm_binary_path) -> None:
+    """#4075: a positional PROJECT_NAME keeps its meaning; --name is ignored with one warning."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    work = isolated.work_root / "fresh"
+    work.mkdir(parents=True)
+
+    result = runner.run(
+        ("plugin", "init", "demo", "--yes", "--name", "other"),
+        cwd=work,
+        env=isolated.subprocess_env(),
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    output = " ".join((result.stdout + result.stderr).split())
+    assert output.count("--name 'other' ignored") == 1, output
+    assert [path.name for path in work.iterdir()] == ["demo"]
+    assert load_yaml(work / "demo" / "apm.yml")["name"] == "demo"
+    plugin = json.loads((work / "demo" / "plugin.json").read_text(encoding="utf-8"))
+    assert plugin["name"] == "demo"
