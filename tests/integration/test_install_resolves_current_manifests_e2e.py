@@ -350,3 +350,68 @@ def test_update_removes_child_dropped_by_a_virtual_package_in_one_update(
     assert updated.returncode == 0, updated.stdout + updated.stderr
     assert not (project.root / ".agents/skills/two").exists()
     assert (project.root / ".agents/skills/one/SKILL.md").is_file()
+
+
+_SOLO_URL = "https://gitlab.example.invalid/acme/solo.git"
+
+
+def _pack_rows(lock_path: Path) -> dict[str, object]:
+    lock = load_yaml(lock_path)
+    return {
+        f"{dep['repo_url']}/{dep.get('virtual_path') or ''}": dep.get("resolved_commit")
+        for dep in lock.get("dependencies", [])
+        if dep["repo_url"] == "acme/packs"
+    }
+
+
+def test_targeted_update_keeps_an_unselected_virtual_package_and_its_children(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5895: refetching virtual packages during an update stays within the selection."""
+    repositories, repository, project, env, runner = _virtual_pack_repository(
+        tmp_path, apm_binary_path
+    )
+    solo_tree = tmp_path / "solo-tree"
+    (solo_tree / "skills" / "solo").mkdir(parents=True)
+    (solo_tree / "apm.yml").write_text("name: solo\nversion: 1.0.0\n", encoding="utf-8")
+    solo_skill = solo_tree / "skills" / "solo" / "SKILL.md"
+    solo_skill.write_text(_skill("solo", "solo version one"), encoding="utf-8")
+    solo = repositories.create("solo", source_tree=solo_tree)
+    repositories.commit(solo, message="solo one")
+    env = repositories.url_rewrite_subprocess_env_many(
+        ((repository, _PACKS_URL), (solo, _SOLO_URL))
+    )
+    manifest = load_yaml(project.manifest_path)
+    manifest["dependencies"]["apm"].append({"git": _SOLO_URL, "type": "gitlab", "ref": "main"})
+    dump_yaml(manifest, project.manifest_path)
+
+    first = runner.run(_INSTALL, scenario_id="virtual-select-first", cwd=project.root, env=env)
+    assert first.returncode == 0, first.stdout + first.stderr
+    lock_path = project.root / "apm.lock.yaml"
+    pack_rows = _pack_rows(lock_path)
+    assert len(pack_rows) == 3
+
+    three = repository.worktree / "skills" / "three"
+    three.mkdir(parents=True)
+    (three / "apm.yml").write_text("name: three\nversion: 1.0.0\n", encoding="utf-8")
+    (three / "SKILL.md").write_text(_skill("three", "three"), encoding="utf-8")
+    demo_manifest = repository.worktree / "packs" / "demo" / "apm.yml"
+    demo = load_yaml(demo_manifest)
+    demo["dependencies"]["apm"].append("../../skills/three")
+    dump_yaml(demo, demo_manifest)
+    repositories.commit(repository, message="add three")
+    (solo.worktree / "skills" / "solo" / "SKILL.md").write_text(
+        _skill("solo", "solo version two"), encoding="utf-8"
+    )
+    solo_two = repositories.commit(solo, message="solo two")
+
+    updated = runner.run(
+        (*_UPDATE, "acme/solo"), scenario_id="virtual-select-update", cwd=project.root, env=env
+    )
+    assert updated.returncode == 0, updated.stdout + updated.stderr
+    assert _locked_keys(lock_path)["acme/solo"]["resolved_commit"] == solo_two.sha
+    assert "solo version two" in (project.root / ".agents/skills/solo/SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    assert _pack_rows(lock_path) == pack_rows
+    assert not (project.root / ".agents/skills/three").exists()

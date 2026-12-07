@@ -535,6 +535,20 @@ class TestForceRefRecheck:
             is True
         )
 
+    def test_virtual_git_full_sha_pin_no_force_on_update(self) -> None:
+        """#5895: a commit-pinned virtual package cannot move, so it is not refetched."""
+        dep = _recheck_dep(is_local=False, artifactory_prefix=None, ref_kind="literal")
+        dep.is_virtual = True
+        dep.reference = "a" * 40
+        assert (
+            should_force_ref_recheck(
+                dep,
+                LockedDependency(repo_url="org/pkg", resolved_ref="a" * 40),
+                update_refs=True,
+            )
+            is False
+        )
+
     def test_virtual_file_has_no_manifest_to_refetch_on_update(self) -> None:
         """A single-file virtual package has no apm.yml, so it keeps its update path."""
         dep = DependencyReference.parse("org/pkg/prompts/review.prompt.md")

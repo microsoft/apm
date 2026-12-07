@@ -1,0 +1,16 @@
+{
+  "issue": 5895,
+  "fixed_in": "Unreleased",
+  "summary": "apm update resolved a virtual (subdirectory) package's children from its previous apm.yml, so a child added upstream arrived only on the next update and a dropped child whose folder was deleted failed the update.",
+  "failure_modes": [
+    "reference"
+  ],
+  "properties": [
+    "source.ref_cache_coherent"
+  ],
+  "regression_tests": [
+    "tests/integration/test_install_resolves_current_manifests_e2e.py::test_update_installs_child_added_by_a_virtual_package_in_one_update",
+    "tests/integration/test_install_resolves_current_manifests_e2e.py::test_update_removes_child_dropped_by_a_virtual_package_in_one_update",
+    "tests/integration/test_install_resolves_current_manifests_e2e.py::test_targeted_update_keeps_an_unselected_virtual_package_and_its_children"
+  ]
+}
