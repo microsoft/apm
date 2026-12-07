@@ -105,6 +105,23 @@ def mcp_native_hash(native: dict) -> str:
     return "sha256:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def _recorded_write_keys(
+    client: Any, native: object, baseline: dict, native_hash: str | None, *, removal: bool
+) -> set[str] | None:
+    """Keys of *native* APM's recorded fingerprint covers: the whole entry or, where the
+    adapter ``proves_written_keys_only`` and nothing is removed, the rendered keys beside
+    one added by hand (a removal deletes the whole entry, so it must prove all of it)."""
+    if native_hash is None or not isinstance(native, dict):
+        return None
+    comparable = client.managed_server_config(native)
+    if mcp_native_hash(comparable) == native_hash:
+        return set(comparable)
+    written = {key: value for key, value in comparable.items() if key in baseline}
+    if not removal and getattr(client, "proves_written_keys_only", False) and written != comparable:
+        return set(written) if written and mcp_native_hash(written) == native_hash else None
+    return None
+
+
 def _native_config_key(
     client: Any,
     name: str,
@@ -208,6 +225,7 @@ def compare_native_mcp_connection(
     runtime_vars: dict | None = None,
     declaration_changed: bool = True,
     stale_receipts: set[str] | None = None,
+    removal: bool = False,
 ) -> NativeMcpConnectionState:
     """Compare a connection with its requested and previously recorded native shapes.
 
@@ -362,17 +380,19 @@ def compare_native_mcp_connection(
             # references, values later moved to env_vars) is still managed when
             # the adapter can prove that release wrote it.
             if not matches_baseline and legacy_baseline is not None:
+                proven = _recorded_write_keys(
+                    client, native, legacy_baseline, native_hash, removal=removal
+                )
                 recorded_write = (
-                    None
-                    if native_hash is None or not isinstance(native, dict)
-                    else mcp_native_hash(client.managed_server_config(native)) == native_hash
+                    None if native_hash is None or not isinstance(native, dict) else bool(proven)
                 )
                 if client.matches_legacy_managed_server_config(
                     native, legacy_baseline, recorded_write=recorded_write
                 ):
                     matches_baseline = True
                     if managed_fields is not None:
-                        managed_fields.update(client.managed_server_config(native))
+                        # A key added by hand beside the proven ones survives.
+                        managed_fields.update(proven or client.managed_server_config(native))
             # An APM-written entry in a remote shape an earlier release used
             # (retired_shape) is rewritten even when the declaration is unchanged.
             retired_shape = _in_retired_shape(
@@ -598,6 +618,7 @@ def require_removable_mcp_connections(
             managed=True,
             existing_configs=existing,
             native_hash=(native_hashes or {}).get(name),
+            removal=True,
         )
         is NativeMcpConnectionState.CONFLICT
     ]
