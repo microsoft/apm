@@ -61,7 +61,10 @@ _HARNESSES = (
         "copilot",
         ".copilot",
         f".copilot/hooks/scripts/{_PACKAGE}",
-        {"version": 1, "hooks": {"preToolUse": [{"type": "command", "command": _RELATIVE_COMMAND}]}},
+        {
+            "version": 1,
+            "hooks": {"preToolUse": [{"type": "command", "command": _RELATIVE_COMMAND}]},
+        },
         True,
         case="copilot-command",
     ),
