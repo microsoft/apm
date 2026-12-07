@@ -100,13 +100,19 @@ def warn_unsupported_primitives(
     if not limited_targets:
         return
     apm_dir = Path(package_info.install_path) / ".apm"
-    shipped = [
-        kind
-        for kind in PRIMITIVE_CARRIERS
-        if (apm_dir / kind).is_dir() and any((apm_dir / kind).iterdir())
-    ]
+    shipped: dict[str, bool] = {}
+
+    def ships(kind: str) -> bool:
+        # Read a kind's directory only once a target cannot carry the kind.
+        if kind not in shipped:
+            path = apm_dir / kind
+            shipped[kind] = path.is_dir() and any(path.iterdir())
+        return shipped[kind]
+
     for target in limited_targets:
-        found_types = uncarried_primitives(target, shipped)
+        found_types = [
+            kind for kind in uncarried_primitives(target, PRIMITIVE_CARRIERS) if ships(kind)
+        ]
         if not found_types:
             continue
         package_label = package_name or getattr(package_info, "name", "unknown")

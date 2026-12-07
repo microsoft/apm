@@ -17,33 +17,39 @@ from scripts.architecture_linter.models import Violation
 GUARD_CARRY_EQUIVALENCE = "install-deployment-carry-equivalence"
 _OWNER = "src/apm_cli/integration/primitive_carriers.py"
 _CONSUMER = "src/apm_cli/install/target_warnings.py"
-_FORBIDDEN = (
-    ("target_supports_primitive(", "read primitive support through the carry owner"),
-    ("target_compile_family(", "read compile-family carriage through the carry owner"),
-)
+_FUNCTION = "warn_unsupported_primitives"
+_FORBIDDEN = {
+    "target_supports_primitive": "read primitive support through the carry owner",
+    "target_compile_family": "read compile-family carriage through the carry owner",
+}
 
 
 def check_carry_equivalence(provider: FactsProvider) -> tuple[Violation, ...]:
-    """The warning asks the carry owner which kinds a target cannot carry."""
+    """The warning calls the carry owner and never re-derives carriage itself."""
     rule_id = GUARD_CARRY_EQUIVALENCE
     findings: list[Violation] = []
     owner, failures = _facts_for(provider, _OWNER, rule_id)
     if failures:
         return tuple(failures)
-    if not any("def uncarried_primitives(" in line for line in getattr(owner, "lines", ())):
+    if not any(fact.name == "uncarried_primitives" for fact in owner.definitions):
         findings.append(
             violation(rule_id, _OWNER, "the carry owner uncarried_primitives is missing")
         )
     consumer, failures = _facts_for(provider, _CONSUMER, rule_id)
     if failures:
         return tuple(failures)
-    lines = tuple(getattr(consumer, "lines", ()))
-    if not any("uncarried_primitives(" in line for line in lines):
-        findings.append(violation(rule_id, _CONSUMER, "the warning must ask uncarried_primitives"))
+    calls = [
+        (call.qualname.rsplit(".", 1)[-1], call.line)
+        for call in consumer.calls
+        if call.scope.rsplit(".", 1)[-1] == _FUNCTION
+    ]
+    if not any(name == "uncarried_primitives" for name, _ in calls):
+        findings.append(
+            violation(rule_id, _CONSUMER, f"{_FUNCTION} must call uncarried_primitives")
+        )
     findings.extend(
-        violation(rule_id, _CONSUMER, f"the warning must {purpose}", line=index)
-        for index, line in enumerate(lines, start=1)
-        for needle, purpose in _FORBIDDEN
-        if needle in line
+        violation(rule_id, _CONSUMER, f"{_FUNCTION} must {_FORBIDDEN[name]}", line=line)
+        for name, line in calls
+        if name in _FORBIDDEN
     )
     return tuple(findings)

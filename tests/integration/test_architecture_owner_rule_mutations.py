@@ -3017,11 +3017,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-carry-equivalence",
         rule_id="install-deployment-carry-equivalence",
         path="src/apm_cli/install/target_warnings.py",
-        old="        found_types = uncarried_primitives(target, shipped)\n",
-        new=(
-            "        found_types = [kind for kind in shipped "
-            "if not target_supports_primitive(target, kind)]\n"
-        ),
+        old="uncarried_primitives(target, PRIMITIVE_CARRIERS)",
+        new="[k for k in PRIMITIVE_CARRIERS if not target_supports_primitive(target, k)]",
         intent="The unsupported-primitive warning re-derives carriage from declared primitives.",
     ),
     MutationCase(
