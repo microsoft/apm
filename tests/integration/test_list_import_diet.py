@@ -42,4 +42,4 @@ def test_list_import_path_stays_lean(tmp_path):
         env=env,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "[]", result.stdout
+    assert result.stdout.strip() == "[]"
