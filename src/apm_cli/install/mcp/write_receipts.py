@@ -3,8 +3,8 @@
 The lockfile records which MCP servers APM manages. This module keeps a second
 record on this machine: for each entry an install writes to a runtime config,
 the runtime, the config file, the native key and the fingerprint of the entry
-as written (the same :func:`~apm_cli.install.mcp.ownership.mcp_native_hash` of
-``client.managed_server_config`` that the lockfile's deployment rows hold). It
+as written (the same ``client.managed_fingerprint`` that the lockfile's
+deployment rows hold). It
 sits next to the deployment receipts and carries their binding (project root
 and its identity, scope, installation identity), checked by
 :meth:`~apm_cli.core.deployment_ledger.DeploymentMaterializationSession.binds`.
@@ -48,7 +48,7 @@ from apm_cli.utils.paths import portable_relpath
 
 _log = logging.getLogger(__name__)
 
-_CANONICAL_HASH = re.compile(r"sha256:[0-9a-f]{64}")
+_CANONICAL_HASH = re.compile(r"sha256r?:[0-9a-f]{64}")
 _VERSION = 1
 
 # (runtime, server name, fingerprint, requested info) of each entry the current install wrote.
@@ -289,13 +289,11 @@ class McpWriteReceipts:
             self._entries[runtime] = entries
         return self._entries[runtime]
 
-    def _fingerprint(self, runtime: str, key: str) -> str | None:
-        from apm_cli.install.mcp.ownership import mcp_native_hash
-
+    def _proves(self, runtime: str, key: str, content_hash: str | None) -> bool:
         native = (self._existing(runtime) or {}).get(key)
         if not isinstance(native, dict):
-            return None
-        return mcp_native_hash(self._client(runtime).managed_server_config(native))
+            return False
+        return self._client(runtime).proves_managed_fingerprint(native, content_hash)
 
     def _selected(self, write: McpWrite) -> bool:
         """Whether *write* names the config this install selects (not another profile's)."""
@@ -328,7 +326,7 @@ class McpWriteReceipts:
                 continue
             key: str | None = _native_config_key(client, name, requested_info=requested_info)
             if key not in (self._existing(runtime) or {}) or (
-                content_hash is not None and self._fingerprint(runtime, key) != content_hash
+                content_hash is not None and not self._proves(runtime, key, content_hash)
             ):
                 key = None
             write = McpWrite(runtime, name, self._config(runtime), key, content_hash)
@@ -353,7 +351,7 @@ class McpWriteReceipts:
         return (
             write.usable
             and write.config == self._config(write.runtime)
-            and self._fingerprint(write.runtime, write.key or "") == write.content_hash
+            and self._proves(write.runtime, write.key or "", write.content_hash)
         )
 
     def _proven_in_profile(self, write: McpWrite) -> bool:
@@ -367,7 +365,6 @@ class McpWriteReceipts:
         selected profile.
         """
         from apm_cli.core.receipt_root import profile_mcp_entries
-        from apm_cli.install.mcp.ownership import mcp_native_hash
 
         client = self._client(write.runtime)
         ident = (write.runtime, write.config or "")
@@ -377,7 +374,7 @@ class McpWriteReceipts:
         return (
             client is not None
             and isinstance(native, dict)
-            and mcp_native_hash(client.managed_server_config(native)) == write.content_hash
+            and client.proves_managed_fingerprint(native, write.content_hash)
         )
 
     def _recreated_root_proven(self, data: Any) -> bool:

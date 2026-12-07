@@ -173,12 +173,10 @@ def _written_by_apm(
     stored_config: dict | None,
     native_hash: str | None,
 ) -> bool:
-    from apm_cli.install.mcp.ownership import mcp_native_hash
-
     if not isinstance(native, dict):
         return False
     if native_hash is not None:
-        return mcp_native_hash(client.managed_server_config(native)) == native_hash
+        return client.proves_managed_fingerprint(native, native_hash)
     if not isinstance(stored_config, dict) or stored_config.get("registry") is not False:
         return False  # a registry entry without a fingerprint cannot be proven
     try:
@@ -547,7 +545,7 @@ def moved_root_entry_fingerprints(
     if not names:
         return {}
     from apm_cli.adapters.client.copilot_project import CopilotProjectClientAdapter
-    from apm_cli.install.mcp.ownership import _native_config_key, mcp_native_hash
+    from apm_cli.install.mcp.ownership import _native_config_key
     from apm_cli.integration.mcp_integrator import MCPIntegrator
     from apm_cli.models.dependency.mcp import MCPDependency
     from apm_cli.utils.path_security import has_symlink_component
@@ -577,7 +575,7 @@ def moved_root_entry_fingerprints(
             continue
         comparable = client.managed_server_config(entry)
         if client.json_identical(comparable, render):
-            proven[name] = mcp_native_hash(comparable)
+            proven[name] = client.managed_fingerprint(entry)
     return proven
 
 
@@ -649,7 +647,7 @@ def _settled_in_root_mcp_json(
     if not hashes:
         return set()
     from apm_cli.adapters.client.copilot_project import CopilotProjectClientAdapter
-    from apm_cli.install.mcp.ownership import _native_config_key, mcp_native_hash
+    from apm_cli.install.mcp.ownership import _native_config_key
     from apm_cli.utils.path_security import has_symlink_component
 
     client = CopilotProjectClientAdapter(project_root=project_root)
@@ -665,10 +663,7 @@ def _settled_in_root_mcp_json(
     for name, recorded in hashes.items():
         key = _native_config_key(client, name, stored_config=stored_configs.get(name))
         entry = servers.get(name, servers.get(key))
-        if (
-            isinstance(entry, dict)
-            and mcp_native_hash(client.managed_server_config(entry)) == recorded
-        ):
+        if isinstance(entry, dict) and client.proves_managed_fingerprint(entry, recorded):
             settled.add(name)
     return settled
 

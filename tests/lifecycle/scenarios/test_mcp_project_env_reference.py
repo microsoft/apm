@@ -80,6 +80,8 @@ _EARLIER_RELEASE = (
     "import sys; sys.path.insert(0, sys.argv.pop(1)); "
     "import apm_cli.mcp_env_reference as m; "
     "m.ENV_REFERENCES[('antigravity', 'project')] = m._RESOLVES; "
+    "import apm_cli.install.mcp.ownership as o; "
+    "o.managed_fingerprint_of = lambda client, managed: o.mcp_native_hash(managed); "
     "from apm_cli.cli import main; sys.argv[0] = 'apm'; main()"
 )
 

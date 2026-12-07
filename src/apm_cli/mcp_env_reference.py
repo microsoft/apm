@@ -379,6 +379,43 @@ def no_reference_notice(adapter: Any, name: object, field: str) -> str:
     )
 
 
+_MASK_PLACEHOLDER = "<value>"
+
+
+def masks_resolved_values(adapter: Any) -> bool:
+    """Whether *adapter*'s written entries may hold values resolved at install.
+
+    Read from the (target, scope) row; an adapter that writes its own references
+    on such a row (``writes_own_env_references``) holds none.
+    """
+    return adapter_env_reference(adapter).kind is EnvKind.RESOLVES_AT_INSTALL and not getattr(
+        type(adapter), "writes_own_env_references", False
+    )
+
+
+def _masked(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {key: _masked(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_masked(item) for item in value]
+    return _MASK_PLACEHOLDER
+
+
+def mask_resolved_values(adapter: Any, managed: Mapping[str, Any]) -> dict:
+    """*managed* with every leaf value of a field that may come from the environment masked.
+
+    Keys, list lengths and structure are kept, as is every other field, so a
+    structural edit still changes what is fingerprinted. Rows that write
+    references are returned unchanged.
+    """
+    if not masks_resolved_values(adapter):
+        return dict(managed)
+    return {
+        key: _masked(value) if _field_of(str(key)) is not None else value
+        for key, value in managed.items()
+    }
+
+
 def _refusal(adapter: Any, server_info: Any) -> tuple[str, bool] | None:
     if not isinstance(server_info, Mapping):
         return None

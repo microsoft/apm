@@ -43,6 +43,8 @@ class VSCodeClientAdapter(MCPClientAdapter):
 
     target_name: str = "vscode"
     mcp_servers_key: str = "servers"
+    # Writes ${env:VAR} / ${input:...} references itself, never a resolved value.
+    writes_own_env_references: bool = True
     # VS Code resolves ${workspaceFolder} in .vscode/mcp.json (predefined
     # variables, code.visualstudio.com/docs/copilot/reference/mcp-configuration).
     plugin_root_project_reference: ClassVar[str | None] = "${workspaceFolder}"
