@@ -413,7 +413,12 @@ def _require_sealed_members(skill_dir: Path, files: list[Path]) -> None:
     expected = None if registry is None else registry.members_under(skill_dir)
     if expected is None:
         return
-    walked = frozenset(map(registry.member_name, portable_relpaths(files, skill_dir)))
+    walked: set[str] = set()
+    for relative in portable_relpaths(files, skill_dir):
+        folded = registry.member_name(relative)
+        if folded in walked:  # two files that fold to one name: one was added after the seal
+            raise registry.changed_error(skill_dir / relative)
+        walked.add(folded)
     if walked != expected:
         changed = sorted(walked ^ expected)[0]
         raise registry.changed_error(skill_dir / changed)

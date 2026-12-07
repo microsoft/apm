@@ -1221,3 +1221,24 @@ def test_a_walked_name_matches_its_sealed_member_where_the_platform_folds_case(
     with invocation_scope():
         sealed_files.seal_image(tmp_path / "image", {}, {"skills/s0/SKILL.md": "0" * 64}, owner="p")
         _require_sealed_members(skill, [skill / "SKILL.md"])
+
+
+def test_a_case_variant_added_after_the_seal_is_refused_where_names_fold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AUD CF1: A.md and a.md fold to one sealed member; the extra walked file is refused."""
+    import ntpath
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.deployable_source_plan import _require_sealed_members
+    from apm_cli.utils import sealed_files
+
+    monkeypatch.setattr(
+        sealed_files.os.path, "normcase", lambda p: ntpath.normcase(p).replace("\\", "/")
+    )
+    skill = tmp_path / "image" / "skills" / "s0"
+    skill.mkdir(parents=True)
+    with invocation_scope():
+        sealed_files.seal_image(tmp_path / "image", {}, {"skills/s0/a.md": "0" * 64}, owner="p")
+        with pytest.raises(sealed_files.SealedImageChangedError, match=r"\.md\)"):
+            _require_sealed_members(skill, [skill / "A.md", skill / "a.md"])
