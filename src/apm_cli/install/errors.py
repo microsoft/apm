@@ -63,6 +63,18 @@ def reject_duplicate_local_declarations(apm_package: Any, source_root: Path) -> 
         )
 
 
+def reject_manifest_before_write(apm_package: Any, logger: Any, source_root: Path) -> None:
+    """Refuse a manifest install cannot honour, before the pipeline writes anything.
+
+    An undeployable manifest target exits 2 (``phases.targets``); one local
+    dependency directory declared twice raises :class:`DirectDependencyError`.
+    """
+    from apm_cli.install.phases.targets import reject_undeployable_manifest_targets
+
+    reject_undeployable_manifest_targets(apm_package, logger)
+    reject_duplicate_local_declarations(apm_package, source_root)
+
+
 class PreviewIncomplete(Exception):
     """``--dry-run`` stops where install would refuse; errors are on the context."""
 
