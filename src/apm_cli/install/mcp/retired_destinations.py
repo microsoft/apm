@@ -485,7 +485,7 @@ def split_mcp_claims(
     }
     # A kept claim's receipt names its retired file; it is matched first, so
     # an identical .mcp.json entry can never make it look settled.
-    from apm_cli.install.mcp.ownership import mcp_native_hash
+    from apm_cli.install.mcp.fingerprint import mcp_native_hash
 
     copilot_names = set(copilot or ())
     entries = _retired_entries(

@@ -1,7 +1,7 @@
 """The fingerprint APM records for a written MCP entry has one owner (#5911).
 
 ``MCPClientAdapter.managed_fingerprint`` (final) asks
-``install.mcp.ownership.managed_fingerprint_of``; the (target, scope) row in
+``install.mcp.fingerprint.managed_fingerprint_of``; the (target, scope) row in
 ``mcp_env_reference`` decides what the fingerprint covers. These cells pin the
 contract the lockfile and the write receipts rely on.
 """
@@ -115,7 +115,7 @@ def test_an_earlier_exact_fingerprint_proves_the_entry_once(tmp_path: Path, monk
 
 # -- one owner: no other module digests a native MCP entry ---------------------
 
-_OWNER = "install/mcp/ownership.py"
+_OWNER = "install/mcp/fingerprint.py"
 # (module, function) pairs allowed to call the exact digest or sha256 directly.
 _ALLOWED_DIGEST_CALLS = {
     (_OWNER, "_digest"),

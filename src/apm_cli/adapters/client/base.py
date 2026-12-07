@@ -581,13 +581,13 @@ class MCPClientAdapter(ABC):
 
     def managed_fingerprint(self, native: dict) -> str:
         """Fingerprint recorded for *native* (final: the one fingerprint owner decides it)."""
-        from ...install.mcp.ownership import managed_fingerprint_of
+        from ...install.mcp.fingerprint import managed_fingerprint_of
 
         return managed_fingerprint_of(self, self.managed_server_config(native))
 
     def proves_managed_fingerprint(self, native: dict, recorded: object) -> bool:
         """Whether *recorded* proves APM wrote *native* as it stands (final)."""
-        from ...install.mcp.ownership import proves_managed_fingerprint
+        from ...install.mcp.fingerprint import proves_managed_fingerprint
 
         return proves_managed_fingerprint(self, self.managed_server_config(native), recorded)
 

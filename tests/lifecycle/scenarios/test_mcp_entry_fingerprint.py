@@ -302,7 +302,7 @@ _SRC = Path(__file__).resolve().parents[3] / "src"
 # digest of the entry). Used only to seed an earlier-version state.
 _EARLIER_RELEASE = (
     "import sys; sys.path.insert(0, sys.argv.pop(1)); "
-    "import apm_cli.install.mcp.ownership as o; "
+    "import apm_cli.install.mcp.fingerprint as o; "
     "o.managed_fingerprint_of = lambda client, managed: o.mcp_native_hash(managed); "
     "from apm_cli.cli import main; sys.argv[0] = 'apm'; main()"
 )
