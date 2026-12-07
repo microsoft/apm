@@ -476,7 +476,7 @@ Mandate that APM dependencies come from configured registries. Checks apply tran
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `require` | `list<string>` | `[]` | Registry names that MUST be reachable. APM **fails-closed** if a listed name has no URL in the merged registry map (from project `apm.yml`, workspace `~/.apm/apm.yml`, or `~/.apm/config.json`) — this is intentional: a missing registry config is treated as a policy violation, not a no-op. |
+| `require` | `list<string>` | `[]` | Registry names that MUST be reachable. APM **fails-closed** if a listed name has no URL in the merged registry map (from project `apm.yml`, workspace `~/.apm/apm.yml`, or `~/.apm/config.json`) — this is intentional: a missing registry config is treated as a policy violation, not a no-op. MCP-only installs (`apm install --mcp`, or an `apm.yml` with only MCP servers) judge against the same merged map. |
 | `allow_non_registry` | `bool` | `true` | When `false`, APM blocks installation of any dependency not routed through a configured registry. |
 
 ```yaml

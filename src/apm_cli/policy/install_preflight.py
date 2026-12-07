@@ -143,6 +143,10 @@ def run_policy_preflight(
         selection, for compilation-target policy.
     effective_target_source:
         Where that selection came from, named in violation details.
+    registries:
+        The merged registry name -> URL map. ``None`` resolves the project's
+        effective registries (apm.yml plus ``apm config``) when the policy
+        requires a registry, so no caller is judged against none (#5779).
     fetch_result:
         A discovery the caller already holds, so one install discovers once.
     bundled_deps:
@@ -216,6 +220,13 @@ def run_policy_preflight(
 
     # -- Enforcement (warn or block) -----------------------------------
     apm_deps_list = list(apm_deps) if apm_deps is not None else []
+    if registries is None and policy.registry_source.require:
+        # A caller without a registry map (the MCP path) is judged against the
+        # registries the package pipeline would resolve, never none (#5779).
+        from ..core.scope import manifest_file
+        from ..deps.registry.config_loader import manifest_effective_registries
+
+        registries = manifest_effective_registries(manifest_file(project_root))
     if isinstance(bundled_deps, DenyOnlySubjects):
         audit_result = run_dependency_deny_check(apm_deps_list, policy, bundled_deps.deps)
     else:

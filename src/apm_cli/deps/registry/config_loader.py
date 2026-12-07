@@ -183,3 +183,19 @@ def resolve_effective_registries(
         return None, None
 
     return merged, default_name
+
+
+def manifest_effective_registries(
+    manifest_path: Path, *, create_config: bool = False
+) -> dict[str, str] | None:
+    """Return the registry map an install of *manifest_path* resolves (#5779).
+
+    The manifest's ``registries:`` block merged with ``apm config`` and the
+    user workspace, as :func:`resolve_effective_registries` merges them for
+    the package pipeline; ``None`` when no layer configures a registry.
+    """
+    project = _load_yaml_registries(manifest_path) if manifest_path.is_file() else {}
+    merged, _default = resolve_effective_registries(
+        project or None, None, create_config=create_config
+    )
+    return merged
