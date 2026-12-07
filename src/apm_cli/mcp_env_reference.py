@@ -470,7 +470,13 @@ def _refusal(adapter: Any, server_info: Any) -> tuple[str, bool] | None:
         field = _environment_sourced_field(adapter, server_info)
         if field is not None:
             return _NO_REFERENCE_REASON.format(field=field), False
-    if reason is None and not _is_user_scope(adapter) and _declares_secret_argument(server_info):
+    if (
+        reason is None
+        and not _is_user_scope(adapter)
+        # An adapter that writes its own references (VS Code inputs) never holds the value.
+        and not getattr(type(adapter), "writes_own_env_references", False)
+        and _declares_secret_argument(server_info)
+    ):
         return _SHARED_FILE_REASON, False
     # An adapter may refuse what its harness cannot hold (read on the class, so
     # a test double without the hook adds nothing).
