@@ -36,8 +36,10 @@ from apm_cli.utils.path_security import filesystem_containment
 from apm_cli.utils.subprocess_env import external_process_env
 
 from .git_env_support import (
+    _HELPER_FENCE_INTENT_ENV,
     GitConfigEntry,
     _append_git_config_entry,
+    _ends_in_helper_reset,
     _GitAuthFence,
     _GitConfigSnapshot,
     _GitProgress,
@@ -47,6 +49,7 @@ from .git_env_support import (
     _is_scope_sensitive_network_config,
     _run_git_config,
     _url_origin,
+    fence_git_credential_helpers,
     git_long_paths_args,  # noqa: F401
     remove_no_answer_askpass,
     without_askpass_noise,
@@ -1294,7 +1297,7 @@ def set_git_authorization_header(
     if "\r" in scheme or "\n" in scheme or "\r" in credential or "\n" in credential:
         raise ValueError("scheme and credential must not contain CR or LF")
     clear_git_auth_env(env, remove_helpers=True)
-    _append_git_config_entry(env, "credential.helper", "")
+    fence_git_credential_helpers(env)
     _append_git_config_entry(env, "http.extraheader", f"Authorization: {scheme} {credential}")
     env[_MANAGED_GIT_AUTH_INTENT_ENV] = "1"
 
@@ -1394,6 +1397,7 @@ def _materialize_git_config_snapshot(
     if auth_fence is not None:
         if auth_fence.suppress_helpers:
             retained.append(("credential.helper", ""))
+            env[_HELPER_FENCE_INTENT_ENV] = "1"
         if header_key is None:
             raise GitUrlRewriteProbeError("Git auth fence lost its HTTP(S) scope")
         if auth_fence.reset_headers:
@@ -1467,12 +1471,8 @@ def _build_git_auth_fence(
     if managed_auth_intent and not managed:
         raise GitUrlRewriteProbeError("managed Git auth intent lost its Authorization header")
     reset_headers = any(not entry.value.strip() for entry in command_group)
-    helper_reset = any(
-        entry.scope == "command"
-        and _is_credential_helper_key(entry.key)
-        and not entry.value.strip()
-        for entry in intent.entries
-    )
+    # APM's fence is provenance; else Git order: a later helper supersedes a reset (#5740).
+    helper_reset = env.get(_HELPER_FENCE_INTENT_ENV) == "1" or _ends_in_helper_reset(intent.entries)
     if not managed and not reset_headers and not helper_reset:
         return None
 
