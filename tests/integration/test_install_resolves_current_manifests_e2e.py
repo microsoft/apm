@@ -10,6 +10,7 @@ next run (#3401, folding in #3392 and #3501).
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -266,3 +267,86 @@ def test_update_resolves_the_child_pinned_by_a_branch_parent_new_commit(
     replay = runner.run(_INSTALL, scenario_id="update-replay", cwd=project.root, env=env)
     assert replay.returncode == 0, replay.stderr
     assert_unchanged(after_update, ArtifactSnapshot.capture(project.root))
+
+
+_PACKS_URL = "https://gitlab.example.invalid/acme/packs.git"
+
+
+def _virtual_pack_repository(tmp_path: Path, apm_binary_path: Path):
+    """A repository holding skills ``one``/``two`` and ``packs/demo`` depending on both."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "virtual", base_env=dict(os.environ))
+    repositories = LocalGitRepositoryFactory(
+        isolated.repository_root, env=isolated.subprocess_env()
+    )
+    tree = isolated.package_root / "packs-tree"
+    for name in ("one", "two"):
+        skill = tree / "skills" / name
+        skill.mkdir(parents=True)
+        (skill / "apm.yml").write_text(f"name: {name}\nversion: 1.0.0\n", encoding="utf-8")
+        (skill / "SKILL.md").write_text(_skill(name, name), encoding="utf-8")
+    demo = tree / "packs" / "demo"
+    demo.mkdir(parents=True)
+    manifest = {
+        "name": "demo",
+        "version": "1.0.0",
+        "dependencies": {"apm": ["../../skills/one", "../../skills/two"]},
+    }
+    dump_yaml(manifest, demo / "apm.yml")
+    repository = repositories.create("packs", source_tree=tree)
+    repositories.commit(repository, message="initial")
+    env = repositories.url_rewrite_subprocess_env_many(((repository, _PACKS_URL),))
+    project = LocalPackageFactory(isolated.work_root).create(
+        "project",
+        dependencies=({"git": _PACKS_URL, "path": "packs/demo", "type": "gitlab"},),
+        targets=("copilot",),
+    )
+    return repositories, repository, project, env, _runner(apm_binary_path)
+
+
+def test_update_installs_child_added_by_a_virtual_package_in_one_update(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5895: a virtual package's new child arrives with the update that reads its new commit."""
+    repositories, repository, project, env, runner = _virtual_pack_repository(
+        tmp_path, apm_binary_path
+    )
+    first = runner.run(_INSTALL, scenario_id="virtual-add-first", cwd=project.root, env=env)
+    assert first.returncode == 0, first.stdout + first.stderr
+
+    three = repository.worktree / "skills" / "three"
+    three.mkdir(parents=True)
+    (three / "apm.yml").write_text("name: three\nversion: 1.0.0\n", encoding="utf-8")
+    (three / "SKILL.md").write_text(_skill("three", "three"), encoding="utf-8")
+    demo_manifest = repository.worktree / "packs" / "demo" / "apm.yml"
+    manifest = load_yaml(demo_manifest)
+    manifest["dependencies"]["apm"].append("../../skills/three")
+    dump_yaml(manifest, demo_manifest)
+    repositories.commit(repository, message="add three")
+
+    updated = runner.run(_UPDATE, scenario_id="virtual-add-update", cwd=project.root, env=env)
+    assert updated.returncode == 0, updated.stdout + updated.stderr
+    assert (project.root / ".agents/skills/three/SKILL.md").is_file()
+
+
+def test_update_removes_child_dropped_by_a_virtual_package_in_one_update(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5895: a dropped child whose folder is deleted must not fail or wedge the update."""
+    repositories, repository, project, env, runner = _virtual_pack_repository(
+        tmp_path, apm_binary_path
+    )
+    first = runner.run(_INSTALL, scenario_id="virtual-drop-first", cwd=project.root, env=env)
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert (project.root / ".agents/skills/two/SKILL.md").is_file()
+
+    shutil.rmtree(repository.worktree / "skills" / "two")
+    demo_manifest = repository.worktree / "packs" / "demo" / "apm.yml"
+    manifest = load_yaml(demo_manifest)
+    manifest["dependencies"]["apm"] = ["../../skills/one"]
+    dump_yaml(manifest, demo_manifest)
+    repositories.commit(repository, message="drop two")
+
+    updated = runner.run(_UPDATE, scenario_id="virtual-drop-update", cwd=project.root, env=env)
+    assert updated.returncode == 0, updated.stdout + updated.stderr
+    assert not (project.root / ".agents/skills/two").exists()
+    assert (project.root / ".agents/skills/one/SKILL.md").is_file()
