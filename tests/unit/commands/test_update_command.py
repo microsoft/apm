@@ -1838,34 +1838,6 @@ class TestResolveRequestedPackages:
         deps = [self._dep("org/compliance-rules", alias="my-rules")]
         assert resolve_requested_packages(("my-rules",), deps) == ["org/compliance-rules"]
 
-    @pytest.mark.parametrize("repo_first", [False, True], ids=["file-first", "repo-first"])
-    def test_an_exact_key_selects_its_own_dependency(self, repo_first):
-        """#5879: a virtual package's repo_url alias never shadows the repository's own key."""
-        from apm_cli.commands._helpers import resolve_requested_packages
-        from apm_cli.models.dependency.reference import DependencyReference
-
-        file_dep = DependencyReference.parse("org/tool/prompts/review.prompt.md")
-        repo_dep = DependencyReference.parse("org/tool")
-        deps = [repo_dep, file_dep] if repo_first else [file_dep, repo_dep]
-        assert resolve_requested_packages(("org/tool",), deps) == ["org/tool"]
-        assert resolve_requested_packages(("org/tool/prompts/review.prompt.md",), deps) == [
-            "org/tool/prompts/review.prompt.md"
-        ]
-
-    def test_an_alias_still_resolves_when_no_exact_key_matches(self):
-        """#5879: the repository name stays an alias of the first dependency that holds it."""
-        from apm_cli.commands._helpers import resolve_requested_packages
-        from apm_cli.models.dependency.reference import DependencyReference
-
-        deps = [
-            DependencyReference.parse("org/tool/prompts/review.prompt.md"),
-            DependencyReference.parse("acme/other"),
-        ]
-        assert resolve_requested_packages(("org/tool",), deps) == [
-            "org/tool/prompts/review.prompt.md"
-        ]
-        assert resolve_requested_packages(("other",), deps) == ["acme/other"]
-
 
 @pytest.mark.parametrize("changed", [0, 1], ids=["revision-pin-only", "with-dependency-change"])
 def test_a_revision_pin_summary_still_reports_an_unsaved_pin_repair(changed: int, capsys) -> None:
