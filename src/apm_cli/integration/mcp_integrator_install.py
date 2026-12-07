@@ -162,6 +162,26 @@ def _announce_registry_endpoint(registry_client: Any, logger: Any) -> None:
     logger.progress(f"Using MCP registry: {safe_url} ({label})", symbol="info")
 
 
+def _project_config_files(target_runtimes: list[str], project_root: Any, user_scope: bool) -> str:
+    """The project MCP config files an answer is saved in, for the prompt ("" at user scope)."""
+    if user_scope or project_root is None:
+        return ""
+    from apm_cli.factory import ClientFactory
+    from apm_cli.utils.paths import portable_relpath
+
+    root = Path(project_root)
+    files: list[str] = []
+    for runtime in target_runtimes:
+        try:
+            path = Path(ClientFactory.create_client(runtime, project_root=root).get_config_path())
+        except (ValueError, ImportError, OSError):
+            continue
+        label = portable_relpath(path, root) if path.is_relative_to(root) else path.name
+        if label not in files:
+            files.append(label)
+    return ", ".join(files)
+
+
 def _install_registry_group(  # noqa: PLR0913
     operations: Any,
     group_dep_names: list,
@@ -311,7 +331,10 @@ def _install_registry_group(  # noqa: PLR0913
                 if dep and dep.env:
                     shared_env_vars.update(dep.env)
             shared_runtime_vars = operations.collect_runtime_variables(
-                servers_to_install, server_info_cache
+                servers_to_install,
+                server_info_cache,
+                project_scope=not user_scope,
+                saved_in=_project_config_files(target_runtimes, project_root, user_scope),
             )
 
             # Install for each target runtime
@@ -343,6 +366,7 @@ def _install_registry_group(  # noqa: PLR0913
                         managed_target_servers=managed_target_servers,
                         native_hashes=native_hashes,
                         registry_info=True,
+                        runtime_vars=shared_runtime_vars,
                     ):
                         continue
                     installed_servers: set[str] = set()

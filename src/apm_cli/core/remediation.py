@@ -417,6 +417,11 @@ CLAUDE_USER_MCP_ENTRY_KEPT = _entry(
     "write its references",
     before="remove the '{name}' entry from that file",
 )
+# A project install ignores an environment value for a non-secret registry
+# runtime variable: the project MCP config file is shared (#5911).
+MCP_RUNTIME_ENV_IGNORED = _entry(
+    "mcp-runtime-env-ignored", "apm install -g", "apply it at user scope"
+)
 MCP_LOCKFILE_UNWRITABLE = _entry(
     "mcp-lockfile-unwritable",
     "apm install",
