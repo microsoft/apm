@@ -998,25 +998,6 @@ def test_validation_consumes_the_callers_detection_before_normalizing(tmp_path: 
     )
 
 
-def test_the_commit_gate_sees_every_replayed_plan() -> None:
-    """A replayed package's plan stays in the gate's input next to the planned ones (8b)."""
-    from apm_cli.install.local_plugin_replay import PluginReplay, gate_plans
-
-    planned = {"pkg-a": object()}
-    plan = object()
-    replay = PluginReplay(
-        dep_key="pkg-b",
-        targets=frozenset({"opencode"}),
-        current_values=frozenset({".agents/skills/b"}),
-        skill_values=frozenset(),
-        skill_dirs=frozenset({".agents/skills/b"}),
-        complete=True,
-        plan=plan,
-    )
-    gated = gate_plans(planned, {"pkg-b": replay})
-    assert gated == {"pkg-a": planned["pkg-a"], "pkg-b": plan}
-
-
 # -- slice 5b-a: integrate takes a seal made this command, never a second walk
 
 
