@@ -3,18 +3,37 @@
 APM's caches hold no Git LFS objects, and every checkout runs with
 ``git_lfs_pin_args``, so an LFS-tracked file lands as its committed pointer:
 the exact blob bytes ``cache/checkout_verify`` proves. This module is the one
-owner that finds those pointers in a materialized package and reports each one
-once, so a package never ships a pointer file silently.
+owner that turns those pointers into content and never lets one ship silently:
+
+- A pointer is hydrated only from the dependency's own HTTPS origin, with the
+  LFS endpoint pinned in command scope (a repository's ``.lfsconfig`` cannot
+  move it), native credential helpers fenced (only APM's own credential,
+  scoped to the endpoint, authenticates; a repository that only a native
+  helper can open keeps its pointers), objects fetched into a private
+  temporary store, and each object
+  checked against the pointer's ``sha256`` oid and size before it replaces the
+  pointer through the atomic write seam. The chain commit -> verified pointer
+  blob -> oid -> content is complete, and it runs before validation, scanning
+  and hashing, so LFS bytes are package bytes like any other.
+- Everything else (no git-lfs, an SSH or plain HTTP origin, an over-limit
+  object, a failed fetch, a mismatching object) keeps the pointer and warns
+  once per file.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
+import shutil
+import subprocess
+import tempfile
 import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
+from apm_cli.cache.inprocess_fetch import _MAX_INFLATED, _MAX_OBJECT
 from apm_cli.utils.paths import portable_relpath
 
 # The git-lfs pointer spec caps a pointer file at 1024 bytes.
@@ -25,6 +44,9 @@ _POINTER_RE = re.compile(
     rb"oid sha256:(?P<oid>[0-9a-f]{64})\n"
     rb"size (?P<size>0|[1-9][0-9]{0,18})\n\Z"
 )
+# A --include path is one comma-separated pattern list: never a glob or a list.
+_UNSAFE_INCLUDE = re.compile(r"[,*?\[\]{}\\\x00-\x1f]|^[!#]")
+_FETCH_TIMEOUT_SECONDS = 600
 _reported: set[tuple[str, str]] = set()
 _reported_lock = threading.Lock()
 
@@ -36,6 +58,17 @@ class LfsPointer:
     path: str
     oid: str
     size: int
+
+    def canonical(self) -> bytes:
+        """The pointer git-lfs writes for this object: the only form APM hydrates."""
+        return canonical_lfs_pointer(self.oid, self.size)
+
+
+def canonical_lfs_pointer(oid: str, size: int) -> bytes:
+    """Re-derive the git-lfs v1 pointer bytes for ``(oid, size)``."""
+    return f"version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {size}\n".encode(
+        "ascii"
+    )
 
 
 def parse_lfs_pointer(data: bytes) -> tuple[str, int] | None:
@@ -68,21 +101,221 @@ def find_lfs_pointers(package_dir: Path) -> tuple[LfsPointer, ...]:
     return tuple(sorted(found, key=lambda pointer: pointer.path))
 
 
-def report_lfs_pointers(package_dir: Path, dep_ref: Any, downloader: Any = None) -> None:
-    """Warn once per LFS pointer file left in *package_dir*, with the fix."""
+def hydrate_lfs_pointers(
+    package_dir: Path,
+    dep_ref: Any,
+    downloader: Any,
+    source_repo: Path,
+    subdir: str = "",
+) -> tuple[LfsPointer, ...]:
+    """Replace verified LFS pointers in *package_dir* with their content.
+
+    *source_repo* is the verified checkout the package was copied from and
+    *subdir* the package's path inside it. Returns the hydrated pointers; every
+    pointer left in place is reported once.
+    """
+    pointers = find_lfs_pointers(package_dir)
+    if not pointers:
+        return ()
+    hydrated: list[LfsPointer] = []
+    reasons: dict[str, str] = {}
+    candidates = _hydration_candidates(package_dir, pointers, subdir, reasons)
+    origin, refusal = _https_origin(dep_ref, downloader)
+    if candidates and refusal is None and not _git_lfs_available(downloader):
+        refusal = "git-lfs is not installed"
+    if candidates and refusal is None:
+        storage = Path(tempfile.mkdtemp(prefix="apm-lfs-"))
+        try:
+            fetched = _fetch_objects(
+                downloader, dep_ref, source_repo, origin, storage, candidates, subdir
+            )
+            for pointer in candidates:
+                if not fetched:
+                    reasons[pointer.path] = "its LFS object could not be fetched from the origin"
+                elif _replace_pointer(package_dir, storage, pointer):
+                    hydrated.append(pointer)
+                else:
+                    reasons[pointer.path] = "the fetched LFS object does not match its pointer"
+        finally:
+            shutil.rmtree(storage, ignore_errors=True)
+    elif refusal is not None:
+        reasons.update(dict.fromkeys((p.path for p in candidates), refusal))
+    _report(dep_ref, downloader, [p for p in pointers if p not in hydrated], reasons)
+    return tuple(hydrated)
+
+
+def _hydration_candidates(
+    package_dir: Path, pointers: tuple[LfsPointer, ...], subdir: str, reasons: dict[str, str]
+) -> list[LfsPointer]:
+    """Pointers that are canonical, safe to name to git-lfs and within the size caps."""
+    candidates: list[LfsPointer] = []
+    total = 0
+    for pointer in pointers:
+        repo_path = f"{subdir.strip('/')}/{pointer.path}" if subdir.strip("/") else pointer.path
+        if (package_dir / pointer.path).read_bytes() != pointer.canonical():
+            reasons[pointer.path] = "its pointer is not in canonical git-lfs form"
+        elif _UNSAFE_INCLUDE.search(repo_path):
+            reasons[pointer.path] = "its path cannot be named to git-lfs safely"
+        elif pointer.size > _MAX_OBJECT or total + pointer.size > _MAX_INFLATED:
+            reasons[pointer.path] = "its LFS object exceeds APM's download size limit"
+        else:
+            total += pointer.size
+            candidates.append(pointer)
+    return candidates
+
+
+def _https_origin(dep_ref: Any, downloader: Any) -> tuple[str, str | None]:
+    """The dependency's credential-free HTTPS origin, or a refusal reason."""
+    try:
+        origin = downloader._build_repo_url(dep_ref.repo_url, use_ssh=False, dep_ref=dep_ref)
+    except (AttributeError, ValueError):
+        return "", "its origin is not an HTTPS Git URL"
+    parts = urlsplit(origin)
+    if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
+        return "", "LFS content is fetched only from an HTTPS origin"
+    return origin, None
+
+
+def _git_lfs_available(downloader: Any) -> bool:
+    from apm_cli.utils.git_env import get_git_executable, git_subprocess_env
+
+    try:
+        result = subprocess.run(
+            (get_git_executable(), "lfs", "version"),
+            capture_output=True,
+            timeout=30,
+            env=git_subprocess_env(downloader._git_env_dict()),
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
+
+
+def _lfs_endpoint(origin: str) -> str:
+    base = origin.rstrip("/")
+    return f"{base if base.endswith('.git') else base + '.git'}/info/lfs"
+
+
+def _lfs_fetch_argv(source_repo: Path, origin: str, storage: Path, include: str) -> list[str]:
+    """``git lfs fetch`` for *origin*, its endpoint pinned and native helpers fenced."""
+    from apm_cli.utils.git_env import get_git_executable, git_no_hooks_args
+
+    pins = {
+        # Native helpers would answer any host git-lfs is redirected to: only
+        # APM's own credential, scoped to the endpoint, may authenticate.
+        "credential.helper": "",
+        "lfs.url": _lfs_endpoint(origin),
+        "lfs.storage": str(storage),
+        "lfs.standalonetransferagent": "",
+        "lfs.fetchrecentalways": "false",
+        "lfs.fetchrecentrefsdays": "0",
+        "lfs.fetchrecentcommitsdays": "0",
+    }
+    argv = [get_git_executable(), *git_no_hooks_args(), "-C", str(source_repo)]
+    for key, value in pins.items():
+        argv += ["-c", f"{key}={value}"]
+    return [*argv, "lfs", "fetch", f"--include={include}", "--exclude=", "--", origin, "HEAD"]
+
+
+def _fetch_objects(
+    downloader: Any,
+    dep_ref: Any,
+    source_repo: Path,
+    origin: str,
+    storage: Path,
+    candidates: list[LfsPointer],
+    subdir: str,
+) -> bool:
+    """Fetch the candidates' objects from *origin* into *storage*; True on success."""
+    from apm_cli.models.dependency.host_virtual import dependency_repository_owner
+    from apm_cli.utils.git_credential_origin import run_moved_once
+    from apm_cli.utils.git_env import git_network_env
+
+    prefix = f"{subdir.strip('/')}/" if subdir.strip("/") else ""
+    include = ",".join(f"{prefix}{pointer.path}" for pointer in candidates)
+
+    def attempt(token: str | None, env: dict[str, str]) -> None:
+        from .git_auth_env import GitAuthEnvBuilder
+
+        attempt_env = GitAuthEnvBuilder.subprocess_env_dict(env)
+        if token:
+            attempt_env = downloader.auth_resolver.build_public_github_authenticated_git_env(
+                token, base_env=attempt_env
+            )
+
+        def child_env(url: str) -> dict[str, str]:
+            return git_network_env(_lfs_endpoint(url), attempt_env)
+
+        def run(url: str) -> subprocess.CompletedProcess[bytes]:
+            return subprocess.run(
+                _lfs_fetch_argv(source_repo, url, storage, include),
+                env=child_env(url),
+                capture_output=True,
+                stdin=subprocess.DEVNULL,
+                timeout=_FETCH_TIMEOUT_SECONDS,
+                check=True,
+            )
+
+        run_moved_once(run, origin, child_env, timeout=_FETCH_TIMEOUT_SECONDS)
+
+    host = dep_ref.host or urlsplit(origin).hostname or ""
+    resolver = downloader.auth_resolver
+    try:
+        if resolver.uses_public_github_anonymous_first(
+            host, port=dep_ref.port, host_type=dep_ref.host_type
+        ):
+            resolver.try_with_fallback(
+                host,
+                attempt,
+                org=dependency_repository_owner(dep_ref),
+                port=dep_ref.port,
+                path=dep_ref.repo_url,
+                host_type=dep_ref.host_type,
+                unauth_first=True,
+                base_env=downloader.git_env,
+            )
+        else:
+            attempt(None, downloader._cache_git_env(dep_ref))
+    except Exception:  # every fetch failure keeps the pointer and warns
+        return False
+    return True
+
+
+def _replace_pointer(package_dir: Path, storage: Path, pointer: LfsPointer) -> bool:
+    """Verify one fetched object against its pointer, then write it in place."""
+    from apm_cli.utils.atomic_io import atomic_copy
+
+    obj = storage / "objects" / pointer.oid[:2] / pointer.oid[2:4] / pointer.oid
+    try:
+        if obj.is_symlink() or not obj.is_file() or obj.stat().st_size != pointer.size:
+            return False
+        content = obj.read_bytes()
+    except OSError:
+        return False
+    if len(content) != pointer.size or hashlib.sha256(content).hexdigest() != pointer.oid:
+        return False
+    atomic_copy(obj, package_dir / pointer.path, metadata=False, data=content)
+    return True
+
+
+def _report(
+    dep_ref: Any, downloader: Any, pointers: list[LfsPointer], reasons: dict[str, str]
+) -> None:
+    """Warn once per LFS pointer left in a package, with the reason and the fix."""
     from apm_cli.core.remediation import LFS_POINTER_NOT_FETCHED
 
     package = dep_ref.get_unique_key()
     install_logger = getattr(downloader, "install_logger", None)
-    for pointer in find_lfs_pointers(package_dir):
+    for pointer in pointers:
         with _reported_lock:
             if (package, pointer.path) in _reported:
                 continue
             _reported.add((package, pointer.path))
-        message = (
-            f"{pointer.path} is a Git LFS pointer, not the file content. "
-            f"{LFS_POINTER_NOT_FETCHED.sentence()}"
-        )
+        reason = reasons.get(pointer.path)
+        message = f"{pointer.path} is a Git LFS pointer, not the file content"
+        message += f" ({reason})" if reason else ""
+        message += f". {LFS_POINTER_NOT_FETCHED.sentence()}"
         if install_logger is not None:
             install_logger.diagnostics.warn(message, package=package)
         else:
