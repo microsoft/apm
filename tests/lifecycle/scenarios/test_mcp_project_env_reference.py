@@ -259,3 +259,78 @@ def test_the_printed_user_scope_hint_installs_the_server(lifecycle_world: World)
     user_config = world.home / ".gemini" / "config" / "mcp_config.json"
     assert "stdio-env" in _servers(user_config), _servers(user_config)
     assert _tree_bytes(world.project) == before, "apm install -g changed the project tree"
+
+
+# -- registry servers: runtime variables and the GitHub token --------------------
+
+SECRET_VALUE = "hc-fake-runtime-sentinel"
+TOKEN_SENTINEL = "hc-fake-github-token-sentinel"
+
+
+def _registry_server(name: str, variable: dict) -> dict:
+    return {
+        "name": name,
+        "description": "hc registry fixture",
+        "version": "1.0.0",
+        "packages": [
+            {
+                "registry_type": "npm",
+                "identifier": "@hc/fixture-server",
+                "version": "1.0.0",
+                "transport": {"type": "stdio"},
+                "package_arguments": [
+                    {
+                        "type": "named",
+                        "name": "--key",
+                        "value": "{api_key}",
+                        "variables": {"api_key": variable},
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def test_a_secret_registry_runtime_argument_is_skipped(lifecycle_world: World) -> None:
+    """R1: a secret runtime argument is filled from the environment: W1 names args."""
+    world = _world(lifecycle_world)
+    world.env["api_key"] = world.env["API_KEY"] = SECRET_VALUE
+    name = "io.github.lifecycle/hc-runtime"
+    world.services.mcp_servers[name] = _registry_server(name, {"isSecret": True})
+    _declare(world, world.project / "apm.yml", [name], [TARGET])
+
+    result = _install(world)
+
+    output = _flat(result)
+    assert result.returncode == 0, output
+    assert output.count(_notice(name, "args")) == 1, output
+    assert not _servers(world.project / CONFIG), _servers(world.project / CONFIG)
+    hits = [
+        rel for rel, data in _tree_bytes(world.project).items() if SECRET_VALUE.encode() in data
+    ]
+    assert not hits, f"a runtime value read from the environment reached {hits}"
+
+
+def test_a_github_token_never_reaches_the_project_file(lifecycle_world: World) -> None:
+    """R2: with a token in the environment, no token reaches the project tree or HOME."""
+    world = _world(lifecycle_world)
+    for var in ("GITHUB_TOKEN", "GITHUB_APM_PAT", "GH_TOKEN"):
+        world.env[var] = TOKEN_SENTINEL
+    name = "io.github.github/github-mcp-server"
+    world.services.mcp_servers[name] = {
+        "name": name,
+        "description": "hc GitHub MCP fixture",
+        "version": "1.0.0",
+        "remotes": [{"transport_type": "http", "url": "https://api.githubcopilot.com/mcp/"}],
+    }
+    _declare(world, world.project / "apm.yml", [name], [TARGET])
+
+    result = _install(world)
+
+    output = _flat(result)
+    assert result.returncode == 0, output
+    entry = _servers(world.project / CONFIG).get(name) or {}
+    assert TOKEN_SENTINEL not in json.dumps(entry), entry
+    for root in (world.project, world.home):
+        hits = [rel for rel, data in _tree_bytes(root).items() if TOKEN_SENTINEL.encode() in data]
+        assert not hits, f"the GitHub token reached {root.name}: {hits}"
