@@ -337,7 +337,9 @@ Kiro IDE and CLI V3 target layout.
 
 - **Status.** Qualified against Pi 1.6.0: a real Pi CLI lists the skills and
   prompt templates APM deploys, at project and user scope.
-- **Detection.** `.pi/` directory. Included in `all`.
+- **Detection.** `.pi/` directory. Included in `all`. For
+  `apm install -g --mcp` without `--target`, an existing `~/.pi/agent/`
+  (or `$PI_CODING_AGENT_DIR`) selects Pi.
 - **Deploy directory.** `.pi/` and `.agents/` at project scope;
   `~/.pi/agent/` at user scope, or `$PI_CODING_AGENT_DIR` when set (absolute
   path).
