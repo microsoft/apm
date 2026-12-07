@@ -22,11 +22,13 @@ from apm_cli.utils.diagnostics import printable_ascii_text
 _CACHE_DIR = "__pycache__"
 
 
-def prune_python_bytecode_caches(root: Path) -> bool:
+def prune_python_bytecode_caches(root: Path, caches: list[Path] | None = None) -> bool:
     """Remove the ``__pycache__`` bytecode under *root*; True when every cache went.
 
     Directories are listed once each to find caches; only a cache directory is
-    walked, so a skill without one costs one listing per directory level.
+    walked, so a skill without one costs one listing per directory level. With
+    *caches* (the outermost ``__pycache__`` folders a walk of *root* already
+    found), nothing is listed again (#5838).
     """
     try:  # one lstat: a link or a missing folder has no caches to prune
         if not stat.S_ISDIR(os.lstat(root).st_mode):
@@ -34,6 +36,14 @@ def prune_python_bytecode_caches(root: Path) -> bool:
     except FileNotFoundError:
         return True
     pruned = True
+    if caches is not None:
+        from apm_cli.integration.skill_layout import linked_below
+
+        for cache in caches:
+            if linked_below(root, cache):  # a folder swapped to a link since the walk
+                continue
+            pruned = _remove_cache(cache, root) and pruned
+        return pruned
     for current, directories, _files in os.walk(root):
         base = Path(current)
         if _CACHE_DIR in directories:
@@ -43,7 +53,11 @@ def prune_python_bytecode_caches(root: Path) -> bool:
 
 
 def prune_deployed_skill_caches(
-    destination: Path, label: str, diagnostics=None, package: str = ""
+    destination: Path,
+    label: str,
+    diagnostics=None,
+    package: str = "",
+    caches: list[Path] | None = None,
 ) -> None:
     """Install and update: prune *destination*'s caches without ever failing the command.
 
@@ -56,7 +70,7 @@ def prune_deployed_skill_caches(
 
     subject = f"the bytecode cache in {printable_ascii_text(label)}"
     try:
-        if prune_python_bytecode_caches(destination):
+        if prune_python_bytecode_caches(destination, caches):
             return
     except OSError as exc:
         message = kept_note(

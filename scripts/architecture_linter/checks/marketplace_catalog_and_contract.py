@@ -701,7 +701,7 @@ def _check_package_format_precedence(provider: FactsProvider) -> tuple[Violation
             _RID_FORMAT_PRECEDENCE,
             "src/apm_cli/deps/apm_resolver.py",
             (
-                "package_type, _ = detect_package_type(install_path)",
+                "detected = detect_package_type(install_path)",
                 "PackageType.HOOK_PACKAGE,",
                 "validation = validate_apm_package(",
                 "update_keys=self._update_keys,",

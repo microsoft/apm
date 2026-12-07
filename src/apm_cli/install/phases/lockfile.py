@@ -390,13 +390,14 @@ class LockfileBuilder:
             claim = package_claims[dep_key]
             current = list(claim.current_files)
             retained_hashes = cleanup_retained.get(dep_key, {})
+            completed = completed_reintegrations.get(dep_key)
+            verified = dict(getattr(self.ctx, "package_verified_hashes", {}).get(dep_key, ()))
             current_hashes = compute_deployed_hashes(
-                (path for path in current if path not in retained_hashes),
+                (path for path in current if path not in retained_hashes and path not in verified),
                 self.ctx.project_root,
-            )
+            ) | {p: h for p, h in verified.items() if p in current and p not in retained_hashes}
             prior_files = list(claim.prior_files)
             prior_hashes = claim.prior_hashes
-            completed = completed_reintegrations.get(dep_key)
 
             def _log_ghost_drop(path: str, package_key: str = dep_key) -> None:
                 nonlocal ghost_count

@@ -32,18 +32,23 @@ class ResolvedLocalPlugin:
     staged_name: str | None = None
 
 
-def _is_plain_legacy_plugin(dep_ref: Any, image: Path) -> bool:
+def _plain_legacy_plugin(dep_ref: Any, image: Path) -> tuple[bool, Path | None]:
+    """Whether *image* is a plain legacy plugin, with the plugin.json its detection chose."""
     from apm_cli.agent_plugins.loader import detect_agent_plugin
     from apm_cli.codex_plugins.manifest import is_codex_compatibility_manifest
     from apm_cli.deps._shared import has_marketplace_deployable_manifest
     from apm_cli.models.validation import PackageType, detect_package_type
 
     if has_marketplace_deployable_manifest(dep_ref) or detect_agent_plugin(image) is not None:
-        return False
+        return False, None
     pkg_type, plugin_json = detect_package_type(image)
     if pkg_type != PackageType.MARKETPLACE_PLUGIN:
-        return False
-    return not is_codex_compatibility_manifest(image, plugin_json)
+        return False, None
+    return not is_codex_compatibility_manifest(image, plugin_json), plugin_json
+
+
+def _is_plain_legacy_plugin(dep_ref: Any, image: Path) -> bool:
+    return _plain_legacy_plugin(dep_ref, image)[0]
 
 
 def record_resolved_local_plugin(
@@ -254,41 +259,6 @@ def _source_fingerprint(package: str) -> bytes:
     return f"source-stat|{package}|{digest.hexdigest()}".encode("utf-8", "surrogateescape")
 
 
-def _regular_files(root: Path) -> dict[str, Path] | None:
-    """Every file under *root* by relative POSIX path, or None on any link or special file."""
-    import os
-    import stat
-
-    files: dict[str, Path] = {}
-    pending = [root]
-    while pending:
-        directory = pending.pop()
-        try:
-            entries = list(os.scandir(directory))
-        except OSError:
-            return None
-        for entry in entries:
-            info = entry.stat(follow_symlinks=False)
-            if stat.S_ISREG(info.st_mode) and info.st_nlink == 0:
-                info = os.lstat(entry.path)  # Windows scandir leaves st_nlink at 0
-            if getattr(info, "st_reparse_tag", 0):
-                return None  # a Windows junction or other reparse point
-            if stat.S_ISDIR(info.st_mode):
-                pending.append(Path(entry.path))
-            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-                path = Path(entry.path)
-                files[path.relative_to(root).as_posix()] = path
-            else:
-                return None
-    return files
-
-
-def _sha256(path: Path) -> str:
-    import hashlib
-
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 def _skills_only(source: Path, plugin_json: Path | None) -> bool:
     import json
 
@@ -359,29 +329,25 @@ def _expected_layout(
 
 
 def _matching_members(
-    ctx: Any,
-    source: Path,
-    present: dict[str, Path],
-    layout: tuple[bytes, bytes, dict[str, str]],
-    digests: Any,
+    source_scan: Any, image_scan: Any, layout: tuple[bytes, bytes, dict[str, str]]
 ) -> dict[str, str] | None:
-    """The deployable ``.apm/`` members with their hashes, or None if any content differs."""
-    from apm_cli.install.source_helpers import package_digests
+    """The deployable ``.apm/`` members with their hashes, or None if any content differs.
 
+    Every digest is of the bytes one walk read: the image's raw part must carry
+    the source's bytes file by file, and each ``.apm/skills`` copy the bytes of
+    the file it copies.
+    """
     manifest, receipt, skills = layout
     synthesized = {"apm.yml", _SKILL_SOURCES, *skills.values()}
-    if package_digests(ctx, present["apm.yml"].parent, exclude=synthesized) != digests:
+    raw = set(image_scan.regular) - synthesized
+    if any(image_scan.file_digests[path] != source_scan.file_digests[path] for path in raw):
         return None
-    if (
-        present["apm.yml"].read_bytes() != manifest
-        or present[_SKILL_SOURCES].read_bytes() != receipt
-    ):
+    if image_scan.kept["apm.yml"] != manifest or image_scan.kept[_SKILL_SOURCES] != receipt:
         return None
-    # Every deployable file is bound: the raw payload (proven equal to the source
-    # by the package digest above) and each .apm/skills copy of it.
-    members = {path: _sha256(source / path) for path in set(present) - synthesized}
+    # Every deployable file is bound: the raw payload and each .apm/skills copy of it.
+    members = {path: source_scan.file_digests[path] for path in raw}
     for path, member in skills.items():
-        digest = _sha256(present[member])
+        digest = image_scan.file_digests[member]
         if digest != members[path]:
             return None
         members[member] = digest
@@ -400,31 +366,35 @@ def verify_unchanged_local_plugin(
     to ``skills/**``, and the manifest and skill receipt byte-equal to a fresh
     in-memory synthesis by the running build.
     """
-    from apm_cli.install.source_helpers import package_digests
+    from apm_cli.deps.lockfile import records_framed_content_hashes
     from apm_cli.integration.skill_layout import linked_below
-    from apm_cli.models.validation import detect_package_type
-    from apm_cli.utils.content_hash import package_payload_paths
+    from apm_cli.utils.content_hash import scan_package_tree
 
-    if not source.is_dir() or not _is_plain_legacy_plugin(dep_ref, source):
+    if not source.is_dir():
         return None, NOT_ELIGIBLE
-    _, plugin_json = detect_package_type(source)
-    if not _skills_only(source, plugin_json):
+    plain, plugin_json = _plain_legacy_plugin(dep_ref, source)
+    if not plain or not _skills_only(source, plugin_json):
         return None, NOT_ELIGIBLE
-    digests = package_digests(ctx, source)
+    # One walk per tree (#5838): each yields its payload, the digest of every
+    # file it read, and, for the image, the link/special/hardlink refusals.
+    source_scan = scan_package_tree(source)
+    framed = records_framed_content_hashes(getattr(ctx, "existing_lockfile", None))
+    digests = source_scan.digests(legacy=not framed)
     if locked_hash not in {digests.legacy, digests.framed}:
         return None, SOURCE_CHANGED
     # Structural checks first: a linked, special, hardlinked or extra entry is
     # tamper whatever the stamp says (reported, never a silent fallback).
     if linked_below(modules_root, image):
         return None, IMAGE_DIFFERS
-    present = _regular_files(image)
-    raw = package_payload_paths(source)
+    image_scan = scan_package_tree(image, strict=True)
+    present = image_scan.regular
+    raw = source_scan.payload
     layout = None if present is None else _expected_layout(source, plugin_json, present, raw)
     if layout is None:
         return None, IMAGE_DIFFERS
     if _stamp(image) != _stamp_text(image):
         return None, STALE_BUILD
-    members = _matching_members(ctx, source, present, layout, digests)
+    members = _matching_members(source_scan, image_scan, layout)
     if members is None:
         return None, IMAGE_DIFFERS
     return SealedLocalPlugin(digests, frozenset(raw), members, layout[0], layout[1]), ""

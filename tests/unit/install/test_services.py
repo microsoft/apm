@@ -784,6 +784,48 @@ def test_unsupported_primitive_warning_golden_is_rendered_once(
     assert out.count(_UNSUPPORTED_PRIMITIVE_GOLDENS[target_name]) == 1, out
 
 
+@pytest.mark.parametrize(
+    "target_name",
+    sorted(name for name, p in KNOWN_TARGETS.items() if p.warn_unsupported_primitives),
+)
+def test_the_warning_reads_only_directories_of_kinds_the_target_cannot_carry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target_name: str
+) -> None:
+    """A kind the target carries is never read, so an unreadable one cannot fail install."""
+    from pathlib import Path as _Path
+
+    from apm_cli.install.target_warnings import warn_unsupported_primitives
+    from apm_cli.integration.primitive_carriers import PRIMITIVE_CARRIERS, uncarried_primitives
+    from apm_cli.utils.diagnostics import DiagnosticCollector
+
+    target = KNOWN_TARGETS[target_name]
+    gaps = uncarried_primitives(target, PRIMITIVE_CARRIERS)
+    apm_dir = tmp_path / ".apm"
+    for kind in PRIMITIVE_CARRIERS:
+        (apm_dir / kind).mkdir(parents=True)
+        (apm_dir / kind / "x.md").write_text("# x\n", encoding="utf-8")
+    read: list[str] = []
+    real_iterdir = _Path.iterdir
+
+    def recording_iterdir(self: _Path):
+        read.append(self.name)
+        return real_iterdir(self)
+
+    monkeypatch.setattr(_Path, "iterdir", recording_iterdir)
+    diagnostics = DiagnosticCollector()
+
+    warn_unsupported_primitives(
+        MagicMock(install_path=tmp_path),
+        "pkg",
+        [target],
+        MagicMock(unsupported_warned_targets=set()),
+        diagnostics,
+    )
+
+    assert sorted(read) == list(gaps), read
+    assert len(diagnostics.by_category().get("warning", [])) == (1 if gaps else 0)
+
+
 def test_one_target_warning_does_not_silence_another_target(tmp_path: Path) -> None:
     """Each flagged target warns for the first package it cannot fully deploy."""
     from apm_cli.install.context import InstallContext
