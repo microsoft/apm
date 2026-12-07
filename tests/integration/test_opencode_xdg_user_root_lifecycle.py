@@ -131,11 +131,18 @@ def test_install_and_uninstall_follow_xdg_config_home(scene: HarnessScene) -> No
     assert _tree(default) == []
 
 
-@pytest.mark.parametrize("xdg", [None, "", "relative/xdg"], ids=["unset", "empty", "relative"])
+@pytest.mark.parametrize(
+    "xdg",
+    [None, "", "relative/xdg", "~/xdg"],
+    ids=["unset", "empty", "relative", "tilde"],
+)
 def test_default_root_without_a_usable_xdg_config_home(
     scene: HarnessScene, xdg: str | None
 ) -> None:
-    """Unset, empty or relative XDG_CONFIG_HOME keeps ~/.config/opencode."""
+    """Unset, empty or relative XDG_CONFIG_HOME keeps ~/.config/opencode.
+
+    ``~`` is not expanded (XDG), so ``~/xdg`` is a relative value.
+    """
     env = _env(scene, xdg)
     default = scene.home / ".config" / "opencode"
 
@@ -145,6 +152,7 @@ def test_default_root_without_a_usable_xdg_config_home(
     assert "demo-server" in _servers(default)
     assert "demo-lsp" in _servers(default, "lsp")
     assert not (scene.project / "relative").exists()
+    assert not (scene.home / "xdg").exists()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
