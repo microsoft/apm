@@ -1,6 +1,7 @@
 """Deterministic SHA-256 content hashing for package integrity verification."""
 
 import hashlib
+import json
 import os
 import stat
 from collections.abc import Collection
@@ -22,7 +23,11 @@ _EXCLUDED_DIRS = {".git", "__pycache__"}
 # install, falsely tripping the supply-chain content-hash mismatch
 # check. Scoped to root paths only so a package cannot slip a
 # ``subdir/.apm-pin`` past the integrity hash.
-_EXCLUDED_ROOT_FILES = {_APM_PIN_MARKER}
+# ``.apm-lfs.json`` names the files deps/lfs_hydration turned from Git LFS
+# pointers into content (#5828). It is APM's own record, never package content.
+LFS_SIDECAR = ".apm-lfs.json"
+_EXCLUDED_ROOT_FILES = {_APM_PIN_MARKER, LFS_SIDECAR}
+_LFS_OID_CHARS = frozenset("0123456789abcdef")
 
 # Well-known hash for empty/missing packages
 _EMPTY_HASH = "sha256:" + hashlib.sha256(b"").hexdigest()
@@ -43,6 +48,84 @@ class PackageDigests:
     def select(self, *, framed: bool) -> str:
         """Return the digest for the stream a lockfile records."""
         return self.framed if framed else self.legacy
+
+
+def canonical_lfs_pointer(oid: str, size: int) -> bytes:
+    """Re-derive the git-lfs v1 pointer bytes for ``(oid, size)``."""
+    return f"version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {size}\n".encode(
+        "ascii"
+    )
+
+
+def read_lfs_sidecar(package_path: Path) -> dict[str, tuple[str, int]]:
+    """Package-relative path -> ``(oid, size)`` from a package's LFS sidecar.
+
+    The sidecar lives in user-writable ``apm_modules``, so it only names paths
+    to check: a path is hashed in pointer form solely when its bytes have
+    exactly that sha256 and size (:func:`lfs_canonical_bytes`).
+    """
+    try:
+        data = json.loads((package_path / LFS_SIDECAR).read_text(encoding="utf-8"))
+    except (OSError, TypeError, ValueError):
+        return {}
+    entries: dict[str, tuple[str, int]] = {}
+    for path, entry in (data.get("objects") or {}).items() if isinstance(data, dict) else ():
+        oid, size = (entry.get("oid"), entry.get("size")) if isinstance(entry, dict) else (0, 0)
+        if (
+            isinstance(path, str)
+            and isinstance(oid, str)
+            and len(oid) == 64
+            and set(oid) <= _LFS_OID_CHARS
+            and type(size) is int
+            and size >= 0
+        ):
+            entries[path] = (oid, size)
+    return entries
+
+
+# oid -> size of every hydrated LFS object this process has seen (#5828).
+_LFS_OBJECTS: dict[str, int] = {}
+
+
+def reset_lfs_objects() -> None:
+    """Forget every registered LFS object: ``invocation_scope`` calls this per command."""
+    _LFS_OBJECTS.clear()
+
+
+def register_lfs_objects(objects: dict[str, int]) -> None:
+    """Make :func:`canonical_digest` digest these LFS objects in pointer form."""
+    _LFS_OBJECTS.update(objects)
+
+
+def load_lfs_objects(deploy_root: Path) -> None:
+    """Register the LFS objects every package under *deploy_root*'s modules lists.
+
+    Called where deployed-file digests are recorded or verified; a forged
+    sidecar entry can only move a file whose bytes carry that very oid to its
+    pointer form, which then mismatches the lock, so it never hides an edit.
+    """
+    for modules_root in (deploy_root / "apm_modules", deploy_root / ".apm" / "apm_modules"):
+        if not isinstance(modules_root, Path) or not modules_root.is_dir():
+            continue
+        for sidecar in modules_root.rglob(LFS_SIDECAR):
+            if sidecar.is_file() and not sidecar.is_symlink():
+                register_lfs_objects(dict(read_lfs_sidecar(sidecar.parent).values()))
+
+
+def lfs_canonical_bytes(payload: bytes, entry: tuple[str, int] | None) -> bytes:
+    """*payload* in canonical git form: its LFS pointer when it is that object's content.
+
+    The pointer is re-derived from ``(oid, size)``, never read from the
+    sidecar, and only for bytes whose sha256 and size match; anything else
+    (a forged entry, a plain file, edited content) is hashed raw (#5828).
+    """
+    if (
+        entry is not None
+        and len(payload) == entry[1]
+        and hashlib.sha256(payload).hexdigest() == entry[0]
+    ):
+        return canonical_lfs_pointer(*entry)
+    return payload
 
 
 def compute_package_digests(
@@ -83,10 +166,13 @@ def _hash_package_tree(
         return (_EMPTY_HASH if legacy else ""), (_EMPTY_HASH if framed else "")
     legacy_hasher = hashlib.sha256() if legacy else None
     framed_hasher = hashlib.sha256() if framed else None
+    lfs = read_lfs_sidecar(package_path)
     for rel_path in _package_files(package_path):
         if exclude and rel_path.as_posix() in exclude:
             continue
         payload = (package_path / rel_path).read_bytes()
+        if lfs:
+            payload = lfs_canonical_bytes(payload, lfs.get(rel_path.as_posix()))
         if legacy_hasher is not None:
             legacy_hasher.update(rel_path.as_posix().encode("utf-8"))
             legacy_hasher.update(payload)
@@ -369,7 +455,15 @@ def text_write_size(data: str, *, lf: bool = False) -> int:
 
 
 def canonical_digest(raw: bytes) -> str:
-    """Return the hex digest :func:`compute_file_hash` records for *raw* bytes."""
+    """Return the hex digest :func:`compute_file_hash` records for *raw* bytes.
+
+    The content of a hydrated LFS object this process knows of
+    (:func:`register_lfs_objects`) is digested in its pointer form, so every
+    record and verify site sees one hash with and without git-lfs (#5828).
+    """
+    if _LFS_OBJECTS:
+        oid = hashlib.sha256(raw).hexdigest()
+        raw = lfs_canonical_bytes(raw, (oid, _LFS_OBJECTS[oid]) if oid in _LFS_OBJECTS else None)
     return hashlib.sha256(_canonical_hash_bytes(raw)).hexdigest()
 
 

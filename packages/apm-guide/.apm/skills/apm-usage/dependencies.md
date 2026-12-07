@@ -108,6 +108,17 @@ hold a CRLF hash that `--frozen` refuses; see [Content hash
 mismatch](https://microsoft.github.io/apm/troubleshooting/common-errors/#content-hash-mismatch-for-pkg-expected-a-got-b)
 to recover.
 
+### Git LFS files in dependencies
+
+APM's own Git commands never run the Git LFS filter, so catalog fetches and ref
+resolution work in repositories with LFS files. After install verifies a
+package, APM fetches each LFS file's content with `git lfs` from the
+dependency's HTTPS origin and checks it against the pointer's SHA-256 and size.
+Only APM's own credential for that host authenticates the LFS store. When the
+content cannot be fetched (no git-lfs, SSH origin, size limit, server error),
+the pointer stays and install warns once per file. `content_hash` counts a
+fetched file as its pointer, so one lockfile verifies with and without git-lfs.
+
 ### Custom git ports
 
 Non-default git ports are preserved on `https://`, `http://`, and `ssh://` URLs

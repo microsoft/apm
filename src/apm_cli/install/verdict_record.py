@@ -709,10 +709,11 @@ def _deployed_rels(lock: dict) -> frozenset[str]:
 def _deployed_intact(root: Path, lock: dict) -> bool:
     """Every deployed file and package copy, re-hashed no-follow (QL D5)."""
     from apm_cli.install.verdict_inputs import has_linked_parent, hash_blind
-    from apm_cli.utils.content_hash import canonical_digest
+    from apm_cli.utils.content_hash import canonical_digest, load_lfs_objects
 
     if not _provable(lock):
         return False
+    load_lfs_objects(root)
     proven: set[str] = set()
     for dep in lock.get("dependencies") or []:
         for rel, expected in (dep.get("deployed_file_hashes") or {}).items():

@@ -41,6 +41,7 @@ def invocation_scope() -> Iterator[None]:
     import sys
 
     sealed_files = sys.modules.get("apm_cli.utils.sealed_files")  # loaded only by install
+    content_hash = sys.modules.get("apm_cli.utils.content_hash")
     with _lock:
         _generation += 1
         _depth += 1
@@ -48,6 +49,8 @@ def invocation_scope() -> Iterator[None]:
             _memos, _overlapped = {}, False
             if sealed_files is not None:
                 sealed_files.reset()
+            if content_hash is not None:  # hydrated LFS objects are per command (#5828)
+                content_hash.reset_lfs_objects()
         else:
             _memos, _overlapped = None, True
     if _overlapped:
@@ -63,6 +66,9 @@ def invocation_scope() -> Iterator[None]:
                 sealed_files = sys.modules.get("apm_cli.utils.sealed_files")
                 if sealed_files is not None:  # install loaded it during the command
                     sealed_files.reset()
+                content_hash = sys.modules.get("apm_cli.utils.content_hash")
+                if content_hash is not None:
+                    content_hash.reset_lfs_objects()
         release_held()
 
 

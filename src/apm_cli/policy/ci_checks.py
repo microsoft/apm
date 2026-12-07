@@ -1002,8 +1002,9 @@ def verify_deployed_file_hashes(
     from ..core.deployment_ledger import DeploymentLedgerCodec
     from ..core.deployment_state import LocatorKind
     from ..integration.targets import KNOWN_TARGETS
-    from ..utils.content_hash import compute_file_hash
+    from ..utils.content_hash import compute_file_hash, load_lfs_objects
 
+    load_lfs_objects(deploy_root)
     ledger = DeploymentLedgerCodec.from_lockfile(lock)
 
     def _has_symlink_component(path: Path) -> bool:

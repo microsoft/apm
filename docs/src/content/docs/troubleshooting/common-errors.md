@@ -160,6 +160,19 @@ Fix: a same-commit mismatch means a local copy or the lockfile changed, so resto
 
 See also: [Install failures](../install-failures/), [Lockfile specification](../../reference/lockfile-spec/)
 
+### `<path> is a Git LFS pointer, not the file content`
+
+The dependency tracks `<path>` with Git LFS and APM could not fetch its content,
+so the file was installed as its small pointer file. APM fetches LFS content only
+when `git lfs` is installed, from the dependency's own HTTPS origin, with APM's
+own credential for that host (`GITHUB_APM_PAT`, `GITLAB_APM_PAT`, `ADO_APM_PAT`
+or the host's token); a credential helper alone does not unlock the LFS store.
+SSH origins, objects over APM's size limit and unreachable or throttled LFS
+servers also keep the pointer. The reason is shown in parentheses.
+
+Fix the cause, then run `apm install` again. The lockfile hash is the same either
+way, so `--frozen` and `apm audit --ci` keep passing.
+
 ### `Install blocked by org policy -- see violations above`
 
 ```

@@ -19,6 +19,7 @@ import json
 import os
 import shutil
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -74,6 +75,7 @@ class _Outcome:
     origin: tuple[LfsObservation, ...]
     other: tuple[LfsObservation, ...]
     deployed: tuple[bytes, ...]
+    then: object = None
 
     @property
     def output(self) -> str:
@@ -95,6 +97,7 @@ def _run(
     redirect_to_other: bool = False,
     private: bool = False,
     lfs_private: bool = False,
+    then: Callable[..., object] | None = None,
 ) -> _Outcome:
     if (
         shutil.which("git-lfs") is None
@@ -202,6 +205,7 @@ def _run(
         install = runner.run(
             ("install", "slides@acme"), scenario_id="lfs", cwd=isolated.work_root, env=env
         )
+        after = then(runner, env, isolated, origin_state) if then else None
     deployed = tuple(
         path.read_bytes() for path in sorted(isolated.work_root.rglob("template.pptx"))
     )
@@ -212,6 +216,7 @@ def _run(
         tuple(origin_state.observations),
         tuple(other_state.observations),
         deployed,
+        after,
     )
 
 
@@ -312,3 +317,83 @@ def test_over_limit_object_is_never_requested(tmp_path: Path, apm_binary_path: P
 
     _assert_pointer_kept(outcome, "exceeds APM's download size limit")
     assert _batch_posts(outcome.origin) == []
+
+
+def _lock_rows(work_root: Path) -> list[tuple[object, object]]:
+    import yaml
+
+    lock = yaml.safe_load((work_root / "apm.lock.yaml").read_text(encoding="utf-8"))
+    return [
+        (row.get("content_hash"), row.get("deployed_file_hashes"))
+        for row in lock.get("dependencies") or []
+    ]
+
+
+def _reinstall_without_lfs_content(runner, env, isolated, origin_state) -> dict:
+    """Same lock, LFS content now unavailable: frozen install and audit must agree."""
+    rows = _lock_rows(isolated.work_root)
+    hydrated = [p.read_bytes() for p in isolated.work_root.rglob("template.pptx")]
+    lock_bytes = (isolated.work_root / "apm.lock.yaml").read_bytes()
+    with_lfs_audit = runner.run(
+        ("audit", "--ci"), scenario_id="lfs", cwd=isolated.work_root, env=env
+    )
+    origin_state.objects.clear()
+    shutil.rmtree(isolated.work_root / "apm_modules")
+    for deployed in list(isolated.work_root.rglob("template.pptx")):
+        deployed.unlink()
+    shutil.rmtree(isolated.root / "cache", ignore_errors=True)
+    frozen = runner.run(("install", "--frozen"), scenario_id="lfs", cwd=isolated.work_root, env=env)
+    audit = runner.run(("audit", "--ci"), scenario_id="lfs", cwd=isolated.work_root, env=env)
+    return {
+        "rows": rows,
+        "hydrated": hydrated,
+        "with_lfs_audit": with_lfs_audit,
+        "frozen": frozen,
+        "audit": audit,
+        "lock_unchanged": (isolated.work_root / "apm.lock.yaml").read_bytes() == lock_bytes,
+        "deployed": [p.read_bytes() for p in isolated.work_root.rglob("template.pptx")],
+    }
+
+
+def test_the_same_lock_verifies_with_and_without_lfs_content(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """C2: hashes are canonical (pointer form), so frozen and audit agree on both."""
+    outcome = _run(tmp_path, apm_binary_path, then=_reinstall_without_lfs_content)
+    after = outcome.then
+
+    assert outcome.install.returncode == 0, (outcome.install.stdout, outcome.install.stderr)
+    assert after["hydrated"] and all(data == _CONTENT for data in after["hydrated"])
+    assert after["with_lfs_audit"].returncode == 0, after["with_lfs_audit"].stdout
+    frozen = after["frozen"]
+    assert frozen.returncode == 0, (frozen.stdout, frozen.stderr)
+    assert after["lock_unchanged"]
+    assert after["deployed"] and all(
+        d.startswith(b"version https://git-lfs") for d in after["deployed"]
+    )
+    assert (frozen.stdout + frozen.stderr).count("is a Git LFS pointer") == 1
+    assert after["audit"].returncode == 0, (after["audit"].stdout, after["audit"].stderr)
+
+
+_EVIL = b"swapped content" * 9
+
+
+def _forge_sidecar(runner, env, isolated, origin_state) -> object:
+    """Swap the hydrated bytes and forge every sidecar entry to vouch for them."""
+    for path in isolated.work_root.rglob("template.pptx"):
+        path.write_bytes(_EVIL)
+    for sidecar in (isolated.work_root / "apm_modules").rglob(".apm-lfs.json"):
+        data = json.loads(sidecar.read_text(encoding="utf-8"))
+        for entry in data["objects"].values():
+            entry.update(oid=hashlib.sha256(_EVIL).hexdigest(), size=len(_EVIL))
+        sidecar.write_text(json.dumps(data), encoding="utf-8")
+    return runner.run(("audit", "--ci"), scenario_id="lfs", cwd=isolated.work_root, env=env)
+
+
+def test_forged_lfs_sidecar_fails_audit(tmp_path: Path, apm_binary_path: Path) -> None:
+    """L8: a sidecar forged to vouch for swapped content cannot hide the swap."""
+    outcome = _run(tmp_path, apm_binary_path, then=_forge_sidecar)
+
+    _assert_installed(outcome)
+    assert outcome.then.returncode != 0, (outcome.then.stdout, outcome.then.stderr)
+    assert "template.pptx" in outcome.then.stdout + outcome.then.stderr

@@ -184,8 +184,9 @@ def _plan_files(
     another owner or claim (after a branch switch) does not.
     """
     from apm_cli.integration.base_integrator import BaseIntegrator
-    from apm_cli.utils.content_hash import canonical_digest
+    from apm_cli.utils.content_hash import canonical_digest, load_lfs_objects
 
+    load_lfs_objects(project_root)
     prefixes = BaseIntegrator._get_integration_prefixes(targets=list(targets))
     writes: list[tuple[Path, bytes, str, str]] = []
     for owner, dep in lock.dependencies.items():

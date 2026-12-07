@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from apm_cli.core.remediation import AGENT_SOURCE_SYMLINKED
 from apm_cli.install.cache_pin import MARKER_FILENAME
 from apm_cli.models.dependency.subsets import skill_subset_filter_tokens
+from apm_cli.utils.content_hash import LFS_SIDECAR
 from apm_cli.utils.diagnostics import printable_ascii_text
 from apm_cli.utils.path_security import (
     PathTraversalError,
@@ -170,7 +171,8 @@ class DeployableSourcePlan:
             skill_member: bool = False,
         ) -> None:
             nonlocal discovery_complete
-            if safe(path, on_symlink) and path.is_file():
+            # .apm-lfs.json is APM's LFS record (#5828), never package content.
+            if safe(path, on_symlink) and path.is_file() and path.name != LFS_SIDECAR:
                 relative = portable_relpath(path, source_root)
                 if native_plugin_root is not None and (
                     relative == MARKER_FILENAME or ".git" in Path(relative).parts
@@ -282,7 +284,7 @@ class DeployableSourcePlan:
                     relative = path.relative_to(source_root)
                     if (
                         relative.parts[0] == ".apm"
-                        or path.name == MARKER_FILENAME
+                        or path.name in (MARKER_FILENAME, LFS_SIDECAR)
                         or (skip_bin and relative.parts[0] == "bin")
                         or (
                             is_marketplace_plugin

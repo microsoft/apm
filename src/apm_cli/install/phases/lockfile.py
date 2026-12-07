@@ -59,8 +59,10 @@ def compute_deployed_hashes(rel_paths, project_root: Path) -> dict:
         from_lockfile_path,
         resolve_copilot_cowork_skills_dir,
     )
+    from apm_cli.utils.content_hash import load_lfs_objects
     from apm_cli.utils.path_security import PathTraversalError
 
+    load_lfs_objects(project_root)
     out: dict = {}
     cowork_root: Path | None = None
     cowork_resolved = False

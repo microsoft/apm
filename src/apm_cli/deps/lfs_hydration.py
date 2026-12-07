@@ -23,6 +23,7 @@ owner that turns those pointers into content and never lets one ship silently:
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import shutil
 import subprocess
@@ -34,6 +35,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from apm_cli.cache.inprocess_fetch import _MAX_INFLATED, _MAX_OBJECT
+from apm_cli.utils.content_hash import canonical_lfs_pointer
 from apm_cli.utils.paths import portable_relpath
 
 # The git-lfs pointer spec caps a pointer file at 1024 bytes.
@@ -62,13 +64,6 @@ class LfsPointer:
     def canonical(self) -> bytes:
         """The pointer git-lfs writes for this object: the only form APM hydrates."""
         return canonical_lfs_pointer(self.oid, self.size)
-
-
-def canonical_lfs_pointer(oid: str, size: int) -> bytes:
-    """Re-derive the git-lfs v1 pointer bytes for ``(oid, size)``."""
-    return f"version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {size}\n".encode(
-        "ascii"
-    )
 
 
 def parse_lfs_pointer(data: bytes) -> tuple[str, int] | None:
@@ -140,8 +135,22 @@ def hydrate_lfs_pointers(
             shutil.rmtree(storage, ignore_errors=True)
     elif refusal is not None:
         reasons.update(dict.fromkeys((p.path for p in candidates), refusal))
+    if hydrated:
+        _record_hydrated(package_dir, hydrated)
     _report(dep_ref, downloader, [p for p in pointers if p not in hydrated], reasons)
     return tuple(hydrated)
+
+
+def _record_hydrated(package_dir: Path, hydrated: list[LfsPointer]) -> None:
+    """Name the hydrated paths so every hash sees them in pointer form (C2)."""
+    from apm_cli.utils.atomic_io import atomic_write_text
+    from apm_cli.utils.content_hash import LFS_SIDECAR, register_lfs_objects
+
+    objects = {p.path: {"oid": p.oid, "size": p.size} for p in hydrated}
+    atomic_write_text(
+        package_dir / LFS_SIDECAR, json.dumps({"objects": objects}, indent=2, sort_keys=True) + "\n"
+    )
+    register_lfs_objects({p.oid: p.size for p in hydrated})
 
 
 def _hydration_candidates(
