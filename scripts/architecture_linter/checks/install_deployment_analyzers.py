@@ -220,6 +220,10 @@ from scripts.architecture_linter.checks.install_request_and_source import (
     check_request_defaults,
     check_source_plan,
 )
+from scripts.architecture_linter.checks.install_sealed_registry_probe import (
+    GUARD_SEALED_REGISTRY_PROBE,
+    check_sealed_registry_probe,
+)
 from scripts.architecture_linter.checks.install_selection_merge import (
     GUARD_SELECTION_MERGE,
     check_selection_merge,
@@ -519,6 +523,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_PACKAGE_HASH_WRITER,
         "Only source_helpers.record_package_digests writes ctx.package_hashes.",
         check_package_hash_writer,
+    ),
+    _rule(
+        GUARD_SEALED_REGISTRY_PROBE,
+        "Only utils/sealed_probe.py looks the seal registry up in sys.modules.",
+        check_sealed_registry_probe,
     ),
     _rule(
         _GUARD_DRY_RUN_PLAN,

@@ -3609,6 +3609,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Resolution staging owner drops a mandatory replacement-activation method.",
     ),
     MutationCase(
+        guard_id="install-deployment-sealed-registry-probe",
+        rule_id="install-deployment-sealed-registry-probe",
+        path="src/apm_cli/utils/yaml_io.py",
+        old="    registry = loaded_sealed_files()\n",
+        new='    registry = sys.modules.get("apm_cli.utils.sealed_files")\n',
+        intent="A second probe site reads a registry another thread is still importing.",
+    ),
+    MutationCase(
         guard_id="install-deployment-selection-merge",
         rule_id="install-deployment-selection-merge",
         path="src/apm_cli/deps/apm_resolver.py",
