@@ -38,16 +38,16 @@ def invocation_scope() -> Iterator[None]:
     survives the scopes.
     """
     global _memos, _depth, _overlapped, _generation
-    import sys
+    from apm_cli.utils.sealed_probe import loaded_sealed_files
 
-    sealed_files = sys.modules.get("apm_cli.utils.sealed_files")  # loaded only by install
+    registry = loaded_sealed_files()
     with _lock:
         _generation += 1
         _depth += 1
         if _depth == 1:
             _memos, _overlapped = {}, False
-            if sealed_files is not None:
-                sealed_files.reset()
+            if registry is not None:
+                registry.reset()
         else:
             _memos, _overlapped = None, True
     if _overlapped:
@@ -60,9 +60,9 @@ def invocation_scope() -> Iterator[None]:
             _depth -= 1
             if _depth == 0:
                 _memos, _overlapped = None, False
-                sealed_files = sys.modules.get("apm_cli.utils.sealed_files")
-                if sealed_files is not None:  # install loaded it during the command
-                    sealed_files.reset()
+                registry = loaded_sealed_files()  # install may have loaded it meanwhile
+                if registry is not None:
+                    registry.reset()
         release_held()
 
 
