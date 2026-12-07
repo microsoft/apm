@@ -577,13 +577,13 @@ class TestMcpEnvVarHeadersCursor:
             assert sentinel not in result.stdout + result.stderr
 
     @pytest.mark.parametrize("ci_marker", [None, "CI", "GITHUB_ACTIONS"])
-    def test_registry_env_prompt_without_terminal_names_missing_variable(
+    def test_registry_env_prompt_without_terminal_never_prompts(
         self,
         cursor_scenario: CursorScenario,
         apm_binary_path: Path,
         ci_marker: str | None,
     ) -> None:
-        """#5822: no terminal on stdin never prompts; it names the unset variable."""
+        """#5822: no terminal on stdin never prompts or hangs; the reference is written."""
         project, env, isolated = cursor_scenario
         assert not any(name in env for name in _NON_INTERACTIVE_MARKERS)
         if ci_marker is not None:
@@ -621,9 +621,9 @@ class TestMcpEnvVarHeadersCursor:
             assert second.returncode == 0, second.stdout + second.stderr
         assert "EOF" not in output
         assert "Environment variables needed:" not in output
-        named = [line for line in output.splitlines() if "CURSOR_REQUIRED" in line]
-        assert len(named) == 1, output
-        assert named[0].lstrip().startswith("[!]"), named[0]
+        # A reference target writes ${env:...}, resolved when the client starts:
+        # nothing is unset at install time, so no line names it (D1).
+        assert "CURSOR_REQUIRED" not in output, output
         server = json.loads(first_bytes)["mcpServers"]["cursor-env-probe"]
         assert server["env"] == {"CURSOR_REQUIRED": "${env:CURSOR_REQUIRED}"}
         # I2: the converged repeat rewrites nothing.

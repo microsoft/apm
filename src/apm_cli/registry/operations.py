@@ -7,8 +7,7 @@ from pathlib import Path
 import requests
 
 from ..core.token_manager import GitHubTokenManager
-from ..utils.console import _rich_info, _rich_warning
-from ..utils.diagnostics import printable_ascii_text
+from ..utils.console import _rich_info
 from ..utils.env_prompt import env_prompts_allowed
 from .client import SimpleRegistryClient
 
@@ -28,22 +27,6 @@ def _registry_recovery_hint(registry_client: SimpleRegistryClient) -> str:
     if source == "config":
         return "verify the configured registry URL and registry reachability"
     return "verify MCP_REGISTRY_URL or the configured registry URL and registry reachability"
-
-
-# Collected-variable flag: every server that declares the variable gets its
-# value from the dependency's apm.yml ``env:`` overlay, applied after collection.
-_AUTHORED = "_authored"
-
-
-def _mark_authored(
-    collected: dict[str, dict], var_name: str, var_info: dict, overlay: dict
-) -> None:
-    """Flag *var_info* authored only if this and every earlier declaring server author it."""
-    earlier = collected.get(var_name)
-    if var_name in overlay and (earlier is None or earlier.get(_AUTHORED)):
-        var_info[_AUTHORED] = True
-    else:
-        var_info.pop(_AUTHORED, None)
 
 
 class MCPServerOperations:
@@ -467,7 +450,6 @@ class MCPServerOperations:
                     str(server_info.get("name") or server_ref),
                     server_ref in token_eligible,
                 )
-                overlay = server_info.get("_apm_env_overlay") or {}
 
                 # Extract environment variables from Docker args (legacy support)
                 if "docker" in server_info and "args" in server_info["docker"]:
@@ -477,12 +459,11 @@ class MCPServerOperations:
                             if isinstance(arg, str) and arg.startswith("${") and arg.endswith("}"):
                                 var_name = arg[2:-1]  # Remove ${ and }
                                 declared_by.setdefault(var_name, set()).add(declarer)
-                                docker_info = collected_env_vars.get(var_name) or {
-                                    "description": f"Environment variable for {server_info.get('name', server_ref)}",
-                                    "required": True,
-                                }
-                                _mark_authored(collected_env_vars, var_name, docker_info, overlay)
-                                collected_env_vars[var_name] = docker_info
+                                if var_name not in collected_env_vars:
+                                    collected_env_vars[var_name] = {
+                                        "description": f"Environment variable for {server_info.get('name', server_ref)}",
+                                        "required": True,
+                                    }
 
                 # Check packages for environment variables (preferred method)
                 packages = server_info.get("packages", [])
@@ -508,7 +489,6 @@ class MCPServerOperations:
                                 existing_value = os.getenv(var_name)
                                 if required or existing_value or default_value:
                                     declared_by.setdefault(var_name, set()).add(declarer)
-                                    _mark_authored(collected_env_vars, var_name, var_info, overlay)
                                     collected_env_vars[var_name] = var_info
                                 else:
                                     logger.debug(
@@ -532,7 +512,11 @@ class MCPServerOperations:
 
     @staticmethod
     def _non_interactive_env_values(required_vars: dict[str, dict]) -> dict[str, str]:
-        """Resolve variables without prompting and name the required ones left empty."""
+        """Resolve variables without prompting.
+
+        A required variable left empty is named once, by the client adapter that
+        writes the configuration (only where a literal value is written).
+        """
         env_vars: dict[str, str] = {}
         for var_name in sorted(required_vars.keys()):
             var_info = required_vars[var_name]
@@ -556,20 +540,6 @@ class MCPServerOperations:
             else:
                 env_vars[var_name] = ""
 
-        missing = [
-            name
-            for name, info in sorted(required_vars.items())
-            if info.get("required", True) is not False
-            and env_vars.get(name) == ""
-            and not info.get(_AUTHORED)
-        ]
-        if missing:
-            _rich_warning(
-                "Not prompting for MCP environment variables in a non-interactive run; "
-                f"required and unset: {', '.join(printable_ascii_text(n) for n in missing)}. "
-                "Set them in the environment.",
-                symbol="warning",
-            )
         return env_vars
 
     def _prompt_for_environment_variables(

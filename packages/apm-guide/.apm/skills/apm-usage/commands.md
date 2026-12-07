@@ -473,7 +473,7 @@ Non-secret values resolve every matching `{variable}` launcher reference.
 A missing required value declines that target configuration. With no terminal
 on stdin, or when `CI`, `GITHUB_ACTIONS`, `TRAVIS`, `JENKINS_URL`, `BUILDKITE`
 or `APM_E2E_TESTS` is set, `apm install` never prompts for registry variables;
-it warns with the names of the unset required ones.
+a target that writes literal values names the unset required ones in a warning.
 
 ### Target resolution chain
 
