@@ -1063,6 +1063,25 @@ def test_an_image_rewritten_after_its_seal_never_takes_the_record(
     assert "package_payload_paths" in walks
 
 
+class _ProbeKey(str):
+    """A registry key that counts every full-table scan reaching it.
+
+    Inserted into the registry's own tables (never swapped in for them): a
+    lookup that hashes its way to an entry never touches it; a scan calls
+    ``startswith`` on it, or builds ``root + os.sep`` from it.
+    """
+
+    touched = 0
+
+    def startswith(self, *args, **kwargs):
+        type(self).touched += 1
+        return super().startswith(*args, **kwargs)
+
+    def __add__(self, other):
+        type(self).touched += 1
+        return str(self) + other
+
+
 class _CountingMembers(dict):
     """A per-root member table that counts the keys a lookup walks."""
 
@@ -1074,9 +1093,7 @@ class _CountingMembers(dict):
             yield key
 
 
-def test_a_member_listing_walks_only_its_own_images_members(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_member_listing_walks_only_its_own_images_members(tmp_path: Path) -> None:
     """5b-a big-O: the plan's member check is O(members of one image), never all seals."""
     from apm_cli.core.invocation_memo import invocation_scope
     from apm_cli.utils import sealed_files
@@ -1088,11 +1105,12 @@ def test_a_member_listing_walks_only_its_own_images_members(
         sealed_files.seal_image(tmp_path / "small", {}, small, owner="small")
         for root in list(sealed_files._ROOT_MEMBERS):
             sealed_files._ROOT_MEMBERS[root] = _CountingMembers(sealed_files._ROOT_MEMBERS[root])
-        monkeypatch.setattr(sealed_files, "_MEMBERS", _CountingMembers(sealed_files._MEMBERS))
-        _CountingMembers.walked = 0
+        sealed_files._MEMBERS[_ProbeKey(str(tmp_path / "big" / "probe.md"))] = "0" * 64
+        _CountingMembers.walked = _ProbeKey.touched = 0
         listed = sealed_files.members_under(tmp_path / "small" / "skills" / "s0")
         assert listed == {sealed_files.member_name(n) for n in ("SKILL.md", "r.md")}
         assert _CountingMembers.walked <= len(small)
+        assert _ProbeKey.touched == 0  # no scan over every sealed member
         assert sealed_files.members_under(tmp_path / "unsealed") is None
 
 
@@ -1168,23 +1186,7 @@ def test_unsealing_and_reset_forget_every_trace_of_an_image(tmp_path: Path) -> N
         assert sealed_files.member_digest(b / "skills" / "s0" / "SKILL.md") is None
 
 
-class _CountingRoots(dict):
-    """A root table that counts every scan over its roots."""
-
-    scans = 0
-
-    def __iter__(self):
-        type(self).scans += 1
-        return super().__iter__()
-
-    def items(self):
-        type(self).scans += 1
-        return super().items()
-
-
-def test_a_member_lookup_finds_its_image_without_scanning_every_seal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_member_lookup_finds_its_image_without_scanning_every_seal(tmp_path: Path) -> None:
     """Big-O: digest, owner and refusal lookups walk the path's parents, never all roots."""
     from apm_cli.core.invocation_memo import invocation_scope
     from apm_cli.utils import sealed_files
@@ -1192,29 +1194,31 @@ def test_a_member_lookup_finds_its_image_without_scanning_every_seal(
     with invocation_scope():
         for i in range(300):
             sealed_files.seal_image(tmp_path / f"img{i}", {}, {"SKILL.md": "0" * 64}, owner=f"p{i}")
-        monkeypatch.setattr(sealed_files, "_ROOTS", _CountingRoots(sealed_files._ROOTS))
-        _CountingRoots.scans = 0
+        sealed_files._ROOTS[_ProbeKey(str(tmp_path / "probe-root"))] = "probe"
+        _ProbeKey.touched = 0
         added = tmp_path / "img7" / "added.md"
         assert sealed_files.member_digest(added) == ""
         assert sealed_files.member_digest(tmp_path / "elsewhere" / "x.md") is None
         assert sealed_files.sealed_owner(added) == "p7"
+        assert sealed_files.sealed_owner(tmp_path / "elsewhere" / "x.md") == ""
         assert "(added.md)" in str(sealed_files.changed_error(added))
-        assert _CountingRoots.scans == 0
+        assert _ProbeKey.touched == 0  # no scan over every sealed root
+
+
+def _fold_case(path) -> str:
+    """Windows ``normcase`` (lower case, native separators) without calling into os.path."""
+    return os.fspath(path).replace("/", os.sep).lower()
 
 
 def test_a_walked_name_matches_its_sealed_member_where_the_platform_folds_case(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Windows folds seal keys; the plan's membership check folds walked names the same way."""
-    import ntpath
-
     from apm_cli.core.invocation_memo import invocation_scope
     from apm_cli.install.deployable_source_plan import _require_sealed_members
     from apm_cli.utils import sealed_files
 
-    monkeypatch.setattr(
-        sealed_files.os.path, "normcase", lambda p: ntpath.normcase(p).replace("\\", "/")
-    )
+    monkeypatch.setattr(os.path, "normcase", _fold_case)
     skill = tmp_path / "image" / "skills" / "s0"
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_bytes(b"x\n")
@@ -1227,15 +1231,11 @@ def test_a_case_variant_added_after_the_seal_is_refused_where_names_fold(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """AUD CF1: A.md and a.md fold to one sealed member; the extra walked file is refused."""
-    import ntpath
-
     from apm_cli.core.invocation_memo import invocation_scope
     from apm_cli.install.deployable_source_plan import _require_sealed_members
     from apm_cli.utils import sealed_files
 
-    monkeypatch.setattr(
-        sealed_files.os.path, "normcase", lambda p: ntpath.normcase(p).replace("\\", "/")
-    )
+    monkeypatch.setattr(os.path, "normcase", _fold_case)
     skill = tmp_path / "image" / "skills" / "s0"
     skill.mkdir(parents=True)
     with invocation_scope():

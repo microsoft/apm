@@ -174,7 +174,10 @@ def test_repass_normalizes_only_what_cannot_prove_itself(mutation: str, repasses
 def test_an_unchanged_repass_never_walks_a_sealed_image_again(repasses) -> None:
     """5b-a: integrate takes the payload and digests of the 23 sealed images from
     their seals; the walks were 23 each before."""
-    calls = repasses["unchanged"]["calls"]
+    run = repasses["unchanged"]
+    assert run["result"].returncode == 0, run["result"].stderr[-3000:]
+    assert run["deployed"] == run["source"]
+    calls = run["calls"]
     assert calls.get("package_payload_paths", 0) == 0, calls
     assert calls.get("package_digests", 0) == 0, calls
 
