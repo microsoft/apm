@@ -712,7 +712,9 @@ def _discover_installed_runtimes(project_root_path, *, user_scope: bool) -> list
     """Detect which MCP-capable runtimes are installed on the host.
 
     Each runtime is opt-in via a binary-on-PATH and/or directory-presence
-    signal (see per-runtime comments).  The primary path constructs each
+    signal (see per-runtime comments); at user scope every registry-declared
+    MCP target (``TargetProfile.mcp_json``) is also discovered by its user
+    root.  The primary path constructs each
     adapter via :class:`ClientFactory`; the ``ImportError`` fallback degrades
     to a binary/directory probe when optional deps are unavailable.
     """
@@ -729,6 +731,8 @@ def _discover_installed_runtimes(project_root_path, *, user_scope: bool) -> list
         "windsurf": ".windsurf",
         "kiro": ".kiro",
     }
+    registry_runtimes = _registry_user_mcp_roots() if user_scope else {}
+    dir_signal.update(registry_runtimes)
     try:
         from apm_cli.factory import ClientFactory
         from apm_cli.runtime.manager import RuntimeManager
@@ -746,6 +750,7 @@ def _discover_installed_runtimes(project_root_path, *, user_scope: bool) -> list
             "kiro",
             "claude",
             "intellij",
+            *registry_runtimes,
         ]:
             try:
                 if not _runtime_is_present(
@@ -765,6 +770,24 @@ def _discover_installed_runtimes(project_root_path, *, user_scope: bool) -> list
         return _discover_installed_runtimes_fallback(
             project_root_path, _is_vscode_available, user_scope=user_scope
         )
+
+
+def _registry_user_mcp_roots() -> dict[str, Path]:
+    """User roots of the registry-declared MCP targets (``TargetProfile.mcp_json``).
+
+    Each root is the profile's user root, honouring its user-root variable; an
+    existing root is that runtime's user-scope presence signal. A root that
+    cannot be resolved (a relative variable) is not a signal.
+    """
+    from apm_cli.integration.targets import KNOWN_TARGETS, resolve_user_root
+
+    roots: dict[str, Path] = {}
+    for name in sorted(n for n, p in KNOWN_TARGETS.items() if p.mcp_json and p.user_supported):
+        try:
+            roots[name] = resolve_user_root(name)
+        except (KeyError, ValueError):
+            continue
+    return roots
 
 
 def _runtime_is_present(
