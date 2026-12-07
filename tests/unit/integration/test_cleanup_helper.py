@@ -480,6 +480,12 @@ def test_cowork_stale_entry_deletes_real_file(
         (r"cowork://skills/my-skill\..\other\SKILL.md", ("other", "SKILL.md")),
         ("cowork://skills/my-skill/.../SKILL.md", ("my-skill", "SKILL.md")),
         (r"cowork://skills/my-skill\....\SKILL.md", ("my-skill", "SKILL.md")),
+        # Win32 drops trailing dots and spaces, so these act as all-dot components.
+        ("cowork://skills/my-skill/.. /other/SKILL.md", ("other", "SKILL.md")),
+        (r"cowork://skills/my-skill\. .\other\SKILL.md", ("other", "SKILL.md")),
+        ("cowork://skills/my-skill/ ../other/SKILL.md", ("other", "SKILL.md")),
+        (r"cowork://skills/my-skill\.. .\SKILL.md", ("my-skill", "SKILL.md")),
+        ("cowork://skills/my-skill/...  /SKILL.md", ("my-skill", "SKILL.md")),
     ],
 )
 def test_cowork_stale_entry_with_all_dot_component_is_refused(

@@ -223,7 +223,21 @@ class TestValidateDeployPath:
     @pytest.mark.windows_compat
     @pytest.mark.parametrize(
         "suffix",
-        ["a/../b", "a/./b", r"a\..\b", r"a\.\b", ".../x", "a/.../b", r"a\....\b"],
+        [
+            "a/../b",
+            "a/./b",
+            r"a\..\b",
+            r"a\.\b",
+            ".../x",
+            "a/.../b",
+            r"a\....\b",
+            # Win32 drops trailing dots and spaces, so these act as all-dot components.
+            "a/.. /b",
+            r"a\. .\b",
+            "a/ ../b",
+            r"a\.. .\b",
+            "a/...  /b",
+        ],
     )
     def test_dot_components_in_middle_rejected(self, suffix: str) -> None:
         """Reject all-dot components with either path separator."""
