@@ -161,21 +161,26 @@ def _deployed_skills(world: World) -> set[str]:
 def test_one_directory_spelled_two_ways_is_one_package(
     tmp_path: Path, apm_binary_path: Path, second_spelling: str
 ) -> None:
-    """#5455: trailing-slash and '.' spellings of one local directory are refused before any write."""
+    """#5455: trailing-slash and '.' spellings of one local directory are refused before any write.
+
+    A refused install leaves a legacy ``apm.lock`` unmigrated.
+    """
     world = World.create(tmp_path, apm_binary_path)
     _local_skill_package(world)
     world.manifest(["./vendor/a", second_spelling])
     manifest_before = (world.project / "apm.yml").read_bytes()
+    legacy_lock = world.project / "apm.lock"
+    legacy_lock.write_text("lockfile_version: '1'\ndependencies: []\n", encoding="ascii")
 
     install_result = world.apm("install", NO_POLICY, expect=1)
 
     expected = (
-        "[x] Failed to install APM dependencies: "
-        "apm.yml declares the same local dependency directory twice: "
+        "[x] apm.yml declares the same local dependency directory twice: "
         f"'./vendor/a' and '{second_spelling}'. Remove the duplicate entry and re-run."
     )
     assert expected in install_result.stderr.replace("\r\n", "\n").splitlines()
     assert (world.project / "apm.yml").read_bytes() == manifest_before
+    assert legacy_lock.read_text(encoding="ascii") == "lockfile_version: '1'\ndependencies: []\n"
     assert not (world.project / "apm.lock.yaml").exists()
     assert _deployed_skills(world) == set()
     assert not (world.project / "apm_modules").exists()

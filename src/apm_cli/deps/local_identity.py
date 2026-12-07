@@ -233,8 +233,9 @@ def _lexical_local_spelling(local_path: str) -> str:
     """*local_path* with separators unified and empty or ``.`` segments dropped.
 
     Lexical only: no filesystem access, and ``..`` segments are kept as written.
+    A backslash separates only on Windows; on POSIX it is part of a name.
     """
-    unified = local_path.replace("\\", "/")
+    unified = local_path.replace("\\", "/") if os.name == "nt" else local_path
     anchor = "/" if unified.startswith("/") else ""
     return anchor + "/".join(part for part in unified.split("/") if part not in ("", "."))
 

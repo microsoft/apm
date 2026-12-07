@@ -1913,9 +1913,9 @@ def _install_apm_packages(ctx, outcome):
     enforce_explicit_policy_without_deps(ctx.project_root, apm_package, logger)
     apm_count = 0
 
-    from apm_cli.install.phases.targets import reject_undeployable_manifest_targets
+    from apm_cli.install.errors import reject_manifest_before_write
 
-    reject_undeployable_manifest_targets(apm_package, logger)  # before the lockfile rename
+    reject_manifest_before_write(apm_package, logger)  # before hooks, scripts or the lock
     from apm_cli.install.local_bundle_hook_trust import reconcile_scope_bundle_hooks
 
     reconcile_scope_bundle_hooks(

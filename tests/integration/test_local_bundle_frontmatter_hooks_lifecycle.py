@@ -321,6 +321,35 @@ def test_withdrawn_approval_retires_deployed_markdown_with_frontmatter_hooks(
     assert tree_bytes(consumer / ".claude") == after
 
 
+def test_a_refused_manifest_retires_no_bundle_hooks(tmp_path: Path, apm_binary_path: Path) -> None:
+    """#5455: a manifest refused for a duplicate local spelling retires nothing.
+
+    The approval is withdrawn, so a completed install would retire the hooked
+    Markdown; the refusal comes first and leaves every byte in place.
+    """
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    bundle, key = _bundle(world, tmp_path, "command")
+    consumer = _consumer(world, "refused-consumer")
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["executables"] = {"allow": {key: {"hooks": True}}}
+    dump_yaml(manifest, consumer / "apm.yml")
+    world.apm(consumer, "install", str(bundle), "--no-policy")
+    write(consumer / "vendor" / "a" / "apm.yml", "name: a\nversion: 1.0.0\n")
+    manifest = load_yaml(consumer / "apm.yml")
+    manifest["executables"] = {}
+    manifest.setdefault("dependencies", {})["apm"] = ["./vendor/a", "./vendor/a/"]
+    dump_yaml(manifest, consumer / "apm.yml")
+    before = tree_bytes(consumer / ".claude")
+    lock_before = (consumer / "apm.lock.yaml").read_bytes()
+
+    result = world.apm(consumer, "install", "--no-policy", expect=1)
+
+    assert "declares the same local dependency directory twice" in output(result)
+    assert (consumer / _DEPLOYED["command"]).is_file()
+    assert tree_bytes(consumer / ".claude") == before
+    assert (consumer / "apm.lock.yaml").read_bytes() == lock_before
+
+
 def test_withdrawn_approval_keeps_hooked_markdown_edited_outside_apm(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

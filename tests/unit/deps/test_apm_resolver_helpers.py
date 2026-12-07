@@ -602,6 +602,19 @@ class TestOneAnchoredDirectoryIsOneDependency:
         assert find_duplicate_local_declarations(refs) == []
         assert find_duplicate_local_declarations([DependencyReference.parse("./vendor/a")]) == []
 
+    @pytest.mark.skipif(os.name == "nt", reason="a backslash is a separator on Windows")
+    def test_a_posix_backslash_is_part_of_a_name(self) -> None:
+        """#5455: on POSIX './vendor/a\\b' and './vendor/a/b' name two directories."""
+        from apm_cli.deps.local_identity import find_duplicate_local_declarations
+
+        refs = [
+            DependencyReference.parse("./vendor/a\\b"),
+            DependencyReference.parse("./vendor/a/b"),
+        ]
+
+        assert [ref.local_path for ref in refs] == ["./vendor/a\\b", "./vendor/a/b"]
+        assert find_duplicate_local_declarations(refs) == []
+
     @pytest.mark.parametrize(
         ("first", "second", "expected"),
         [
