@@ -327,9 +327,21 @@ def format_skill_conflicts(conflicts: Sequence[SkillConflict]) -> str:
 def _matches_deployed_file(
     integrator: SkillIntegrator, source: Path, target: Path, source_root: Path
 ) -> bool:
-    """Compare the same bytes as copy plus optional Markdown link rewriting."""
+    """Compare the same bytes as copy plus optional Markdown link rewriting.
+
+    A sealed image member is compared in its verified bytes (#5838).
+    """
+
+    from apm_cli.utils.sealed_probe import loaded_sealed_files
+
+    registry = loaded_sealed_files()  # loaded only by install
+    verified = None if registry is None else registry.read_sealed(source)
     if source.suffix == ".md":
-        content = source.read_text(encoding="utf-8")
+        content = (
+            source.read_text(encoding="utf-8")
+            if verified is None
+            else verified.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        )
         resolved, count = integrator.resolve_links(
             content, source, target, preserved_source_root=source_root
         )
@@ -337,6 +349,11 @@ def _matches_deployed_file(
             return BaseIntegrator.is_content_identical_to_text(
                 target, resolved, lf_normalized_deploy=True
             )
+    if verified is not None:
+        try:
+            return not target.is_symlink() and target.is_file() and target.read_bytes() == verified
+        except OSError:
+            return False
     return BaseIntegrator.is_content_identical_to_source(target, source)
 
 

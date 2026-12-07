@@ -406,9 +406,10 @@ def _require_sealed_members(skill_dir: Path, files: list[Path]) -> None:
     A re-pass integrates a sealed image without walking it again; this walk is
     the one that would see a member deleted or added after the seal.
     """
-    import sys
 
-    registry = sys.modules.get("apm_cli.utils.sealed_files")
+    from apm_cli.utils.sealed_probe import loaded_sealed_files
+
+    registry = loaded_sealed_files()
     expected = None if registry is None else registry.members_under(skill_dir)
     if expected is None:
         return
