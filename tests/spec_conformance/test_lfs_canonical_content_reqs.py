@@ -22,7 +22,7 @@ from apm_cli.utils.content_hash import (
     reset_lfs_objects,
 )
 
-pytestmark = pytest.mark.component
+pytestmark = [pytest.mark.unit, pytest.mark.promise("req-lk-012", "req-lk-016")]
 
 _OBJECT = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4
 _OID = hashlib.sha256(_OBJECT).hexdigest()

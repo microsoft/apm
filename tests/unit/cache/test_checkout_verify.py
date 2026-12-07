@@ -634,3 +634,4 @@ def test_verification_names_lfs_pointers_so_discovery_walks_nothing(
     assert scans == []
     assert [(p.path, p.oid, p.size) for p in copied] == [("a/b/asset.bin", "a" * 64, 7)]
     assert [p.path for p in checkout] == ["pkg/a/b/asset.bin"]
+    assert (dest / "a" / "b" / "asset.bin").read_bytes() == pointer  # discovery only reads
