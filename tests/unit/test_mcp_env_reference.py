@@ -133,3 +133,32 @@ def test_the_probe_keeps_a_callers_override(tmp_path) -> None:
     render_refusal(adapter, _registry_info({"isSecret": True}))
 
     assert adapter.__dict__["_runtime_env_substitution_override"] is False
+
+
+@pytest.mark.parametrize(
+    ("variable", "runtime_vars", "user_scope", "refused"),
+    [
+        pytest.param({"isRequired": True}, {}, False, True, id="unanswered"),
+        pytest.param({"isRequired": True}, {"v": "answer"}, False, False, id="answered"),
+        pytest.param({"isRequired": False}, {}, False, False, id="optional"),
+        pytest.param({"isRequired": True}, {}, True, False, id="user-scope"),
+        pytest.param({"isRequired": True, "default": "d"}, {}, False, False, id="declared"),
+    ],
+)
+def test_a_project_variable_with_no_value_skips_the_server(
+    tmp_path, variable: dict, runtime_vars: dict, user_scope: bool, refused: bool
+) -> None:
+    """Off a terminal, a required project variable with no declared value is skipped (#5911)."""
+    from apm_cli.adapters.client.claude import ClaudeClientAdapter
+    from apm_cli.mcp_env_reference import _refusal
+
+    adapter = ClaudeClientAdapter(project_root=tmp_path, user_scope=user_scope)
+    info = {"packages": [{"runtime_arguments": [{"value": "{v}", "variables": {"v": variable}}]}]}
+
+    refusal = _refusal(adapter, info, runtime_vars)
+
+    assert (refusal is not None) is refused
+    if refused:
+        assert refusal[0] == (
+            "its args value has no declared default, and this project file is shared"
+        )

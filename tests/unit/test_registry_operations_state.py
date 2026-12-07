@@ -441,6 +441,23 @@ class TestCollectRuntimeVariables:
         assert result == {"region": "eu-declared"}
         assert "api_key" not in reads and "region" not in reads
 
+    def test_a_project_prompt_names_the_file_that_stores_the_answer(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """On a terminal a project variable is asked for, saying where it is saved."""
+        ops = _make_ops()
+        cache = {"server-a": {"packages": [{"package_arguments": [{"variables": {"region": {}}}]}]}}
+        monkeypatch.setenv("region", "env-region-sentinel")
+        monkeypatch.delenv("CI", raising=False)
+        monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+        with patch("rich.prompt.Prompt.ask", return_value="typed") as ask:
+            result = ops.collect_runtime_variables(
+                ["server-a"], server_info_cache=cache, project_scope=True, saved_in=".mcp.json"
+            )
+
+        assert result == {"region": "typed"}
+        assert ask.call_args.args[0] == "  region [saved in .mcp.json]"
+
     def test_preserves_variable_default_and_secret_metadata(self) -> None:
         ops = _make_ops()
         cache = {
@@ -478,6 +495,8 @@ class TestCollectRuntimeVariables:
                     "value": "registry-default",
                     "secret": True,
                     "declared_only": False,
+                    "saved_in": "",
+                    "server": "server-a",
                 }
             },
             prompt_defaults=True,

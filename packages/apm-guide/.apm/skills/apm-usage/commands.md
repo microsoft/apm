@@ -469,10 +469,13 @@ When replacing a declaration with `--mcp NAME`, `--force` permits changing
 
 For registry MCP runtime variables, `apm install -g` prompts once for a
 required non-secret default and accepts an override; secret defaults remain
-hidden. At project scope a non-secret variable takes its declared default and
-never a value from the environment, and a server whose argument comes from a
-variable the registry marks secret is skipped with one `[!]` line: the project
-file is shared, so install that server with `apm install -g`.
+hidden. At project scope APM never reads a variable from the environment: a
+non-secret variable takes its declared default, or a prompt on a terminal that
+names the file storing the answer. A same-named environment variable is ignored
+with one `[i]` line. Off a terminal, a required variable with no default skips
+its server with one `[!]` line, as does an argument from a variable the
+registry marks secret: the project file is shared, so install that server with
+`apm install -g`.
 Non-secret values resolve every matching `{variable}` launcher reference.
 A missing required value declines that target configuration.
 

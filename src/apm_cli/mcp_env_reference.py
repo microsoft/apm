@@ -367,9 +367,10 @@ def _declared_runtime_sources(server_info: Mapping[str, Any]) -> set[str]:
 
 
 def _unset_argument(server_info: Mapping[str, Any], runtime_vars: Mapping[str, Any]) -> bool:
-    """Whether a non-secret argument variable has no declared value and was not answered."""
+    """Whether a required non-secret argument variable has no declared value or answer."""
     return any(
         not _is_secret(metadata)
+        and metadata.get("is_required", metadata.get("isRequired", True)) is not False
         and not metadata.get("value", metadata.get("default"))
         and not runtime_vars.get(name)
         for package in _registry_packages(server_info)
