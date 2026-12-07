@@ -18,6 +18,7 @@ from ...utils.diagnostics import printable_ascii_text
 from ...utils.json_config import json_config_text, write_json_config
 from ...utils.path_security import has_symlink_component, user_config_crosses_link
 from .config_journal import journal_config_write, journal_config_written
+from .fingerprint_final import FinalFingerprint
 
 _INPUT_VAR_RE = re.compile(r"\$\{input:([^}]+)\}")
 
@@ -302,11 +303,7 @@ def _warn_symlinked_mcp_config(config_path: Path) -> None:
     library_logger().warning(symlinked_mcp_config_refusal(config_path), symbol="warning")
 
 
-# One owner fingerprints a written entry; no adapter may redefine these.
-_FINAL_METHODS = ("managed_fingerprint", "proves_managed_fingerprint")
-
-
-class MCPClientAdapter(ABC):
+class MCPClientAdapter(FinalFingerprint, ABC):
     """Base adapter for MCP clients."""
 
     # Identifier matching the corresponding ``KNOWN_TARGETS`` entry name.
@@ -390,9 +387,6 @@ class MCPClientAdapter(ABC):
     def __init_subclass__(cls, **kwargs):
         """Finalize the project-root reference after every subclass formatter."""
         super().__init_subclass__(**kwargs)
-        for final in _FINAL_METHODS:
-            if final in cls.__dict__:
-                raise TypeError(f"{cls.__name__} cannot override the final method {final}()")
         formatter = cls.__dict__.get("_format_server_config")
         if formatter is None or getattr(formatter, "_finalizes_plugin_root", False):
             return
@@ -579,18 +573,6 @@ class MCPClientAdapter(ABC):
     def managed_server_config(self, native: dict) -> dict:
         """Return connection data for an actual-write fingerprint."""
         return dict(native)
-
-    def managed_fingerprint(self, native: dict) -> str:
-        """Fingerprint recorded for *native* (final: the one fingerprint owner decides it)."""
-        from ...install.mcp.fingerprint import managed_fingerprint_of
-
-        return managed_fingerprint_of(self, self.managed_server_config(native))
-
-    def proves_managed_fingerprint(self, native: dict, recorded: object) -> bool:
-        """Whether *recorded* proves APM wrote *native* as it stands (final)."""
-        from ...install.mcp.fingerprint import proves_managed_fingerprint
-
-        return proves_managed_fingerprint(self, self.managed_server_config(native), recorded)
 
     def project_managed_server_config(
         self, native: object, *, baseline: dict, requested: dict

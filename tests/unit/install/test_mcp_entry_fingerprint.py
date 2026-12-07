@@ -158,5 +158,5 @@ def test_only_the_fingerprint_owner_digests_an_entry() -> None:
 
     assert calls <= _ALLOWED_DIGEST_CALLS, sorted(calls - _ALLOWED_DIGEST_CALLS)
     assert (
-        MCPClientAdapter.managed_fingerprint.__qualname__ == "MCPClientAdapter.managed_fingerprint"
+        MCPClientAdapter.managed_fingerprint.__qualname__ == "FinalFingerprint.managed_fingerprint"
     )
