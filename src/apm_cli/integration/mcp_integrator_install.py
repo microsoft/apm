@@ -840,6 +840,10 @@ def _discover_installed_runtimes_fallback(
     ):
         if (name == "kiro" and user_scope) or (project_root_path / signal).is_dir():
             installed_runtimes.append(name)
+    if user_scope:
+        installed_runtimes.extend(
+            name for name, root in _registry_user_mcp_roots().items() if root.is_dir()
+        )
     # Claude Code: directory-presence OR binary-on-PATH
     if (project_root_path / ".claude").is_dir() or find_runtime_binary("claude") is not None:
         installed_runtimes.append("claude")
