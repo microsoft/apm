@@ -11,15 +11,17 @@
     {
       "id": "single-file-package-materialization",
       "decision": "Single-file dependency package layout, local source admission, the local package image shared by install, uninstall refresh and audit replay, and whether a local source still matches its materialized copy",
-      "owner": "deps/virtual_file.py (materialize_virtual_file_package) + install/phases/local_content.py (read_local_package_source, materialize_local_package, compute_local_package_hash, materialize_local_package_for_replay, local_source_matches_copy, which normalizes through install/drift.py); install/local_plugin_image.py lets integrate reuse the plugin image resolve copied and normalized in the same run, and a re-pass keep an unchanged plugin's image that proves itself against its source, whose verified manifest and receipt utils/sealed_files.py serves to readers (#5838); DependencyReference owns suffix vocabulary; the uninstall survivor refresh and re-anchor checks consume local_source_matches_copy",
+      "owner": "deps/virtual_file.py (materialize_virtual_file_package) + install/phases/local_content.py (read_local_package_source, materialize_local_package, compute_local_package_hash, materialize_local_package_for_replay, local_source_matches_copy, which normalizes through install/drift.py); install/local_plugin_image.py lets integrate reuse the plugin image resolve copied and normalized in the same run, and a re-pass keep an unchanged plugin's image that proves itself against its source, whose verified manifest and receipt utils/sealed_files.py serves to readers (utils/sealed_probe.py answers whether a fully imported registry is loaded), and install/local_plugin_replay.py lets integrate replay such a plugin's deploy when every deployed file still holds its sealed bytes (#5838); DependencyReference owns suffix vocabulary; the uninstall survivor refresh and re-anchor checks consume local_source_matches_copy",
       "selectors": [
         "src/apm_cli/deps/virtual_file.py",
         "src/apm_cli/deps/github_downloader.py",
         "src/apm_cli/install/phases/local_content.py",
         "src/apm_cli/install/local_plugin_image.py",
-        "src/apm_cli/utils/sealed_files.py"
+        "src/apm_cli/install/local_plugin_replay.py",
+        "src/apm_cli/utils/sealed_files.py",
+        "src/apm_cli/utils/sealed_probe.py"
       ],
-      "guards": ["install-deployment-single-file-materialization"]
+      "guards": ["install-deployment-single-file-materialization", "install-deployment-package-hash-writer", "install-deployment-sealed-registry-probe"]
     },
     {
       "id": "orphan-package-selection",
@@ -45,8 +47,10 @@
     {
       "id": "legacy-mcp-ownership-key-migration",
       "decision": "MCP native connection baseline comparison, actual-write fingerprints, exact-key safe removal and deferred claim preservation, plus legacy target ownership migration and adoption; machine-local per-entry MCP write evidence and its use when apm.lock.yaml is absent",
-      "owner": "install/mcp/ownership.py (native_comparison_clients selects compared runtimes; written_native_hash records fingerprints) + install/mcp/write_receipts.py (per-entry write evidence bound like the deployment receipts through DeploymentMaterializationSession.binds/binding; without a lockfile it retires only entries it proves unchanged and keeps and reports the rest, read by apm audit --ci kept-mcp-entries) + integration/config_file_provenance.py (single owner of deleting a native MCP or hook config file APM emptied: delete_emptied_config deletes only a file this machine recorded APM creating, still a bare skeleton, with the record outside any VCS tree; recorded_config_write records creation at each write, #4867) + integration/user_config_reader.py (single owner of parsing a user-owned hook or MCP config APM merges into or cleans: a parse error raises UnparseableUserConfigError naming the file and position and the caller keeps the bytes; a leading UTF-8 BOM is accepted and written back, #5596)",
+      "owner": "install/mcp/ownership.py (native_comparison_clients selects compared runtimes; written_native_hash records fingerprints) + install/mcp/fingerprint.py (single owner of an entry fingerprint: MCPClientAdapter.managed_fingerprint, final through adapters/client/fingerprint_final.py, asks managed_fingerprint_of; a row whose entries may hold values resolved at install masks them first, #5911) + install/mcp/write_receipts.py (per-entry write evidence bound like the deployment receipts through DeploymentMaterializationSession.binds/binding; without a lockfile it retires only entries it proves unchanged and keeps and reports the rest, read by apm audit --ci kept-mcp-entries) + integration/config_file_provenance.py (single owner of deleting a native MCP or hook config file APM emptied: delete_emptied_config deletes only a file this machine recorded APM creating, still a bare skeleton, with the record outside any VCS tree; recorded_config_write records creation at each write, #4867) + integration/user_config_reader.py (single owner of parsing a user-owned hook or MCP config APM merges into or cleans: a parse error raises UnparseableUserConfigError naming the file and position and the caller keeps the bytes; a leading UTF-8 BOM is accepted and written back, #5596)",
       "selectors": [
+        "src/apm_cli/adapters/client/fingerprint_final.py",
+        "src/apm_cli/install/mcp/fingerprint.py",
         "src/apm_cli/install/mcp/ownership.py",
         "src/apm_cli/install/mcp/native_entry.py",
         "src/apm_cli/install/mcp/retirement.py",
@@ -557,6 +561,13 @@
       "owner": "models/dependency/server_names.py (validate_server_name, RESERVED_OBJECT_KEYS); consumers: models/dependency/mcp.py MCPDependency.validate, models/dependency/lsp.py LSPDependency.validate",
       "selectors": ["src/apm_cli/models/dependency/server_names.py"],
       "guards": ["install-deployment-server-name-rule"]
+    },
+    {
+      "id": "carry-equivalence",
+      "decision": "Which target primitives carry a package primitive kind (prompts deploy as commands; a compile-family target carries instructions), read by the unsupported-primitive install warning and the harness conformance contract (#5797)",
+      "owner": "integration/primitive_carriers.py (PRIMITIVE_CARRIERS, COMPILE_CARRIED, carries, uncarried_primitives); consumers: install/target_warnings.py warn_unsupported_primitives, tests/lifecycle/harness_contract.py any_command_primitive",
+      "selectors": ["src/apm_cli/integration/primitive_carriers.py", "src/apm_cli/install/target_warnings.py"],
+      "guards": ["install-deployment-carry-equivalence"]
     }
   ]
 }

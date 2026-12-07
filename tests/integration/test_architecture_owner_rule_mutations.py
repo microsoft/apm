@@ -347,12 +347,12 @@ def test_manifest_rewrite_cannot_drop_the_atomic_publish(replacement: str) -> No
         ),
         pytest.param(
             "src/apm_cli/install/template.py",
-            "dep_target_subset=selection.target_subset,\n            ctx=ctx,\n"
-            "            allow_executables=effective_allow_map(ctx),\n"
-            "            trust_bin=ctx.trust_bin,",
-            "dep_target_subset=dependency.target_subset,\n            ctx=ctx,\n"
-            "            allow_executables=effective_allow_map(ctx),\n"
-            "            trust_bin=ctx.trust_bin,",
+            "dep_target_subset=selection.target_subset,\n        ctx=ctx,\n"
+            "        allow_executables=effective_allow_map(ctx),\n"
+            "        trust_bin=ctx.trust_bin,",
+            "dep_target_subset=dependency.target_subset,\n        ctx=ctx,\n"
+            "        allow_executables=effective_allow_map(ctx),\n"
+            "        trust_bin=ctx.trust_bin,",
             id="preflight-local-target-subset",
         ),
         pytest.param(
@@ -1342,11 +1342,11 @@ def test_local_source_compare_cannot_bypass_the_normalizing_owner(
     [
         pytest.param(
             "src/apm_cli/install/template.py",
-            "            logger=ctx.logger,\n            scope=ctx.scope,\n"
-            "            skill_subset=selection.skill_subset,\n"
-            "            skill_pairing=selection.skill_pairing,\n",
-            "            logger=ctx.logger,\n            scope=ctx.scope,\n"
-            "            skill_subset=selection.skill_subset,\n",
+            "        logger=ctx.logger,\n        scope=ctx.scope,\n"
+            "        skill_subset=selection.skill_subset,\n"
+            "        skill_pairing=selection.skill_pairing,\n",
+            "        logger=ctx.logger,\n        scope=ctx.scope,\n"
+            "        skill_subset=selection.skill_subset,\n",
             id="deploy-drops-pairing-integrate",
         ),
         pytest.param(
@@ -3014,6 +3014,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A -g local bundle keeps its lock under the home directory instead of APM_HOME.",
     ),
     MutationCase(
+        guard_id="install-deployment-carry-equivalence",
+        rule_id="install-deployment-carry-equivalence",
+        path="src/apm_cli/install/target_warnings.py",
+        old="uncarried_primitives(target, PRIMITIVE_CARRIERS)",
+        new="[k for k in PRIMITIVE_CARRIERS if not target_supports_primitive(target, k)]",
+        intent="The unsupported-primitive warning re-derives carriage from declared primitives.",
+    ),
+    MutationCase(
         guard_id="install-deployment-claude-agents-md-routing",
         rule_id="install-deployment-claude-agents-md-routing",
         path="src/apm_cli/integration/instruction_integrator.py",
@@ -3177,7 +3185,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-install-commit-order",
         rule_id="install-deployment-install-commit-order",
         path="src/apm_cli/install/phases/integrate.py",
-        old="        check_before_deploy(ctx, _write_plan(ctx, materialized, deployment_plans, local_plan))\n",
+        old="        check_before_deploy(ctx, _write_plan(ctx, materialized, gated, local_plan))\n",
         new="        pass\n",
         intent="Integration deploys before the commit gate checks the install.",
     ),
@@ -3418,6 +3426,17 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The shared tree framing drops the NUL that terminates each path.",
     ),
     MutationCase(
+        guard_id="install-deployment-package-hash-writer",
+        rule_id="install-deployment-package-hash-writer",
+        path="src/apm_cli/install/local_plugin_replay.py",
+        old="    ctx.package_verified_hashes[dep_key] = replay.verified_hashes  # N1: never re-read\n",
+        new=(
+            "    ctx.package_verified_hashes[dep_key] = replay.verified_hashes  # N1: never re-read\n"
+            "    ctx.package_hashes[dep_key] = replay.verified_hashes[0][1]\n"
+        ),
+        intent="A second writer re-keys a package's accepted content hash.",
+    ),
+    MutationCase(
         guard_id="install-deployment-package-target-authorization",
         rule_id="install-deployment-package-target-authorization",
         path="src/apm_cli/install/target_filter.py",
@@ -3598,6 +3617,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Resolution staging owner drops a mandatory replacement-activation method.",
     ),
     MutationCase(
+        guard_id="install-deployment-sealed-registry-probe",
+        rule_id="install-deployment-sealed-registry-probe",
+        path="src/apm_cli/utils/yaml_io.py",
+        old="    registry = loaded_sealed_files()\n",
+        new='    registry = sys.modules.get("apm_cli.utils.sealed_files")\n',
+        intent="A second probe site reads a registry another thread is still importing.",
+    ),
+    MutationCase(
         guard_id="install-deployment-selection-merge",
         rule_id="install-deployment-selection-merge",
         path="src/apm_cli/deps/apm_resolver.py",
@@ -3649,7 +3676,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         path="src/apm_cli/integration/skill_integrator.py",
         old=(
             "        prune_deployed_skill_caches("
-            'destination, directory_entry, diagnostics, owner or "")  # #5829\n'
+            'destination, directory_entry, diagnostics, owner or "", caches)\n'
         ),
         new="",
         intent="Install stops pruning bytecode caches, so a refreshed skill keeps __pycache__.",
@@ -3666,7 +3693,7 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-skill-preflight",
         rule_id="install-deployment-skill-preflight",
         path="src/apm_cli/install/phases/integrate.py",
-        old="deployment_plans, local_plan = preflight_skill_materializations(ctx, materialized)",
+        old="deployment_plans, local_plan = preflight_skill_materializations(ctx, planned)",
         new="deployment_plans, local_plan = {}, None",
         intent="Integration bypasses whole-plan unmanaged skill preflight before native writes.",
     ),
@@ -6690,7 +6717,7 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         ),
         (
             "src/apm_cli/adapters/client/claude.py",
-            "fingerprint = mcp_native_hash(",
+            "fingerprint = self.managed_fingerprint(",
             "fingerprint = unverified_hash(",
         ),
         (

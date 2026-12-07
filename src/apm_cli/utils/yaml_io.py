@@ -15,7 +15,6 @@ Public API::
 """
 
 import copy
-import sys
 import threading
 from io import StringIO
 from pathlib import Path
@@ -388,7 +387,9 @@ def sealed_bytes(path: str | Path) -> bytes | None:
     command that never loaded the registry has nothing sealed, so read-only
     commands such as ``apm list`` never import it.
     """
-    registry = sys.modules.get("apm_cli.utils.sealed_files")
+    from .sealed_probe import loaded_sealed_files
+
+    registry = loaded_sealed_files()
     return None if registry is None else registry.sealed(path)
 
 

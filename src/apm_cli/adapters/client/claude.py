@@ -370,6 +370,12 @@ class ClaudeClientAdapter(CopilotClientAdapter):
     # Entries written before references were kept (#3252)
     # ------------------------------------------------------------------ #
 
+    @property
+    def proves_written_keys_only(self) -> bool:
+        """At user scope a key added by hand (an OAuth block) beside the keys APM
+        wrote leaves APM's write fingerprint valid for those keys (#5883)."""
+        return self._is_user_scope()
+
     def matches_legacy_managed_server_config(
         self, native: object, expected: dict, *, recorded_write: bool | None = None
     ) -> bool:
@@ -688,10 +694,8 @@ class ClaudeClientAdapter(CopilotClientAdapter):
             server_config = self._format_server_config(server_info, env_overrides, runtime_vars)
             if server_config is None:  # refused (mcp_env_reference) or unsupported
                 return False
-            from apm_cli.install.mcp.ownership import mcp_native_hash
-
-            fingerprint = mcp_native_hash(
-                self.managed_server_config(self._normalize_mcp_entry_for_claude_code(server_config))
+            fingerprint = self.managed_fingerprint(
+                self._normalize_mcp_entry_for_claude_code(server_config)
             )
             ok = self.update_config({config_key: server_config}, managed_fields=managed_fields)
             if not ok:

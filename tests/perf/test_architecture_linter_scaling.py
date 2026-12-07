@@ -50,6 +50,7 @@ from __future__ import annotations
 import ast
 import itertools
 import json
+import multiprocessing
 import os
 import shutil
 import statistics
@@ -410,6 +411,7 @@ def test_runner_real_path_scales_subquadratically_at_zero_n_and_ten_n(
 # ---------------------------------------------------------------------------
 _CI_REAL_SMALL_N = 6
 _CI_REAL_LARGE_N = _CI_REAL_SMALL_N * 10
+_CI_REAL_SAMPLE_TIMEOUT_SECONDS = 480
 _REAL_SMALL_N = 80
 _REAL_LARGE_N = _REAL_SMALL_N * 10
 _MAX_REAL_CATALOG_RATIO = 15
@@ -468,6 +470,35 @@ def _catalog_sample(root: Path, work_units: list[int]) -> _CatalogSample:
     return _CatalogSample(report=report, walk_work_units=work_units[0] - before)
 
 
+def _forked_catalog_samples(
+    roots: dict[str, Path], work_units: list[int]
+) -> dict[str, _CatalogSample]:
+    """Lint each independent corpus in its own forked process (#5897).
+
+    Each child inherits the patched walk counter and counts only its own run;
+    the linter keeps no state across runs, so the counts match a serial loop.
+    """
+    context = multiprocessing.get_context("fork")
+    results = context.Queue()
+
+    def sample(label: str, root: Path) -> None:
+        try:
+            results.put((label, _catalog_sample(root, work_units), None))
+        except BaseException as error:
+            results.put((label, None, repr(error)))
+
+    workers = [context.Process(target=sample, args=item) for item in roots.items()]
+    for worker in workers:
+        worker.start()
+    outcomes = [results.get(timeout=_CI_REAL_SAMPLE_TIMEOUT_SECONDS) for _ in workers]
+    for worker in workers:
+        worker.join()
+    errors = {label: error for label, _, error in outcomes if error is not None}
+    assert not errors, errors
+    assert [worker.exitcode for worker in workers] == [0] * len(workers)
+    return {label: sample for label, sample, _ in outcomes}
+
+
 def _assert_catalog_sample(sample: _CatalogSample) -> None:
     report = sample.report
     assert report.exit_code == 0
@@ -490,7 +521,7 @@ def test_ci_real_catalog_work_scales_below_fifteen_x_after_fixed_cost_subtractio
         "n": _build_real_catalog_repo(tmp_path / "ci_real_n", _CI_REAL_SMALL_N),
         "ten_n": _build_real_catalog_repo(tmp_path / "ci_real_ten_n", _CI_REAL_LARGE_N),
     }
-    samples = {label: _catalog_sample(root, work_units) for label, root in roots.items()}
+    samples = _forked_catalog_samples(roots, work_units)
     for sample in samples.values():
         _assert_catalog_sample(sample)
         assert sample.report.violations == ()

@@ -12,6 +12,9 @@ from .client import SimpleRegistryClient
 
 logger = logging.getLogger(__name__)
 
+_GITHUB_MCP_SERVER = "io.github.github/github-mcp-server"
+_GITHUB_MCP_PAT_ENV_NAME = "GITHUB_PERSONAL_ACCESS_TOKEN"
+
 
 def _registry_recovery_hint(registry_client: SimpleRegistryClient) -> str:
     """Return source-specific recovery guidance for custom registry failures."""
@@ -438,6 +441,7 @@ class MCPServerOperations:
         self,
         server_references: list[str],
         server_info_cache: dict[str, dict | None] = None,  # noqa: RUF013
+        token_eligible: frozenset[str] = frozenset(),
     ) -> dict[str, str]:
         """Collect environment variables needed by the specified servers.
 
@@ -450,6 +454,8 @@ class MCPServerOperations:
         """
         shared_env_vars = {}
         collected_env_vars = {}  # var_name -> {description, required, optional value, etc.}
+        # var_name -> (registry name, token-eligible reference) of each declaring server
+        declared_by: dict[str, set[tuple[str, bool]]] = {}
 
         # Use cached server info if available, otherwise fetch on-demand
         if server_info_cache is None:
@@ -461,6 +467,10 @@ class MCPServerOperations:
                 server_info = server_info_cache.get(server_ref)
                 if not server_info:
                     continue
+                declarer = (
+                    str(server_info.get("name") or server_ref),
+                    server_ref in token_eligible,
+                )
 
                 # Extract environment variables from Docker args (legacy support)
                 if "docker" in server_info and "args" in server_info["docker"]:
@@ -469,6 +479,7 @@ class MCPServerOperations:
                         for arg in docker_args:
                             if isinstance(arg, str) and arg.startswith("${") and arg.endswith("}"):
                                 var_name = arg[2:-1]  # Remove ${ and }
+                                declared_by.setdefault(var_name, set()).add(declarer)
                                 if var_name not in collected_env_vars:
                                     collected_env_vars[var_name] = {
                                         "description": f"Environment variable for {server_info.get('name', server_ref)}",
@@ -498,6 +509,7 @@ class MCPServerOperations:
                                 required = var_info["required"] is not False
                                 existing_value = os.getenv(var_name)
                                 if required or existing_value or default_value:
+                                    declared_by.setdefault(var_name, set()).add(declarer)
                                     collected_env_vars[var_name] = var_info
                                 else:
                                     logger.debug(
@@ -509,6 +521,9 @@ class MCPServerOperations:
             except Exception:  # noqa: S112
                 # Skip servers we can't analyze
                 continue
+
+        for var_name, var_info in collected_env_vars.items():
+            var_info["declared_by"] = frozenset(declared_by.get(var_name, ()))
 
         # Prompt user for collected environment variables.
         if collected_env_vars:
@@ -561,15 +576,13 @@ class MCPServerOperations:
                         env_vars[var_name] = "1"  # Enable dynamic toolsets for GitHub MCP server
                     elif var_info.get("declared_only"):
                         env_vars[var_name] = ""
-                    elif "token" in var_name.lower() or "key" in var_name.lower():
-                        # Map known token vars to appropriate purposes
-                        _tm = GitHubTokenManager()
-                        if "ado" in var_name.lower():
-                            env_vars[var_name] = _tm.get_token_for_purpose("ado_modules") or ""
-                        elif "copilot" in var_name.lower():
-                            env_vars[var_name] = _tm.get_token_for_purpose("copilot") or ""
-                        else:
-                            env_vars[var_name] = _tm.get_token_for_purpose("modules") or ""
+                    elif var_name == _GITHUB_MCP_PAT_ENV_NAME and var_info.get("declared_by") == {
+                        (_GITHUB_MCP_SERVER, True)
+                    }:
+                        # Only the GitHub MCP server's documented token variable.
+                        env_vars[var_name] = (
+                            GitHubTokenManager().get_token_for_purpose("modules") or ""
+                        )
                     else:
                         # For other variables, use empty string or reasonable default
                         env_vars[var_name] = ""

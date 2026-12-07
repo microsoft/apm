@@ -265,8 +265,13 @@ class _EntryReader:
         except Exception:  # an unparseable config is unverifiable, never a crash
             return None
 
-    def content(self, path: str, entry: str | None, name: str, fingerprint: str | None):
-        """``(content, reason)`` of the entry at *path* / *entry* versus *fingerprint*."""
+    def content(
+        self, path: str, entry: str | None, name: str, fingerprint: str | None, client: Any = None
+    ):
+        """``(content, reason)`` of the entry at *path* / *entry* versus *fingerprint*.
+
+        *client* is the adapter that wrote the entry; it owns the fingerprint.
+        """
         if not fingerprint:
             return "unverifiable", "no entry fingerprint was recorded"
         document = self._document(path)
@@ -279,9 +284,9 @@ class _EntryReader:
         value = node.get(name) if isinstance(node, dict) else None
         if not isinstance(value, dict):
             return "unverifiable", "config entry could not be read for comparison"
-        from ..install.mcp.ownership import mcp_native_hash
-
-        if mcp_native_hash(value) == fingerprint:
+        if client is None:
+            return "unverifiable", "config entry could not be read for comparison"
+        if client.proves_managed_fingerprint(value, fingerprint):
             return "matches", None
         return "modified", "differs from the entry APM wrote"
 
@@ -304,13 +309,21 @@ def _written_config(runtime: str, scope: str, project_root: str | None) -> str |
     only a user file, so a project install lands there. Building the adapter
     reads no file and writes nothing.
     """
+    client = _adapter(runtime, scope, project_root)
+    try:
+        return None if client is None else str(client.get_config_path())
+    except Exception:
+        return None
+
+
+def _adapter(runtime: str, scope: str, project_root: str | None) -> Any:
+    """*runtime*'s MCP adapter at *scope*, or ``None``; building it reads and writes nothing."""
     try:
         from ..factory import ClientFactory
 
-        client = ClientFactory.create_client(
+        return ClientFactory.create_client(
             runtime, project_root=project_root, user_scope=scope == "user"
         )
-        return str(client.get_config_path())
     except Exception:
         return None
 
@@ -349,7 +362,13 @@ def _mcp_location(
             None,
         )
     item, location = match
-    content, reason = reader.content(location.path, location.entry, claim.name, claim.fingerprint)
+    content, reason = reader.content(
+        location.path,
+        location.entry,
+        claim.name,
+        claim.fingerprint,
+        client=_adapter(claim.runtime, scope, project_root),
+    )
     evidence = Evidence(
         declared="yes",
         present="yes",

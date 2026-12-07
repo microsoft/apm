@@ -641,10 +641,10 @@
         "pr": "#5704"
       },
       "fs.scandir_calls": {
-        "budget": 740,
-        "measured": 704,
-        "reason": "654 -> 704 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): +50 #5837 (train 3 B3: the bytecode prune lists each deployed skill root)",
-        "pr": "#5847"
+        "budget": 687,
+        "measured": 654,
+        "reason": "704 -> 654: measured on main b85de33b + signed #5870@0d52571a + #5876 (scratch #5918, Linux Lifecycle Smoke); #5876 folds the bytecode prune into the copy walk (one fewer listing per deployed skill)",
+        "pr": "#5876"
       },
       "fs.stat_calls": {
         "budget": 8634,
@@ -715,10 +715,10 @@
         "pr": "#5704"
       },
       "fs.scandir_calls": {
-        "budget": 740,
-        "measured": 704,
-        "reason": "764 -> 704 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): +50 #5837 (train 3 B3: the bytecode prune lists each deployed skill root); -160 #5842 (train 5 B5)",
-        "pr": "#5847"
+        "budget": 629,
+        "measured": 599,
+        "reason": "704 -> 599: measured on main b85de33b + signed #5870@0d52571a + #5876 (scratch #5918, Linux Lifecycle Smoke); #5876 folds the bytecode prune into the copy walk (one fewer listing per deployed skill)",
+        "pr": "#5876"
       },
       "fs.stat_calls": {
         "budget": 9122,
@@ -783,10 +783,10 @@
         "pr": "#5598"
       },
       "fs.scandir_calls": {
-        "budget": 685,
-        "measured": 652,
-        "reason": "711 -> 652 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): links not split: this journey does not run off Linux",
-        "pr": "#5847"
+        "budget": 575,
+        "measured": 547,
+        "reason": "652 -> 547: measured on main b85de33b + signed #5870@0d52571a + #5876 (scratch #5918, Linux Lifecycle Smoke); #5876 folds the bytecode prune into the copy walk (one fewer listing per deployed skill)",
+        "pr": "#5876"
       },
       "fs.stat_calls": {
         "budget": 9122,
@@ -1097,10 +1097,10 @@
         "pr": "#5839"
       },
       "fs.scandir_calls": {
-        "budget": 3443,
-        "measured": 3279,
-        "reason": "3666 -> 3279 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): +78 #5837 (train 3 B3: the bytecode prune lists each deployed skill root); -543 #5842 (train 5 B5)",
-        "pr": "#5847"
+        "budget": 3030,
+        "measured": 2885,
+        "reason": "3279 -> 2885: measured on main b85de33b + signed #5870@0d52571a + #5876 (scratch #5918, Linux Lifecycle Smoke); #5876 folds the bytecode prune into the copy walk (one fewer listing per deployed skill)",
+        "pr": "#5876"
       },
       "fs.stat_calls": {
         "budget": 29251,
@@ -1123,10 +1123,10 @@
         "pr": "#5849"
       },
       "calls.discover_primitives": {
-        "budget": 25,
-        "measured": 23,
-        "reason": "#5838 slice 2a: link resolver built only for a primitive with files to deploy, one per plugin; main 71; counted by the calls table, platform-independent",
-        "pr": "#5842"
+        "budget": 1,
+        "measured": 0,
+        "reason": "23 -> 0: a verified unchanged local plugin replays its deploy, with no discovery or skill planning, and its install hint comes from its record (#5838 8b); train-11 tip cbc2f389 + #5870@7bed3053 (scratch #5874, Linux Lifecycle Smoke run 47241016951)",
+        "pr": "#5870"
       },
       "calls.normalize_plugin_directory": {
         "budget": 1,
@@ -1135,16 +1135,16 @@
         "pr": "#5849"
       },
       "calls.path_home": {
-        "budget": 75,
-        "measured": 71,
-        "reason": "#5838 slice 4a: the -g write walk reads HOME once per call, not per component and harness root; main reads HOME once per component per root per write",
-        "pr": "#5843"
+        "budget": 52,
+        "measured": 49,
+        "reason": "71 -> 49: a verified unchanged local plugin replays its deploy, with no discovery or skill planning, and its install hint comes from its record (#5838 8b); train-11 tip cbc2f389 + #5870@7bed3053 (scratch #5874, Linux Lifecycle Smoke run 47241016951)",
+        "pr": "#5870"
       },
       "calls.planned_skill_files": {
-        "budget": 25,
-        "measured": 23,
-        "reason": "#5838 slice 2a: link resolver built only for a primitive with files to deploy, one per plugin; main 69; counted by the calls table, platform-independent",
-        "pr": "#5842"
+        "budget": 1,
+        "measured": 0,
+        "reason": "23 -> 0: a verified unchanged local plugin replays its deploy, with no discovery or skill planning, and its install hint comes from its record (#5838 8b); train-11 tip cbc2f389 + #5870@7bed3053 (scratch #5874, Linux Lifecycle Smoke run 47241016951)",
+        "pr": "#5870"
       },
       "fs.files_written": {
         "budget": 61,
@@ -1153,52 +1153,52 @@
         "pr": "#5849"
       },
       "fs.hash_objects": {
-        "budget": 3534,
-        "measured": 3365,
-        "reason": "AUD verification (sealed members + F1 dest digest); redundant share removed in slice 5 (c8ec3603 plan section 20); train-7 tip 23a15862 + #5849@1e219817 (scratch #5859, Linux Lifecycle Smoke run 47195071297)",
-        "pr": "#5849"
+        "budget": 1896,
+        "measured": 1805,
+        "reason": "2065 -> 1805: measured on main b85de33b + signed #5870@0d52571a + #5876 (scratch #5918, Linux Lifecycle Smoke); #5876: the local-plugin verifier walks each tree once (source + image) instead of ~6 times",
+        "pr": "#5876"
       },
       "fs.hashed_bytes": {
-        "budget": 24548782,
-        "measured": 23379792,
-        "reason": "AUD verification (sealed members + F1 dest digest); redundant share removed in slice 5 (c8ec3603 plan section 20); 97d47825 on the same tree measured 586664850, red against this row; train-7 tip 23a15862 + #5849@1e219817 (scratch #5859, Linux Lifecycle Smoke run 47195071297)",
-        "pr": "#5849"
+        "budget": 12410478,
+        "measured": 11819502,
+        "reason": "13758926 -> 11819502: measured on main b85de33b + signed #5870@0d52571a + #5876 (scratch #5918, Linux Lifecycle Smoke); #5876: the local-plugin verifier walks each tree once (source + image) instead of ~6 times",
+        "pr": "#5876"
       },
       "fs.lockfile_reads": {
-        "budget": 26,
-        "measured": 24,
-        "reason": "#5838 slice 1: measured on Linux PR CI (lifecycle_smoke) at 924f8265; first row for the local plugin world",
-        "pr": "#5839"
+        "budget": 25,
+        "measured": 23,
+        "reason": "24 -> 23: a verified unchanged local plugin replays its deploy, with no discovery or skill planning, and its install hint comes from its record (#5838 8b); train-11 tip cbc2f389 + #5870@7bed3053 (scratch #5874, Linux Lifecycle Smoke run 47241016951)",
+        "pr": "#5870"
       },
       "fs.lstat_calls": {
-        "budget": 15995,
-        "measured": 15233,
-        "reason": "17842 -> 15233: an unchanged local plugin keeps its verified image (no copy, no normalize); train-7 tip 23a15862 + #5849@1e219817 (scratch #5859, Linux Lifecycle Smoke run 47195071297)",
-        "pr": "#5849"
+        "budget": 8271,
+        "measured": 7877,
+        "reason": "15233 -> 7877: a verified unchanged local plugin replays its deploy, with no discovery or skill planning, and its install hint comes from its record (#5838 8b); train-11 tip cbc2f389 + #5870@7bed3053 (scratch #5874, Linux Lifecycle Smoke run 47241016951)",
+        "pr": "#5870"
       },
       "fs.open_reads": {
-        "budget": 4773,
-        "measured": 4545,
-        "reason": "6437 -> 4545: an unchanged local plugin keeps its verified image (no copy, no normalize); 97d47825 on the same tree measured 74006, red against this row; train-7 tip 23a15862 + #5849@1e219817 (scratch #5859, Linux Lifecycle Smoke run 47195071297)",
-        "pr": "#5849"
+        "budget": 2518,
+        "measured": 2398,
+        "reason": "2682 -> 2398: measured on main b85de33b + signed #5870@0d52571a + #5876 (scratch #5918, Linux Lifecycle Smoke); #5876: the local-plugin verifier walks each tree once (source + image) instead of ~6 times",
+        "pr": "#5876"
       },
       "fs.realpath_calls": {
-        "budget": 1265,
-        "measured": 1204,
-        "reason": "1405 -> 1204: an unchanged local plugin keeps its verified image (no copy, no normalize); train-7 tip 23a15862 + #5849@1e219817 (scratch #5859, Linux Lifecycle Smoke run 47195071297)",
-        "pr": "#5849"
+        "budget": 731,
+        "measured": 696,
+        "reason": "1204 -> 696: a verified unchanged local plugin replays its deploy, with no discovery or skill planning, and its install hint comes from its record (#5838 8b); train-11 tip cbc2f389 + #5870@7bed3053 (scratch #5874, Linux Lifecycle Smoke run 47241016951)",
+        "pr": "#5870"
       },
       "fs.scandir_calls": {
-        "budget": 5723,
-        "measured": 5450,
-        "reason": "5922 -> 5450: an unchanged local plugin keeps its verified image (no copy, no normalize); train-7 tip 23a15862 + #5849@1e219817 (scratch #5859, Linux Lifecycle Smoke run 47195071297)",
-        "pr": "#5849"
+        "budget": 2826,
+        "measured": 2691,
+        "reason": "4052 -> 2691: measured on main b85de33b + signed #5870@0d52571a + #5876 (scratch #5918, Linux Lifecycle Smoke); #5876: the local-plugin verifier walks each tree once (source + image) instead of ~6 times",
+        "pr": "#5876"
       },
       "fs.stat_calls": {
-        "budget": 39162,
-        "measured": 37297,
-        "reason": "44897 -> 37297: an unchanged local plugin keeps its verified image (no copy, no normalize); train-7 tip 23a15862 + #5849@1e219817 (scratch #5859, Linux Lifecycle Smoke run 47195071297)",
-        "pr": "#5849"
+        "budget": 17163,
+        "measured": 16345,
+        "reason": "21034 -> 16345: measured on main b85de33b + signed #5870@0d52571a + #5876 (scratch #5918, Linux Lifecycle Smoke); #5876: the local-plugin verifier walks each tree once (source + image) instead of ~6 times",
+        "pr": "#5876"
       }
     }
   },
