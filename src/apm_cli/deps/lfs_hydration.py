@@ -24,11 +24,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
 import tempfile
 import threading
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -119,6 +121,7 @@ def hydrate_lfs_pointers(
     *subdir* the package's path inside it. Returns the hydrated pointers; every
     pointer left in place is reported once.
     """
+    _drop_committed_record(package_dir, dep_ref, downloader)
     pointers = find_lfs_pointers(package_dir)
     if not pointers:
         return ()
@@ -154,13 +157,33 @@ def hydrate_lfs_pointers(
 def _record_hydrated(package_dir: Path, hydrated: list[LfsPointer]) -> None:
     """Name the hydrated paths so every hash sees them in pointer form (C2)."""
     from apm_cli.utils.atomic_io import atomic_write_text
-    from apm_cli.utils.content_hash import LFS_SIDECAR, register_lfs_objects
+    from apm_cli.utils.content_hash import LFS_SIDECAR, note_lfs_hydrated
 
     objects = {p.path: {"oid": p.oid, "size": p.size} for p in hydrated}
     atomic_write_text(
         package_dir / LFS_SIDECAR, json.dumps({"objects": objects}, indent=2, sort_keys=True) + "\n"
     )
-    register_lfs_objects({p.oid: p.size for p in hydrated})
+    note_lfs_hydrated()
+
+
+def _drop_committed_record(package_dir: Path, dep_ref: Any, downloader: Any) -> None:
+    """Remove a package's own ``.apm-lfs.json``: APM reserves that name for its record.
+
+    Hydration runs right after the copy is verified against its commit, so an
+    entry here is committed content, never APM's record. Removed, it can
+    never make a hash read a file in pointer form (#5828).
+    """
+    from apm_cli.utils.content_hash import LFS_SIDECAR
+    from apm_cli.utils.file_ops import robust_rmtree
+
+    record = package_dir / LFS_SIDECAR
+    if not os.path.lexists(record):
+        return
+    if record.is_dir() and not record.is_symlink():
+        robust_rmtree(record, ignore_errors=True)
+    else:
+        record.unlink(missing_ok=True)
+    _warn(dep_ref, downloader, f"{LFS_SIDECAR} is reserved for APM's Git LFS record; skipped")
 
 
 def _hydration_candidates(
@@ -346,7 +369,6 @@ def _report(
     from apm_cli.core.remediation import LFS_POINTER_NOT_FETCHED
 
     package = dep_ref.get_unique_key()
-    install_logger = getattr(downloader, "install_logger", None)
     for pointer in pointers:
         with _reported_lock:
             if (package, pointer.path) in _reported:
@@ -355,19 +377,25 @@ def _report(
         reason = reasons.get(pointer.path)
         message = f"{pointer.path} is a Git LFS pointer, not the file content"
         message += f" ({reason})" if reason else ""
-        message += f". {LFS_POINTER_NOT_FETCHED.sentence()}"
-        if install_logger is not None:
-            install_logger.diagnostics.warn(message, package=package)
-        else:
-            from apm_cli.utils.console import _rich_warning
-
-            _rich_warning(f"{package}: {message}", symbol="warning")
+        _warn(dep_ref, downloader, f"{message}. {LFS_POINTER_NOT_FETCHED.sentence()}")
 
 
-def lfs_install_roots(deploy_root: Path, dependencies) -> list[Path]:
-    """Each locked dependency's install root, where its LFS sidecar would be.
+def _warn(dep_ref: Any, downloader: Any, message: str) -> None:
+    package = dep_ref.get_unique_key()
+    install_logger = getattr(downloader, "install_logger", None)
+    if install_logger is not None:
+        install_logger.diagnostics.warn(message, package=package)
+    else:
+        from apm_cli.utils.console import _rich_warning
 
-    *dependencies* holds lock rows (``LockedDependency`` or their dicts).
+        _rich_warning(f"{package}: {message}", symbol="warning")
+
+
+def lfs_install_roots(deploy_root: Path, dependencies) -> list[tuple[Any, Any, Path]]:
+    """``(key, locked row, install root)`` of each locked dependency.
+
+    *dependencies* holds lock rows (``LockedDependency`` or their dicts), or
+    maps keys to them; the key is ``None`` for a plain iterable.
     """
     modules = next(
         (
@@ -379,17 +407,22 @@ def lfs_install_roots(deploy_root: Path, dependencies) -> list[Path]:
     )
     if modules is None:
         return []
-    roots = (_install_root(modules, dependency) for dependency in dependencies)
+    items = dependencies.items() if isinstance(dependencies, Mapping) else _keyless(dependencies)
+    roots = (_install_root(modules, key, dependency) for key, dependency in items)
     return [root for root in roots if root is not None]
 
 
-def _install_root(modules: Path, dependency: Any) -> Path | None:
+def _keyless(dependencies) -> Iterator[tuple[None, Any]]:
+    return ((None, dependency) for dependency in dependencies)
+
+
+def _install_root(modules: Path, key: Any, dependency: Any) -> tuple[Any, Any, Path] | None:
     from .lockfile import LockedDependency
 
     try:
         locked = (
             LockedDependency.from_dict(dependency) if isinstance(dependency, dict) else dependency
         )
-        return locked.to_dependency_ref().get_install_path(modules)
+        return key, locked, locked.to_dependency_ref().get_install_path(modules)
     except (AttributeError, KeyError, TypeError, ValueError):  # no sidecar to read
         return None

@@ -196,7 +196,7 @@ def _plan_files(
                 raise Decline("symlinked deployed file")
             if path.exists():
                 data = path.read_bytes() if path.is_file() else b""
-                if not path.is_file() or f"sha256:{canonical_digest(data)}" != digest:
+                if not path.is_file() or f"sha256:{canonical_digest(data, path)}" != digest:
                     # The full run keeps bytes that differ from the lock as a
                     # local edit (it reports them), so only the full run decides.
                     raise Decline("edited deployed file")

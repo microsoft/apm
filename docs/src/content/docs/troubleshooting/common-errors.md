@@ -173,8 +173,9 @@ parentheses.
 
 Fix the cause, then run `apm install` again. The lockfile hash is the same either
 way, so `--frozen` and `apm audit --ci` keep passing. On a machine that fetched
-the content, a deployed file whose bytes equal a fetched LFS object is hashed as
-that object's pointer; any other bytes at that path are reported as drift.
+the content, a file the dependency deployed from a fetched LFS path is hashed as
+that path's pointer; any other bytes at that path are reported as drift, and the
+same bytes anywhere else are hashed as they are.
 
 ### `Install blocked by org policy -- see violations above`
 

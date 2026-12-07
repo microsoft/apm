@@ -383,7 +383,7 @@ class LockfileBuilder:
         }
         authoritative_empty = False
         ghost_count = 0
-        load_locked_lfs_objects(self.ctx.project_root, lockfile.dependencies.values())
+        load_locked_lfs_objects(self.ctx.project_root, lockfile.dependencies, package_claims)
         for dep_key in lockfile.dependencies:
             if dep_key in carried_keys:
                 continue

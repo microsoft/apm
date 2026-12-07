@@ -67,35 +67,35 @@ def test_sidecar_listing_a_plain_file_hashes_it_raw(tmp_path: Path) -> None:
     assert compute_package_hash(listed) == compute_package_hash(plain)
 
 
-def test_registered_object_digests_in_pointer_form() -> None:
-    saved = dict(content_hash._LFS_OBJECTS)
-    content_hash._LFS_OBJECTS.clear()
-    try:
-        pointer = canonical_lfs_pointer(_OID, len(_CONTENT))
-        raw_before = canonical_digest(_CONTENT)
-
-        content_hash.register_lfs_objects({_OID: len(_CONTENT)})
-
-        assert canonical_digest(_CONTENT) == canonical_digest(pointer) != raw_before
+def test_a_bound_deployed_path_digests_in_pointer_form(tmp_path: Path) -> None:
+    deployed = tmp_path / ".github" / "skills" / "deck" / "assets" / "deck.pptx"
+    pointer = canonical_lfs_pointer(_OID, len(_CONTENT))
+    raw_before = canonical_digest(_CONTENT, deployed)
+    with _scope():
+        content_hash.register_deployed_lfs(
+            tmp_path,
+            [".github/skills/deck/assets/deck.pptx"],
+            {"skills/deck/assets/deck.pptx": (_OID, len(_CONTENT))},
+        )
+        assert canonical_digest(_CONTENT, deployed) == canonical_digest(pointer) != raw_before
         edited = _CONTENT + b"edit"
-        assert canonical_digest(edited) == hashlib.sha256(edited).hexdigest()
-    finally:
-        content_hash._LFS_OBJECTS.clear()
-        content_hash._LFS_OBJECTS.update(saved)
+        assert canonical_digest(edited, deployed) == hashlib.sha256(edited).hexdigest()
 
 
-def test_registered_objects_last_one_invocation() -> None:
-    """A long-lived process never carries a hydrated object into the next command."""
+def test_bindings_last_one_invocation(tmp_path: Path) -> None:
+    """A long-lived process never carries a hydrated binding into the next command."""
+    deployed = tmp_path / "a.bin"
+    pointer_digest = canonical_digest(canonical_lfs_pointer(_OID, len(_CONTENT)))
+    with _scope():
+        content_hash.register_deployed_lfs(tmp_path, ["a.bin"], {"a.bin": (_OID, len(_CONTENT))})
+        assert canonical_digest(_CONTENT, deployed) == pointer_digest
+    assert canonical_digest(_CONTENT, deployed) == hashlib.sha256(_CONTENT).hexdigest()
+
+
+def _scope():
     from apm_cli.core.invocation_memo import invocation_scope
 
-    pointer_digest = canonical_digest(canonical_lfs_pointer(_OID, len(_CONTENT)))
-    with invocation_scope():
-        content_hash.register_lfs_objects({_OID: len(_CONTENT)})
-        assert canonical_digest(_CONTENT) == pointer_digest
-    assert canonical_digest(_CONTENT) == hashlib.sha256(_CONTENT).hexdigest()
-    content_hash.register_lfs_objects({_OID: len(_CONTENT)})
-    with invocation_scope():
-        assert canonical_digest(_CONTENT) == hashlib.sha256(_CONTENT).hexdigest()
+    return invocation_scope()
 
 
 def _modules_world(root: Path, count: int, lfs_package: int | None = None) -> list[dict]:
@@ -110,7 +110,9 @@ def _modules_world(root: Path, count: int, lfs_package: int | None = None) -> li
                 json.dumps({"objects": {"a.bin": {"oid": _OID, "size": len(_CONTENT)}}}),
                 encoding="utf-8",
             )
-        rows.append({"repo_url": f"acme/pkg-{index}", "resolved_commit": "a" * 40})
+        rows.append(
+            {"repo_url": f"acme/pkg-{index}", "resolved_commit": "a" * 40, "deployed_files": []}
+        )
     return rows
 
 
@@ -147,16 +149,75 @@ def test_sidecar_loading_is_o_deps_and_once_per_invocation(
     assert second == {"scandir": 0, "open": 0}, second
 
 
-def test_locked_sidecar_registers_its_objects(tmp_path: Path) -> None:
-    from apm_cli.core.invocation_memo import invocation_scope
-    from apm_cli.utils.content_hash import load_locked_lfs_objects
+def _deploy(root: Path, rel: str, data: bytes) -> Path:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+def test_only_the_hydrating_packages_deployed_copy_hashes_in_pointer_form(tmp_path: Path) -> None:
+    """F7 provenance: the same bytes elsewhere (another package, path or project file) stay raw."""
+    from apm_cli.utils.content_hash import compute_file_hash, load_locked_lfs_objects
 
     rows = _modules_world(tmp_path, 3, lfs_package=1)
-    with invocation_scope():
+    rows[1]["deployed_files"] = [".github/skills/pkg-1/a.bin", ".github/skills/pkg-1/copy.bin"]
+    rows[2]["deployed_files"] = [".github/skills/pkg-2/a.bin"]
+    own = _deploy(tmp_path, ".github/skills/pkg-1/a.bin", _CONTENT)
+    other_path = _deploy(tmp_path, ".github/skills/pkg-1/copy.bin", _CONTENT)
+    other_package = _deploy(tmp_path, ".github/skills/pkg-2/a.bin", _CONTENT)
+    project_file = _deploy(tmp_path, ".github/instructions/local.bin", _CONTENT)
+    pointer = f"sha256:{hashlib.sha256(canonical_lfs_pointer(_OID, len(_CONTENT))).hexdigest()}"
+    raw = f"sha256:{_OID}"
+    with _scope():
         load_locked_lfs_objects(tmp_path, rows)
-        assert canonical_digest(_CONTENT) == canonical_digest(
-            canonical_lfs_pointer(_OID, len(_CONTENT))
+        assert compute_file_hash(own) == pointer
+        assert compute_file_hash(other_path) == raw
+        assert compute_file_hash(other_package) == raw
+        assert compute_file_hash(project_file) == raw
+
+
+def test_this_runs_deployed_files_replace_the_locked_ones(tmp_path: Path) -> None:
+    from apm_cli.utils.content_hash import compute_file_hash, load_locked_lfs_objects
+
+    rows = _modules_world(tmp_path, 2, lfs_package=1)
+    deployed = _deploy(tmp_path, ".agents/skills/pkg-1/a.bin", _CONTENT)
+    claims = {"pkg-1": type("Claim", (), {"current_files": [".agents/skills/pkg-1/a.bin"]})()}
+    with _scope():
+        load_locked_lfs_objects(tmp_path, {"pkg-0": rows[0], "pkg-1": rows[1]}, claims)
+        assert compute_file_hash(deployed) == compute_file_hash(
+            _deploy(tmp_path, "pointer/a.bin", canonical_lfs_pointer(_OID, len(_CONTENT)))
         )
+
+
+class _Diagnostics:
+    def __init__(self) -> None:
+        self.warnings: list[str] = []
+
+    def warn(self, message: str, package: str) -> None:
+        self.warnings.append(f"{package}: {message}")
+
+
+def test_a_committed_lfs_record_is_removed_and_never_honored(tmp_path: Path) -> None:
+    """F7: a package's own .apm-lfs.json cannot make its plain file hash in pointer form."""
+    from types import SimpleNamespace
+
+    from apm_cli.deps.lfs_hydration import hydrate_lfs_pointers
+
+    entry = {"assets/deck.pptx": {"oid": _OID, "size": len(_CONTENT)}}
+    forged = _package(tmp_path / "forged", _CONTENT, entry)
+    plain = _package(tmp_path / "plain", _CONTENT, None)
+    diagnostics = _Diagnostics()
+    downloader = SimpleNamespace(install_logger=SimpleNamespace(diagnostics=diagnostics))
+    dep_ref = SimpleNamespace(get_unique_key=lambda: "acme/forged")
+
+    assert hydrate_lfs_pointers(forged, dep_ref, downloader, forged) == ()
+
+    assert not (forged / LFS_SIDECAR).exists()
+    assert compute_package_hash(forged) == compute_package_hash(plain)
+    assert diagnostics.warnings == [
+        f"acme/forged: {LFS_SIDECAR} is reserved for APM's Git LFS record; skipped"
+    ]
 
 
 @pytest.mark.parametrize("shape", ("symlink", "oversized"))
