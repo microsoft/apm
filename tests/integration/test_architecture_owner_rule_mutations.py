@@ -6757,7 +6757,7 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         ),
         (
             "src/apm_cli/adapters/client/claude.py",
-            "fingerprint = mcp_native_hash(",
+            "fingerprint = self.managed_fingerprint(",
             "fingerprint = unverified_hash(",
         ),
         (
