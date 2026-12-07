@@ -1208,13 +1208,21 @@ follows: if the file's bytes decode as UTF-8 and contain no NUL
 (`0x00`) byte (a *text* file), the canonical content is those bytes
 with every `\r\n` sequence replaced by `\n` (a lone `\r` is left
 unchanged); otherwise (a *binary* file) the canonical content is the
-raw bytes as written to disk. A file that the package tree commits as a
-Git LFS pointer (git-lfs specification v1) has that committed pointer
-blob as its canonical content, whether the consumer deploys the pointer
-or replaces it with the object the pointer names (bytes whose SHA-256
-and size equal the pointer's `oid` and `size`); the canonical content of
-every other file is unchanged, so a lockfile written without such a
-replacement is byte-identical. Directory entries (paths ending in `/`)
+raw bytes as written to disk. A file at, or deployed unchanged from, a
+path that a dependency's package tree materialized from a Git commit
+commits as a Git LFS pointer in canonical form has that pointer blob as
+its canonical content when the bytes being hashed are that pointer blob
+or are bytes whose SHA-256 and size equal the pointer's `oid` and `size`
+(the object the pointer names). A pointer in canonical form is exactly
+the ASCII lines `version https://git-lfs.github.com/spec/v1`, `oid
+sha256:<oid>` and `size <size>`, in that order, each followed by one LF
+(0x0A) byte and nothing else, where `<oid>` is 64 lowercase hexadecimal
+digits and `<size>` is a decimal integer without leading zeros. Any
+other bytes at such a path, a pointer in any other form, and every other
+file, including project-local content, have the text or binary canonical
+content above, so an edit to either form changes the hash and a lockfile
+written without such a replacement is byte-identical to one written
+before this revision. Directory entries (paths ending in `/`)
 MUST NOT have a hash entry. The hash envelope `<algo>:<hex>` form
 defined by [req-lk-016](#req-lk-016) applies uniformly.
 
@@ -1229,6 +1237,16 @@ while a bare carriage return -- which a terminal or parser may treat
 as an overwrite -- still changes the hash. This domain matches the
 drift-replay normalizer, so the two integrity surfaces agree on what
 constitutes a content change.
+
+The Git LFS rule makes the recorded hash independent of whether a
+consumer replaces pointers with their objects. To recognize a replaced
+file, a consumer needs the pointer `oid` and `size` for its path, which
+the lockfile does not carry; an implementation can keep them as
+consumer-local state outside the lockfile and outside every deployed
+file. Because a file takes the pointer as its canonical content only
+when its own bytes match that `oid` and `size`, a stale or forged record
+cannot make edited content verify. A record a package supplies in its
+own tree is never trusted.
 
 <a id="req-lk-013"></a>
 **[req-lk-013]** A conforming **consumer** implementation MUST verify
@@ -1434,11 +1452,13 @@ that left the bare-hex form open-ended). The byte stream a package
 regular file of the package tree that the implementation's tree
 convention selects, taken in ascending byte-wise order of the file's
 POSIX relative path encoded as UTF-8, of: that relative path, one NUL
-(0x00) byte, and the 32-byte raw SHA-256 digest of the file's bytes,
-where a file committed as a Git LFS pointer contributes that committed
-pointer blob per [req-lk-012](#req-lk-012)
-(the framing of [Section 8.5.11](#8511-native-plugin-activation-profile)
-without its executable-bit byte). In versions `"1"` to `"3"` it is the
+(0x00) byte, and the 32-byte raw SHA-256 digest of the file's bytes (the
+framing of [Section 8.5.11](#8511-native-plugin-activation-profile)
+without its executable-bit byte). For a file whose
+[req-lk-012](#req-lk-012) canonical content is a Git LFS pointer blob,
+that digest is taken over the pointer blob instead; no other part of the
+req-lk-012 canonical content, including its line-ending rule, applies to
+this stream. In versions `"1"` to `"3"` it is the
 implementation's legacy tree stream. A consumer MUST verify every
 `content_hash` with the stream its lockfile's version names. A consumer
 that rewrites a version `"1"` to `"3"` lockfile during a writable
@@ -5879,7 +5899,7 @@ uninstall the user explicitly consents to on that invocation.
 | 0.1.79 (proposed) | 2026-11-23 | Amendment for PR #4970 (pinned-commit reachability on replay; regent ruling). Pending editor decision; the number is provisional. Revised [req-rs-015](#req-rs-015) (Section 7.5, consumer MUST) in place. Before reusing a recorded commit that has no recorded outcome, a non-update replay verifies once that the commit is reachable from a branch or tag of its origin (refs under `refs/heads/` or `refs/tags/` only). The verification is not a ref-resolution and never selects another commit. The consumer refuses a commit that no origin branch or tag reaches. It fails closed with a named remedy when the origin cannot be contacted; entries that the consumer's own configuration routes through a registry proxy are exempt. It records a positive outcome only in consumer-local state keyed by origin, contacted endpoint and commit, never in the lockfile, so later replays issue no ref-resolution or reachability-verification request for that entry. Under Section 9.2 this changes verdicts: for an entry scoped by req-rs-015, a consumer no longer conforms if it replays a recorded commit that no branch or tag of its origin reaches, replays an unverified commit when the origin cannot be contacted outside a registry proxy route that its own configuration sets, reads a verification outcome from the lockfile or another project file, or continues the operation or rewrites the lockfile after refusing an entry. Commits reused under [req-rs-004](#req-rs-004) and commits taken from the manifest on re-resolution are unchanged. Replays with a recorded outcome are unchanged; consumer state without one, including a cache created before this revision, verifies on its first replay. The requirements manifest note and the conformance tests are updated; Appendix C, schema bytes and `lockfile_version` are unchanged. No requirement ID, keyword or statement count changes. Statement count: 152 (147 MUST, 5 SHOULD). |
 | 0.1.80 (proposed) | 2026-11-30 | Amendment for accepted issue #5551 (Antigravity universal-glob rules). Pending editor decision; the number is provisional. Revised [req-tg-005](#req-tg-005) (Section 8.5, consumer MUST) in place: an instruction whose `applyTo` resolves to a sole universal pattern (exactly one pattern that is exactly `**` or `**/*`) is now emitted with `trigger: always_on` and no `globs` field, as an instruction without `applyTo` already is, instead of `trigger: glob` with `globs: "**"` or `globs: "**/*"`, which the target does not load as an always-on rule. Every other pattern list, including a list that contains `**` or `**/*` beside other patterns and a list of two or more patterns that are all `**` or `**/*` (for example `**, **`), is emitted unchanged as `trigger: glob`. Deployed-rule filenames and compile-time deduplication scope are unchanged. Keyword, section and conformance class are unchanged, so the Appendix C row and the requirements manifest entry are unchanged; no new normative statement, count remains 152 (147 MUST, 5 SHOULD). Under Section 9.2 this changes an already-defined emitted target representation, not a manifest, lockfile or policy field, and it changes one verdict: a consumer that emits `trigger: glob` for a sole universal pattern no longer conforms. No other verdict changes. Affected rules move from glob activation to always-on activation in the target. Migration: deployed bytes, and therefore [req-lk-012](#req-lk-012) deployed_file_hashes, change for `.agents/rules/*.md` files whose `applyTo` resolves to the single pattern `**` or `**/*`; other rules are byte-identical. The consumer's next non-frozen `apm install` re-renders the affected files and re-records their hashes. [req-lk-006](#req-lk-006) and [req-lk-017](#req-lk-017) are unchanged by this amendment, so until that install a frozen install against a lockfile recorded before this revision reports each affected path as a [req-lk-017](#req-lk-017) mismatch and fails closed, and an audit reports the same mismatch. Section 9.3 review/public comment and applicable Section 9.5 migration remain pending, not waived. |
 | 0.1.81 (proposed) | 2026-11-30 | Amendment for PR #5591 (every-host lockfile; maintainer ruling on #5552). Pending editor decision; the number is provisional. Revised [req-lk-003](#req-lk-003) (Section 5.2, consumer MUST) in place. The existing `resolved_commit` obligation is restated as host-independent and fail-closed: when a reference that is not a full commit SHA cannot be resolved to a commit by any route, the consumer exits non-zero naming the dependency and does not rewrite the lockfile; a tag taken from a ref listing is peeled. A git-sourced entry routed through a registry proxy by the consumer's own configuration, so that no Git origin is contacted, is exempt from recording `resolved_commit`; it records `registry_prefix` and `content_hash` stays its integrity anchor. A fallback ref listing after a rate-limited commit-resolution request goes only to the dependency's own Git host and obtains or presents no credential because of the rate limit; it may present the credential the rate-limited request already carried, and may obtain one only after the listing itself receives an authentication challenge. Under Section 9.2 this changes verdicts. Newly nonconforming: a consumer that exits zero or rewrites the lockfile when such a reference cannot be resolved, that records a tag object instead of its peeled commit from a listing, or that in a rate-limit fallback contacts another host, or obtains or presents a credential the rate-limited request did not carry without an authentication challenge to the listing. Newly conforming: a proxy-routed git-sourced entry that records `registry_prefix` and no `resolved_commit`, which the 0.1.79 text did not except; this states the existing proxy-route behavior. The requirements manifest note for req-lk-003 is updated; schema bytes, `lockfile_version` and Appendix C are unchanged. No requirement ID, keyword or statement count changes. Statement count: 152 (147 MUST, 5 SHOULD). |
-| 0.1.82 (proposed) | 2026-12-07 | Amendment for accepted issue #5828 (Git LFS packages; PR #5920). Pending editor decision; the number is provisional. Revised [req-lk-012](#req-lk-012) and [req-lk-016](#req-lk-016) (Section 5.2, consumer MUST) in place with one canonical-content clause: a file the package tree commits as a Git LFS pointer hashes as that committed pointer blob in `deployed_file_hashes`, `local_deployed_file_hashes` and the version `"4"` `content_hash` stream, whether the consumer deploys the pointer or replaces it with the object the pointer names. Under Section 9.2 this changes verdicts only for such files: a lock recorded over a replaced object now re-verifies on a consumer that left the pointer in place, and the reverse; a consumer that hashes the replaced object's own bytes is newly nonconforming. Every other file is unchanged, and a lockfile written without such a replacement is byte-identical. The requirements manifest notes for both requirements are updated; schema bytes, `lockfile_version` and Appendix C are unchanged. No requirement ID, keyword or statement count changes. Statement count: 152 (147 MUST, 5 SHOULD). |
+| 0.1.82 (proposed) | 2026-12-07 | Amendment for accepted issue #5828 (Git LFS packages; PR #5920). Pending editor decision; the number is provisional. Revised [req-lk-012](#req-lk-012) and [req-lk-016](#req-lk-016) (Section 5.2, consumer MUST) in place with one canonical-content clause: in a dependency package tree materialized from a Git commit, a path committed as a Git LFS pointer in canonical form hashes as that pointer blob in `deployed_file_hashes` and the version `"4"` `content_hash` stream when its bytes are that pointer blob or the object it names (SHA-256 and size equal to its `oid` and `size`). Any other bytes at that path, and every other file, including project-local content, hash as before. Under Section 9.2 this changes an evaluation that req-lk-012 already defined (a replaced object hashed as its raw bytes), so it is not the deterministic-evaluation allowance. It changes verdicts only for such paths. For a file deployed unchanged from the package, a lock recorded over a replaced object now re-verifies on a consumer that left the pointer in place, and the reverse. A consumer that hashes the replaced object's own bytes is newly nonconforming. [req-lk-017](#req-lk-017) frozen-install and audit verdicts change through its reference to the req-lk-012 canonical domain; its text is unchanged. A file the consumer transforms on deployment is hashed from its output bytes. Migration: a lockfile recorded before this revision over a replaced object's own bytes (for example after a git-lfs smudge filter ran) reports each affected path and `content_hash` as a [req-lk-017](#req-lk-017) or [req-lk-016](#req-lk-016) mismatch on a frozen install, and the install fails closed until the consumer's next non-frozen `apm install` re-records it. An audit reports the same mismatch. A lockfile recorded over pointers left in place is byte-identical. `lockfile_version` is not bumped because a changed digest can only fail closed; it never verifies different bytes. The version `"1"` to `"3"` legacy stream stays implementation-defined. The requirements manifest notes for both requirements are updated; schema bytes, `lockfile_version` and Appendix C are unchanged. No requirement ID, keyword or statement count changes. Statement count: 152 (147 MUST, 5 SHOULD). Section 9.3 review/public comment and applicable Section 9.5 migration remain pending, not waived. |
 
 In the Date column, a row marked (proposed) gives its proposal date and any other row gives the date its change took effect in this working draft; for 0.1.61, 0.1.62, 0.1.63, 0.1.65 and 0.1.69 that is the adoption date, and each of those rows states its proposal date.
 Version 0.1.74 is reserved for a concurrently proposed amendment (open pull request #4559) and has no row in this working draft.

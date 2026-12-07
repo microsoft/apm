@@ -365,17 +365,23 @@
     {
       "behavioral_tests": [
         "tests/spec_conformance/test_cowork_deployed_hash_reqs.py::test_cowork_deployed_file_hash_is_canonical_sha256_envelope",
-        "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_a_deployed_hydrated_lfs_file_hashes_as_its_committed_pointer"
+        "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_a_deployed_replaced_lfs_file_hashes_as_its_pointer",
+        "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_an_edited_deployed_lfs_file_hashes_its_own_bytes[edited-bytes-under-an-unchanged-record]",
+        "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_an_edited_deployed_lfs_file_hashes_its_own_bytes[record-forged-to-the-edited-bytes]",
+        "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_the_canonical_pointer_is_the_pinned_three_line_form"
       ],
       "conformance_class": "consumer",
       "id": "req-lk-012",
       "keyword": "MUST",
       "section": "5.2",
       "status": "active",
-      "test_count": 3,
+      "test_count": 6,
       "tests": [
         "tests/spec_conformance/test_cowork_deployed_hash_reqs.py::test_cowork_deployed_file_hash_is_canonical_sha256_envelope",
-        "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_a_deployed_hydrated_lfs_file_hashes_as_its_committed_pointer",
+        "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_a_deployed_replaced_lfs_file_hashes_as_its_pointer",
+        "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_an_edited_deployed_lfs_file_hashes_its_own_bytes[edited-bytes-under-an-unchanged-record]",
+        "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_an_edited_deployed_lfs_file_hashes_its_own_bytes[record-forged-to-the-edited-bytes]",
+        "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_the_canonical_pointer_is_the_pinned_three_line_form",
         "tests/spec_conformance/test_lockfile_reqs.py::test_lockfile_canonical_tree_sha256_field_present"
       ]
     },
@@ -439,8 +445,9 @@
     },
     {
       "behavioral_tests": [
-        "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_a_hydrated_lfs_file_contributes_its_committed_pointer_to_content_hash[legacy-stream]",
-        "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_a_hydrated_lfs_file_contributes_its_committed_pointer_to_content_hash[version-4-stream]",
+        "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_a_replaced_lfs_file_contributes_its_pointer_digest_to_the_version_4_stream",
+        "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_other_bytes_at_a_replaced_path_never_hash_as_the_pointer[edited-bytes-under-an-unchanged-record]",
+        "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_other_bytes_at_a_replaced_path_never_hash_as_the_pointer[record-forged-to-the-edited-bytes]",
         "tests/spec_conformance/test_lockfile_reqs.py::test_audit_ci_verifies_locked_content_hash_like_install[1-False]",
         "tests/spec_conformance/test_lockfile_reqs.py::test_audit_ci_verifies_locked_content_hash_like_install[4-True]",
         "tests/spec_conformance/test_lockfile_reqs.py::test_frozen_consumer_accepts_equivalent_local_content_hash_encodings[legacy-bare64-cached]",
@@ -455,10 +462,11 @@
       "keyword": "MUST",
       "section": "5.2",
       "status": "active",
-      "test_count": 16,
+      "test_count": 17,
       "tests": [
-        "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_a_hydrated_lfs_file_contributes_its_committed_pointer_to_content_hash[legacy-stream]",
-        "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_a_hydrated_lfs_file_contributes_its_committed_pointer_to_content_hash[version-4-stream]",
+        "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_a_replaced_lfs_file_contributes_its_pointer_digest_to_the_version_4_stream",
+        "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_other_bytes_at_a_replaced_path_never_hash_as_the_pointer[edited-bytes-under-an-unchanged-record]",
+        "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_other_bytes_at_a_replaced_path_never_hash_as_the_pointer[record-forged-to-the-edited-bytes]",
         "tests/spec_conformance/test_lockfile_reqs.py::test_audit_ci_verifies_locked_content_hash_like_install[1-False]",
         "tests/spec_conformance/test_lockfile_reqs.py::test_audit_ci_verifies_locked_content_hash_like_install[4-True]",
         "tests/spec_conformance/test_lockfile_reqs.py::test_frozen_consumer_accepts_equivalent_local_content_hash_encodings[legacy-bare64-cached]",

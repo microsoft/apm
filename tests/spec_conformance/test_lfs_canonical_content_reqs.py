@@ -2,7 +2,8 @@
 
 A consumer that replaces a committed LFS pointer with the object it names
 records the same ``content_hash`` and deployed-file hash as a consumer that
-left the pointer in place, so either lock re-verifies on the other (#5828).
+left the pointer in place, so either lock re-verifies on the other. Any
+other bytes at that path hash as they are, so an edit is never hidden (#5828).
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from apm_cli.utils.content_hash import (
     canonical_lfs_pointer,
     compute_file_hash,
     compute_package_hash,
-    load_lfs_objects,
+    load_locked_lfs_objects,
     reset_lfs_objects,
 )
 
@@ -27,54 +28,133 @@ pytestmark = [pytest.mark.unit, pytest.mark.promise("req-lk-012", "req-lk-016")]
 _OBJECT = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4
 _OID = hashlib.sha256(_OBJECT).hexdigest()
 _POINTER = canonical_lfs_pointer(_OID, len(_OBJECT))
+_EDITED = _OBJECT[:-1] + b"\x00"  # same size, other bytes
+_DEPLOYED = ".github/skills/brand/assets/logo.png"
 
 
 @pytest.fixture(autouse=True)
-def _no_registered_objects():
+def _no_bindings():
     reset_lfs_objects()
     yield
     reset_lfs_objects()
 
 
-def _twins(root: Path) -> tuple[Path, Path]:
-    """The same committed package: one left as its pointer, one hydrated."""
-    pointer_pkg, hydrated_pkg = root / "pointer", root / "hydrated"
-    for pkg, asset in ((pointer_pkg, _POINTER), (hydrated_pkg, _OBJECT)):
-        (pkg / "assets").mkdir(parents=True)
-        (pkg / "SKILL.md").write_bytes(b"# Skill\n")
-        (pkg / "assets" / "logo.png").write_bytes(asset)
-    sidecar = {"objects": {"assets/logo.png": {"oid": _OID, "size": len(_OBJECT)}}}
-    (hydrated_pkg / LFS_SIDECAR).write_text(json.dumps(sidecar), encoding="utf-8")
-    return pointer_pkg, hydrated_pkg
+def _package(root: Path, asset: bytes, record: dict | None) -> Path:
+    (root / "assets").mkdir(parents=True)
+    (root / "SKILL.md").write_bytes(b"# Skill\n")
+    (root / "assets" / "logo.png").write_bytes(asset)
+    if record is not None:
+        (root / LFS_SIDECAR).write_text(json.dumps({"objects": record}), encoding="utf-8")
+    return root
 
 
-@pytest.mark.req("req-lk-016")
-@pytest.mark.parametrize("framed", [True, False], ids=["version-4-stream", "legacy-stream"])
-def test_a_hydrated_lfs_file_contributes_its_committed_pointer_to_content_hash(
-    tmp_path: Path, framed: bool
-) -> None:
-    pointer_pkg, hydrated_pkg = _twins(tmp_path)
-    plain = tmp_path / "plain"
-    (plain / "assets").mkdir(parents=True)
-    (plain / "SKILL.md").write_bytes(b"# Skill\n")
-    (plain / "assets" / "logo.png").write_bytes(_OBJECT)
+def _record(oid: str = _OID, size: int = len(_OBJECT)) -> dict:
+    return {"assets/logo.png": {"oid": oid, "size": size}}
 
-    pointer_hash = compute_package_hash(pointer_pkg, framed=framed)
-    assert compute_package_hash(hydrated_pkg, framed=framed) == pointer_hash
-    # Without the pointer record the same bytes are an ordinary file, hashed raw.
-    assert compute_package_hash(plain, framed=framed) != pointer_hash
+
+def _framed(*entries: tuple[bytes, bytes]) -> str:
+    stream = b"".join(path + b"\x00" + hashlib.sha256(data).digest() for path, data in entries)
+    return f"sha256:{hashlib.sha256(stream).hexdigest()}"
+
+
+def _deployed_world(root: Path, asset: bytes, record: dict) -> Path:
+    """One locked dependency with an LFS record, and its asset deployed unchanged."""
+    _package(root / "apm_modules" / "acme" / "brand", _OBJECT, record)
+    deployed = root / _DEPLOYED
+    deployed.parent.mkdir(parents=True)
+    deployed.write_bytes(asset)
+    row = {"repo_url": "acme/brand", "resolved_commit": "a" * 40, "deployed_files": [_DEPLOYED]}
+    load_locked_lfs_objects(root, [row])
+    return deployed
 
 
 @pytest.mark.req("req-lk-012")
-def test_a_deployed_hydrated_lfs_file_hashes_as_its_committed_pointer(tmp_path: Path) -> None:
-    pointer_pkg, hydrated_pkg = _twins(tmp_path)
-    pointer_hash = compute_file_hash(pointer_pkg / "assets" / "logo.png")
-    raw_hash = compute_file_hash(hydrated_pkg / "assets" / "logo.png")
-    assert raw_hash == f"sha256:{_OID}"  # an unrelated file of these bytes stays raw
-
-    load_lfs_objects([hydrated_pkg])
-    assert compute_file_hash(hydrated_pkg / "assets" / "logo.png") == pointer_hash
-    assert compute_file_hash(pointer_pkg / "assets" / "logo.png") == pointer_hash
-    assert compute_file_hash(hydrated_pkg / "SKILL.md") == compute_file_hash(
-        pointer_pkg / "SKILL.md"
+def test_the_canonical_pointer_is_the_pinned_three_line_form() -> None:
+    pinned = b"version https://git-lfs.github.com/spec/v1\n" + (
+        f"oid sha256:{_OID}\nsize {len(_OBJECT)}\n".encode("ascii")
     )
+    assert canonical_lfs_pointer(_OID, len(_OBJECT)) == pinned
+
+
+@pytest.mark.req("req-lk-016")
+def test_a_replaced_lfs_file_contributes_its_pointer_digest_to_the_version_4_stream(
+    tmp_path: Path,
+) -> None:
+    pointer_pkg = _package(tmp_path / "pointer", _POINTER, None)
+    hydrated_pkg = _package(tmp_path / "hydrated", _OBJECT, _record())
+    plain = _package(tmp_path / "plain", _OBJECT, None)
+
+    expected = _framed((b"SKILL.md", b"# Skill\n"), (b"assets/logo.png", _POINTER))
+    assert compute_package_hash(pointer_pkg, framed=True) == expected
+    assert compute_package_hash(hydrated_pkg, framed=True) == expected
+    # Without the pointer record the same bytes are an ordinary file, hashed raw.
+    assert compute_package_hash(plain, framed=True) == _framed(
+        (b"SKILL.md", b"# Skill\n"), (b"assets/logo.png", _OBJECT)
+    )
+
+
+@pytest.mark.req("req-lk-016")
+@pytest.mark.parametrize(
+    ("asset", "record"),
+    [
+        pytest.param(_EDITED, _record(), id="edited-bytes-under-an-unchanged-record"),
+        pytest.param(
+            _EDITED,
+            _record(hashlib.sha256(_EDITED).hexdigest(), len(_EDITED)),
+            id="record-forged-to-the-edited-bytes",
+        ),
+    ],
+)
+def test_other_bytes_at_a_replaced_path_never_hash_as_the_pointer(
+    tmp_path: Path, asset: bytes, record: dict
+) -> None:
+    pointer_hash = compute_package_hash(_package(tmp_path / "pointer", _POINTER, None))
+    edited_pkg = _package(tmp_path / "edited", asset, record)
+
+    assert compute_package_hash(edited_pkg) != pointer_hash
+    if record == _record():
+        assert compute_package_hash(edited_pkg) == _framed(
+            (b"SKILL.md", b"# Skill\n"), (b"assets/logo.png", asset)
+        )
+
+
+def test_the_legacy_stream_impl_applies_the_same_substitution(tmp_path: Path) -> None:
+    """Versions 1-3 are implementation-defined; this implementation substitutes too."""
+    pointer_pkg = _package(tmp_path / "pointer", _POINTER, None)
+    hydrated_pkg = _package(tmp_path / "hydrated", _OBJECT, _record())
+
+    assert compute_package_hash(hydrated_pkg, framed=False) == compute_package_hash(
+        pointer_pkg, framed=False
+    )
+
+
+@pytest.mark.req("req-lk-012")
+def test_a_deployed_replaced_lfs_file_hashes_as_its_pointer(tmp_path: Path) -> None:
+    pointer_file = tmp_path / "pointer" / "logo.png"
+    pointer_file.parent.mkdir()
+    pointer_file.write_bytes(_POINTER)
+    pointer_hash = f"sha256:{hashlib.sha256(_POINTER).hexdigest()}"
+    assert compute_file_hash(pointer_file) == pointer_hash
+
+    deployed = _deployed_world(tmp_path / "world", _OBJECT, _record())
+    assert compute_file_hash(deployed) == pointer_hash
+
+
+@pytest.mark.req("req-lk-012")
+@pytest.mark.parametrize(
+    "record",
+    [
+        pytest.param(_record(), id="edited-bytes-under-an-unchanged-record"),
+        pytest.param(
+            _record(hashlib.sha256(_EDITED).hexdigest(), len(_EDITED)),
+            id="record-forged-to-the-edited-bytes",
+        ),
+    ],
+)
+def test_an_edited_deployed_lfs_file_hashes_its_own_bytes(tmp_path: Path, record: dict) -> None:
+    deployed = _deployed_world(tmp_path, _EDITED, record)
+    pointer_hash = f"sha256:{hashlib.sha256(_POINTER).hexdigest()}"
+
+    assert compute_file_hash(deployed) != pointer_hash
+    if record == _record():
+        assert compute_file_hash(deployed) == f"sha256:{hashlib.sha256(_EDITED).hexdigest()}"
