@@ -574,6 +574,19 @@ class TestForceRefRecheck:
             is False
         )
 
+    def test_full_sha_pin_moved_past_the_locked_commit_is_rechecked(self) -> None:
+        """A same-repo child inherits its parent's new commit: its old lock row
+        must not hide a manifest that changed between the two commits."""
+        new, old = "a" * 40, "b" * 40
+        assert (
+            should_force_ref_recheck(
+                DependencyReference(repo_url="org/pkg", reference=new),
+                LockedDependency(repo_url="org/pkg", resolved_ref=old, resolved_commit=old),
+                update_refs=True,
+            )
+            is True
+        )
+
     def test_git_mutable_ref_no_force_on_plain_install(self) -> None:
         """Plain install still replays the locked commit without refetching."""
         assert (
