@@ -909,7 +909,7 @@ journeys:
     - O3
     - O5
   - n: 7
-    cmd: apm list; apm list triage; apm list ./.github/instructions; apm list -t claude
+    cmd: apm list; apm list triage; apm list ./.agents/skills; apm list -t claude
     argv:
     - - apm
       - list
@@ -918,7 +918,7 @@ journeys:
       - triage
     - - apm
       - list
-      - ./.github/instructions
+      - ./.agents/skills
     - - apm
       - list
       - -t
