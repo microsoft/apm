@@ -312,8 +312,13 @@ def materialize_local_package(
         PathTraversalError: A link escapes the package, is broken or loops;
             *install_path* is removed so no partial copy remains.
     """
+    from apm_cli.install.local_plugin_image import forget_normalized_image
+    from apm_cli.utils.sealed_files import unseal_image
+
     source = read_local_package_source(dep_ref, base_dir)
     install_path.parent.mkdir(parents=True, exist_ok=True)
+    unseal_image(install_path)  # this image is rewritten from source (#5838)
+    forget_normalized_image(install_path)
     if install_path.exists():
         # install_path is already validated by get_install_path() (Layer 2),
         # but use safe_rmtree for defense-in-depth.
@@ -529,6 +534,57 @@ def _copy_local_package(dep_ref, install_path, base_dir, *, project_root, logger
     except LocalPackageError as exc:
         logger.error(str(exc))
         return None
+
+
+def local_dependency_source_dir(dep_ref, *, declaring_dir, source_root, user_scope):
+    """The admitted source directory of a local dependency, or None (#5838).
+
+    Anchored exactly as :func:`copy_local_dependency` anchors its copy; None
+    for an unanchorable path, an inadmissible source or a single-file package.
+    """
+    from apm_cli.deps.path_anchoring import local_dep_base_dir
+
+    base_dir = local_dep_base_dir(
+        dep_ref.local_path,
+        declaring_dir=declaring_dir,
+        source_root=source_root,
+        user_scope=user_scope,
+    )
+    if base_dir is None:
+        return None
+    try:
+        source = read_local_package_source(dep_ref, base_dir)
+    except LocalPackageError:
+        return None
+    return source.path if source.content is None and source.path.is_dir() else None
+
+
+def keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
+    """Whether resolve keeps the existing image of a local dependency.
+
+    Its own staged replacement, or an unchanged local plugin's cached image that
+    proves itself against the source (#5838).
+    """
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.local_plugin_image import reuse_unchanged_local_plugin
+
+    if not (dep_ref.is_local and dep_ref.local_path):
+        return False
+    if staging_session.owns_path(install_path):
+        return True
+    source_dir = local_dependency_source_dir(
+        dep_ref,
+        declaring_dir=(
+            parent_pkg.source_path
+            if dep_ref.replacement is None and parent_pkg is not None
+            else None
+        ),
+        source_root=ctx.source_root,
+        user_scope=ctx.scope is InstallScope.USER,
+    )
+    return source_dir is not None and reuse_unchanged_local_plugin(
+        ctx, dep_ref, source_dir, install_path, ctx.apm_modules_dir, ctx.logger
+    )
 
 
 def copy_local_dependency(dep_ref, install_path, *, declaring_dir, source_root, user_scope):

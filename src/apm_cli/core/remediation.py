@@ -712,6 +712,8 @@ DEPENDENCY_UNPLACED = _entry(
 ORPHANED_PACKAGES_PRUNE = _entry(
     "orphaned-packages-prune", "apm prune", "remove the orphaned packages"
 )
+# apm list: APM-recorded items whose deployed files are absent (fresh clone).
+LIST_MISSING_ITEMS = _entry("list-missing-items", "apm install", "deploy {count}")
 LOCKFILE_MISSING_LOCK = _entry("lockfile-missing-lock", "apm lock", "generate apm.lock.yaml")
 LOCKFILE_UNREADABLE = _entry(
     "lockfile-unreadable",
@@ -1833,6 +1835,11 @@ MATERIALIZED_MANIFEST_INVALID = _entry(
     "apm install",
     "materialize the dependency again",
     before="restore valid dependency metadata",
+)
+SEALED_IMAGE_CHANGED = _entry(
+    "sealed-image-changed",
+    "apm install",
+    "reinstall the plugin from its source",
 )
 HOOK_RECONCILE_INCOMPLETE = _entry(
     "hook-reconcile-incomplete", "apm install", "finish reconciling these hook configs"

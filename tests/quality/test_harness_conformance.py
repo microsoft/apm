@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -254,6 +256,153 @@ def test_baseline_growth_is_refused_even_when_base_sha_is_repointed() -> None:
     assert ratchet.baseline_growth(grown, base) == ["HC-ALL-01|b|project"]
 
 
+def test_known_failing_takes_only_cells_new_at_the_base() -> None:
+    """Compared with the base: known_failing never takes a cell the base required or
+    baselined (a demotion or a parked gap), only a new promise's or target's cells."""
+    commit = ratchet.resolve_base_commit()
+    if commit is None:
+        pytest.skip("outside CI and origin/main is not available")
+    base = ratchet.ratchet_at(commit)
+    if base is None:
+        pytest.skip(f"the base {commit[:12]} has no ratchet file yet")
+    grown = ratchet.known_failing_demotions(ratchet.load_ratchet(), base)
+    assert not grown, f"known_failing took cells the base recorded: {grown[:10]}"
+
+
+def test_a_cell_sits_in_at_most_one_known_failing_section() -> None:
+    """known_failing holds non-required cells and required_known_failing required ones,
+    so a cell named in both is refused whichever way it is recorded."""
+    cell = "HC-ALL-01|a|project"
+    cells = {cell: object()}
+    as_required = ratchet.Ratchet(
+        required={cell: "tests/lifecycle/x.py::test_x"},
+        known_failing={cell: "#2"},
+        required_known_failing={cell: "#2"},
+    )
+    assert f"{cell}: both required and known_failing" in ratchet.cell_problems(as_required, cells)
+    unrequired = ratchet.Ratchet(known_failing={cell: "#2"}, required_known_failing={cell: "#2"})
+    assert ratchet.known_failing_problems(unrequired) == [
+        f"{cell}: in required_known_failing but not a required cell"
+    ]
+
+
+def test_known_failing_demotions_refuses_a_demotion_or_a_parked_gap() -> None:
+    """Mutation: a required cell and a baseline cell moved to known_failing are refused;
+    a cell new at the base is allowed."""
+    base = ratchet.Ratchet(
+        required={"HC-ALL-01|a|project": "tests/lifecycle/x.py::test_x"},
+        baseline={"HC-ALL-01|b|project": "#1"},
+    )
+    current = ratchet.Ratchet(
+        known_failing={
+            "HC-ALL-01|a|project": "#2",
+            "HC-ALL-01|b|project": "#2",
+            "HC-ALL-01|c|project": "#2",
+        }
+    )
+    assert ratchet.known_failing_demotions(current, base) == [
+        "HC-ALL-01|a|project",
+        "HC-ALL-01|b|project",
+    ]
+
+
+def test_a_known_failing_row_cites_an_issue_and_is_counted_once() -> None:
+    cells = {"HC-ALL-01|a|project": None, "HC-ALL-01|b|project": None}
+    bad = ratchet.Ratchet(
+        required={"HC-ALL-01|a|project": "tests/lifecycle/x.py::test_x"},
+        known_failing={"HC-ALL-01|a|project": "#2", "HC-ALL-01|b|project": "soon"},
+    )
+    assert ratchet.cell_problems(bad, cells) == [
+        "HC-ALL-01|a|project: both required and known_failing",
+        "HC-ALL-01|b|project: known_failing must cite '#<open issue>', not 'soon'",
+    ]
+
+
+def _one_known_failing_row() -> ratchet.Ratchet:
+    """The committed ratchet with one baseline cell recorded as a known failure."""
+    current = ratchet.load_ratchet()
+    cell = sorted(current.baseline)[0]
+    baseline = {key: lane for key, lane in current.baseline.items() if key != cell}
+    return dataclasses.replace(current, baseline=baseline, known_failing={cell: "#3616"})
+
+
+def test_the_open_issue_gate_sees_a_known_failing_row() -> None:
+    """Mechanics: a harness known_failing row is a known cell with its issue."""
+    from tests.quality.known_cell_issues import harness_cells
+
+    stand_in = _one_known_failing_row()
+    ((cell, issue),) = stand_in.known_failing.items()
+    assert harness_cells(stand_in).get(f"harness:{cell}") == issue
+
+
+def test_every_known_failing_row_reaches_the_open_issue_gate() -> None:
+    from tests.quality.known_cell_issues import known_cells
+
+    rows = ratchet.load_ratchet().known_failing
+    gated = known_cells()
+    missing = {key: issue for key, issue in rows.items() if gated.get(f"harness:{key}") != issue}
+    assert not missing, f"known_failing rows the open-issue gate does not see: {missing}"
+
+
+def test_the_test_session_scrubs_every_harness_user_root_variable() -> None:
+    """A developer's harness root variable never reaches a user-scope test cell."""
+    from apm_cli.integration.targets import USER_ROOT_VARIABLES
+    from tests.conftest import SCRUBBED_USER_ROOT_VARIABLES
+
+    registered = sorted(variable.env_var for variable in USER_ROOT_VARIABLES.values())
+    assert sorted(SCRUBBED_USER_ROOT_VARIABLES) == registered
+
+
+def test_every_required_known_failing_row_reaches_the_open_issue_gate() -> None:
+    from tests.quality.known_cell_issues import known_cells
+
+    rows = ratchet.load_ratchet().required_known_failing
+    assert rows, "precondition: the ledger has required_known_failing rows"
+    gated = known_cells()
+    missing = {key: issue for key, issue in rows.items() if gated.get(f"harness:{key}") != issue}
+    assert not missing, f"required_known_failing rows the open-issue gate does not see: {missing}"
+
+
+def test_the_promise_engine_reads_a_known_failing_row_as_known_failing() -> None:
+    """Mechanics: the engine keeps a harness known_failing cell out of the baseline."""
+    from tests.lifecycle.obligations import load_generated
+
+    stand_in = _one_known_failing_row()
+    _, _, baseline, known = load_generated(harness=stand_in)
+    for key, issue in stand_in.known_failing.items():
+        assert known.get(key) == issue
+        assert key not in baseline
+
+
+def test_the_promise_engine_keeps_known_failing_harness_cells_out_of_the_baseline() -> None:
+    """The engine reads each harness known_failing row as known failing, with its issue."""
+    from tests.lifecycle.obligations import load_generated
+
+    rows = ratchet.load_ratchet().known_failing
+    _, _, baseline, known = load_generated()
+    assert {key: known.get(key) for key in rows} == rows
+    assert not set(rows) & set(baseline), sorted(set(rows) & set(baseline))[:5]
+
+
+def test_a_closed_issue_on_a_known_failing_row_fails_the_gate() -> None:
+    """Mechanics: a known_failing row whose issue is CLOSED is a closed known cell."""
+    from tests.quality.known_cell_issues import closed_cells, harness_cells
+
+    stand_in = _one_known_failing_row()
+    ((cell, issue),) = stand_in.known_failing.items()
+    cells = harness_cells(stand_in)
+    states = {tracking.lstrip("#"): "OPEN" for tracking in cells.values()}
+    assert f"harness:{cell}" not in closed_cells(cells, states)
+    closed = closed_cells(cells, {**states, issue.lstrip("#"): "CLOSED"})
+    assert closed.get(f"harness:{cell}") == f"{issue} (CLOSED)"
+
+
+def test_every_known_failing_row_cites_an_open_issue() -> None:
+    from tests.quality.known_cell_issues import closed_cells, harness_cells, load_snapshot
+
+    assert not closed_cells(harness_cells(ratchet.load_ratchet()), load_snapshot())
+
+
 def test_an_unreachable_base_fails_under_ci(tmp_path: Path) -> None:
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     env = {"GITHUB_ACTIONS": "true", "GITHUB_BASE_REF": "main"}
@@ -261,6 +410,72 @@ def test_an_unreachable_base_fails_under_ci(tmp_path: Path) -> None:
         ratchet.resolve_base_commit(tmp_path, env)
     with pytest.raises(ratchet.BaseUnavailableError):
         ratchet.ratchet_at("0" * 40, tmp_path)
+
+
+def _clone_with_origin(tmp_path: Path) -> tuple[Path, str]:
+    origin = tmp_path / "origin"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(origin)], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(origin),
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "base",
+        ],
+        check=True,
+    )
+    tip = subprocess.run(
+        ["git", "-C", str(origin), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(origin), str(clone)], check=True)
+    return clone, tip
+
+
+_CI_ENV = {"GITHUB_ACTIONS": "true", "GITHUB_BASE_REF": "main"}
+
+
+def test_the_base_is_fetched_once_per_session_while_another_fetch_holds_shallow_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mutation: a worker resolving while another holds .git/shallow.lock reuses the session's base."""
+    clone, tip = _clone_with_origin(tmp_path)
+    monkeypatch.setenv("PYTEST_XDIST_TESTRUNUID", f"run-{tmp_path.name}")
+    assert ratchet.resolve_base_commit(clone, _CI_ENV) == tip
+    (clone / ".git" / "shallow.lock").touch()
+    assert ratchet.resolve_base_commit(clone, _CI_ENV) == tip
+
+
+def test_parallel_workers_of_one_session_resolve_the_same_base(tmp_path: Path) -> None:
+    """Eight concurrent workers share one fetch instead of colliding on .git/shallow.lock."""
+    clone, tip = _clone_with_origin(tmp_path)
+    code = (
+        "import sys; from pathlib import Path; from tests.lifecycle import harness_ratchet as r;"
+        "print(r.resolve_base_commit(Path(sys.argv[1]), "
+        "{'GITHUB_ACTIONS': 'true', 'GITHUB_BASE_REF': 'main'}))"
+    )
+    env = {**os.environ, "PYTEST_XDIST_TESTRUNUID": f"run-{tmp_path.name}"}
+    workers = [
+        subprocess.Popen(
+            [sys.executable, "-c", code, str(clone)],
+            cwd=ratchet.ROOT,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for _ in range(8)
+    ]
+    results = [worker.communicate(timeout=120) for worker in workers]
+    assert [out.strip() for out, _ in results] == [tip] * 8, [err for _, err in results]
 
 
 def test_an_exemption_is_allowed_only_as_a_feature_gap() -> None:
@@ -368,6 +583,11 @@ def test_imperative_xfail():
     pytest.xfail("gave up at run time")
 
 
+@KNOWN.mark()
+def test_known_imperative_xfail():
+    pytest.xfail("no warning names x")
+
+
 @pytest.mark.skipif(True, reason="skipped in setup")
 def test_setup_skip():
     pass
@@ -380,6 +600,7 @@ _NODES = {
     "known": "test_known",
     "lax": "test_lax_xfail",
     "imperative": "test_imperative_xfail",
+    "known-imperative": "test_known_imperative_xfail",
     "setup": "test_setup_skip",
     "other": "test_known_other_issue",
     "off": "test_known_off_signature",
@@ -489,6 +710,15 @@ def test_a_non_strict_untracked_or_run_time_xfail_of_a_required_witness_fails(
     result = _gate_run(pytester, monkeypatch, kind, ledger=_LEDGER)
     result.assert_outcomes(failed=1)
     result.stdout.fnmatch_lines(["*xfail:*", f"*{_CELL}*"])
+
+
+def test_a_ledgered_mark_cannot_cover_an_imperative_xfail(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mutation: a ledgered KnownFailure witness that calls pytest.xfail() with matching text fails."""
+    result = _gate_run(pytester, monkeypatch, "known-imperative", ledger=_LEDGER)
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*xfail:*no warning names x*", f"*{_CELL}*"])
 
 
 def test_a_setup_phase_skip_of_a_required_witness_fails(

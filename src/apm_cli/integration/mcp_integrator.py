@@ -467,6 +467,51 @@ def _clean_claude_config(
 _PLUGIN_ROOT_FIELDS = ("command", "args", "env", "url", "headers", "cwd", "extra")
 
 
+def _clean_registry_mcp_json_configs(
+    target_runtimes: builtins.set,
+    project_root: Path,
+    user_scope: bool,
+    stale_names: builtins.set,
+    stored_configs: dict | None,
+    native_hashes: dict | None,
+    logger,
+    *,
+    fail_on_write_error: bool = False,
+) -> bool:
+    """Clean registry-declared JSON ``mcpServers`` targets (``TargetProfile.mcp_json``).
+
+    Removes only entries whose content still matches what APM wrote. Returns
+    False when a symlinked config stops the cleanup.
+    """
+    from apm_cli.factory import ClientFactory
+    from apm_cli.install.mcp.ownership import require_removable_mcp_connections
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    for declared in sorted(n for n, p in KNOWN_TARGETS.items() if p.mcp_json is not None):
+        if declared not in target_runtimes:
+            continue
+        client = ClientFactory.create_client(
+            declared, project_root=project_root, user_scope=user_scope
+        )
+        config = Path(client.get_config_path())
+        label = f"{harness_label(declared)} MCP config"
+        if _reject_symlink_config(config, label, logger, fail_on_write_error=fail_on_write_error):
+            return False
+        verified_keys = require_removable_mcp_connections(
+            client, stale_names, stored_configs or {}, (native_hashes or {}).get(declared)
+        )
+        _clean_json_mcp_config(
+            config,
+            verified_keys,
+            logger,
+            label,
+            use_rich=True,
+            fail_on_write_error=fail_on_write_error,
+            delete_emptied=True,
+        )
+    return True
+
+
 class MCPIntegrator:
     """MCP lifecycle orchestrator  -- dependency resolution, installation, and cleanup.
 
@@ -1151,6 +1196,18 @@ class MCPIntegrator:
                 use_rich=True,
                 fail_on_write_error=fail_on_write_error,
             )
+
+        if not _clean_registry_mcp_json_configs(
+            target_runtimes,
+            project_root_path,
+            clean_user_scope,
+            stale_names,
+            stored_configs,
+            native_hashes,
+            logger,
+            fail_on_write_error=fail_on_write_error,
+        ):
+            return
 
         # Clean JetBrains Copilot user-scope mcp.json
         if "intellij" in target_runtimes:

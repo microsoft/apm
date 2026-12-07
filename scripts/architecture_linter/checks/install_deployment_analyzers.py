@@ -152,6 +152,10 @@ from scripts.architecture_linter.checks.install_manifest_snapshot import (
     GUARD_MANIFEST_SNAPSHOT,
     check_manifest_snapshot,
 )
+from scripts.architecture_linter.checks.install_manifest_text_read import (
+    GUARD_MANIFEST_TEXT_READ,
+    check_manifest_text_read,
+)
 from scripts.architecture_linter.checks.install_orphan_removal import (
     GUARD_ORPHAN_SELECTION,
     check_orphan_selection,
@@ -510,6 +514,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_MANIFEST_SNAPSHOT,
         "Acquired-manifest metadata and version authority route through their snapshot owners.",
         check_manifest_snapshot,
+    ),
+    _rule(
+        GUARD_MANIFEST_TEXT_READ,
+        "Package manifests are read only through the sealed manifest readers.",
+        check_manifest_text_read,
     ),
     _rule(
         _GUARD_DRY_RUN_PLAN,

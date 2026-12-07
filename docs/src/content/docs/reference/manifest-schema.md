@@ -188,7 +188,7 @@ trigger the warning. The suggested replacement deploys the same files and MCP co
 | `agy` | `targets: [antigravity]` |
 | `all` | the explicit list `apm install` expands it to (the warning prints it, e.g. `targets: [claude, codex, copilot, cursor, gemini, grok-build, kiro, opencode, windsurf]`); remove the ones you do not use. Not `targets: [all]`, which means omitted (auto-detect) |
 | empty | delete the key |
-| `all` in `~/.apm/apm.yml`, `intellij`, `copilot-app` | no list deploys identically; write a `targets:` list of the targets you use. Pass MCP-only or experimental targets with `--target <name>` to `apm install` |
+| `all` in `~/.apm/apm.yml`, `intellij`, an experimental target whose flag is disabled (such as `copilot-app`) | no list deploys identically; write a `targets:` list of the targets you use. Pass MCP-only targets with `--target <name>` to `apm install`, and enable an experimental target before listing it |
 :::
 
 **Deprecated: `all`.** Manifests published before the canonical target catalog could declare `all`, meaning "no restriction". The value is deprecated: parsers treat a field containing `all` as if the field were omitted (auto-detect / `--target` decide; any sibling targets listed alongside `all` are ignored, though they are still validated) and emit a deprecation warning once per run. Remove the field to keep this behavior permanently; `all` will become a hard parse error in a future release.
@@ -220,9 +220,17 @@ The deprecated `target:` key still works. `vscode` is a deprecated alias of `cop
 form: it selects exactly what `copilot` selects, including the project MCP file (root `.mcp.json`),
 is recorded as `copilot` in `apm.lock.yaml`, and prints one warning per run
 (`` apm.yml: replace `vscode` with `copilot` ``). `agents` remains a CLI-only alias.
-MCP-only and experimental `--target` values such as `intellij` and
-`copilot-app` are not manifest targets: `apm install` rejects them in
-`apm.yml` before writing any file.
+MCP-only `--target` values such as `intellij` are not manifest targets:
+`apm install` rejects them in `apm.yml` before writing any file. An
+experimental target (such as `openclaw`, `grok-cloud` or `copilot-cowork`) is
+accepted in `apm.yml` only while its flag is enabled
+(`apm experimental enable <name>`), exactly as `--target` accepts it; while the
+flag is disabled, every command that reads the manifest rejects it as an
+unknown target. With its flag enabled, an experimental target not listed in
+`targets:` is reconciled like a stable one: files an earlier
+`apm install --target <name>` deployed for it are removed by the next plain
+`apm install`. While its flag is disabled, those files and lockfile entries
+are kept.
 
 | Value | Effect |
 |---|---|

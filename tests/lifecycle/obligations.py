@@ -21,10 +21,14 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from tests.lifecycle import receipts
+
+if TYPE_CHECKING:
+    from tests.lifecycle.harness_ratchet import Ratchet
 
 QUALITY_DIR = Path(__file__).parents[1] / "quality"
 OBLIGATIONS_PATH = QUALITY_DIR / "promise_obligations.json"
@@ -168,6 +172,7 @@ def _meets(earned: object, required: str) -> bool:
 def load_generated(
     path: Path = GENERATED_PATH,
     lifecycle_path: Path = LIFECYCLE_PATH,
+    harness: Ratchet | None = None,
 ) -> tuple[dict[str, Obligation], dict[str, str], dict[str, str], dict[str, str]]:
     """The generated universe, its required witnesses, baseline lanes and known-failing cells.
 
@@ -176,6 +181,7 @@ def load_generated(
     neither required nor known failing, mapped to the lane that owns it. The
     lifecycle interaction space (*lifecycle_path*, written by
     ``python -m tests.lifecycle.generator``) states each id's status itself.
+    *harness* is the harness ratchet to merge (default: the committed one).
     """
     from tests.lifecycle.obligation_space import generated_obligations
 
@@ -183,10 +189,13 @@ def load_generated(
     universe = {key: Obligation(key, strength=strength) for key, (strength, _) in rows.items()}
     data = json.loads(path.read_text(encoding="ascii")) if path.is_file() else {}
     required = dict(data.get("required", {}))
-    from tests.lifecycle.harness_ratchet import load_ratchet
+    if harness is None:
+        from tests.lifecycle.harness_ratchet import load_ratchet
 
-    required.update(load_ratchet().required)
+        harness = load_ratchet()
+    required.update(harness.required)
     known = dict(data.get("known_failing", {}))
+    known.update(harness.known_failing)
     baseline = {
         key: lane for key, (_, lane) in rows.items() if key not in required and key not in known
     }
@@ -282,7 +291,11 @@ class ReceiptWitnessPlugin:
     def pytest_runtest_makereport(self, item: pytest.Item, call: pytest.CallInfo):
         outcome = yield
         report = outcome.get_result()
-        if report.skipped and call.when in ("setup", "call") and not self._ledgered(item, report):
+        if (
+            report.skipped
+            and call.when in ("setup", "call")
+            and not (_marked_outcome(call) and self._ledgered(item, report))
+        ):
             failure = skipped_witness_failure(
                 self._catalog, item.nodeid, _skip_reason(report), self._no_skip
             )
@@ -345,6 +358,18 @@ def _known_failure_tracking(item: pytest.Item, report: pytest.TestReport) -> str
         return None
     # KnownFailure.label is "<tracking> <reason>" (tests/lifecycle/known.py).
     return str(mark.kwargs.get("reason", "")).split(" ", 1)[0] or None
+
+
+def _marked_outcome(call: pytest.CallInfo) -> bool:
+    """False when the test body called ``pytest.xfail()`` or ``pytest.skip()`` itself.
+
+    Only the strict mark's expected failure may stand in for a receipt; an
+    imperative xfail with text matching the mark would otherwise pass unproven.
+    """
+    excinfo = call.excinfo
+    return excinfo is None or not excinfo.errisinstance(
+        (pytest.xfail.Exception, pytest.skip.Exception)
+    )
 
 
 def _skip_reason(report: pytest.TestReport) -> str:

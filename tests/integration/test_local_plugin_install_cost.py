@@ -39,6 +39,9 @@ pytestmark = [
 
 _SHAPES = ("plain", "linked", "read-only")
 _TARGET = ("--target", "opencode")
+# The install hint lists apm_modules and its _local owner level only: every package
+# root reads its record, and the staging tree is not entered (#5838 slice 3d).
+HINT_LISTED_DIRS = 2
 
 
 def _skill_files(plugin: Path) -> dict[str, bytes]:
@@ -75,7 +78,8 @@ def _make_writable(root: Path) -> None:
 
 @pytest.fixture(scope="module")
 def plugin_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
-    work = Path(tempfile.mkdtemp(prefix="apm-perf-"))
+    # Link-free root: macOS /tmp is a link that defeats resolve_path's proofs.
+    work = Path(os.path.realpath(tempfile.mkdtemp(prefix="apm-perf-")))
     try:
         yield {shape: _run(work / shape, list(apm_engine_command), shape) for shape in _SHAPES}
     finally:
@@ -153,6 +157,41 @@ def test_each_new_local_plugin_is_normalized_once(shape: str, plugin_runs) -> No
     assert calls.get("copytree") == 14, calls
 
 
+def test_link_resolver_inits_only_for_primitives_with_files(plugin_runs) -> None:
+    """#5838 slice 2a: skills-only plugins build no agent, prompt or instruction resolver."""
+    result, counts, *_ = plugin_runs["plain"]
+    repass, repass_counts = plugin_runs["plain"][-1]
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    assert repass.returncode == 0, repass.stdout[-3000:] + repass.stderr[-3000:]
+    # One resolver per plugin, for its skills; main builds 44 and 71, once per
+    # gated integrator in the commit gate's dry run and again in the real run.
+    for calls, plugins in ((counts["calls"], 14), (repass_counts["calls"], 23)):
+        assert calls.get("discover_primitives") == plugins, calls
+        assert calls.get("planned_skill_files") == plugins, calls
+
+
+def test_user_scope_link_walk_reads_home_once_per_write(plugin_runs) -> None:
+    """#5838 slice 4a: the -g write walk reads HOME once per write, not per component and root."""
+    result, counts, *_ = plugin_runs["plain"]
+    repass, repass_counts = plugin_runs["plain"][-1]
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    assert repass.returncode == 0, repass.stdout[-3000:] + repass.stderr[-3000:]
+    # Main reads HOME 42,056 times here (once per component per harness root per write).
+    assert counts["calls"].get("path_home", 0) < 1000, counts["calls"]
+    assert repass_counts["calls"].get("path_home", 0) < 1000, repass_counts["calls"]
+
+
+def test_the_install_hint_walks_no_recorded_package(plugin_runs) -> None:
+    """#5838 slice 3d: finalize reads per-package instruction records, never walks apm_modules."""
+    result, counts, *_ = plugin_runs["plain"]
+    repass, repass_counts = plugin_runs["plain"][-1]
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    assert repass.returncode == 0, repass.stdout[-3000:] + repass.stderr[-3000:]
+    for calls in (counts["calls"], repass_counts["calls"]):
+        assert calls.get("_parsed_instructions", 0) == 0, calls
+        assert calls.get("_hint_listing", 0) == HINT_LISTED_DIRS, calls
+
+
 @pytest.mark.parametrize("shape", _SHAPES)
 def test_reused_image_deploys_and_records_the_full_path_outcome(shape: str, plugin_runs) -> None:
     """Deployed bytes, receipts and lock rows are what the copy-and-validate path produced."""
@@ -178,12 +217,13 @@ def test_reused_image_deploys_and_records_the_full_path_outcome(shape: str, plug
 
 
 @pytest.mark.parametrize("shape", _SHAPES)
-def test_re_passing_every_local_plugin_normalizes_each_once(shape: str, plugin_runs) -> None:
-    """#5838: re-passing all 23 plugins normalizes 23 times, not 46."""
+def test_re_passing_every_local_plugin_normalizes_none(shape: str, plugin_runs) -> None:
+    """#5838: re-passing 23 unchanged plugins reuses every image that proves itself
+    (main: 46 normalizations; slice 1: 23; slice 8: none)."""
     repass, counts = plugin_runs[shape][-1]
     assert repass.returncode == 0, repass.stdout[-3000:] + repass.stderr[-3000:]
-    assert counts["calls"].get("normalize_plugin_directory") == 23, counts["calls"]
-    assert counts["calls"].get("copytree") == 23, counts["calls"]
+    assert counts["calls"].get("normalize_plugin_directory", 0) == 0, counts["calls"]
+    assert counts["calls"].get("copytree", 0) == 0, counts["calls"]
 
 
 def test_a_plugin_that_fails_validation_is_neither_reused_nor_deployed(

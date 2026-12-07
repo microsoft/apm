@@ -71,7 +71,9 @@ pytestmark = [
 ]
 
 _TREE = "tree-10"
-_FIXED_ROOT = "/tmp"
+# Link-free: on macOS /tmp is a link to /private/tmp, which defeats resolve_path's
+# per-command proofs and doubles lstat (identical "/tmp" on Linux, where rows run).
+_FIXED_ROOT = os.path.realpath("/tmp")
 # A fixed placeholder token the offline mirror accepts; auth is tried first.
 _AUTH = {"GITHUB_APM_PAT": "ghp_" + "0" * 36, "APM_GITHUB_AUTH_FIRST": "1"}
 _MEASURE = os.environ.get("APM_PERF_COUNT_BUDGETS_MEASURE") == "1"
@@ -359,6 +361,73 @@ def test_the_hash_counters_see_hashlib_new_and_file_digest(tmp_path: Path) -> No
     assert result.returncode == 0, result.stderr
     assert counts["fs"]["hash_objects"] == 2, counts["fs"]
     assert counts["fs"]["hashed_bytes"] == 3 + 1000, counts["fs"]
+
+
+def test_the_fs_counters_skip_the_interpreters_bytecode_writes(tmp_path: Path) -> None:
+    """A cold import writes __pycache__ bytecode; the counters see the same files as warm."""
+    package = tmp_path / "fresh"
+    package.mkdir()
+    (package / "probe_module_5838.py").write_text("VALUE = 1\n", encoding="utf-8")
+    script = (
+        "import os, sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import probe_module_5838\n"
+        "with open(os.path.join(sys.argv[1], 'out.txt'), 'w', encoding='utf-8') as handle:\n"
+        "    handle.write('x')\n"
+        "list(os.scandir(sys.argv[1]))\n"
+    )
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONDONTWRITEBYTECODE"}
+    runs = []
+    for name in ("cold", "warm"):
+        result, counts = run_counted(
+            [sys.executable, "-c", script, str(package)],
+            cwd=tmp_path,
+            env=env,
+            log=tmp_path / f"{name}.jsonl",
+        )
+        assert result.returncode == 0, result.stderr
+        runs.append(counts["fs"])
+        if name == "cold":
+            assert list((package / "__pycache__").glob("probe_module_5838.*.pyc"))
+
+    assert runs[0] == runs[1], runs
+    assert runs[0]["scandir_calls"] >= 1, runs
+
+
+def test_the_fs_counters_still_count_program_writes_into_bytecode_paths(tmp_path: Path) -> None:
+    """The filter keys on the import system as caller, not on the path written."""
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "writes_on_import_5838.py").write_text(
+        "import sys\n"
+        "with open(sys.argv[2], 'w', encoding='utf-8') as handle:\n"
+        "    handle.write('import-time')\n",
+        encoding="utf-8",
+    )
+    cache = tmp_path / "skill" / "__pycache__"
+    cache.mkdir(parents=True)
+    script = (
+        "import sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import writes_on_import_5838\n"
+        "with open(sys.argv[3], 'wb') as handle:\n"
+        "    handle.write(b'not bytecode')\n"
+    )
+    argv = [str(package), str(tmp_path / "import-time.txt"), str(cache / "run.cpython-312.pyc")]
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONDONTWRITEBYTECODE"}
+    counted = []
+    for name in ("bare", "with-program-writes"):
+        command = (
+            [sys.executable, "-c", "pass"]
+            if name == "bare"
+            else [sys.executable, "-c", script, *argv]
+        )
+        result, counts = run_counted(command, cwd=tmp_path, env=env, log=tmp_path / f"{name}.jsonl")
+        assert result.returncode == 0, result.stderr
+        counted.append(counts["fs"].get("files_written", 0))
+
+    # The import-time write and the write into a __pycache__ path both count.
+    assert counted[1] - counted[0] == 2, counted
 
 
 def test_cold_install_fetches_while_noop_fetches_nothing(journey_runs) -> None:
