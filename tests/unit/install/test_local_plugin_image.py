@@ -1242,3 +1242,47 @@ def test_a_case_variant_added_after_the_seal_is_refused_where_names_fold(
         sealed_files.seal_image(tmp_path / "image", {}, {"skills/s0/a.md": "0" * 64}, owner="p")
         with pytest.raises(sealed_files.SealedImageChangedError, match=r"\.md\)"):
             _require_sealed_members(skill, [skill / "A.md", skill / "a.md"])
+
+
+def test_a_seal_made_for_one_dependency_never_answers_for_another(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """QL S2: the seal token is bound to (root, dependency key); another key walks."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.utils import sealed_files
+
+    with invocation_scope():
+        ctx, source, image, walks = _sealed_this_command(tmp_path, monkeypatch)
+        assert sealed_files.seal_of(image, "probe") is not None
+        assert sealed_files.seal_of(image, "other") is None
+        ctx.resolved_local_plugins["other"] = ctx.resolved_local_plugins.pop("probe")
+        _validate(ctx, {"other": SimpleNamespace(package=SimpleNamespace(package_path=image))})
+        reuse_resolved_local_plugin(ctx, "other", image, source)
+    assert "package_payload_paths" in walks
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file links")
+def test_preflight_never_counts_a_linked_deployment_of_a_sealed_member_as_deployed(
+    tmp_path: Path,
+) -> None:
+    """QL S3: a deployed file swapped for a link to identical bytes outside is not deployed."""
+    import hashlib
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration.skill_preflight import _matches_deployed_file
+    from apm_cli.utils import sealed_files
+
+    image = tmp_path / "image"
+    member = image / "skills" / "s0" / "run.sh"
+    member.parent.mkdir(parents=True)
+    member.write_bytes(b"echo ok\n")
+    outside = tmp_path / "outside" / "run.sh"
+    outside.parent.mkdir()
+    outside.write_bytes(b"echo ok\n")
+    target = tmp_path / "deployed" / "run.sh"
+    target.parent.mkdir()
+    target.symlink_to(outside)
+    digest = hashlib.sha256(b"echo ok\n").hexdigest()
+    with invocation_scope():
+        sealed_files.seal_image(image, {}, {"skills/s0/run.sh": digest}, owner="probe")
+        assert _matches_deployed_file(None, member, target, image) is False
