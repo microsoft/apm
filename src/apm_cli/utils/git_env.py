@@ -31,6 +31,7 @@ from urllib.parse import SplitResult, urlsplit, urlunsplit
 from apm_cli.utils import executable_exclusion as _exclusion
 from apm_cli.utils import git_config_once as _config_once
 from apm_cli.utils.git_credential_origin import git_remote_refs as git_remote_refs
+from apm_cli.utils.git_lfs import git_lfs_pin_args, git_lfs_pin_entries
 from apm_cli.utils.path_security import filesystem_containment
 from apm_cli.utils.subprocess_env import external_process_env
 
@@ -46,9 +47,7 @@ from .git_env_support import (
     _is_scope_sensitive_network_config,
     _run_git_config,
     _url_origin,
-    git_lfs_pin_args,
     git_long_paths_args,  # noqa: F401
-    git_no_templates_args,
     remove_no_answer_askpass,
     without_askpass_noise,
     write_no_answer_askpass,
@@ -709,6 +708,11 @@ def git_no_hooks_args() -> tuple[str, str]:
     return "-c", "core.hooksPath=/dev/null"
 
 
+def git_no_templates_args() -> tuple[str]:
+    """Return the canonical clone fence against template-provided config."""
+    return ("--template=",)
+
+
 _SYMLINK_PIN_KEY = "core.symlinks"
 _SYMLINK_PIN_VALUE = "false"
 
@@ -1352,7 +1356,7 @@ def _materialize_git_config_snapshot(
 
     scope = _http_config_scope(auth_fence.remote_url) if auth_fence is not None else None
     header_key = f"http.{scope}.extraheader" if scope is not None else None
-    pinned = (git_symlink_pin_entry(), *git_line_ending_pin_entries())
+    pinned = (git_symlink_pin_entry(), *git_line_ending_pin_entries()) + git_lfs_pin_entries()  # noqa: RUF005
     pinned_keys = {key for key, _value in pinned}
     retained: list[tuple[str, str]] = []
     for entry in snapshot.entries:
@@ -1867,7 +1871,6 @@ def clone_git_worktree(
         get_git_executable(),
         *git_no_hooks_args(),
         *git_line_ending_pin_args(),
-        *git_lfs_pin_args(),
         "clone",
         *git_no_templates_args(),
     ]

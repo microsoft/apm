@@ -25,11 +25,6 @@ _POINTER_RE = re.compile(
     rb"oid sha256:(?P<oid>[0-9a-f]{64})\n"
     rb"size (?P<size>0|[1-9][0-9]{0,18})\n\Z"
 )
-_FIX_HINT = (
-    "Install Git LFS (https://git-lfs.com), run 'git lfs install', confirm access "
-    "to the repository's LFS storage, then run 'apm install' again."
-)
-
 _reported: set[tuple[str, str]] = set()
 _reported_lock = threading.Lock()
 
@@ -57,7 +52,8 @@ def find_lfs_pointers(package_dir: Path) -> tuple[LfsPointer, ...]:
     """Every regular file in *package_dir* that holds an LFS pointer, sorted."""
     found: list[LfsPointer] = []
     for path in package_dir.rglob("*"):
-        if ".git" in path.relative_to(package_dir).parts:
+        relative = portable_relpath(path, package_dir)
+        if ".git" in relative.split("/"):
             continue
         if path.is_symlink() or not path.is_file():
             continue
@@ -68,28 +64,28 @@ def find_lfs_pointers(package_dir: Path) -> tuple[LfsPointer, ...]:
         except OSError:
             continue
         if parsed is not None:
-            found.append(LfsPointer(portable_relpath(path, package_dir), *parsed))
+            found.append(LfsPointer(relative, *parsed))
     return tuple(sorted(found, key=lambda pointer: pointer.path))
 
 
-def report_lfs_pointers(
-    package_dir: Path, package: str, install_logger: Any = None
-) -> tuple[LfsPointer, ...]:
-    """Warn once per pointer file left in *package_dir*; return the pointers."""
-    pointers = find_lfs_pointers(package_dir)
-    for pointer in pointers:
+def report_lfs_pointers(package_dir: Path, dep_ref: Any, downloader: Any = None) -> None:
+    """Warn once per LFS pointer file left in *package_dir*, with the fix."""
+    from apm_cli.core.remediation import LFS_POINTER_NOT_FETCHED
+
+    package = dep_ref.get_unique_key()
+    install_logger = getattr(downloader, "install_logger", None)
+    for pointer in find_lfs_pointers(package_dir):
         with _reported_lock:
             if (package, pointer.path) in _reported:
                 continue
             _reported.add((package, pointer.path))
         message = (
-            f"{pointer.path} is a Git LFS pointer, not the file content: "
-            "install Git LFS, run 'git lfs install', then 'apm install' again"
+            f"{pointer.path} is a Git LFS pointer, not the file content. "
+            f"{LFS_POINTER_NOT_FETCHED.sentence()}"
         )
         if install_logger is not None:
-            install_logger.diagnostics.warn(message, package=package, detail=_FIX_HINT)
+            install_logger.diagnostics.warn(message, package=package)
         else:
             from apm_cli.utils.console import _rich_warning
 
-            _rich_warning(f"{package}: {message}. {_FIX_HINT}", symbol="warning")
-    return pointers
+            _rich_warning(f"{package}: {message}", symbol="warning")

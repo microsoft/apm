@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.core.remediation import LFS_POINTER_NOT_FETCHED
 from apm_cli.core.tls_trust import configure_process_tls_trust
 from tests.integration.test_marketplace_generic_https_credential_lifecycle import (
     _configure_git_https_fixture,
@@ -158,5 +159,5 @@ def test_marketplace_plugin_with_lfs_files_installs_and_reports_pointers(
     assert installed, "the skill asset must be installed"
     output = install.stdout + install.stderr
     assert output.count("assets/template.pptx is a Git LFS pointer") == 1, output
-    assert "run 'git lfs install', then 'apm install' again" in output
+    assert LFS_POINTER_NOT_FETCHED.sentence() in output
     output.encode("ascii")
