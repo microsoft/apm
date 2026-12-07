@@ -249,7 +249,24 @@ class GeminiClientAdapter(CopilotClientAdapter):
 
         if registry_name == "npm":
             config["command"] = runtime_hint or "npx"
-            config["args"] = ["-y", package_name] + processed_rt + processed_pkg  # noqa: RUF005
+            # The shared owner adds the package once, even when the runtime
+            # arguments already name it, bare or version-pinned (#5881).
+            config["args"] = self._build_non_container_launcher_argv(
+                package_name,
+                self._parse_non_container_argument_groups(
+                    runtime_arguments,
+                    resolved_env=resolved_env,
+                    runtime_vars=runtime_vars,
+                    package_name=package_name,
+                ),
+                self._parse_non_container_argument_groups(
+                    package_arguments,
+                    resolved_env=resolved_env,
+                    runtime_vars=runtime_vars,
+                    package_name=package_name,
+                ),
+                launcher_prefix=("-y",),
+            )
         elif registry_name == "docker":
             config["command"] = "docker"
             runtime_args = self._ensure_docker_run_args(processed_rt)
