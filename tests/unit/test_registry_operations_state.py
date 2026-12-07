@@ -15,6 +15,7 @@ Covers:
     click fallback, existing env vars, token vars, ADO/copilot tokens
 """
 
+import os
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -406,6 +407,85 @@ class TestCollectRuntimeVariables:
         result = ops.collect_runtime_variables(["server-a"], server_info_cache=cache)
         assert result == {}
 
+    def test_project_scope_never_reads_a_secret_runtime_variable(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """At project scope a secret variable is not prompted, read or token-filled;
+        a non-secret one takes its declared default without reading the environment."""
+        ops = _make_ops()
+        variables = {
+            "api_key": {"isRequired": True, "isSecret": True},
+            "region": {"isRequired": True, "default": "eu-declared"},
+        }
+        cache = {
+            "server-a": {
+                "packages": [{"package_arguments": [{"variables": variables}]}],
+            }
+        }
+        monkeypatch.setenv("api_key", "env-secret-sentinel")
+        monkeypatch.setenv("region", "env-region-sentinel")
+        monkeypatch.setenv("CI", "1")
+        reads: list[str] = []
+        real_getenv = os.getenv
+
+        def counting_getenv(name, default=None):
+            reads.append(name)
+            return real_getenv(name, default)
+
+        monkeypatch.setattr(os, "getenv", counting_getenv)
+        with patch("rich.prompt.Prompt.ask", side_effect=AssertionError("prompted")):
+            result = ops.collect_runtime_variables(
+                ["server-a"], server_info_cache=cache, project_scope=True
+            )
+
+        assert result == {"region": "eu-declared"}
+        assert "api_key" not in reads and "region" not in reads
+
+    @pytest.mark.parametrize("order", [("public", "secret"), ("secret", "public")])
+    def test_a_shared_name_marked_secret_elsewhere_never_reads_the_environment(
+        self, monkeypatch: pytest.MonkeyPatch, order: tuple[str, str]
+    ) -> None:
+        """One server's secret declaration cannot pull an env value into another's file."""
+        ops = _make_ops()
+        declarations = {
+            "public": {"isRequired": True, "default": "declared"},
+            "secret": {"isRequired": True, "isSecret": True},
+        }
+        cache = {
+            name: {
+                "packages": [
+                    {"package_arguments": [{"variables": {"api_key": declarations[name]}}]}
+                ]
+            }
+            for name in order
+        }
+        monkeypatch.setenv("api_key", "env-secret-sentinel")
+        monkeypatch.setenv("CI", "1")
+        with patch("rich.prompt.Prompt.ask", side_effect=AssertionError("prompted")):
+            result = ops.collect_runtime_variables(
+                list(order), server_info_cache=cache, project_scope=True
+            )
+
+        assert result == {"api_key": "declared"}
+
+    def test_a_project_prompt_names_the_file_that_stores_the_answer(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """On a terminal a project variable is asked for, saying where it is saved."""
+        ops = _make_ops()
+        cache = {"server-a": {"packages": [{"package_arguments": [{"variables": {"region": {}}}]}]}}
+        monkeypatch.setenv("region", "env-region-sentinel")
+        for name in ("APM_E2E_TESTS", "CI", "GITHUB_ACTIONS", "TRAVIS", "JENKINS_URL", "BUILDKITE"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+        with patch("rich.prompt.Prompt.ask", return_value="typed") as ask:
+            result = ops.collect_runtime_variables(
+                ["server-a"], server_info_cache=cache, project_scope=True, saved_in=".mcp.json"
+            )
+
+        assert result == {"region": "typed"}
+        assert ask.call_args.args[0] == "  region [saved in .mcp.json]"
+
     def test_preserves_variable_default_and_secret_metadata(self) -> None:
         ops = _make_ops()
         cache = {
@@ -442,6 +522,9 @@ class TestCollectRuntimeVariables:
                     "required": True,
                     "value": "registry-default",
                     "secret": True,
+                    "declared_only": False,
+                    "saved_in": "",
+                    "server": "server-a",
                 }
             },
             prompt_defaults=True,
