@@ -46,7 +46,9 @@ from .git_env_support import (
     _is_scope_sensitive_network_config,
     _run_git_config,
     _url_origin,
+    git_lfs_pin_args,
     git_long_paths_args,  # noqa: F401
+    git_no_templates_args,
     remove_no_answer_askpass,
     without_askpass_noise,
     write_no_answer_askpass,
@@ -705,11 +707,6 @@ def clear_git_auth_env(
 def git_no_hooks_args() -> tuple[str, str]:
     """Return the canonical per-command fence against repository Git hooks."""
     return "-c", "core.hooksPath=/dev/null"
-
-
-def git_no_templates_args() -> tuple[str]:
-    """Return the canonical clone fence against template-provided config."""
-    return ("--template=",)
 
 
 _SYMLINK_PIN_KEY = "core.symlinks"
@@ -1870,6 +1867,7 @@ def clone_git_worktree(
         get_git_executable(),
         *git_no_hooks_args(),
         *git_line_ending_pin_args(),
+        *git_lfs_pin_args(),
         "clone",
         *git_no_templates_args(),
     ]
@@ -1951,6 +1949,7 @@ def checkout_git_worktree(
             *git_no_hooks_args(),
             *git_symlink_pin_args(),
             *git_line_ending_pin_args(),
+            *git_lfs_pin_args(),
             "-C",
             str(worktree),
             "checkout",

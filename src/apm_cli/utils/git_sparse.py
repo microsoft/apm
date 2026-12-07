@@ -19,7 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 
-from .git_env import git_line_ending_pin_args, run_git_text
+from .git_env import git_lfs_pin_args, git_line_ending_pin_args, run_git_text
 from .path_security import (
     PathTraversalError,
     ensure_path_within,
@@ -368,7 +368,11 @@ class _CheckoutBytes:
         # Checkout conversion needs the same line-ending pins as the checkout
         # itself; callers that pass no pins would otherwise inherit the host
         # ``core.eol`` (#3270).
-        self._extra_git_args = [*(extra_git_args or []), *git_line_ending_pin_args()]
+        self._extra_git_args = [
+            *(extra_git_args or []),
+            *git_line_ending_pin_args(),
+            *git_lfs_pin_args(),
+        ]
         self._cache: dict[str, bytes] = {}
 
     def __call__(self, source: str) -> bytes:
