@@ -22,6 +22,7 @@ def _render(
     *,
     runtime_vars: dict[str, object] | None = None,
     env_overrides: dict[str, object] | None = None,
+    user_scope: bool = False,
 ) -> tuple[dict[str, object], list[dict[str, object]]]:
     """Render one package through a concrete adapter with registry I/O mocked."""
     server = {
@@ -46,7 +47,7 @@ def _render(
         patch("apm_cli.adapters.client.copilot.SimpleRegistryClient"),
         patch("apm_cli.adapters.client.copilot.RegistryIntegration"),
     ):
-        adapter = CopilotClientAdapter(project_root=tmp_path)
+        adapter = CopilotClientAdapter(project_root=tmp_path, user_scope=user_scope)
     return (
         adapter._format_server_config(
             server,
@@ -351,7 +352,7 @@ def test_vscode_argument_secret_uses_existing_input_contract(tmp_path: Path) -> 
 
 
 def test_copilot_argument_secret_uses_runtime_placeholder(tmp_path: Path) -> None:
-    """Copilot-family configs retain runtime secret substitution."""
+    """At user scope Copilot keeps a secret argument as a runtime reference."""
     package = {
         "name": "mcp-server-secret",
         "registry_name": "pypi",
@@ -376,6 +377,7 @@ def test_copilot_argument_secret_uses_runtime_placeholder(tmp_path: Path) -> Non
         package,
         tmp_path,
         runtime_vars={"MCP_TEST_SECRET": "must-not-be-written"},
+        user_scope=True,
     )
 
     assert config["args"] == ["mcp-server-secret", "${MCP_TEST_SECRET}"]

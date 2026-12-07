@@ -340,7 +340,9 @@ def _runtime_variables(package: Mapping[str, Any]) -> Iterator[tuple[str, Mappin
     for field_name in ("runtime_arguments", "package_arguments"):
         for argument in package.get(field_name) or []:
             variables = argument.get("variables") if isinstance(argument, Mapping) else None
-            for name, metadata in (variables or {}).items():
+            if not isinstance(variables, Mapping):
+                continue
+            for name, metadata in variables.items():
                 if isinstance(metadata, Mapping):
                     yield str(name), metadata
 
