@@ -13,7 +13,7 @@ Exit-code contract (consumed by the ``apm audit --ci`` command):
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Sequence, cast  # noqa: UP035
 
@@ -35,8 +35,15 @@ if TYPE_CHECKING:
     from ..integration.mcp_config_view import CurrentMcpConfigView
     from ..integration.targets import TargetProfile
     from ..models.apm_package import APMPackage
-    from ..models.dependency.reference import DependencyReference
     from ..security.trust import McpAdmission
+from .ci_checks_support import (
+    DeployedHashDrift,
+    _audit_trust_provider,
+    _missing_recorded_skill_subset_paths,
+    _PolicyRouteBlocks,
+    _without_pre037_renders,
+    resolve_claim_targets,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -46,10 +53,19 @@ _logger = logging.getLogger(__name__)
 
 def _read_audited_lock(lockfile_path: Path) -> tuple[Any, CheckResult | None]:
     """Read the audited lockfile; a version this APM cannot read is a failed check."""
+    from ..core.deployment_ledger import DeploymentLedgerCodec
+    from ..core.deployment_state import MalformedBundleHashError
     from ..deps.lockfile import LockFile, UnsupportedLockfileVersionError
 
     try:
-        return LockFile.read(lockfile_path), None
+        lock = LockFile.read(lockfile_path)
+        if lock is not None:
+            DeploymentLedgerCodec.local_bundle_paths(lock)  # R140: corrupt bundle hash
+        return lock, None
+    except MalformedBundleHashError as exc:
+        return None, CheckResult(
+            name="lockfile-exists", passed=False, message=exc.at(lockfile_path)
+        )
     except UnsupportedLockfileVersionError as exc:
         # A lockfile from a newer APM fails the gate and names both remedies (#4233).
         return None, CheckResult(
@@ -57,6 +73,18 @@ def _read_audited_lock(lockfile_path: Path) -> tuple[Any, CheckResult | None]:
             passed=False,
             message=str(exc),
             remediations=getattr(exc, "remediations", ()),
+        )
+    except ValueError as exc:
+        # Any other record the ledger refuses (a lost content_hash beside a legacy
+        # hash) is a named, failed check, never a raw exception (#5653 G9).
+        from ..core.remediation import LOCKFILE_UNREADABLE
+
+        remedy = LOCKFILE_UNREADABLE.bind(lockfile=lockfile_path.name)
+        return None, CheckResult(
+            name="lockfile-exists",
+            passed=False,
+            message=f"{lockfile_path.name} has an invalid deployment record: {exc}",
+            remediations=(remedy,),
         )
 
 
@@ -295,7 +323,9 @@ def find_missing_deployed_files(
             if (
                 abs_path is None
                 or not abs_path.exists()
-                or (Path(rel_path).is_absolute() and abs_path.is_symlink())
+                # The recorded path itself, not its resolution: a -g audit follows
+                # the user's links, but a deployed file replaced by one is not present.
+                or (Path(rel_path).is_absolute() and Path(rel_path.rstrip("/")).is_symlink())
             ):
                 missing.append(rel_path)
     if not missing:
@@ -481,6 +511,7 @@ def _check_no_orphans(
     decision = decide_orphan_removal(
         operation=OrphanOperation.AUDIT,
         roots=(),
+        retired_roots=(),
         candidate_universe=lock,
         installed_paths=None,
         resolved_keys=None,
@@ -639,40 +670,6 @@ def _pairing_summary(pairing) -> str:
         f"{', '.join(p.skills) if p.skills else 'all skills'}"
         for p in pairing.pairings
     )
-
-
-def _missing_recorded_skill_subset_paths(
-    modules_root: Path,
-    dep_ref: DependencyReference,
-    package_type: str | None,
-    subset: list[str],
-) -> tuple[str, ...]:
-    """Return recorded skill subset paths absent from the materialized package."""
-    if not subset:
-        return ()
-
-    from types import SimpleNamespace
-
-    from ..install.outcome import missing_requested_components
-    from ..integration.skill_integrator import SkillIntegrator
-    from ..models.dependency.subsets import skill_subset_selects_all
-    from ..models.validation import PackageType
-
-    try:
-        resolved_package_type = PackageType(package_type) if package_type else None
-        package_info = SimpleNamespace(
-            install_path=dep_ref.get_install_path(modules_root),
-            package_type=resolved_package_type,
-        )
-        available = SkillIntegrator.available_skill_names(package_info)
-    except (OSError, RuntimeError, ValueError):
-        available = frozenset()
-    if available is None:
-        available = frozenset()
-    if skill_subset_selects_all(subset):
-        # ``skills: ["*"]`` needs only one skill to be present.
-        return () if available else tuple(subset)
-    return missing_requested_components(requested=subset, available=available)
 
 
 def audit_mcp_view(
@@ -957,16 +954,6 @@ def _kept_mcp_entries(
     return (check,)
 
 
-@dataclass(frozen=True)
-class DeployedHashDrift:
-    """One deployed file whose on-disk bytes differ from its locked hash envelope."""
-
-    owner: str
-    path: str
-    expected: str
-    actual: str
-
-
 def resolve_audit_scope(
     project_root: Path, lock: LockFile | None
 ) -> tuple[Path, bool, Sequence[TargetProfile]]:
@@ -983,6 +970,20 @@ def resolve_audit_scope(
         lockfile=lock if lock is not None else LockFile(),
     )
     return deployment_root, user_scope, targets
+
+
+def resolve_claim_scope(
+    project_root: Path, lock: LockFile
+) -> tuple[Path, bool, list[TargetProfile]]:
+    """:func:`resolve_audit_scope` with targets that resolve every recorded claim (#5312).
+
+    The one call the frozen install checks share with audit.
+    """
+    deploy_root, user_scope, targets = resolve_audit_scope(project_root, lock)
+    claim_targets = resolve_claim_targets(
+        project_root, lock, user_scope=user_scope, targets=targets
+    )
+    return deploy_root, user_scope, claim_targets
 
 
 def verify_deployed_file_hashes(
@@ -1076,15 +1077,15 @@ def verify_deployed_file_hashes(
     return hash_mismatches, unresolved_hash_paths
 
 
-def _local_content_drift(project_root: Path, lock: LockFile) -> list[str]:
-    """Name local dependencies whose content differs from the lock, as frozen does."""
-    from ..core.scope import manifest_file
+def _local_content_drift(project_root: Path, lock: LockFile, user_scope: bool) -> list[str]:
+    """Name the audited scope's local dependencies whose content differs from the lock (#5658)."""
+    from ..core.scope import scope_manifest_path
     from ..install.local_content_verdict import local_content_reasons
     from ..models.apm_package import APMPackage
     from ..models.dependency.replacement import project_manifest_dependencies
     from ..models.manifest_io import InvalidManifestError
 
-    path = manifest_file(project_root)
+    path = scope_manifest_path(project_root, user_scope=user_scope)  # never HOME's project
     if not path.is_file():
         return []
     try:
@@ -1165,7 +1166,7 @@ def _check_content_integrity(
         project_root, lock, targets
     )
     staged_drift = lock.staged_hash_drift(project_root)
-    local_drift = _local_content_drift(project_root, lock)
+    local_drift = _local_content_drift(project_root, lock, user_scope)
 
     if (
         not critical_files
@@ -1304,29 +1305,6 @@ def _check_includes_consent(
 #: skipped due to a cold cache.  ``audit.py`` imports this to detect the
 #: skip case without comparing against a raw string literal.
 DRIFT_SKIP_PREFIX = "drift skipped"
-
-
-def _without_pre037_renders(
-    findings: list[DriftFinding], lockfile: LockFile, deployment_root: Path
-) -> list[DriftFinding]:
-    """Drop rendering changes of files an APM before 0.37 deployed (#4398).
-
-    ``install --frozen`` adopts such a file as committed and a plain install
-    migrates it once, so audit agrees: it is not drift.
-    """
-    from ..core.legacy_lock_evidence import legacy_bytes_owned, legacy_lock_hashes
-
-    recorded = legacy_lock_hashes(lockfile)
-    if not recorded:
-        return findings
-    return [
-        finding
-        for finding in findings
-        if not (
-            finding.kind == "modified"
-            and legacy_bytes_owned(deployment_root / finding.path, recorded.get(finding.path))
-        )
-    ]
 
 
 def _check_drift(
@@ -1525,6 +1503,20 @@ def _check_drift(
 # -- Aggregate runner ----------------------------------------------
 
 
+def _bundle_hook_ownership_result(problems: Sequence[str]) -> CheckResult:
+    """Bundle hook entries APM can no longer attribute are named, never dropped (#5078)."""
+    return CheckResult(
+        name="local-bundle-hooks",
+        passed=False,
+        message=(
+            f"{len(problems)} local bundle hook ownership problem(s); restore each recorded "
+            "entry and ownership record first (uninstall refuses while an edited entry still "
+            "runs the bundle's script), and keep your own changes in a separate hook entry"
+        ),
+        details=list(problems),
+    )
+
+
 def _check_local_bundle_hooks(
     deployment_root: Path,
     lock: LockFile,
@@ -1538,8 +1530,17 @@ def _check_local_bundle_hooks(
     from ..core.deployment_ledger import DeploymentLedgerCodec
     from ..install.errors import PolicyViolationError
     from ..install.local_bundle_canvas import unadmitted_bundle_canvas
-    from ..install.local_bundle_hook_trust import unadmitted_bundle_hooks
+    from ..install.local_bundle_hook_trust import (
+        bundle_hook_ownership,
+        bundle_hook_recheck_targets,
+        read_bundle_hook_states,
+        unadmitted_bundle_hooks,
+    )
     from ..security.executables import resolve_project_exec_allow_map
+
+    # Hooks a bundle registered for a target the manifest does not name are
+    # re-checked too: every hook target of the scope.
+    targets = bundle_hook_recheck_targets(targets, root=deployment_root, user_scope=user_scope)
 
     def allow_provider():
         return resolve_project_exec_allow_map(
@@ -1550,10 +1551,19 @@ def _check_local_bundle_hooks(
         DeploymentLedgerCodec.from_lockfile(lock)
     )
     try:
-        unadmitted = unadmitted_bundle_hooks(deployment_root, targets, allow_provider, bundle_paths)
-        canvas = unadmitted_bundle_canvas(deployment_root, targets, allow_provider, bundle_paths)
+        # Each hook config, sidecar and bundle record is read once per audit (#5211).
+        states = read_bundle_hook_states(deployment_root, targets)
+        problems = bundle_hook_ownership(deployment_root, targets, bundle_paths, states)
+        unadmitted = unadmitted_bundle_hooks(
+            deployment_root, targets, allow_provider, bundle_paths, states
+        )
+        canvas = unadmitted_bundle_canvas(
+            deployment_root, targets, allow_provider, bundle_paths, states.read
+        )
     except PolicyViolationError as exc:
         return CheckResult(name="local-bundle-hooks", passed=False, message=str(exc))
+    if problems:
+        return _bundle_hook_ownership_result(problems)
     if not unadmitted and not canvas:
         return CheckResult(
             name="local-bundle-hooks", passed=True, message="Local bundle hooks are approved"
@@ -1575,55 +1585,6 @@ def _check_local_bundle_hooks(
             *(f"{item.slug}: canvas: {item.reason}" for item in canvas),
         ],
     )
-
-
-class _PolicyRouteBlocks(Exception):
-    """The audit's policy-outcome route blocks on its one discovery."""
-
-
-def _audit_trust_provider(
-    project_root: Path,
-    manifest: APMPackage,
-    user_scope: bool,
-    policy_fetch: Callable[[], Any] | None,
-    fallback: Callable[[], Any],
-) -> Callable[[], Any]:
-    """The executables trust context judged on the audit's own policy discovery.
-
-    *policy_fetch* is the one discovery ``apm audit --ci`` routes its policy
-    outcome from; it is classified exactly as that route classifies it, so a
-    deferral here always coincides with the route failing the audit (#4821).
-    Without it (no audit-level discovery) *fallback* resolves the context.
-    """
-    resolved: list[Any] = []
-
-    def provide() -> Any:
-        if resolved:
-            return resolved[0]
-        if policy_fetch is None:
-            resolved.append(fallback())
-            return resolved[0]
-        from ..core.scope import scope_manifest_path
-        from ..install.exec_gate import trust_context_for_policy
-        from .outcome_routing import classify_discovery_outcome
-        from .project_config import read_project_fetch_failure_default
-
-        route = classify_discovery_outcome(
-            policy_fetch(),
-            fetch_failure_default=read_project_fetch_failure_default(project_root),
-        )
-        if route.blocks:
-            raise _PolicyRouteBlocks(route.outcome)
-        resolved.append(
-            trust_context_for_policy(
-                scope_manifest_path(project_root, user_scope=user_scope),
-                route.policy,
-                getattr(manifest, "allow_executables", None),
-            )
-        )
-        return resolved[0]
-
-    return provide
 
 
 def _check_hook_approval_pins(
@@ -1873,8 +1834,12 @@ def run_baseline_checks(
     if _run(_check_deployment_ledger_owners(lock)):
         return result
 
+    claim_targets = resolve_claim_targets(
+        project_root, lock, user_scope=user_scope, targets=resolved_targets
+    )
+
     # Check 4: Deployed files present
-    if _run(_check_deployed_files_present(deployment_root, lock, resolved_targets)):
+    if _run(_check_deployed_files_present(deployment_root, lock, claim_targets)):
         return result
 
     # Check 5: No orphaned packages
@@ -1946,7 +1911,7 @@ def run_baseline_checks(
     # Check 8: Content integrity; 8b: local-bundle hooks still admitted (#4027)
     if (
         _run(
-            _check_content_integrity(deployment_root, lock, resolved_targets, user_scope=user_scope)
+            _check_content_integrity(deployment_root, lock, claim_targets, user_scope=user_scope)
             if content_integrity
             else CheckResult(name="content-integrity", passed=True, message="proven by the caller")
         )

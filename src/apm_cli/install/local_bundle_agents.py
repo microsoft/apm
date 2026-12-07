@@ -88,7 +88,7 @@ def render_and_deploy_codex_agent(
     from ..integration.agent_integrator import _SKIPPED, AgentIntegrator, CodexAgentFieldError
     from ..utils.atomic_io import normalize_crlf_to_lf
     from ..utils.diagnostics import DiagnosticCollector
-    from ..utils.path_security import PathTraversalError
+    from ..utils.path_security import PathTraversalError, SymlinkedDeployError
 
     def _warn(message: str) -> None:
         if diagnostics is not None:
@@ -156,9 +156,12 @@ def render_and_deploy_codex_agent(
                 diagnostics=collector,
                 target_paths=[],
             )
+        except SymlinkedDeployError:
+            raise
         except (PathTraversalError, ValueError) as exc:
             _warn(f"Skipped unsafe bundle entry {rel_path!r}: {exc}")
             return None
+
         if outcome == _SKIPPED:
             return None
         if logger is not None:
@@ -186,10 +189,11 @@ def _verified_text(packed: bytes) -> str:
 def _collision_key(dest: Path, roots: tuple[Path, ...]) -> str:
     """Return *dest* relative to the first root that contains it."""
     from ..utils.paths import portable_relpath
+    from .deployed_paths import user_link_relpath
 
     for root in roots:
         if dest.is_relative_to(root):
-            return portable_relpath(dest, root)
+            return user_link_relpath(dest, root) or portable_relpath(dest, root)
     raise ValueError(f"bundle agent destination {dest} is outside its deploy roots")
 
 

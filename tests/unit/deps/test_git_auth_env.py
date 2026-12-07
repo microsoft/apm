@@ -22,6 +22,7 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "src"))
 
 from apm_cli.deps.git_auth_env import GitAuthEnvBuilder
+from apm_cli.utils.git_env import non_answering_askpass
 
 
 class _FakeTokenManager:
@@ -68,7 +69,7 @@ class TestSetupEnvironment:
             env = GitAuthEnvBuilder(tm).setup_environment()
 
         assert env["GIT_TERMINAL_PROMPT"] == "0"
-        assert env["GIT_ASKPASS"] == "echo"
+        assert env["GIT_ASKPASS"] == non_answering_askpass()
         assert env["GIT_CONFIG_NOSYSTEM"] == "1"
         # Token-manager-provided keys preserved.
         assert env["GITHUB_TOKEN"] == "ghp_xxx"
@@ -88,13 +89,13 @@ class TestSetupEnvironment:
         assert env["GIT_HTTP_EXTRAHEADER"] == "Authorization: Bearer aad_jwt_xyz"
         # Bearer/PAT distinction is at token_manager layer; the fence still
         # disables interactive prompts.
-        assert env["GIT_ASKPASS"] == "echo"
+        assert env["GIT_ASKPASS"] == non_answering_askpass()
         assert env["GIT_TERMINAL_PROMPT"] == "0"
 
     def test_empty_token_manager_still_produces_sanitized_env(self):
         env = GitAuthEnvBuilder(_FakeTokenManager()).setup_environment()
         assert env["GIT_TERMINAL_PROMPT"] == "0"
-        assert env["GIT_ASKPASS"] == "echo"
+        assert env["GIT_ASKPASS"] == non_answering_askpass()
         assert env["GIT_CONFIG_NOSYSTEM"] == "1"
         assert "GIT_CONFIG_GLOBAL" in env
         assert "BatchMode=yes" in env["GIT_SSH_COMMAND"]
@@ -244,7 +245,7 @@ class TestNoninteractiveEnv:
         )
         env = GitAuthEnvBuilder.noninteractive_env(base, suppress_credential_helpers=True)
         assert env["GIT_TERMINAL_PROMPT"] == "0"
-        assert env["GIT_ASKPASS"] == "echo"
+        assert env["GIT_ASKPASS"] == non_answering_askpass()
         assert env["GIT_CONFIG_NOSYSTEM"] == "1"
         assert env["GIT_CONFIG_COUNT"] == "1"
         assert env["GIT_CONFIG_KEY_0"] == "credential.helper"
@@ -322,7 +323,7 @@ class TestSubprocessEnvDict:
             }
             env = GitAuthEnvBuilder.subprocess_env_dict(base)
         assert env["GITHUB_TOKEN"] == "ghp_xxx"
-        assert env["GIT_ASKPASS"] == "echo"
+        assert env["GIT_ASKPASS"] == non_answering_askpass()
         # Sanitized base must not propagate ambient GIT_DIR.
         assert "GIT_DIR" not in env
         assert "GIT_CEILING_DIRECTORIES" not in env

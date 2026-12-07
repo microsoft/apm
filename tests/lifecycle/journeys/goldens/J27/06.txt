@@ -1,0 +1,21 @@
+# apm journey golden v1: J27 step 6
+$ apm audit --ci
+[exit 1]
+--- stdout
+--- stderr
+[x] 'apm audit --ci' cannot certify apm.lock.yaml: it records fields this APM does not know: dependencies[].future_dep_field. Nothing was changed.
+Upgrade, then retry:
+  apm self-update                            (installer script)
+  brew upgrade apm                           (Homebrew)
+  python3 -m pip install --upgrade apm-cli   (pip)
+$ apm install --frozen
+[exit 0]
+--- stdout
+[>] Installing dependencies from apm.yml...
+[i] Targets: claude, copilot  (source: apm.yml)
+  [+] acme/bot-kit #v1.0.0 @<SHA8> (cached)
+  |-- (files unchanged)
+
+[i] No changes -- install state already up to date in <DUR>.
+[i] Deployed files verified against apm.lock.yaml.
+--- stderr

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from apm_cli.agent_plugins.errors import enforce_agent_plugin_deployment_boundary
 from apm_cli.core.remediation import claude_native_switch_loose_hooks
 
+from .deployed_paths import bundle_entry_within
 from .deployed_paths import deployed_path_entry as _deployed_path_entry
 from .deployed_paths import destination_tree_lines as _destination_tree_lines
 from .deployed_paths import format_target_collapse as _format_target_collapse
@@ -25,6 +26,8 @@ from .deployed_paths import skill_summary_paths as _skill_summary_paths
 from .deployment_plan import PackageDeploymentPlan, prepare_package_deployment
 from .exec_gate import plugin_bin_deployable, resolve_bin_skip
 from .local_bundle_agents import deploy_bundle_codex_agent as _deploy_bundle_codex_agent
+from .local_bundle_markdown_hooks import record_bundle_markdown_hooks as _record_md_hooks
+from .local_bundle_markdown_hooks import retire_before_bundle_install as _retire_md_hooks
 from .local_bundle_paths import bundle_deploy_relative_path as _bundle_rel
 from .local_bundle_paths import bundle_deploy_skip_warning as _bundle_skip_warning
 from .local_bundle_paths import bundle_render_format_id as _bundle_render_format
@@ -342,7 +345,6 @@ def integrate_package_primitives(  # noqa: PLR0913
         projection_targets,
         ctx,
         diagnostics,
-        logger,
     )
 
     def _log_integration(msg):
@@ -398,6 +400,8 @@ def integrate_package_primitives(  # noqa: PLR0913
             source_plan,
             force=force,
             diagnostics=diagnostics,
+            skill_pairing=skill_pairing,
+            skill_targets=projection_targets,
         )
 
     _reconcile_excluded_targets()
@@ -533,6 +537,10 @@ def integrate_package_primitives(  # noqa: PLR0913
             # is enforced by the gate above (canvas already skipped if
             # not approved and not is_first_party), so here we always
             # pass trust_canvas=True to let the integrator proceed.
+            # Primitives link sibling skills where this pairing deploys them (#5523, #5531).
+            if _prim_name in ("agents", "instructions", "prompts", "commands"):
+                _call_kwargs["skill_pairing"] = skill_pairing
+                _call_kwargs["skill_targets"] = projection_targets
             if _prim_name == "canvas":
                 _call_kwargs["trust_canvas"] = True
                 _call_kwargs["is_first_party"] = is_first_party
@@ -871,6 +879,9 @@ def integrate_local_bundle(
 
     bundle_dir: Path = bundle_info.source_dir
     pack_files = _deployable_pack_files(bundle_info)
+    _retire_md_hooks(
+        scope, project_root, targets, allow_executables, logger=logger, dry_run=dry_run
+    )
 
     deployed_files: list[str] = []
     deployed_hashes: dict[str, str] = {}
@@ -983,6 +994,7 @@ def integrate_local_bundle(
                 hooks_approved=_hooks_approved_bundle,
                 canvas_approved=_canvas_ok,
                 rendering_extension=_renderings.get(_rel_norm),
+                source=src,
             )
             if _deploy_rel is None:
                 if _skip_warning := _bundle_skip_warning(
@@ -992,6 +1004,7 @@ def integrate_local_bundle(
                     target=target,
                     hooks_approved=_hooks_approved_bundle,
                     canvas_approved=_canvas_ok,
+                    source=src,
                 ):
                     if diagnostics is not None:
                         diagnostics.warn(message=_skip_warning, package=str(slug))
@@ -1040,11 +1053,7 @@ def integrate_local_bundle(
                 # target's default root.
                 deploy_root = _primitive_roots.get(_first_seg, default_deploy_root)
                 dest = deploy_root / _deploy_rel
-            try:
-                ensure_path_within(dest, deploy_root)
-            except PathTraversalError as exc:
-                if logger is not None:
-                    logger.warning(f"Skipped unsafe bundle entry {rel!r}: {exc}")
+            if not bundle_entry_within(dest, deploy_root, project_root, rel, logger):
                 skipped += 1
                 continue
             try:
@@ -1112,10 +1121,9 @@ def integrate_local_bundle(
                     skipped += 1
                     if _staged:  # an edited, unrestaged file stays drift (#3718)
                         staged_fallback_hashes[record] = f"sha256:{desired_hash}"
-                    msg = (
-                        f"Skipped {record}: file exists with different "
-                        "content. Re-run with --force to overwrite."
-                    )
+                    from .local_bundle_paths import skipped_bundle_file_message
+
+                    msg = skipped_bundle_file_message(record, project_root, scope)
                     if diagnostics is not None:
                         diagnostics.warn(msg)
                     elif logger is not None:
@@ -1145,8 +1153,12 @@ def integrate_local_bundle(
     if _canvas_ok and not dry_run:
         from .local_bundle_canvas import record_bundle_canvas
 
-        record_bundle_canvas(project_root, targets, str(slug), approval_key, deployed_files)
+        user_scope = scope is InstallScope.USER
+        record_bundle_canvas(
+            project_root, targets, str(slug), approval_key, deployed_files, user_scope=user_scope
+        )
 
+    _record_md_hooks(scope, project_root, targets, str(slug), approval_key, deployed_files, dry_run)
     from .local_bundle_hooks import integrate_local_bundle_hooks
 
     hook_result = integrate_local_bundle_hooks(
@@ -1155,11 +1167,7 @@ def integrate_local_bundle(
         project_root,
         targets=targets,
         slug=str(slug),
-        hooks_approved=(
-            None
-            if not _hooks_approved_bundle and _hooks_denied_bundle(allow_executables, approval_key)
-            else _hooks_approved_bundle
-        ),
+        allow_executables=allow_executables,
         approval_key=approval_key,
         force=force,
         dry_run=dry_run,
@@ -1184,17 +1192,9 @@ def integrate_local_bundle(
         "agents": 0,
         "commands": 0,
         "hooks": hook_result.hook_files,
+        "hook_config_files": hook_result.configs,
+        "verified_hook_config_files": hook_result.verified_configs,
         "instructions": 0,
         "prompts": 0,
         "sub_skills": 0,
     }
-
-
-def _hooks_denied_bundle(allow_executables: Any, approval_key: str | None) -> bool:
-    """Whether a deny of this exact bundle, not a missing approval, withholds its hooks."""
-    if approval_key is None:
-        return False
-    from ..security.executables import EXEC_TYPE_HOOKS
-    from .local_bundle_handler import bundle_type_denied
-
-    return bundle_type_denied(allow_executables, approval_key, EXEC_TYPE_HOOKS)

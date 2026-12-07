@@ -209,6 +209,27 @@ def _project_compile_hint(target_names: list[str], families: frozenset[str], ver
     return f"Instructions {verb} for {targets}. {advice}"
 
 
+def _report_rules_moved_to_agents_md(ctx: InstallContext) -> None:
+    """Name each Claude rule this install retired because AGENTS.md now carries it (#5343)."""
+    from apm_cli.utils.diagnostics import printable_ascii_text
+    from apm_cli.utils.paths import portable_relpath
+
+    integrator = (getattr(ctx, "integrators", None) or {}).get("instruction")
+    carried = getattr(integrator, "agents_md_carried", None)
+    if not isinstance(carried, dict) or ctx.dry_run or not ctx.logger:
+        return
+    root = Path(ctx.project_root)
+    for rule, agents_md in sorted(carried.items()):
+        if rule.exists():
+            continue  # kept (edited by hand or not owned): nothing moved
+        ctx.logger.info(
+            f"Retired {printable_ascii_text(portable_relpath(rule, root))}: "
+            f"{printable_ascii_text(portable_relpath(agents_md, root))} now carries it "
+            "for Claude Code.",
+            symbol="info",
+        )
+
+
 def _hint_project_compile_needed(ctx: InstallContext) -> None:
     """Hint to run ``apm compile`` after installing packages with compile-only instructions.
 
@@ -302,6 +323,28 @@ def hint_compile_after_removal(
     logger.info(message, symbol="info")
 
 
+def _recorded_instruction_lists(ctx: InstallContext) -> Any:
+    """Package root -> its instruction list: this run's, else the store's hint record (#5838)."""
+    import os
+
+    from apm_cli.cache.deploy_store import DeployStore
+
+    stores: list = []
+
+    def lookup(root: str) -> list | None:
+        entry = ctx.root_context_lists.get(os.path.normpath(root))
+        if entry is None:
+            return None
+        key, entries = entry
+        if entries is not None:
+            return entries
+        if not stores:
+            stores.append(DeployStore.open_default())
+        return stores[0].instruction_record(key) if stores[0] is not None else None
+
+    return lookup
+
+
 def _hint_global_root_context(ctx: InstallContext) -> None:
     """Print a one-line hint pointing at ``apm compile -g`` after ``install -g``.
 
@@ -317,10 +360,12 @@ def _hint_global_root_context(ctx: InstallContext) -> None:
     kept lazy to avoid pulling the compilation package into the hot install
     path and to prevent import cycles.
     """
-    if ctx.dry_run:
+    if ctx.dry_run or not ctx.logger:
         return
+    if not _compile_hint_targets(ctx.targets, user_scope=True)[0]:
+        return  # no root-context-only target can print the hint: skip the walk (#5838)
 
-    from apm_cli.compilation.user_root_context import discover_global_instructions
+    from apm_cli.compilation.user_root_context import global_instruction_presence
     from apm_cli.core.scope import InstallScope, get_apm_dir
 
     source_root = get_apm_dir(InstallScope.USER)
@@ -329,14 +374,18 @@ def _hint_global_root_context(ctx: InstallContext) -> None:
         for target in ctx.targets
         if (scoped := target.for_scope(user_scope=True)) is not None
     )
-    instructions = discover_global_instructions(source_root, include_scoped=include_scoped)
-    if not instructions:
+    found, any_global = global_instruction_presence(
+        source_root,
+        include_scoped=include_scoped,
+        package_lists=_recorded_instruction_lists(ctx),
+    )
+    if not found:
         return
 
     target_names, _ = _compile_hint_targets(
         ctx.targets,
         user_scope=True,
-        scoped_instructions_only=not any(not instruction.apply_to for instruction in instructions),
+        scoped_instructions_only=not any_global,
     )
     if not target_names:
         return
@@ -346,6 +395,31 @@ def _hint_global_root_context(ctx: InstallContext) -> None:
         advice = USER_ROOT_CONTEXT_COMPILE.bind(targets=targets).sentence()
         message = f"Applicable instructions are available. {advice}"
         ctx.logger.info(message, symbol="info")
+
+
+def _hint_project_trust(ctx: InstallContext) -> None:
+    """Print each active target's registry ``trust_hint`` after a project install.
+
+    A project deploying only its own ``.apm`` skills or prompts installs no
+    dependency, yet still writes files the harness gates behind trust.
+    """
+    if ctx.dry_run or not ctx.logger or not (ctx.installed_count or ctx.local_files_changed):
+        return
+    hints = (getattr(t, "trust_hint", None) for t in ctx.targets)
+    emit_trust_hints(hints, lambda hint: ctx.logger.info(hint, symbol="info"))
+
+
+def emit_trust_hints(hints: Any, info: Any) -> None:
+    """Print each distinct harness trust hint once per command (package and MCP stages)."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    shown = invocation_memo("harness-trust-hints")
+    for hint in dict.fromkeys(hint for hint in hints if hint):
+        if shown is not None and shown.setdefault(hint, False):
+            continue
+        if shown is not None:
+            shown[hint] = True
+        info(hint)
 
 
 def run(ctx: InstallContext) -> InstallResult:
@@ -385,7 +459,9 @@ def run(ctx: InstallContext) -> InstallResult:
     if ctx.scope is InstallScope.USER:
         _hint_global_root_context(ctx)
     elif ctx.scope is InstallScope.PROJECT:
+        _report_rules_moved_to_agents_md(ctx)
         _hint_project_compile_needed(ctx)
+        _hint_project_trust(ctx)
 
     _report_kept_overwrites(ctx)
 

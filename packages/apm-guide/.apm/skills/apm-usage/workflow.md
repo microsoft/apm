@@ -81,8 +81,10 @@ Kiro use `.opencode/`, `.windsurf/`, and `.kiro/`.
 
 Auto-detection applies only when both manifest fields are omitted. Prefer
 canonical stable names. The legacy singular `target:` field also accepts CLI
-aliases; experimental targets such as `grok-cloud` cannot be stored in
-`targets:`.
+aliases. An experimental target such as `grok-cloud` can be stored in
+`targets:` only while its flag is enabled (`apm experimental enable grok-cloud`),
+exactly as `--target` accepts it; while disabled, every command that reads the
+manifest rejects it as an unknown target.
 
 | Input | Result |
 |-------|--------|

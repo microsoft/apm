@@ -17,6 +17,7 @@ from git import Actor, Repo
 
 from apm_cli.core.auth import AuthResolver
 from apm_cli.deps.github_downloader import GitHubPackageDownloader
+from apm_cli.utils.git_env import non_answering_askpass
 
 # These cases mock the cached checkout and the copy into apm_modules, so there
 # are no copied bytes to check; real copies are checked in test_checkout_verify.
@@ -327,7 +328,8 @@ class TestDownloadVirtualFilePackage:
         assert result.package.description == "My custom description"
         assert APMPackage.from_apm_yml(target / "apm.yml").description == result.package.description
         assert (target / ".apm/instructions/.instructions.md").read_bytes() == file_content
-        dl.download_raw_file.assert_called_once_with(dep_ref, ".instructions.md", "main")
+        # #5583: fetched at the resolved commit, never by the moving branch name.
+        dl.download_raw_file.assert_called_once_with(dep_ref, ".instructions.md", "a" * 40)
         assert result.resolved_reference.resolved_commit == "a" * 40
 
     def test_frontmatter_parse_failure_uses_default(self, tmp_path):
@@ -358,7 +360,7 @@ class TestDownloadSubdirectoryPersistentCache:
         dep_ref.repo_url = repo_url
         dep_ref.host = "github.com"
         dep_ref.virtual_path = "packages/my-pkg"
-        dep_ref.reference = "main"
+        dep_ref.reference = None  # the default-branch cache path
         dep_ref.get_unique_key.return_value = "owner/repo@main"
         dep_ref.to_github_url.return_value = f"https://gitlab.com/{repo_url}"
         return dep_ref
@@ -440,7 +442,7 @@ class TestDownloadSubdirectoryPersistentCache:
             "http://gitlab.com/spiritt/tenants/spiritt/agent-cfg"
         )
         cache_env = persistent_cache.get_checkout.call_args.kwargs["env"]
-        assert cache_env["GIT_ASKPASS"] == "echo"
+        assert cache_env["GIT_ASKPASS"] == non_answering_askpass()
         assert cache_env["GIT_CONFIG_NOSYSTEM"] == "1"
         assert cache_env["GIT_CONFIG_GLOBAL"] == "/dev/null"
         assert cache_env["GIT_CONFIG_COUNT"] == "1"
@@ -606,7 +608,7 @@ class TestDownloadWholeRepositoryPersistentCache:
             "http://gitlab.com/spiritt/tenants/spiritt/agent-cfg"
         )
         cache_env = persistent_cache.get_checkout.call_args.kwargs["env"]
-        assert cache_env["GIT_ASKPASS"] == "echo"
+        assert cache_env["GIT_ASKPASS"] == non_answering_askpass()
         assert cache_env["GIT_CONFIG_NOSYSTEM"] == "1"
         assert cache_env["GIT_CONFIG_GLOBAL"] == "/dev/null"
         assert cache_env["GIT_CONFIG_COUNT"] == "1"
@@ -769,7 +771,7 @@ class TestDownloadSubdirCommitShaBranch:
         dep_ref.repo_url = "owner/repo"
         dep_ref.host = "github.com"
         dep_ref.virtual_path = "sub/pkg"
-        dep_ref.reference = "abc1234def5678901234567890123456789012"  # 40 hex chars
+        dep_ref.reference = "abc1234def567890123456789012345678901234"  # 40 hex chars
 
         target = tmp_path / "target"
         target.mkdir()

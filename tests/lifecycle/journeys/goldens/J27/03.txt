@@ -1,0 +1,26 @@
+# apm journey golden v1: J27 step 3
+$ apm update --yes
+[exit 0]
+--- stdout
+[>] Checking upstream for revision-pin freshness...
+[>] Resolving acme/bot-kit...
+[>] Resolving acme/live-kit...
+[i] Update plan for apm.yml
+
+  [~] acme/live-kit
+      ref: main (<SHA7> -> <SHA7>)
+      files: .agents/skills/live, .agents/skills/live/SKILL.md, .claude/rules/live.md, +3 more
+
+  1 updated
+  [~] updated
+
+[i] Targets: claude, copilot  (source: apm.yml)
+  [+] acme/bot-kit #v1.0.0 @<SHA8>
+  |-- (files unchanged)
+  [+] acme/live-kit #main @<SHA8>
+  |-- 2 instruction(s) integrated -> .claude/rules/, .github/instructions/
+[i] New locked content for 1 dependency (see apm.lock.yaml)
+[i] Instructions installed for claude. Run 'apm compile' to update AGENTS.md / CLAUDE.md.
+Updated 1 APM dependency.
+--- stderr
+[!] apm.lock.yaml was written by APM 99.0.0, newer than this APM <VER>. Its format (lockfile_version 4) is supported, so APM continues and keeps fields it does not know. Upgrade when convenient: apm self-update

@@ -23,6 +23,7 @@ from collections.abc import Mapping
 from contextlib import AbstractContextManager
 
 from ...cache.url_normalize import SCP_LIKE_RE
+from ...core.host_providers import bare_host
 from ...utils.github_host import (
     default_host,
     manifest_default_host_scope,
@@ -91,3 +92,13 @@ def manifest_host_scope_for(data: object) -> ManifestHostScope:
     """
     value = data.get("default_host") if isinstance(data, Mapping) else None
     return ManifestHostScope(validate_manifest_default_host(value))
+
+
+def dependency_host(host: str | None) -> str | None:
+    """A parsed dependency host, normalised once (#5608): lowercase, no trailing dot.
+
+    Delegates to :func:`core.host_providers.bare_host`, the normaliser that
+    ``GITHUB_HOST`` and ``GITHUB_URL`` use, so lock keys, auth host matching
+    and duplicate detection all see one value.
+    """
+    return bare_host(host) if host else host

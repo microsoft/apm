@@ -3,8 +3,9 @@
 PROMISE: P-INV-I1 -- the lock row records the dependency's host exactly
 (host, port, proxy prefix, unique key), and ``apm audit`` replays it from that
 row (source: deps/lockfile.py LockedDependency host/port/registry_prefix).
-PROMISE: P-OWN-lockfile-generator-compatibility -- a lock a newer APM wrote is
-refused before anything is written, whatever host its rows name.
+PROMISE: P-OWN-lockfile-generator-compatibility -- a lock a newer APM wrote in a
+format this APM reads only warns, whatever host its rows name: install runs and
+a converged one leaves the lock byte-identical (#5549).
 
 E1 HOSTID shapes: ``bare-default`` (github.com shorthand), ``qualified-host-port``
 (a ``git:`` object on a GHES host with a port) and ``proxy-logical`` (shorthand
@@ -90,7 +91,7 @@ def test_audit_replays_each_host_identity(lifecycle_world, hostid) -> None:
 
 
 @pytest.mark.parametrize("hostid", sorted(_SHAPES))
-def test_a_newer_lock_is_refused_for_each_host_identity(lifecycle_world, hostid) -> None:
+def test_a_newer_lock_warns_and_installs_for_each_host_identity(lifecycle_world, hostid) -> None:
     scenario = _declared(lifecycle_world, hostid)
     scenario.run("install")
     _assert_row(scenario, hostid)
@@ -99,13 +100,10 @@ def test_a_newer_lock_is_refused_for_each_host_identity(lifecycle_world, hostid)
     assert count == 1, text
     scenario.lock_path.write_text(text, encoding="utf-8")
     scenario.model = scenario.model.with_lock("newer-generator")
-    step = scenario.run(
-        "install",
-        exit=1,
-        credit=[{"LOCK": "newer-generator", "HOSTID": hostid}],
-        refusal=True,
-    )
-    assert "Install APM 99.0.0 or newer" in step.output, step.output
+    # The kit holds the step to the one-warning law (#5549).
+    scenario.run("install", exit=0, credit=[{"LOCK": "newer-generator", "HOSTID": hostid}])
+    _assert_row(scenario, hostid)
+    assert scenario.lock_path.read_text(encoding="utf-8") == text, "a no-op never restamps"
     scenario.finish()
 
 
@@ -172,7 +170,7 @@ CREDITS = credits(
             for hostid in _MARKET_SHAPES
         },
         **{
-            f"test_a_newer_lock_is_refused_for_each_host_identity[{hostid}]": [
+            f"test_a_newer_lock_warns_and_installs_for_each_host_identity[{hostid}]": [
                 {"LOCK": "newer-generator", "HOSTID": hostid}
             ]
             for hostid in _SHAPES

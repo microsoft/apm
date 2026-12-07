@@ -803,6 +803,7 @@ class TestBundleLockfileGenerator:
         from apm_cli.utils import console
 
         monkeypatch.setattr(lockfile_generator, "running_cli_version", lambda: "0.25.0")
+        lockfile_generator.forget_warnings()
         captured: list[str] = []
         monkeypatch.setattr(console, "_rich_warning", lambda message, **_: captured.append(message))
         return captured
@@ -814,7 +815,7 @@ class TestBundleLockfileGenerator:
         lock["apm_version"] = version
         lock_path.write_text(yaml.safe_dump(lock), encoding="utf-8")
 
-    def test_newer_generator_warns_with_both_versions_and_upgrade_routes(
+    def test_newer_generator_warns_with_both_versions_and_upgrade_route(
         self, tmp_path: Path, warnings: list[str]
     ) -> None:
         bundle = _make_plugin_bundle(tmp_path)
@@ -825,8 +826,8 @@ class TestBundleLockfileGenerator:
         assert result is not None
         assert len(warnings) == 1
         assert "written by APM 99.0.0, newer than this APM 0.25.0" in warnings[0]
-        for route in ("apm self-update", "brew upgrade apm", "pip install --upgrade apm-cli"):
-            assert route in warnings[0]
+        assert "Its format (lockfile_version" in warnings[0]
+        assert warnings[0].endswith("Upgrade when convenient: apm self-update")
         assert "will refuse" not in warnings[0]
 
     @pytest.mark.parametrize("version", ["0.25.0", "0.1.0", None])

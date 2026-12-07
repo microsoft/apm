@@ -294,3 +294,21 @@ def test_check_live_exits_2_when_gh_is_not_installed(monkeypatch, capsys) -> Non
     out = capsys.readouterr().out
     assert code == 2, out
     assert "could not read issue state: gh api graphql could not run" in out, out
+
+
+def test_a_forward_law_is_a_known_cell_of_its_issue() -> None:
+    cells = known_cells()
+    laws = {label: issue for label, issue in cells.items() if label.startswith("law:")}
+    assert laws, "precondition: the ledger has a forward law"
+    assert all(label.startswith("law:list.") for label in laws), laws
+
+
+def test_check_live_fails_naming_a_forward_law_whose_issue_closed(capsys) -> None:
+    """Mutation: the forward law's issue closes; the live gate names the law."""
+    from tests.quality.known_cell_issues import check_live
+
+    code = check_live({"law:list.read_only": "#5745"}, transport=_stub({5745: "CLOSED"}, []))
+
+    out = capsys.readouterr().out
+    assert code == 1, out
+    assert out.splitlines()[0].startswith("[x] law:list.read_only cites #5745 (CLOSED)"), out

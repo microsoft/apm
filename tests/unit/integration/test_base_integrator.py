@@ -212,8 +212,54 @@ class TestValidateDeployPath:
     def test_traversal_rejected(self):
         assert BaseIntegrator.validate_deploy_path("../evil.md", self.root) is False
 
-    def test_traversal_in_middle_rejected(self):
-        assert BaseIntegrator.validate_deploy_path(".github/../etc/passwd", self.root) is False
+    @pytest.mark.parametrize(
+        "suffix",
+        ["template/src/pages/[...slug].astro", "a..b.md"],
+    )
+    def test_skill_filenames_with_consecutive_dots_are_allowed(self, suffix: str) -> None:
+        """Accept consecutive dots within a skill filename."""
+        assert BaseIntegrator.validate_deploy_path(f".agents/skills/example/{suffix}", self.root)
+
+    @pytest.mark.windows_compat
+    @pytest.mark.parametrize(
+        "suffix",
+        [
+            "a/../b",
+            "a/./b",
+            r"a\..\b",
+            r"a\.\b",
+            ".../x",
+            "a/.../b",
+            r"a\....\b",
+            # Win32 drops trailing dots and spaces, so these act as all-dot components.
+            "a/.. /b",
+            r"a\. .\b",
+            "a/ ../b",
+            r"a\.. .\b",
+            "a/...  /b",
+        ],
+    )
+    def test_dot_components_in_middle_rejected(self, suffix: str) -> None:
+        """Reject all-dot components with either path separator."""
+        assert not BaseIntegrator.validate_deploy_path(
+            f".agents/skills/example/{suffix}", self.root
+        )
+
+    def test_skill_filename_with_consecutive_dots_still_requires_containment(
+        self, tmp_path: Path
+    ) -> None:
+        """An allowed filename does not make an out-of-root symlink safe."""
+        outside = tmp_path / "outside.md"
+        outside.touch()
+        rel_path = ".agents/skills/example/a..b.md"
+        link = self.root / rel_path
+        link.parent.mkdir(parents=True)
+        try:
+            link.symlink_to(outside)
+        except (OSError, NotImplementedError):
+            pytest.skip("symbolic links are unavailable")
+
+        assert not BaseIntegrator.validate_deploy_path(rel_path, self.root)
 
     def test_unknown_prefix_rejected(self):
         assert BaseIntegrator.validate_deploy_path("random/file.md", self.root) is False
@@ -394,6 +440,24 @@ class TestCleanupEmptyParents:
         BaseIntegrator.cleanup_empty_parents(deleted, self.root)
         # stop_at (root) should never be removed
         assert self.root.exists()
+
+    def test_project_detection_roots_stay_but_the_shared_agents_root_goes(self):
+        """A detected target root signals the harness (#4132); .agents signals nothing."""
+        for root in (".codex", ".agents/skills"):
+            (self.root / root).mkdir(parents=True)
+        deleted = [self.root / ".agents" / "skills" / "foo", self.root / ".codex" / "x.toml"]
+        BaseIntegrator.cleanup_empty_parents(deleted, self.root)
+        assert (self.root / ".codex").is_dir()
+        assert not (self.root / ".agents").exists()
+
+    @pytest.mark.parametrize("kept", [".agents/notes.md", ".agents/skills/mine/SKILL.md"])
+    def test_shared_agents_root_with_a_user_file_stays(self, kept):
+        """Only an empty .agents/ goes; a non-APM file at any depth keeps it."""
+        (self.root / ".agents" / "skills").mkdir(parents=True)
+        (self.root / kept).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / kept).write_text("user-owned")
+        BaseIntegrator.cleanup_empty_parents([self.root / ".agents/skills/apm-skill"], self.root)
+        assert (self.root / kept).is_file()
 
     def test_does_not_remove_non_empty_parent(self):
         subdir = self.root / "a" / "b"

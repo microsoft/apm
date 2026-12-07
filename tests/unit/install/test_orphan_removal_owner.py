@@ -20,6 +20,7 @@ def _decide(operation: OrphanOperation, lock: LockFile, **inputs):
         "materialized": None,
         "reachability": None,
         "deployment_claims": None,
+        "retired_roots": (),
     }
     arguments.update(inputs)
     return decide_orphan_removal(operation=operation, **arguments)

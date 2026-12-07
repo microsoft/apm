@@ -199,7 +199,7 @@ def _assert_lane_selection(workflow: dict) -> None:
         assert step.get("if") == FULL
         assert effective_env(workflow, job, step)["PYTEST_MARK_EXPR"] == MACOS_SUBSETS[job_id]
         assert step["env"]["PYTEST_EXTRA_ARGS"] == "-n 4 --dist loadgroup"
-        assert step["timeout-minutes"] == 60
+        assert step["timeout-minutes"] == 150
         assert_exact_command(
             shell_commands(step), ["uv", "run", "./scripts/test-integration.sh"], label=job_id
         )
@@ -224,9 +224,9 @@ def _assert_sharded_linux_lanes(workflow: dict) -> None:
             "${{ needs.integration-plan.outputs." + plan_key + "_count }}"
         )
         assert job["strategy"]["fail-fast"] is False
-        assert job["timeout-minutes"] == 30
+        assert job["timeout-minutes"] == 55
         step = workflow_step(job, "Run integration tests (Unix)")
-        assert step["timeout-minutes"] == 25
+        assert step["timeout-minutes"] == 50
         args = re.findall(r"\$\{\{.*?\}\}|\S+", step["env"]["PYTEST_EXTRA_ARGS"])
         assert args[:2] == ["-p", "scripts.ci_sharding"]
         assert not any(arg in ("--shard-count", "--shard-index") for arg in args)

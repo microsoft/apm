@@ -100,9 +100,9 @@ def enforce_frozen_presence(
     Then each recorded ``exec_status`` must still be the gate's decision,
     through the staleness owner ``apm update`` and ``apm audit --ci`` use (#4053).
     """
-    from apm_cli.policy.ci_checks import find_missing_deployed_files, resolve_audit_scope
+    from apm_cli.policy.ci_checks import find_missing_deployed_files, resolve_claim_scope
 
-    deploy_root, _user_scope, targets = resolve_audit_scope(lockfile_dir, committed)
+    deploy_root, _user_scope, targets = resolve_claim_scope(lockfile_dir, committed)
     missing, _gitignored = find_missing_deployed_files(deploy_root, committed, targets)
     if missing := graph_claims(committed, missing, active_keys):
         raise frozen_missing_files_error(
@@ -261,7 +261,7 @@ def frozen_missing_files_error(
         "--frozen: files recorded in apm.lock.yaml are missing from disk.",
         reasons=reasons,
         tip=(
-            f"Tip: run '{command}' without --frozen, retaining --root DIR if specified, "
+            f"Tip: run '{command} --no-frozen', retaining --root DIR if specified, "
             "then commit apm.lock.yaml."
         ),
     )

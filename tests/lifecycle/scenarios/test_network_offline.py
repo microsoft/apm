@@ -141,7 +141,8 @@ def test_converged_project_works_offline(lifecycle_world, tgt) -> None:
     go_offline(lifecycle_world)
 
     for line, op, packages, overrides in CONVERGED_ROWS.values():
-        step = scenario.run(line, credit=_assignments(op, tgt, packages, **overrides))
+        credit = _assignments(op, tgt, packages, **overrides)
+        step = scenario.run(line, exit=0, credit=credit)
         assert_changes(step.changed, (), label=f"offline {line}")
     audit = _assignments("audit", tgt, _CONVERGED)
     frozen = _assignments("install", tgt, _CONVERGED, FROZEN="on")
@@ -333,6 +334,7 @@ _MARKETPLACES = {
 # The catalog cache a project install may refresh under APM_HOME (as the source machine).
 _CATALOG_CACHE = (
     ".apm/cache/marketplace/version-pins.json",
+    ".apm/cache/marketplace/version-pins.lock",
     *(
         f".apm/cache/marketplace/{name}{suffix}"
         for name, _package in _MARKETPLACES.values()

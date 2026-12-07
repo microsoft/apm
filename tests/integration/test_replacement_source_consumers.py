@@ -253,6 +253,7 @@ def test_replacement_uninstall_bounds_unique_unverifiable_manifest_names(
                 direct_refs=(),
                 dev_refs=(),
             ),
+            retired_roots=(),
             deployment_claims=None,
         )
 

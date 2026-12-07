@@ -11,6 +11,6 @@
     "transaction.failed_command_preserves_state"
   ],
   "regression_tests": [
-    "tests/integration/test_unsupported_lockfile_version_lifecycle.py::test_unsupported_lockfile_version_names_both_remedies"
+    "tests/integration/test_unsupported_lockfile_version_lifecycle.py::test_unsupported_lockfile_version_names_the_upgrade_remedy"
   ]
 }

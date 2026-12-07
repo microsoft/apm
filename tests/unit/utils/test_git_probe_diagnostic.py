@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import subprocess
+
 import pytest
 
-from apm_cli.utils.git_env import GitUrlRewriteProbeError
+from apm_cli.utils.git_env import GitUrlRewriteProbeError, git_subprocess_error_text
 
 pytestmark = [
     pytest.mark.unit,
@@ -97,3 +99,18 @@ def test_probe_categories_without_stderr_keep_wording_and_add_remedy(category: s
         f"check Git configuration and retry; locate each config file with {_LIST}; "
     )
     assert "remove the unsafe rule" not in message
+
+
+def test_an_authenticated_failure_never_quotes_the_askpass_line() -> None:
+    """QL (c): "Last error:" never names APM's no-answer askpass temp path."""
+    stderr = (
+        b"error: unable to read askpass response from '/tmp/apm-askpass-x1y2/no-answer'\n"
+        b"fatal: could not read Username for 'https://github.com': terminal prompts disabled\n"
+    )
+    exc = subprocess.CalledProcessError(128, ["git", "fetch"], stderr=stderr)
+    text = git_subprocess_error_text(exc)
+    assert "askpass" not in text
+    assert "/tmp/" not in text
+    assert text == (
+        "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+    )

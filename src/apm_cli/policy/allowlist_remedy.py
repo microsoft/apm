@@ -343,6 +343,7 @@ def _uninstall_clears(
             intended=None,
             materialized=None,
             reachability=probe,
+            retired_roots=(),
             deployment_claims=None,
         )
         direct = decide_orphan_removal(
@@ -361,6 +362,7 @@ def _uninstall_clears(
                 direct_refs=survivors,
                 dev_refs=(),
             ),
+            retired_roots=(),
             deployment_claims=None,
         )
     except (OSError, ValueError):
@@ -433,7 +435,10 @@ def _final_symlinks(
         def handled(path: str) -> bool:
             # The cleanup route decides first: the hook sync keeps its own absence rule.
             if path not in removed_paths and path.startswith(hook_prefixes):
-                return hook_sync_unlinks(path, root, recorded_hash=hashes.get(path))
+                # The advised uninstall carries no --trust-lockfile consent.
+                return hook_sync_unlinks(
+                    path, root, recorded_hash=hashes.get(path), lockfile_consent=False
+                )
             return final_link_handled(path, root)
 
         return [

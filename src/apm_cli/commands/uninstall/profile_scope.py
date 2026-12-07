@@ -11,6 +11,7 @@ working (#3425).
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable
+from typing import Any
 
 
 def _other_profile_records(lockfile, dependency_keys: Collection[str]):
@@ -114,3 +115,23 @@ def retire_selected_profile_rows(
         updates[key] = (files, hashes)
     DeploymentLedgerCodec.replace_legacy_owners(lockfile, updates)
     return bool(updates)
+
+
+def report_selected_profile_packages(
+    retained_packages: list, logger: Any, *, dry_run: bool
+) -> None:
+    """Explain why packages removed from the selected profile stay declared."""
+    from .engine import _dependency_public_label
+
+    for package in retained_packages:
+        label = _dependency_public_label(package)
+        if dry_run:
+            logger.progress(
+                f"Dry run: Would remove {label} from the selected profile only; "
+                "another profile still uses it"
+            )
+        else:
+            logger.progress(
+                f"Removed {label} from the selected profile; kept in apm.yml "
+                "because another profile still uses it"
+            )

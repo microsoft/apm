@@ -15,6 +15,7 @@ Public API::
 """
 
 import copy
+import threading
 from io import StringIO
 from pathlib import Path
 from typing import Any, NoReturn
@@ -379,6 +380,19 @@ def _bounded_load(stream: Any, loader: type = _BoundedSafeLoader) -> Any:
         raise yaml.YAMLError(f"bounded YAML parse failed: {type(exc).__name__}: {exc}") from exc
 
 
+def sealed_bytes(path: str | Path) -> bytes | None:
+    """The verified bytes sealed for *path* this command (#5838), else None.
+
+    Only install seals images, and it imports the seal registry to do so; a
+    command that never loaded the registry has nothing sealed, so read-only
+    commands such as ``apm list`` never import it.
+    """
+    from .sealed_probe import loaded_sealed_files
+
+    registry = loaded_sealed_files()
+    return None if registry is None else registry.sealed(path)
+
+
 def load_yaml(path: str | Path) -> dict[str, Any] | None:
     """Load a YAML file with explicit UTF-8 encoding.
 
@@ -390,6 +404,9 @@ def load_yaml(path: str | Path) -> dict[str, Any] | None:
     the bomb -- and a huge-int / deep-nest scalar -- fails closed as a
     ``yaml.YAMLError`` (see ``_bounded_load``) instead of hanging or escaping.
     """
+    verified = sealed_bytes(path)  # a sealed image's verified bytes, never the file (#5838)
+    if verified is not None:
+        return _bounded_load(verified.decode("utf-8"))
     with open(path, encoding="utf-8") as fh:
         return _bounded_load(fh)
 
@@ -427,6 +444,12 @@ def copy_plain_tree(node: Any) -> Any:
     return copy.deepcopy(node)
 
 
+def machine_yaml_admits(text: str) -> bool:
+    """Whether *text* is within the machine-YAML budget: the one admission gate
+    shared by ``load_machine_yaml_str`` and anything that seeds its parse."""
+    return len(text) <= _MAX_MACHINE_YAML_CHARS
+
+
 def load_machine_yaml_str(text: str) -> dict[str, Any] | None:
     """``load_yaml_str`` for APM-written documents (``apm.lock.yaml``), parsed by libyaml.
 
@@ -434,7 +457,7 @@ def load_machine_yaml_str(text: str) -> dict[str, Any] | None:
     and parsing run in C (pure Python when libyaml is absent). Called only by
     ``deps/lockfile_container.parse_lockfile_text`` (guarded).
     """
-    if len(text) > _MAX_MACHINE_YAML_CHARS:
+    if not machine_yaml_admits(text):
         raise yaml.YAMLError(
             f"YAML document of {len(text)} characters exceeds the {_MAX_MACHINE_YAML_CHARS} "
             "character budget"
@@ -442,32 +465,78 @@ def load_machine_yaml_str(text: str) -> dict[str, Any] | None:
     return _bounded_load(text, _BoundedCSafeLoader)
 
 
+_TOP_LEVEL_LIMIT = 4
+
+
+class NonScalarValue(str):
+    """A top-level value that is a sequence or mapping, as its source text (#5549)."""
+
+
+_top_level_values: dict[str, dict[str, list[str | None]] | None] = {}
+_top_level_lock = threading.Lock()
+
+
 def top_level_scalar_values(text: str, key: str) -> list[str | None] | None:
-    """Return every top-level *key* occurrence's scalar text, in document order.
+    """Every top-level *key* occurrence's scalar text (see :func:`top_level_scalars`)."""
+    values = top_level_scalars(text)
+    return None if values is None else values.get(key, [])
+
+
+def top_level_scalars(text: str) -> dict[str, list[str | None]] | None:
+    """Memoized :func:`_top_level_scalars`: a pure function of *text*."""
+    with _top_level_lock:
+        if text in _top_level_values:
+            values = _top_level_values[text]
+            return None if values is None else {k: list(v) for k, v in values.items()}
+    values = _top_level_scalars(text)
+    with _top_level_lock:
+        _top_level_values[text] = values
+        while len(_top_level_values) > _TOP_LEVEL_LIMIT:
+            _top_level_values.pop(next(iter(_top_level_values)))
+    return None if values is None else {k: list(v) for k, v in values.items()}
+
+
+def _top_level_scalars(text: str) -> dict[str, list[str | None]] | None:
+    """Return every top-level scalar key's value texts, in document order, in one pass.
 
     Works on the composed node graph (no object construction, so no merge-key
     expansion) and therefore sees duplicate keys that a loader would silently
-    collapse, in block or flow style. A ``null`` or non-scalar value is
-    ``None``. Returns ``None`` when the text is not parseable YAML or the
+    collapse, in block or flow style. A ``null`` value is ``None``; a sequence
+    or mapping is a :class:`NonScalarValue` holding its source text. Returns ``None`` when the text is not parseable YAML or the
     top-level mapping uses a ``<<`` merge key (its effective keys are only
-    known after construction), and ``[]`` when the document is not a mapping
-    or lacks *key*.
+    known after construction), and ``{}`` when the document is not a mapping.
     """
-    try:
-        node = yaml.compose(text, Loader=_BoundedSafeLoader)
-    except (yaml.YAMLError, ValueError, RecursionError):
-        return None
+    node = None
+    if "\t" not in text and machine_yaml_admits(text):
+        # libyaml scans and parses, the Python composer builds the node graph
+        # (#4939), as every lockfile read has since #5361. On text both scanners
+        # accept the graph is identical; text only libyaml accepts is read as the
+        # lockfile reader reads it. Tab text and anything libyaml cannot compose
+        # take the pure parser below.
+        try:
+            node = yaml.compose(text, Loader=_BoundedCSafeLoader)
+        except (yaml.YAMLError, ValueError, RecursionError):
+            node = None
+    if node is None:
+        try:
+            node = yaml.compose(text, Loader=_BoundedSafeLoader)
+        except (yaml.YAMLError, ValueError, RecursionError):
+            return None
     if not isinstance(node, yaml.MappingNode):
-        return []
-    values: list[str | None] = []
+        return {}
+    values: dict[str, list[str | None]] = {}
     for key_node, value_node in node.value:
         if key_node.tag == "tag:yaml.org,2002:merge":
             return None
-        if isinstance(key_node, yaml.ScalarNode) and key_node.value == key:
-            is_scalar = isinstance(value_node, yaml.ScalarNode)
-            null = is_scalar and value_node.tag == "tag:yaml.org,2002:null"
-            values.append(value_node.value if is_scalar and not null else None)
+        if isinstance(key_node, yaml.ScalarNode):
+            values.setdefault(key_node.value, []).append(_scalar_text(value_node, text))
     return values
+
+
+def _scalar_text(node: Any, text: str) -> str | None:
+    if not isinstance(node, yaml.ScalarNode):
+        return NonScalarValue(text[node.start_mark.index : node.end_mark.index])
+    return None if node.tag == "tag:yaml.org,2002:null" else node.value
 
 
 def _roundtrip_yaml() -> Any:
@@ -514,7 +583,11 @@ def load_yaml_roundtrip(path: str | Path) -> Any:
     round-trip mode so callers can mutate the returned object and write it back
     without stripping comments.
     """
-    return load_yaml_roundtrip_str(Path(path).read_text(encoding="utf-8"))
+    verified = sealed_bytes(path)  # a sealed image's verified bytes, never the file (#5838)
+    text = verified.decode("utf-8") if verified is not None else None
+    return load_yaml_roundtrip_str(
+        text if text is not None else Path(path).read_text(encoding="utf-8")
+    )
 
 
 def load_yaml_roundtrip_str(text: str) -> Any:
@@ -536,10 +609,20 @@ def dump_yaml_roundtrip(data: Any, path: str | Path) -> None:
     which command last touched it, churning git diffs. Windows files
     already in the CRLF domain incur a one-time line-ending-only diff on
     their next rewrite.
-    """
-    from .atomic_io import write_text_lf
 
-    write_text_lf(Path(path), yaml_roundtrip_to_str(data))
+    Published atomically (#5699): the text is staged beside the file and
+    renamed over it, so a crash mid-write leaves the previous bytes, never a
+    torn manifest. A linked file is written at its referent and the link kept.
+    """
+    import os
+
+    from .atomic_io import atomic_write_text, umask_file_mode
+
+    text = yaml_roundtrip_to_str(data)
+    target = Path(path)
+    if target.is_symlink():
+        target = Path(os.path.realpath(target))
+    atomic_write_text(target, text, new_file_mode=umask_file_mode(target))
 
 
 def yaml_roundtrip_to_str(data: Any) -> str:
@@ -593,6 +676,82 @@ class _BoundedYAMLHandler(_FrontmatterYAMLHandler):
 _BOUNDED_FRONTMATTER_HANDLER = _BoundedYAMLHandler()
 
 
+# Keyword arguments of ``frontmatter.Post(content, handler, **metadata)``.
+_RESERVED_FRONTMATTER_KEYS = ("content", "handler")
+
+
+def _reserved_keys(text: str) -> str:
+    """Name the frontmatter keys that collide with Post's arguments, or ``""``."""
+    metadata, _body = _BOUNDED_FRONTMATTER_HANDLER.split(text)
+    data = _BOUNDED_FRONTMATTER_HANDLER.load(metadata)
+    present = data if isinstance(data, dict) else {}
+    return ", ".join(repr(key) for key in _RESERVED_FRONTMATTER_KEYS if key in present)
+
+
+def _located_problem(exc: yaml.MarkedYAMLError) -> str:
+    """One line naming where the frontmatter breaks and why (#5216)."""
+    # The context mark is where the broken construct starts; the problem mark
+    # may only be where the parser gave up (often the end of the block).
+    mark = exc.context_mark or exc.problem_mark
+    problem = ", ".join(part for part in (exc.context, exc.problem) if part) or "malformed YAML"
+    if mark is None:
+        return f"malformed frontmatter: {problem}"
+    return f"frontmatter line {mark.line + 1}, column {mark.column + 1}: {problem}"
+
+
+def _non_string_keys(text: str) -> str:
+    """Name the non-string keys of *text*'s frontmatter, or ``""`` when it has none."""
+    metadata, _body = _BOUNDED_FRONTMATTER_HANDLER.split(text)
+    data = _BOUNDED_FRONTMATTER_HANDLER.load(metadata)
+    keys = [
+        _key_label(k) for k in (data if isinstance(data, dict) else {}) if not isinstance(k, str)
+    ]
+    return ", ".join(keys)
+
+
+def _key_label(key: Any) -> str:
+    """Name one repository-controlled key safely: printable ASCII, never a failing render."""
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    try:
+        text = repr(key)
+    except ValueError:  # an int past Python's digit limit
+        return f"<{type(key).__name__}>"
+    return printable_ascii_text(text) if len(text) <= 40 else f"<{type(key).__name__}>"
+
+
+def read_frontmatter_block(path: Path, *, prefix_bytes: int = 4096) -> str:
+    """Return *path*'s BOM-stripped frontmatter block, through its closing fence.
+
+    Only a *prefix_bytes* prefix is read, unless the fence is still open at
+    its end; then the whole file is. Bytes after the closing fence are never
+    decoded strictly. A file without frontmatter yields ``""``. Raises
+    ``OSError`` when the file cannot be read or is not a regular file (a FIFO
+    or a link is never read) and ``UnicodeError`` when the block is not UTF-8.
+    """
+    from .path_security import open_regular_file
+
+    boundary = _BOUNDED_FRONTMATTER_HANDLER.FM_BOUNDARY
+    # Never a FIFO, device or final link: a packed name cannot block or redirect the read.
+    with open_regular_file(Path(path)) as handle:
+        data = handle.read(prefix_bytes)
+        complete = len(data) < prefix_bytes
+        while True:
+            text = data.decode("utf-8", errors="surrogateescape").removeprefix("\ufeff")
+            if not boundary.match(text):
+                return ""
+            fences = boundary.finditer(text)
+            next(fences)
+            closing = next(fences, None)
+            if complete or (closing is not None and closing.end() < len(text)):
+                break
+            data += handle.read()
+            complete = True
+    block = text[: closing.end()] if closing is not None else text
+    block.encode("utf-8")  # an undecodable block raises UnicodeEncodeError
+    return block
+
+
 def loads_frontmatter(text: str, *, preserve_body: bool = False) -> Any:
     """Parse Markdown text through the bounded handler.
 
@@ -609,8 +768,21 @@ def loads_frontmatter(text: str, *, preserve_body: bool = False) -> Any:
     try:
         _BOUNDED_FRONTMATTER_HANDLER.split(text)
         post = frontmatter.loads(text, handler=_BOUNDED_FRONTMATTER_HANDLER)
+    except yaml.MarkedYAMLError as exc:
+        raise yaml.YAMLError(_located_problem(exc)) from exc
     except yaml.YAMLError:
         raise
+    except TypeError as exc:
+        # Post(content, handler, **metadata) refuses a non-string key such as ``1:``
+        # (#4922, #5028) and a key named content or handler (#5224); any other
+        # TypeError is not a frontmatter fault and surfaces unchanged.
+        keys = _non_string_keys(text)
+        if keys:
+            raise yaml.YAMLError(f"non-string frontmatter key(s): {keys}") from exc
+        keys = _reserved_keys(text)
+        if not keys:
+            raise
+        raise yaml.YAMLError(f"reserved frontmatter key(s): {keys}") from exc
     except (IndexError, ValueError) as exc:
         raise yaml.YAMLError(f"malformed frontmatter delimiters: {exc}") from exc
     if preserve_body:
@@ -693,6 +865,58 @@ def yaml_to_str(data: Any, *, sort_keys: bool = False) -> str:
     for later file writes or string returns.
     """
     return yaml.dump(data, Dumper=_NoAliasSafeDumper, **{**_DUMP_DEFAULTS, "sort_keys": sort_keys})
+
+
+if yaml.__with_libyaml__:
+
+    class _NoAliasCSafeDumper(yaml.CSafeDumper):
+        """libyaml's emitter with ``_NoAliasSafeDumper``'s no-alias rule."""
+
+        def ignore_aliases(self, data: Any) -> bool:
+            return True
+
+else:  # pragma: no cover - PyYAML built without libyaml
+    _NoAliasCSafeDumper = _NoAliasSafeDumper  # type: ignore[misc]
+
+
+# Scalars both emitters write identically: printable ASCII that is short or
+# has no space to fold at (hashes, URLs, paths). Keys stay short too: past
+# ~123 chars the Python emitter writes ``? key`` where libyaml keeps
+# ``key:``. A document holding anything else keeps the Python emitter.
+_EMITTER_SAFE_MAX = 64
+
+
+def _emitter_agnostic(value: Any) -> bool:
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            if not (item.isascii() and item.isprintable()):
+                return False
+            if len(item) > _EMITTER_SAFE_MAX and " " in item:
+                return False
+        elif isinstance(item, dict):
+            for key in item:
+                if isinstance(key, str) and len(key) > _EMITTER_SAFE_MAX:
+                    return False
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+        elif not (item is None or isinstance(item, (bool, int, float))):
+            return False
+    return True
+
+
+def machine_yaml_to_str(data: Any) -> str:
+    """:func:`yaml_to_str` for APM-written machine documents (``apm.lock.yaml``).
+
+    Emitted by libyaml when every scalar is one both emitters write the same
+    way, so the bytes equal :func:`yaml_to_str`'s on every host (a
+    differential over every lockfile fixture and fuzzed documents guards it).
+    """
+    dumper = _NoAliasCSafeDumper if _emitter_agnostic(data) else _NoAliasSafeDumper
+    return yaml.dump(data, Dumper=dumper, **_DUMP_DEFAULTS)
 
 
 def write_yaml_text_atomic(

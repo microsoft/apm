@@ -13,14 +13,17 @@ local-package stale-file deletion. These tests pin its invariants:
 
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 from apm_cli.core.command_logger import CommandLogger
 from apm_cli.integration.cleanup import (
+    REJECTED_TRAVERSAL,
     CleanupResult,
     remove_stale_deployed_files,
 )
+from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.content_hash import compute_file_hash
 from apm_cli.utils.diagnostics import DiagnosticCollector
 from tests.utils.deployment_evidence import no_evidence, receipted_evidence
@@ -432,14 +435,17 @@ def test_result_dataclass_defaults():
 # ---------------------------------------------------------------------------
 
 
-def test_cowork_stale_entry_deletes_real_file(tmp_path, diagnostics):
+@pytest.mark.parametrize("filename", ["SKILL.md", "[...slug].astro"])
+def test_cowork_stale_entry_deletes_real_file(
+    tmp_path: Path, diagnostics: DiagnosticCollector, filename: str
+) -> None:
     """Happy path: cowork:// stale entry with a real file in a temp cowork
     root -> file deleted, lockfile entry removed (in result.deleted)."""
     from unittest.mock import patch
 
     cowork_root = tmp_path / "cowork-skills"
     cowork_root.mkdir()
-    skill_md = cowork_root / "my-skill" / "SKILL.md"
+    skill_md = cowork_root / "my-skill" / filename
     skill_md.parent.mkdir(parents=True)
     skill_md.write_text("# My Skill\n", encoding="ascii")
     assert skill_md.exists()
@@ -447,12 +453,13 @@ def test_cowork_stale_entry_deletes_real_file(tmp_path, diagnostics):
     project_root = tmp_path / "project"
     project_root.mkdir()
 
+    stale_path = f"cowork://skills/my-skill/{filename}"
     with patch(
         "apm_cli.integration.copilot_cowork_paths.resolve_copilot_cowork_skills_dir",
         return_value=cowork_root,
     ):
         result = remove_stale_deployed_files(
-            ["cowork://skills/my-skill/SKILL.md"],
+            [stale_path],
             project_root,
             dep_key="pkg",
             targets=None,
@@ -461,9 +468,57 @@ def test_cowork_stale_entry_deletes_real_file(tmp_path, diagnostics):
         )
 
     assert not skill_md.exists(), "File should have been deleted"
-    assert "cowork://skills/my-skill/SKILL.md" in result.deleted
+    assert stale_path in result.deleted
     assert not result.failed
     assert not result.skipped_unmanaged
+
+
+@pytest.mark.parametrize(
+    ("stale_path", "target"),
+    [
+        ("cowork://skills/my-skill/../other/SKILL.md", ("other", "SKILL.md")),
+        (r"cowork://skills/my-skill\..\other\SKILL.md", ("other", "SKILL.md")),
+        ("cowork://skills/my-skill/.../SKILL.md", ("my-skill", "SKILL.md")),
+        (r"cowork://skills/my-skill\....\SKILL.md", ("my-skill", "SKILL.md")),
+        # Win32 drops trailing dots and spaces, so these act as all-dot components.
+        ("cowork://skills/my-skill/.. /other/SKILL.md", ("other", "SKILL.md")),
+        (r"cowork://skills/my-skill\. .\other\SKILL.md", ("other", "SKILL.md")),
+        ("cowork://skills/my-skill/ ../other/SKILL.md", ("other", "SKILL.md")),
+        (r"cowork://skills/my-skill\.. .\SKILL.md", ("my-skill", "SKILL.md")),
+        ("cowork://skills/my-skill/...  /SKILL.md", ("my-skill", "SKILL.md")),
+    ],
+)
+def test_cowork_stale_entry_with_all_dot_component_is_refused(
+    tmp_path: Path,
+    diagnostics: DiagnosticCollector,
+    stale_path: str,
+    target: tuple[str, ...],
+) -> None:
+    """A cowork:// entry with an all-dot component is refused and deletes nothing."""
+    cowork_root = tmp_path / "cowork-skills"
+    sentinel = cowork_root.joinpath(*target)
+    sentinel.parent.mkdir(parents=True)
+    sentinel.write_text("# Keep\n", encoding="ascii")
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+
+    with patch(
+        "apm_cli.integration.copilot_cowork_paths.resolve_copilot_cowork_skills_dir",
+        return_value=cowork_root,
+    ):
+        result = remove_stale_deployed_files(
+            [stale_path],
+            project_root,
+            dep_key="pkg",
+            targets=None,
+            diagnostics=diagnostics,
+            evidence=receipted_evidence(cowork_root, deploy_root=project_root),
+        )
+
+    assert result.rejected == {stale_path: REJECTED_TRAVERSAL}
+    assert result.skipped_unmanaged == [stale_path]
+    assert result.deleted == []
+    assert sentinel.read_text(encoding="ascii") == "# Keep\n"
 
 
 def test_cowork_stale_entry_resolver_returns_none(tmp_path, diagnostics):
@@ -858,3 +913,466 @@ def test_safety_rejection_of_a_consent_kept_file_is_always_a_failure(
 
     assert rel in result.rejected and rel in failures and rel in unsafe
     assert (outside / "kept.json").is_file()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlink creation needs privileges")
+@pytest.mark.parametrize("consent", [True, False], ids=["trust-lockfile", "plain"])
+def test_hook_sync_unlinks_agrees_with_the_hook_sync_under_consent(
+    tmp_path: Path, consent: bool
+) -> None:
+    """#5139: the read-only hook link decision keeps what the consented hook sync keeps."""
+    from apm_cli.integration.cleanup import (
+        DeploymentEvidence,
+        hook_sync_unlinks,
+        managed_hook_prefixes,
+        remove_synced_files,
+    )
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    rel = ".github/hooks/pkg-hooks.json"
+    real = _make_managed_file(tmp_path, "elsewhere/hooks.json")
+    link = tmp_path / rel
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(real)
+    evidence = DeploymentEvidence(
+        deploy_root=tmp_path, receipts={}, render=lambda _owner: None, kept=()
+    )
+    if consent:
+        evidence.consent_to_lockfile_hashes()
+
+    predicted = hook_sync_unlinks(rel, tmp_path, recorded_hash=None, lockfile_consent=consent)
+    result = remove_synced_files(
+        {rel},
+        tmp_path,
+        prefixes=managed_hook_prefixes(),
+        dep_key="<uninstall hooks>",
+        targets=list(KNOWN_TARGETS.values()),
+        evidence=evidence,
+        recorded_hashes={},
+        allow_final_symlink=True,
+    )
+
+    assert predicted is (rel in result.deleted)
+    assert predicted is not consent
+    assert link.is_symlink() is consent
+
+
+def test_file_rewritten_during_sharing_retry_is_kept(project_root, diagnostics, logger):
+    """A held file saved with new bytes while the retry waits is not deleted (#5441)."""
+    rel = ".github/prompts/held.prompt.md"
+    target = _make_managed_file(project_root, rel, "as deployed\n")
+    recorded = _recorded(project_root, rel)
+    calls = []
+
+    def held_then_edited(path, *_args, **_kwargs):
+        if path != target:
+            return None
+        calls.append(path)
+        path.write_text("user saved while held\n", encoding="utf-8")
+        exc = OSError(13, "in use", str(path))
+        exc.winerror = 32
+        raise exc
+
+    with (
+        patch("sys.platform", "win32"),
+        patch("time.sleep"),
+        patch.object(Path, "unlink", autospec=True, side_effect=held_then_edited),
+    ):
+        result = remove_stale_deployed_files(
+            [rel],
+            project_root,
+            dep_key="pkg",
+            targets=None,
+            diagnostics=diagnostics,
+            evidence=receipted_evidence(project_root),
+            recorded_hashes=recorded,
+        )
+
+    assert len(calls) == 1
+    assert result.deleted == []
+    assert result.failed == []
+    assert target.read_text(encoding="utf-8") == "user saved while held\n"
+
+
+def _held_once_then_real(real_unlink, held_path):
+    """A Path.unlink double: *held_path* is held (winerror 32) once, then removed."""
+    calls = []
+
+    def unlink(path, *args, **kwargs):
+        if path != held_path:
+            return real_unlink(path, *args, **kwargs)
+        calls.append(path)
+        if len(calls) == 1:
+            exc = OSError(13, "in use", str(path))
+            exc.winerror = 32
+            raise exc
+        return real_unlink(path, *args, **kwargs)
+
+    return unlink, calls
+
+
+def test_cowork_target_held_once_then_released_is_removed(tmp_path, diagnostics):
+    """A managed-root target outside the project gets the retry too (#5441)."""
+    cowork_root = tmp_path / "cowork-skills"
+    skill_md = cowork_root / "my-skill" / "SKILL.md"
+    skill_md.parent.mkdir(parents=True)
+    skill_md.write_text("# My Skill\n", encoding="ascii")
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    unlink, calls = _held_once_then_real(Path.unlink, skill_md)
+
+    with (
+        patch(
+            "apm_cli.integration.copilot_cowork_paths.resolve_copilot_cowork_skills_dir",
+            return_value=cowork_root,
+        ),
+        patch("sys.platform", "win32"),
+        patch("time.sleep"),
+        patch.object(Path, "unlink", autospec=True, side_effect=unlink),
+    ):
+        result = remove_stale_deployed_files(
+            ["cowork://skills/my-skill/SKILL.md"],
+            project_root,
+            dep_key="pkg",
+            targets=None,
+            diagnostics=diagnostics,
+            evidence=receipted_evidence(cowork_root, deploy_root=project_root),
+        )
+
+    assert len(calls) == 2
+    assert not skill_md.exists()
+    assert result.deleted == ["cowork://skills/my-skill/SKILL.md"]
+
+
+def test_cowork_parent_swapped_outside_root_during_sharing_retry_is_not_followed(
+    tmp_path, diagnostics
+):
+    """A cowork skill dir relinked outside the cowork root while a file is held loses nothing."""
+    from apm_cli.integration.cleanup import AUTHORIZED, REJECTED_UNSAFE_PATH
+
+    cowork_root = tmp_path / "cowork-skills"
+    skill_md = cowork_root / "my-skill" / "SKILL.md"
+    skill_md.parent.mkdir(parents=True)
+    skill_md.write_text("# My Skill\n", encoding="ascii")
+    victim = tmp_path / "outside-victim" / "SKILL.md"
+    victim.parent.mkdir()
+    victim.write_text("# My Skill\n", encoding="ascii")
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    real_unlink = Path.unlink
+    calls = []
+    # Receipts are keyed by resolved path, so force proof of the swapped file too.
+    evidence = receipted_evidence(cowork_root, deploy_root=project_root)
+    evidence.verdict = lambda *_args, **_kwargs: AUTHORIZED
+
+    def held_once_then_real(path, *args, **kwargs):
+        if path.name != "SKILL.md":
+            return real_unlink(path, *args, **kwargs)
+        calls.append(path)
+        if len(calls) > 1:
+            return real_unlink(path, *args, **kwargs)
+        skill_md.parent.rename(cowork_root / "moved-away")
+        skill_md.parent.symlink_to(victim.parent, target_is_directory=True)
+        exc = OSError(13, "in use", str(path))
+        exc.winerror = 32
+        raise exc
+
+    with (
+        patch(
+            "apm_cli.integration.copilot_cowork_paths.resolve_copilot_cowork_skills_dir",
+            return_value=cowork_root,
+        ),
+        patch("sys.platform", "win32"),
+        patch("time.sleep"),
+        patch.object(Path, "unlink", autospec=True, side_effect=held_once_then_real),
+    ):
+        result = remove_stale_deployed_files(
+            ["cowork://skills/my-skill/SKILL.md"],
+            project_root,
+            dep_key="pkg",
+            targets=None,
+            diagnostics=diagnostics,
+            evidence=evidence,
+        )
+
+    assert len(calls) == 1
+    assert victim.read_text(encoding="ascii") == "# My Skill\n"
+    assert result.deleted == []
+    assert result.rejected == {"cowork://skills/my-skill/SKILL.md": REJECTED_UNSAFE_PATH}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlink creation needs privileges")
+def test_cowork_root_swapped_outside_during_sharing_retry_is_not_followed(tmp_path, diagnostics):
+    """The cowork root itself relinked outward while a file is held loses nothing (#5441)."""
+    from apm_cli.integration.cleanup import AUTHORIZED, REJECTED_UNSAFE_PATH
+
+    cowork_root = tmp_path / "cowork-skills"
+    skill_md = cowork_root / "my-skill" / "SKILL.md"
+    skill_md.parent.mkdir(parents=True)
+    skill_md.write_text("# My Skill\n", encoding="ascii")
+    victim = tmp_path / "outside-root" / "my-skill" / "SKILL.md"
+    victim.parent.mkdir(parents=True)
+    victim.write_text("# My Skill\n", encoding="ascii")
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    real_unlink = Path.unlink
+    calls = []
+    # Receipts are keyed by resolved path, so force proof of the swapped file too.
+    evidence = receipted_evidence(cowork_root, deploy_root=project_root)
+    evidence.verdict = lambda *_args, **_kwargs: AUTHORIZED
+
+    def held_once_then_real(path, *args, **kwargs):
+        if path.name != "SKILL.md":
+            return real_unlink(path, *args, **kwargs)
+        calls.append(path)
+        if len(calls) > 1:
+            return real_unlink(path, *args, **kwargs)
+        cowork_root.rename(tmp_path / "cowork-moved-away")
+        cowork_root.symlink_to(victim.parent.parent, target_is_directory=True)
+        exc = OSError(13, "in use", str(path))
+        exc.winerror = 32
+        raise exc
+
+    with (
+        patch(
+            "apm_cli.integration.copilot_cowork_paths.resolve_copilot_cowork_skills_dir",
+            return_value=cowork_root,
+        ),
+        patch("sys.platform", "win32"),
+        patch("time.sleep"),
+        patch.object(Path, "unlink", autospec=True, side_effect=held_once_then_real),
+    ):
+        result = remove_stale_deployed_files(
+            ["cowork://skills/my-skill/SKILL.md"],
+            project_root,
+            dep_key="pkg",
+            targets=None,
+            diagnostics=diagnostics,
+            evidence=evidence,
+        )
+
+    assert len(calls) == 1
+    assert victim.read_text(encoding="ascii") == "# My Skill\n"
+    assert result.deleted == []
+    assert result.rejected == {"cowork://skills/my-skill/SKILL.md": REJECTED_UNSAFE_PATH}
+
+
+def _held_then_swapped_to_link(target: Path, real: Path):
+    """A Path.unlink double: the first unlink of *target* swaps it for a link to *real*, held."""
+    calls = []
+    real_unlink = Path.unlink
+
+    def swap(path, *args, **kwargs):
+        if path != target:
+            return real_unlink(path, *args, **kwargs)
+        calls.append(path)
+        real_unlink(path)
+        path.symlink_to(real)
+        exc = OSError(13, "in use", str(path))
+        exc.winerror = 32
+        raise exc
+
+    return swap, calls
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlink creation needs privileges")
+@pytest.mark.parametrize("recorded", [False, True], ids=["no-hash", "recorded-hash"])
+def test_hook_swapped_to_link_during_sharing_retry_is_consent_kept(
+    tmp_path, project_root, diagnostics, recorded
+):
+    """A held hook file relinked mid-backoff gets the first pass's consent keep (#5441)."""
+    rel = ".github/hooks/pkg-hooks.json"
+    target = _make_managed_file(project_root, rel, "as deployed\n")
+    recorded_hashes = _recorded(project_root, rel) if recorded else {}
+    real = tmp_path / "elsewhere.json"
+    real.write_text("elsewhere\n", encoding="utf-8")
+    swap, calls = _held_then_swapped_to_link(target, real)
+    evidence = receipted_evidence(project_root)
+    evidence.consent_to_lockfile_hashes()
+
+    with (
+        patch("sys.platform", "win32"),
+        patch("time.sleep"),
+        patch.object(Path, "unlink", autospec=True, side_effect=swap),
+    ):
+        result = remove_stale_deployed_files(
+            [rel],
+            project_root,
+            dep_key="pkg",
+            targets=None,
+            diagnostics=diagnostics,
+            evidence=evidence,
+            recorded_hashes=recorded_hashes,
+            allow_final_symlink=True,
+        )
+
+    assert len(calls) == 1
+    assert target.is_symlink()
+    assert result.deleted == []
+    assert result.failed == []
+    assert result.skipped_user_edit == []
+    assert rel in result.skipped_unmanaged
+    assert rel in evidence.kept_under_consent()
+
+
+def _held_then_swapped_to_dir(target: Path):
+    """A Path.unlink double: the first unlink of *target* swaps in a non-empty dir, held."""
+    real_unlink = Path.unlink
+    calls = []
+
+    def swap(path, *args, **kwargs):
+        if path != target:
+            return real_unlink(path, *args, **kwargs)
+        calls.append(path)
+        real_unlink(path)
+        path.mkdir()
+        (path / "keep.txt").write_text("precious\n", encoding="utf-8")
+        exc = OSError(13, "in use", str(path))
+        exc.winerror = 32
+        raise exc
+
+    return swap, calls
+
+
+@pytest.mark.parametrize("content", ["as deployed\n", ""], ids=["content", "empty-file"])
+def test_directory_swapped_in_during_sharing_retry_is_never_deleted(
+    project_root, diagnostics, content
+):
+    """A held file replaced by a non-empty directory mid-backoff is kept intact (#5441)."""
+    rel = ".github/prompts/held.prompt.md"
+    target = _make_managed_file(project_root, rel, content)
+    recorded = _recorded(project_root, rel)
+    swap, calls = _held_then_swapped_to_dir(target)
+
+    with (
+        patch("sys.platform", "win32"),
+        patch("time.sleep"),
+        patch.object(Path, "unlink", autospec=True, side_effect=swap),
+    ):
+        result = remove_stale_deployed_files(
+            [rel],
+            project_root,
+            dep_key="pkg",
+            targets=None,
+            diagnostics=diagnostics,
+            evidence=receipted_evidence(project_root),
+            recorded_hashes=recorded,
+        )
+
+    assert len(calls) == 1
+    assert result.deleted == []
+    assert (target / "keep.txt").read_text(encoding="utf-8") == "precious\n"
+    assert rel in result.skipped_user_edit or rel in result.failed
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlink creation needs privileges")
+def test_in_project_final_link_is_kept_as_replaced_by_link(project_root, diagnostics):
+    """Without allow_final_symlink an in-project final link is kept, named as a link (#5441)."""
+    rel = ".github/prompts/linked.prompt.md"
+    real = _make_managed_file(project_root, "docs/real.md", "as deployed\n")
+    link = project_root / rel
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(real)
+
+    result = remove_stale_deployed_files(
+        [rel],
+        project_root,
+        dep_key="pkg",
+        targets=None,
+        diagnostics=diagnostics,
+        evidence=receipted_evidence(project_root),
+        recorded_hashes={rel: compute_file_hash(real)},
+    )
+
+    assert link.is_symlink()
+    assert real.read_text(encoding="utf-8") == "as deployed\n"
+    assert result.deleted == []
+    assert rel in result.skipped_user_edit
+    msgs = [d.message for d in diagnostics._diagnostics]
+    assert any(rel in m and "replaced by a symlink" in m for m in msgs), msgs
+
+
+@pytest.mark.parametrize("other_claims", [True, False], ids=["other-scope-claims", "control"])
+def test_a_stale_skill_dir_keeps_the_member_the_other_home_scope_records(
+    project_root, diagnostics, monkeypatch, other_claims: bool
+) -> None:
+    """#5674 review (red at 90615bc8): a HOME-rooted project's stale skill-directory claim
+    never rmtrees a member user scope still records (#5595); without that claim the same
+    directory is removed, so the cell reaches the deletion path."""
+    from apm_cli.deps.lockfile import LockFile
+
+    member = ".claude/skills/demo/SKILL.md"
+    skill = _make_managed_file(project_root, member, "demo\n")
+    monkeypatch.setenv("HOME", str(project_root))
+    monkeypatch.setenv("USERPROFILE", str(project_root))
+    monkeypatch.setenv("APM_HOME", str(project_root / ".apm"))
+    # User scope's lockfile, sharing HOME with this project.
+    user_lock = LockFile(lockfile_version="1", generated_at="2025-01-01T00:00:00+00:00")
+    user_lock.local_deployed_files = [member] if other_claims else []
+    (project_root / ".apm").mkdir()
+    (project_root / ".apm" / "apm.lock.yaml").write_text(
+        user_lock.to_yaml(user_scope=True), encoding="utf-8"
+    )
+
+    result = remove_stale_deployed_files(
+        [".claude/skills/demo/", member],
+        project_root,
+        dep_key="pkg",
+        targets=None,
+        diagnostics=diagnostics,
+        evidence=receipted_evidence(project_root),
+        recorded_hashes=_recorded(project_root, member),
+        user_scope=False,
+    )
+
+    if other_claims:
+        assert skill.read_text(encoding="utf-8") == "demo\n"
+        assert ".claude/skills/demo/" not in result.deleted, result.deleted
+    else:
+        assert not skill.exists()
+        assert ".claude/skills/demo/" in result.deleted, result.deleted
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize(
+    "target", sorted(n for n, t in KNOWN_TARGETS.items() if "hooks" in t.primitives)
+)
+def test_a_hook_script_the_user_linked_out_is_kept_and_named_once(
+    project_root, diagnostics, tmp_path, target
+):
+    """R132r class 3 (#5604): a stale hook script the user replaced with a link to a file
+    outside the project fails the path gate; it is kept, retained, and named once with
+    the link target and a remedy on every hook target, instead of kept silently."""
+    from apm_cli.integration.hook_command_paths import hook_scripts_parent
+
+    rel = f"{hook_scripts_parent(target, KNOWN_TARGETS[target].root_dir)}p/x.sh"
+    outside = tmp_path.parent / f"{tmp_path.name}-mine.sh"
+    outside.write_text("#!/bin/sh\necho mine\n", encoding="utf-8")
+    script = project_root / rel
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.symlink_to(outside)
+
+    result = remove_stale_deployed_files(
+        [rel],
+        project_root,
+        dep_key="p",
+        targets=[KNOWN_TARGETS[target]],
+        diagnostics=diagnostics,
+        evidence=receipted_evidence(project_root),
+        recorded_hashes={rel: "sha256:" + "0" * 64},
+    )
+
+    assert script.is_symlink() and outside.read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
+    assert rel in result.retained  # the claim stays (R134)
+    named = [d.message for d in diagnostics.by_category().get("warning", []) if rel in d.message]
+    assert len(named) == 1, named
+    assert named[0] == (  # R143 shape: Kept <path>: <reason>. <next step>
+        f"Kept {rel}: it is a link to {outside} that APM did not create. "
+        "Remove the link yourself if it is no longer needed."
+    ), named
+
+
+@pytest.fixture(autouse=True)
+def _path_operation_deletes(monkeypatch):
+    """These cells patch Path.unlink/rmdir, as on Windows: no dir_fd, so no pinned deletes."""
+    monkeypatch.setattr("os.supports_dir_fd", set())

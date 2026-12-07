@@ -1,88 +1,185 @@
 ---
 title: apm list
-description: List scripts defined in apm.yml
+description: List every copy of agent config on disk, grouped by folder, and the APM package it came from
 sidebar:
   order: 6
 ---
 
-List the scripts declared in your project's `apm.yml`.
+Show every copy of agent config on disk -- skills, agents, instructions, MCP
+servers, hooks and plugins -- grouped by folder, and the APM package each one
+came from.
 
 ## Synopsis
 
 ```bash
-apm list
+apm list [NAME | FOLDER] [-t HARNESS] [-g] [-f text|json] [-v]
 ```
 
 ## Description
 
-`apm list` prints every entry from the `scripts:` mapping in the `apm.yml` at your current working directory. Scripts are short shell commands you invoke with [`apm run`](../run/) -- the same pattern as `npm run` in `package.json`.
+`apm list` is an offline, read-only inventory of every copy of agent config
+on disk: skills, agents, instructions, MCP servers, hooks and plugins, in
+this project and in your user folders. Each copy is one row, grouped by the
+folder it is in, with the APM package it came from (or `no APM package`).
 
-This command does **not** list installed packages, dependencies, or files under `apm_modules/`. It only reads the `scripts:` section of the manifest.
+It never writes a file, starts a process, opens a network connection or runs
+the update check. It exits `0` whenever it renders, whatever the states:
+use [`apm audit --ci`](../audit/) as the gate.
 
-If a script named `start` exists, it is marked as the default and runs when you call `apm run` with no script name.
+`apm list` does not say which copy a harness loads. That is up to each
+harness: see its docs.
 
-:::note[Coming from npm?]
-`apm list` is closer to `npm run` (with no arguments) than to `npm list`. To inspect installed packages, use [`apm deps list`](../deps/#apm-deps-list) or [`apm deps tree`](../deps/#apm-deps-tree).
+:::note[Scripts moved]
+Before 0.40, `apm list` printed the `scripts:` from `apm.yml`. Use
+[`apm run --list`](../run/) for that. While `apm.yml` has scripts, bare
+`apm list` prints one reminder line on stderr.
 :::
 
 ## Options
 
-None. `apm list` takes no flags or arguments.
+| Option | Description |
+|--------|-------------|
+| `NAME` | Every copy of one name, compared by content. Also matches a package (`owner/repo` or its short name), a plugin id or a profile (`personal:NAME`). Case-insensitive exact match. |
+| `FOLDER` | A path (starts with `~`, `.` or `/`). An exact folder heading shows its copies, each compared with the other copies of its name; any other folder shows everything under it. |
+| `-t`, `--target HARNESS` | Everything under the harness home folder (for example `~/.copilot`), plus the folders APM deploys to for that harness. The folders come from APM's target registry. With `NAME`, keeps only that harness's folders. |
+| `-g`, `--global` | Only your user folders (`~`), not this project. |
+| `-f`, `--format text\|json` | Output format (default `text`). `json` prints one document on stdout. |
+| `-v`, `--verbose` | Add one `files:` line under each copy: its files compared with the other copies of its name. |
 
-`apm list` exposes only `--help`.
+## Scope
+
+- Default: project (the current directory only) + user + system scope.
+- `-g`: user + system scope.
+- In CI (`CI` set to a true value, or a provider marker such as
+  `GITHUB_ACTIONS`), the default reads project scope only and says so.
+
+## Output
+
+```
+$ apm list
+Agent config for ~/src/billing-api (project scope) and ~ (user scope)
+Harnesses: claude, codex, copilot
+One harness, e.g.: apm list -t claude   One name, e.g.: apm list pr-review
+
+./.agents/skills (2 copies)
+  NAME          KIND   SCOPE    STATUS                           PACKAGE@PIN
+  pr-review     skill  project  locked                    review-kit@v2.1.0
+  test-writer   skill  project  modified                  review-kit@v2.1.0
+
+./.mcp.json (1 copy)
+  NAME    KIND        SCOPE    STATUS                            PACKAGE@PIN
+  github  MCP server  project  locked                           this project
+    runs: a local program (stdio)
+
+~/.claude/skills (1 copy)
+  NAME       KIND   SCOPE  STATUS                                PACKAGE@PIN
+  pr-review  skill  user   untracked                          no APM package
+
+[+] 3 copies from APM packages checked: 2 locked, 1 modified, 0 missing.
+    1 untracked (no APM package).
+[i] Copies with different files (project and user-scope skills): pr-review
+[>] One name, e.g.:             apm list pr-review
+[>] One folder, e.g.:           apm list ./.agents/skills
+[>] One harness, e.g.:          apm list -t claude
+[>] Copies compared by content: apm list -v
+[>] A ticket:                   apm list -f json
+[i] Some agent config is not visible to APM: microsoft.github.io/apm/not-visible
+```
+
+Each row is one copy. `NAME` is the file or folder name, so the folder plus
+`NAME` is the exact path; for an MCP server or a plugin in a settings file,
+the heading is the file and `NAME` is the key. `PACKAGE@PIN` is
+right-aligned at column 80, or on the next line when the row is too long.
+
+`STATUS`:
+
+| Status | Meaning |
+|--------|---------|
+| `locked` | From an APM package; the files match APM's lock record. |
+| `modified` | Edited since install. |
+| `missing` | In `apm.yml`, not on disk. |
+| `orphaned` | Recorded by APM, no longer declared. |
+| `edits not tracked` | From an APM package, but APM did not record its files, so it cannot tell if they changed. |
+| `untracked` | No APM package for this path; who put it there is unknown. |
+
+`runs:` says what an MCP server or hook runs (a remote host, or a local
+program) without printing commands, arguments or values.
+
+## Comparing copies
+
+`apm list NAME`, `apm list FOLDER` and `-v` compare the copies of one name by
+content: `as installed`, `same as <package>@<pin>`, `different from ...`,
+`only copy`, or `not compared`. "Same" means identical bytes; it is not proof
+of origin. APM compares file lists and sizes first and reads bytes only when
+they match. It never follows a link inside a copy, and a copy that is too
+large (over 2000 entries, 1 MiB per file or 8 MiB per copy) is `not compared`.
+
+```
+$ apm list pr-review
+pr-review (skill): 2 copies, 2 different sets of files
+
+  NAME       KIND   SCOPE    STATUS     FILES
+    PATH                                                             PACKAGE@PIN
+  pr-review  skill  project  locked     as installed
+    ./.agents/skills/pr-review                                 review-kit@v2.1.0
+    from acme-eng/review-kit, in ./apm.yml
+  pr-review  skill  user     untracked  different from review-kit@v2.1.0
+    ~/.claude/skills/pr-review                                    no APM package
+    who put it there is unknown
+
+[i] Which copy a harness loads is up to that harness: see its docs
+[>] Only one harness's folders, e.g.: apm list pr-review -t claude
+[i] Some agent config is not visible to APM: microsoft.github.io/apm/not-visible
+```
+
+## JSON
+
+`apm list -f json` prints one document with `schema_version` (`1`),
+`command`, `apm_version` and `ok`, then `context`, `summary`, `items`,
+`duplicates`, `different_files`, `coverage` and `not_visible`. `-v` has no
+effect on JSON.
+
+- Each location carries `status`, `package`, `files` (the comparison label,
+  never a content digest), `lock_target` (the targets APM's lockfile recorded
+  for it, or `null`) and `origin` (`apm-lock-record` or `unknown`).
+- `summary.copies` counts copies and equals the text footer numbers.
+- MCP entries carry only key names and counts (`transport`, `arg_count`,
+  `env_keys`, `url_origin`, `header_keys`), never values.
+- Errors keep the envelope with `"ok": false` and an `errors` list.
+
+:::caution[Deprecated: `harnesses`]
+The per-location `harnesses` field (which harnesses document reading a path)
+is a reader claim. It stays in schema 1 for compatibility and is removed in
+schema 2. Do not build on it.
+:::
+
+With `-t`, the JSON keeps the schema 1 selection (the locations the named
+harnesses document reading), so existing scripts keep working.
+
+## Exit codes
+
+| Code | Meaning |
+|------|---------|
+| `0` | Rendered, whatever the states. |
+| `1` | `NAME` or `FOLDER` was given and nothing matched. |
+| `2` | Usage or internal error. |
 
 ## Examples
 
-### List scripts in the current project
-
-Given an `apm.yml` like:
-
-```yaml
-name: my-project
-version: 0.1.0
-scripts:
-  start: "codex run main.prompt.md"
-  fast: "llm prompt main.prompt.md -m github/gpt-4o-mini"
-  debug: "RUST_LOG=debug codex run main.prompt.md"
-```
-
-Run:
-
 ```bash
-apm list
+apm list                          # every copy, grouped by folder
+apm list genesis                  # every copy of one name, compared by content
+apm list ~/.copilot/skills        # one folder, with the other copies of each
+apm list ~/.copilot               # everything under a folder
+apm list -t copilot               # ~/.copilot plus the folders APM deploys to
+apm list genesis -t copilot       # one name, only copilot's folders
+apm list -g -f json > inventory.json
 ```
-
-Output:
-
-```
- Available Scripts
-
-  Script   Command
- -------------------------------------------------------------------
-  [*] start    codex run main.prompt.md
-      fast     llm prompt main.prompt.md -m github/gpt-4o-mini
-      debug    RUST_LOG=debug codex run main.prompt.md
-
-[i] [*] = default script (runs when no script name specified)
-```
-
-### Empty scripts section
-
-If `apm.yml` has no `scripts:` entries, `apm list` prints a warning and shows an example block you can paste in:
-
-```
-[!] No scripts found.
-
-Add scripts to your apm.yml file:
-scripts:
-  start: "codex run main.prompt.md"
-  fast: "llm prompt main.prompt.md -m github/gpt-4o-mini"
-```
-
-Edit `apm.yml`, add at least one script, and re-run `apm list`.
 
 ## Related
 
-- [`apm run`](../run/) -- execute a listed script.
-- [`apm install`](../install/) -- install the dependencies your scripts invoke.
-- [Package anatomy](../../../producer/create-a-package/) -- where `scripts:` sits in the manifest.
+- [`apm view --file`](../view/) -- full provenance of one APM-managed file.
+- [`apm audit --ci`](../audit/) -- gate on drift.
+- [`apm deps list`](../deps/#apm-deps-list) -- the installed packages.
+- [`apm targets`](../targets/) -- which harnesses APM deploys to.
+- [`apm run --list`](../run/) -- the scripts in `apm.yml`.

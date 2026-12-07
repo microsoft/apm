@@ -378,6 +378,13 @@ def test_plugin_declaring_no_skills_says_which_ones_it_shadowed(
     # The declaration is still authoritative -- the note explains, not undoes.
     assert not (consumer / ".claude" / "skills" / "alpha").exists()
 
+    # A re-pass over the unchanged plugin says the same thing (#5838).
+    again = CliRunner().invoke(cli, ["install"])
+    assert again.exit_code == 0, again.output
+    assert "declares no deployable skills" in again.output
+    assert "alpha, beta" in again.output
+    assert not (consumer / ".claude" / "skills" / "alpha").exists()
+
 
 def test_plugin_without_any_skills_stays_quiet(
     tmp_path: Path,

@@ -43,6 +43,7 @@ class InstallRequest:
     allow_insecure: bool = False
     allow_insecure_hosts: tuple[str, ...] = ()
     marketplace_provenance: dict[str, Any] | None = None
+    retired_dep_keys: frozenset[str] = frozenset()  # roots apm update migrated (#5669)
     protocol_pref: Any = None  # ProtocolPreference (NONE/SSH/HTTPS) for shorthand transport
     allow_protocol_fallback: bool | None = None  # None => read APM_ALLOW_PROTOCOL_FALLBACK env
     no_policy: bool = False  # W2-escape-hatch: skip org policy enforcement
@@ -65,6 +66,9 @@ class InstallRequest:
     # InstallResult before native Claude registration commits the lockfile,
     # so the install writes it once (install/phases/services.py, #4329).
     reconcile_services: Callable[[Any], object] | None = None
+    # apm install <pkg>: the pipeline's MCP preflight and preview judge only
+    # the named packages' servers (service_integration.named_install, #5555).
+    named_install: bool = False
     dry_run: bool = False
     trust_bin: bool | None = None
     # Set when the caller integrates LSP after the pipeline: declared LSP
@@ -102,3 +106,35 @@ class InstallRequest:
         """
         if self.transaction is not None:
             self.transaction.hold_deploy_evidence()
+
+    @classmethod
+    def frozen_preflight(
+        cls,
+        apm_package: APMPackage,
+        *,
+        scope: InstallScope | None,
+        trust_transitive_mcp: bool = False,
+        no_policy: bool = False,
+        target: str | list[str] | None = None,
+        install_mcp: bool = True,
+        logger: InstallLogger | None = None,
+        speculative: bool = False,
+    ) -> InstallRequest:
+        """The one request a frozen preflight judges (InstallService.enforce_frozen).
+
+        Built here for the full install and for the fast path's frozen hit, so a
+        field either needs is never set on one side only (W3d R1). A *speculative*
+        preflight (the fast path's) is a preview: it reads personal consent and
+        never migrates it, leaving that write to the full install.
+        """
+        return cls(
+            apm_package=apm_package,
+            frozen=True,
+            dry_run=speculative,
+            scope=scope,
+            trust_transitive_mcp=trust_transitive_mcp,
+            no_policy=no_policy,
+            target=target,
+            install_mcp=install_mcp,
+            logger=logger,
+        )

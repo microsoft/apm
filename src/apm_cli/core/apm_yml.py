@@ -21,6 +21,7 @@ from apm_cli.core.errors import (
     render_unknown_target_error,
 )
 from apm_cli.core.target_catalog import (
+    TargetCapability,
     canonical_target_token,
     get_target_capability,
     is_vendor_target_id,
@@ -94,8 +95,39 @@ def _warn_legacy_all_once() -> None:
     _rich_warning(deprecation_message("manifest-targets-all"), symbol="warning")
 
 
+def _enabled_experimental_target(token: str, capability: TargetCapability | None) -> bool:
+    """Whether *token* names an experimental target whose flag is enabled.
+
+    ``--target`` accepts such a target and gates it on the same flag, so the
+    manifest accepts it too (#5815); a disabled one stays an unknown target.
+    """
+    if capability is None or capability.mcp_only or capability.experimental_flag is None:
+        return False
+    if token != capability.name:
+        return False
+    from apm_cli.core.experimental import is_enabled
+
+    return is_enabled(capability.experimental_flag, create_config=False)
+
+
+def is_manifest_target(name: str) -> bool:
+    """Whether *name* (a canonical target name) can be declared in ``apm.yml``.
+
+    The stable manifest targets, plus an experimental target while its flag
+    is enabled. The one answer for parsing and for manifest reconciliation.
+    """
+    try:
+        capability = get_target_capability(name)
+    except KeyError:
+        return False
+    return name in CANONICAL_TARGETS or _enabled_experimental_target(name, capability)
+
+
 def _validate_canonical(tokens: list[str]) -> None:
-    """Validate every token is in CANONICAL_TARGETS. Raises UnknownTargetError."""
+    """Validate every token is in CANONICAL_TARGETS. Raises UnknownTargetError.
+
+    An experimental target is valid only while its flag is enabled.
+    """
     for token in tokens:
         if is_vendor_target_id(token):
             continue
@@ -103,6 +135,8 @@ def _validate_canonical(tokens: list[str]) -> None:
             capability = get_target_capability(token)
         except KeyError:
             capability = None
+        if _enabled_experimental_target(token, capability):
+            continue
         if (
             token not in CANONICAL_TARGETS
             or capability is None

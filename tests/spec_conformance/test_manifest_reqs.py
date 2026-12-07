@@ -826,7 +826,7 @@ def test_consumer_routes_vendor_target_identifiers_to_handlers():
 
 @pytest.mark.req("req-tg-005")
 def test_consumer_deploys_antigravity_rules_with_expected_dedup():
-    # Needles updated for the 0.1.56 amendment (issue #3472): `globs` is one
+    # Needles updated for the 0.1.56 amendment (issue #3472) and 0.1.80 (issue #5551): `globs` is one
     # comma-separated double-quoted string and unscoped rules carry
     # `trigger: always_on`. The deduplication-scope needles are unchanged.
     assert_spec_contains(
@@ -836,6 +836,9 @@ def test_consumer_deploys_antigravity_rules_with_expected_dedup():
         "emitted as a single YAML double-quoted string scalar",
         "`globs` MUST NOT be emitted as a YAML",
         "carry a frontmatter block declaring `trigger: always_on`",
+        "universal pattern when it contains exactly one pattern and that pattern,",
+        "two or more patterns is never a sole universal pattern",
+        "compared before the re-encoding below, is exactly the string `**`",
         "names derive from the currently-resolved",
         "MUST NOT be treated as a deployed rule and MUST NOT",
     )
@@ -861,6 +864,17 @@ def test_consumer_deploys_antigravity_rules_with_expected_dedup():
             "---\ndescription: General development principles\n---\n\nBody\n",
             {"trigger": "always_on"},
         ),
+        # A single universal pattern is an always-on rule (0.1.80, issue #5551).
+        ("---\napplyTo: '**'\n---\n\nBody\n", {"trigger": "always_on"}),
+        ("---\napplyTo: '**/*'\n---\n\nBody\n", {"trigger": "always_on"}),
+        ("---\napplyTo: ['**']\n---\n\nBody\n", {"trigger": "always_on"}),
+        ("---\napplyTo: '**,'\n---\n\nBody\n", {"trigger": "always_on"}),
+        ("---\napplyTo: ' **/* '\n---\n\nBody\n", {"trigger": "always_on"}),
+        # Two or more patterns are never a sole universal pattern (0.1.80).
+        ("---\napplyTo: '**, **'\n---\n\nBody\n", {"trigger": "glob", "globs": "**, **"}),
+        ("---\napplyTo: '**, **/*'\n---\n\nBody\n", {"trigger": "glob", "globs": "**, **/*"}),
+        # A universal pattern beside another pattern stays a glob rule.
+        ("---\napplyTo: '**, *.py'\n---\n\nBody\n", {"trigger": "glob", "globs": "**, *.py"}),
         # Zero-pattern boundary: separators-only and empty sequence.
         ("---\napplyTo: ','\n---\n\nBody\n", {"trigger": "always_on"}),
         ("---\napplyTo: []\n---\n\nBody\n", {"trigger": "always_on"}),
@@ -950,6 +964,42 @@ def test_consumer_maps_cursor_universal_instruction_to_always_apply(
         "`**` with scoped patterns, the emitted frontmatter MUST NOT contain\n`alwaysApply`",
         "MUST omit both\n`alwaysApply` and `globs`",
     )
+
+
+@pytest.mark.req("req-tg-006")
+def test_consumer_diagnoses_claude_agent_tools_that_cannot_resolve(tmp_path, capsys):
+    """The claude target copies agents verbatim; a ``tools`` allowlist written for
+    another harness resolves to nothing in Claude Code, so the restriction is not
+    preserved and a default-visible diagnostic is required (#5356)."""
+    source = tmp_path / "scoped.agent.md"
+    source.write_text(
+        "---\nname: scoped\ntools: [bash, view, edit]\n---\nReview changes.\n",
+        encoding="utf-8",
+    )
+    diagnostics = DiagnosticCollector()
+
+    AgentIntegrator._warn_claude_frontmatter(source, diagnostics, "spec-fixture")
+
+    losses = diagnostics.by_category().get(CATEGORY_AGENT_LOSSY_COMPILATION, [])
+    assert len(losses) == 1
+    assert "scoped.agent.md" in losses[0].message
+    assert "field 'tools'" in losses[0].message
+    assert "bash, view, edit" in losses[0].message
+    assert "narrower access than declared" in losses[0].message
+    assert losses[0].detail.startswith("Fix:")
+    diagnostics.render_summary()
+    output = capsys.readouterr().out
+    assert "[!]" in output
+    assert "scoped.agent.md" in output
+    assert "Fix:" in output
+
+    native = tmp_path / "native.agent.md"
+    native.write_text(
+        "---\nname: native\ntools: [Read, Grep]\n---\nReview changes.\n", encoding="utf-8"
+    )
+    silent = DiagnosticCollector()
+    AgentIntegrator._warn_claude_frontmatter(native, silent, "spec-fixture")
+    assert not silent.by_category().get(CATEGORY_AGENT_LOSSY_COMPILATION)
 
 
 @pytest.mark.req("req-tg-006")

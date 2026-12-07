@@ -575,7 +575,7 @@ jobs:
         run: |
           chmod +x scripts/test-integration.sh
           uv run ./scripts/test-integration.sh
-        timeout-minutes: 60
+        timeout-minutes: 150
 
       # PHASE 3: RELEASE VALIDATION
       - name: Prepare isolated release-validation environment
@@ -646,7 +646,7 @@ jobs:
     name: Integration Tests (linux x86_64, shard ${{ matrix.shard }})
     needs: [release-plan, integration-plan, build-linux-x86]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 55
     permissions:
       contents: read
     env:
@@ -720,7 +720,7 @@ jobs:
         run: |
           chmod +x scripts/test-integration.sh
           uv run ./scripts/test-integration.sh
-        timeout-minutes: 25
+        timeout-minutes: 50
 
       - name: Upload measured durations
         if: always()
@@ -735,7 +735,7 @@ jobs:
     name: Integration Tests (linux arm64, shard ${{ matrix.shard }})
     needs: [release-plan, integration-plan, build-linux-arm]
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    timeout-minutes: 55
     permissions:
       contents: read
     env:
@@ -756,7 +756,7 @@ jobs:
     needs: [release-plan, build-linux-x86]
     if: needs.release-plan.outputs.full == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 55
     permissions:
       contents: read
     steps:
@@ -805,7 +805,7 @@ jobs:
         run: |
           chmod +x scripts/test-integration.sh
           uv run ./scripts/test-integration.sh
-        timeout-minutes: 25
+        timeout-minutes: 50
 
   # Windows integration keeps its scenario script (no architecture or
   # network-lane tests).

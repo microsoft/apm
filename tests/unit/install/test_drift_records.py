@@ -432,6 +432,97 @@ def test_a_source_a_text_read_would_change_replays_live(tmp_path: Path, skill: b
     _assert_live(world)
 
 
+# -- intact() reads served scratch files without following them (#5103) -----------
+
+_SERVED = b"served bytes\n"
+
+
+def _records(scratch: Path):
+    """One served destination, ``rule.md``, holding ``_SERVED``."""
+    from apm_cli.install.drift_records import ReplayRecords
+
+    records = ReplayRecords(
+        enabled=False,
+        lock=None,
+        targets=(),
+        integrators=(),
+        scratch_root=scratch,
+        policy_fetch=None,
+    )
+    # The digest serve() records for a destination it wrote.
+    records._served["rule.md"] = hashlib.sha256(_SERVED).hexdigest()
+    return records
+
+
+def _intact_within(records, path: Path, seconds: float = 5.0) -> bool | None:
+    """``intact()``'s verdict, or ``None`` when it is still blocked after *seconds*.
+
+    An exception raised by ``intact()`` is re-raised here, so it never reads as a block.
+    """
+    import threading
+
+    verdict: list[bool] = []
+    raised: list[BaseException] = []
+
+    def _run() -> None:
+        try:
+            verdict.append(records.intact())
+        except BaseException as exc:
+            raised.append(exc)
+
+    worker = threading.Thread(target=_run, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        if stat.S_ISFIFO(os.lstat(path).st_mode):
+            # Release a reader blocked on the FIFO so the thread can end.
+            os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+        return None
+    if raised:
+        raise raised[0]
+    return verdict[0]
+
+
+def test_a_served_regular_file_with_its_bytes_is_intact(tmp_path: Path) -> None:
+    """Control: the destination serve() wrote, unchanged, is intact."""
+    (tmp_path / "rule.md").write_bytes(_SERVED)
+
+    assert (tmp_path / "rule.md").exists()
+    assert _intact_within(_records(tmp_path), tmp_path / "rule.md") is True
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX links, FIFOs and devices")
+@pytest.mark.parametrize("kind", ["symlink", "fifo", "device", "device-link", "directory"])
+def test_a_served_destination_that_is_no_regular_file_is_not_intact(
+    tmp_path: Path, kind: str
+) -> None:
+    """A link, FIFO, device or directory at a served destination replays everything live."""
+    destination = tmp_path / "rule.md"
+    if kind == "symlink":
+        target = tmp_path / "elsewhere.md"
+        target.write_bytes(_SERVED)
+        destination.symlink_to(target)
+    elif kind == "fifo":
+        os.mkfifo(destination)
+    elif kind == "device":
+        try:
+            os.mknod(destination, 0o600 | stat.S_IFCHR, os.makedev(1, 3))
+        except (PermissionError, AttributeError):
+            pytest.skip("creating a device node needs privileges")
+    elif kind == "device-link":
+        # An endless device read through a link must not be followed.
+        destination.symlink_to("/dev/zero")
+    else:
+        destination.mkdir()
+
+    verdict = _intact_within(_records(tmp_path), destination)
+
+    assert destination.exists(), destination
+    assert verdict is False, (
+        f"a served destination that is no regular file counts as intact ({kind}): {verdict}"
+    )
+
+
 @pytest.mark.parametrize(
     "unread",
     [b"# broken \xff context\n", b"# context\r\nwith crlf\r\n"],

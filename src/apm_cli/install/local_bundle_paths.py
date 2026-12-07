@@ -128,6 +128,7 @@ def bundle_deploy_relative_path(
     known_deploy_prefixes: frozenset[str],
     *,
     target: TargetProfile | None = None,
+    source: Path | None = None,
     hooks_approved: bool,
     canvas_approved: bool,
     rendering_extension: str | None = None,
@@ -135,7 +136,8 @@ def bundle_deploy_relative_path(
     """Return a bundle path relative to a target-owned deployment root.
 
     Only primitive files the target deploys are routed. Hook and canvas files
-    additionally require *hooks_approved* / *canvas_approved*.
+    additionally require *hooks_approved* / *canvas_approved*; so does a
+    Markdown *source* whose frontmatter declares ``hooks``.
     *rendering_extension* is the extension the packing install gave the file
     (:func:`bundle_rendering_extensions`).
     """
@@ -147,6 +149,13 @@ def bundle_deploy_relative_path(
         return None
     if _unapproved_executable_kind(
         deploy_rel, hooks_approved=hooks_approved, canvas_approved=canvas_approved
+    ) or _declares_unapproved_hooks(
+        rel_path,
+        allowed_prefixes,
+        known_deploy_prefixes,
+        target,
+        source,
+        hooks_approved=hooks_approved,
     ):
         return None
     return _lower_to_target(deploy_rel, target, rendering_extension)
@@ -160,6 +169,7 @@ def bundle_deploy_skip_warning(
     target: TargetProfile | None = None,
     hooks_approved: bool,
     canvas_approved: bool,
+    source: Path | None = None,
 ) -> str | None:
     """Return an explicit warning for a deliberately skipped bundle path."""
     validate_path_segments(rel_path, context="bundle deploy path")
@@ -168,9 +178,19 @@ def bundle_deploy_skip_warning(
     deploy_rel = _deploy_relative_candidate(rel_path, allowed_prefixes, known_deploy_prefixes)
     if deploy_rel is None:
         return None
-    if kind := _unapproved_executable_kind(
+    kind = _unapproved_executable_kind(
         deploy_rel, hooks_approved=hooks_approved, canvas_approved=canvas_approved
+    )
+    if kind is None and _declares_unapproved_hooks(
+        rel_path,
+        allowed_prefixes,
+        known_deploy_prefixes,
+        target,
+        source,
+        hooks_approved=hooks_approved,
     ):
+        kind = "hooks"
+    if kind:
         return (
             f"Skipped packed bundle {kind} file {rel_path!r}: {kind} from this bundle "
             "is not approved for its exact content. Run 'apm policy explain' "
@@ -290,6 +310,52 @@ def _deploy_relative_candidate(
         return None
     matched_prefix = max(allowed_matches, key=len, default="")
     return rel_path[len(matched_prefix) :] if matched_prefix else rel_path
+
+
+def markdown_declares_hooks(path: Path, *, unreadable: bool = True) -> bool:
+    """Whether a packed file's frontmatter declares ``hooks``.
+
+    Every packed file is checked, whatever its suffix: a primitive may deploy
+    as Markdown from another packed name. A file without a frontmatter fence
+    declares none. Frontmatter that cannot be read or decoded always counts as
+    declaring hooks. Frontmatter that is not valid YAML returns *unreadable*:
+    by default it counts as declaring hooks too, so it never deploys without
+    the bundle hook approval; a converter that judges YAML itself passes
+    ``False``.
+    """
+    import yaml
+
+    from ..utils.yaml_io import loads_frontmatter, read_frontmatter_block
+
+    try:
+        text = read_frontmatter_block(path)
+    except (OSError, UnicodeError):
+        return True
+    try:
+        metadata = loads_frontmatter(text).metadata
+    except (ValueError, yaml.YAMLError):
+        return unreadable
+    return not isinstance(metadata, dict) or "hooks" in metadata
+
+
+def _declares_unapproved_hooks(
+    rel_path: str,
+    allowed_prefixes: frozenset[str],
+    known_deploy_prefixes: frozenset[str],
+    target: TargetProfile | None,
+    source: Path | None,
+    *,
+    hooks_approved: bool,
+) -> bool:
+    """Whether a packed Markdown *source* declares frontmatter hooks without approval."""
+    if hooks_approved or source is None:
+        return False
+    converted = target is not None and bool(
+        bundle_rule_format_id(rel_path, allowed_prefixes, known_deploy_prefixes, target=target)
+        or bundle_render_format_id(rel_path, allowed_prefixes, known_deploy_prefixes, target=target)
+    )
+    # Invalid YAML in a converted file is skipped by its converter, with the reason.
+    return markdown_declares_hooks(source, unreadable=not converted)
 
 
 def _unapproved_executable_kind(
@@ -490,12 +556,14 @@ def declared_bundle_exec_types(
     from ..core.experimental import is_enabled
     from ..integration.canvas_integrator import is_canvas_bundle_path
 
+    root = Path(bundle_info.source_dir) if bundle_info.source_dir is not None else None
     files = list(bundle_pack_files(bundle_info))
-    if not files and bundle_info.source_dir is not None:
-        root = Path(bundle_info.source_dir)
+    if not files and root is not None:
         files = [path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()]
     declared = []
-    if any(is_plugin_hook_path(path) for path in files):
+    if any(is_plugin_hook_path(path) for path in files) or (
+        root is not None and any(markdown_declares_hooks(root / path) for path in files)
+    ):
         declared.append("hooks")
     if mcp_deps:
         declared.append("mcp")
@@ -506,3 +574,87 @@ def declared_bundle_exec_types(
     ):
         declared.append("canvas")
     return tuple(declared)
+
+
+def home_relative_claims(
+    deployed: list[str], hashes: dict[str, str], home: Path
+) -> tuple[list[str], dict[str, str]]:
+    """Encode user-scope bundle claims relative to the home deploy root."""
+    from ..utils.paths import portable_relpath
+    from .deployed_paths import user_link_relpath
+
+    def _relative(path: str) -> str:
+        candidate = Path(path)
+        if not candidate.is_absolute():
+            return path
+        if logical := user_link_relpath(candidate, home):  # a -g dotfiles link (#5578)
+            return logical
+        try:
+            candidate.resolve().relative_to(home.resolve())
+        except ValueError:
+            return path
+        return portable_relpath(candidate.resolve(), home.resolve())
+
+    return [_relative(path) for path in deployed], {
+        _relative(path): digest for path, digest in hashes.items()
+    }
+
+
+def _unrecorded_bundle_claims(lock_path: Path, stamp: tuple[int, int] | None) -> frozenset[str]:
+    """Flat local claims the lock at *lock_path* records no hash for (R140).
+
+    Read once per lock version (*stamp*: mtime_ns and size) within one command
+    (an invocation memo), so a bundle with many differing files never rereads
+    the lock per file, and nothing outlives the command.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.deps.lockfile import LockFile
+
+    memo = invocation_memo("bundle-unrecorded-claims")
+    if memo is not None and (lock_path, stamp) in memo:
+        return memo[(lock_path, stamp)]
+    try:
+        lockfile = LockFile.read(lock_path)
+    except (OSError, ValueError):
+        lockfile = None
+    hashes = (lockfile.local_deployed_file_hashes or {}) if lockfile is not None else {}
+    claims = frozenset(
+        path for path in (lockfile.local_deployed_files if lockfile else ()) if path not in hashes
+    )
+    if memo is not None:
+        memo[(lock_path, stamp)] = claims
+    return claims
+
+
+def skipped_bundle_file_message(record: str, project_root: Path, scope: Any) -> str:
+    """The one line for a differing file a bundle install leaves in place (R140).
+
+    A claim whose hash the lock never recorded (an older lock) is unprovable:
+    it is kept and named with a non-destructive remedy first. Any other
+    differing file keeps the shipped wording.
+    """
+    import os
+
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.core.scope import InstallScope, get_apm_dir
+    from apm_cli.deps.lockfile import get_lockfile_path
+
+    claim = Path(record)
+    if claim.is_absolute() and claim.is_relative_to(project_root):
+        claim = claim.relative_to(project_root)
+    lock_path = get_lockfile_path(get_apm_dir(scope if scope is not None else InstallScope.PROJECT))
+    try:
+        info = os.stat(lock_path)
+        stamp: tuple[int, int] | None = (info.st_mtime_ns, info.st_size)
+    except OSError:
+        stamp = None
+    if stamp is not None and claim.as_posix() in _unrecorded_bundle_claims(lock_path, stamp):
+        return kept_note(
+            record,
+            "APM has no record of the bytes it deployed there, so it was not overwritten",
+            "Move it aside and reinstall the bundle to restore it, or rerun with "
+            "--force to overwrite it.",
+        )
+    return (
+        f"Skipped {record}: file exists with different content. Re-run with --force to overwrite."
+    )

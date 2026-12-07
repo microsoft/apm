@@ -1584,7 +1584,8 @@ class TestBuildContentsApiUrls:
         from urllib.parse import urlparse
 
         parsed = urlparse(urls[0])
-        assert parsed.hostname == "myorg.ghe.com"
+        assert parsed.hostname == "api.myorg.ghe.com"
+        assert not parsed.path.startswith("/api/v3")
 
     def test_ghes_custom_uses_host_api_v3(self) -> None:
         with patch.dict("os.environ", {"GITHUB_HOST": "ghes.company.com"}):

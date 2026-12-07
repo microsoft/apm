@@ -18,7 +18,7 @@ import pytest
 
 pytestmark = [
     pytest.mark.unit,
-    pytest.mark.promise("P-OWN-remediation-advice"),
+    pytest.mark.promise("P-OWN-remediation-advice", "P-COMPAT-frozen-tips-name-no-frozen"),
 ]
 
 _OWNER = Path(__file__).resolve().parents[3] / "src" / "apm_cli" / "core" / "remediation.py"
@@ -112,3 +112,18 @@ def test_executed_ids_match_the_installed_cli_proofs() -> None:
     from tests.integration.test_remediation_advice_lifecycle import W4_FROZEN_POLICY_PROOFS
 
     assert {proof.remediation_id for proof in W4_FROZEN_POLICY_PROOFS} == EXECUTED
+
+
+def test_every_frozen_remedy_names_no_frozen() -> None:
+    """With CI set plain `apm install` is frozen again, so a frozen remedy never loops (#5549)."""
+    from apm_cli.core.remediation import catalog
+
+    frozen = {key: entry for key, entry in catalog().items() if key.startswith("frozen-")}
+    # These replay a frozen install on purpose.
+    replays = {"frozen-kept-adopted", "frozen-kept-edited", "frozen-kept-unremovable"}
+    for key, entry in frozen.items():
+        assert entry.command != "apm install", key
+        if key in replays:
+            assert entry.command == "apm install --frozen", key
+        assert "without --frozen" not in entry.fixes_promise, key
+    assert len(frozen) > len(replays)

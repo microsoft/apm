@@ -26,7 +26,30 @@ if TYPE_CHECKING:
 # Re-export for backward compatibility: prior to #832 this class was
 # defined here, and external test/integration code imports it via
 # ``from apm_cli.install.phases.policy_gate import PolicyViolationError``.
-__all__ = ["PolicyViolationError", "run"]
+__all__ = ["PolicyViolationError", "direct_mcp_policy_inputs", "run"]
+
+
+def direct_mcp_policy_inputs(ctx: InstallContext) -> list:
+    """The root-manifest MCP servers this gate judges, for the install and its preview.
+
+    A named install (``apm install <pkg>``) never writes a root-only server
+    (``CurrentMcpConfigView.for_targeted_install``), so it judges only the root
+    servers a resolved dependency also declares: those it writes root-first,
+    as the project's own (#5555). Every other install judges the whole root
+    manifest.
+    """
+    declared = list(ctx.apm_package.get_all_mcp_dependencies())
+    if not getattr(ctx, "named_install", False):
+        return declared
+    graph = getattr(ctx, "dependency_graph", None)
+    tree = getattr(graph, "dependency_tree", None)
+    brought = {
+        server.name
+        for node in (tree.nodes.values() if tree is not None else ())
+        if node.package is not None
+        for server in node.package.get_mcp_dependencies()
+    }
+    return [server for server in declared if server.name in brought]
 
 
 def run(ctx: InstallContext) -> None:

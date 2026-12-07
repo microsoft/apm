@@ -208,6 +208,33 @@ def test_clean_json_atomic_failure_preserves_original_and_mode(tmp_path):
     assert list(tmp_path.glob("apm-atomic-*")) == []
 
 
+def test_clean_json_of_an_unrecorded_config_records_it_for_crash_recovery(tmp_path, monkeypatch):
+    """A cleanup rewrite of a config an older APM wrote into is recorded as legacy (#5038)."""
+    import json
+
+    from apm_cli.integration.config_file_provenance import (
+        Origin,
+        config_file_origin,
+        vouches_for_current_bytes,
+    )
+    from apm_cli.integration.mcp_integrator import _clean_json_mcp_config
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home" / ".apm"))
+    config_path = tmp_path / "project" / "mcp.json"
+    config_path.parent.mkdir()
+    servers = {"stale-server": {"command": "old"}, "user-authored": {"command": "keep"}}
+    config_path.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+    before = config_path.read_bytes()
+
+    removed = _clean_json_mcp_config(config_path, {"stale-server"}, MagicMock(), "test MCP config")
+
+    assert removed == 1
+    kept = json.loads(config_path.read_text(encoding="utf-8"))["mcpServers"]
+    assert set(kept) == {"user-authored"}
+    assert config_file_origin(config_path) is Origin.LEGACY
+    assert vouches_for_current_bytes(config_path, before) is True
+
+
 @pytest.mark.windows_compat
 def test_clean_json_strict_malformed_shape_preserves_original(tmp_path):
     from apm_cli.install.errors import RequiredIntegrationError
@@ -662,3 +689,49 @@ def test_remove_stale_rejects_symlinked_claude_config(tmp_path, monkeypatch):
 
     assert config_path.is_symlink()
     assert target.read_bytes() == original
+
+
+def test_a_null_server_table_cleans_as_empty_in_the_json_cleaner(tmp_path: Path) -> None:
+    """#5653 G7: preflight reads an explicit null table as empty; cleanup must agree."""
+    from apm_cli.integration.mcp_integrator import _clean_json_mcp_config
+
+    config_path = tmp_path / "mcp.json"
+    before = '{"mcpServers": null, "other": 1}'
+    config_path.write_text(before, encoding="utf-8")
+
+    removed = _clean_json_mcp_config(
+        config_path, {"stale-server"}, MagicMock(), "test MCP config", fail_on_write_error=True
+    )
+
+    assert removed == 0
+    assert config_path.read_text(encoding="utf-8") == before
+
+
+def test_a_null_server_table_cleans_as_empty_in_the_hermes_cleaner(tmp_path: Path) -> None:
+    """#5653 G7: Hermes cleanup reads ``mcp_servers: null`` as an empty table."""
+    from apm_cli.integration.mcp_integrator import _clean_hermes_mcp_config
+
+    config_path = tmp_path / "config.yaml"
+    before = "model: x\nmcp_servers: null\n"
+    config_path.write_text(before, encoding="utf-8")
+
+    removed = _clean_hermes_mcp_config(
+        config_path, {"stale-server"}, MagicMock(), fail_on_write_error=True
+    )
+
+    assert removed == 0
+    assert config_path.read_text(encoding="utf-8") == before
+
+
+def test_a_list_server_table_still_fails_the_hermes_cleaner(tmp_path: Path) -> None:
+    from apm_cli.install.errors import RequiredIntegrationError
+    from apm_cli.integration.mcp_integrator import _clean_hermes_mcp_config
+
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("mcp_servers:\n- [stale-server, {}]\n", encoding="utf-8")
+
+    with pytest.raises(RequiredIntegrationError):
+        _clean_hermes_mcp_config(
+            config_path, {"stale-server"}, MagicMock(), fail_on_write_error=True
+        )
+    assert "stale-server" in config_path.read_text(encoding="utf-8")

@@ -56,7 +56,10 @@ APM does not recognise turns strict mode on and prints a warning.
 
 A token for one kind of host is never sent to another: a `GITHUB_TOKEN` set
 in CI never reaches GitLab. APM sends credentials as an HTTPS header, never
-in a URL, and does not store them. Every variable:
+in a URL, and does not store them. A git request that carries a credential
+follows a moved repository only on the same host (one retry at the new URL);
+a move to another host fails, naming both hosts, whatever `followRedirects`
+your own Git config sets. Every variable:
 [Environment variables](../../reference/environment-variables/).
 
 ## GitHub and GitHub Enterprise
@@ -81,13 +84,28 @@ export GITHUB_APM_PAT_CONTOSO=github_pat_...
 export GITHUB_APM_PAT_CONTOSO_LABS=github_pat_...
 ```
 
+Where APM tries a request anonymously first (`github.com`, and GitLab
+operations that start anonymously), it looks up no token, `gh` account or
+credential helper until that same host challenges the anonymous request: an
+HTTP 401, a 403 that is not a rate limit, git's "Authentication failed" or
+"could not read Username", or a 404 that may hide a private
+repository (not on Azure DevOps). Network, TLS, timeout, proxy and server
+errors never look up a credential, a rate limit (a 403 throttle or 429) never
+looks up or sends one, and an anonymous success reads none.
+
 **GitHub Enterprise Cloud with data residency** (`*.ghe.com`) has no public
 repositories, so APM goes straight to credentials. Write the host in the
-reference: `apm install contoso.ghe.com/platform/review-skills`.
+reference: `apm install contoso.ghe.com/platform/review-skills`. APM calls the
+REST API at `https://api.contoso.ghe.com` (and Git at `contoso.ghe.com`), so
+allow both hosts through your proxy or firewall.
 
-**GitHub Enterprise Server**: make shorthand resolve to your server with
-`default_host:` in `apm.yml` (committed) or `GITHUB_HOST` (per machine), and
-write `github.com/owner/repo` for packages on GitHub:
+**GitHub Enterprise Server**: APM goes straight to credentials, resolving
+them once per repository before the first request. The one exception is the
+raw `owner/repo` check used when a package string does not parse, which tries
+anonymously first and sends a credential only on an auth challenge: a 401, or
+a 404 that GHES returns for a private repository. Make shorthand resolve to
+your server with `default_host:` in `apm.yml` (committed) or `GITHUB_HOST`
+(per machine), and write `github.com/owner/repo` for packages on GitHub:
 
 ```diff title="apm.yml"
 +default_host: github.contoso.com
@@ -99,7 +117,10 @@ write `github.com/owner/repo` for packages on GitHub:
 
 The same works from one command, for example for user scope. Keep
 `GITHUB_HOST` set whenever you reinstall: APM writes the server's entries as
-shorthand and keeps the `github.com/` prefix on the others:
+shorthand and keeps the `github.com/` prefix on the others. `GITHUB_HOST`
+takes a host name, optionally with `:port`. Case, a leading `https://` and a
+trailing slash or dot are ignored; a path, query or credentials make APM stop
+with an error before it contacts any host:
 
 ```bash frame="terminal"
 export GITHUB_HOST=github.contoso.com
@@ -273,6 +294,37 @@ apm install --auth-first
 Make it permanent with `APM_GITHUB_AUTH_FIRST=1` or
 `apm config set github-auth-first true`. Other hosts are not affected.
 
+### Batch and CI runs hit the anonymous rate limit
+
+Anonymous GitHub API calls share a small hourly quota per IP address. When it
+runs out, APM resolves each unpinned ref with `git ls-remote` instead, which
+that quota does not cover; the rate limit does not make APM send your
+credential for that lookup. If `git ls-remote` also fails, the command exits
+non-zero, names the dependency, and writes no lock entry without its commit.
+A server error, an unreadable answer, or an unreachable GitHub API (for
+example a proxy that blocks `api.github.com`) also falls back to
+`git ls-remote`, and fails only if that fails too.
+Other hosts follow the same rule. GitLab's commits API answers the commit
+directly; a GitLab throttle, server error or unreachable API falls back to
+`git ls-remote` on the same host. Hosts without a commits API (generic Git,
+Bitbucket, Azure DevOps) and SSH remotes resolve an unpinned ref with one
+`git ls-remote` per repository. When no route names the commit, the command
+exits non-zero and names the dependency. Artifactory routes are the only
+exclusion: they have no Git origin to list, so they are still locked without a
+commit, with a warning.
+
+GitHub Enterprise Cloud (`*.ghe.com`) and GitHub Enterprise Server recover the
+same way: a throttled commits API falls back to `git ls-remote` on the same
+host, with the credential that API call already used and no other. If that also
+fails, the command exits non-zero and names the dependency.
+
+For batch updates across many repositories, and for CI, authenticate GitHub
+API calls up front:
+
+```bash frame="terminal"
+export APM_GITHUB_AUTH_FIRST=1
+```
+
 ## Verify
 
 ```bash frame="terminal"
@@ -287,7 +339,9 @@ source each host used, for example `token from ADO_APM_PAT`.
 
 - **404 for a repository you can open in the browser.** The token cannot see
   it: check the token's owner, repository access and SSO authorization.
-- **Rate limited on `github.com`.** Set any valid `GITHUB_TOKEN`.
+- **Rate limited on `github.com`.** Set any valid `GITHUB_TOKEN` and
+  `APM_GITHUB_AUTH_FIRST=1`; see
+  [Batch and CI runs](#batch-and-ci-runs-hit-the-anonymous-rate-limit).
 - **Credential helper times out.** Raise `APM_GIT_CREDENTIAL_TIMEOUT` (seconds,
   default 60, maximum 180).
 - **SSH hangs on a corporate network.** Port 22 is blocked; use `--https`.

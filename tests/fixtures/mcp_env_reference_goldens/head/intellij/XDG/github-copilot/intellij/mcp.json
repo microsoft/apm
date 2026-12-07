@@ -1,0 +1,72 @@
+{
+  "servers": {
+    "root-stdio": {
+      "type": "local",
+      "tools": [
+        "*"
+      ],
+      "id": "",
+      "command": "node",
+      "env": {
+        "PRICE": "${env:PRICE}",
+        "ROOT_TOKEN": "${env:ROOT_TOKEN}",
+        "HOME_VAR": "${env:HOME_VAR}"
+      },
+      "args": [
+        "s.js"
+      ]
+    },
+    "root-renamed": {
+      "type": "local",
+      "tools": [
+        "*"
+      ],
+      "id": "",
+      "command": "node",
+      "env": {
+        "REF": "${env:HOME_VAR}"
+      },
+      "args": []
+    },
+    "root-http": {
+      "type": "http",
+      "url": "https://mcp.example.test/root",
+      "tools": [
+        "*"
+      ],
+      "id": "",
+      "headers": {
+        "Authorization": "Bearer ${env:HOME_VAR}"
+      }
+    },
+    "dep-stdio": {
+      "type": "local",
+      "tools": [
+        "*"
+      ],
+      "id": "",
+      "command": "node",
+      "env": {
+        "DEP_API_TOKEN": "${env:DEP_API_TOKEN}",
+        "DEP_PLAIN": "${env:DEP_PLAIN}",
+        "HOME_VAR": "${env:HOME_VAR}"
+      },
+      "args": [
+        "dep.js",
+        "--level",
+        "info"
+      ]
+    },
+    "dep-http": {
+      "type": "http",
+      "url": "https://mcp.example.test/dep",
+      "tools": [
+        "*"
+      ],
+      "id": "",
+      "headers": {
+        "X-Key": "${env:HOME_VAR}"
+      }
+    }
+  }
+}

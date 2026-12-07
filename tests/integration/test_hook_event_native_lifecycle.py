@@ -109,7 +109,8 @@ def _assert_project_native_hooks(
     assert (project_root / _COPILOT_USER).read_bytes() == expected_user_bytes
 
     claude = _read_hooks(project_root / _CLAUDE_SETTINGS)
-    assert list(claude) == ["stop", "Stop", "SessionStart"]
+    # The user event keeps its slot; APM-only events sort by name (#5285).
+    assert list(claude) == ["stop", "SessionStart", "Stop"]
     assert _commands(claude["stop"]) == ["echo user-stop"]
     assert _commands(claude["Stop"]) == expected_agent_commands
     assert _commands(claude["SessionStart"]) == expected_session_commands
@@ -213,6 +214,8 @@ def test_claude_install_handles_quoted_and_malformed_plugin_roots(
 
     output = malformed_result.stdout + malformed_result.stderr
     assert "Unresolved plugin-root reference" in output
+    # #5565: the refused entry is named once, by its cause-specific line.
+    assert " ".join(output.split()).count("(SessionStart entry not deployed)") == 1, output
     assert not (
         malformed_consumer.root / ".claude/hooks/malformed-plugin-root/hooks/missing.py"
     ).exists()
@@ -429,7 +432,8 @@ def test_global_hook_events_preserve_user_state(
     assert _commands(copilot["agentStop"]) == ["echo global-stop"]
     assert _commands(copilot["sessionStart"]) == ["echo global-start"]
     claude = _read_hooks(claude_root / "settings.json")
-    assert list(claude) == ["stop", "Stop", "SessionStart"]
+    # The user event keeps its slot; APM-only events sort by name (#5285).
+    assert list(claude) == ["stop", "SessionStart", "Stop"]
     assert _commands(claude["stop"]) == ["echo global-user-stop"]
     assert _commands(claude["Stop"]) == ["echo global-stop"]
     assert _commands(claude["SessionStart"]) == ["echo global-start"]

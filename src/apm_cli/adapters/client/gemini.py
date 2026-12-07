@@ -26,7 +26,6 @@ creates the directory if needed.
 Ref: https://geminicli.com/docs/reference/configuration/
 """
 
-import json
 import logging
 from pathlib import Path
 
@@ -58,11 +57,17 @@ class GeminiClientAdapter(CopilotClientAdapter):
     target_name: str = "gemini"
     mcp_servers_key: str = "mcpServers"
 
-    # Gemini CLI's settings.json runtime-substitution support has not yet
-    # been individually audited (see #1152). Pin to legacy install-time
-    # resolution so this adapter is unchanged by the Copilot security fix;
-    # revisit in a follow-up.
-    _supports_runtime_env_substitution: bool = False
+    def _resolve_environment_variables(self, env_vars, env_overrides=None):
+        """Keep authored literal env values when the row interpolates references.
+
+        Gemini CLI expands ``$VAR`` / ``${VAR}`` in settings.json string values
+        when it loads them, so references are written, never resolved; literal
+        values keep their bytes. Rows that resolve at install time (Antigravity)
+        keep the inherited behaviour.
+        """
+        if isinstance(env_vars, dict) and self._supports_runtime_env_substitution:
+            return self._resolve_explicit_environment_values(env_vars, env_overrides)
+        return super()._resolve_environment_variables(env_vars, env_overrides)
 
     def _get_config_dir(self) -> Path:
         """Return the ``.gemini`` directory for the active scope."""
@@ -74,18 +79,33 @@ class GeminiClientAdapter(CopilotClientAdapter):
         """Return the path to ``settings.json`` for the active scope."""
         return str(self._get_config_dir() / "settings.json")
 
+    def _project_write_is_opt_in(self, config_dir: Path) -> bool:
+        """Whether a project-scope write is skipped because *config_dir* is absent.
+
+        A target whose registry profile does not auto-create its root (gemini:
+        the ``.gemini`` directory is the opt-in) skips; a target that does
+        (antigravity: selecting it is the opt-in, its ``.agents`` root is
+        shared) creates the directory with its config.
+        """
+        if self.user_scope or config_dir.is_dir():
+            return False
+        from ...integration.targets import KNOWN_TARGETS
+
+        profile = KNOWN_TARGETS.get(self.target_name)
+        return profile is None or not profile.auto_create
+
     def update_config(self, config_updates):
         """Merge *config_updates* into the ``mcpServers`` section of settings.json.
 
-        Project scope is opt-in: if the target config directory does not
-        exist, this method returns silently. User scope always writes,
-        creating the directory if needed.
+        Project scope is opt-in for a target that does not auto-create its root:
+        if the target config directory does not exist, this method returns
+        silently. User scope always writes, creating the directory if needed.
 
         Preserves all other top-level keys in settings.json (theme, tools,
         hooks, etc.).
         """
         config_dir = self._get_config_dir()
-        if not self.user_scope and not config_dir.is_dir():
+        if self._project_write_is_opt_in(config_dir):
             logger.debug(
                 "Skipping %s project-scope write -- %s does not exist (opt-in)",
                 self.target_name,
@@ -113,14 +133,13 @@ class GeminiClientAdapter(CopilotClientAdapter):
     def get_current_config(self):
         """Read the current ``settings.json`` contents for the active scope."""
         config_path = Path(self.get_config_path())
-        if not config_path.exists():
-            return {}
-        try:
-            with open(config_path, encoding="utf-8") as f:
-                return json.load(f)
-        except (OSError, json.JSONDecodeError) as exc:
-            warn_unreadable_config_once(logger, config_path, exc)
-            return {}
+        from ...integration.user_config_reader import read_user_json_view
+
+        return read_user_json_view(
+            config_path,
+            None if self.user_scope else self.project_root,
+            lambda exc: warn_unreadable_config_once(logger, config_path, exc),
+        )
 
     def _format_server_config(self, server_info, env_overrides=None, runtime_vars=None):
         """Format server info into Gemini CLI MCP configuration.
@@ -272,7 +291,7 @@ class GeminiClientAdapter(CopilotClientAdapter):
             library_logger().error("server_url cannot be empty", symbol="error")
             return False
 
-        if not self.user_scope and not self._get_config_dir().is_dir():
+        if self._project_write_is_opt_in(self._get_config_dir()):
             logger.debug(
                 "%s opt-in gate: %s absent, skipping configure_mcp_server",
                 self.target_name,

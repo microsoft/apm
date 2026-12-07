@@ -49,7 +49,17 @@ from ..utils.themed_console import _get_console, _rich_blank_line  # noqa: F401
 from ..utils.version_checker import check_for_updates
 from ..version import get_version
 from ..version_output import print_version  # noqa: F401 -- compatibility re-export
-from .deps._utils import _scan_installed_packages
+
+
+def __getattr__(name: str):
+    """Serve ``_scan_installed_packages`` lazily: ``commands.deps`` imports this
+    module, so an eager import here would load every deps verb with install."""
+    if name == "_scan_installed_packages":
+        from .deps._utils import _scan_installed_packages
+
+        return _scan_installed_packages
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 # Thin compatibility aliases only; core/project_name.py remains the AC18 owner.
 _resolve_bootstrap_project_name = _project_name.resolve_bootstrap_project_name
@@ -274,6 +284,8 @@ def _check_orphaned_packages():
         except Exception:
             return []
 
+        from .deps._utils import _scan_installed_packages
+
         installed = _scan_installed_packages(apm_modules_dir)
         return list(
             _inspect_installed_orphans(
@@ -307,6 +319,7 @@ def _inspect_installed_orphans(declared_deps, lockfile, apm_modules_dir: Path, i
             direct_refs=tuple(declared_deps),
             dev_refs=(),
         ),
+        retired_roots=(),
         deployment_claims=None,
     )
 
@@ -353,10 +366,15 @@ def resolve_requested_packages(
     if not packages:
         return None
 
+    # An exact unique key always selects its own dependency, whatever aliases
+    # another dependency registered first (#5879).
     token_to_canonical: dict[str, str] = {}
     for dep in all_deps:
         canonical_key = dep.get_unique_key() or dep.repo_url or dep.get_display_name()
-        tokens = {canonical_key, dep.get_display_name(), dep.repo_url}
+        token_to_canonical.setdefault(canonical_key, canonical_key)
+    for dep in all_deps:
+        canonical_key = dep.get_unique_key() or dep.repo_url or dep.get_display_name()
+        tokens = {dep.get_display_name(), dep.repo_url}
         if getattr(dep, "alias", None):
             tokens.add(dep.alias)
         parts = dep.repo_url.split("/")
@@ -414,8 +432,10 @@ def _check_and_notify_updates():
 
         if latest_version:
             # Display yellow warning with update command
+            from ..update_notice import NEW_VERSION_NOTICE
+
             _rich_warning(
-                f"A new version of APM is available: {latest_version} (current: {current_version})",
+                f"{NEW_VERSION_NOTICE}{latest_version} (current: {current_version})",
                 symbol="warning",
             )
 
@@ -549,12 +569,34 @@ def _find_apm_yml(start: Path | None = None) -> Path | None:
     found, whichever comes first. Returns the absolute path to the
     ``apm.yml`` file when found; ``None`` when no project root is
     discoverable from ``start`` upward.
+
+    An ancestor ``apm.yml`` another user owns is never adopted (git's
+    ``safe.directory`` class): ``/tmp/work`` must not run another
+    user's ``/tmp/apm.yml``. It is skipped with a warning naming it, and the
+    walk continues. Windows ownership (SIDs) is not checked.
     """
+    import stat
+
     cwd = (start or Path.cwd()).resolve()
+    geteuid = getattr(os, "geteuid", None)
     for candidate in (cwd, *cwd.parents):
         manifest = manifest_file(candidate)
-        if manifest.is_file():
-            return manifest
+        try:
+            info = manifest.lstat()
+            if stat.S_ISLNK(info.st_mode) and not manifest.is_file():
+                continue
+        except OSError:
+            continue
+        if not stat.S_ISLNK(info.st_mode) and not stat.S_ISREG(info.st_mode):
+            continue
+        if candidate != cwd and geteuid is not None and info.st_uid != geteuid():
+            _rich_warning(
+                f"Skipping {manifest}: owned by uid {info.st_uid}, not you, so APM does "
+                "not use it as this project's apm.yml.",
+                symbol="warning",
+            )
+            continue
+        return manifest
     return None
 
 

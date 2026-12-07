@@ -38,7 +38,7 @@ APM uses a tiered approach to integration testing:
 - **Purpose**: Promote a stable, hermetic slice of Consume/Produce/Govern lifecycle contracts onto the PR-time critical path, so regressions in install, lock, deployment ownership, compile, pack, prune, uninstall, audit, and repair fail the PR.
 - **Scope**: the family contains a static authority guard plus content-hash, policy, hook, virtual-package, audit, auth, and installed-console rows. Real subprocess cases use the uv-installed `apm` command and local Git. This is not frozen PyInstaller coverage.
 - **Prerequisites**: the pytest step sets `APM_E2E_TESTS=1` so subprocess rows execute. `APM_RUN_INTEGRATION_TESTS` remains unset, the socket guard denies network sockets, and the job binds no credentials.
-- **Duration**: five shards each have a hard 20-minute timeout, including setup and cleanup; a balanced shard is expected to use under 60 percent of it, with four `loadgroup` workers. Hosted job results are authoritative; a printed pytest summary does not override a job timeout.
+- **Duration**: ten shards each have a hard 20-minute timeout, including setup and cleanup; a balanced shard is expected to use under 60 percent of it, with four `loadgroup` workers. Hosted job results are authoritative; a printed pytest summary does not override a job timeout.
 - **Trigger**: every pull request and merge queue run. The required `Lifecycle Smoke (Linux)` aggregate checks every shard result independently and fails if any is missing, skipped, cancelled, or failed.
 - **Selection mechanism**: `pytest --strict-markers -m 'lifecycle_smoke and not lifecycle_merge_group' tests/integration` -- declarative, not a file/node-id list. No central count or membership list is maintained.
 - **Sharding**: `scripts.ci_sharding` balances the shards by the measured lifecycle smoke durations in `.github/ci-durations/lifecycle-smoke.json` while keeping each module and composite `xdist_group` intact. The shards are disjoint and their union is the unchanged required selection.
@@ -82,6 +82,13 @@ APM uses a tiered approach to integration testing:
 - **Scope**: project initialization, two GitHub-backed installs, compile/deploy, and prompt startup through the built Linux x64 binary
 - **Trigger**: one `ci-runtime.yml` invocation on schedule or manual dispatch that fails the workflow on error (`continue-on-error` is not set); never pull requests or the generic integration script
 - **Selection mechanism**: the explicit test node with `-m live`; collection gates remain owned by `tests/integration/conftest.py`
+
+### 5. **Real Harness** (nightly, manual, native-plugin PRs; not required)
+- **Location**: `scripts/real_harness/probe.py`, `.github/workflows/real-harness.yml`; harness pins are npm lockfiles under `scripts/real_harness/npm/`
+- **Purpose**: Prove that pinned Claude Code and Copilot CLI releases actually load a plugin APM installs natively, not only that the files exist
+- **Cells**: harness x environment (TUI in tmux, git worktree, `-p`) x scope (user, project), plus Claude diagnostic cells (second session, absolute path, no folder trust, native `claude plugin install`, worktree branches), and two #1120 cells: two packages whose native plugins ship the same skill name, and the same plugin name from two packages (refused)
+- **Evidence**: the plugin's SessionStart hook marker, its stdio MCP server's JSON-RPC log, the skill in the `claude -p` init event or `copilot skill list`. Claude never reaches a model; Copilot sessions need the `real-harness` environment token, available only to schedule and dispatch runs on main, so those cells report BLOCKED elsewhere
+- **Verdicts**: `scripts/real_harness/expected.json` records each cell's expected verdict, known bugs included. `probe.py check` fails on any divergence except BLOCKED; a fix flips its cells
 
 ## Running Tests Locally
 
@@ -670,10 +677,17 @@ release qualification or change required checks.
 ### Tier 1 and Tier 2 on every push to main
 
 `main-push-gate.yml` runs the whole PR gate suite (`ci.yml`, including every
-Lifecycle Smoke shard) and the full integration suite (`ci-integration.yml`,
-every shard) on each push to `main`. Its `main-push-gate` job fails the run
-when any tier job fails, so a red `main` shows on the commit. It is
-not a required check and never saves caches to the `main` scope.
+Lifecycle Smoke shard), the full integration suite (`ci-integration.yml`,
+every shard) and the lifecycle security cells (`lifecycle-security.yml`) on
+each push to `main`. Its `main-push-gate` job fails the run when any tier job
+fails, so a red `main` shows on the commit. It is not a required check and
+never saves caches to the `main` scope.
+
+`lifecycle-security.yml` runs `tests/lifecycle/security` on Linux and then
+requires a receipt from every security witness. Pull requests run it when they
+touch `src/apm_cli/`, `tests/lifecycle/`, the receipt ratchet, `pyproject.toml`
+or `uv.lock`; it is not a required check. The security cells run on Linux
+only; Windows and macOS run only the nightly journeys.
 
 ### Merge-train proof
 

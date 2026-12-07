@@ -156,3 +156,42 @@ def row_targets() -> tuple[tuple[str, ...], tuple[str, ...]]:
         key=lambda name: (-len(KNOWN_TARGETS[name].primitives), name),
     )
     return (ranked[0],), tuple(ranked[:2])
+
+
+# --- Family AX: deep lifecycle axes ---------------------
+# A separate family: FACTORS, ORDER and TRIPLES above stay untouched, so the
+# obligation ids of build_space() and the replay rows never move. SCOPE gains
+# home-root only here. TGT is derived from KNOWN_TARGETS (hook-capable
+# profiles); no target name is written by hand.
+def hook_targets() -> tuple[str, ...]:
+    """Every target whose profile deploys hooks, sorted by name."""
+    return tuple(
+        sorted(name for name, profile in KNOWN_TARGETS.items() if "hooks" in profile.primitives)
+    )
+
+
+AX_PHASES = ("resolve", "download", "integrate", "lock-build", "lock-write", "cleanup")
+AXES_FACTORS: Mapping[str, tuple[str, ...]] = {
+    "HOST": ("github", "ghe.com", "ghes", "gitlab", "ado", "generic", "generic-ssh"),
+    "RESP": (
+        "200-sha",
+        "200-non-sha",
+        "429",
+        "5xx",
+        "reset",
+    ),
+    "REFMOVE": ("static", "advance-between-resolve-and-fetch"),
+    "ENV": ("bare", "scheme", "trailing-dot", "case"),
+    "FTYPE": ("regular", "link-in", "link-out", "link-loop", "fifo", "dir", "read-only"),
+    "PROV": ("none", "created", "adopted", "user-edited", "sidecar-missing", "corrupt"),
+    "SCOPE": ("project", "user", "home-root"),
+    "PHASE": AX_PHASES,
+    "OP": ("install", "update", "uninstall", "compile", "bundle-install"),
+    "TGT": hook_targets(),
+}
+AXES_ORDER = tuple(AXES_FACTORS)
+AXES_TRIPLES: Mapping[str, tuple[str, str, str]] = {
+    "AX1": ("HOST", "RESP", "OP"),
+    "AX2": ("FTYPE", "PROV", "SCOPE"),
+    "AX3": ("PHASE", "OP", "FTYPE"),
+}

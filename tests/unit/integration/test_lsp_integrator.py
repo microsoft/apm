@@ -937,6 +937,77 @@ class TestRemoveStale:
         assert "keep" in data["lspServers"]
         assert "stale" not in data["lspServers"]
 
+    @pytest.mark.parametrize("policy", ["g", "off"])
+    @pytest.mark.parametrize(
+        ("target", "link_rel", "link_is_dir", "config_rel", "owned"),
+        [
+            (
+                "claude",
+                (".claude",),
+                True,
+                ("skills", "apm-lsp", ".claude-plugin", "plugin.json"),
+                {"name": "apm-lsp"},
+            ),
+            ("copilot", (".copilot", "lsp-config.json"), False, (), {}),
+        ],
+        ids=["claude-dir-link", "copilot-file-link"],
+    )
+    def test_emptied_user_config_behind_user_link_is_kept_and_link_stays(
+        self, tmp_path, monkeypatch, target, link_rel, link_is_dir, config_rel, owned, policy
+    ):
+        """S113/R158: a followed -g link is never a deletion root; an unrecorded file stays.
+
+        Where no link is followed (Windows, or outside the -g policy: *policy* "off"),
+        nothing is written through it and the stale server is kept and named once (I7).
+        """
+        from contextlib import nullcontext
+
+        from apm_cli.integration.targets import user_scope_link_policy
+        from apm_cli.utils.path_security import user_link_policy_active
+
+        home = tmp_path / "home"
+        dotfiles = tmp_path / "dotfiles"
+        link = home.joinpath(*link_rel)
+        link.parent.mkdir(parents=True)
+        if link_is_dir:
+            referent = dotfiles / "claude"
+            config = referent.joinpath(*config_rel)
+        else:
+            referent = dotfiles / "lsp-config.json"
+            config = referent
+        config.parent.mkdir(parents=True)
+        config.write_text(
+            json.dumps({**owned, "lspServers": {"stale": {"command": "y"}}}), encoding="utf-8"
+        )
+        try:
+            link.symlink_to(referent, target_is_directory=link_is_dir)
+        except OSError as exc:
+            pytest.skip(f"symlinks unavailable: {exc}")
+        for name in ("CLAUDE_CONFIG_DIR", "COPILOT_HOME"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("HOME", str(home))
+
+        before = config.read_bytes()
+        logger = MagicMock()
+        with user_scope_link_policy(True) if policy == "g" else nullcontext():
+            followed = user_link_policy_active()  # the owner: False on Windows
+            LSPIntegrator.remove_stale(
+                {"stale"}, user_scope=True, target_runtimes=[target], logger=logger
+            )
+
+        assert link.is_symlink()
+        from apm_cli.utils.path_security import _strip_extended_prefix
+
+        # Windows reads a link back in its ``\\?\`` extended-length form.
+        assert _strip_extended_prefix(Path(os.readlink(link))) == referent
+        assert config.is_file()
+        if not followed:
+            assert config.read_bytes() == before
+            warned = [str(call.args[0]) for call in logger.warning.call_args_list]
+            assert len(warned) == 1 and "stale LSP servers (stale)" in warned[0], warned
+            return
+        assert json.loads(config.read_text(encoding="utf-8")) == {**owned, "lspServers": {}}
+
     def test_no_plugin_manifest_is_noop(self, tmp_path):
         LSPIntegrator.remove_stale({"nonexistent"}, project_root=tmp_path)
 
@@ -1571,3 +1642,26 @@ class TestOpenCodeTarget:
             LSPIntegrator.target_choice_hint()
             == "--target copilot, --target claude or --target opencode"
         )
+
+
+def test_stale_cleanup_keeps_an_edited_entry_and_names_it_printably(tmp_path):
+    """A kept entry's name is escaped in the warning: ESC and newline never reach the terminal."""
+    name = "bad\x1b[2J\nname"
+    config = tmp_path / ".github" / "lsp.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps({"lspServers": {name: {"command": "hand"}}}), encoding="utf-8")
+    before = config.read_bytes()
+    logger = MagicMock()
+
+    LSPIntegrator.remove_stale_targets(
+        {"copilot": {name}},
+        project_root=tmp_path,
+        logger=logger,
+        locked_configs={name: {"command": "apm", "extensionToLanguage": {".x": "x"}}},
+    )
+
+    assert config.read_bytes() == before
+    (message,) = [call.args[0] for call in logger.warning.call_args_list]
+    assert "bad?[2J?name" in message
+    assert "\x1b" not in message
+    assert "\n" not in message

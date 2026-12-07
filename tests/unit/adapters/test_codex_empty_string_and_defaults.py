@@ -225,16 +225,11 @@ class TestCodexEmptyStringAndDefaults:
 
 
 class TestCodexSelfDefinedStdioEnvResolution:
-    """Regression coverage for issue #1266.
+    """Codex forwards a variable by name and never stores a resolved value (#5773).
 
-    Self-defined stdio MCP servers declared in ``apm.yml`` pass their ``env``
-    block through the adapter as a plain dict (the ``_raw_stdio["env"]``
-    shape). Before #1266, the Codex adapter wrote that dict to disk verbatim,
-    so placeholders like ``${TOKEN}`` ended up as literal strings in
-    ``~/.codex/config.toml`` and authentication silently failed. The fix
-    routes the dict through ``_resolve_environment_variables`` in legacy
-    mode so all three placeholder syntaxes resolve to literal values from
-    ``env_overrides`` -> ``os.environ`` at install time.
+    A reference under its own key, in any of the three placeholder syntaxes, is
+    forwarded through ``env_vars``. Any other reference cannot be forwarded, so
+    the server is not written for Codex.
     """
 
     @pytest.fixture
@@ -244,72 +239,51 @@ class TestCodexSelfDefinedStdioEnvResolution:
         return CodexClientAdapter(user_scope=True)
 
     @staticmethod
-    def _server_info_with_placeholders():
-        return {
-            "name": "bitbucket",
-            "id": "",
-            "_raw_stdio": {
-                "command": "pnpx",
-                "args": ["@aashari/mcp-server-atlassian-bitbucket@3.1.0"],
-                "env": {
-                    "TOKEN_DOLLAR": "${ATLASSIAN_API_TOKEN}",
-                    "TOKEN_ENVPREFIX": "${env:ATLASSIAN_API_TOKEN}",
-                    "TOKEN_ANGLE": "<ATLASSIAN_API_TOKEN>",
-                    "LITERAL_EMAIL": "user@example.com",
-                },
-            },
-        }
-
-    def test_all_three_placeholder_syntaxes_resolve_to_literal(self, adapter):
-        env_overrides = {"ATLASSIAN_API_TOKEN": "real-secret-xyz123"}
-
+    def _configure(adapter, server_info, **kwargs):
         with patch.object(adapter, "registry_client") as mock_registry:
-            mock_registry.find_server_by_reference.return_value = (
-                self._server_info_with_placeholders()
-            )
-            ok = adapter.configure_mcp_server("bitbucket", env_overrides=env_overrides)
+            mock_registry.find_server_by_reference.return_value = server_info
+            return adapter.configure_mcp_server(server_info["name"], **kwargs)
 
-        assert ok is True
-        env_block = adapter.get_current_config()["mcp_servers"]["bitbucket"]["env"]
-        assert env_block["TOKEN_DOLLAR"] == "real-secret-xyz123"
-        assert env_block["TOKEN_ENVPREFIX"] == "real-secret-xyz123"
-        assert env_block["TOKEN_ANGLE"] == "real-secret-xyz123"
-        assert env_block["LITERAL_EMAIL"] == "user@example.com"
-
-    def test_unresolvable_placeholder_is_preserved(self, adapter, monkeypatch):
-        """When neither env_overrides nor os.environ provides the value,
-        the placeholder must round-trip unchanged rather than disappear."""
-        monkeypatch.delenv("ATLASSIAN_API_TOKEN", raising=False)
-
-        with patch.object(adapter, "registry_client") as mock_registry:
-            mock_registry.find_server_by_reference.return_value = (
-                self._server_info_with_placeholders()
-            )
-            adapter.configure_mcp_server("bitbucket")
-
-        env_block = adapter.get_current_config()["mcp_servers"]["bitbucket"]["env"]
-        assert env_block["TOKEN_DOLLAR"] == "${ATLASSIAN_API_TOKEN}"
-        assert env_block["TOKEN_ENVPREFIX"] == "${env:ATLASSIAN_API_TOKEN}"
-        assert env_block["TOKEN_ANGLE"] == "<ATLASSIAN_API_TOKEN>"
-
-    def test_placeholders_in_args_also_resolve(self, adapter):
+    @pytest.mark.parametrize("reference", ["${API_TOKEN}", "${env:API_TOKEN}", "<API_TOKEN>"])
+    def test_same_name_reference_is_forwarded_in_every_syntax(self, adapter, reference):
         server_info = {
             "name": "demo",
             "id": "",
             "_raw_stdio": {
                 "command": "demo",
                 "args": ["--token", "<API_TOKEN>"],
-                "env": {"API_TOKEN": "<API_TOKEN>"},
+                "env": {"API_TOKEN": reference, "LITERAL_EMAIL": "user@example.com"},
             },
         }
 
-        with patch.object(adapter, "registry_client") as mock_registry:
-            mock_registry.find_server_by_reference.return_value = server_info
-            adapter.configure_mcp_server("demo", env_overrides={"API_TOKEN": "tok-abc"})
+        assert self._configure(adapter, server_info, env_overrides={"API_TOKEN": "tok-abc"})
 
         srv = adapter.get_current_config()["mcp_servers"]["demo"]
-        assert srv["env"]["API_TOKEN"] == "tok-abc"
-        assert srv["args"] == ["--token", "tok-abc"]
+        assert srv["env_vars"] == ["API_TOKEN"]
+        assert srv["env"] == {"LITERAL_EMAIL": "user@example.com"}
+        assert srv["args"] == ["--token", "<API_TOKEN>"]
+
+    def test_renamed_references_are_refused_and_nothing_is_written(self, adapter):
+        server_info = {
+            "name": "bitbucket",
+            "id": "",
+            "_raw_stdio": {
+                "command": "pnpx",
+                "args": [],
+                "env": {
+                    "TOKEN_DOLLAR": "${ATLASSIAN_API_TOKEN}",
+                    "TOKEN_ENVPREFIX": "${env:ATLASSIAN_API_TOKEN}",
+                    "TOKEN_ANGLE": "<ATLASSIAN_API_TOKEN>",
+                },
+            },
+        }
+
+        ok = self._configure(
+            adapter, server_info, env_overrides={"ATLASSIAN_API_TOKEN": "real-secret-xyz123"}
+        )
+
+        assert ok is False
+        assert "bitbucket" not in (adapter.get_current_config().get("mcp_servers") or {})
 
 
 if __name__ == "__main__":

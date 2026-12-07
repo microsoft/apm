@@ -289,7 +289,10 @@ class TestApplyOverlay:
         }
         MCPIntegrator._apply_overlay(cache, dep)
         remote = cache["srv"]["remotes"][0]
-        assert remote["headers"]["X-Extra"] == "value"
+        assert remote["headers"] == [
+            {"name": "Existing", "value": "yes"},
+            {"name": "X-Extra", "value": "value"},
+        ]
 
     def test_args_overlay_list_form(self):
         dep = _make_dep("srv", args=["--port=9000"])

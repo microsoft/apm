@@ -5,7 +5,6 @@ At project scope it targets .github/mcp.json (read by Copilot CLI); at user scop
 it targets the global ~/.copilot/mcp-config.json file.
 """
 
-import json
 import os
 from pathlib import Path
 from typing import ClassVar
@@ -53,22 +52,6 @@ class CopilotClientAdapter(MCPClientAdapter):
     _runtime_config_label: ClassVar[str] = "the Copilot config"
     _runtime_launch_command: ClassVar[str] = "gh copilot"
     _runtime_upgrade_guidance: ClassVar[str] = ""
-
-    # When True, env-var placeholders (``${VAR}``, ``${env:VAR}``, legacy
-    # ``<VAR>``) are translated to Copilot CLI's native runtime-substitution
-    # syntax (``${VAR}``) and emitted into mcp-config.json verbatim. The
-    # secret never touches disk.
-    #
-    # When False, placeholders are resolved at install time against the host
-    # environment and the literal value is baked into the config file
-    # (legacy pre-#1152 behaviour).
-    #
-    # Subclasses (Windsurf / OpenCode / Gemini) override this to ``False``
-    # until their respective config formats are individually audited for
-    # runtime-substitution support. Cursor has audited native ``${env:VAR}``
-    # support. Claude enables it for the project-scoped ``.mcp.json`` (see
-    # ``ClaudeClientAdapter``).
-    _supports_runtime_env_substitution: bool = True
 
     # Process-wide aggregation of legacy ``<VAR>`` offenders, keyed by
     # adapter class so subclasses (Cursor, etc.) maintain their own
@@ -154,14 +137,11 @@ class CopilotClientAdapter(MCPClientAdapter):
         """
         config_path = self.get_config_path()
 
-        if not os.path.exists(config_path):
-            return {}
+        from ...integration.user_config_reader import read_user_json_view
 
-        try:
-            with open(config_path) as f:
-                return json.load(f)
-        except (OSError, json.JSONDecodeError):
-            return {}
+        return read_user_json_view(
+            Path(config_path), None if self.user_scope else self.project_root
+        )
 
     def configure_mcp_server(
         self,
@@ -201,6 +181,8 @@ class CopilotClientAdapter(MCPClientAdapter):
 
             # Generate server configuration with environment and runtime variable resolution
             server_config = self._format_server_config(server_info, env_overrides, runtime_vars)
+            if server_config is None:  # refused (mcp_env_reference) or unsupported
+                return False
 
             config_key = self.determine_config_key(server_url, server_name, server_info)
 
@@ -275,7 +257,9 @@ class CopilotClientAdapter(MCPClientAdapter):
             current = self.get_current_config()
         except Exception:
             return set(), False
-        servers = current.get(self.mcp_servers_key) or {}
+        from ...core.conflict_detector import object_server_table
+
+        servers = object_server_table(current, self.mcp_servers_key) or {}
         # Match the same key resolution rule used below.
         if server_name:
             key = server_name

@@ -33,7 +33,7 @@ import yaml
 
 from ...core.command_logger import library_logger
 from ...utils.atomic_io import atomic_write_text
-from ...utils.yaml_io import load_yaml, yaml_to_str
+from ...utils.yaml_io import load_yaml, load_yaml_str, yaml_to_str
 from ._remote_shapes import remote_shape_row
 from .copilot import CopilotClientAdapter
 
@@ -76,11 +76,6 @@ class HermesClientAdapter(CopilotClientAdapter):
     supports_user_scope: bool = True
     target_name: str = "hermes"
     mcp_servers_key: str = "mcp_servers"
-
-    # Hermes' config.yaml does NOT support runtime env-var substitution; the
-    # value in ``env`` must be a literal string, so install-time resolution
-    # is kept (mirrors Claude -- see #1152 supply-chain analysis).
-    _supports_runtime_env_substitution: bool = False
 
     def _config_path(self) -> Path:
         """Resolve ``<hermes-home>/config.yaml`` honouring ``$HERMES_HOME``."""
@@ -184,8 +179,39 @@ class HermesClientAdapter(CopilotClientAdapter):
             data = self._load_document()
         except _MalformedHermesConfig:
             return {self.mcp_servers_key: {}}
+        return self._servers_view(data)
+
+    def config_from_text(self, text: str, path: Path):
+        """The ``{"mcp_servers": ...}`` view of ``config.yaml`` *text* (#5649).
+
+        Strict, for proofs and the uninstall preflight (#5653): malformed YAML or
+        a root that is not a mapping is refused by name and position (never read
+        as holding no servers), and the server table is kept as read, so the one
+        object-table rule (``object_server_table``) judges its shape.
+        """
+        from ...integration.user_config_reader import UnparseableUserConfigError
+
+        try:
+            data = load_yaml_str(text)
+        except yaml.YAMLError as exc:
+            mark = getattr(exc, "problem_mark", None)
+            position = f"line {mark.line + 1} column {mark.column + 1}" if mark else "document"
+            # Type and position only: a credential-bearing config never echoes content.
+            raise UnparseableUserConfigError(
+                str(path), "YAML", position, type(exc).__name__
+            ) from None
+        if data is None:
+            return {self.mcp_servers_key: {}}
+        if not isinstance(data, dict):
+            raise UnparseableUserConfigError(
+                str(path), "YAML", "root", "found a non-mapping", expected="a YAML mapping"
+            )
+        return self._servers_view(data)
+
+    def _servers_view(self, data: dict) -> dict:
         servers = data.get(self.mcp_servers_key)
-        return {self.mcp_servers_key: dict(servers) if isinstance(servers, dict) else {}}
+        # A non-object table stays as read; the owner rule refuses it (#5653).
+        return {self.mcp_servers_key: {} if servers is None else servers}
 
     def update_config(self, config_updates, enabled=True):
         """Merge *config_updates* into the ``mcp_servers:`` block.
@@ -255,9 +281,15 @@ class HermesClientAdapter(CopilotClientAdapter):
 
             config_key = self.determine_config_key(server_url, server_name, server_info)
             server_config = self._format_server_config(server_info, env_overrides, runtime_vars)
-            ok = self.update_config({config_key: server_config}, enabled=enabled)
-            if not ok:
-                library_logger().error(f"Failed to write MCP config for '{config_key}' to Hermes")
+            # None: refused (mcp_env_reference) or unsupported; nothing is written.
+            written = server_config is not None and self.update_config(
+                {config_key: server_config}, enabled=enabled
+            )
+            if not written:
+                if server_config is not None:
+                    library_logger().error(
+                        f"Failed to write MCP config for '{config_key}' to Hermes"
+                    )
                 return False
 
             # The integrator's install tree reports success once (#3994).

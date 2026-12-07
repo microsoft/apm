@@ -187,7 +187,54 @@ def check_base_integrator(provider: FactsProvider) -> tuple[Violation, ...]:
         )
     failures.extend(_skill_completion_receipt_messages(provider, rule_id))
     failures.extend(_spelling_alias_findings(provider, rule_id, owner))
+    failures.extend(_all_dot_component_findings(provider, rule_id, owner))
     return tuple(failures)
+
+
+# Each deploy/cleanup path gate and the literal call it must make to the shared
+# all-dot component predicate (utils/path_security.has_all_dot_component, #5889).
+_ALL_DOT_GATES = {
+    ("src/apm_cli/integration/base_integrator.py", "validate_deploy_path"): (
+        "has_all_dot_component(rel_path)"
+    ),
+    ("src/apm_cli/integration/cleanup.py", "remove_stale_deployed_files"): (
+        "has_all_dot_component(stale_path, min_dots=2)"
+    ),
+}
+
+
+def _all_dot_component_findings(provider, rule_id: str, owner) -> list[Violation]:
+    """Deploy and Cowork cleanup gates refuse all-dot components through one predicate."""
+    findings: list[Violation] = []
+    for (path, function), call_text in _ALL_DOT_GATES.items():
+        facts = owner
+        if path != _BASE_INTEGRATOR_OWNER:
+            facts, failed = _facts_for(provider, path, rule_id)
+            if failed:
+                findings.extend(failed)
+                continue
+        definition = next((d for d in facts.definitions if d.name == function), None)
+        body = facts.lines[definition.line - 1 : definition.end_line] if definition else ()
+        calls_predicate = (
+            any(
+                call.qualname.rsplit(".", 1)[-1] == "has_all_dot_component"
+                and definition.line <= call.line <= definition.end_line
+                for call in facts.calls
+            )
+            if definition
+            else False
+        )
+        raw_dots = any(re.search(r"""["']\.\.["'] in """, line) for line in body)
+        if not calls_predicate or not any(call_text in line for line in body) or raw_dots:
+            findings.append(
+                _summary(
+                    rule_id,
+                    path,
+                    f"{function} must refuse all-dot components through {call_text}, "
+                    "never a raw '..' substring test",
+                )
+            )
+    return findings
 
 
 _SPELLING_ALIAS_CALLERS = {
@@ -1409,7 +1456,7 @@ def _materialization_evidence_findings(provider: FactsProvider, rule_id: str) ->
             "record.active_owner not in self._valid_owners",
             "self._bindings.get(key) != [record.active_owner, self._claim_signature(value)]",
             "value = deployed_path_entry(path, self.root, targets)",
-            "deployed_path_entry(path, self.root, targets),",
+            "deployed_path_entry(path, self.root, targets, candidate, roots(self.root)),",
             "self._written[key] = value",
             "for key, value in self._written.items():",
             "record.active_owner == owner",
@@ -1471,7 +1518,8 @@ def _materialization_evidence_findings(provider: FactsProvider, rule_id: str) ->
         "src/apm_cli/install/diff_apply.py": (
             "DeploymentMaterializationSession(project_root, InstallScope.PROJECT, lock)",
             "session.record(written, targets, owner)",
-            "journaled_apply() as journal:",
+            # The project bounds the fast apply's rollback (#5207).
+            "journaled_apply(project_root) as journal:",
             "session.flush()",
         ),
         # MCP write evidence (#4737) borrows the session's binding and paths only.

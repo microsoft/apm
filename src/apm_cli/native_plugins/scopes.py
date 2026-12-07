@@ -24,19 +24,24 @@ from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
+from apm_cli.integration.targets import KNOWN_TARGETS
+
 from .record import PLUGINS_RELATIVE
 
 CLAUDE = "claude"
 COPILOT = "copilot"
-HARNESSES = (CLAUDE, COPILOT)
 
 PROJECT_MARKETPLACE_PATH = f"./{PLUGINS_RELATIVE}"
 """Marketplace path written at project scope, relative to the project root."""
 
 PROJECT_SETTINGS_RELATIVE = {
-    CLAUDE: ".claude/settings.json",
-    COPILOT: ".github/copilot/settings.json",
+    name: profile.native_plugin_settings
+    for name, profile in KNOWN_TARGETS.items()
+    if profile.native_plugin_settings
 }
+"""Project settings file per native-activation harness (target registry data)."""
+
+HARNESSES = tuple(PROJECT_SETTINGS_RELATIVE)
 
 COPILOT_PROJECT_SETTINGS_PRECEDENCE = (
     ".claude/settings.json",

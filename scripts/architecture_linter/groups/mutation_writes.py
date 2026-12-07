@@ -16,6 +16,12 @@ from scripts.architecture_linter.checks.mutation_hook_membership import (
 from scripts.architecture_linter.checks.mutation_hook_membership import (
     RULES as _HOOK_MEMBERSHIP_RULES,
 )
+from scripts.architecture_linter.checks.mutation_hook_sidecar_rebuild import (
+    COLLECTORS as _SIDECAR_COLLECTORS,
+)
+from scripts.architecture_linter.checks.mutation_hook_sidecar_rebuild import (
+    RULES as _SIDECAR_RULES,
+)
 from scripts.architecture_linter.checks.mutation_mcp_config_link_policy import (
     COLLECTORS as _MCP_LINK_COLLECTORS,
 )
@@ -34,6 +40,12 @@ from scripts.architecture_linter.checks.mutation_mcp_remote_transport import (
 from scripts.architecture_linter.checks.mutation_mcp_remote_transport import (
     RULES as _MCP_REMOTE_RULES,
 )
+from scripts.architecture_linter.checks.mutation_mcp_server_table_shape import (
+    COLLECTORS as _MCP_TABLE_COLLECTORS,
+)
+from scripts.architecture_linter.checks.mutation_mcp_server_table_shape import (
+    RULES as _MCP_TABLE_RULES,
+)
 from scripts.architecture_linter.checks.mutation_mcp_target_and_scope import (
     COLLECTORS as _MCP_SCOPE_COLLECTORS,
 )
@@ -47,8 +59,10 @@ RULES = (
     + _MCP_SCOPE_RULES
     + _MCP_REMOTE_RULES
     + _MCP_JSON_RULES
+    + _MCP_TABLE_RULES
     + _MCP_LINK_RULES
     + _HOOK_MEMBERSHIP_RULES
+    + _SIDECAR_RULES
     + _ONBOARDING_RULES
     + _AUDIT_RULES
 )
@@ -57,8 +71,10 @@ COLLECTORS = (
     + _MCP_SCOPE_COLLECTORS
     + _MCP_REMOTE_COLLECTORS
     + _MCP_JSON_COLLECTORS
+    + _MCP_TABLE_COLLECTORS
     + _MCP_LINK_COLLECTORS
     + _HOOK_MEMBERSHIP_COLLECTORS
+    + _SIDECAR_COLLECTORS
 )
 
 __all__ = ["COLLECTORS", "RULES"]

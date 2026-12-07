@@ -4,6 +4,7 @@ import contextlib
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -42,6 +43,20 @@ def _mock_git_object_links():
 _CRED_FILL_PATCH = patch(
     "apm_cli.core.token_manager.GitHubTokenManager.resolve_credential_from_git",
     return_value=None,
+)
+
+
+_GH_CLI_PATCH = patch(
+    "apm_cli.core.token_manager.GitHubTokenManager.resolve_credential_from_gh_cli",
+    return_value=None,
+)
+_ANON_CHALLENGE = (
+    b"error: unable to read askpass response from '/tmp/apm-askpass-x1y2/no-answer'\n"
+    b"fatal: could not read Username for 'https://github.com': terminal prompts disabled\n"
+)
+_REPO_NOT_FOUND = (
+    b"remote: Repository not found.\n"
+    b"fatal: repository 'https://github.com/user/repo.git/' not found\n"
 )
 
 
@@ -225,7 +240,7 @@ class TestGitHubPackageDownloader:
         )
 
         with patch.object(self.downloader, "resolve_git_reference", return_value=mock_resolved_ref):
-            result = self.downloader.download_package("user/repo#main", target_path)
+            result = self.downloader.download_package("user/repo", target_path)
 
             assert result.package.name == "test-package"
             assert result.package.version == "1.0.0"
@@ -261,7 +276,7 @@ class TestGitHubPackageDownloader:
 
         with patch.object(self.downloader, "resolve_git_reference", return_value=mock_resolved_ref):
             with pytest.raises(RuntimeError, match="Invalid APM package"):
-                self.downloader.download_package("user/repo#main", target_path)
+                self.downloader.download_package("user/repo", target_path)
 
     @patch("apm_cli.deps.github_downloader.Repo")
     def test_download_package_git_failure(self, mock_repo_class):
@@ -282,9 +297,116 @@ class TestGitHubPackageDownloader:
             ref_name="main",
         )
 
-        with patch.object(self.downloader, "resolve_git_reference", return_value=mock_resolved_ref):
-            with pytest.raises(RuntimeError, match="Failed to clone repository"):
-                self.downloader.download_package("user/repo#main", target_path)
+        # Hermetic: no ambient token (CI exports GITHUB_APM_PAT), no gh or
+        # credential helper, and no network; the by-commit fetch is answered
+        # like an anonymous github.com challenge.
+        fetches = []
+
+        def _git(cmd, *args, **kwargs):
+            if "fetch" in cmd:
+                fetches.append(cmd)
+                raise subprocess.CalledProcessError(128, cmd, stderr=_ANON_CHALLENGE)
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            _CRED_FILL_PATCH,
+            _GH_CLI_PATCH,
+            patch("subprocess.run", side_effect=_git),
+        ):
+            downloader = GitHubPackageDownloader()
+            with patch.object(downloader, "resolve_git_reference", return_value=mock_resolved_ref):
+                # AUTH D1 2(d): an unanswered public clone names the repository as not
+                # found (or not accessible) on its host, not a transport failure.
+                with pytest.raises(RuntimeError, match=r"user/repo.* not found on github\.com"):
+                    downloader.download_package("user/repo#main", target_path)
+        assert len(fetches) == 1
+
+    def test_a_present_token_on_a_missing_repository_names_not_found(self):
+        """AUTH D1: anonymous 401, the PAT retry gets "Repository not found": one
+        not-found-or-not-accessible message, no transport or askpass noise."""
+        target_path = self.temp_dir / "test_package"
+        resolved = ResolvedReference(
+            original_ref="user/repo#main",
+            ref_type=GitReferenceType.BRANCH,
+            resolved_commit="abc123",
+            ref_name="main",
+        )
+        fetch_envs = []
+
+        def _git(cmd, *args, **kwargs):
+            if "fetch" not in cmd:
+                return subprocess.CompletedProcess(cmd, 0, b"", b"")
+            fetch_envs.append((cmd, kwargs.get("env") or {}))
+            stderr = _ANON_CHALLENGE if len(fetch_envs) == 1 else _REPO_NOT_FOUND
+            raise subprocess.CalledProcessError(128, cmd, stderr=stderr)
+
+        with (
+            patch.dict(os.environ, {"GITHUB_APM_PAT": "fake-pat-5672"}, clear=True),
+            _CRED_FILL_PATCH,
+            _GH_CLI_PATCH,
+            patch("subprocess.run", side_effect=_git),
+        ):
+            downloader = GitHubPackageDownloader()
+            with (
+                patch.object(downloader, "resolve_git_reference", return_value=resolved),
+                pytest.raises(RuntimeError) as raised,
+            ):
+                downloader.download_package("user/repo#main", target_path)
+
+        message = str(raised.value)
+        # One canonical not-found report (build_not_found_message), naming the
+        # credential source that was tried, never its value.
+        assert message.count("not found on github.com") == 1
+        assert "credential tried: GITHUB_APM_PAT" in message
+        assert "fake-pat-5672" not in message
+        assert "--allow-protocol-fallback" not in message
+        assert "askpass" not in message
+        assert "apm-askpass-" not in message
+        assert len(fetch_envs) == 2
+        anon_cmd, anon_env = fetch_envs[0]
+        anon_wire = " ".join([*anon_cmd, *(f"{k}={v}" for k, v in anon_env.items())])
+        assert "fake-pat-5672" not in anon_wire
+        assert "authorization" not in anon_wire.lower()
+
+    def test_the_token_retry_presents_the_credential_the_anonymous_fetch_withheld(self):
+        """AUTH D1 oracle: presented == [False, True]. The double answers by what the
+        wire carries, not by call order, so a retry without the PAT cannot reach the
+        not-found answer."""
+        target_path = self.temp_dir / "test_package"
+        resolved = ResolvedReference(
+            original_ref="user/repo#main",
+            ref_type=GitReferenceType.BRANCH,
+            resolved_commit="abc123",
+            ref_name="main",
+        )
+        presented = []
+
+        def _git(cmd, *args, **kwargs):
+            if "fetch" not in cmd:
+                return subprocess.CompletedProcess(cmd, 0, b"", b"")
+            wire = [*map(str, cmd), *(str(v) for v in (kwargs.get("env") or {}).values())]
+            presented.append(any("authorization" in value.lower() for value in wire))
+            stderr = _REPO_NOT_FOUND if presented[-1] else _ANON_CHALLENGE
+            raise subprocess.CalledProcessError(128, cmd, stderr=stderr)
+
+        with (
+            patch.dict(os.environ, {"GITHUB_APM_PAT": "fake-pat-5672"}, clear=True),
+            _CRED_FILL_PATCH,
+            _GH_CLI_PATCH,
+            patch("subprocess.run", side_effect=_git),
+        ):
+            downloader = GitHubPackageDownloader()
+            with (
+                patch.object(downloader, "resolve_git_reference", return_value=resolved),
+                pytest.raises(RuntimeError) as raised,
+            ):
+                downloader.download_package("user/repo#main", target_path)
+
+        assert presented == [False, True], presented
+        message = str(raised.value)
+        assert message.count("not found on github.com") == 1
+        assert "fake-pat-5672" not in message
 
     def test_download_package_invalid_repo_ref(self):
         """Test package download with invalid repository reference."""
@@ -459,11 +581,16 @@ class TestEnterpriseHostHandling:
         url_ssh = downloader._build_repo_url("owner/repo", use_ssh=True, dep_ref=dep_ref)
         url_https = downloader._build_repo_url("owner/repo", use_ssh=False, dep_ref=dep_ref)
 
-        assert "custom.ghe.com" in url_ssh
-        assert "custom.ghe.com" in url_https
-        assert "owner/repo" in url_https
-        # Should NOT fall back to github.com
-        assert "github.com" not in url_https or "custom.ghe.com" in url_https
+        # Both URLs target the custom host, never github.com.
+        parsed = urlparse(url_https)
+        assert parsed.hostname == "custom.ghe.com"
+        assert parsed.path.rstrip("/") in ("/owner/repo.git", "/owner/repo")
+        if "://" in url_ssh:
+            assert urlparse(url_ssh).hostname == "custom.ghe.com"
+        else:  # scp form: [user@]host:path
+            userhost, _, path = url_ssh.partition(":")
+            assert userhost.rsplit("@", 1)[-1] == "custom.ghe.com"
+            assert path.rstrip("/") in ("owner/repo.git", "owner/repo")
 
     def test_multiple_hosts_resolution(self, monkeypatch):
         """Test installing packages from multiple GitHub hosts."""
@@ -519,7 +646,7 @@ class TestErrorHandling:
             ) as build_context,
             pytest.raises(RuntimeError) as exc_info,
         ):
-            downloader.download_package("owner/private-repo#main", tmp_path / "pkg")
+            downloader.download_package("owner/private-repo", tmp_path / "pkg")
 
         assert str(exc_info.value) == (
             "Failed to clone repository owner/private-repo. "
@@ -678,7 +805,7 @@ class TestErrorHandling:
             ) as build_context,
             pytest.raises(RuntimeError) as exc_info,
         ):
-            downloader.download_package("acme/missing-repo#v1.0.0", tmp_path / "missing")
+            downloader.download_package("acme/missing-repo", tmp_path / "missing")
 
         message = str(exc_info.value)
         assert message == "Failed to clone repository acme/missing-repo. <access hint>"
@@ -1228,46 +1355,42 @@ class TestSubdirectoryPackageCommitSHA:
             assert checkout_call.args[1] == sha
             assert checkout_call.kwargs["env"] is downloader.git_env
 
+    @pytest.mark.parametrize("ref", ["main", "v1", "refs/heads/main", "refs/tags/v1"])
     @patch("apm_cli.deps.github_downloader.Repo")
     @patch("apm_cli.deps.github_downloader.validate_apm_package")
-    def test_branch_ref_uses_shallow_clone(self, mock_validate, mock_repo_class):
-        """Branch/tag refs must use shallow clone with depth=1 and branch kwarg."""
-        dep_ref = self._make_dep_ref(ref="main")
-
-        mock_repo = Mock()
-        mock_repo_class.return_value = mock_repo
-
+    def test_a_named_ref_is_fetched_by_its_admitted_commit(
+        self, mock_validate, mock_repo_class, ref
+    ):
+        """A named ref is fetched by the commit it was admitted at, never by name (#5138)."""
+        sha = "c" * 40
+        dep_ref = self._make_dep_ref(ref=ref)
         mock_validation = ValidationResult()
         mock_validation.is_valid = True
         mock_validation.package = APMPackage(name="my-skill", version="1.0.0")
         mock_validate.return_value = mock_validation
-
         with patch.dict(os.environ, {}, clear=True):
             downloader = GitHubPackageDownloader()
+        resolved = ResolvedReference(
+            original_ref=ref, ref_type=GitReferenceType.BRANCH, resolved_commit=sha, ref_name=ref
+        )
 
-        with patch.object(downloader, "_clone_with_fallback") as mock_clone:
-            mock_clone.return_value = mock_repo
+        def setup_subdir(*args, **kwargs):
+            subdir = args[1] / "packages" / "my-skill"
+            subdir.mkdir(parents=True)
+            (subdir / "apm.yml").write_text("name: my-skill\nversion: 1.0.0\n")
 
-            target = self.temp_dir / "my-skill"
+        with (
+            patch.object(downloader, "resolve_git_reference", return_value=resolved),
+            patch.object(downloader, "_clone_with_fallback", side_effect=setup_subdir) as clone,
+            patch("apm_cli.deps.github_downloader.checkout_git_worktree") as checkout,
+        ):
+            info = downloader.download_subdirectory_package(dep_ref, self.temp_dir / "my-skill")
 
-            def setup_subdir(*args, **kwargs):
-                clone_path = args[1]
-                subdir = clone_path / "packages" / "my-skill"
-                subdir.mkdir(parents=True)
-                (subdir / "apm.yml").write_text("name: my-skill\nversion: 1.0.0\n")
-                return mock_repo
-
-            mock_clone.side_effect = setup_subdir
-
-            downloader.download_subdirectory_package(dep_ref, target)
-
-            call_kwargs = mock_clone.call_args
-            assert call_kwargs.kwargs.get("depth") == 1, "Branch ref should use depth=1"
-            assert call_kwargs.kwargs.get("branch") == "main", "Branch ref should pass branch"
-            assert "no_checkout" not in call_kwargs.kwargs, "Branch ref should not set no_checkout"
-
-            # No explicit checkout for branch refs
-            mock_repo.git.checkout.assert_not_called()
+        assert "branch" not in clone.call_args.kwargs
+        assert clone.call_args.kwargs.get("no_checkout") is True
+        assert checkout.call_args.args[1] == sha
+        assert info.resolved_reference.ref_name == ref
+        assert (self.temp_dir / "my-skill" / "apm.yml").is_file()
 
     @patch("apm_cli.deps.github_downloader.Repo")
     @patch("apm_cli.deps.github_downloader.validate_apm_package")
@@ -1449,6 +1572,10 @@ class TestDownloadSubdirectoryPackageWindowsCleanup:
         fake_repo.head.commit.hexsha = "abc1234"
 
         with (
+            # No admitted commit: the default branch keeps the by-name clone path.
+            patch.object(
+                downloader, "resolve_git_reference", return_value=MagicMock(resolved_commit=None)
+            ),
             patch.object(downloader, "_try_sparse_checkout", return_value=False),
             patch.object(downloader, "_clone_with_fallback", side_effect=fake_clone_with_fallback),
             patch("apm_cli.deps.github_downloader.Repo", return_value=fake_repo),
@@ -1531,7 +1658,7 @@ class TestDownloaderCredentialFallback:
             ) as mock_cred,
         ):
             # Return None for default host, enterprise token for custom host
-            mock_cred.side_effect = lambda host, port=None: (
+            mock_cred.side_effect = lambda host, port=None, **_scope: (
                 "enterprise-token" if host == "ghes.company.com" else None
             )
             downloader = GitHubPackageDownloader()
@@ -1899,7 +2026,8 @@ class TestVirtualFilePackageYamlGeneration:
         dep_ref = Mock(spec=DependencyReference)
         dep_ref.is_virtual = True
         dep_ref.virtual_path = virtual_path
-        dep_ref.reference = "main"
+        # No declared ref: the default branch, so no origin admission.
+        dep_ref.reference = None
         dep_ref.repo_url = "github/awesome-copilot"
         dep_ref.get_virtual_package_name.return_value = "awesome-copilot-swe-subagent"
         dep_ref.to_github_url.return_value = (

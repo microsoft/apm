@@ -2416,3 +2416,44 @@ def test_mcp_config_consistency_has_no_package_manifest_traversal() -> None:
     )
 
     assert all(token not in source for token in forbidden)
+
+
+def test_a_lost_bundle_content_hash_is_a_named_failed_check_with_valid_json(tmp_path):
+    """#5653 G9: a local-bundle row lost its content_hash while its legacy hash is
+    still recorded. ``audit --ci`` reports a failed check, never a raw exception."""
+    import json
+
+    path = ".claude/skills/s0/SKILL.md"
+    digest = "sha256:" + "a" * 64
+    _write_apm_yml(tmp_path, deps=[])
+    _write_lockfile(
+        tmp_path,
+        textwrap.dedent(f"""\
+            lockfile_version: '4'
+            apm_version: 0.37.0
+            dependencies: []
+            deployments:
+            - kind: project-relative
+              target: claude
+              value: {path}
+              runtime: null
+              scope: project
+              owners:
+              - .
+              - local-bundle
+              active_owner: local-bundle
+            local_deployed_files:
+            - {path}
+            local_deployed_file_hashes:
+              {path}: {digest}
+        """),
+    )
+
+    result = run_baseline_checks(tmp_path)
+
+    assert not result.passed
+    [failed] = result.failed_checks
+    assert failed.name == "lockfile-exists"
+    assert "has an invalid deployment record" in failed.message
+    assert path in failed.message
+    assert json.loads(json.dumps(result.to_json()))["passed"] is False

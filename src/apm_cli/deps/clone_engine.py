@@ -20,13 +20,13 @@ unit-testable in isolation and mirrors the existing
 
 from __future__ import annotations
 
-import os
+import copy
 import re
 import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlsplit
 
 from ..core.auth_chain import AdoAuthChainExhaustedError
@@ -38,11 +38,13 @@ from ..core.auth_outcome import (
 from ..models.apm_package import DependencyReference
 from ..models.dependency.host_virtual import repository_owner
 from ..utils.github_host import (
+    configured_github_host,
     default_host,
     is_github_hostname,
 )
-from .bare_cache import build_clone_failure_message
+from .bare_cache import build_clone_failure_message, build_no_credential_message
 from .git_lazy import git_command_error
+from .github_rate_limit import GitHubThrottleError, mark_credential_presented
 from .transport_selection import (
     TransportAttempt,
     TransportPlan,
@@ -93,6 +95,60 @@ def _is_connect_failure(error: GitCommandError | subprocess.CalledProcessError, 
     )
 
 
+def _unanswered_public_challenge(
+    presented: list[bool],
+    error: BaseException | None,
+    is_auth_failure: Callable[[BaseException], bool],
+) -> bool:
+    """The public github.com leg was challenged and no credential was ever presented.
+
+    Anonymously a missing and a private repository look the same (git asks for a
+    username, REST answers 404); the one resolution found nothing to send, so the
+    failure is "not found, or not accessible without a credential" (AUTH D1 2(d)).
+    Message-only: it picks the wording after the chain ran and never escalates.
+    """
+    return error is not None and bool(presented) and not any(presented) and is_auth_failure(error)
+
+
+def _no_credential_wording(
+    error_msg: str,
+    presented: list[bool],
+    error: BaseException | None,
+    host: Any,
+    target: tuple[str, Any, str | None],
+) -> str:
+    """The D1 2(d) "not found or not accessible" wording when no credential was sent:
+    a masked 404 or a challenge with nothing presented cannot tell missing from private."""
+    if not _unanswered_public_challenge(
+        presented, error, host.auth_resolver.is_public_github_auth_failure
+    ):
+        return error_msg
+    repo_url_base, dep_ref, dep_host = target
+    return build_no_credential_message(
+        repo_url_base=repo_url_base,
+        dep_ref=dep_ref,
+        host=dep_host or default_host(),
+        auth_resolver=host.auth_resolver,
+    )
+
+
+def _own_outcome(error: BaseException, presented: list[bool]) -> BaseException:
+    """The credentialed public attempt's failure, detached from the anonymous one.
+
+    The credentialed retry is raised while the anonymous challenge is handled,
+    so its implicit context carries "could not read Username"; the answer a
+    presented credential got (for example "repository not found") stands alone.
+    """
+    if not (presented and presented[-1]) or error.__cause__ is not None:
+        return error
+    try:
+        detached = copy.copy(error)
+    except Exception:
+        return error
+    detached.__context__ = None
+    return detached
+
+
 def _debug(msg: str) -> None:
     """Indirect to the downloader's module-level _debug to keep behaviour parity."""
     from .github_downloader import _debug as _gd_debug
@@ -111,6 +167,46 @@ def _rich_warning(message: str, *, symbol: str = "warning") -> None:
     from . import github_downloader as _gd
 
     _gd._rich_warning(message, symbol=symbol)
+
+
+def _run_clone_action(
+    clone_action: Callable[[str, dict[str, str], Path], None],
+    url: str,
+    env: dict[str, str],
+    target: Path,
+) -> None:
+    """Run one Git action; retry once after a same-host move or a failed connection.
+
+    Neither retry changes transport or credentials.
+    """
+    try:
+        clone_action(url, env, target)
+    except (git_command_error(), subprocess.CalledProcessError) as exc:
+        moved = _credential_origin_move(url, env, exc)
+        if moved is not None:
+            # A credentialed request moved on its own host (a renamed
+            # repository): once, at the new URL. Another host raises.
+            clone_action(moved, env, target)
+            return
+        if not _is_connect_failure(exc, url):
+            raise
+        _debug("HTTPS connection failed; retrying the same Git action once in 1s")
+        # Clone callbacks own partial-target cleanup; fetch callbacks
+        # retain the existing bare repository. Never delete here.
+        _retry_sleep(1)
+        clone_action(url, env, target)
+
+
+def _credential_origin_move(url: str, env: dict[str, str], exc: BaseException) -> str | None:
+    """The same-host URL a credentialed git request moved to (see utils.git_credential_origin)."""
+    from ..utils.git_credential_origin import moved_on_credential_origin
+    from ..utils.git_env import git_network_env, git_subprocess_error_text
+
+    if urlsplit(url).scheme.lower() not in ("http", "https"):
+        return None
+    return moved_on_credential_origin(
+        url, git_subprocess_error_text(exc), lambda moved: git_network_env(moved, env)
+    )
 
 
 class _DownloaderContext(Protocol):
@@ -196,17 +292,7 @@ class CloneEngine:
         is_ado = bool(dep_ref and dep_ref.is_azure_devops())
 
         def _clone(url: str, env: dict[str, str], target: Path) -> None:
-            """Retry one failed connection without changing transport or credentials."""
-            try:
-                clone_action(url, env, target)
-            except (git_command_error(), subprocess.CalledProcessError) as exc:
-                if not _is_connect_failure(exc, url):
-                    raise
-                _debug("HTTPS connection failed; retrying the same Git action once in 1s")
-                # Clone callbacks own partial-target cleanup; fetch callbacks
-                # retain the existing bare repository. Never delete here.
-                _retry_sleep(1)
-                clone_action(url, env, target)
+            _run_clone_action(clone_action, url, env, target)
 
         dep_host = dep_ref.host if dep_ref else None
         is_github = is_github_hostname(dep_host) if dep_host else True
@@ -347,18 +433,19 @@ class CloneEngine:
             if _should_warn:
                 _rich_warning(port_warning, symbol="warning")
 
+        public_presented: list[bool] = []
+
         def _run_public_github_attempt() -> tuple[str, bool]:
             if dep_ref is None:
                 raise RuntimeError("Public GitHub attempt requires a dependency reference")
             winning_url = ""
-            winning_token = False
 
             def _clone_public_github(
                 token: str | None,
                 git_env: dict[str, str],
             ) -> None:
-                nonlocal winning_token, winning_url
-                winning_token = token is not None
+                nonlocal winning_url
+                public_presented.append(token is not None)
                 winning_url = host._build_repo_url(
                     repo_url_base,
                     use_ssh=False,
@@ -378,7 +465,7 @@ class CloneEngine:
                 base_env=host.git_env,
                 verbose_callback=verbose_callback,
             )
-            return winning_url, winning_token
+            return winning_url, public_presented[-1]
 
         prev_label: str | None = None
         prev_scheme: str | None = None
@@ -462,38 +549,50 @@ class CloneEngine:
                 subprocess.CalledProcessError,
                 subprocess.TimeoutExpired,
                 AdoAuthChainExhaustedError,
+                GitHubThrottleError,
             ) as e:
                 last_error = e
                 prev_label = attempt.label
                 prev_scheme = attempt.scheme
-                if plan.strict:
+                # A rate limit never moves on to a credentialed attempt (D1, #5643).
+                if plan.strict or isinstance(e, GitHubThrottleError):
                     break
 
-        repository_not_found = last_error is not None and is_repository_not_found(last_error)
-        error_msg = build_clone_failure_message(
-            repo_url_base=repo_url_base,
-            plan=plan,
-            dep_ref=dep_ref,
-            dep_host=dep_host,
-            is_ado=bool(is_ado),
-            is_generic=is_generic,
-            has_ado_token=host.has_ado_token,
-            has_token=has_token or authenticated_fallback_used,
-            auth_resolver=host.auth_resolver,
-            configured_github_host=os.environ.get("GITHUB_HOST", ""),
-            default_host_fn=default_host,
-            last_error=last_error,
-            last_attempt_scheme=prev_scheme,
-            public_github_non_auth_failure=bool(
-                public_github_https_first
-                and last_error is not None
-                and not classify_auth_outcome(
-                    host_kind="github",
-                    error=last_error,
-                    public_github_anonymous=True,
-                ).is_auth_failure
+        if last_error is not None and public_presented and public_presented[-1]:
+            mark_credential_presented(last_error)
+        repository_not_found = last_error is not None and is_repository_not_found(
+            _own_outcome(last_error, public_presented)
+        )
+        error_msg = _no_credential_wording(
+            build_clone_failure_message(
+                repo_url_base=repo_url_base,
+                plan=plan,
+                dep_ref=dep_ref,
+                dep_host=dep_host,
+                is_ado=bool(is_ado),
+                is_generic=is_generic,
+                has_ado_token=host.has_ado_token,
+                has_token=has_token or authenticated_fallback_used,
+                auth_resolver=host.auth_resolver,
+                configured_github_host=configured_github_host(),
+                default_host_fn=default_host,
+                last_error=last_error,
+                last_attempt_scheme=prev_scheme,
+                public_github_non_auth_failure=bool(
+                    public_github_https_first
+                    and last_error is not None
+                    and not classify_auth_outcome(
+                        host_kind="github",
+                        error=last_error,
+                        anonymous_leg=True,
+                    ).is_auth_failure
+                ),
+                repository_not_found=repository_not_found,
             ),
-            repository_not_found=repository_not_found,
+            public_presented,
+            last_error,
+            host,
+            (repo_url_base, dep_ref, dep_host),
         )
 
         if repository_not_found:

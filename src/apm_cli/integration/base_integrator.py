@@ -2,9 +2,11 @@
 
 import errno
 import os
+import posixpath
 import re
 import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from copy import copy
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -19,9 +21,12 @@ from apm_cli.utils.console import _rich_warning
 from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
+    escapes_through_user_link,
     has_symlink_component,
 )
-from apm_cli.utils.paths import stored_alias
+from apm_cli.utils.paths import is_within, relative_to, stored_alias
+from apm_cli.utils.realpath import resolve_path
+from apm_cli.utils.sealed_files import member_digest
 
 if TYPE_CHECKING:
     from apm_cli.core.deployment_ledger import OverwriteGate
@@ -35,17 +40,22 @@ def discover_primitives(*args: Any, **kwargs: Any) -> Any:
 
 
 def _target_root_dirs(base: Path) -> frozenset[Path]:
-    """Every project-layout target root directory under *base*.
+    """Every project-layout target root directory under *base* that signals a target.
 
-    A project's target roots signal which harnesses it uses (opt-in targets
-    deploy only where their root exists), so project cleanup never removes
-    them. Cleanup bounded by the home directory is user scope, where roots
-    APM created itself (such as ``~/.claude``) go when their last file is
-    retired.
+    A detected target's root signals which harnesses a project uses (opt-in
+    targets deploy only where their root exists), so project cleanup never
+    removes it. A shared deploy root no target is detected by (``.agents``)
+    signals nothing and goes with its last file. Cleanup bounded by the home
+    directory is user scope, where roots APM created itself (such as
+    ``~/.claude``) go when their last file is retired.
     """
     from apm_cli.integration.targets import KNOWN_TARGETS
 
-    return frozenset((base / profile.root_dir).resolve() for profile in KNOWN_TARGETS.values())
+    return frozenset(
+        (base / profile.root_dir).resolve()
+        for profile in KNOWN_TARGETS.values()
+        if profile.detect_by_dir
+    )
 
 
 def _managed_absolute_target_root(
@@ -144,39 +154,24 @@ class IntegrationResult:
 
 
 def _read_bytes_no_follow(path: Path) -> bytes:
-    """Read *path* with ``O_NOFOLLOW`` semantics where supported.
+    """Read *path* as a regular file, never through a final-component link.
 
-    On POSIX, opens the file with ``os.O_NOFOLLOW`` so the kernel
-    rejects the open atomically if the final path component is a
-    symlink. This closes the TOCTOU race between
-    ``Path.is_symlink()`` and ``Path.read_bytes()`` exploited by a
-    co-tenant who can swap files for symlinks.
-
-    On Windows (no ``O_NOFOLLOW``), falls back to a plain read; the
-    caller's upfront ``is_symlink()`` check plus ``ensure_path_within``
-    at the integrator call sites provide the containment guarantee.
+    Read through the one non-blocking opener (``path_security.open_regular_file``,
+    R122): a FIFO or device raises ``NotRegularFileError`` instead of blocking
+    (#5626), and a link swapped in after the caller's ``is_symlink()`` check is
+    refused atomically (``O_NOFOLLOW``; ``lstat`` first on Windows).
     """
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
-    nofollow = getattr(os, "O_NOFOLLOW", 0)
-    flags |= nofollow
+    from apm_cli.utils.path_security import open_regular_file
+
     try:
-        fd = os.open(str(path), flags)
+        with open_regular_file(path) as handle:
+            return handle.read()
     except OSError as exc:
         # ELOOP is the canonical errno for "O_NOFOLLOW refused to open
         # a symlink"; some Linux kernels return EMLINK or ELOOP-equivalent.
-        if nofollow and exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", -1)):
+        if exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", -1)):
             raise _SymlinkRaceError(exc.errno, f"Refused to follow symlink at {path}") from exc
         raise
-    try:
-        chunks: list[bytes] = []
-        while True:
-            chunk = os.read(fd, 65536)
-            if not chunk:
-                break
-            chunks.append(chunk)
-        return b"".join(chunks)
-    finally:
-        os.close(fd)
 
 
 def recovery_directory(entry: str, destination: Path, *, user_scope: bool) -> str:
@@ -266,6 +261,16 @@ def _kept_reason(proven_edit: bool) -> str:
     )
 
 
+def _sha256_or_none(path: Path) -> str | None:
+    """The sha256 of the regular file at *path*, or None when it is not one."""
+    import hashlib
+
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+    except OSError:
+        return None
+
+
 class BaseIntegrator:
     """Shared infrastructure for file-level integrators.
 
@@ -289,6 +294,12 @@ class BaseIntegrator:
     # it out of a hardcoded literal buried inside the predicate.
     _LF_NORMALIZED_DEPLOY = False
 
+    # How a path two packages deploy is settled, as this integrator applies it.
+    # ``None`` = not declared: a caller predicting the final writer refuses.
+    SHARED_PATH_RULE: str | None = None
+    # (target, skill_pairing, skill_targets) of the last target-aware resolver.
+    _link_scope: tuple | None = None
+
     def __init__(self):
         self.link_resolver: UnifiedLinkResolver | None = None
 
@@ -309,12 +320,13 @@ class BaseIntegrator:
         """Keep only files admitted by the canonical deployment source plan."""
         if source_plan is None:
             return files
-        from apm_cli.utils.paths import portable_relpath
+        from apm_cli.utils.paths import portable_relpaths
 
+        relatives = portable_relpaths(files, source_plan.source_root)
         return [
             path
-            for path in files
-            if source_plan.includes(portable_relpath(path, source_plan.source_root))
+            for path, relative in zip(files, relatives, strict=True)
+            if source_plan.includes(relative)
         ]
 
     # ------------------------------------------------------------------
@@ -562,7 +574,7 @@ class BaseIntegrator:
         for directory, filenames in self.admitted_source_listing(source, ignore):
             for name in filenames:
                 source_file = Path(directory) / name
-                target_file = destination / source_file.relative_to(source)
+                target_file = destination / relative_to(source_file, source)
                 if has_symlink_component(destination.parent, target_file, raise_on_error=True):
                     raise PathTraversalError(
                         f"Skill destination {target_file} contains a symlink -- refusing to deploy"
@@ -577,9 +589,15 @@ class BaseIntegrator:
                     raise IsADirectoryError(
                         errno.EISDIR, os.strerror(errno.EISDIR), str(target_file)
                     )
+                # A sealed image member is judged by its verified digest, never re-read (#5838).
+                sealed_digest = member_digest(source_file)
                 if (
                     unchanged
-                    and self.is_content_identical_to_source(target_file, source_file)
+                    and (
+                        self.is_content_identical_to_source(target_file, source_file)
+                        if sealed_digest is None
+                        else _sha256_or_none(target_file) == sealed_digest
+                    )
                     and not (requires_write is not None and requires_write(target_file))
                 ):
                     copied.append(target_file)
@@ -834,11 +852,11 @@ class BaseIntegrator:
         """
         if cls.is_content_identical_to_text(path, text, lf_normalized_deploy=True):
             return False
-        from apm_cli.utils.content_hash import text_write_hash
+        from apm_cli.utils.content_hash import text_write_hash, text_write_size
 
         write_seam.mkdir(path.parent, parents=True, exist_ok=True)
         expected = text_write_hash(text, lf=True)
-        write_seam.record_before_write(path, expected=expected)
+        write_seam.record_before_write(path, expected=expected, size=text_write_size(text, lf=True))
         writer(path, text)
         write_seam.record_after_write(path)
         return True
@@ -1070,14 +1088,16 @@ class BaseIntegrator:
         Set *allow_final_symlink* only when unlinking the final path itself.
 
         Checks:
-        1. No path-traversal components (``..``)
+        1. No component made only of dots (``.``, ``..``, ``...``) with
+           either slash direction; consecutive dots within a name are allowed
         2. Starts with an allowed integration prefix
         3. Resolves within *project_root*, a configured absolute target root,
            or the cowork root for ``cowork://`` paths
         """
         from apm_cli.integration.copilot_cowork_paths import COWORK_URI_SCHEME
+        from apm_cli.utils.path_security import has_all_dot_component
 
-        if ".." in rel_path:
+        if has_all_dot_component(rel_path):
             return False
 
         candidate = Path(rel_path)
@@ -1129,9 +1149,12 @@ class BaseIntegrator:
         try:
             if has_symlink_component(project_root, target.parent):
                 return False
-            root = resolved_project_root or project_root.resolve()
+            root = resolved_project_root or resolve_path(project_root)
             containment_target = target.parent if allow_final_symlink else target
-            if not containment_target.resolve().is_relative_to(root):
+            resolved = resolve_path(containment_target)
+            if not is_within(resolved, root) and not escapes_through_user_link(
+                containment_target, resolved, root
+            ):
                 return False
         except (ValueError, OSError):
             return False
@@ -1238,11 +1261,13 @@ class BaseIntegrator:
                         prefix_map[COPILOT_APP_LOCKFILE_PREFIX] = bucket_key
                     continue
                 effective_root = mapping.deploy_root or target.root_dir
-                prefix = (
-                    f"{effective_root}/{mapping.subdir}/"
-                    if mapping.subdir
-                    else f"{effective_root}/"
+                # Canonical spelling, so a root of "." routes "skills/..." claims (#5096).
+                prefix = posixpath.normpath(
+                    f"{effective_root}/{mapping.subdir}" if mapping.subdir else effective_root
                 )
+                prefix = "" if prefix == "." else f"{prefix}/"
+                if not prefix:
+                    continue  # a primitive at the root itself owns no prefix
                 if prim_name == "skills":
                     skill_prefixes.append(prefix)
                 elif prim_name == "hooks":
@@ -1320,6 +1345,7 @@ class BaseIntegrator:
         return buckets
 
     @staticmethod
+    @write_seam.pinning_deletes
     def cleanup_empty_parents(
         deleted_paths: list[Path],
         stop_at: Path,
@@ -1388,8 +1414,8 @@ class BaseIntegrator:
         as ``HookIntegrator._is_root_local_package``).
         """
         try:
-            resolved_install = Path(package_info.install_path).resolve()
-            if resolved_install == Path(project_root).resolve():
+            resolved_install = resolve_path(Path(package_info.install_path))
+            if resolved_install == resolve_path(Path(project_root)):
                 return True
             root_local = getattr(package_info, "root_local_project_root", None)
             if root_local is not None:
@@ -1398,9 +1424,27 @@ class BaseIntegrator:
         except (OSError, RuntimeError):
             return False
 
-    def init_link_resolver(self, package_info, project_root: Path) -> None:
-        """Initialise and register the link resolver for a package."""
+    def init_link_resolver(
+        self,
+        package_info,
+        project_root: Path,
+        *,
+        target=None,
+        source_plan=None,
+        skill_pairing=None,
+        skill_targets=None,
+    ) -> None:
+        """Initialise and register the link resolver for a package.
+
+        With *target* and *source_plan* (and the effective *skill_pairing* and
+        *skill_targets* skill deployment receives),
+        links to files a promoted skill of the package deploys for *target*
+        point at the deployed copy (#5523).
+        """
+        from apm_cli.utils.realpath import resolve_path
+
         self.link_resolver = UnifiedLinkResolver(project_root)
+        self._link_scope = (target, skill_pairing, skill_targets) if target is not None else None
         try:
             install_path = Path(package_info.install_path)
             project_root = Path(project_root)
@@ -1418,7 +1462,7 @@ class BaseIntegrator:
             #   Generic patterns like ``**/*.instructions.md`` would
             #   otherwise traverse every file in the repo even when
             #   the user only has a handful of primitives under .apm/.
-            if install_path.resolve() == home_root.resolve():
+            if resolve_path(install_path) == resolve_path(home_root):
                 home_apm_root = install_path / ".apm"
                 scan_roots = [home_apm_root] if home_apm_root.is_dir() else []
                 narrowed_local = False
@@ -1447,7 +1491,7 @@ class BaseIntegrator:
             # .apm/ and .github/. Skip only when scan_root was narrowed
             # to ~/.apm/ (user-scope $HOME) so we do not let asset links
             # escape the .apm/ boundary on $HOME packages.
-            if install_path.resolve() != home_root.resolve() and install_path.is_dir():
+            if resolve_path(install_path) != resolve_path(home_root) and install_path.is_dir():
                 if narrowed_local or (len(scan_roots) == 1 and scan_roots[0] == install_path):
                     self.link_resolver.package_root = Path(install_path)
                     self.link_resolver.deployment_package_root = Path(
@@ -1456,18 +1500,73 @@ class BaseIntegrator:
                     self.link_resolver.deployment_frame = getattr(
                         package_info, "deployment_frame", None
                     )
+                    if target is not None:
+                        from apm_cli.integration.skill_preflight import planned_skill_files
+
+                        self.link_resolver.deployed_link_targets = planned_skill_files(
+                            package_info,
+                            target,
+                            project_root,
+                            source_plan,
+                            skill_pairing,
+                            skill_targets,
+                        )
         except Exception:
             self.link_resolver = None
 
-    def projected_resolve_links(self, package_info) -> Callable[..., tuple] | None:
+    def init_target_link_resolver(
+        self, package_info, project_root: Path, target, source_plan, skill_pairing, skill_targets
+    ) -> None:
+        """Initialise the link resolver for one *target* of a dependency deploy.
+
+        The one entry the target-driven integrators share, so every primitive
+        links the siblings this install deploys for *target* (#5523, #5531).
+        """
+        self.init_link_resolver(
+            package_info,
+            project_root,
+            target=target,
+            source_plan=source_plan,
+            skill_pairing=skill_pairing,
+            skill_targets=skill_targets,
+        )
+
+    def legacy_resolve_links(self) -> Callable[..., tuple] | None:
+        """Render as APM did before #5733: sibling links keep the ``apm_modules`` link.
+
+        Lets adoption recognise output an earlier APM version wrote. Returns
+        ``None`` when the current resolver links no deployed sibling.
+        """
+        current = self.link_resolver
+        if current is None or not current.deployed_link_targets:
+            return None
+        renderer = BaseIntegrator()
+        renderer.link_resolver = copy(current)
+        renderer.link_resolver.deployed_link_targets = None
+        return renderer.resolve_links
+
+    def projected_resolve_links(
+        self, package_info, *, deployed_links: bool = False, source_plan=None
+    ) -> Callable[..., tuple] | None:
         """Render another source of the current package into its deployment frame.
 
         Used to reproduce what an earlier version deployed at the same
-        location (#3625). Returns ``None`` without an initialized resolver.
+        location (#3625). With *deployed_links*, links to siblings this
+        install deploys name the deployed copy, as APM renders them since
+        #5733; without, they keep the ``apm_modules`` link earlier APM
+        versions wrote. The deployed links come from *source_plan*, the plan of
+        that other source, so a sibling the current version renamed or dropped
+        is still linked as the earlier version deployed it. Returns ``None``
+        without an initialized resolver, or with *deployed_links* when the
+        current resolver is not target-aware or no plan is given.
         """
         current = self.link_resolver
         if current is None or package_info is None:
             return None
+        scope = self._link_scope if deployed_links else None
+        if deployed_links and (scope is None or source_plan is None):
+            return None
+        target, skill_pairing, skill_targets = scope or (None, None, None)
         renderer = BaseIntegrator()
         renderer.init_link_resolver(
             replace(
@@ -1476,6 +1575,10 @@ class BaseIntegrator:
                 deployment_frame=current.deployment_frame,
             ),
             current.base_dir,
+            target=target,
+            source_plan=source_plan if deployed_links else None,
+            skill_pairing=skill_pairing,
+            skill_targets=skill_targets,
         )
         return renderer.resolve_links if renderer.link_resolver is not None else None
 
@@ -1596,6 +1699,8 @@ class BaseIntegrator:
         Returns:
             De-duplicated list of matching ``Path`` objects.
         """
+        from apm_cli.utils.realpath import resolve_path
+
         results: list[Path] = []
         seen: set = set()
 
@@ -1624,7 +1729,7 @@ class BaseIntegrator:
                         continue
                 except OSError:
                     continue
-                resolved = f.resolve()
+                resolved = resolve_path(f)
                 # Defense-in-depth containment guard: skip files whose
                 # resolved path escapes the package root.  Belt-and-
                 # suspenders against any future regression in the
@@ -1632,8 +1737,8 @@ class BaseIntegrator:
                 # for the canonical predicate; we inline the check here to stay
                 # loop-fast and avoid raising on every malicious entry.
                 try:
-                    pkg_resolved = package_path.resolve()
-                    if not resolved.is_relative_to(pkg_resolved):
+                    pkg_resolved = resolve_path(package_path)
+                    if not is_within(resolved, pkg_resolved):
                         continue
                 except (ValueError, OSError):
                     continue

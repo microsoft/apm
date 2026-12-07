@@ -441,7 +441,7 @@ def test_uninstall_with_malformed_intellij_config_is_nonzero(
     tmp_path: Path,
     apm_binary_path: Path,
 ) -> None:
-    """Uninstall fails explicitly without rewriting malformed IntelliJ JSON."""
+    """Uninstall refuses before any change on malformed IntelliJ JSON (#5593, #5653)."""
     isolated = _create_environment(tmp_path, "malformed-uninstall")
     package = isolated.package_root / "agent-config"
     package.mkdir()
@@ -488,8 +488,11 @@ def test_uninstall_with_malformed_intellij_config_is_nonzero(
         env=environment,
     )
     assert install.returncode == 0, install.stderr + install.stdout
+    installed = canonical.read_bytes()
     original = b"{malformed\n"
     canonical.write_bytes(original)
+    manifest, lock = project / "apm.yml", project / "apm.lock.yaml"
+    before = (manifest.read_bytes(), lock.read_bytes())
 
     uninstall = _runner(apm_binary_path).run(
         ("uninstall", package_ref),
@@ -498,13 +501,31 @@ def test_uninstall_with_malformed_intellij_config_is_nonzero(
         env=environment,
     )
 
-    assert uninstall.returncode == 1
-    assert "malformed JSON" in uninstall.stderr + uninstall.stdout
-    assert "Uninstall incomplete" in uninstall.stderr + uninstall.stdout
-    assert "Uninstall complete" not in uninstall.stderr + uninstall.stdout
-    normalized_output = " ".join((uninstall.stderr + uninstall.stdout).split())
-    assert normalized_output.count(JETBRAINS_MCP_CONFIG_UNUSABLE.bind(fix="").option()) == 1
+    output = " ".join((uninstall.stderr + uninstall.stdout).split())
+    assert uninstall.returncode == 1, output
+    assert output.count("Uninstall refused before any change.") == 1, output
+    assert output.count(f"Refusing to change {canonical}") == 1, output
+    assert "it is not valid JSON" in output
+    assert (
+        output.count(
+            f"Fix the named MCP config so APM can read its servers, then run 'apm uninstall {package_ref}'"
+        )
+        == 1
+    ), output
+    assert "Uninstall complete" not in output
     assert canonical.read_bytes() == original
+    assert (manifest.read_bytes(), lock.read_bytes()) == before
+
+    # The printed remedy: fix the config, rerun the same uninstall.
+    canonical.write_bytes(installed)
+    retried = _runner(apm_binary_path).run(
+        ("uninstall", package_ref),
+        scenario_id="intellij-malformed-uninstall-retry",
+        cwd=project,
+        env=environment,
+    )
+    assert retried.returncode == 0, retried.stderr + retried.stdout
+    assert "managed-server" not in canonical.read_text(encoding="utf-8")
 
 
 def test_uninstall_does_not_touch_unowned_intellij_jsonc(
@@ -644,7 +665,11 @@ def test_uninstall_continues_after_intellij_cleanup_failure(
     tmp_path: Path,
     apm_binary_path: Path,
 ) -> None:
-    """A failed IntelliJ target does not prevent Copilot cleanup."""
+    """An unreadable IntelliJ config refuses the whole uninstall before any change (#5593).
+
+    Copilot's .mcp.json is not cleaned alone: the refused run changes nothing,
+    and the printed remedy (fix the config, rerun) then cleans both runtimes.
+    """
     isolated = _create_environment(tmp_path, "continued-uninstall")
     package = isolated.package_root / "agent-config"
     package.mkdir()
@@ -671,7 +696,9 @@ def test_uninstall_continues_after_intellij_cleanup_failure(
     assert install.returncode == 0, install.stderr + install.stdout
     copilot_path = project / ".mcp.json"
     assert "managed-server" in json.loads(copilot_path.read_text(encoding="utf-8"))["mcpServers"]
+    installed = canonical.read_bytes()
     canonical.write_bytes(b"{malformed\n")
+    copilot_before = copilot_path.read_bytes()
 
     uninstall = runner.run(
         ("uninstall", package_ref),
@@ -680,12 +707,23 @@ def test_uninstall_continues_after_intellij_cleanup_failure(
         env=environment,
     )
 
-    assert uninstall.returncode == 1
+    output = " ".join((uninstall.stderr + uninstall.stdout).split())
+    assert uninstall.returncode == 1, output
+    assert output.count("Uninstall refused before any change.") == 1, output
+    assert copilot_path.read_bytes() == copilot_before
+    assert canonical.read_bytes() == b"{malformed\n"
+
+    canonical.write_bytes(installed)
+    retried = runner.run(
+        ("uninstall", package_ref),
+        scenario_id="continued-uninstall-retry",
+        cwd=project,
+        env=environment,
+    )
+    assert retried.returncode == 0, retried.stderr + retried.stdout
     # APM's last entry left the .mcp.json it created: the file goes (#4852).
     assert not copilot_path.exists()
-    output = uninstall.stderr + uninstall.stdout
-    assert "Uninstall incomplete" in output
-    assert "run 'apm install'" in " ".join(output.split())
+    assert "managed-server" not in canonical.read_text(encoding="utf-8")
 
 
 def test_uninstall_preserves_legacy_ownership_for_surviving_server(

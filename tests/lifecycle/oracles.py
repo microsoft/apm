@@ -26,10 +26,11 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
+from apm_cli.core.remediation import ORPHANED_PACKAGES
 from apm_cli.deps.lockfile import LockFile
 from apm_cli.utils.content_hash import compute_file_hash
 from scripts.lifecycle_ledger import read_ledger
-from tests.lifecycle import receipts
+from tests.lifecycle import list_oracle, receipts
 from tests.lifecycle.model.expected import exit_contract
 from tests.utils.apm_lifecycle_runner import CommandResult
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
@@ -63,7 +64,15 @@ ORACLE_LAWS: Mapping[str, OracleLaw] = {
     ),
     "I2": OracleLaw("a converged operation repeats as a byte no-op", ("idempotency.byte_stable",)),
     "I3": OracleLaw(
-        "install --frozen succeeds iff audit --ci is clean",
+        "install --frozen succeeds iff audit --ci is clean "
+        "(I3-X1: frozen keeps packages apm.yml no longer declares, #3662: it may exit 0 "
+        "while audit --ci fails ONLY no-orphaned-packages, if frozen names the kept "
+        "packages with their remediation; it earns no I3 receipt; "
+        "I3-X2, P-COMPAT-audit-ci-refuses-unknown-fields: audit --ci refuses non-x- "
+        "unknown lockfile fields that install --frozen accepts (ruling D1); "
+        "I3-X3, P-COMPAT-recorded-target-fallback: after a multi-target fallback the same "
+        "checkout holds both harness dirs, so install --frozen exits 2 until apm.yml "
+        "declares targets: (promise 6); neither earns an I3 receipt)",
         ("outcome.status_matches_state", "lockfile.frozen_preserves_bytes"),
     ),
     "I4": OracleLaw(
@@ -205,6 +214,10 @@ _MODIFIER_FLAGS = {
 MUTATING_COMMANDS = frozenset(
     {"install", "update", "uninstall", "prune", "compile", "lock", "approve", "deny"}
 )
+# Read-only by contract (the list read_only law): I5 holds them to an empty write
+# set, and I2 to output that is byte-stable on an unchanged tree. ``apm run --list``
+# is the ``run`` command, not ``list`` (the scripts_transition law).
+READ_ONLY_COMMANDS = frozenset({"list"})
 
 
 def operation_for(args: tuple[str, ...], *, scope: str = "project", **fields: object) -> Operation:
@@ -223,6 +236,8 @@ def operation_for(args: tuple[str, ...], *, scope: str = "project", **fields: ob
         "mutating": command in MUTATING_COMMANDS and "DRYRUN" not in modifiers,
         "json_output": json_output,
     }
+    if command in READ_ONLY_COMMANDS:
+        defaults["read_only"] = True
     if command == "compile":
         defaults["validate_only"] = "--validate" in args
         roots = [second for first, second in itertools.pairwise(args) if first == "--root"]
@@ -318,6 +333,45 @@ def check_output(result: CommandResult, op: Operation) -> None:
     """
     outcomes = {law: _CHECKS[law](None, None, result, None, op) for law in _OUTPUT_LAWS}
     _settle(outcomes, {}, None, op, None, None, result)
+
+
+# #5549: a lockfile a newer APM stamped, in a format this APM reads, only warns.
+NEWER_WRITER = "newer than this APM"
+_NEWER_WRITER_LINE = re.compile(
+    r"\[!\][^\[]*?was written by APM (\S+?), newer than this APM (\S+?)[.;,]?(?:\s|$)"
+)
+
+
+def newer_writer_says(version: str) -> str:
+    """The output pattern of the newer-writer warning for a lock stamped *version*."""
+    return rf"\[!\][^\[\n]*?was written by APM {re.escape(version)}, newer than this APM"
+
+
+def newer_writer_problems(
+    result: CommandResult, version: str, *, required: bool = True
+) -> list[str]:
+    """Why *result* breaks #5549 on a lock stamped *version* (``[]`` when it holds).
+
+    The command runs: at most one ``[!]`` newer-writer line, on stderr only and
+    naming ``lockfile_version``, and never a refusal. *required* demands the
+    line (a command that does not read the lockfile may stay silent).
+    """
+    stderr = " ".join(result.stderr.split())
+    found = _NEWER_WRITER_LINE.findall(stderr)
+    problems = []
+    if len(found) > 1 or (required and not found) or stderr.count(NEWER_WRITER) != len(found):
+        problems.append(f"want {'one' if required else 'at most one'} [!] newer-writer line")
+    problems += [
+        f"warned about APM {writer}, wanted {version}" for writer, _ in found if writer != version
+    ]
+    if found and "lockfile_version" not in stderr:
+        problems.append("the newer-writer warning does not name lockfile_version")
+    if NEWER_WRITER in result.stdout:
+        problems.append("the newer-writer warning is on stdout")
+    output = " ".join((result.stdout + result.stderr).split())
+    gate = ("Refusing to run", "will refuse until")
+    problems += [f"output says {text!r}" for text in gate if text in output]
+    return problems
 
 
 def _settle(
@@ -531,9 +585,46 @@ def _service_claim_violations(after: Observation) -> list[Violation]:
     return found
 
 
+# I2 for a read-only command: (node, argv, tree) -> the first run's output.
+_READ_ONLY_OUTPUT: dict[tuple[str, tuple[str, ...], tuple], tuple[str, str]] = {}
+
+
+def _tree_key(observation: Observation) -> tuple:
+    return tuple(
+        (root_id, entry.relative_path, entry.fingerprint)
+        for root_id, snapshot in observation.artifacts.snapshots
+        for entry in snapshot.entries
+    )
+
+
+def _i2_read_only(
+    before: Observation, after: Observation, result: CommandResult | None, op: Operation
+) -> list[Violation] | None:
+    """A repeat of a read-only command on the same tree prints the same bytes, writes none.
+
+    The first run of an argv on a tree only records its output (no credit).
+    """
+    if result is None:
+        return None
+    key = (receipts.current_node(), tuple(result.command), _tree_key(before))
+    output = (result.stdout, result.stderr)
+    first = _READ_ONLY_OUTPUT.setdefault(key, output)
+    if first is output:
+        return None
+    found = []
+    if first != output:
+        found.append(Violation("I2", f"repeated {op.name} printed different output"))
+    changed = _changed_paths(before.artifacts, after.artifacts)
+    if changed:
+        found.append(Violation("I2", f"repeated {op.name} wrote files: {changed}"))
+    return found
+
+
 def _i2_idempotence(
     before: Observation, after: Observation, result, model: OracleModel, op: Operation
 ) -> list[Violation] | None:
+    if op.read_only and op.command in READ_ONLY_COMMANDS:
+        return _i2_read_only(before, after, result, op)
     if not (op.mutating and model.converged_before()):
         return None
     if result is not None and result.returncode != 0:
@@ -555,6 +646,12 @@ def _i3_frozen_audit(
         return None
     audit, frozen = op.paired["audit"], result.returncode
     found = []
+    retained = _i3_frozen_retention(audit, frozen, op.paired_output.get("audit"), result)
+    if retained is not None:
+        return retained or None
+    designed = _i3_designed_divergence(audit, frozen, op.paired_output.get("audit"), result)
+    if designed is not None:
+        return designed or None
     if (audit == 0) != (frozen == 0):
         found.append(
             Violation("I3", f"audit --ci exited {audit} but install --frozen exited {frozen}")
@@ -568,6 +665,78 @@ def _i3_frozen_audit(
         if code != 0 and text is not None and not _REMEDIATION.search(" ".join(text.split())):
             found.append(Violation("I3", f"{label} exited {code} without a remediation"))
     return found
+
+
+# I3-X1: install --frozen never rewrites apm.lock.yaml, so it keeps (and names)
+# packages apm.yml no longer declares (#3662) while audit --ci reports them orphaned.
+_FROZEN_KEPT = re.compile(
+    r"Kept packages no longer in apm\.yml because --frozen does not change apm\.lock\.yaml"
+)
+_ORPHAN_CHECK = "no-orphaned-packages"
+# A failed check in the rich table ("| [x] | name |") or the plain fallback ("  [x] name: ...").
+_FAILED_ROW = re.compile(r"^(?:\|\s*\[x\]\s*\|\s*([a-z0-9-]+)\s*\||\s+\[x\] ([a-z0-9-]+): )", re.M)
+
+
+def _audit_failed_checks(text: str) -> frozenset[str]:
+    """The names of the checks a text or JSON ``audit --ci`` report marks failed."""
+    start = text.find("{")
+    if start != -1:
+        try:
+            report, _end = json.JSONDecoder().raw_decode(text, start)
+        except ValueError:
+            report = None
+        if isinstance(report, dict) and isinstance(report.get("checks"), list):
+            return frozenset(c["name"] for c in report["checks"] if not c.get("passed"))
+    return frozenset(table or plain for table, plain in _FAILED_ROW.findall(text))
+
+
+def _i3_frozen_retention(
+    audit: int, frozen: int, audit_text: str | None, result
+) -> list[Violation] | None:
+    """I3-X1: ``None`` unless this is the #3662 frozen keep; then the audit side's
+    remediation violations (an empty list when it names its repair)."""
+    if frozen != 0 or audit == 0 or audit_text is None:
+        return None
+    frozen_text = " ".join((result.stdout + result.stderr).split())
+    if not _FROZEN_KEPT.search(frozen_text) or ORPHANED_PACKAGES.sentence() not in frozen_text:
+        return None
+    if _audit_failed_checks(audit_text) != {_ORPHAN_CHECK}:
+        return None
+    if _REMEDIATION.search(" ".join(audit_text.split())):
+        return []
+    return [Violation("I3", f"audit --ci exited {audit} without a remediation")]
+
+
+# I3-X2 (#5549 ruling D1): an old CLI cannot certify fields it does not understand;
+# install --frozen verifies install state, audit --ci certifies content.
+_UNCERTIFIABLE = re.compile(
+    r"'apm audit --ci' cannot certify \S+: it records fields this APM does not know"
+)
+# I3-X3 (#5549 promise 6): the recorded-target fallback deployed every recorded target,
+# so a second install in the same checkout sees an ambiguous harness (v0.39.1 exit 2).
+_AMBIGUOUS_HARNESS = re.compile(r"Multiple harnesses detected")
+
+
+def _i3_designed_divergence(
+    audit: int, frozen: int, audit_text: str | None, result
+) -> list[Violation] | None:
+    """I3-X2 / I3-X3: ``None`` unless the pair diverges by design; then the failing
+    side's remediation violations (an empty list when it names its repair)."""
+    if audit_text is None:
+        return None
+    frozen_text = " ".join((result.stdout + result.stderr).split())
+    audit_flat = " ".join(audit_text.split())
+    if frozen == 0 and audit != 0 and _UNCERTIFIABLE.search(audit_flat):
+        failing = audit_flat
+    elif audit == 0 and frozen == 2 and _AMBIGUOUS_HARNESS.search(frozen_text):
+        failing = frozen_text
+        if "targets:" not in failing:
+            return [Violation("I3", "ambiguous harness without the 'targets:' remedy")]
+    else:
+        return None
+    if _REMEDIATION.search(failing):
+        return []
+    return [Violation("I3", "a designed I3 divergence printed no remediation")]
 
 
 # A remediation names an apm command line ("run 'apm install'", "apm approve <pkg>")
@@ -648,6 +817,15 @@ def compile_home_record(deploy_root: Path) -> str:
     return f".apm/compiled-agents-md/{key}.json"
 
 
+def compile_outputs_record(deploy_root: Path) -> str:
+    """The APM-home list of every output a compile of *deploy_root* wrote (#5235).
+
+    The uninstall re-anchor scan reads it, so an output written with --output
+    outside compile's default placement is still checked.
+    """
+    return compile_home_record(deploy_root).replace("compiled-agents-md", "compiled-outputs", 1)
+
+
 def _exact_write(
     path: str, exact: Collection[str], existed: Collection[str], kinds: Mapping[str, str]
 ) -> bool:
@@ -677,7 +855,7 @@ def _i5_write_set(
         if root_id == "home" and op.name == "compile" and renders:
             # --root DIR writes (and keys its record by) DIR, resolved from the project.
             output = after.deploy_root / op.output_root if op.output_root else after.deploy_root
-            exact = (compile_home_record(output),)
+            exact = (compile_home_record(output), compile_outputs_record(output))
         existed = {entry.relative_path for entry in snapshot.entries}
         kinds = {entry.relative_path: entry.kind for entry in later.entries}
         # An allowed prefix admits its subtree and its exact ancestor directories.
@@ -1023,6 +1201,12 @@ class Evidence:
     # Regexes that must / must not match the combined output.
     output_matches: Collection[str] = ()
     output_forbids: Collection[str] = ()
+    # Parsed ``apm list`` facts (``tests/lifecycle/list_oracle.py``), each a parsed
+    # path plus the value it must equal: a JSON path or ``@<view>`` of the stdout
+    # document, and a text view name (rows, summary, footer, ...). A parse failure
+    # is a problem, never a pass.
+    json_equal: Mapping[str, object] = field(default_factory=dict)
+    rows_equal: Mapping[str, object] = field(default_factory=dict)
     ascii_output: bool = False
     # Owner-level value comparison (``unit`` strength, golden transcripts).
     expected: object = _UNSET
@@ -1037,6 +1221,8 @@ class Evidence:
             self.state_facts()
             or self.output_matches
             or self.output_forbids
+            or self.json_equal
+            or self.rows_equal
             or self.ascii_output
             or self.exit is not None
             or self.expected is not _UNSET
@@ -1062,6 +1248,36 @@ def _artifacts(value: Observation | ArtifactSnapshotSet | None) -> ArtifactSnaps
     return value.artifacts if isinstance(value, Observation) else value
 
 
+# Gate-matrix steps whose admitted primitive must be deployed afterwards (t9, #4981).
+_RESOLVING_OPS = frozenset({"install", "install-frozen", "update"})
+_ADMITTING_GATES = frozenset({"none", "allowed"})
+
+
+def dimension_problems(
+    cell_id: str,
+    after: Observation | ArtifactSnapshotSet | None,
+    result: CommandResult | None,
+) -> list[str]:
+    """A resolving step that credits an admitted primitive must leave it deployed.
+
+    The witness then exercised the cell's PRIM, not just the command: a gate-matrix id
+    ``G1|<op>|<prim>|<gate>|<scope>`` whose gate admits the primitive, on a successful
+    install or update, needs that primitive among the deployed surfaces afterwards. A
+    withheld (parked, denied, revoked) primitive is exercised by the gate's decision.
+    """
+    parts = cell_id.split("|")
+    if parts[0] != "G1" or len(parts) < 5 or not isinstance(after, Observation):
+        return []
+    op, prim, gate = parts[1], parts[2], parts[3]
+    if op not in _RESOLVING_OPS or gate not in _ADMITTING_GATES:
+        return []
+    if result is None or result.returncode != 0:
+        return []
+    if any(cell.split("/")[1:2] == [prim] for cell in after.deployed):
+        return []
+    return [f"{cell_id}: the admitted {prim} is not deployed after {op}; nothing exercised it"]
+
+
 def check_obligation(
     cell_id: str,
     *,
@@ -1075,6 +1291,7 @@ def check_obligation(
     """Check *evidence* for generated obligation *cell_id*; emit its receipt if it holds."""
     problems = _strength_problems(strength, before, after, result, evidence)
     problems += _evidence_problems(_artifacts(before), _artifacts(after), result, evidence)
+    problems += dimension_problems(cell_id, after, result)
     assert not problems, f"{cell_id}:\n" + "\n".join(problems) + _evidence(result)
     pre, post = _artifacts(before), _artifacts(after)
     receipts.emit(
@@ -1156,10 +1373,28 @@ def _evidence_problems(
     problems += [
         f"output has /{rx}/" for rx in evidence.output_forbids if re.search(rx, output, re.M)
     ]
+    problems += _parsed_problems(result, evidence)
     if evidence.ascii_output and not output.isascii():
         problems.append("output is not ASCII")
     if evidence.expected is not _UNSET and evidence.expected != evidence.observed:
         problems.append(f"observed {evidence.observed!r}, expected {evidence.expected!r}")
+    return problems
+
+
+def _parsed_problems(result: CommandResult | None, evidence: Evidence) -> list[str]:
+    wanted = [(list_oracle.json_view, path, value) for path, value in evidence.json_equal.items()]
+    wanted += [(list_oracle.text_view, name, value) for name, value in evidence.rows_equal.items()]
+    if wanted and result is None:
+        return ["parsed facts need a CLI result"]
+    problems: list[str] = []
+    for view, path, expected in wanted:
+        try:
+            observed = view(result, path)
+        except list_oracle.ListOutputError as exc:
+            problems.append(f"{path}: unparseable: {exc}")
+            continue
+        if observed != expected:
+            problems.append(f"{path}: observed {observed!r}, expected {expected!r}")
     return problems
 
 

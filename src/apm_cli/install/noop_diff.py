@@ -115,7 +115,9 @@ def _policy_checks_pass(project_root: Path, fetch: Any) -> bool:
     from apm_cli.policy.policy_checks import run_policy_checks
 
     result = run_policy_checks(project_root, policy, fail_fast=True)
-    return all(check.passed for check in result.checks)
+    # A check with notes (e.g. a skipped harness local file, #5472) needs the
+    # full pipeline, which prints them; the fast paths have no line for them.
+    return all(check.passed and not check.notes for check in result.checks)
 
 
 def up_to_date(project_root: Path) -> bool:
@@ -127,6 +129,10 @@ def up_to_date(project_root: Path) -> bool:
         return False
     if lock.lsp_servers or lock.local_deployed_files:
         return False
+    from apm_cli.native_plugins.claude_marketplaces import project_release_pending
+
+    if project_release_pending(project_root):
+        return False  # a Claude registry entry a failed uninstall left (#5258)
     admits, fetch = _policy_admits(project_root)
     return (
         admits

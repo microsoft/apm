@@ -236,6 +236,7 @@ oracles: [I1, I4, I7, snapshot-absence, ...]  decisive: <assertion>
 failing-before: <cmd> -> <result line>
 passing-after: <cmd> -> <result line>
 guard+mutation: <rule id> | n/a     ledger: <issue> | n/a
+diagnostic-mutation: <file:line edit at the emit site> -> <red assertion line> | n/a
 hints executed: <cmd -> outcome> | none printed
 ```
 

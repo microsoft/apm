@@ -19,11 +19,21 @@ apm uninstall [OPTIONS] PACKAGES...
 File cleanup uses the lockfile's `deployed_files` list, preserving hand-authored
 content. Global uninstalls also remove the Claude plugin declarations APM made.
 
+A removed package's own approval under `executables.allow` is removed with it,
+in the same `apm.yml` write, and named once (`Removed approval for <package>
+from executables.allow`). Reinstalling the package then needs `apm approve`
+again before its hooks or MCP executables run. Other approvals are untouched,
+including the key of a package that stays installed because another package
+still needs it. The `executables` block itself stays, even when its last
+approval goes, so the executables gate stays on. Personal `apm approve --user`
+grants in `$APM_HOME/config.json` are not changed. `--dry-run` names the
+approval it would remove and writes nothing.
+
 ## Arguments
 
 | Argument | Description |
 |---|---|
-| `PACKAGES...` | One or more packages to remove. Accepts shorthand (`owner/repo`), HTTPS URL, SSH URL, FQDN, marketplace notation (`name@marketplace`), an exact declared local path, or the portable `_local/<name>` identifier printed for a direct local dependency with matching lock metadata. Required. A local bundle installed with `apm install <bundle>` is not in `apm.yml`: its path (as given to install) or installed name (the `--as` name, if any) removes the bundle's deployed hooks on every target, their scripts and lockfile claims, keeps its other files and says so, and is refused when it has no deployed hooks, matches several installed copies, or is mixed with other packages. A hook file that cannot be removed (for example a symlink) fails the command and stays recorded; when the hooks are removed but `apm_modules/.local-bundle-pending.json` cannot be updated (for example a locked file), the command fails and names the file, and running the same uninstall again finishes the update; a linked or unreadable hook config, or a lockfile APM cannot rewrite, refuses the uninstall before any change. An MCP server name is refused with the route that removes it: delete it under `dependencies.mcp` and run `apm install`, or uninstall the package that brings it in; a server from a local bundle cannot be uninstalled yet ([#3887](https://github.com/microsoft/apm/issues/3887)). |
+| `PACKAGES...` | One or more packages to remove. Accepts shorthand (`owner/repo`), HTTPS URL, SSH URL, FQDN, marketplace notation (`name@marketplace`), an exact declared local path, or the portable `_local/<name>` identifier printed for a direct local dependency with matching lock metadata. Required. A local bundle installed with `apm install <bundle>` is not in `apm.yml`: its path (as given to install) or installed name (the `--as` name, if any) removes the bundle's deployed hooks on every target, their scripts and lockfile claims, keeps its other files and says so, and is refused when it has no deployed hooks, matches several installed copies, or is mixed with other packages. A hook file that cannot be removed (for example a symlink) fails the command and stays recorded; when the hooks are removed but `apm_modules/.local-bundle-pending.json` cannot be updated (for example a locked file), the command fails and names the file, and running the same uninstall again finishes the update; a linked or unreadable hook config, or a lockfile APM cannot rewrite, refuses the uninstall before any change. A hook APM does not own that still runs one of the bundle's scripts, in any target and under any spelling (`./x.sh`, `cd <dir> && ./x.sh`, a path with `./` segments), also refuses it and is named; a hook that runs another file of the same name (for example `bash -e "/opt/tools/x.sh"`) does not. A hook with a `cwd` field is judged from that directory: `./x.sh` there refuses only when it is the bundle's script, and a `cwd` APM cannot resolve inside the project refuses. An MCP server name is refused with the route that removes it: delete it under `dependencies.mcp` and run `apm install`, or uninstall the package that brings it in; a server from a local bundle cannot be uninstalled yet ([#3887](https://github.com/microsoft/apm/issues/3887)). |
 
 ## Options
 
@@ -105,8 +115,11 @@ What gets removed, in order:
    package, the same entry `apm install` records, and keeps its deployment
    receipts. If the packages that need it cannot be read offline, or APM
    cannot prove it wrote the package's files, uninstall refuses before any
-   change. Re-anchoring runs on its own: uninstall other packages in a
-   separate command.
+   change. A skill another package also ships takes the writer `apm install`
+   would record; when that would change its bytes, or no receipt proves
+   them, uninstall refuses before any change. Re-anchoring runs on its own:
+   uninstall other packages in a separate command. A failed or interrupted
+   re-anchor restores `apm.yml`, the lockfile and the receipts together.
    Now-empty `apm_modules/` parent directories are cleaned at this step.
 2. Target-scoped files owned only by the removed packages, while lockfile
    ownership is still available for safe cleanup.
@@ -197,7 +210,9 @@ them (for example a skill only it chose from a shared bundle). If a file it
 would delete was edited or has no evidence, uninstall exits 1 before changing
 anything: `apm.yml`,
 `apm.lock.yaml`, `apm_modules/` and every file stay as they were. It names each
-file and why, then offers two remedies:
+file and why, then offers two remedies. Housekeeping keeps never change the
+exit code: an item kept for another reason is named once in a `[!]` line with a
+next step.
 
 - Move aside any listed file that holds your edits, then run `apm install` to
   re-establish deployment evidence (once, with access to the package source),
@@ -241,6 +256,24 @@ parent, uninstall preserves and lists the path. Package removal finishes, but th
 command exits nonzero because hook cleanup is incomplete. Inspect or repair the
 path before removing anything manually.
 
+Hook cleanup applies the same link policy as merge. If a hook configuration
+inside the project (for example `.claude/settings.json`) is a link, uninstall
+refuses before changing anything and exits 1: `apm.yml`, `apm.lock.yaml` and the
+deployed files stay as they were, and the link is left unchanged; `--dry-run`
+reports the same refusal. Replace the link with a regular file, then run
+`apm uninstall <package>` again. A project MCP config that holds a server of
+the removed package (`.cursor/mcp.json`, `.codex/config.toml`, `.mcp.json`) is
+refused the same way when it is a link.
+
+Uninstall also refuses, the same way and before any change, when a hook entry or
+hook script of the package it removes is one APM cannot prove it wrote: you
+edited it, or its `apm-hooks.json` record is missing. It names each one; restore
+or delete it, then run `apm uninstall <package>` again. Earlier releases removed
+the package and left such an edited hook file behind. A hook entry or script
+you already deleted is no reason to stop, and neither is your own exact copy of
+the package's hook entry: uninstall removes APM's copy and keeps yours. At user
+scope (`-g`), a linked configuration is updated in place and the link is kept.
+
 If safe LSP cleanup fails after package removal, uninstall exits nonzero,
 preserves the conflicting configuration, and tells you to repair the path or
 ownership conflict. Run `apm install` to reconcile project state, or
@@ -274,6 +307,14 @@ remains.
 When `apm.yml` declares the package in object form (`{name: my-plugin, marketplace: official}`), `apm uninstall my-plugin@official` selects that declaration directly. The marketplace name matches case-insensitively, and the lock row, `apm_modules/` checkout and deployed files are found through the lockfile. Neither the marketplace nor its catalog is contacted, with or without `--dry-run`.
 
 If a marketplace ref cannot be resolved (neither the lockfile nor the registry has a matching entry), APM logs an error and aborts without changes. Use `owner/repo` notation to uninstall directly, or run `apm deps list` to find the canonical name.
+
+### Local bundles
+
+`apm uninstall <bundle>` removes a local bundle's hooks only: their entries,
+scripts and lockfile claims. The bundle's other files (instructions, skills,
+agents and the rest) stay installed and recorded under `local_deployed_files` in
+`apm.lock.yaml`; uninstall prints how many and exits 0. APM cannot remove them
+yet.
 
 ### Supply-chain guard
 

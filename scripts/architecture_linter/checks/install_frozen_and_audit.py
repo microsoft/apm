@@ -698,8 +698,8 @@ def check_mcp_ownership_migration(provider: FactsProvider) -> tuple[Violation, .
             "delete_emptied_config",
         ),
         (
-            "src/apm_cli/integration/hook_integrator.py",
-            "_clean_apm_source_from_json",
+            "src/apm_cli/integration/hook_source_cleanup.py",
+            "clean_source_entries",
             "remove_emptied_hook_file",
         ),
         (
@@ -711,6 +711,12 @@ def check_mcp_ownership_migration(provider: FactsProvider) -> tuple[Violation, .
             "src/apm_cli/install/mcp/retired_destinations.py",
             "heal_retired_project_mcp_destinations",
             "delete_emptied_config",
+        ),
+        # Crash recovery restores a shared config only on the owner's baseline (#5009).
+        (
+            "src/apm_cli/install/deploy_snapshot.py",
+            "_shared_config_vouched",
+            "vouches_for_current_bytes",
         ),
     ):
         facts, failures = _facts_for(provider, path, rule_id)

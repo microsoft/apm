@@ -67,8 +67,8 @@ cleaned up with the same hash and user-edit safeguards as `apm install` --
 this also includes merge-hook config/sidecar entries (see
 [Hooks and commands](../../../producer/write-primitives/#hooks-and-commands)
 for what those files are) even though compile does not itself *deploy* hooks.
-Because this step can rewrite `apm.lock.yaml`, a non-dry-run compile refuses a
-lockfile written by a newer APM before it changes any file.
+Because this step can rewrite `apm.lock.yaml`, a non-dry-run compile refuses an
+unsupported lockfile format before it changes any file.
 
 **When you actually need it:** compile is **optional for the
 `copilot` target** -- GitHub Copilot natively reads
@@ -98,6 +98,11 @@ It does not fire with `--dry-run`, `--validate`, `--watch`, `--root`, or
 The compiled output is scanned for hidden Unicode before any file is
 written. Critical findings cause the command to exit non-zero. See
 [Drift and secure by default](../../../enterprise/drift-detection/).
+
+Project output is never written through a symlinked directory. If a directory
+on an output path (for example `.github`) is a symlink, that output batch is
+refused before any of it is written and the command exits non-zero; replace the
+symlink with a regular directory and rerun.
 
 ## Options
 
@@ -214,13 +219,21 @@ only when its expected native rule matches the install renderer's output.
 Missing, unrelated, changed, or unsafe rules leave that instruction in the
 compiled fallback. This uses the user rules directory, including an absolute
 `CLAUDE_CONFIG_DIR` outside your home, not the current project's rules. Other
-targets retain their existing output.
+targets retain their existing output. A native rule reached through your own
+symlink counts as delivered, so it is not repeated in the CLAUDE.md fallback.
+
+For Copilot, `apm compile -g` writes no root file. Copilot reads user-scope
+instructions from `~/.copilot/instructions/`, which `apm install -g` already
+fills, and no Copilot reader loads `~/.copilot/AGENTS.md`. The exception is
+`COPILOT_CUSTOM_INSTRUCTIONS_DIRS`: when it lists the Copilot directory, Copilot
+CLI reads that `AGENTS.md`, so `--clean` keeps it and prints an `[i]` note.
 
 The complete Claude instruction selection is checked by the compiled-output
 security policy before native-rule suppression or cleanup, including dry-run.
 Critical hidden characters fail compilation without changing the Claude root.
 
-An existing redundant user `CLAUDE.md` is retained until you explicitly clean it:
+An existing redundant user `CLAUDE.md`, or a `~/.copilot/AGENTS.md` written by
+an earlier version, is retained until you explicitly clean it:
 
 ```bash
 apm compile -g --clean --dry-run
@@ -468,7 +481,7 @@ unchanged.
 | Code | Meaning |
 |------|---------|
 | 0 | Compilation succeeded (or `--validate` passed). |
-| 1 | No `apm.yml`, no primitives to compile, validation failure, hidden-Unicode finding, an installed package the org policy no longer allows, or compilation error. |
+| 1 | No `apm.yml`, no primitives to compile, validation failure, hidden-Unicode finding, an installed package the org policy no longer allows, or compilation error. Native `CLAUDE.md`, `AGENTS.md`, or `GEMINI.md` files are not APM content: with only those, compile reports `No APM content found to compile`. Hand-authored root context files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) are never overwritten. |
 | 2 | Conflicting flags (e.g. `--all` combined with `--target`, or `--root` combined with `--watch`). |
 
 ## Related

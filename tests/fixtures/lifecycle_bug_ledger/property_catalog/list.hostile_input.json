@@ -1,0 +1,7 @@
+{
+  "id": "list.hostile_input",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "Hostile files (FIFO, oversized frontmatter, alias bomb, symlink loop, huge roots, escape or bidi names) never hang or crash list: it prints only printable ASCII and marks the affected sources unreadable or truncated.",
+  "forward": "#5745"
+}

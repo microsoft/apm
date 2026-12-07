@@ -1,0 +1,7 @@
+{
+  "id": "list.one_row_per_copy",
+  "phase": 0,
+  "oracle_tier": "semantic",
+  "law": "Every copy in the scanned roots appears exactly once, under its folder heading, with its own path; the text rows equal the JSON locations.",
+  "forward": "#5745"
+}

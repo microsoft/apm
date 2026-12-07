@@ -280,7 +280,7 @@ def test_mcp_cleanup_failure_preserves_lock_and_live_config(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Uninstall must not persist dropped ownership after native cleanup fails."""
+    """Uninstall must not persist dropped ownership when native cleanup would fail."""
     project = tmp_path / "project"
     project.mkdir()
     package = "owner/installed"
@@ -319,11 +319,12 @@ def test_mcp_cleanup_failure_preserves_lock_and_live_config(
     ):
         result = CliRunner().invoke(uninstall, [package])
 
-    assert result.exit_code != 0
+    # The #5593 transaction contract: the uninstall preflight refuses the config it
+    # could not rewrite before any change, instead of failing after the removal.
+    assert result.exit_code == 1
     output = " ".join(result.output.split())
-    assert "MCP cleanup failed" in result.output
-    assert "apm install" in output
-    assert "Lock ownership was retained" in output
+    assert output.count("its 'mcpServers' table is not an object.") == 1
+    assert output.count("Uninstall refused before any change.") == 1
     assert lock_path.read_bytes() == lock_before
     assert config_path.read_bytes() == config_before
 

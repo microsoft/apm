@@ -174,11 +174,13 @@ def test_credential_selection_supported_host_shapes(case: CredentialCase) -> Non
         dep = DependencyReference.parse(case.reference)
         resolver = AuthResolver()
         ctx = resolver.resolve_for_dep(dep)
+        # A dependency's scope is repository-scoped (#5672, AUTH D1 2(c)).
         cached_again = resolver.resolve(
             case.expected_host,
             case.expected_org,
             port=dep.port,
             host_type=dep.host_type,
+            path=dep.repo_url,
         )
 
     cache_keys = list(resolver._cache)

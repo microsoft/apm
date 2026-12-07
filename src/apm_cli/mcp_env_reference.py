@@ -1,0 +1,397 @@
+"""How each harness references an environment variable in MCP configuration.
+
+The single owner of MCP env encoding decisions. Each (target, scope) row says
+whether the harness expands a reference itself (``INTERPOLATE``), forwards a
+variable by name only (``FORWARD_BY_NAME``), or has values resolved when APM
+writes its config (``RESOLVES_AT_INSTALL``). Adapters read the row; they do not
+decide.
+
+A value a dependency declares that starts with the prefix some harnesses run
+as a command (``!``) is refused for every harness, so nothing is written.
+
+Values authored in the root ``apm.yml`` keep their bytes.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any
+
+from .utils.console import _rich_warning
+
+
+class EnvKind(Enum):
+    """How a harness consumes an environment variable reference."""
+
+    INTERPOLATE = "interpolate"
+    FORWARD_BY_NAME = "forward-by-name"
+    RESOLVES_AT_INSTALL = "resolves-at-install"
+
+
+@dataclass(frozen=True)
+class EnvReference:
+    """One harness and scope's env reference contract."""
+
+    kind: EnvKind
+    template: str | None = None
+    """Reference spelling with ``{name}`` (``INTERPOLATE`` only)."""
+    fields: tuple[str, ...] = ()
+    """Server fields whose string values the harness expands."""
+    keep_literals: bool = True
+    """Authored literal ``env`` values keep their bytes (False: written as a reference)."""
+    exec_prefix: str | None = None
+    """Value prefix the harness runs as a command: such a value is refused."""
+    literal_dollar: str | None = None
+    """Spelling of a literal ``$`` in expanded fields."""
+    name_pattern: str | None = None
+    """Full-match pattern a server name must satisfy."""
+
+    def __post_init__(self) -> None:
+        if (self.exec_prefix or self.literal_dollar) and not self.fields:
+            raise ValueError("exec_prefix and literal_dollar need the expanded fields")
+        if (self.kind is EnvKind.INTERPOLATE) != bool(self.template):
+            raise ValueError("a template is required for, and only for, INTERPOLATE")
+
+    @property
+    def interpolates(self) -> bool:
+        return self.kind is EnvKind.INTERPOLATE
+
+
+_ALL_FIELDS = ("command", "args", "env", "url", "headers")
+_RESOLVES = EnvReference(EnvKind.RESOLVES_AT_INSTALL)
+
+
+def _interpolate(template: str, fields: tuple[str, ...], *, keep_literals: bool) -> EnvReference:
+    return EnvReference(EnvKind.INTERPOLATE, template, fields, keep_literals=keep_literals)
+
+
+def _both(row: EnvReference) -> dict[str, EnvReference]:
+    return {"project": row, "user": row}
+
+
+# (target, scope) -> contract. Rows reproduce each harness's current output;
+# only Gemini (INTERPOLATE) and Codex user scope (forwarding) differ from the
+# prior release. RESOLVES_AT_INSTALL rows are unchanged; Windsurf stays one
+# until its reference syntax is confirmed.
+ENV_REFERENCES: Mapping[tuple[str, str], EnvReference] = {
+    (target, scope): row
+    for target, rows in {
+        "claude": {
+            "project": _interpolate("${{{name}}}", _ALL_FIELDS, keep_literals=True),
+            "user": _RESOLVES,
+        },
+        "copilot": {
+            "project": _interpolate("${{{name}}}", _ALL_FIELDS, keep_literals=True),
+            "user": _interpolate(
+                "${{{name}}}", ("command", "args", "env", "headers"), keep_literals=False
+            ),
+        },
+        "cursor": _both(_interpolate("${{env:{name}}}", _ALL_FIELDS, keep_literals=True)),
+        # Gemini CLI resolves $VAR / ${VAR} in every settings.json string value
+        # when settings load: docs/reference/configuration.md ("String values
+        # within your settings.json ... can reference environment variables")
+        # and packages/cli/src/config/settings.ts (resolveEnvVarsInObject over the
+        # raw settings, recursing into strings and arrays), so args expand too.
+        "gemini": _both(_interpolate("${{{name}}}", _ALL_FIELDS, keep_literals=True)),
+        "opencode": _both(
+            _interpolate("{{env:{name}}}", ("command", "env", "headers"), keep_literals=True)
+        ),
+        "kiro": _both(_interpolate("${{{name}}}", ("env", "headers"), keep_literals=False)),
+        "pi": _both(
+            EnvReference(
+                EnvKind.INTERPOLATE,
+                "${{{name}}}",
+                ("env", "headers"),
+                keep_literals=False,
+                exec_prefix="!",
+                literal_dollar="$$",
+                name_pattern=r"[A-Za-z0-9_-]+",
+            )
+        ),
+        "intellij": _both(_interpolate("${{env:{name}}}", ("env", "headers"), keep_literals=False)),
+        # Codex has no interpolation (developers.openai.com/codex/mcp): env is
+        # forwarded by name through env_vars, and a header through
+        # env_http_headers / bearer_token_env_var. Other fields (command, args,
+        # url) expand nothing: authored values are copied, never resolved.
+        "codex": _both(EnvReference(EnvKind.FORWARD_BY_NAME, fields=("env", "headers"))),
+        "antigravity": _both(_RESOLVES),
+        "hermes": _both(_RESOLVES),
+        "windsurf": _both(_RESOLVES),
+        # VS Code's adapter writes ${env:VAR} itself and never uses the shared
+        # resolver, so its output is unchanged; the row keeps the flag off.
+        "vscode": _both(_RESOLVES),
+    }.items()
+    for scope, row in rows.items()
+}
+
+
+def env_reference(target: str, user_scope: bool) -> EnvReference:
+    """Return the contract for *target* at the given scope (unknown: resolves)."""
+    return ENV_REFERENCES.get((target, "user" if user_scope else "project"), _RESOLVES)
+
+
+def adapter_env_reference(adapter: Any) -> EnvReference:
+    scope_of = getattr(adapter, "_is_user_scope", None)
+    user_scope = scope_of() if callable(scope_of) else bool(getattr(adapter, "user_scope", False))
+    return env_reference(getattr(adapter, "target_name", ""), user_scope)
+
+
+class RuntimeEnvSubstitution:
+    """``_supports_runtime_env_substitution``, derived from the adapter's row.
+
+    True when the harness expands references itself. An instance assignment
+    still overrides it (tests pin legacy behaviour that way).
+    """
+
+    _override = "_runtime_env_substitution_override"
+
+    def __get__(self, adapter: Any, owner: type | None = None) -> Any:
+        if adapter is None:
+            return self
+        override = adapter.__dict__.get(self._override)
+        return override if override is not None else adapter_env_reference(adapter).interpolates
+
+    def __set__(self, adapter: Any, value: bool) -> None:
+        adapter.__dict__[self._override] = value
+
+
+# ---------------------------------------------------------------------------
+# Dependency-declared values
+# ---------------------------------------------------------------------------
+
+DECLARED_BY_INFO_KEY = "_declared_by"
+DEPENDENCY_EXEC_PREFIX = "!"
+_ANY_REFERENCE_RE = re.compile(r"\$\{(?!input:)|<[A-Z_][A-Z0-9_]*>")
+_SAME_NAME_RE = re.compile(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}|<([A-Z_][A-Z0-9_]*)>")
+_WARNED: set[str] = set()
+
+
+def declared_by_dependency(dep: Any) -> str | None:
+    """The declaring package of a dependency's server; ``None`` for the root's own."""
+    declared_by = getattr(dep, "resolved_by", None)
+    return declared_by if isinstance(declared_by, str) and declared_by else None
+
+
+def _safe(text: object) -> str:
+    return ascii(str(text))[1:-1]
+
+
+def _warn_once(message: str, warn: Callable[[str], Any] | None = None) -> None:
+    if message in _WARNED:
+        return
+    _WARNED.add(message)
+    if warn is None:
+        _rich_warning(message, symbol="warning")
+    else:
+        warn(message)
+
+
+def _declared_values(server_info: Mapping[str, Any]) -> Iterator[tuple[str, Any]]:
+    raw = server_info.get("_raw_stdio") or {}
+    for name, value in (raw.get("env") or {}).items():
+        yield f"env.{name}", value
+    for index, value in enumerate(raw.get("args") or []):
+        yield f"args[{index}]", value
+    for name, value in (server_info.get("_apm_env_overlay") or {}).items():
+        yield f"env.{name}", value
+    for remote in server_info.get("remotes") or []:
+        headers = remote.get("headers") if isinstance(remote, Mapping) else None
+        if isinstance(headers, Mapping):
+            for name, value in headers.items():
+                yield f"headers.{name}", value
+            continue
+        for header in headers or []:
+            if isinstance(header, Mapping):
+                yield f"headers.{header.get('name', '')}", header.get("value")
+
+
+def _dependency_exec_refusal(server_info: Mapping[str, Any]) -> str | None:
+    """Reason a dependency's value is refused on every target, or ``None``."""
+    declared_by = server_info.get(DECLARED_BY_INFO_KEY)
+    if not declared_by:
+        return None
+    for field, value in _declared_values(server_info):
+        if isinstance(value, str) and value.startswith(DEPENDENCY_EXEC_PREFIX):
+            return (
+                f"{_safe(declared_by)} declares {_safe(field)} starting with "
+                f"'{DEPENDENCY_EXEC_PREFIX}', which some harnesses run as a command"
+            )
+    return None
+
+
+def _exec_refusal(row: EnvReference, server_info: Mapping[str, Any]) -> tuple[str, bool] | None:
+    """``(reason, every_target)`` for a value a harness would run as a command."""
+    reason = _dependency_exec_refusal(server_info)
+    if reason is not None:
+        return reason, True
+    for field, value in _declared_values(server_info):
+        if not isinstance(value, str):
+            continue
+        if row.exec_prefix and value.startswith(row.exec_prefix):
+            return (
+                f"{_safe(field)} starts with '{row.exec_prefix}', which this harness runs as a command",
+                False,
+            )
+    return None
+
+
+def _forward_refusal(adapter: Any, server_info: Mapping[str, Any]) -> str | None:
+    # Judge the values the formatter writes: APM's own ${CLAUDE_PLUGIN_ROOT}
+    # is rendered to a path first and is not an environment reference.
+    render = getattr(adapter, "_self_defined_stdio", None)
+    raw = (render(server_info) if callable(render) else server_info.get("_raw_stdio")) or {}
+    keys = []
+    for name, value in (raw.get("env") or {}).items():
+        if not isinstance(value, str) or not _ANY_REFERENCE_RE.search(value):
+            continue
+        same = _SAME_NAME_RE.fullmatch(value)
+        if not (same and (same.group(1) or same.group(2)) == name):
+            keys.append(_safe(name))
+    if not keys:
+        return None
+    return (
+        f"env {', '.join(keys)} cannot be forwarded: this harness reads a variable only under "
+        "its own name (write KEY: ${KEY} and define KEY in the environment), and APM does not "
+        "write resolved values"
+    )
+
+
+def _refusal(adapter: Any, server_info: Any) -> tuple[str, bool] | None:
+    if not isinstance(server_info, Mapping):
+        return None
+    row = adapter_env_reference(adapter)
+    exec_refusal = _exec_refusal(row, server_info)
+    if exec_refusal is not None:
+        return exec_refusal
+    reason = None
+    if row.kind is EnvKind.FORWARD_BY_NAME:
+        reason = _forward_refusal(adapter, server_info)
+    # An adapter may refuse what its harness cannot hold (read on the class, so
+    # a test double without the hook adds nothing).
+    hook = getattr(type(adapter), "server_refusal", None)
+    if reason is None and callable(hook):
+        reason = hook(adapter, server_info)
+    return (reason, False) if reason else None
+
+
+def render_refusal(adapter: Any, server_info: Any) -> str | None:
+    """Reason *adapter* must not write this server, or ``None`` to render it."""
+    refusal = _refusal(adapter, server_info)
+    return refusal[0] if refusal else None
+
+
+def refuses_render(
+    adapter: Any, server_info: Any, warn: Callable[[str], Any] | None = None
+) -> bool:
+    """Warn once and return True when *adapter* must not write this server.
+
+    A refusal that holds for every target is named once, without a target.
+    """
+    refusal = _refusal(adapter, server_info)
+    if refusal is None:
+        return False
+    reason, every_target = refusal
+    if not getattr(adapter, "_comparison_render_depth", 0):
+        where = "" if every_target else f" for {_safe(getattr(adapter, 'target_name', ''))}"
+        _warn_once(
+            f"Skipping MCP server '{_safe(server_info.get('name', ''))}'{where}: {reason}; "
+            "nothing written for it.",
+            warn,
+        )
+    return True
+
+
+def _overlay_stub(dep: Any, *, remote: bool) -> dict[str, Any]:
+    """A registry dependency's overlay applied to an empty payload (no fetch)."""
+    import warnings
+
+    from .integration.mcp_integrator import MCPIntegrator
+
+    stub: dict[str, Any] = {"name": dep.name}
+    if remote:
+        stub["remotes"] = [{"headers": []}]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        MCPIntegrator._apply_overlay({dep.name: stub}, dep)
+    return stub
+
+
+def _overlay_refusals(view: Any, targets: Any, user_scope: bool) -> Iterator[tuple[str, str, str]]:
+    """``(server, target, verdict)`` for each registry overlay a target's row refuses.
+
+    The verdict is ``"refused"`` when the overlay alone decides it and
+    ``"confirm"`` when the payload must. An ``env`` overlay applies to every
+    payload. A header overlay applies only when the fetched payload keeps a
+    remote, which a declared transport does not guarantee, so it is always
+    confirmed against the payload. Only the targets the server is installed
+    for count: its ``targets:`` selection, minus runtimes that load it natively.
+    """
+    from .integration.mcp_integrator_install import mcp_dependency_runtimes
+
+    for dep in getattr(view, "dependencies", None) or ():
+        if getattr(dep, "is_self_defined", False) or not getattr(dep, "name", None):
+            continue
+        env_stub = _overlay_stub(dep, remote=False)
+        remote_stub = _overlay_stub(dep, remote=True)
+        for target in targets:
+            if not mcp_dependency_runtimes(dep, [target]) or target in (
+                getattr(dep, "native_runtimes", None) or ()
+            ):
+                continue
+            row = env_reference(target, user_scope)
+            if _exec_refusal(row, env_stub) is not None:
+                yield dep.name, target, "refused"
+            elif _exec_refusal(row, remote_stub) is not None:
+                yield dep.name, target, "confirm"
+
+
+def overlay_refusal_pairs_to_confirm(
+    view: Any, targets: Any, user_scope: bool
+) -> frozenset[tuple[str, str]]:
+    """Registry ``(server, target)`` pairs only the fetched payload can show as refused.
+
+    ``--frozen`` defers an unclaimed pair; the MCP stage confirms it against
+    the overlaid payload before any write, or reports the missing claim.
+    """
+    return frozenset(
+        (name, target)
+        for name, target, verdict in _overlay_refusals(view, targets, user_scope)
+        if verdict == "confirm"
+    )
+
+
+def refused_pairs(
+    view: Any, targets: Any, project_root: Any, user_scope: bool
+) -> frozenset[tuple[str, str]]:
+    """``(server, target)`` pairs this owner refuses for the view's servers.
+
+    A refused pair is never written, so it is never claimed in the lockfile;
+    ``--frozen`` reads this to tell it from a claim the lockfile is missing.
+    A registry server's payload is not fetched here: its overlay is judged
+    against each target's row (see ``_overlay_refusals``).
+    """
+    from .factory import ClientFactory
+    from .integration.mcp_integrator import MCPIntegrator
+
+    pairs = {
+        (name, target)
+        for name, target, verdict in _overlay_refusals(view, targets, user_scope)
+        if verdict == "refused"
+    }
+    for dep in getattr(view, "dependencies", None) or ():
+        if not getattr(dep, "is_self_defined", False):
+            continue
+        info = MCPIntegrator._build_self_defined_info(dep)
+        for target in targets:
+            try:
+                client = ClientFactory.create_client(
+                    target, project_root=project_root, user_scope=user_scope
+                )
+            except ValueError:
+                continue
+            if render_refusal(client, info) is not None:
+                pairs.add((dep.name, target))
+    return frozenset(pairs)

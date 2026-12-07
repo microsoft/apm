@@ -55,7 +55,7 @@ from apm_cli.install.audit_target_roots import (
 from apm_cli.install.audit_target_roots import (
     governed_root_dirs as _governed_root_dirs,
 )
-from apm_cli.install.deployment_plan import carry_kept_loose_into_replay
+from apm_cli.install.deployment_plan import finish_replayed_package
 from apm_cli.install.drift_records import ReplayRecords, replay_all_live
 from apm_cli.install.drift_render import (
     _INLINE_DIFF_BYTE_CAP as _INLINE_DIFF_BYTE_CAP,
@@ -127,6 +127,8 @@ class ReplayConfig:
     records: bool = True
     # Cleanup evidence (#3701) also renders targets the lock recorded.
     include_recorded_targets: bool = False
+    # Gets (package key, deployed paths, scratch root) right after each render (#5048).
+    on_package: Callable[[str, list[str], Path], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -137,9 +139,8 @@ class DriftFinding:
     kind: str
     package: str = ""
     inline_diff: str = ""
-    # The drift in a config shared with the user (merged hooks) is only
-    # APM-owned entries of packages the current gate no longer deploys:
-    # 'apm install' retires them, so it is never a local edit (RA-028).
+    # Drift in a shared merged-hook config is only APM entries the gate no longer
+    # deploys: 'apm install' retires them, so never a local edit (RA-028).
     owned_entries_only: bool = False
 
 
@@ -540,7 +541,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
     """
     from apm_cli.claude_plugins.registrar import verify_claude_native_cache
     from apm_cli.deps.lockfile import _SELF_KEY, LockFile
-    from apm_cli.install.audit_target_roots import replay_deployment_frame, replay_target
+    from apm_cli.install.audit_target_roots import replay_deployment_frame, replay_targets
     from apm_cli.install.native_plugin_admission import verify_native_plugin_cache
     from apm_cli.install.package_resolution import effective_dependency_selection
     from apm_cli.install.phases.local_content import (
@@ -592,13 +593,17 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
     )
     codex_records = None
 
-    live_targets = resolve_audit_targets(
-        project_root,
-        user_scope=config.user_scope,
-        lockfile=lock,
-        include_recorded=config.include_recorded_targets,
+    converged_targets = _filter_targets(
+        resolve_audit_targets(
+            project_root,
+            user_scope=config.user_scope,
+            lockfile=lock,
+            include_recorded=config.include_recorded_targets,
+            recorded_layout=False,
+        ),
+        config.targets,
     )
-    targets = [replay_target(target) for target in _filter_targets(live_targets, config.targets)]
+    targets = replay_targets(converged_targets, lock=lock)
     from apm_cli.install.replay_transport import replay_sources
 
     downloader, registry_resolver, registries, declared_transports = replay_sources(
@@ -706,6 +711,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                             lock_dep.to_dependency_ref().get_install_path(deployment_modules_dir)
                         )
                     package_info.deployment_frame = deployment_frame
+                    package_info.replay_recorded_files = frozenset(lock_dep.deployed_files)
                     dep_key = lock_dep.get_unique_key()
 
                     # Replay deploys the locked selection, as uninstall does (#3760).
@@ -719,7 +725,10 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                         result = integrate_package_primitives(
                             package_info,
                             scratch_root,
-                            targets=targets,
+                            # Each dependency replays in the skill layout its claims record (#5092).
+                            targets=replay_targets(
+                                converged_targets, recorded_paths=lock_dep.deployed_files
+                            ),
                             integrators=IntegratorBundle(
                                 prompt=integrators["prompt"],
                                 agent=integrators["agent"],
@@ -746,8 +755,12 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                         )
                     except AgentPluginTargetExcludedError:
                         continue
-                    carry_kept_loose_into_replay(
-                        result, lock_dep, deployment_frame[1], scratch_root, config.user_scope
+                    finish_replayed_package(
+                        result,
+                        lock_dep,
+                        (dep_key, deployment_frame[1], scratch_root),
+                        config,
+                        converged_targets,
                     )
                     if result.get("native_plugin") and not result.get("native_claude_plugin"):
                         verify_native_plugin_cache(
@@ -855,13 +868,17 @@ def diff_scratch_against_project(
     project_root = project_root.resolve()
     governed = governed_roots if governed_roots is not None else _governed_root_dirs(targets)
     scratch_files = _walk_managed(scratch_root, governed)
-    project_files = _walk_managed(project_root, governed)
-    # Hook merge targets are shared with the user and never claimed in
-    # deployed_files, so they can never be "unrecorded". Their APM-owned slice
-    # is compared through hook_ownership; sidecars compare all owned content
-    # while ignoring JSON object-key ordering from the live merge.
+    # A -g audit reads a config link -g writes through; scope from the targets (#5587).
+    user_scope = any(getattr(target, "user_scope", False) is True for target in targets or ())
+    from apm_cli.install.drift_replay_support import merged_config_paths
+
+    linked = merged_config_paths(project_root, targets) if user_scope else frozenset()
+    project_files = _walk_managed(project_root, governed, linked_configs=linked, follow=user_scope)
+    # Hook merge targets are shared with the user, never in deployed_files, so never
+    # "unrecorded": their APM-owned slice compares through hook_ownership; sidecars
+    # compare all owned content, ignoring the live merge's JSON key order.
+    from apm_cli.install.drift_replay_support import own_hook_entries_remain, own_scope
     from apm_cli.install.manifest_reconcile import merge_hook_config_projection_specs
-    from apm_cli.integration.hook_ownership import apm_owned_hook_entries_remain
 
     merge_config_specs = merge_hook_config_projection_specs(targets)
     merge_sidecar_paths = {sidecar_path for sidecar_path, _ in merge_config_specs.values()}
@@ -958,22 +975,20 @@ def diff_scratch_against_project(
             if projection_spec := merge_config_specs.get(rel):
                 from apm_cli.integration.hook_ownership import project_apm_owned_hook_entries
 
-                sidecar_rel, event_container_key = projection_spec
-                s_bytes = project_apm_owned_hook_entries(
-                    s_bytes,
-                    _normalize((scratch_root / sidecar_rel).read_bytes()),
-                    event_container_key,
-                )
-                p_bytes = project_apm_owned_hook_entries(
-                    p_bytes,
-                    _normalize((project_root / sidecar_rel).read_bytes()),
-                    event_container_key,
-                )
+                sidecar_rel, key = projection_spec
+                # This scope's rows only, before the duplicate check (#5658).
+                rows = [
+                    _normalize((r / sidecar_rel).read_bytes()) for r in (scratch_root, project_root)
+                ]
+                rows = own_scope(tuple(rows), targets, sidecar_rel, project_root)
+                s_bytes = project_apm_owned_hook_entries(s_bytes, rows[0], key)
+                p_bytes = project_apm_owned_hook_entries(p_bytes, rows[1], key)
             elif rel in merge_sidecar_paths:
                 from apm_cli.integration.hook_ownership import canonicalize_hook_sidecar
 
                 s_bytes = canonicalize_hook_sidecar(s_bytes)
                 p_bytes = canonicalize_hook_sidecar(p_bytes)
+                s_bytes, p_bytes = own_scope((s_bytes, p_bytes), targets, rel, project_root)
         except (OSError, ValueError) as exc:
             findings.append(
                 DriftFinding(
@@ -1018,8 +1033,8 @@ def diff_scratch_against_project(
                     package=tracked.get(rel, ""),
                 )
             )
-        elif (spec := merge_config_specs.get(rel)) and apm_owned_hook_entries_remain(
-            project_root / rel, project_root / spec[0], spec[1]
+        elif (spec := merge_config_specs.get(rel)) and own_hook_entries_remain(
+            project_root, rel, spec, targets
         ):
             # Replay deploys no hooks here, yet APM-owned entries remain (#3924).
             findings.append(

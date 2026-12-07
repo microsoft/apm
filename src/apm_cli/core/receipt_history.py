@@ -93,3 +93,40 @@ class ReceiptHistory:
         except OSError:
             return None
         return current if current in earlier else None
+
+
+def owner_key(key: str) -> str:
+    """A deployment owner key in canonical form (``identity.canonical_dependency_key``)."""
+    from apm_cli.models.dependency.identity import canonical_dependency_key
+
+    return canonical_dependency_key(key)
+
+
+def canonical_bindings(bindings: Any) -> Any:
+    """Receipt ownership bindings with owner keys in canonical form (#5608).
+
+    A binding is ``[active_owner, claim_signature]``; the signature is the JSON
+    the deployment ledger derives from the lockfile's ``(key, owners,
+    active_owner)`` claims. Receipts written before host normalisation spell
+    owners with an older host; owners load canonical, so the binding's owner
+    and the owners inside its signature are migrated together. A binding that
+    matched its lockfile before still matches; one that did not still does not.
+    Anything unexpected is returned unchanged for the caller's validation.
+    """
+    import json
+
+    if not isinstance(bindings, dict):
+        return bindings
+    migrated: dict[Any, Any] = {}
+    for key, binding in bindings.items():
+        try:
+            owner, signature = binding
+            claims = json.loads(signature)
+            claims = sorted(
+                (claim_key, tuple(owner_key(o) for o in owners), owner_key(active))
+                for claim_key, owners, active in claims
+            )
+            migrated[key] = [owner_key(owner), json.dumps(claims, separators=(",", ":"))]
+        except (TypeError, ValueError, AttributeError):
+            migrated[key] = binding
+    return migrated

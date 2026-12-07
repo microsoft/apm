@@ -1732,6 +1732,7 @@ def test_orphan_cleanup_preserves_paths_an_active_dependency_deploys() -> None:
             intended={"owner/kept"},
             materialized=None,
             reachability=None,
+            retired_roots=(),
             deployment_claims=DeploymentClaims(live_files=live_files, retained={}),
         )
         assert decision.removed_files["owner/gone"] == ("gone.md",)

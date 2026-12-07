@@ -112,7 +112,9 @@ class TestRunInstallPipelineShortCircuit:
 class TestRunInstallPipelineDirectMcpDeps:
     """MCP policy preflight sees the same root MCP set that install restores."""
 
-    def test_policy_gate_receives_dev_mcp_dependencies(self, tmp_path):
+    @pytest.mark.parametrize("named_install", [False, True], ids=["plain", "named"])
+    def test_policy_gate_receives_dev_mcp_dependencies(self, tmp_path, named_install):
+        """A named install judges no root server here; the commit gate does (#5555)."""
         from apm_cli.install.pipeline import run_install_pipeline
 
         apm_dep = MagicMock()
@@ -149,9 +151,9 @@ class TestRunInstallPipelineDirectMcpDeps:
             patch("apm_cli.install.pipeline._run_phase", side_effect=_phase_runner),
         ):
             with pytest.raises(RuntimeError, match="stop after policy gate"):
-                run_install_pipeline(pkg, target="claude")
+                run_install_pipeline(pkg, target="claude", named_install=named_install)
 
-        assert seen_direct_mcp_deps == [prod_mcp, dev_mcp]
+        assert seen_direct_mcp_deps == ([] if named_install else [prod_mcp, dev_mcp])
 
 
 # ---------------------------------------------------------------------------
@@ -286,12 +288,23 @@ class TestRunInstallPipelinePlanCallback:
         mock_ctx = MagicMock()
         dep = MagicMock()
         dep.replacement = None
+        # A plain local dependency: the plan compares the digest resolve took
+        # of its copy, not the locked one (#5463).
+        dep.is_local = True
+        dep.get_unique_key.return_value = "selected"
+        copy_digests = MagicMock()
+        copy_digests.select.return_value = "sha256:" + "a" * 64
+        copy_digests.framed = "sha256:" + "b" * 64
         mock_ctx.deps_to_install = [dep]
         mock_ctx.root_has_local_primitives = False
         mock_ctx.tui = MagicMock()
         mock_ctx.only_packages = ["selected"]
         mock_ctx.update_plan_complete_dep_keys = {"selected", "unselected"}
         mock_ctx.package_hashes = {}
+        mock_ctx.package_framed_hashes = {}
+        mock_ctx.local_copy_digests = {"selected": copy_digests}
+        mock_ctx.callback_failures = set()
+        mock_ctx.transitive_failures = []
 
         plan_callback = MagicMock(return_value=False)  # user says "no"
 
@@ -324,8 +337,9 @@ class TestRunInstallPipelinePlanCallback:
             None,
             [dep],
             complete_resolved_dep_keys={"selected", "unselected"},
-            resolved_content_hashes={},
+            resolved_content_hashes={"selected": "sha256:" + "a" * 64},
         )
+        assert mock_ctx.package_framed_hashes == {"selected": "sha256:" + "b" * 64}
 
     def test_plan_callback_true_continues_without_only_packages(self, tmp_path):
         import contextlib

@@ -1,0 +1,522 @@
+"""Performance promise engine, layer 1: count budgets (P-PERF-count-budgets).
+
+Counts, not time: git spawns by verb, HTTP requests and connects, files and
+bytes hashed, files written, realpath/stat/lstat calls and lockfile reads are
+the same on every runner, so this is a required check. The world is the
+seeded ``tree-10`` fixture behind the offline mirror (rtt 0):
+
+- install-cold: an empty download cache and a fresh checkout;
+- install-noop: the same project again, everything installed;
+- install-warm: a fresh checkout with the cache the cold install filled;
+- outdated: that installed project asks which dependencies have newer refs;
+- update: ``update -y`` on that project, with nothing newer to take;
+- install-cold-auth / install-warm-auth: cold and warm again for an authenticated
+  user (a token, auth tried first: the token-first git path private hosts take).
+
+A second world, one local package of 50 skills, budgets the per-skill path cost:
+
+- install-50-skills: ``install`` into a project that targets Claude;
+- install-g-50-skills: ``install -g`` into the user scope (``~/.claude``).
+
+Their ``fs.stat_calls`` and ``fs.lstat_calls`` rows hold v0.39.2's count, so a
+release may not spend more than 5% over it (QL R198).
+
+A third world is the #5838 shape: 14 new local Claude-style plugins (39 skills,
+166 non-ASCII Markdown files) installed with ``install -g --target opencode``
+on top of 9 installed (install-g-14-plugins), then all 23 passed again
+(install-g-23-plugins-repass).
+
+Each journey's counters must stay within ``tests/perf/count_budgets.json``.
+Over budget, or a counter with no row, fails with the diff; a counter well under
+its budget prints a "tighten" note. Set ``APM_PERF_COUNT_BUDGETS_MEASURE=1`` to
+print the measured counters instead (to write or re-measure the rows).
+
+The engine runs through the ``apm_engine_command`` fixture (the Python CLI) so the
+counting ``sitecustomize`` loads; a frozen binary would not load it.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+import warnings
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from apm_cli.utils.yaml_io import dump_yaml
+from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
+from tests.fixtures.perf.count_budgets import (
+    LIST_JOURNEYS,
+    PLUGIN_JOURNEYS,
+    SKILL_JOURNEYS,
+    TREE_JOURNEYS,
+    compare,
+    flatten,
+    load_budgets,
+)
+from tests.fixtures.perf.counters import run_counted
+from tests.fixtures.perf.plugins import NEW_SKILLS, build_plugin_world
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.lifecycle_smoke,
+    pytest.mark.xdist_group("perf-count-budgets"),
+    pytest.mark.promise("P-PERF-count-budgets"),
+    pytest.mark.skipif(sys.platform != "linux", reason="budgets are measured on Linux"),
+]
+
+_TREE = "tree-10"
+# Link-free: on macOS /tmp is a link to /private/tmp, which defeats resolve_path's
+# per-command proofs and doubles lstat (identical "/tmp" on Linux, where rows run).
+_FIXED_ROOT = os.path.realpath("/tmp")
+# A fixed placeholder token the offline mirror accepts; auth is tried first.
+_AUTH = {"GITHUB_APM_PAT": "ghp_" + "0" * 36, "APM_GITHUB_AUTH_FIRST": "1"}
+_MEASURE = os.environ.get("APM_PERF_COUNT_BUDGETS_MEASURE") == "1"
+
+
+class TightenNote(UserWarning):
+    """A counter is under its budget by more than the slack."""
+
+
+@pytest.fixture(scope="module")
+def journey_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
+    """Run every journey once, in order; each journey's result, lockfile and counters."""
+    # realpath lstat()s every path component, so the counts depend on how deep the world
+    # sits. pytest's basetemp depth differs between jobs (xdist adds popen-gwN/), so the
+    # world lives at a fixed depth instead: /tmp/apm-perf-<random>.
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    try:
+        yield _run_journeys(work, list(apm_engine_command))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _run_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
+    tree = build_tree(TREE_RECIPES[_TREE], work / "tree")
+    runs: dict[str, tuple] = {}
+    with serve_offline(tree, work / "world") as world:
+        project = work / "project"
+
+        def checkout() -> None:
+            if project.exists():
+                shutil.rmtree(project)
+            shutil.copytree(tree.project, project)
+
+        def run(journey: str, *args: str, env: dict[str, str] | None = None) -> None:
+            world.reset_traffic()
+            result, counts = run_counted(
+                [*apm, *args],
+                cwd=project,
+                # An inherited APM_GITHUB_AUTH_FIRST=1 would move the anonymous
+                # journeys onto the token-first path; only _AUTH turns it on.
+                env={**world.env, "APM_GITHUB_AUTH_FIRST": "0", **(env or {})},
+                log=work / f"{journey}.jsonl",
+            )
+            locked = (project / "apm.lock.yaml").is_file()
+            runs[journey] = (result, locked, flatten(counts, world.traffic().as_dict()))
+
+        world.clear_cache()
+        checkout()
+        run("install-cold", "install")
+        run("install-noop", "install")
+        checkout()
+        run("install-warm", "install")
+        run("outdated", "outdated")
+        run("update", "update", "-y")
+        world.clear_cache()
+        checkout()
+        run("install-cold-auth", "install", env=_AUTH)
+        checkout()
+        run("install-warm-auth", "install", env=_AUTH)
+    return runs
+
+
+_SKILLS = 50
+
+
+@pytest.fixture(scope="module")
+def skill_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
+    """Install one local package of 50 skills at project scope, then at user scope."""
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    try:
+        yield _run_skill_journeys(work, list(apm_engine_command))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _skills_package(root: Path) -> Path:
+    (root / "apm.yml").parent.mkdir(parents=True)
+    (root / "apm.yml").write_text("name: skills50\nversion: 1.0.0\n", encoding="utf-8")
+    for i in range(_SKILLS):
+        skill = root / ".apm" / "skills" / f"s{i:02d}"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            f"---\nname: s{i:02d}\ndescription: skill {i}\n---\nBody {i}.\n", encoding="utf-8"
+        )
+    return root
+
+
+def _run_skill_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
+    # An offline world serving nothing: its recording proxy counts any HTTP the
+    # local-package installs make, so the http rows are measured, not assumed.
+    with serve_offline((), work / "world") as world:
+        isolated = world.isolated
+        package = _skills_package(isolated.package_root / "skills50")
+        manifest = {
+            "name": "skills50-user",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": [str(package)]},
+        }
+        project = isolated.work_root / "project"
+        (project / ".claude").mkdir(parents=True)
+        dump_yaml(manifest, project / "apm.yml")
+        (isolated.home / ".claude").mkdir(parents=True, exist_ok=True)
+        dump_yaml(manifest, isolated.config_root / "apm.yml")
+        runs: dict[str, tuple] = {}
+        for journey, args, cwd, root in (
+            ("install-50-skills", ("install",), project, project),
+            ("install-g-50-skills", ("install", "-g"), isolated.home, isolated.config_root),
+        ):
+            world.reset_traffic()
+            result, counts = run_counted(
+                [*apm, *args],
+                cwd=cwd,
+                env={**world.env, "APM_GITHUB_AUTH_FIRST": "0"},
+                log=work / f"{journey}.jsonl",
+            )
+            deployed = len(list((cwd / ".claude" / "skills").glob("*/SKILL.md")))
+            locked = (root / "apm.lock.yaml").is_file() and deployed == _SKILLS
+            runs[journey] = (result, locked, flatten(counts, world.traffic().as_dict()))
+            runs["un" + journey] = _uninstall_skills(
+                world, work, apm, args[1:], package, cwd, cwd / ".claude" / "skills", "un" + journey
+            )
+    runs["install-g-50-skills-linked"], runs["uninstall-g-50-skills-linked"] = (
+        _run_linked_skill_journey(work, apm)
+    )
+    return runs
+
+
+def _uninstall_skills(
+    world,
+    work: Path,
+    apm: list[str],
+    scope: tuple[str, ...],
+    package: Path,
+    cwd: Path,
+    skills: Path,
+    journey: str,
+) -> tuple:
+    """Uninstall the 50-skill package just installed; every skill must be gone (R-198u)."""
+    world.reset_traffic()
+    result, counts = run_counted(
+        [*apm, "uninstall", *scope, str(package)],
+        cwd=cwd,
+        env={**world.env, "APM_GITHUB_AUTH_FIRST": "0"},
+        log=work / f"{journey}.jsonl",
+    )
+    removed = result.returncode == 0 and not list(skills.glob("*/SKILL.md"))
+    return (result, removed, flatten(counts, world.traffic().as_dict()))
+
+
+def _run_linked_skill_journey(work: Path, apm: list[str]) -> tuple[tuple, tuple]:
+    """install -g, then uninstall -g, with ~/.claude a link the user owns to ~/dotfiles/claude (#5598)."""
+    with serve_offline((), work / "world-linked") as world:
+        isolated = world.isolated
+        package = _skills_package(isolated.package_root / "skills50")
+        dotfiles = isolated.home / "dotfiles" / "claude"
+        dotfiles.mkdir(parents=True)
+        (isolated.home / ".claude").symlink_to(dotfiles, target_is_directory=True)
+        dump_yaml(
+            {
+                "name": "skills50-user",
+                "version": "1.0.0",
+                "targets": ["claude"],
+                "dependencies": {"apm": [str(package)]},
+            },
+            isolated.config_root / "apm.yml",
+        )
+        world.reset_traffic()
+        result, counts = run_counted(
+            [*apm, "install", "-g"],
+            cwd=isolated.home,
+            env={**world.env, "APM_GITHUB_AUTH_FIRST": "0"},
+            log=work / "install-g-50-skills-linked.jsonl",
+        )
+        deployed = len(list((dotfiles / "skills").glob("*/SKILL.md")))
+        locked = (isolated.config_root / "apm.lock.yaml").is_file() and deployed == _SKILLS
+        installed = (result, locked, flatten(counts, world.traffic().as_dict()))
+        uninstalled = _uninstall_skills(
+            world,
+            work,
+            apm,
+            ("-g",),
+            package,
+            isolated.home,
+            dotfiles / "skills",
+            "uninstall-g-50-skills-linked",
+        )
+        return installed, uninstalled
+
+
+@pytest.fixture(scope="module")
+def plugin_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
+    """The #5838 world: 14 new local plugins on 9 installed, then all 23 again."""
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    try:
+        yield _run_plugin_journeys(work, list(apm_engine_command))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _run_plugin_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
+    with serve_offline((), work / "world") as world:
+        isolated = world.isolated
+        plugins = build_plugin_world(isolated.package_root / "plugins")
+        (isolated.home / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+        install = [*apm, "install", "-g", "--target", "opencode"]
+        pre, _ = run_counted(
+            [*install, *map(str, plugins.pre)],
+            cwd=isolated.home,
+            env=env,
+            log=work / "pre.jsonl",
+            fs=False,
+        )
+        assert pre.returncode == 0, pre.stdout[-3000:] + pre.stderr[-3000:]
+        skills = isolated.home / ".config" / "opencode" / "skills"
+        runs: dict[str, tuple] = {}
+        for journey, paths in (
+            ("install-g-14-plugins", plugins.new),
+            ("install-g-23-plugins-repass", (*plugins.pre, *plugins.new)),
+        ):
+            world.reset_traffic()
+            result, counts = run_counted(
+                [*install, *map(str, paths)],
+                cwd=isolated.home,
+                env=env,
+                log=work / f"{journey}.jsonl",
+                calls=True,
+            )
+            deployed = len(list(skills.glob("*/SKILL.md")))
+            locked = (isolated.config_root / "apm.lock.yaml").is_file() and deployed == (
+                NEW_SKILLS + 27
+            )
+            runs[journey] = (result, locked, flatten(counts, world.traffic().as_dict()))
+    return runs
+
+
+@pytest.fixture(scope="module")
+def list_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
+    """``apm list`` over 50 skills deployed for claude and copilot (50 copy pairs)."""
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    try:
+        yield _run_list_journeys(work, list(apm_engine_command))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _run_list_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
+    with serve_offline((), work / "world") as world:
+        isolated = world.isolated
+        package = _skills_package(isolated.package_root / "skills50")
+        project = isolated.work_root / "project"
+        project.mkdir(parents=True)
+        dump_yaml(
+            {
+                "name": "skills50-list",
+                "version": "1.0.0",
+                "targets": ["claude", "copilot"],
+                "dependencies": {"apm": [str(package)]},
+            },
+            project / "apm.yml",
+        )
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+        installed, _ = run_counted(
+            [*apm, "install"], cwd=project, env=env, log=work / "install.jsonl", fs=False
+        )
+        assert installed.returncode == 0, installed.stdout[-3000:] + installed.stderr[-3000:]
+        world.reset_traffic()
+        result, counts = run_counted(
+            [*apm, "list"], cwd=project, env=env, log=work / "list-50-skills-2-targets.jsonl"
+        )
+        copies = 2 * _SKILLS
+        listed = f"[+] {copies} copies from APM packages checked: {copies} locked," in result.stdout
+        return {
+            "list-50-skills-2-targets": (result, listed, flatten(counts, world.traffic().as_dict()))
+        }
+
+
+@pytest.mark.parametrize("journey", LIST_JOURNEYS)
+def test_list_journey_stays_within_its_count_budget(journey: str, list_runs) -> None:
+    """v25: apm list compares 50 copy pairs by content within its read budget (#5916)."""
+    _assert_within_budget(journey, *list_runs[journey])
+
+
+@pytest.mark.parametrize("journey", PLUGIN_JOURNEYS)
+def test_plugin_journey_stays_within_its_count_budget(journey: str, plugin_runs) -> None:
+    """#5838: local multi-plugin install -g stays within its count budget."""
+    _assert_within_budget(journey, *plugin_runs[journey])
+
+
+@pytest.mark.parametrize("journey", SKILL_JOURNEYS)
+def test_skill_journey_stays_within_its_count_budget(journey: str, skill_runs) -> None:
+    """QL R198/R-198u: 50 skills cost no more stat/lstat than v0.39.2 plus 5%, to install and uninstall."""
+    _assert_within_budget(journey, *skill_runs[journey])
+
+
+@pytest.mark.parametrize("journey", TREE_JOURNEYS)
+def test_journey_stays_within_its_count_budget(journey: str, journey_runs) -> None:
+    _assert_within_budget(journey, *journey_runs[journey])
+
+
+def _assert_within_budget(journey: str, result, locked: bool, observed: dict[str, int]) -> None:
+    output = f"{result.stdout[-3000:]}\n{result.stderr[-3000:]}"
+    assert result.returncode == 0, f"{journey} exited {result.returncode}:\n{output}"
+    assert locked, f"{journey} left no apm.lock.yaml (or deployed too few skills):\n{output}"
+    # Every journey talks to git and deploys from the lockfile it wrote.
+    assert observed.get("fs.lockfile_reads", 0) > 0, observed
+    if _MEASURE:
+        pytest.fail("MEASURED " + json.dumps({journey: observed}, sort_keys=True))
+    over, tighten = compare(journey, observed, load_budgets().get(journey, {}))
+    for note in tighten:
+        warnings.warn(note, TightenNote, stacklevel=1)
+    assert not over, "count budget exceeded:\n" + "\n".join(over)
+
+
+def test_the_hash_counters_see_hashlib_new_and_file_digest(tmp_path: Path) -> None:
+    """hashlib.new (git object ids) and hashlib.file_digest (drift records) are counted."""
+    data = tmp_path / "data.bin"
+    data.write_bytes(b"x" * 1000)
+    script = (
+        "import hashlib, sys\n"
+        "hashlib.new('sha1', b'abc', usedforsecurity=False).hexdigest()\n"
+        "with open(sys.argv[1], 'rb') as handle:\n"
+        "    hashlib.file_digest(handle, 'sha256').hexdigest()\n"
+    )
+    result, counts = run_counted(
+        [sys.executable, "-c", script, str(data)],
+        cwd=tmp_path,
+        env=dict(os.environ),
+        log=tmp_path / "counts.jsonl",
+    )
+    assert result.returncode == 0, result.stderr
+    assert counts["fs"]["hash_objects"] == 2, counts["fs"]
+    assert counts["fs"]["hashed_bytes"] == 3 + 1000, counts["fs"]
+
+
+def test_the_fs_counters_skip_the_interpreters_bytecode_writes(tmp_path: Path) -> None:
+    """A cold import writes __pycache__ bytecode; the counters see the same files as warm."""
+    package = tmp_path / "fresh"
+    package.mkdir()
+    (package / "probe_module_5838.py").write_text("VALUE = 1\n", encoding="utf-8")
+    script = (
+        "import os, sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import probe_module_5838\n"
+        "with open(os.path.join(sys.argv[1], 'out.txt'), 'w', encoding='utf-8') as handle:\n"
+        "    handle.write('x')\n"
+        "list(os.scandir(sys.argv[1]))\n"
+    )
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONDONTWRITEBYTECODE"}
+    runs = []
+    for name in ("cold", "warm"):
+        result, counts = run_counted(
+            [sys.executable, "-c", script, str(package)],
+            cwd=tmp_path,
+            env=env,
+            log=tmp_path / f"{name}.jsonl",
+        )
+        assert result.returncode == 0, result.stderr
+        runs.append(counts["fs"])
+        if name == "cold":
+            assert list((package / "__pycache__").glob("probe_module_5838.*.pyc"))
+
+    assert runs[0] == runs[1], runs
+    assert runs[0]["scandir_calls"] >= 1, runs
+
+
+def test_the_fs_counters_still_count_program_writes_into_bytecode_paths(tmp_path: Path) -> None:
+    """The filter keys on the import system as caller, not on the path written."""
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "writes_on_import_5838.py").write_text(
+        "import sys\n"
+        "with open(sys.argv[2], 'w', encoding='utf-8') as handle:\n"
+        "    handle.write('import-time')\n",
+        encoding="utf-8",
+    )
+    cache = tmp_path / "skill" / "__pycache__"
+    cache.mkdir(parents=True)
+    script = (
+        "import sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import writes_on_import_5838\n"
+        "with open(sys.argv[3], 'wb') as handle:\n"
+        "    handle.write(b'not bytecode')\n"
+    )
+    argv = [str(package), str(tmp_path / "import-time.txt"), str(cache / "run.cpython-312.pyc")]
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONDONTWRITEBYTECODE"}
+    counted = []
+    for name in ("bare", "with-program-writes"):
+        command = (
+            [sys.executable, "-c", "pass"]
+            if name == "bare"
+            else [sys.executable, "-c", script, *argv]
+        )
+        result, counts = run_counted(command, cwd=tmp_path, env=env, log=tmp_path / f"{name}.jsonl")
+        assert result.returncode == 0, result.stderr
+        counted.append(counts["fs"].get("files_written", 0))
+
+    # The import-time write and the write into a __pycache__ path both count.
+    assert counted[1] - counted[0] == 2, counted
+
+
+def test_cold_install_fetches_while_noop_fetches_nothing(journey_runs) -> None:
+    """The counters see the work: a cold install fetches over HTTP, a no-op does not.
+
+    A cold install fetches in process (#5330): no ``git clone`` spawn, the work
+    shows as HTTP requests; a no-op spawns no clone and sends no request.
+    """
+    (cold_run, _, cold), (noop_run, _, noop) = (
+        journey_runs["install-cold"],
+        journey_runs["install-noop"],
+    )
+    assert (cold_run.returncode, noop_run.returncode) == (0, 0), (cold_run.stderr, noop_run.stderr)
+    # Engagement oracle: if the in-process fetch stops engaging, clones come back.
+    assert cold.get("git.clone", 0) == 0 and cold["http.requests"] > 0, cold
+    assert noop.get("git.clone", 0) == 0 and noop["http.requests"] == 0, noop
+
+
+def test_authenticated_cold_install_fetches_in_process(journey_runs) -> None:
+    """A token takes the in-process fetch too (#5353): no clone spawn, the work is HTTP.
+
+    ``inprocess_fetch._gate`` admits a managed credential for the exact origin,
+    so an authenticated cold install fetches every package without ``git clone``.
+    """
+    cold_run, _, cold = journey_runs["install-cold-auth"]
+    assert cold_run.returncode == 0, cold_run.stderr
+    assert cold.get("git.clone", 0) == 0 and cold["http.requests"] > 0, cold
+
+
+def test_outdated_and_auth_journeys_took_the_path_they_budget(journey_runs) -> None:
+    """Each journey measured the path it names, not a degraded one with lower counts.
+
+    ``outdated`` reports a failed comparison as an ``unknown`` row and still exits 0,
+    and a lost token-first selection runs the auth journeys anonymously; both only
+    lower counts, which the budgets report as tighten notes, not failures.
+    """
+    outdated_run, _, _ = journey_runs["outdated"]
+    assert "All dependencies are up-to-date" in outdated_run.stdout, outdated_run.stdout
+    for journey in ("install-cold-auth", "install-warm-auth"):
+        _, _, observed = journey_runs[journey]
+        # Token first: one ref probe per tree package before any fetch, listed
+        # in process (#5353), so it shows as requests, not ls-remote spawns.
+        assert observed.get("git.ls-remote", 0) == 0, (journey, observed)
+        assert observed["http.requests"] >= 10, (journey, observed)

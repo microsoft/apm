@@ -270,6 +270,13 @@ def test_local_docs_install_preserves_resolved_links_and_hashes() -> None:
         SimpleNamespace(install_path=ROOT, deployment_package_root=ROOT), ROOT
     )
     assert integrator.link_resolver is not None
+    # Links to sibling skills this install deploys name the deployed copy (#5733).
+    skills_source, skills_deployed = ROOT / ".apm/skills", ROOT / ".agents/skills"
+    integrator.link_resolver.deployed_link_targets = {
+        path.resolve(): skills_deployed / path.relative_to(skills_source)
+        for path in skills_source.rglob("*")
+        if path.is_file() and (skills_deployed / path.relative_to(skills_source)).is_file()
+    }
     installed_root = ROOT / ".agents/skills/docs-sync"
     for relative, expected_hash in lock["local_deployed_file_hashes"].items():
         installed = ROOT / relative

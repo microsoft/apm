@@ -72,7 +72,8 @@ _CASES = (
         manifest_target="gemini",
         config_path=PurePosixPath(".gemini/settings.json"),
         config_section="mcpServers",
-        env_operand=f"{_ENV_NAME}={_ENV_VALUE}",
+        # Gemini CLI expands ${VAR} in every settings.json string value (#5773).
+        env_operand=f"{_ENV_NAME}=${{{_ENV_NAME}}}",
     ),
 )
 

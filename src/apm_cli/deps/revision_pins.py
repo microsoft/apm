@@ -246,8 +246,13 @@ def apply_revision_pin_updates(manifest_path: Path, updates: Iterable[RevisionPi
     new_content = "".join(lines)
     if new_content == original:
         return
+    from apm_cli.install.manifest_journal import journal_manifest_write
     from apm_cli.utils.yaml_io import write_yaml_text_atomic
 
+    # Under an update's install transaction every apm.yml writer names its bytes
+    # in the crash journal, or a later replay mistakes them for a user edit (#5676).
+    if journal_manifest_write(manifest_path, new_content):
+        return
     write_yaml_text_atomic(
         manifest_path,
         new_content,
@@ -286,6 +291,12 @@ def _replace_one_revision_pin_line(
     old_idx = body.lower().index(update.old_sha.lower())
     prefix = body[:old_idx]
     suffix = body[old_idx + len(update.old_sha) :].strip()
+    quote = prefix[-1:] if prefix[-1:] in ("'", '"') else ""
+    if quote and suffix.startswith(quote):
+        # A quoted scalar (`ref: "<sha>"`, as the subdir migration writes): keep its quotes.
+        suffix = suffix[1:].strip()
+    else:
+        quote = ""
     if suffix and not suffix.startswith("#"):
         raise RevisionPinResolutionError(
             f"Unexpected trailing content after SHA pin for {update.display_name}. "
@@ -296,7 +307,7 @@ def _replace_one_revision_pin_line(
             f"Unexpected control character in tag for {update.display_name}. "
             "No manifest changes were written."
         )
-    lines[idx] = f"{prefix}{update.new_sha} # {update.tag}{newline}"
+    lines[idx] = f"{prefix}{update.new_sha}{quote} # {update.tag}{newline}"
     return lines
 
 

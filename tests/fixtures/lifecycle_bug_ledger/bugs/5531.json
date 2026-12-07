@@ -1,0 +1,18 @@
+{
+  "issue": 5531,
+  "fixed_in": "Unreleased",
+  "summary": "An instruction, prompt or command (Gemini commands included) that links to a sibling skill its own install deploys into the same harness folder now links to the committed deployed skill instead of gitignored apm_modules/, so a fresh clone has no broken links; a skill deployed only for another harness keeps the apm_modules link.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_sibling_skill_agent_link_lifecycle.py::test_primitive_links_to_sibling_skill_resolve_on_a_fresh_clone",
+    "tests/unit/integration/test_sibling_skill_links.py::test_instruction_links_to_sibling_deployed_skill",
+    "tests/unit/integration/test_sibling_skill_links.py::test_command_links_to_sibling_deployed_skill",
+    "tests/unit/integration/test_sibling_skill_links.py::test_gemini_command_links_to_sibling_deployed_skill_and_adopts",
+    "tests/unit/integration/test_sibling_skill_links.py::test_preflight_then_integrate_converted_instruction_links_to_sibling_skill"
+  ]
+}

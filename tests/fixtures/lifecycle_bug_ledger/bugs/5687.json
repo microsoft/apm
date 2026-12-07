@@ -1,0 +1,17 @@
+{
+  "issue": 5687,
+  "fixed_in": "Unreleased",
+  "summary": "On a warm partial cache, Git records the fetched URL as a promisor remote (remote.<url>.promisor, remote.<url>.partialclonefilter) in APM's own cached bare; the config check accepted those keys only under remote.origin, so every warm run discarded and refetched the bare and printed a raw WARNING apm_cli.cache.cached_repo line. The keys are now accepted for the bare's own exact origin URL only; any other URL still discards the bare, announced as one [!] console line.",
+  "failure_modes": [
+    "cache",
+    "idempotency"
+  ],
+  "properties": [
+    "idempotency.byte_stable",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_cached_repo_config.py::test_a_warm_partial_bare_keeps_the_promisor_git_records_for_its_own_url",
+    "tests/integration/test_cached_repo_config.py::test_a_promisor_for_a_foreign_url_still_discards_the_bare_with_one_console_line"
+  ]
+}

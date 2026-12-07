@@ -370,6 +370,77 @@ class TestWalkManaged:
         result = _walk_managed(tmp_path, {".apm"})
         assert "AGENTS.md" in result
 
+    @pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
+    def test_only_the_targets_own_config_link_is_read_through(self, tmp_path: Path) -> None:
+        """QL (AUD nit): a -g audit reads a user-owned link only at the exact merged hook
+        config path; a same-named link deeper in a root stays skipped, so it is drift."""
+        from apm_cli.install.drift_replay_support import merged_config_paths
+
+        dotfiles = tmp_path / "dotfiles"
+        dotfiles.mkdir()
+        (dotfiles / "settings.json").write_text("{}\n", encoding="utf-8")
+        claude = tmp_path / ".claude"
+        (claude / "skills" / "x").mkdir(parents=True)
+        (claude / "settings.json").symlink_to(dotfiles / "settings.json")
+        (claude / "skills" / "x" / "settings.json").symlink_to(dotfiles / "settings.json")
+        target = MagicMock(root_dir=".claude")
+        target.name = "claude"
+
+        linked = merged_config_paths(tmp_path, [target])
+        result = _walk_managed(tmp_path, {".claude"}, linked_configs=linked)
+
+        assert sorted(result) == [".claude/settings.json"]
+        assert sorted(_walk_managed(tmp_path, {".claude"})) == []  # project scope: no link
+        assert (claude / "skills" / "x" / "settings.json").is_symlink()  # walking writes nothing
+        assert (dotfiles / "settings.json").read_text(encoding="utf-8") == "{}\n"
+
+    @pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
+    def test_a_g_audit_descends_a_user_directory_link_under_its_logical_path(
+        self, tmp_path: Path
+    ) -> None:
+        """#5598 review: -g writes skills through ~/.claude/skills -> dotfiles/skills, so its
+        audit reads them there, spelled as deployed; a link back to an ancestor ends the walk."""
+        dotfiles = tmp_path / "dotfiles" / "skills"
+        (dotfiles / "s").mkdir(parents=True)
+        (dotfiles / "s" / "SKILL.md").write_text("s\n", encoding="utf-8")
+        (dotfiles / "s" / "loop").symlink_to(dotfiles, target_is_directory=True)
+        claude = tmp_path / ".claude"
+        claude.mkdir()
+        (claude / "skills").symlink_to(dotfiles, target_is_directory=True)
+
+        pointer = os.readlink(claude / "skills")
+
+        result = _walk_managed(tmp_path, {".claude"}, follow=True)
+
+        assert sorted(result) == [".claude/skills/s/SKILL.md"]
+        assert result[".claude/skills/s/SKILL.md"] == claude / "skills" / "s" / "SKILL.md"
+        assert _walk_managed(tmp_path, {".claude"}) == {}  # project scope: no link
+        # Walking reads only: the links and the referent stay exactly as they were.
+        assert os.readlink(claude / "skills") == pointer
+        assert (dotfiles / "s" / "loop").is_symlink()
+        assert (dotfiles / "s" / "SKILL.md").read_text(encoding="utf-8") == "s\n"
+
+    @pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
+    def test_a_sibling_alias_never_hides_the_recorded_logical_path(self, tmp_path: Path) -> None:
+        """#5717 review: a user's ``.claude/z-shortcut -> skills`` alias is no cycle: the
+        recorded ``.claude/skills/...`` path is still walked, beside the alias's own."""
+        dotfiles = tmp_path / "dotfiles" / "skills"
+        (dotfiles / "p").mkdir(parents=True)
+        (dotfiles / "p" / "SKILL.md").write_text("p\n", encoding="utf-8")
+        claude = tmp_path / ".claude"
+        claude.mkdir()
+        (claude / "skills").symlink_to(dotfiles, target_is_directory=True)
+        (claude / "a-shortcut").symlink_to(dotfiles, target_is_directory=True)
+        (claude / "z-shortcut").symlink_to(dotfiles, target_is_directory=True)
+        pointer = os.readlink(claude / "skills")
+
+        result = _walk_managed(tmp_path, {".claude"}, follow=True)
+
+        assert ".claude/skills/p/SKILL.md" in result, sorted(result)
+        assert {".claude/a-shortcut/p/SKILL.md", ".claude/z-shortcut/p/SKILL.md"} <= set(result)
+        assert os.readlink(claude / "skills") == pointer  # walking writes nothing
+        assert (dotfiles / "p" / "SKILL.md").read_text(encoding="utf-8") == "p\n"
+
 
 # ---------------------------------------------------------------------------
 # _collect_tracked_files

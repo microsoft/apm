@@ -27,6 +27,7 @@ from ..cache.url_normalize import normalize_repo_url
 from ..core.auth import AuthResolver, HostInfo
 from ..core.auth_chain import AdoAuthChainExhaustedError
 from ..core.auth_outcome import AuthAttemptFailed
+from ..core.host_providers import github_api_base
 from ..models.apm_package import DependencyReference
 from ..models.dependency.host_virtual import dependency_repository_owner, repository_owner_and_repo
 from ..utils.archive import ArchiveError, read_zip_member, safe_extract_zip
@@ -907,26 +908,16 @@ class DownloadDelegate:
             dep_ref=dep_ref,
             use_ssh=initial_transport_scheme(dep_ref, self._host._protocol_pref) == "ssh",
         )
-        anonymous_plan = self._host._transport_selector.select(
-            dep_ref=dep_ref,
-            cli_pref=self._host._protocol_pref,
-            allow_fallback=self._host._allow_fallback,
-            has_token=False,
-            candidate_url=candidate_url,
-        )
-        initial = anonymous_plan.attempts[0]
-        initial_ctx = resolver.resolve_for_remote(
-            host,
-            initial.effective_url or initial.requested_url or candidate_url,
-            dependency_repository_owner(dep_ref),
-            port=dep_ref.port,
-            host_type=dep_ref.host_type,
-        )
+        # An env token the owner selects for this host is an auth-first opt-in
+        # (v0.39.2 token-first plan). Otherwise anonymous first (#5672): only a
+        # same-origin challenge resolves the full chain, once, and appends the
+        # token attempts to this plan.
+        env_token_first = resolver.has_env_credential(host_info)
         plan = self._host._transport_selector.select(
             dep_ref=dep_ref,
             cli_pref=self._host._protocol_pref,
             allow_fallback=self._host._allow_fallback,
-            has_token=bool(initial_ctx.token),
+            has_token=env_token_first,
             candidate_url=candidate_url,
         )
         notice = fallback_port_warning(dep_ref, plan)
@@ -939,6 +930,9 @@ class DownloadDelegate:
                 _rich_warning(notice, symbol="warning")
 
         rest_eligible = False
+        rest_token: str | None = None
+        rest_remote: str | None = None
+        escalated = env_token_first
         failures: list[str] = []
         last_error: GitFileTransportError | None = None
         previous_attempt = None
@@ -949,13 +943,19 @@ class DownloadDelegate:
                 use_ssh=attempt.scheme == "ssh",
             )
             effective_url = attempt.effective_url or requested_url
-            attempt_ctx = resolver.resolve_for_remote(
-                host,
-                effective_url,
-                dependency_repository_owner(dep_ref),
-                port=dep_ref.port,
-                host_type=dep_ref.host_type,
+            attempt_ctx = (
+                resolver.resolve_for_remote(
+                    host,
+                    effective_url,
+                    dependency_repository_owner(dep_ref),
+                    port=dep_ref.port,
+                    host_type=dep_ref.host_type,
+                )
+                if attempt.use_token
+                else None
             )
+            if attempt_ctx is not None:
+                rest_token = attempt_ctx.token
             git_env = (
                 resolver.git_env_for_remote(attempt_ctx, effective_url)
                 if attempt.use_token
@@ -992,6 +992,12 @@ class DownloadDelegate:
                 rest_eligible = rest_eligible or self._gitlab_rest_eligible(
                     effective_url, host_info.api_base
                 )
+                if rest_eligible and rest_remote is None:
+                    rest_remote = effective_url
+                if not escalated and not attempt.use_token:
+                    escalated, rest_token = self._gitlab_escalate(
+                        dep_ref, plan, attempt, exc, effective_url, candidate_url, host_info
+                    )
             else:
                 if verbose_callback:
                     verbose_callback(
@@ -1000,7 +1006,16 @@ class DownloadDelegate:
                 return content
 
         if rest_eligible:
-            return self._download_gitlab_file_via_rest(dep_ref, file_path, ref, verbose_callback)
+            return self._download_gitlab_file_via_rest(
+                dep_ref,
+                file_path,
+                ref,
+                verbose_callback,
+                token=rest_token,
+                escalate=None
+                if escalated
+                else partial(self._gitlab_rest_credential, dep_ref, rest_remote),
+            )
         failure_detail = "; ".join(failures)
         raise RuntimeError(
             redact_git_diagnostic(
@@ -1012,27 +1027,109 @@ class DownloadDelegate:
             )
         ) from last_error
 
+    def _gitlab_escalate(
+        self,
+        dep_ref: DependencyReference,
+        plan,
+        attempt,
+        exc: GitFileTransportError,
+        effective_url: str,
+        candidate_url: str,
+        host_info,
+    ) -> tuple[bool, str | None]:
+        """After an anonymous HTTPS attempt failed: resolve the credential once, add token attempts.
+
+        Escalates only on an authentication challenge from this origin, as
+        ``classify_auth_outcome`` decides it (including the host class's masked
+        404 rule): never on a rate limit (D1), a network, TLS, timeout or proxy
+        failure, or a 5xx. Returns ``(escalated, token)``; an HTTP or SSH
+        attempt never escalates.
+        """
+        from ..core.auth_outcome import AuthOutcomeKind, classify_auth_outcome
+
+        if attempt.scheme != "https":
+            # Only an HTTPS attempt can be retried with a token (never over HTTP or SSH).
+            return False, None
+        outcome = classify_auth_outcome(
+            host_info=host_info, error=exc, credential_presented=False, anonymous_leg=True
+        )
+        if outcome.kind is AuthOutcomeKind.THROTTLED or not outcome.is_auth_failure:
+            # Challenge-only (AUTH ruling, QL R185): a rate limit, network, TLS,
+            # timeout, proxy or 5xx failure never resolves a credential.
+            return False, None
+        host = dep_ref.host or default_host()
+        ctx = self._host.auth_resolver.resolve_for_remote(
+            host,
+            effective_url,
+            dependency_repository_owner(dep_ref),
+            port=dep_ref.port,
+            host_type=dep_ref.host_type,
+        )
+        if not ctx.token:
+            return True, None
+        token_plan = self._host._transport_selector.select(
+            dep_ref=dep_ref,
+            cli_pref=self._host._protocol_pref,
+            allow_fallback=self._host._allow_fallback,
+            has_token=True,
+            candidate_url=candidate_url,
+        )
+        # The loop iterates plan.attempts in place: the token attempts run next.
+        plan.attempts.extend(
+            candidate
+            for candidate in token_plan.attempts
+            if candidate.use_token and candidate not in plan.attempts
+        )
+        return True, ctx.token
+
+    def _gitlab_rest_credential(self, dep_ref: DependencyReference, remote_url: str) -> str | None:
+        """Resolve the challenged REST origin's credential once, through the same
+        repository handle the Git plan would use (#5672, AUTH #5679 (2))."""
+        ctx = self._host.auth_resolver.resolve_for_remote(
+            dep_ref.host or default_host(),
+            remote_url,
+            dependency_repository_owner(dep_ref),
+            port=dep_ref.port,
+            host_type=dep_ref.host_type,
+        )
+        return ctx.token
+
+    @staticmethod
+    def _gitlab_rest_challenged(response, host_info) -> bool:
+        """An anonymous REST answer is a challenge: 401, or a 404 that may hide a
+        private project. A rate limit, 5xx or other answer never is."""
+        from ..core.auth_outcome import classify_auth_outcome
+
+        return classify_auth_outcome(
+            host_info=host_info,
+            response=response,
+            credential_presented=False,
+            anonymous_leg=True,  # masked-404 rule, read from the host provider
+        ).is_auth_failure
+
     def _download_gitlab_file_via_rest(
         self,
         dep_ref: DependencyReference,
         file_path: str,
         ref: str,
         verbose_callback=None,
+        *,
+        token: str | None = None,
+        escalate=None,
     ) -> bytes:
-        """Read the existing GitLab REST endpoint after transport authorization."""
+        """Read the existing GitLab REST endpoint after transport authorization.
+
+        *token* is the credential the executed Git plan resolved after a
+        same-origin challenge, or ``None`` (anonymous). An anonymous read that
+        is challenged calls *escalate* once for the credential and retries the
+        same URL with it; the REST read resolves nothing of its own (#5672).
+        """
         host = dep_ref.host or default_host()
         host_info = self._host.auth_resolver.classify_host(
             host, port=dep_ref.port, host_type=dep_ref.host_type
         )
         project_path = dep_ref.repo_url
         org = project_path.split("/")[0]
-        file_ctx = self._host.auth_resolver.resolve(
-            host,
-            org,
-            port=dep_ref.port,
-            host_type=dep_ref.host_type,
-        )
-        token = file_ctx.token
         headers = AuthResolver.gitlab_rest_headers(token)
 
         api_base = host_info.api_base.rstrip("/")
@@ -1053,6 +1150,17 @@ class DownloadDelegate:
 
         try:
             response = gitlab_get(api_url, headers=headers, timeout=30)
+            if (
+                token is None
+                and escalate is not None
+                and self._gitlab_rest_challenged(response, host_info)
+            ):
+                token = escalate()
+                if token:
+                    headers = AuthResolver.gitlab_rest_headers(token)
+                    # The same token-scoped session rule as the first read (no netrc).
+                    gitlab_get = partial(self._host._resilient_get, allow_netrc=not token)
+                    response = gitlab_get(api_url, headers=headers, timeout=30)
             response.raise_for_status()
             if verbose_callback:
                 verbose_callback(f"Downloaded file: {host}/{dep_ref.repo_url}/{file_path}")
@@ -1174,7 +1282,7 @@ class DownloadDelegate:
                         response,
                         is_github_host=True,
                     )
-                throttle = github_throttle_error(response, host)
+                throttle = github_throttle_error(response, host, read_body=True)
                 if throttle is not None:
                     raise throttle
                 last_response = response
@@ -1390,7 +1498,7 @@ class DownloadDelegate:
         except requests.exceptions.HTTPError as e:
             status = e.response.status_code if e.response is not None else "unknown"
             if is_github_host and e.response is not None:
-                throttle = github_throttle_error(e.response, host)
+                throttle = github_throttle_error(e.response, host, read_body=True)
                 if throttle is not None:
                     raise throttle from e
             if status == 404:
@@ -1465,7 +1573,7 @@ class DownloadDelegate:
                         return self._extract_contents_api_payload(response, is_github_host)
                     except requests.exceptions.HTTPError as fe:
                         if is_github_host and fe.response is not None:
-                            throttle = github_throttle_error(fe.response, host)
+                            throttle = github_throttle_error(fe.response, host, read_body=True)
                             if throttle is not None:
                                 raise throttle from fe
                         status = fe.response.status_code if fe.response is not None else "unknown"
@@ -1576,7 +1684,9 @@ class DownloadDelegate:
         a non-``*.ghe.com`` FQDN as GitHub-family. Centralised so the routing
         check, header builder, and Contents-API URL builder cannot drift.
         """
-        configured = os.environ.get("GITHUB_HOST", "").strip().lower()
+        from ..utils.github_host import configured_github_host
+
+        configured = configured_github_host()
         if not configured:
             return False
         return (host or "").lower() == configured
@@ -1623,12 +1733,13 @@ class DownloadDelegate:
                 )
             )
         elif host_lower.endswith(".ghe.com"):
+            # GHE.com serves its API at ``https://api.<subdomain>.ghe.com``.
             backend = GHECloudBackend(
                 host_info=HostInfo(
                     host=host,
                     kind="ghe_cloud",
                     has_public_repos=False,
-                    api_base=f"https://{host}/api/v3",
+                    api_base=github_api_base(host),
                 )
             )
         else:
@@ -1639,7 +1750,7 @@ class DownloadDelegate:
                     host=host,
                     kind="ghes",
                     has_public_repos=False,
-                    api_base=f"https://{host}/api/v3",
+                    api_base=github_api_base(host),
                 )
             )
         return backend.build_contents_api_urls(owner, repo, file_path, ref)

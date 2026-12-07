@@ -400,6 +400,62 @@ def test_a_kill_mid_deploy_restores_every_journaled_path(
     assert chain.run("audit", "--ci").returncode == 0
 
 
+# -- shared config files: hook settings and the hook sidecar (#5009) ------------------
+#
+# The ledger never claims shared config files; APM's config file records do. A
+# killed install's write is restored when the file still holds exactly what the
+# journal sealed and the record says APM wrote those bytes; else kept and reported.
+
+_SETTINGS = ".claude/settings.json"
+_SIDECAR = ".claude/apm-hooks.json"
+_SHARED_GATE = _Gate("require-hashes", "claude", "hash+kill")
+
+
+def _write_root_hook(chain: Chain, revision: str) -> None:
+    """The project's own hook, deployed into Claude's shared settings and its sidecar."""
+    hooks = chain.project / ".apm" / "hooks"
+    hooks.mkdir(parents=True, exist_ok=True)
+    command = {"type": "command", "command": f"echo lint-{revision}"}
+    data = {"hooks": {"Stop": [{"hooks": [command]}]}}
+    (hooks / "lint.json").write_text(json.dumps(data), encoding="utf-8")
+
+
+def _killed_shared_config(tmp_path: Path, binary: Path) -> tuple[Chain, dict[str, str]]:
+    """Install v1 of the project's hook, then kill a refused v2 install that changed it."""
+    chain = Chain(tmp_path / "shared", binary, dirs=(".claude",))
+    chain.write_manifest([], apm=[], targets=["claude"], includes="auto")
+    _write_root_hook(chain, "v1")
+    chain.ok("install")
+    before = _tree_state(chain.project)
+    assert {_SETTINGS, _SIDECAR} <= set(before), before
+
+    _write_root_hook(chain, "v2")
+    _kill_mid_refusal(chain, _SHARED_GATE.fault)
+    journal = _journal(_abandoned(chain))
+    assert {_unit(journal, path)["path"] for path in (_SETTINGS, _SIDECAR)} == {
+        _SETTINGS,
+        _SIDECAR,
+    }
+    assert _tree_state(chain.project)[_SETTINGS] != before[_SETTINGS], "nothing changed"
+    _write_root_hook(chain, "v1")
+    return chain, before
+
+
+def test_a_kill_after_a_shared_config_change_is_restored_on_the_next_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    chain, before = _killed_shared_config(tmp_path, apm_binary_path)
+
+    result = chain.run("install")
+
+    assert result.returncode == 0, _evidence(result)
+    assert "interrupted install" in _text(result), _evidence(result)
+    assert _text(result).isascii(), _evidence(result)
+    assert _tree_state(chain.project) == before, _evidence(result)
+    assert _stores(chain) == [], _evidence(result)
+    assert chain.run("audit", "--ci").returncode == 0
+
+
 def test_a_tampered_root_copy_is_kept_and_reported_not_restored(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -515,6 +571,222 @@ def test_a_write_killed_before_its_seal_is_restored(tmp_path: Path, apm_binary_p
     assert _stores(chain) == [], _evidence(result)
 
 
+def test_a_staging_file_left_by_a_killed_atomic_write_is_restored(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5395: killed between staging a new skill's file and its rename, the
+    staging file beside APM's unsealed write is APM's: the skill is rolled back,
+    nothing is reported as a user change and no snapshot store is retained."""
+    chain = _SCAN.world(tmp_path, apm_binary_path)
+    _write_package(chain, revision="v1", description="agent helper", extra=False)
+    chain.ok("install", *_SCAN.args)
+    before = _tree_state(chain.project)
+    _write_package(chain, revision="v2", description="agent helper v2", extra=True)
+    new_skill = chain.project / "pkg" / ".apm" / "skills" / "pkg-new-skill"
+    new_skill.mkdir(parents=True)
+    (new_skill / "SKILL.md").write_text(
+        "---\nname: pkg-new-skill\ndescription: new skill\n---\n# new skill\n",
+        encoding="utf-8",
+    )
+    _kill_mid_refusal(
+        chain, "stage+kill", *_SCAN.args, APM_TEST_DEPLOY_KILL_PATH="pkg-new-skill/SKILL.md"
+    )
+    _abandoned(chain)
+    staged = [p for p in chain.project.rglob("apm-atomic-*") if "pkg-new-skill" in p.parts]
+    assert staged, "the kill left no staging file in the new skill"
+    shutil.rmtree(new_skill)
+    _write_package(chain, revision="v1", description="agent helper", extra=False)
+
+    result = chain.run("install", *_SCAN.args)
+
+    assert result.returncode == 0, _evidence(result)
+    assert "Kept" not in _text(result), _evidence(result)
+    assert not any(p.exists() for p in staged), _evidence(result)
+    assert _tree_state(chain.project) == before, _evidence(result)
+    assert _stores(chain) == [], _evidence(result)
+    assert chain.run("audit", "--ci").returncode == 0
+
+
+def test_a_staging_file_a_user_edits_after_the_kill_is_kept_and_reported(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5411: a complete staging file is forgiven only while it holds the pending bytes."""
+    chain = _SCAN.world(tmp_path, apm_binary_path)
+    _write_package(chain, revision="v1", description="agent helper", extra=False)
+    chain.ok("install", *_SCAN.args)
+    _write_package(chain, revision="v2", description="agent helper v2", extra=True)
+    new_skill = chain.project / "pkg" / ".apm" / "skills" / "pkg-new-skill"
+    new_skill.mkdir(parents=True)
+    (new_skill / "SKILL.md").write_text(
+        "---\nname: pkg-new-skill\ndescription: new skill\n---\n# new skill\n",
+        encoding="utf-8",
+    )
+    _kill_mid_refusal(
+        chain, "stage+kill", *_SCAN.args, APM_TEST_DEPLOY_KILL_PATH="pkg-new-skill/SKILL.md"
+    )
+    _abandoned(chain)
+    staged = [p for p in chain.project.rglob("apm-atomic-*") if "pkg-new-skill" in p.parts]
+    assert len(staged) == 1, "the kill left no single staging file in the new skill"
+    edited = staged[0].read_text(encoding="utf-8") + "my notes, written after the crash\n"
+    staged[0].write_text(edited, encoding="utf-8")
+
+    result = chain.run("install", *_SCAN.args)
+
+    assert result.returncode == 0, _evidence(result)
+    assert "it changed after the interrupted install" in _text(result), _evidence(result)
+    assert _text(result).isascii(), _evidence(result)
+    assert staged[0].read_text(encoding="utf-8") == edited
+
+
+def test_a_shared_config_without_its_baseline_is_kept_and_reported(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The killed install's write is not vouched by the records: nothing is applied."""
+    chain, _before = _killed_shared_config(tmp_path, apm_binary_path)
+    store = _abandoned(chain)
+    settings = chain.project / _SETTINGS
+    shutil.rmtree(Path(chain.env["APM_HOME"]) / "deployment-receipts" / "config-files")
+    held = settings.read_bytes()
+
+    _assert_kept_and_reported(chain, _SHARED_GATE, store, _SETTINGS)
+    assert settings.read_bytes() == held
+
+
+def test_a_shared_config_a_user_edits_after_the_kill_is_kept(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The user's edit is kept and named; the sidecar the killed install changed is restored.
+
+    S27 (QL, R126 rebind of R134r): the kept settings still hold the killed v2 install's
+    entry. It runs no path and does not keep v1's command as its prefix, so under the
+    one provenance owner it is not an edited copy: the merge never claims or calls it
+    edited, the record stays before's, and a rerun is a fixed point (I2).
+    """
+    chain, before = _killed_shared_config(tmp_path, apm_binary_path)
+    settings = chain.project / _SETTINGS
+    sidecar = chain.project / _SIDECAR
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    data["permissions"] = {"allow": ["Bash(ls)"]}  # the user's own setting
+    settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    result = chain.run("install")
+
+    text = _text(result)
+    assert result.returncode == 0, _evidence(result)
+    assert text.count(f"Kept {_SETTINGS}: it changed after the interrupted install") == 1, text
+    assert "edited" not in text.split("interrupted install", 1)[1], text
+    after = json.loads(settings.read_text(encoding="utf-8"))
+    assert after["permissions"] == {"allow": ["Bash(ls)"]}, after
+    commands = sorted(entry["hooks"][0]["command"] for entry in after["hooks"]["Stop"])
+    assert commands == ["echo lint-v1", "echo lint-v2"], after
+    assert _tree_state(chain.project)[_SIDECAR] == before[_SIDECAR], _evidence(result)
+    assert text.isascii(), _evidence(result)
+
+    settled = (settings.read_bytes(), sidecar.read_bytes())
+    rerun = chain.run("install")  # I2: a fixed point
+
+    assert rerun.returncode == 0, _evidence(rerun)
+    assert (settings.read_bytes(), sidecar.read_bytes()) == settled
+
+
+# -- two writers of one shared config in one install (#5051) ---------------------------
+#
+# Each package's hooks are merged into the shared settings by its own write. The
+# journal keeps the settings as the install first found them, so the records must
+# vouch for undoing every write of this install, not only the last one.
+
+
+def _write_package_hook(chain: Chain, revision: str) -> None:
+    hooks = chain.project / "pkg" / ".apm" / "hooks"
+    hooks.mkdir(parents=True, exist_ok=True)
+    command = {"type": "command", "command": f"echo pkg-{revision}"}
+    data = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [command]}]}}
+    (hooks / "pkg.json").write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_a_kill_after_two_writers_changed_one_shared_config_is_restored(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    chain = Chain(tmp_path / "two-writers", apm_binary_path, dirs=(".claude",))
+    _write_package(chain, revision="v1", description="agent helper", extra=False)
+    _write_package_hook(chain, "v1")
+    _write_root_hook(chain, "v1")
+    chain.write_manifest([], apm=["./pkg"], targets=["claude"], includes="auto")
+    chain.ok("install")
+    before = _tree_state(chain.project)
+    settings = chain.project / _SETTINGS
+    installed = settings.read_text(encoding="utf-8")
+    assert "lint-v1" in installed and "pkg-v1" in installed, installed
+
+    _write_package_hook(chain, "v2")
+    _write_root_hook(chain, "v2")
+    _kill_mid_refusal(chain, _SHARED_GATE.fault)
+    _unit(_journal(_abandoned(chain)), _SETTINGS)
+    changed = settings.read_text(encoding="utf-8")
+    assert "lint-v2" in changed and "pkg-v2" in changed, changed
+    _write_package_hook(chain, "v1")
+    _write_root_hook(chain, "v1")
+
+    result = chain.run("install")
+
+    assert result.returncode == 0, _evidence(result)
+    assert "Kept" not in _text(result), _evidence(result)
+    assert "interrupted install" in _text(result), _evidence(result)
+    assert _tree_state(chain.project) == before, _evidence(result)
+    assert _stores(chain) == [], _evidence(result)
+    assert _text(result).isascii(), _evidence(result)
+
+
+# -- cleanup rewrites of files the records do not know yet (#5038) ---------------------
+#
+# An install before the config file records existed left hook settings with no
+# record. A later install's cleanup that rewrites them records them as legacy, so a
+# kill after that rewrite is restored on the next install like any recorded write.
+
+# Nested user settings, and scalar ones the cleaned file keeps (#5067).
+_USERS_SETTINGS = {
+    "nested": {"permissions": {"allow": ["Bash(ls)"]}},
+    "scalar": {"model": "sonnet"},
+}
+
+
+@pytest.mark.parametrize("kept", sorted(_USERS_SETTINGS))
+def test_a_kill_after_a_hook_cleanup_of_an_unrecorded_file_is_restored(
+    tmp_path: Path, apm_binary_path: Path, kept: str
+) -> None:
+    users_settings = _USERS_SETTINGS[kept]
+    chain = Chain(tmp_path / "cleanup", apm_binary_path, dirs=(".claude", ".github"))
+    settings = chain.project / _SETTINGS
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps(users_settings, indent=2) + "\n", encoding="utf-8")
+    _write_root_hook(chain, "v1")
+    chain.write_manifest([], apm=[], targets=["claude", "copilot"], includes="auto")
+    chain.ok("install")
+    before = _tree_state(chain.project)
+    assert "lint-v1" in settings.read_text(encoding="utf-8")
+    # Installed before the records existed: nothing vouches for the settings yet.
+    shutil.rmtree(Path(chain.env["APM_HOME"]) / "deployment-receipts" / "config-files")
+
+    # Dropping Claude cleans APM's hook out of the shared settings; kill after that
+    # write is done (and recorded), before the sidecar is touched.
+    chain.write_manifest([], apm=[], targets=["copilot"], includes="auto")
+    _kill_mid_refusal(chain, "deploy+kill", APM_TEST_DEPLOY_KILL_BEFORE=_SIDECAR)
+    journal = _journal(_abandoned(chain))
+    assert _unit(journal, _SETTINGS)["path"] == _SETTINGS, journal
+    assert _SIDECAR not in {line.get("path") for line in journal}, journal
+    assert json.loads(settings.read_text(encoding="utf-8")) == users_settings
+    chain.write_manifest([], apm=[], targets=["claude", "copilot"], includes="auto")
+
+    result = chain.run("install")
+
+    assert result.returncode == 0, _evidence(result)
+    assert "Kept" not in _text(result), _evidence(result)
+    assert "interrupted install" in _text(result), _evidence(result)
+    assert _tree_state(chain.project) == before, _evidence(result)
+    assert _stores(chain) == [], _evidence(result)
+    assert _text(result).isascii(), _evidence(result)
+
+
 def _mode(path: Path) -> int:
     return stat.S_IMODE(path.stat().st_mode)
 
@@ -597,3 +869,211 @@ def test_a_local_bundle_install_killed_mid_deploy_is_replayed(
     assert _tree_state(chain.project) == before, _evidence(result)
     assert _stores(chain) == [], _evidence(result)
     _assert_lock_matches_disk(chain.project)
+
+
+_CANVAS = ".github/extensions/board/extension.mjs"
+
+
+def _canvas_bundle(chain: Chain, version: str, *, canvas: bool) -> Path:
+    """Pack a local bundle whose version 1 ships a canvas extension and later ones do not."""
+    producer = chain.isolated.work_root / "canvas-producer"
+    skill = producer / ".apm" / "skills" / "canvasbundle-s"
+    skill.mkdir(parents=True, exist_ok=True)
+    (producer / ".github").mkdir(exist_ok=True)
+    manifest = {
+        "name": "canvasbundle",
+        "version": version,
+        "description": "journal replay canvas fixture",
+        "targets": ["copilot"],
+        "dependencies": {"apm": []},
+    }
+    (producer / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    (skill / "SKILL.md").write_text(
+        "---\nname: canvasbundle-s\ndescription: fixture skill\n---\n# skill\n", encoding="utf-8"
+    )
+    extensions = producer / ".apm" / "extensions"
+    shutil.rmtree(extensions, ignore_errors=True)
+    if canvas:
+        (extensions / "board").mkdir(parents=True)
+        (extensions / "board" / "extension.mjs").write_text(
+            "export default { name: 'board' };\n", encoding="utf-8"
+        )
+    out = chain.isolated.work_root / f"canvas-out-{version}"
+    for args in (("install", "--no-policy"), ("pack", "-o", str(out))):
+        result = chain.runner.run(args, cwd=producer, env=chain.env, scenario_id=" ".join(args))
+        assert result.returncode == 0, _evidence(result)
+    return out / f"canvasbundle-{version}"
+
+
+def test_a_local_bundle_retire_killed_mid_delete_is_replayed(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A bundle reinstall's retire deletes are journaled like its deploys (#5130)."""
+    chain = Chain(tmp_path / "retire", apm_binary_path, dirs=(".github",))
+    chain.ok("experimental", "enable", "canvas")
+    v1 = _canvas_bundle(chain, "1.0.0", canvas=True)
+    v2 = _canvas_bundle(chain, "2.0.0", canvas=False)
+    chain.ok("install", str(v1))
+    before = _tree_state(chain.project)
+    assert _CANVAS in before, before
+
+    # Version 2 ships no canvas: its install retires the extension, killed mid-retire.
+    _kill_mid_refusal(chain, "retire+kill", str(v2))
+    journal = _journal(_abandoned(chain))
+    assert any(line.get("path") == _CANVAS for line in journal[1:]), journal
+    assert not (chain.project / _CANVAS).exists()
+
+    result = chain.run("install", str(v1))
+
+    assert result.returncode == 0, _evidence(result)
+    assert "left by an interrupted install" in _text(result), _evidence(result)
+    assert _tree_state(chain.project) == before, _evidence(result)
+    assert _stores(chain) == [], _evidence(result)
+    _assert_lock_matches_disk(chain.project)
+
+
+# -- adversarial journals for the two-writer case (#5098 cut hunt) ---------------------
+
+
+def _killed_two_writers(tmp_path: Path, binary: Path) -> tuple[Chain, dict[str, str]]:
+    chain = Chain(tmp_path / "two-writers", binary, dirs=(".claude",))
+    _write_package(chain, revision="v1", description="agent helper", extra=False)
+    _write_package_hook(chain, "v1")
+    _write_root_hook(chain, "v1")
+    chain.write_manifest([], apm=["./pkg"], targets=["claude"], includes="auto")
+    chain.ok("install")
+    before = _tree_state(chain.project)
+    _write_package_hook(chain, "v2")
+    _write_root_hook(chain, "v2")
+    _kill_mid_refusal(chain, _SHARED_GATE.fault)
+    _write_package_hook(chain, "v1")
+    _write_root_hook(chain, "v1")
+    return chain, before
+
+
+def test_a_journal_whose_token_is_forged_does_not_vouch_for_two_writers(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The records vouch only for the journal token they name: a header with another
+    token restores nothing, keeps the journal and names the shared config (#5051)."""
+    chain, _before = _killed_two_writers(tmp_path, apm_binary_path)
+    store = _abandoned(chain)
+    journal = _journal(store)
+    assert journal[0].get("token"), journal[0]
+    journal[0]["token"] = "0" * len(str(journal[0]["token"]))
+    _write_journal(store, journal)
+    settings = chain.project / _SETTINGS
+    held = settings.read_bytes()
+
+    _assert_kept_and_reported(chain, _SHARED_GATE, store, _SETTINGS)
+    assert settings.read_bytes() == held
+
+
+def test_a_cold_clone_without_the_journal_converges_on_the_next_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A fresh clone of the killed tree on another machine: no abandoned journal, no
+    apm_modules, no deployment or config-file receipts and no download cache. The next
+    install has nothing to replay: it converges to the manifest, the lockfile matches
+    disk and ``audit --ci`` passes."""
+    chain, before = _killed_two_writers(tmp_path, apm_binary_path)
+    shutil.rmtree(_abandoned(chain))
+    shutil.rmtree(chain.project / "apm_modules", ignore_errors=True)
+    receipts = sorted(Path(chain.env["APM_HOME"]).glob("deployment-receipts*"))
+    assert receipts, sorted(Path(chain.env["APM_HOME"]).iterdir())
+    for machine_local in (*receipts, chain.isolated.cache_root):
+        shutil.rmtree(machine_local, ignore_errors=True)
+    chain.isolated.cache_root.mkdir(parents=True)
+
+    result = chain.run("install")
+
+    assert result.returncode == 0, _evidence(result)
+    assert "interrupted install" not in _text(result), _evidence(result)
+    assert _text(result).isascii(), _evidence(result)
+    assert _stores(chain) == [], _evidence(result)
+    assert _tree_state(chain.project) == before, _evidence(result)
+    _assert_lock_matches_disk(chain.project)
+    audit = chain.run("audit", "--ci")
+    assert audit.returncode == 0, _evidence(audit)
+
+
+def test_two_racing_installs_replay_an_abandoned_journal_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Two installs started together after a two-writer kill: the lifecycle lock lets
+    exactly one replay the journal; both exit 0 and the project converges (#5051)."""
+    chain, before = _killed_two_writers(tmp_path, apm_binary_path)
+    racers = [
+        subprocess.Popen(
+            (str(apm_binary_path), "install"),
+            cwd=chain.project,
+            env=chain.env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for _ in range(2)
+    ]
+    outputs = []
+    try:
+        for racer in racers:
+            stdout, stderr = racer.communicate(timeout=240)
+            outputs.append((racer.returncode, stdout + stderr))
+    finally:
+        # A hung racer must not keep the lifecycle lock or write after the test.
+        for racer in racers:
+            if racer.poll() is None:
+                racer.kill()
+                racer.communicate()
+
+    evidence = repr(outputs)
+    assert [code for code, _text in outputs] == [0, 0], evidence
+    replayed = [" ".join(text.split()) for _code, text in outputs]
+    assert sum("interrupted install" in text for text in replayed) == 1, evidence
+    # The raw streams: normalizing whitespace first would hide non-ASCII spaces.
+    assert all(text.isascii() for _code, text in outputs), evidence
+    assert _stores(chain) == [], evidence
+    assert _tree_state(chain.project) == before, evidence
+    _assert_lock_matches_disk(chain.project)
+    audit = chain.run("audit", "--ci")
+    assert audit.returncode == 0, _evidence(audit)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX group write")
+def test_a_group_writable_apm_home_defers_replay_until_chmod_then_restores(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5385 W3d: a group-writable APM_HOME names the chmod, keeps the store unrenamed,
+    and the next install after the chmod replays it."""
+    from apm_cli.install.journal_modes import _user_private_group
+
+    gate = _GATES[1]
+    chain, before = _killed_world(tmp_path, apm_binary_path, gate)
+    home = Path(chain.env["APM_HOME"])
+    home.chmod(0o775)
+    if _user_private_group(home.stat().st_gid):
+        pytest.skip("this host proves APM_HOME's group private, so replay is trusted")
+    store = _abandoned(chain)
+    paths = [unit["path"] for unit in _journal(store)[1:] if unit.get("base") == "root"]
+    assert paths, _journal(store)
+    gate.cure(chain)
+    leftover = _tree_state(chain.project)
+
+    deferred = chain.run("install", *gate.args)
+    text = _text(deferred)
+
+    assert deferred.returncode == 1, _evidence(deferred)
+    assert "[!]" in text, _evidence(deferred)
+    assert f"chmod g-w {home}" in text, _evidence(deferred)
+    assert all(path in text for path in paths), _evidence(deferred)
+    assert text.isascii(), _evidence(deferred)
+    assert _tree_state(chain.project) == leftover, _evidence(deferred)
+    assert _stores(chain) == [store], _stores(chain)
+    assert not (store / "RETAINED").exists()
+
+    home.chmod(0o755)
+    replayed = chain.run("install", *gate.args)
+
+    assert replayed.returncode == 0, _evidence(replayed)
+    assert _tree_state(chain.project) == before, _evidence(replayed)
+    assert _stores(chain) == [], _evidence(replayed)

@@ -1,0 +1,14 @@
+# apm journey golden v1: J13 step 1
+$ apm run --list
+[exit 0]
+--- stdout
+              Available Scripts
++-------------------------------------------+
+|     | Script       | Command              |
+|-----+--------------+----------------------|
+| [>] | start        | cat review.prompt.md |
+|     | review       | cat review.prompt.md |
++-------------------------------------------+
+
+ [>] = default script (runs when no script name specified)
+--- stderr

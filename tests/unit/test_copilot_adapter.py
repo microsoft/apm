@@ -601,16 +601,16 @@ class TestSiblingAdaptersUnchanged(unittest.TestCase):
             )
         self.assertEqual(result, "Bearer literal-value")
 
-    def test_gemini_still_resolves_to_literal(self):
+    def test_gemini_keeps_references(self):
         from apm_cli.adapters.client.gemini import GeminiClientAdapter
 
         adapter = self._adapter(GeminiClientAdapter)
-        self.assertFalse(adapter._supports_runtime_env_substitution)
+        self.assertTrue(adapter._supports_runtime_env_substitution)
         with patch.dict(os.environ, {"MY_TOKEN": "literal-value"}, clear=False):
             result = adapter._resolve_env_variable(
                 "Authorization", "Bearer ${MY_TOKEN}", env_overrides=None
             )
-        self.assertEqual(result, "Bearer literal-value")
+        self.assertEqual(result, "Bearer ${MY_TOKEN}")
 
 
 class TestCursorRuntimeEnvSubstitution(unittest.TestCase):

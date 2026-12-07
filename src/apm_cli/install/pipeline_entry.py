@@ -31,6 +31,8 @@ class PipelinePreview:
     # The commit gate's merged direct + transitive MCP set; None when not collected.
     mcp_dependencies: tuple[Any, ...] | None
     errors: tuple[str, ...] = ()
+    # Recorded root servers the named install keeps as recorded (#5555).
+    mcp_kept_roots: frozenset[str] = frozenset()
     declaration_errors: tuple[str, ...] = ()
     # (marketplace, plugin) pairs the resolver resolved to a package (RA-036).
     resolved_marketplace_plugins: frozenset[tuple[str, str]] = frozenset()
@@ -159,6 +161,8 @@ def install_pipeline_options(
 
     The caller adds the frozen replay decision from ``InstallService.frozen_disposition``.
     """
+    from apm_cli.install.service_integration import named_install
+
     return dict(
         # Post-install scripts fire after MCP/LSP reconciliation (#4319).
         post_install_after_services=True,
@@ -186,6 +190,8 @@ def install_pipeline_options(
         trust_bin=ctx.trust_bin,
         transaction=ctx.transaction,
         lsp_preflight=lsp_preflight,
+        # The dry-run preview and the install judge the same MCP set (#5555).
+        named_install=named_install(ctx),
     )
 
 
@@ -204,7 +210,8 @@ def preview_install(ctx: Any, *, run_gates: bool) -> InstallResult:
 
     ctx.preview_errors.extend(message for _, message in ctx.transitive_failures)
     if run_gates:
-        ctx.direct_mcp_deps = ctx.apm_package.get_all_mcp_dependencies()
+        # The preview judges the same MCP set as the install (#5555).
+        ctx.direct_mcp_deps = _policy_gate_phase.direct_mcp_policy_inputs(ctx)
         _run_phase("policy_gate", _policy_gate_phase, ctx)
         check_before_deploy(ctx)
     graph = ctx.dependency_graph
@@ -219,6 +226,7 @@ def preview_install(ctx: Any, *, run_gates: bool) -> InstallResult:
                 else tuple(ctx.deps_to_install)
             ),
             mcp_dependencies=ctx.preview_mcp_dependencies,
+            mcp_kept_roots=ctx.preview_mcp_kept_roots,
             errors=tuple(ctx.preview_errors),
             declaration_errors=tuple(ctx.preview_declaration_errors),
             resolved_marketplace_plugins=frozenset(

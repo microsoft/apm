@@ -24,6 +24,3 @@ PROJECT_SETTINGS_SHARED_RELATIVE = ".github/copilot/settings.json"
 
 USER_SETTINGS_FILENAME = "settings.json"
 """User settings file, relative to the Copilot home directory."""
-
-COPILOT_TARGET_NAME = "copilot"
-"""Canonical target name that owns native Agent Plugin registration."""

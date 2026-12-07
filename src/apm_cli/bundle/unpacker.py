@@ -151,12 +151,13 @@ def unpack_bundle(
         # Extract pack: metadata (written by apm pack) before structured parse
         pack_meta: dict = {}
         try:
-            from ..utils.yaml_io import load_yaml
+            from ..deps.lockfile_regular import read_lockfile_text
+            from ..utils.yaml_io import load_yaml_str
 
             # Bounded loader: an untrusted bundle lockfile cannot hang the
             # unpacker with a merge-key bomb (the except below cannot catch a
-            # non-terminating safe_load loop).
-            raw = load_yaml(lockfile_path)
+            # non-terminating safe_load loop), nor with a FIFO (#5666).
+            raw = load_yaml_str(read_lockfile_text(lockfile_path))
             if isinstance(raw, dict):
                 val = raw.get("pack", {})
                 pack_meta = val if isinstance(val, dict) else {}

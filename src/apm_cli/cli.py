@@ -12,6 +12,7 @@ import logging
 import os
 import signal
 import sys
+import threading
 import warnings
 
 import click
@@ -168,7 +169,7 @@ _LAZY_COMMANDS: tuple[tuple[str, str, str, str | None, str | None, bool], ...] =
     ),
     (
         "deps",
-        "apm_cli.commands",
+        "apm_cli.commands.deps",
         "deps",
         "Manage APM package dependencies",
         None,
@@ -242,7 +243,7 @@ _LAZY_COMMANDS: tuple[tuple[str, str, str, str | None, str | None, bool], ...] =
         "list",
         "apm_cli.commands.list_cmd",
         "list",
-        "List available scripts in the current project",
+        "List the agent config on this machine, grouped by folder.",
         None,
         False,
     ),
@@ -503,6 +504,10 @@ def _configure_logging(verbose: bool = False) -> None:
             handler.addFilter(SecretRedactionFilter())
 
 
+# Verbs that never run the update check (#5770): read-only and offline.
+_OFFLINE_VERBS = frozenset({"discover", "list"})
+
+
 @click.group(
     cls=_OutputModeGroup,
     help="Agent Package Manager (APM): The package manager for AI-Native Development",
@@ -557,10 +562,11 @@ def cli(ctx, verbose: bool) -> None:
     warnings.filterwarnings("ignore", category=AgentsTargetDeprecationWarning)
 
     # Check for updates only for known commands; skip on invalid input to fail fast.
-    # Discovery must not initialize caches or contact the update service.
+    # Offline verbs (discovery, the read-only inventory) must not initialize
+    # caches, create ~/.apm or contact the update service.
     raw_args = ctx.meta.get("apm_raw_args", sys.argv[1:])
     discovering = (
-        ctx.invoked_subcommand == "discover"
+        ctx.invoked_subcommand in _OFFLINE_VERBS
         or (ctx.invoked_subcommand == "init" and "--discover" in raw_args)
         # Read-only file provenance (#739) must not write caches either.
         or (
@@ -733,6 +739,75 @@ def _route_sigterm_to_interrupt() -> None:
     """Install :func:`_interrupt_on_sigterm` for this process (main thread)."""
     with contextlib.suppress(ValueError, OSError, AttributeError):
         signal.signal(signal.SIGTERM, _interrupt_on_sigterm)
+
+
+@contextlib.contextmanager
+def _signals_blocked(signums: tuple[int, ...]):
+    """Block *signums* at the OS level (POSIX) while handlers are swapped."""
+    if not hasattr(signal, "pthread_sigmask"):
+        yield
+        return
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, signums)
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
+def _restore_handlers(items: list[tuple[int, object]]) -> None:
+    """Restore every handler even if an interrupt (delivered on another thread) raises midway."""
+    if not items:
+        return
+    (signum, handler), rest = items[0], items[1:]
+    try:
+        signal.signal(signum, handler)
+    finally:
+        _restore_handlers(rest)
+
+
+@contextlib.contextmanager
+def interrupts_deferred():
+    """Hold Ctrl+C and SIGTERM across a spawn whose handle must exist before an interrupt.
+
+    A child started in its own session can be stopped only through its handle,
+    and Popen returns only after the child has exec'd: an interrupt raised
+    inside it leaves nothing to reap (#5303). A deferred signal is replayed
+    through the saved handler on exit. Only signals with a Python handler are
+    deferred, so SIG_IGN and SIG_DFL keep their meaning; under
+    ``_interrupt_on_sigterm`` a second SIGTERM still terminates at once.
+    Handlers are swapped with both signals blocked, so an interrupt during the
+    swap cannot leave one bound to the deferral; the spawn itself runs
+    unblocked, so the child never inherits a blocked mask.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    signums = (signal.SIGINT, signal.SIGTERM)
+    pending: list[int] = []
+    saved: dict[int, object] = {}
+
+    def _defer(num: int, _frame: object) -> None:
+        if num in pending and saved.get(num) is _interrupt_on_sigterm:
+            signal.signal(num, signal.SIG_DFL)
+            signal.raise_signal(num)
+        pending.append(num)
+
+    try:
+        with _signals_blocked(signums):
+            for signum in signums:
+                handler = signal.getsignal(signum)
+                if callable(handler):
+                    saved[signum] = handler
+                    signal.signal(signum, _defer)
+        yield
+    except BaseException:
+        with _signals_blocked(signums):
+            _restore_handlers(list(saved.items()))
+        raise
+    with _signals_blocked(signums):
+        _restore_handlers(list(saved.items()))
+    if pending:
+        signal.raise_signal(pending[0])
 
 
 def main():

@@ -1,0 +1,7 @@
+{
+  "id": "list.ci_isolation",
+  "phase": 0,
+  "oracle_tier": "open-world",
+  "law": "In CI (any provider marker; CI=false never cancels one) apm list reads no personal-profile state, and no APM home path without -g.",
+  "forward": "#5745"
+}

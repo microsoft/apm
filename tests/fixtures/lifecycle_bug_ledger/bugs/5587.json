@@ -1,0 +1,16 @@
+{
+  "issue": 5587,
+  "fixed_in": "Unreleased",
+  "summary": "Hook cleanup in a project rooted at the home directory applied the user-scope link policy because it compared the project root with HOME; cleanup now takes the declared scope from the scoped target its caller resolved, so a HOME-rooted project refuses a linked config as merge does.",
+  "failure_modes": [
+    "cleanup",
+    "ownership"
+  ],
+  "properties": [
+    "links.scope_policy"
+  ],
+  "regression_tests": [
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_home_rooted_project_cleanup_refuses_a_linked_config",
+    "tests/unit/integration/test_hook_scope_policy.py::test_cleanup_scope_comes_from_the_target_not_home"
+  ]
+}

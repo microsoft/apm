@@ -22,9 +22,9 @@ from ._remote_shapes import active_remote_shape, remote_shape_row, skip_unsuppor
 from .base import (
     _ENV_PLACEHOLDER_RE,
     _ENV_VAR_RE,
-    _SYMLINKED_MCP_CONFIG,
     MCPClientAdapter,
     _warn_symlinked_mcp_config,
+    symlinked_mcp_config_refusal,
 )
 
 _log = logging.getLogger(__name__)
@@ -213,7 +213,7 @@ class CodexClientAdapter(MCPClientAdapter):
         tomlkit.parse(serialized)
         config_path = Path(self.get_config_path())
         if self._config_is_linked():
-            raise OSError(_SYMLINKED_MCP_CONFIG.format(path=config_path))
+            raise OSError(symlinked_mcp_config_refusal(config_path))
         from .config_journal import journal_config_write, journal_config_written
 
         journal_config_write(config_path, serialized, lf=True)
@@ -279,7 +279,7 @@ class CodexClientAdapter(MCPClientAdapter):
         reference, so anything else is a manual edit and stays a conflict.
         """
         names = expected.get("env_vars")
-        if self.user_scope or recorded_write is False:
+        if recorded_write is False:
             return False
         native_env = native.get("env") if isinstance(native, dict) else None
         if not names or not isinstance(native_env, dict) or "env_vars" in native:
@@ -358,21 +358,42 @@ class CodexClientAdapter(MCPClientAdapter):
         if not os.path.exists(config_path):
             return {}
 
+        from ...integration.user_config_reader import (
+            UnparseableUserConfigError,
+            display_path,
+            parse_user_toml,
+            warn_unparseable_once,
+        )
+
+        path = Path(config_path)
         try:
-            with open(config_path, encoding="utf-8") as config_file:
-                return tomlkit.load(config_file)
-        except (TOMLKitError, UnicodeDecodeError) as exc:
+            with open(path, encoding="utf-8") as config_file:
+                text = config_file.read()
+            shown = display_path(path, None if self.user_scope else self.project_root)
+            return parse_user_toml(text, path, shown=shown, tables=("mcp_servers",))
+        except (UnparseableUserConfigError, TOMLKitError, UnicodeDecodeError) as exc:
             _log.debug("Failed to parse Codex config at %s", config_path, exc_info=True)
-            library_logger().warning(
-                f"Could not read or parse {config_path}: {exc} "
-                "-- skipping config write to avoid data loss; inspect the file "
-                "or delete it to reset Codex configuration",
-                symbol="warning",
+            next_step = (
+                "Skipping the config write (could not read or parse it) to avoid data "
+                "loss; inspect the file or delete it to reset Codex configuration"
             )
+            if isinstance(exc, UnparseableUserConfigError):
+                # One named line per file per run, however many readers ask (#5596).
+                warn_unparseable_once(exc, path, next_step)
+            else:
+                library_logger().warning(
+                    f"Could not read or parse {config_path}: {exc}. {next_step}", symbol="warning"
+                )
             return None
         except OSError:
             _log.debug("Failed to read Codex config at %s", config_path, exc_info=True)
             return None
+
+    def config_from_text(self, text: str, path: Path):
+        """The native view of another profile's ``config.toml`` *text* (#5649)."""
+        from ...integration.user_config_reader import parse_user_toml
+
+        return parse_user_toml(text, path, tables=("mcp_servers",))
 
     def configure_mcp_server(
         self,
@@ -474,22 +495,15 @@ class CodexClientAdapter(MCPClientAdapter):
             resolved_env_for_args: dict = {}
             written_env: dict = {}
             if raw.get("env"):
-                if self.user_scope:
-                    literal_env = raw["env"]
-                else:
-                    literal_env, forwarded_env = self._split_forwarded_stdio_env(raw["env"])
-                    self._warn_unforwardable_env(literal_env, server_info.get("name", ""))
+                # Any other reference was refused before rendering
+                # (mcp_env_reference.render_refusal): only literals remain.
+                literal_env, forwarded_env = self._split_forwarded_stdio_env(raw["env"])
                 written_env = self._resolve_environment_variables(
                     literal_env, env_overrides=env_overrides
                 )
-                # Args keep resolving against every declared name; a forwarded
-                # value is read from the environment when it is available, and
-                # never prompts for a value that only the runtime needs.
+                # Args resolve against written literals only; a forwarded value
+                # stays in the environment and is never read into config.toml.
                 resolved_env_for_args = dict(written_env)
-                for name in forwarded_env:
-                    value = (env_overrides or {}).get(name) or os.getenv(name)
-                    if value:
-                        resolved_env_for_args[name] = value
                 self._warn_input_variables(raw["env"], server_info.get("name", ""), "Codex CLI")
 
             def _process_stdio_arg(arg):
@@ -780,34 +794,14 @@ class CodexClientAdapter(MCPClientAdapter):
 
         return processed
 
-    def _warn_unforwardable_env(self, literal_env: dict, server_name: str) -> None:
-        """Name the env keys whose references Codex cannot forward; never print values."""
-        if self._rendering_baseline:
-            return
-        keys = [
-            name
-            for name, value in literal_env.items()
-            if isinstance(value, str) and _ENV_PLACEHOLDER_RE.search(value)
-        ]
-        if not keys:
-            return
-        library_logger().warning(
-            f"Codex cannot forward env {_ascii_names(keys)} for server "
-            f"'{_ascii_names([server_name])}' by "
-            "reference, so APM resolved them at install time and wrote the values to "
-            ".codex/config.toml. Declare each as KEY: ${KEY} to forward it instead.",
-            symbol="warning",
-        )
-
     @staticmethod
     def _split_forwarded_stdio_env(raw_env: dict) -> tuple[dict, list[str]]:
         """Split a self-defined stdio env block into literals and forwarded names.
 
         Codex reads a stdio server's variables from the environment that launches
         it when they are named in ``env_vars``, so a value written as exactly
-        ``${VAR}`` under the key ``VAR`` does not have to be resolved and stored
-        in config.toml. Everything else keeps the existing install-time
-        resolution and is written to ``[mcp_servers.<name>.env]``.
+        ``${VAR}`` under the key ``VAR`` is never resolved and stored in
+        config.toml. Literal values are written to ``[mcp_servers.<name>.env]``.
 
         Returns:
             tuple: ``(literal_env, forwarded_env)`` -- the entries to resolve and
@@ -817,8 +811,8 @@ class CodexClientAdapter(MCPClientAdapter):
         forwarded_env: list[str] = []
         for name, raw_value in raw_env.items():
             if isinstance(raw_value, str):
-                reference = _ENV_VAR_RE.fullmatch(raw_value)
-                if reference and reference.group(1) == name:
+                reference = _ENV_PLACEHOLDER_RE.fullmatch(raw_value)
+                if reference and (reference.group(1) or reference.group(2)) == name:
                     forwarded_env.append(name)
                     continue
             literal_env[name] = raw_value

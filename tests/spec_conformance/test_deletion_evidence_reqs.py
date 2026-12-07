@@ -66,7 +66,7 @@ def test_forged_lockfile_hash_keeps_the_file_and_names_it(tmp_path: Path) -> Non
 
     assert path.read_bytes() == before
     assert result.deleted == [] and result.unproven == [_PATH]
-    assert f"Kept {_PATH}" in messages and "Delete it manually" in messages
+    assert f"Kept {_PATH}" in messages and "delete it if you no longer need it" in messages
 
 
 @pytest.mark.req("req-lk-024")

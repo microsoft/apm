@@ -16,8 +16,10 @@ file write in ``src/apm_cli/integration/`` that bypasses these writers.
 
 from __future__ import annotations
 
+import contextvars
 import os
 import shutil
+import stat
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -25,16 +27,19 @@ from pathlib import Path
 from typing import IO, Any
 
 from apm_cli.utils import atomic_io
+from apm_cli.utils.realpath_win import release_held
 
-# (path, contents, expected): contents=False records only an absent path
+# (path, contents, expected[, size=]): contents=False records only an absent path
 # (mkdir); expected is the content hash the write will leave there, or
 # "absent" / "dir", or None when the writer cannot know it (#4863).
-Recorder = Callable[[Path, bool, "str | None"], None]
+Recorder = Callable[..., None]
 _ABSENT, _DIR = "absent", "dir"
 
 _recorder: Recorder | None = None
 # Notified after each write completes: the journal seals what APM wrote (#4863).
 _after: Callable[[Path], None] | None = None
+# The listening journal's token, so the config file records can name it (#5051).
+_journal: str | None = None
 _planning = False
 _guard = threading.Lock()
 
@@ -60,22 +65,29 @@ def planning() -> Iterator[None]:
             _planning = False
 
 
-def listen(recorder: Recorder, after: Callable[[Path], None] | None = None) -> None:
+def listen(
+    recorder: Recorder, after: Callable[[Path], None] | None = None, journal: str | None = None
+) -> None:
     """Route every deploy write through *recorder*, and each finished one through *after*.
 
-    Only InstallTransaction listens.
+    Only InstallTransaction listens; *journal* is its deploy journal's token.
     """
-    global _recorder, _after
+    global _recorder, _after, _journal
     with _guard:
-        _recorder, _after = recorder, after
+        _recorder, _after, _journal = recorder, after, journal
 
 
 def stop_listening(recorder: Recorder) -> None:
     """Stop routing deploy writes to *recorder* if it is still the listener."""
-    global _recorder, _after
+    global _recorder, _after, _journal
     with _guard:
         if _recorder == recorder:
-            _recorder, _after = None, None
+            _recorder, _after, _journal = None, None, None
+
+
+def active_journal() -> str | None:
+    """The token of the deploy journal recording writes now, or ``None``."""
+    return _journal
 
 
 @contextmanager
@@ -96,22 +108,47 @@ def private_scratch() -> Iterator[None]:
             _recorder, _after, _planning = saved
 
 
+def _refuse_foreign_link(path: str | os.PathLike[str]) -> None:
+    """Every seam write refuses a ``-g`` link another user owns at or above *path* (#5578).
+
+    The one owner for all writers (copies, text, directories), not only atomic
+    publishes: a write never lands behind a link the user does not own. Free
+    outside ``-g``; under it the HOME-to-path walk runs at write time, right
+    before each byte or directory, so a link flipped after planning is still
+    refused (no memo: a few lstat calls per write, components under HOME only).
+    """
+    from apm_cli.utils.path_security import refuse_foreign_user_link
+
+    refuse_foreign_user_link(Path(path))
+
+
 def record_before_write(
-    path: str | os.PathLike[str], *, follow: bool = False, expected: str | None = None
+    path: str | os.PathLike[str],
+    *,
+    follow: bool = False,
+    expected: str | None = None,
+    size: int | None = None,
+    walked_at_publish: bool = False,
 ) -> None:
     """Record *path* before it is created, replaced or removed.
 
     *follow* marks a writer that writes through a symlink (an append or an
     in-place write): the link's destination is recorded too, since that is
     where the bytes change. Replacing or removing writers record the link only.
+    *size* is the byte length of the content *expected* hashes, when the writer knows it (#5411).
+    *walked_at_publish* marks a writer whose atomic publish walks the path itself
+    (``atomic_io.publish_target``): that walk, closest to the write, is the one kept.
     """
     if _planning:
         raise PlannedWriteError(f"Install planned a write to {path} before its preflight passed")
+    if not walked_at_publish:
+        _refuse_foreign_link(path)
     recorder = _recorder
     if recorder is not None:
-        recorder(Path(path), True, expected)
+        extra = {} if size is None else {"size": size}
+        recorder(Path(path), True, expected, **extra)
         if follow and os.path.islink(path):
-            recorder(Path(os.path.realpath(path)), True, expected)
+            recorder(Path(os.path.realpath(path)), True, expected, **extra)
 
 
 def record_after_write(path: str | os.PathLike[str], *, follow: bool = False) -> None:
@@ -128,23 +165,39 @@ def record_after_write(path: str | os.PathLike[str], *, follow: bool = False) ->
 
 def record_before_mkdir(path: str | os.PathLike[str]) -> None:
     """Record *path* before it is created as a directory; an existing one is kept as is."""
+    _refuse_foreign_link(path)
     recorder = _recorder
     if recorder is not None:
         recorder(Path(path), False, _DIR)
 
 
 def mkdir(path: Path, *, parents: bool = False, exist_ok: bool = False, mode: int = 0o777) -> None:
-    """Create the directory *path* through the seam (skipped while planning)."""
+    """Create the directory *path* through the seam (skipped while planning).
+
+    A directory that already exists (not a link) is left as it is and changes
+    nothing, so it is neither journaled nor sealed: sealing it would fingerprint
+    its whole tree, once per caller, though every write below it seals its own
+    entry.
+    """
     if _planning:
+        return
+    if exist_ok and _is_real_dir(path):
         return
     record_before_mkdir(path)
     path.mkdir(mode=mode, parents=parents, exist_ok=exist_ok)
     record_after_write(path)
 
 
+def _is_real_dir(path: Path) -> bool:
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
 def write_text_lf(path: Path, data: str) -> None:
     """:func:`apm_cli.utils.atomic_io.write_text_lf` through the seam."""
-    record_before_write(path, expected=_text_hash(data, lf=True))
+    record_before_write(path, expected=_text_hash(data, lf=True), size=_text_size(data, lf=True))
     atomic_io.write_text_lf(path, data)
     record_after_write(path)
 
@@ -152,9 +205,17 @@ def write_text_lf(path: Path, data: str) -> None:
 def atomic_write_text(path: Path, data: str, **kwargs: Any) -> None:
     """:func:`apm_cli.utils.atomic_io.atomic_write_text` through the seam."""
     lf = kwargs.get("normalize_line_endings", True)
-    record_before_write(path, expected=_text_hash(data, lf=lf))
+    # A -g write through a user's link changes the target's bytes: journal them too.
+    follow = atomic_io.publish_target(Path(path), walk=False) != Path(path)
+    record_before_write(
+        path,
+        follow=follow,
+        expected=_text_hash(data, lf=lf),
+        size=_text_size(data, lf=lf),
+        walked_at_publish=True,
+    )
     atomic_io.atomic_write_text(path, data, **kwargs)
-    record_after_write(path)
+    record_after_write(path, follow=follow)
 
 
 def write_text(
@@ -175,9 +236,16 @@ def write_json_config(path: Path, data: Any, **kwargs: Any) -> bool:
     text = json_config_text(
         path, data, default_trailing_newline=kwargs.get("default_trailing_newline", True)
     )
-    record_before_write(path, expected=_text_hash(text))
+    follow = atomic_io.publish_target(Path(path), walk=False) != Path(path)
+    record_before_write(
+        path,
+        follow=follow,
+        expected=_text_hash(text),
+        size=_text_size(text, lf=False),
+        walked_at_publish=True,
+    )
     written = _write(path, data, **kwargs)
-    record_after_write(path)
+    record_after_write(path, follow=follow)
     return written
 
 
@@ -188,16 +256,80 @@ def open_for_write(path: Path, mode: str = "w", **kwargs: Any) -> IO[Any]:
 
 
 def copy2(source: Path, destination: Path) -> Path:
-    """``shutil.copy2`` through the seam, replacing the destination atomically (#4691)."""
-    record_before_write(destination, follow=True, expected=_file_hash(source))
+    """``shutil.copy2`` through the seam, replacing the destination atomically (#4691).
+
+    A member of a sealed image (#5838) is copied only from its verified bytes.
+    """
+    from apm_cli.utils.sealed_files import member_digest, sealed
+
+    digest = member_digest(source)
+    if digest is not None:
+        synthesized = sealed(source)
+        if synthesized is not None:  # a verified synthesized file: its sealed bytes
+            return _copy2_bytes(source, destination, synthesized)
+        return _copy2_verified(source, destination, digest)
+    record_before_write(
+        destination,
+        follow=True,
+        expected=_file_hash(source),
+        size=_file_size(source),
+        walked_at_publish=True,
+    )
     copied = atomic_io.atomic_copy(source, destination, metadata=True)
+    record_after_write(destination, follow=True)
+    return copied
+
+
+def _copy2_verified(source: Path, destination: Path, digest: str) -> Path:
+    """``copy2`` of a sealed image member: deploy only the bytes that were verified (#5838).
+
+    The member is read once; those bytes are hashed against *digest* and are
+    the bytes written, so a swap after verification is either refused here or
+    never read. The destination is never hashed. Raises
+    :class:`~apm_cli.utils.sealed_files.SealedImageChangedError` on a mismatch,
+    before anything is written.
+    """
+    import hashlib
+
+    from apm_cli.core.remediation import SEALED_IMAGE_CHANGED
+    from apm_cli.utils.sealed_files import SealedImageChangedError, sealed_owner
+
+    owner = sealed_owner(source)
+
+    data = Path(source).read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise SealedImageChangedError(
+            f"The cached copy of {owner} changed while it was being installed; "
+            f"nothing was recorded. {SEALED_IMAGE_CHANGED.sentence()}"
+        )
+    return _copy2_bytes(source, destination, data)
+
+
+def _copy2_bytes(source: Path, destination: Path, data: bytes) -> Path:
+    """``copy2`` that writes *data* (*source*'s verified content) with *source*'s metadata."""
+    from apm_cli.utils.content_hash import exact_hash_of_bytes
+
+    record_before_write(
+        destination,
+        follow=True,
+        expected=exact_hash_of_bytes(data),
+        size=len(data),
+        walked_at_publish=True,
+    )
+    copied = atomic_io.atomic_copy(source, destination, metadata=True, data=data)
     record_after_write(destination, follow=True)
     return copied
 
 
 def copyfile(source: Path, destination: Path) -> Path:
     """``shutil.copyfile`` through the seam, replacing the destination atomically (#4691)."""
-    record_before_write(destination, follow=True, expected=_file_hash(source))
+    record_before_write(
+        destination,
+        follow=True,
+        expected=_file_hash(source),
+        size=_file_size(source),
+        walked_at_publish=True,
+    )
     copied = atomic_io.atomic_copy(source, destination, metadata=False)
     record_after_write(destination, follow=True)
     return copied
@@ -207,6 +339,8 @@ def rename(source: Path, destination: Path) -> None:
     """``os.rename`` through the seam: both paths change."""
     record_before_write(source, expected=_ABSENT)
     record_before_write(destination, expected=_file_hash(source))
+    release_held(source)
+    release_held(destination)
     os.rename(source, destination)
     record_after_write(source)
     record_after_write(destination)
@@ -219,23 +353,87 @@ def chmod(path: Path, mode: int) -> None:
     record_after_write(path)
 
 
+_PINNED: contextvars.ContextVar[Any] = contextvars.ContextVar("write_seam_pinned", default=None)
+
+
+@contextmanager
+def pinned_deletes(root: Path | None = None) -> Iterator[None]:
+    """Deletes in this block run relative to directories pinned once (R-198u).
+
+    On posix, :func:`unlink` and :func:`rmdir` reach each parent by one
+    no-follow descent (:class:`~apm_cli.utils.path_security.PinnedDirs`) and
+    delete relative to its held descriptor: under ``-g`` instead of re-walking
+    HOME to the path per delete, at project scope below *root* (the deploy
+    root). Windows (no dir_fd) keeps the path operations. Every descriptor
+    closes on exit, exceptions included.
+    """
+    from apm_cli.utils.path_security import (
+        PinnedDirs,
+        pinned_deletes_supported,
+    )
+
+    if _PINNED.get() is not None or not pinned_deletes_supported():
+        yield
+        return
+    # Decided per delete, not here: the -g link roots may be entered later.
+    pins = PinnedDirs(root)
+    token = _PINNED.set(pins)
+    try:
+        yield
+    finally:
+        _PINNED.reset(token)
+        pins.close()
+
+
+def pinning_deletes(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Run *fn* (second argument or ``project_root``: the deploy root) inside :func:`pinned_deletes`."""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        root = kwargs.get("project_root", args[1] if len(args) > 1 else None)
+        with pinned_deletes(root if isinstance(root, Path) else None):
+            return fn(*args, **kwargs)
+
+    return wrapped
+
+
+def _pinned_parent(path: Path) -> tuple[int, str] | None:
+    pins = _PINNED.get()
+    return None if pins is None else pins.parent_fd(path)
+
+
 def unlink(path: Path, *, missing_ok: bool = False) -> None:
     """``Path.unlink`` through the seam."""
-    record_before_write(path, expected=_ABSENT)
-    path.unlink(missing_ok=missing_ok)
+    pinned = _pinned_parent(path)
+    record_before_write(path, expected=_ABSENT, walked_at_publish=pinned is not None)
+    if pinned is None:
+        path.unlink(missing_ok=missing_ok)
+    else:
+        try:
+            os.unlink(pinned[1], dir_fd=pinned[0])
+        except FileNotFoundError:
+            if not missing_ok:
+                raise
     record_after_write(path)
 
 
 def rmdir(path: Path) -> None:
     """``Path.rmdir`` through the seam."""
-    record_before_write(path, expected=_ABSENT)
-    path.rmdir()
+    pinned = _pinned_parent(path)
+    record_before_write(path, expected=_ABSENT, walked_at_publish=pinned is not None)
+    release_held(path)
+    if pinned is None:
+        path.rmdir()
+    else:
+        os.rmdir(pinned[1], dir_fd=pinned[0])
     record_after_write(path)
 
 
 def rmtree(path: Path, **kwargs: Any) -> None:
     """``shutil.rmtree`` through the seam."""
     record_before_write(path, expected=_ABSENT)
+    release_held(path)
     shutil.rmtree(path, **kwargs)
     record_after_write(path)
 
@@ -244,6 +442,19 @@ def _text_hash(data: str, **kwargs: Any) -> str:
     from apm_cli.utils.content_hash import text_write_hash
 
     return text_write_hash(data, **kwargs)
+
+
+def _text_size(data: str, *, lf: bool) -> int:
+    from apm_cli.utils.content_hash import text_write_size
+
+    return text_write_size(data, lf=lf)
+
+
+def _file_size(source: Path) -> int | None:
+    try:
+        return os.stat(source).st_size if os.path.isfile(source) else None
+    except OSError:
+        return None
 
 
 def _file_hash(source: Path) -> str:

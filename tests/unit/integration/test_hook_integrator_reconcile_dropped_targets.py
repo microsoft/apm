@@ -26,6 +26,7 @@ test_hook_target_contraction_reconciliation.py``.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -40,6 +41,20 @@ def _write_json(path: Path, data: dict) -> None:
     path.write_text(json.dumps(data), encoding="utf-8")
 
 
+def _apm_creates_json(path: Path, data: dict) -> None:
+    """APM created *path*: only a creation record lets cleanup delete it (#4962)."""
+    from apm_cli.integration.config_file_provenance import recorded_config_write
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with recorded_config_write(path, manifest_root=path.parent):
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+
+@pytest.fixture(autouse=True)
+def _isolated_apm_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-home"))
+
+
 class TestReconcileDroppedTargetsNormalCleanup:
     def test_codex_native_and_sidecar_cleaned_together(self, tmp_path: Path) -> None:
         """The real-world shape for every current merge-hook target:
@@ -49,7 +64,7 @@ class TestReconcileDroppedTargetsNormalCleanup:
         ``_clean_apm_entries_from_json`` primitive to re-associate and strip
         it -- content-keyed re-injection, not raw event-name presence."""
         codex_dir = tmp_path / ".codex"
-        _write_json(
+        _apm_creates_json(
             codex_dir / "hooks.json",
             {
                 "hooks": {
@@ -240,7 +255,7 @@ class TestReconcileDroppedTargetsSidecarOnlyOrphan:
         sidecar.write_text("{not valid json", encoding="utf-8")
         before = sidecar.read_text(encoding="utf-8")
 
-        with caplog.at_level("WARNING"):
+        with caplog.at_level("DEBUG"):
             stats = HookIntegrator().reconcile_dropped_targets(tmp_path, ["codex"])
 
         assert stats == {"files_removed": 0, "errors": 1}
@@ -252,6 +267,10 @@ class TestReconcileDroppedTargetsSidecarOnlyOrphan:
             "malformed" in record.message.lower() or "unreadable" in record.message.lower()
             for record in caplog.records
         )
+        # I9: the console warning is the one line; the log never reaches lastResort.
+        assert not [
+            r for r in caplog.records if r.levelname == "WARNING" and "sidecar" in r.message
+        ]
 
 
 class TestReconcileDroppedTargetsMalformedNative:
@@ -264,7 +283,7 @@ class TestReconcileDroppedTargetsMalformedNative:
         sidecar = codex_dir / "apm-hooks.json"
         _write_json(sidecar, {"PreToolUse": [{"_apm_source": "pkg"}]})
 
-        with caplog.at_level("WARNING"):
+        with caplog.at_level("DEBUG"):
             stats = HookIntegrator().reconcile_dropped_targets(tmp_path, ["codex"])
 
         assert stats["errors"] == 1
@@ -273,6 +292,9 @@ class TestReconcileDroppedTargetsMalformedNative:
             "malformed" in record.message.lower() or "unreadable" in record.message.lower()
             for record in caplog.records
         )
+        # I9: the user is told once (the parse refusal or the console warning); the log
+        # record stays below WARNING so logging's lastResort never prints it a second time.
+        assert not [r for r in caplog.records if r.levelname == "WARNING" and "codex" in r.message]
 
     def test_native_marker_stripped_when_present_without_sidecar(self, tmp_path: Path) -> None:
         """Defense-in-depth: if a native file ever carries an inline
@@ -281,7 +303,7 @@ class TestReconcileDroppedTargetsMalformedNative:
         install, since every target defaults schema_strict=True), the
         shared _clean_apm_entries_from_json primitive still strips it."""
         native = tmp_path / ".codex" / "hooks.json"
-        _write_json(
+        _apm_creates_json(
             native,
             {
                 "hooks": {
@@ -300,3 +322,42 @@ class TestReconcileDroppedTargetsMalformedNative:
 
         assert stats == {"files_removed": 1, "errors": 0}
         assert not native.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize("owner", ["user", "foreign"])
+def test_a_g_dropped_config_behind_a_user_file_link_is_named_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, owner: str
+) -> None:
+    """I7: at -g the retirement never writes through a config link, so the removed
+    package's entry stays there; a user's link is named once with the entry-level step,
+    and nothing is written. Another user's link is refused where it is written instead."""
+    from apm_cli.integration._hook_dropped_targets import retire_removed_on_dropped_targets
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    home = tmp_path / "home"
+    claude = home / ".claude"
+    claude.mkdir(parents=True)
+    referent = home / "dotfiles" / "settings.json"
+    referent.parent.mkdir()
+    entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo b"}]}
+    referent.write_text(json.dumps({"hooks": {"PreToolUse": [entry]}}), encoding="utf-8")
+    (claude / "settings.json").symlink_to(referent)
+    _write_json(claude / "apm-hooks.json", {"PreToolUse": [{**entry, "_apm_source": "acme/b"}]})
+    monkeypatch.setenv("HOME", str(home))
+    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    if owner == "foreign":
+        monkeypatch.setenv("APM_TEST_FOREIGN_OWNED", str(claude / "settings.json"))
+    before = (referent.read_bytes(), os.readlink(claude / "settings.json"))
+    codex = KNOWN_TARGETS["codex"].for_scope(user_scope=True)
+
+    result = retire_removed_on_dropped_targets(
+        {}, home, None, [codex], user_scope=True, markers=frozenset({"acme/b"})
+    )
+
+    named = [line for line in result.get("kept_notices", []) if ".claude/settings.json" in line]
+    assert len(named) == (1 if owner == "user" else 0), result
+    if named:
+        assert "Remove the entries of acme/b in .claude/settings.json yourself" in named[0]
+    assert (referent.read_bytes(), os.readlink(claude / "settings.json")) == before

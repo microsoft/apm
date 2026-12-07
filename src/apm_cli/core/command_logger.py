@@ -59,6 +59,17 @@ def _strip_source_prefix(source: str) -> str:
     return source.removeprefix("org:").removeprefix("url:")
 
 
+def format_policy_age(age_seconds: int) -> str:
+    """A cached policy's age as the policy line prints it (``42s``, ``5m``, ``3h``).
+
+    The verified-state record renders the same token at replay (install/verdict_record.py).
+    """
+    if age_seconds < 60:
+        return f"{age_seconds}s"
+    minutes = age_seconds // 60
+    return f"{minutes}m" if minutes < 60 else f"{minutes // 60}h"
+
+
 @dataclass
 class _ValidationOutcome:
     """Result of package validation before install."""
@@ -222,14 +233,6 @@ class CommandLogger:
         for path in paths:
             _rich_info(f"  - {path}", soft_wrap=True)
         return len(paths)
-
-    def cleanup_skipped_user_edit(self, rel_path: str, dep_key: str):
-        """Explain that a user-edited managed file was retained."""
-        _rich_warning(
-            f"Retained user-edited file {rel_path} from {_dependency_label(dep_key)}; "
-            "resolve it and retry.",
-            symbol="warning",
-        )
 
     def tree_item(self, message: str):
         """Log a tree sub-item (└─ line) under a package block.
@@ -833,19 +836,6 @@ class InstallLogger(CommandLogger):
         """Total files removed by stale + orphan cleanup during this install."""
         return self._stale_cleaned_total
 
-    def cleanup_skipped_user_edit(self, rel_path: str, dep_key: str):
-        """Log a stale-file deletion that was skipped because the user
-        edited the file after APM deployed it.
-
-        Yellow inline at default verbosity -- the user needs to know APM
-        kept the file and a manual decision is pending.
-        """
-        _rich_warning(
-            f"  Kept user-edited file {rel_path} (from {_dependency_label(dep_key)}); "
-            "delete manually if no longer needed",
-            symbol="warning",
-        )
-
     # --- Policy phase ---
 
     def policy_resolved(
@@ -879,13 +869,7 @@ class InstallLogger(CommandLogger):
         if cached:
             cache_detail = "cached"
             if age_seconds is not None:
-                if age_seconds < 60:
-                    cache_detail += f", fetched {age_seconds}s ago"
-                else:
-                    minutes = age_seconds // 60
-                    unit = "m" if minutes < 60 else "h"
-                    value = minutes if minutes < 60 else minutes // 60
-                    cache_detail += f", fetched {value}{unit} ago"
+                cache_detail += f", fetched {format_policy_age(age_seconds)} ago"
             parts.append(f"({cache_detail})")
         parts.append(f"-- enforcement={enforcement}")
 

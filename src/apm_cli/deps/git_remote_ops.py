@@ -10,6 +10,37 @@ from collections.abc import Iterable
 
 from ..models.apm_package import GitReferenceType, RemoteRef
 
+_DUMB_HTTP_REFUSAL = "is this a git repository?"
+
+
+def is_not_git_endpoint_error(text: str) -> bool:
+    """Whether a git failure says the server's ``info/refs`` was no ref listing (#5620)."""
+    return _DUMB_HTTP_REFUSAL in (text or "")
+
+
+def not_git_endpoint_message(
+    dependency: str, host: str, repo_url: str, *, empty_clone: bool = False
+) -> str:
+    """The named error for a Git host that answered without a ref listing (#5620).
+
+    An *empty_clone* may also be a repository without commits, so it says so.
+    """
+    if empty_clone:
+        what = (
+            f"{host} returned no commits for {repo_url} (empty repository or not a Git "
+            "endpoint): the repository is empty, or the server did not answer as a Git "
+            "smart-HTTP endpoint (for example an HTML login or proxy page)"
+        )
+    else:
+        what = (
+            f"{host} returned no Git refs for {repo_url}; the server did not answer as a "
+            "Git smart-HTTP endpoint (for example an HTML login or proxy page)"
+        )
+    return (
+        f"Could not resolve {dependency}: {what}. Check the repository URL and any "
+        f"proxy in front of {host}."
+    )
+
 
 class RemoteRefParseError(RuntimeError):
     """Raised when git ls-remote output cannot be safely interpreted."""
@@ -131,6 +162,101 @@ def tag_commit_shas(
             # Only store if we haven't seen the deref line yet.
             commits.setdefault(refname, sha)
     return commits, frozenset(annotated)
+
+
+_BRANCH_OR_TAG = ("refs/heads/", "refs/tags/")
+
+
+def refuse_non_branch_ref(ref: str, where: str) -> None:
+    """Refuse a fully spelled ref outside ``refs/heads/`` and ``refs/tags/``.
+
+    Raises:
+        RuntimeError: *ref* names another namespace (for example a review ref).
+    """
+    if ref.startswith("refs/") and not ref.startswith(_BRANCH_OR_TAG):
+        raise RuntimeError(
+            f"Ref '{ref}' for {where} is not a branch or tag. "
+            "Use a branch, a tag, or a commit SHA reachable from one."
+        )
+
+
+ABBREVIATED_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,39}$")
+
+
+def exact_branch_or_tag_sha(records: Iterable[tuple[str, str]], ref: str, where: str) -> str:
+    """Return the commit *ref* names among ``git ls-remote`` ``(sha, refname)`` records.
+
+    *ref* resolves only to ``refs/heads/<ref>`` or ``refs/tags/<ref>`` (or to
+    itself when spelled in full under one of them); an annotated tag resolves
+    to its commit. There is no tail match and no fallback to another record.
+
+    Raises:
+        RuntimeError: *ref* is no branch or tag of the origin, or a short
+            name is both a branch and a tag.
+    """
+    records = list(records)
+    known = {name: sha for sha, name in records if name.startswith("refs/heads/")}
+    known.update(tag_commit_shas(records)[0])
+    wanted = (
+        (ref,) if ref.startswith(_BRANCH_OR_TAG) else tuple(f"{p}{ref}" for p in _BRANCH_OR_TAG)
+    )
+    matches = {name: known[name] for name in wanted if name in known}
+    if len(matches) > 1:
+        both = " and ".join(sorted(matches))
+        raise RuntimeError(
+            f"Ref '{ref}' for {where} is ambiguous: it names both {both}. "
+            "Spell it in full as refs/heads/<name> or refs/tags/<name>."
+        )
+    if not matches:
+        if ABBREVIATED_SHA_RE.match(ref):
+            raise RuntimeError(
+                f"Could not resolve ref '{ref}' for {where}: this host cannot expand an "
+                "abbreviated commit SHA. Use the full 40-character SHA, or a branch or tag."
+            )
+        raise RuntimeError(
+            f"Could not resolve ref '{ref}' for {where}: it is not a branch or tag "
+            "of the origin. Use a branch, a tag, or a commit SHA reachable from one."
+        )
+    return next(iter(matches.values()))
+
+
+_FULL_COMMIT_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+# ``git ls-remote --symref <url> HEAD_LISTING_PATTERNS``: branches, tags and HEAD.
+HEAD_LISTING_PATTERNS = ("HEAD", "refs/heads/*", "refs/tags/*")
+
+
+class RefListing(list):
+    """Branch and tag refs of one listing, plus the default branch tip it named."""
+
+    def __init__(self, refs: Iterable[RemoteRef], default_branch_commit: str | None) -> None:
+        super().__init__(refs)
+        self.default_branch_commit = default_branch_commit
+
+
+def default_branch_commit(output: str) -> str | None:
+    """The tip of the branch ``HEAD`` names in ``git ls-remote --symref`` output.
+
+    ``None`` when ``HEAD`` is not a symref to a listed branch at the commit
+    ``HEAD`` itself is listed at (an empty or detached origin).
+    """
+    target = head = None
+    tips: dict[str, str] = {}
+    for line in output.splitlines():
+        left, sep, name = line.partition("\t")
+        if not sep:
+            continue
+        left, name = left.strip(), name.strip()
+        if name == "HEAD" and left.startswith("ref: "):
+            target = left[len("ref: ") :].strip()
+        elif name == "HEAD":
+            head = left.lower()
+        elif name.startswith("refs/heads/"):
+            tips[name] = left.lower()
+    if not target or not target.startswith("refs/heads/") or not head:
+        return None
+    if tips.get(target) != head or not _FULL_COMMIT_RE.match(head):
+        return None
+    return head
 
 
 def parse_ls_remote_output(output: str) -> list[RemoteRef]:

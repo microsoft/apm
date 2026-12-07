@@ -344,7 +344,7 @@ def check_bundle_user_scope_root(provider: FactsProvider) -> tuple[Violation, ..
                 )
     facts, failures = _facts_for(provider, _INSTALL_COMMAND, GUARD_BUNDLE_USER_SCOPE_ROOT)
     findings.extend(failures)
-    if not failures and not _present(facts, "user_scope=global_,"):
+    if not failures and not _allow_map_reads_user_scope(_lines(facts)):
         findings.append(
             _summary(
                 GUARD_BUNDLE_USER_SCOPE_ROOT,
@@ -355,11 +355,25 @@ def check_bundle_user_scope_root(provider: FactsProvider) -> tuple[Violation, ..
     return tuple(findings)
 
 
+def _allow_map_reads_user_scope(lines: list[str]) -> bool:
+    """Whether the bundle allow-map call itself passes ``user_scope=global_`` (R126).
+
+    Other calls in the bundle branch pass the same keyword, so the guard reads the
+    arguments of the ``_effective_bundle_allow_map(`` call, not any line.
+    """
+    for index, line in enumerate(lines):
+        if "_effective_bundle_allow_map(" in line:
+            return any("user_scope=global_," in arg for arg in lines[index + 1 : index + 4])
+    return False
+
+
 _BUNDLE_HOOK_TRUST_REQUIRED: dict[str, tuple[str, ...]] = {
     _HOOK_OWNERSHIP: (
         "def local_bundle_hook_source_marker(bundle_id: str, approval_key: str | None = None)",
         "def parse_local_bundle_hook_source(",
         "def write_per_file_bundle_record(",
+        # The bundle record's sidecar write keeps the config file records current (#5039).
+        "write_hook_sidecar(sidecar_path, data, project_root, user_scope)",
     ),
     _HOOK_INTEGRATOR: (
         "local_bundle_hook_source_marker(bundle_id, package_info.local_bundle_approval)",
@@ -371,9 +385,11 @@ _BUNDLE_HOOK_TRUST_REQUIRED: dict[str, tuple[str, ...]] = {
         "parse_local_bundle_hook_source(",
         "package_type_approved(allow_map, (key,), EXEC_TYPE_HOOKS)",
         "if None in keys:",
-        "HookIntegrator().retire_local_bundle_hooks(slug, project_root, hook_targets)",
+        # A refused Claude event may be kept out of the retire (#5584): the call stays here.
+        "HookIntegrator().retire_local_bundle_hooks(",
+        "slug, project_root, hook_targets, current, keep",
         "hook_scripts_parent(target.name, target.root_dir)",
-        "kept, unwritten = _retire_per_file(project_root, targets, item)",
+        "kept, unwritten = _retire_per_file(project_root, targets, item, retained | unmoved)",
         "_drop_lock_rows(lock_dir, rows)",
         "            retired = retire_bundle_hooks(",
         # The scope re-check retires bundle canvas through the same pass.
@@ -390,14 +406,20 @@ _BUNDLE_HOOK_TRUST_REQUIRED: dict[str, tuple[str, ...]] = {
         "path = contained_bundle_path(root, value, prefixes)",
     ),
     "src/apm_cli/install/services.py": (
-        "record_bundle_canvas(project_root, targets, str(slug), approval_key, deployed_files)",
+        # Recording the canvas is an install write at the install's scope (#5042).
+        "        record_bundle_canvas(",
+        "project_root, targets, str(slug), approval_key, deployed_files, user_scope=user_scope",
     ),
     _INSTALL_COMMAND: ("reconcile_scope_bundle_hooks(",),
     "src/apm_cli/commands/update.py": ("reconcile_scope_bundle_hooks(",),
     "src/apm_cli/commands/prune.py": ("reconcile_scope_bundle_hooks(",),
     _CI_CHECKS: (
-        "unadmitted_bundle_hooks(deployment_root, targets, allow_provider, bundle_paths)",
-        "unadmitted_bundle_canvas(deployment_root, targets, allow_provider, bundle_paths)",
+        # One read of every hook config, sidecar and bundle record serves both checks (#5211).
+        "states = read_bundle_hook_states(deployment_root, targets)",
+        "problems = bundle_hook_ownership(deployment_root, targets, bundle_paths, states)",
+        "unadmitted = unadmitted_bundle_hooks(",
+        "canvas = unadmitted_bundle_canvas(",
+        "deployment_root, targets, allow_provider, bundle_paths, states.read",
     ),
     "src/apm_cli/install/local_bundle_hooks.py": (
         "package_info.local_bundle_approval = approval_key",
@@ -405,7 +427,13 @@ _BUNDLE_HOOK_TRUST_REQUIRED: dict[str, tuple[str, ...]] = {
     ),
 }
 # The approval record is read and written only in hook_ownership.py.
-_MARKER_TOKENS = ('"local-bundle::', "LOCAL_BUNDLE_HOOK_SOURCE_PREFIX")
+_MARKER_TOKENS = (
+    '"local-bundle::',
+    "LOCAL_BUNDLE_HOOK_SOURCE_PREFIX",
+    # The bundle Markdown hook record (#5254): its key and file are written only there.
+    '"local-bundle-markdown-hooks"',
+    '"apm-bundle-markdown-hooks.json"',
+)
 
 
 def check_local_bundle_hook_trust(provider: FactsProvider) -> tuple[Violation, ...]:

@@ -26,7 +26,11 @@ from apm_cli.install.primitive_classification import (
 )
 from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator, IntegrationResult
-from apm_cli.integration.opencode_frontmatter import validate_opencode_frontmatter
+from apm_cli.integration.claude_frontmatter import check_claude_tools, claude_tools_messages
+from apm_cli.integration.opencode_frontmatter import (
+    validate_opencode_frontmatter,
+    with_plugin_agent_mode,
+)
 from apm_cli.integration.write_seam import write_text_lf
 from apm_cli.primitives.models import resolve_user_invocable
 from apm_cli.utils.diagnostics import printable_ascii_text
@@ -37,7 +41,8 @@ from apm_cli.utils.yaml_io import load_yaml_str, yaml_to_str
 if TYPE_CHECKING:
     from apm_cli.integration.cleanup import DeploymentEvidence
     from apm_cli.integration.skill_adoption import ResolveLinks
-    from apm_cli.integration.targets import TargetProfile
+    from apm_cli.integration.targets import PrimitiveMapping, TargetProfile
+    from apm_cli.models.apm_package import PackageInfo
     from apm_cli.utils.diagnostics import DiagnosticCollector
 
 # Kiro agent ``tools`` vocabulary (IDE 1.0 / CLI V3).
@@ -127,6 +132,16 @@ def _derived_codex_description(name: object, body: str) -> object:
     first = next((line.strip() for line in body.splitlines() if line.strip()), "")
     heading = first.lstrip("#").strip() if first.startswith("#") else ""
     return heading or name
+
+
+def _needs_plugin_agent_mode(mapping: PrimitiveMapping, package_info: PackageInfo) -> bool:
+    """Whether an OpenCode agent comes from a normalized Claude-style plugin (#5845)."""
+    from apm_cli.models.validation import PackageType
+
+    return (
+        mapping.format_id == "opencode_agent"
+        and getattr(package_info, "package_type", None) is PackageType.MARKETPLACE_PLUGIN
+    )
 
 
 class AgentIntegrator(BaseIntegrator):
@@ -251,6 +266,8 @@ class AgentIntegrator(BaseIntegrator):
         diagnostics=None,
         scope=None,
         source_plan=None,
+        skill_pairing=None,
+        skill_targets=None,
     ) -> IntegrationResult:
         """Integrate agents from a package for a single *target*.
 
@@ -265,7 +282,6 @@ class AgentIntegrator(BaseIntegrator):
         if not target.auto_create and not (project_root / target.root_dir).is_dir():
             return IntegrationResult(0, 0, 0, [])
 
-        self.init_link_resolver(package_info, project_root)
         agent_files = self.find_agent_files(
             package_info.install_path,
             source_plan,
@@ -274,6 +290,10 @@ class AgentIntegrator(BaseIntegrator):
         )
         if not agent_files:
             return IntegrationResult(0, 0, 0, [])
+        # Only a primitive with files to deploy renders links (#5838).
+        self.init_target_link_resolver(
+            package_info, project_root, target, source_plan, skill_pairing, skill_targets
+        )
 
         agents_dir = self._agents_dir(target, mapping, project_root)
         # Lazy mkdir: only create the dir when we actually need to write.
@@ -340,7 +360,11 @@ class AgentIntegrator(BaseIntegrator):
                         resolve_links=self.resolve_links,
                     )
                 else:
-                    rendered, links_resolved = self._render_copy_agent(source_file, target_path)
+                    rendered, links_resolved = self._render_copy_agent(
+                        source_file,
+                        target_path,
+                        plugin_mode=_needs_plugin_agent_mode(mapping, package_info),
+                    )
 
             outcome = self._deploy_rendered_agent(
                 target_path,
@@ -360,6 +384,8 @@ class AgentIntegrator(BaseIntegrator):
                 continue
             if mapping.format_id == "opencode_agent":
                 self._warn_opencode_frontmatter(source_file, diagnostics, package_info.package.name)
+            if mapping.format_id == "claude_agent":
+                self._warn_claude_frontmatter(source_file, diagnostics, package_info.package.name)
             total_links_resolved += links_resolved
             files_integrated += 1
 
@@ -421,8 +447,13 @@ class AgentIntegrator(BaseIntegrator):
             KNOWN_TARGETS["copilot"],
         )
 
-    def _render_copy_agent(self, source: Path, target: Path) -> tuple[str, int]:
+    def _render_copy_agent(
+        self, source: Path, target: Path, *, plugin_mode: bool = False
+    ) -> tuple[str, int]:
         """Render a verbatim-copy agent: the source text with context links resolved.
+
+        With *plugin_mode* (an OpenCode agent from a Claude-style plugin), an
+        agent that declares no ``mode`` gets ``mode: all`` (#5845).
 
         Returns:
             tuple[str, int]: Rendered text and number of links resolved.
@@ -430,6 +461,8 @@ class AgentIntegrator(BaseIntegrator):
         if source.is_symlink():
             raise ValueError(f"Refusing to read symlink source: {source}")
         content = source.read_text(encoding="utf-8")
+        if plugin_mode:
+            content = with_plugin_agent_mode(content)
         return self.resolve_links(content, source, target)
 
     def copy_agent(self, source: Path, target: Path) -> int:
@@ -527,6 +560,49 @@ class AgentIntegrator(BaseIntegrator):
             diagnostics.warn(
                 message=message,
                 package=printable_ascii_text(package_name),
+            )
+
+    @staticmethod
+    def _warn_claude_frontmatter(
+        source: Path,
+        diagnostics: DiagnosticCollector | None,
+        package_name: str,
+    ) -> None:
+        """Emit the req-tg-006 diagnostic for a Claude agent's ``tools`` allowlist.
+
+        The file is copied verbatim; Claude Code resolves ``tools`` against
+        its own names, so entries written for another harness match nothing
+        and the agent ends up with narrower (possibly zero) tool access
+        (issue #5356). Names-only: the message names the agent, the field and
+        the unresolvable entries (bounded), never other frontmatter values.
+        """
+        if diagnostics is None or source.is_symlink():
+            return
+        try:
+            content = source.read_text(encoding="utf-8")
+        except OSError:
+            return
+        fm_match = AgentIntegrator._FRONTMATTER_RE.match(content)
+        if not fm_match:
+            return
+        try:
+            fm = load_yaml_str(fm_match.group(1)) or {}
+        except yaml.YAMLError:
+            return
+        if not isinstance(fm, dict):
+            return
+        check = check_claude_tools(fm)
+        rendered = claude_tools_messages(check, printable_ascii_text(source.name))
+        if rendered is None:
+            return
+        message, detail = rendered
+        if check.malformed:
+            diagnostics.warn(
+                message=message, package=printable_ascii_text(package_name), detail=detail
+            )
+        else:
+            diagnostics.lossy_agent_compilation(
+                message=message, package=printable_ascii_text(package_name), detail=detail
             )
 
     # ------------------------------------------------------------------
@@ -1153,20 +1229,22 @@ class AgentIntegrator(BaseIntegrator):
                         )
                     continue
                 claude_rendered, _ = self._render_copy_agent(source_file, claude_path)
-                if (
-                    self._deploy_rendered_agent(
-                        claude_path,
-                        source_file,
-                        portable_relpath(claude_path, project_root),
-                        claude_rendered,
-                        managed_files=managed_files,
-                        force=force,
-                        diagnostics=diagnostics,
-                        target_paths=target_paths,
-                    )
-                    == _ADOPTED
-                ):
+                claude_outcome = self._deploy_rendered_agent(
+                    claude_path,
+                    source_file,
+                    portable_relpath(claude_path, project_root),
+                    claude_rendered,
+                    managed_files=managed_files,
+                    force=force,
+                    diagnostics=diagnostics,
+                    target_paths=target_paths,
+                )
+                if claude_outcome == _ADOPTED:
                     files_adopted += 1
+                elif claude_outcome != _SKIPPED:
+                    self._warn_claude_frontmatter(
+                        source_file, diagnostics, package_info.package.name
+                    )
 
             if cursor_agents_dir:
                 cursor_target = KNOWN_TARGETS["cursor"]

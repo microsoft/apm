@@ -165,15 +165,18 @@ def _reject_metadata_collisions(bundle_dir: Path) -> None:
 
 
 def _read_bundle_lockfile(bundle_dir: Path) -> dict[str, Any] | None:
-    """Parse ``apm.lock.yaml`` at *bundle_dir*; return ``None`` if missing.
+    """Parse ``apm.lock.yaml`` at *bundle_dir*; return ``None`` if missing or malformed.
 
-    Warns (never refuses) when a newer APM than this one wrote it.
+    Warns (never refuses) when a newer APM than this one wrote it; refuses a
+    lockfile that is not a regular file (:class:`LockfileNotRegularError`).
     """
+    from ..deps.lockfile_regular import LockfileNotRegularError, read_lockfile_text
+
     lf_path = bundle_dir / "apm.lock.yaml"
-    if not lf_path.is_file():
-        return None
     try:
-        data = load_yaml_str(lf_path.read_text(encoding="utf-8"))
+        data = load_yaml_str(read_lockfile_text(lf_path))
+    except LockfileNotRegularError:
+        raise  # a FIFO, socket or directory is refused by name, never read as absent (#5666)
     except (yaml.YAMLError, OSError):
         return None
     if not isinstance(data, dict):
@@ -181,8 +184,8 @@ def _read_bundle_lockfile(bundle_dir: Path) -> dict[str, Any] | None:
     from ..deps.lockfile import recorded_generator, require_supported_lockfile_version
     from ..deps.lockfile_generator import warn_if_newer
 
-    data["lockfile_version"] = require_supported_lockfile_version(data)
-    warn_if_newer(lf_path, recorded_generator(data), bundle=True)
+    version = data["lockfile_version"] = require_supported_lockfile_version(data)
+    warn_if_newer(lf_path, recorded_generator(data), lockfile_version=version, bundle=True)
     return data
 
 
@@ -571,3 +574,9 @@ def bundle_declares_mcp(bundle_info: LocalBundleInfo) -> bool:
     return any(
         path.is_file() and path.name.lower() in names for path in bundle_info.source_dir.iterdir()
     )
+
+
+def clean_up_on_exit(ctx, info: LocalBundleInfo) -> None:
+    """Remove *info*'s extraction directory when the command exits, refused or not."""
+    if info.temp_dir is not None:
+        ctx.call_on_close(lambda: shutil.rmtree(info.temp_dir, ignore_errors=True))

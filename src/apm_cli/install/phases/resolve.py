@@ -30,9 +30,11 @@ from apm_cli.install.source_helpers import (
     with_preserved_install_hint,
 )
 from apm_cli.install.transaction import resolution_for_context
+from apm_cli.marketplace.subdir_migration import note_stale_roots
 from apm_cli.models.apm_package import GitReferenceType, ResolvedReference
 from apm_cli.models.dependency import materialization as _materialization
 from apm_cli.models.dependency.replacement import project_manifest_dependencies
+from apm_cli.utils import console
 from apm_cli.utils.short_sha import format_short_sha
 
 if TYPE_CHECKING:
@@ -167,6 +169,7 @@ def _activate_validated_candidate(
 ) -> Path:
     """Publish one accepted candidate, then expose its download metadata."""
     from apm_cli.utils.content_hash import compute_package_hash
+    from apm_cli.utils.realpath import resolve_path
 
     content_hash = compute_package_hash(candidate_path, framed=True)
     live_path = staging_session.publish_replacement(candidate_path)
@@ -177,7 +180,7 @@ def _activate_validated_candidate(
         dep_key, resolved_sha = pending
         callback_downloaded[dep_key] = resolved_sha
         if callback_content_hashes is not None:
-            callback_content_hashes[dep_key] = (live_path.resolve(), content_hash)
+            callback_content_hashes[dep_key] = (resolve_path(live_path), content_hash)
     if tui is not None:
         tui.task_completed(dep_key)
     return live_path
@@ -327,11 +330,16 @@ def _fail_on_resolution_errors(ctx: InstallContext, dependency_graph, failures=(
         return
     for _display, failure in failures if ctx.logger else ():
         ctx.logger.verbose_detail(f"  {failure}")
-    for error in dependency_graph.resolution_errors:
+    from apm_cli.install.errors import DependencyResolutionError
+
+    errors = list(dependency_graph.resolution_errors)
+    unprinted = []
+    for error in errors:
         if ctx.logger and not error.startswith("Marketplace package materialization failed:"):
             ctx.logger.error(error)
-    joined_errors = "; ".join(dependency_graph.resolution_errors)
-    raise RuntimeError(f"Dependency resolution failed: {joined_errors}")
+        else:
+            unprinted.append(error)
+    raise DependencyResolutionError(errors, unprinted=unprinted)
 
 
 def _judge_resolution(ctx: InstallContext, graph, failures, depth_policy, resolver) -> None:
@@ -367,7 +375,8 @@ def _build_dependency_graph(ctx: InstallContext, resolver):
     ctx.dependency_graph = dependency_graph
     _attach_resolver_marketplace_provenance(ctx, resolver)
     for warning in dependency_graph.dependency_tree.resolution_warnings if ctx.logger else ():
-        ctx.logger.warning(warning)
+        if warning not in console.EMITTED:  # named-install validation may have shown it
+            ctx.logger.warning(warning)
     return dependency_graph
 
 
@@ -387,8 +396,9 @@ def _resolve_dependencies(
         _guard_transitive_insecure_dependencies,
         _warn_insecure_dependencies,
     )
+    from apm_cli.install.local_plugin_image import record_resolved_local_plugin as record_image
     from apm_cli.install.package_selection import selected_dependency_keys
-    from apm_cli.install.phases.local_content import copy_local_dependency
+    from apm_cli.install.phases.local_content import copy_local_dependency, keeps_local_image
 
     # 3b. Dedicated registry resolver (design §3.1, §8)
     # Built when:
@@ -453,9 +463,6 @@ def _resolve_dependencies(
         detect_ref_change,
         should_force_ref_recheck,
     )
-
-    verbose = ctx.verbose  # noqa: F841
-
     from apm_cli.install.phases.policy_gate import _prefetch_policy_refusal
 
     refuse_before_fetch = _prefetch_policy_refusal(ctx)
@@ -499,7 +506,7 @@ def _resolve_dependencies(
                     update_refs=update_refs,
                     package_path=install_path,
                     update_keys=update_keys,
-                ) or (dep_ref.is_local and staging_session.owns_path(install_path)):
+                ) or keeps_local_image(ctx, dep_ref, parent_pkg, install_path, staging_session):
                     return install_path
             replacement_path = staging_session.prepare_replacement(install_path)
             # Emit progress only after the cache fast path decides to fetch.
@@ -594,6 +601,7 @@ def _resolve_dependencies(
                 dep_key = dep_ref.get_unique_key()
                 with callback_lock:
                     if failure is None:
+                        record_image(ctx, dep_key, dep_ref, replacement_path, install_path)
                         pending_callback_downloads[replacement_path] = (dep_key, None)
                         return replacement_path
                     callback_failures.add(dep_key)  # the barrier stops (#3874)
@@ -944,6 +952,7 @@ def _record_partial_subtree_reconciliation(ctx: InstallContext) -> None:
         ctx.all_apm_deps,
         ctx.existing_lockfile,
         None if ctx.callback_failures else ctx.update_plan_complete_dep_keys,
+        retired=getattr(ctx, "retired_dep_keys", ()),  # roots `apm update` migrated
     )
     ctx.partial_dropped_dep_keys = dropped
     ctx.partial_rescued_dep_keys = rescued
@@ -951,9 +960,7 @@ def _record_partial_subtree_reconciliation(ctx: InstallContext) -> None:
 
 def _compute_intended_dep_keys(ctx: InstallContext) -> None:
     """Populate ``ctx.intended_dep_keys`` (manifest-intent set for orphan cleanup)."""
-    # ------------------------------------------------------------------
     # 8. Orphan detection: intended_dep_keys
-    # ------------------------------------------------------------------
     ctx.intended_dep_keys = builtins.set(d.get_unique_key() for d in ctx.deps_to_install)
 
 
@@ -964,6 +971,9 @@ def run(ctx: InstallContext) -> None:
     :class:`~apm_cli.install.context.InstallContext` is populated.
     """
     _load_lockfile(ctx)
+    from apm_cli.install.service import InstallService
+
+    note_stale_roots(ctx, frozen_disposition=InstallService.frozen_disposition(ctx))  # #5669
     if ctx.only_packages and ctx.existing_lockfile is not None:
         from apm_cli.install.plan import lockfile_satisfies_replacements
 

@@ -1,0 +1,17 @@
+# apm journey golden v1: J27 step 4
+$ apm uninstall acme/live-kit
+[exit 0]
+--- stdout
+[>] Uninstalling 1 package...
+[+] acme/live-kit - found in apm.yml
+[i] Removed acme/live-kit from apm_modules/
+[i] Cleaned 4 stale deployed paths for acme/live-kit:
+  - .agents/skills/live/
+  - .claude/rules/live.md
+  - .claude/skills/live/
+  - .github/instructions/live.instructions.md
+[i] Removed acme/live-kit from dependencies.apm in apm.yml
+[*] Updated apm.yml
+[i] Instructions removed for claude. Run 'apm compile' to update AGENTS.md / CLAUDE.md.
+[*] Uninstall complete: removed 1 package
+--- stderr

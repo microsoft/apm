@@ -43,6 +43,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from apm_cli.core.receipt_root import RecreatedRootError
 from apm_cli.utils.paths import portable_relpath
 
 _log = logging.getLogger(__name__)
@@ -62,6 +63,13 @@ def _ident(write: McpWrite) -> tuple[str, str, str]:
 
 class McpWriteEvidenceError(ValueError):
     """The MCP write evidence file is unreadable or bound to another installation."""
+
+
+class McpRecreatedRootError(McpWriteEvidenceError):
+    """This installation's evidence after its root was recreated, not proven by its entries.
+
+    It is never set aside as another installation's: the remedy names it (#5611).
+    """
 
 
 @dataclass(frozen=True)
@@ -151,15 +159,19 @@ def journal_mcp_writes(project_root: Path, *, user_scope: bool, logger: Any) -> 
         writes = _journal.get() or []
         _journal.reset(token)
         try:
-            store = McpWriteReceipts.open(project_root, user_scope=user_scope)
+            store = McpWriteReceipts.open_for_install(
+                project_root, user_scope=user_scope, logger=logger
+            )
             store.record(writes)
             store.forget_absent()
             store.save()
         except (OSError, ValueError) as exc:
-            if not writes:
-                _log.debug("MCP write evidence left unchanged", exc_info=True)
-            else:
+            if writes:
                 logger.warning(f"Could not record the MCP entries this install wrote: {exc}")
+            elif isinstance(exc, McpRecreatedRootError):
+                logger.warning(str(exc))  # never silent: the evidence stays unbound (#5649)
+            else:
+                _log.debug("MCP write evidence left unchanged", exc_info=True)
 
 
 class McpWriteReceipts:
@@ -175,6 +187,7 @@ class McpWriteReceipts:
         self._dirty = False
         self._clients: dict[str, Any] = {}
         self._entries: dict[str, dict[str, Any] | None] = {}
+        self._profiles: dict[tuple[str, str], dict[str, Any] | None] = {}
 
     @classmethod
     def open(cls, project_root: Path, *, user_scope: bool) -> McpWriteReceipts:
@@ -193,18 +206,50 @@ class McpWriteReceipts:
             try:
                 data = json.loads(store.path.read_text(encoding="utf-8"))
                 if not session.binds(data):
-                    raise ValueError("it belongs to another checkout or installation")
-                if not isinstance(data["writes"], list):
-                    raise TypeError("writes must be a list")
-                for row in data["writes"]:
-                    write = McpWrite.from_row(row)
+                    if not store._recreated_root_proven(data):
+                        raise _unbound(session, data, store.path)
+                    store._dirty = True  # rebind to the recreated root on save
+                for write in _parse_writes(data):
                     store.writes[_ident(write)] = write
+            except RecreatedRootError as exc:
+                raise McpRecreatedRootError(
+                    f"Invalid MCP write evidence at {store.path}: {exc}. {exc.remedy}"
+                ) from exc
             except (KeyError, TypeError, UnicodeError, ValueError) as exc:
                 raise McpWriteEvidenceError(
                     f"Invalid MCP write evidence at {store.path}: {exc}. The entries it lists "
                     "are kept; remove that file to start a new record."
                 ) from exc
         return store
+
+    @classmethod
+    def open_for_install(
+        cls, project_root: Path, *, user_scope: bool, logger: Any
+    ) -> McpWriteReceipts:
+        """:meth:`open` for an install, which may start this installation's evidence.
+
+        Evidence another installation of this same root wrote (a re-clone or a
+        recreated checkout) can never bind here again, so it is set aside once,
+        renamed and never deleted, and this installation records its own writes
+        (#5396). The entries it lists are left as they are: nothing proves APM
+        wrote them for this installation, so none is ever removed. Any other
+        unusable evidence still refuses, exactly as :meth:`open`.
+        """
+        try:
+            return cls.open(project_root, user_scope=user_scope)
+        except McpRecreatedRootError:
+            raise
+        except McpWriteEvidenceError:
+            aside = _supersede_other_installation(project_root, user_scope=user_scope)
+            if aside is None:
+                raise
+        logger.warning(
+            f"Set aside MCP write evidence another checkout of this project wrote: {aside}. "
+            "APM no longer manages the MCP entries it lists; "
+            "remove any you no longer want from your MCP config."
+        )
+        _clear_unusable_note(project_root, user_scope=user_scope)
+        return cls.open(project_root, user_scope=user_scope)
 
     # -- runtime configs ---------------------------------------------------------
 
@@ -232,11 +277,8 @@ class McpWriteReceipts:
 
             client = self._client(runtime)
             try:
-                entries = (
-                    dict(MCPConflictDetector(client).get_existing_server_configs())
-                    if client is not None
-                    else None
-                )
+                # A server table that is not an object proves nothing (#5653).
+                entries = MCPConflictDetector(client).server_table() if client is not None else None
             except Exception:
                 _log.debug("Unreadable MCP config for %s", runtime, exc_info=True)
                 entries = None
@@ -313,6 +355,60 @@ class McpWriteReceipts:
             and write.config == self._config(write.runtime)
             and self._fingerprint(write.runtime, write.key or "") == write.content_hash
         )
+
+    def _proven_in_profile(self, write: McpWrite) -> bool:
+        """Whether *write*'s entry in its recorded config, selected or not, is APM's (#5633).
+
+        Every record, the selected profile's included, is read from its own
+        config once per file through the hardened reader (one non-following,
+        non-blocking open of a singly linked regular file; the server table
+        must be an object), then the runtime adapter's extraction and
+        fingerprint. Proof only: writes and cleanup stay restricted to the
+        selected profile.
+        """
+        from apm_cli.core.receipt_root import profile_mcp_entries
+        from apm_cli.install.mcp.ownership import mcp_native_hash
+
+        client = self._client(write.runtime)
+        ident = (write.runtime, write.config or "")
+        if ident not in self._profiles:
+            self._profiles[ident] = profile_mcp_entries(client, Path(ident[1]))
+        native = (self._profiles[ident] or {}).get(write.key or "")
+        return (
+            client is not None
+            and isinstance(native, dict)
+            and mcp_native_hash(client.managed_server_config(native)) == write.content_hash
+        )
+
+    def _recreated_root_proven(self, data: Any) -> bool:
+        """Whether every recorded entry proves this installation's recreated root (#5611).
+
+        Only an inode change of the same root path, scope and installation
+        identity (checked by ``binds`` first) qualifies. Every record must be
+        usable, its config a singly linked regular file under the root with no
+        linked component, and its entry, in every profile it records, still
+        exactly what APM wrote (#5633). Nothing recorded proves nothing. Later
+        writes keep their per-entry checks.
+        """
+        from apm_cli.core import deployment_ledger
+        from apm_cli.core.receipt_root import memoized_proof, proof_file_ok
+
+        session = self._session
+        if not deployment_ledger._ROOT_DEVICE_REBIND_SUPPORTED or not _same_installation(
+            session, data
+        ):
+            return False
+
+        def prove() -> bool:
+            writes = _parse_writes(data)
+            return bool(writes) and all(
+                write.usable
+                and proof_file_ok(session.root, Path(write.config or ""))
+                and self._proven_in_profile(write)
+                for write in writes
+            )
+
+        return memoized_proof(session, data, "mcp-entries", prove)
 
     def mark_kept(self, write: McpWrite, *, untargeted: bool = False) -> McpWrite:
         kept = replace(write, kept=True, untargeted=untargeted)
@@ -542,7 +638,9 @@ def retire_undeclared_mcp_writes(
             flagged=_flag_runtimes(target_decision, user_scope=user_scope),
         )
     try:
-        store = McpWriteReceipts.open(project_root, user_scope=user_scope)
+        store = McpWriteReceipts.open_for_install(
+            project_root, user_scope=user_scope, logger=logger
+        )
     except (OSError, ValueError):
         reason = unusable_mcp_evidence(project_root, user_scope=user_scope)
         if reason is None:
@@ -698,6 +796,117 @@ def _note_unusable(project_root: Path, *, user_scope: bool, reason: str) -> None
         _log.debug("Could not note unusable MCP write evidence", exc_info=True)
 
 
+def _same_installation(session: Any, data: Any) -> bool:
+    """Whether evidence *data* names this root path, scope and installation identity."""
+    return session._installation is not None and [
+        data.get("version"),
+        data.get("root"),
+        data.get("scope"),
+        data.get("installation"),
+    ] == [
+        1,
+        session.root.as_posix(),
+        session.scope.value,
+        session._installation,
+    ]
+
+
+def _unbound(session: Any, data: Any, path: Path) -> ValueError:
+    """The refusal for evidence that does not bind: recreated root, or another installation."""
+    from apm_cli.core.receipt_root import unbound_receipt_error
+
+    error = unbound_receipt_error(session, data, path)
+    if isinstance(error, RecreatedRootError):
+        return error
+    return ValueError("it belongs to another checkout or installation")
+
+
+def _parse_writes(data: Any) -> list[McpWrite]:
+    """The write records of evidence *data*; raises on any malformed record."""
+    if not isinstance(data["writes"], list):
+        raise TypeError("writes must be a list")
+    return [McpWrite.from_row(row) for row in data["writes"]]
+
+
+def _supersede_other_installation(project_root: Path, *, user_scope: bool) -> Path | None:
+    """Rename evidence provably bound to another installation of this root; else None.
+
+    The ledger owner decides provability (DeploymentMaterializationSession.
+    another_installation). Anything unreadable, foreign or ambiguous is left in
+    place and keeps refusing. The sibling materialization receipt that the same
+    other installation wrote is set aside too: fresh MCP evidence creates this
+    installation's identity, which that receipt could never bind again. Its
+    records are never adopted.
+    """
+    from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
+    from apm_cli.core.scope import InstallScope
+
+    scope = InstallScope.USER if user_scope else InstallScope.PROJECT
+    try:
+        session = DeploymentMaterializationSession(Path(project_root), scope, None)
+        path = session.mcp_state_path
+        data = _regular_json(path)
+        if data is None:
+            return None
+        _parse_writes(data)  # malformed write records stay in place and keep refusing
+        if not session.another_installation(data):
+            return None  # this installation's own evidence, or not provably another's
+        aside = _set_aside(path)
+    except (OSError, ValueError, KeyError, TypeError, UnicodeError):
+        return None
+    if aside is not None:
+        _set_aside_sibling(session)
+    return aside
+
+
+def _set_aside_sibling(session: Any) -> None:
+    """Set aside the other installation's well-formed materialization receipt.
+
+    Anything unreadable, malformed or not provably another installation's stays
+    in place, where the ledger keeps reporting it; the MCP evidence already moved.
+    """
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+
+    try:
+        data = _regular_json(session.state_path)
+        if data is None or not session.another_installation(data):
+            return
+        records = DeploymentLedgerCodec.from_rows(data["records"]).records
+        if len(records) != len(data["records"]) or any(
+            not isinstance(data[name], dict) or set(data[name]) != set(records)
+            for name in ("destinations", "bindings")
+        ):
+            return
+        _set_aside(session.state_path)
+    except (OSError, ValueError, KeyError, TypeError, UnicodeError):
+        return
+
+
+def _regular_json(path: Path) -> Any:
+    if path.is_symlink() or not path.is_file():
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _set_aside(path: Path) -> Path | None:
+    """Rename *path* to a free ``.superseded`` name, journaled; never deleted."""
+    from apm_cli.integration.write_seam import rename
+    from apm_cli.utils.path_security import ensure_path_within, has_symlink_component
+
+    base = path.parent.parent.parent.parent  # the evidence owner's anchor (_note_unusable)
+    for n in range(100):
+        aside = path.with_name(f"{path.name}.superseded" + (f".{n}" if n else ""))
+        if not os.path.lexists(aside):
+            break
+    else:
+        return None
+    ensure_path_within(aside, base)
+    if has_symlink_component(base, aside, raise_on_error=True):
+        return None
+    rename(path, aside)  # journaled: a failed install restores it (audit can still read it)
+    return aside
+
+
 def _clear_unusable_note(project_root: Path, *, user_scope: bool) -> None:
     """The evidence is usable (or removed) again: the note has nothing left to report."""
     path = _unusable_note_path(project_root, user_scope=user_scope)
@@ -729,7 +938,8 @@ def _parses(config: str | None) -> bool:
     try:
         if not path.is_file():
             return True
-        text = path.read_text(encoding="utf-8")
+        # A leading BOM is valid input; a BOM-only file is blank, as the adapters read it (#5596).
+        text = path.read_text(encoding="utf-8").removeprefix("\ufeff")
         if not text.strip():
             return True
         if path.suffix == ".toml":

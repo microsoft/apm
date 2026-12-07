@@ -259,6 +259,29 @@ class TestPruneCommand:
             assert result.exit_code == 0
             assert not orphan_dir.exists(), "Orphaned package dir should be removed"
 
+    def test_prune_refuses_before_any_change_when_its_graph_check_fails(self):
+        """The pre-pass fails closed (#5140): no reconciliation, no removal."""
+        reconciled: list[object] = []
+        with self._chdir_tmp() as tmp:
+            (tmp / "apm.yml").write_text(_APM_YML_NO_DEPS)
+            orphan_dir = _make_package_dir(tmp, "orphan-org", "orphan-repo")
+            with (
+                patch(
+                    "apm_cli.commands.prune.decide_orphan_removal",
+                    side_effect=RuntimeError("graph unreadable"),
+                ),
+                patch(
+                    "apm_cli.install.local_bundle_hook_trust.reconcile_scope_bundle_hooks",
+                    side_effect=lambda *a, **k: reconciled.append(a),
+                ),
+            ):
+                result = self.runner.invoke(cli, ["prune"])
+            assert result.exit_code == 1, result.output
+            assert "could not be checked (graph unreadable)" in result.output
+            assert "Nothing was changed." in result.output
+            assert reconciled == [], "the refusal comes before bundle reconciliation"
+            assert orphan_dir.is_dir()
+
     def test_prune_keeps_declared_packages(self):
         """prune must not remove packages that are declared in apm.yml."""
         with self._chdir_tmp() as tmp:
@@ -1409,3 +1432,35 @@ class TestPruneLocalBundleHookRecheck:
             result = CliRunner().invoke(cli, ["prune"])
         assert result.exit_code == 1, result.output
         assert "Local bundle hook re-check failed" in " ".join(result.output.split())
+
+
+def test_a_recorded_bundle_marker_behind_an_unreadable_config_needs_no_bundle_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5718 review T2 (QL function-level red-first): with NO local-bundle path in the lock,
+    a linked (unreadable) merged config whose sidecar records a local-bundle marker still
+    makes the prune re-check apply, so the link preflight refuses instead of a silent skip."""
+    import json
+    from types import SimpleNamespace
+
+    from apm_cli.commands.prune import _prune_may_rewrite_hooks
+    from apm_cli.integration.hook_ownership import local_bundle_hook_source_marker
+
+    project = tmp_path / "project"
+    claude = project / ".claude"
+    claude.mkdir(parents=True)
+    (project / "apm.yml").write_text(
+        "name: consumer\nversion: 1.0.0\ntargets: [claude]\n", encoding="utf-8"
+    )
+    (claude / "settings.json").symlink_to(tmp_path / "dotfiles" / "settings.json")  # dangling
+    marker = local_bundle_hook_source_marker("agy-bundle", "key")
+    record = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo x"}]}
+    sidecar = claude / "apm-hooks.json"
+    sidecar.write_text(json.dumps({"PreToolUse": [dict(record, _apm_source=marker)]}), "utf-8")
+    before = (sidecar.read_bytes(), os.readlink(claude / "settings.json"))
+    monkeypatch.chdir(project)
+    package = SimpleNamespace(canonical_targets=["claude"])
+    decision = SimpleNamespace(removed_keys=(), stale_keys=())
+
+    assert _prune_may_rewrite_hooks(package, decision, None, None) is True
+    assert (sidecar.read_bytes(), os.readlink(claude / "settings.json")) == before

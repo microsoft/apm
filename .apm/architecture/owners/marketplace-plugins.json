@@ -21,6 +21,7 @@
       "owner": "drift.py (marketplace_ref_mismatch, revision_pin_mismatch, locked_marketplace_row, locked_marketplace_replay, local_catalog_refusal; a local catalog row is locked by its content and re-read from disk, #4639); consumes deps/lockfile.py declaration association and marketplace/resolver.py selected-version evidence; deps/apm_resolver.py (_resolve_marketplace_dep) asks locked_marketplace_replay before any catalog I/O",
       "selectors": [
         "src/apm_cli/policy/ci_checks.py",
+        "src/apm_cli/policy/ci_checks_support.py",
         "src/apm_cli/install/phases/lockfile.py"
       ],
       "guards": [
@@ -31,11 +32,15 @@
     {
       "id": "marketplace-catalog-origin",
       "decision": "Which catalog a marketplace alias names: canonical origin recorded as lock source_url/source_digest for every remote catalog kind, fail-closed alias rebind against the lock, and duplicate-origin registration warning",
-      "owner": "marketplace/source_identity.py (marketplace_origin, same_marketplace_origin) owns the origin key; marketplace/models.py (catalog_digest), applied for Git kinds by marketplace/client.py _parse_catalog, owns the Git catalog digest; deps/lockfile.py (marketplace_rows) selects the locked rows for an alias/plugin pair; marketplace/catalog_origin.py (require_locked_catalog_origin, require_locked_row_origin, registrations_sharing_origin) compares lock and registrations, and reverify_locked_provenance re-verifies every locked row against its catalog before apm update plans (#4228); every marketplace resolution entry point checks the origin before catalog I/O (deps/apm_resolver.py _resolve_marketplace_dep, commands/install.py plugin@alias intercept, commands/outdated.py, uninstall registry fallback; apm view is a listed read-only exemption); also marketplace/resolver.py, apm marketplace add, user-manifest reconcile",
+      "owner": "marketplace/source_identity.py (marketplace_origin, same_marketplace_origin) owns the origin key; marketplace/catalog_ref_pins.py (check_catalog_ref, require_origin_pin, origin_ref_tips) keeps a catalog ref on the origin's own branches and tags, checked by marketplace/registration.py parse_registration_source and before every catalog contents request in marketplace/client.py _fetch_file; marketplace/models.py (catalog_digest), applied for Git kinds by marketplace/client.py _parse_catalog, owns the Git catalog digest; deps/lockfile.py (marketplace_rows) selects the locked rows for an alias/plugin pair; marketplace/catalog_origin.py (require_locked_catalog_origin, require_locked_row_origin, registrations_sharing_origin) compares lock and registrations, and reverify_locked_provenance re-verifies every locked row against its catalog before apm update plans (#4228); every marketplace resolution entry point checks the origin before catalog I/O (deps/apm_resolver.py _resolve_marketplace_dep, commands/install.py plugin@alias intercept, commands/outdated.py, uninstall registry fallback; apm view is a listed read-only exemption); also marketplace/resolver.py, apm marketplace add, user-manifest reconcile",
       "selectors": [
-        "src/apm_cli/marketplace/catalog_origin.py"
+        "src/apm_cli/marketplace/catalog_origin.py",
+        "src/apm_cli/marketplace/catalog_ref_pins.py"
       ],
       "guards": [
+        "marketplace-catalog-origin-fetch-pin",
+        "marketplace-catalog-origin-pin-tips",
+        "marketplace-catalog-origin-registration-pin",
         "marketplace-integrations-catalog-origin"
       ]
     },
@@ -49,10 +54,11 @@
     {
       "id": "marketplace-source-admission",
       "decision": "Marketplace source admission, transport identity, and repository-relative catalog path",
-      "owner": "marketplace/source_identity.py (parse_marketplace_source, admit_marketplace_catalog_path); marketplace/registration.py (parse_registration_source) owns the registration SOURCE grammar (#ref fragment, ref precedence, direct-URL classification) for marketplace add and the user-manifest marketplaces reconcile",
+      "owner": "marketplace/source_identity.py (parse_marketplace_source, admit_marketplace_catalog_path); marketplace/registration.py (parse_registration_source) owns the registration SOURCE grammar (#ref fragment, ref precedence, direct-URL classification) for marketplace add and the user-manifest marketplaces reconcile; whether a locked marketplace root migrates to the catalog's subdirectory (same host and repository, provenance rows only, apm update only) is marketplace/subdir_migration.py (plan_subdir_migrations, #5669)",
       "selectors": [
         "src/apm_cli/marketplace/source_identity.py",
-        "src/apm_cli/marketplace/registration.py"
+        "src/apm_cli/marketplace/registration.py",
+        "src/apm_cli/marketplace/subdir_migration.py"
       ],
       "guards": ["marketplace-integrations-source-admission"]
     },
@@ -206,13 +212,17 @@
         "src/apm_cli/claude_plugins/admission.py",
         "src/apm_cli/claude_plugins/registrar.py",
         "src/apm_cli/native_plugins/carry.py",
+        "src/apm_cli/native_plugins/claude_marketplaces.py",
         "src/apm_cli/native_plugins/layout.py",
         "src/apm_cli/native_plugins/record.py",
         "src/apm_cli/native_plugins/scopes.py",
         "src/apm_cli/native_plugins/settings.py",
         "src/apm_cli/native_plugins/uninstall.py"
       ],
-      "guards": ["marketplace-integrations-claude-ownership"]
+      "guards": [
+        "marketplace-integrations-claude-ownership",
+        "registry-delegation-native-settings-writer"
+      ]
     },
     {
       "id": "codex-native-plugin-lifecycle",
@@ -221,6 +231,7 @@
       "selectors": [
         "src/apm_cli/codex_plugins/admission.py",
         "src/apm_cli/codex_plugins/client.py",
+        "src/apm_cli/codex_plugins/ledger.py",
         "src/apm_cli/codex_plugins/manifest.py",
         "src/apm_cli/codex_plugins/registrar.py",
         "src/apm_cli/codex_plugins/snapshot.py",

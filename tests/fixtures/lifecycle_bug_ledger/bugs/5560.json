@@ -1,0 +1,25 @@
+{
+  "issue": 5560,
+  "fixed_in": "Unreleased",
+  "summary": "An unpinned virtual-file dependency resolved the branch name main (then master), so a repository whose default branch is trunk failed to install; it now resolves the origin's HEAD.",
+  "failure_modes": [
+    "reference"
+  ],
+  "properties": [
+    "reference.unpinned_uses_remote_default",
+    "source.ref_cache_coherent"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_unpinned_file_content_identity.py::test_unpinned_file_resolves_a_trunk_default_branch",
+    "tests/unit/deps/test_github_downloader_single_file_sha.py::TestUnpinnedResolvesTheDefaultBranch::test_rest_path_resolves_head",
+    "tests/unit/deps/test_github_downloader_single_file_sha.py::TestUnpinnedResolvesTheDefaultBranch::test_ls_remote_fallback_resolves_the_head_symref",
+    "tests/unit/deps/test_github_downloader_single_file_sha.py::TestUnpinnedResolvesTheDefaultBranch::test_unpinned_validation_probes_the_default_branch",
+    "tests/integration/test_anonymous_ref_listing_head_parity.py::test_head_listing_is_byte_identical_to_git_ls_remote_symref",
+    "tests/unit/deps/test_github_downloader_single_file_sha.py::TestArtifactoryUnpinnedResolution::test_explicit_route_names_its_branch_assumption",
+    "tests/unit/deps/test_github_downloader_single_file_sha.py::TestArtifactoryUnpinnedResolution::test_proxy_route_fetches_the_resolved_default_branch_commit",
+    "tests/unit/deps/test_unpinned_artifactory_route.py::test_unpinned_package_route_fetches_the_named_assumed_branch",
+    "tests/unit/deps/test_unpinned_artifactory_route.py::test_unpinned_subdirectory_route_fetches_the_named_assumed_branch",
+    "tests/unit/deps/test_unpinned_artifactory_route.py::test_unpinned_file_route_fetches_the_named_assumed_branch",
+    "tests/unit/deps/test_unpinned_artifactory_route.py::test_resolver_answer_for_an_unpinned_route_names_the_assumed_branch"
+  ]
+}

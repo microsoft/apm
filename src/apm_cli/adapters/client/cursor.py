@@ -8,8 +8,6 @@ adapter, this adapter emits Cursor-native transport discriminators
 At project scope APM only writes to ``.cursor/mcp.json`` when the ``.cursor/`` directory already exists -- Cursor support is opt-in.
 """
 
-import json
-import os
 from pathlib import Path
 from typing import ClassVar
 
@@ -33,12 +31,6 @@ class CursorClientAdapter(CopilotClientAdapter):
     supports_user_scope: bool = True
     target_name: str = "cursor"
     mcp_servers_key: str = "mcpServers"
-
-    # APM normalizes Cursor env, args, and headers to ${env:NAME}, not command/url.
-    # Keep manifest env references native in the project-local config, so
-    # those referenced values are not baked into the file. Explicit mcp.env
-    # literals remain literal below; shared GitHub token injection is separate.
-    _supports_runtime_env_substitution: bool = True
 
     # cursor.com/docs/mcp "Config interpolation": ${workspaceFolder} is the
     # folder that contains .cursor/mcp.json.
@@ -147,14 +139,11 @@ class CursorClientAdapter(CopilotClientAdapter):
         """Read the current Cursor MCP config contents."""
         config_path = self.get_config_path()
 
-        if not os.path.exists(config_path):
-            return {}
+        from ...integration.user_config_reader import read_user_json_view
 
-        try:
-            with open(config_path, encoding="utf-8") as f:
-                return json.load(f)
-        except (OSError, json.JSONDecodeError):
-            return {}
+        return read_user_json_view(
+            Path(config_path), None if self.user_scope else self.project_root
+        )
 
     # ------------------------------------------------------------------ #
     # _format_server_config -- Cursor-native schema
@@ -287,6 +276,8 @@ class CursorClientAdapter(CopilotClientAdapter):
             config_key = self.determine_config_key(server_url, server_name, server_info)
 
             server_config = self._format_server_config(server_info, env_overrides, runtime_vars)
+            if server_config is None:  # refused (mcp_env_reference) or unsupported
+                return False
             # The integrator's install tree reports success once (#3994).
             return self.update_config({config_key: server_config}) is not False
 

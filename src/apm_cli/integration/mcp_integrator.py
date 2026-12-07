@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import builtins
 import copy
-import json
 import logging
 import re
 import warnings
@@ -26,6 +25,7 @@ import yaml
 from tomlkit.exceptions import TOMLKitError
 
 from apm_cli.adapters.client._remote_shapes import harness_label
+from apm_cli.core.conflict_detector import object_server_table
 from apm_cli.core.null_logger import NullCommandLogger
 from apm_cli.core.remediation import MCP_LOCKFILE_UNWRITABLE
 from apm_cli.deps.lockfile import (
@@ -41,7 +41,12 @@ from apm_cli.integration.mcp_config_view import (
     _get_server_configs,
     _get_server_provenance,
 )
+from apm_cli.integration.user_config_reader import parse_user_json, parse_user_toml
 from apm_cli.integration.write_seam import atomic_write_text, write_json_config
+from apm_cli.mcp_env_reference import (
+    DECLARED_BY_INFO_KEY,
+    declared_by_dependency,
+)
 from apm_cli.mcp_transport import canonical_remote_transport
 from apm_cli.models.dependency.mcp import ManifestHeaderValue
 from apm_cli.runtime.utils import find_runtime_binary
@@ -82,14 +87,22 @@ def _reject_symlink_config(
                 current = current / child
                 symlink_candidates.add(current)
             break
+    from apm_cli.utils.path_security import followed_user_link
+
     try:
-        has_symlink = any(path.is_symlink() for path in symlink_candidates)
+        # -g writes through a link the user owns (#5578); the writer keeps it.
+        has_symlink = any(
+            path.is_symlink() and not followed_user_link(path) for path in symlink_candidates
+        )
     except OSError:
         has_symlink = True
     if not has_symlink:
         return False
+    from apm_cli.integration.hook_ownership import named_link
+
     message = (
-        f"Refusing to clean symlinked MCP config: {label} ({config_path}). "
+        f"Refusing to clean symlinked MCP config: {label} "
+        f"({named_link(config_path, str(config_path))}). "
         "Replace the symlink with a regular file or directory, then retry."
     )
     if fail_on_write_error:
@@ -101,6 +114,11 @@ def _reject_symlink_config(
     else:
         _rich_warning(message, symbol="warning")
     return True
+
+
+def _shown(config_path: Path, label: str) -> str:
+    """A refusal names the file: a descriptive label gives way to the full path (#5596)."""
+    return str(config_path) if " " in label else label
 
 
 def _cleanup_failure_message(label: str, exc: Exception) -> str:
@@ -212,12 +230,18 @@ def _clean_json_mcp_config(
     ):
         return 0
     try:
-        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config = parse_user_json(
+            config_path.read_text(encoding="utf-8"),
+            config_path,
+            shown=_shown(config_path, label),
+            require_object=True,
+        )
         if not isinstance(config, dict):
             raise ValueError(f"{label} root must be a mapping")
-        servers = config.get(servers_key, {})
-        if not isinstance(servers, dict):
+        # The one server-table rule (#5653): a null table holds no servers.
+        if object_server_table(config, servers_key) is None:
             raise ValueError(f"{label} {servers_key} must be a mapping")
+        servers = config.get(servers_key) or {}
         nested = nested_servers(config) if nested_servers else None
         if nested is None:
             removed = [n for n in stale_names if n in servers]
@@ -282,9 +306,9 @@ def _clean_hermes_mcp_config(
             config = {}
         if not isinstance(config, dict):
             raise ValueError("Hermes config root must be a mapping")
-        servers = config.get("mcp_servers", {})
-        if not isinstance(servers, dict):
+        if object_server_table(config, "mcp_servers") is None:
             raise ValueError("Hermes mcp_servers must be a mapping")
+        servers = config.get("mcp_servers") or {}
         removed = [name for name in stale_names if name in servers]
         for name in removed:
             del servers[name]
@@ -336,7 +360,12 @@ def _clean_toml_mcp_config(
     ):
         return 0
     try:
-        config = tomlkit.parse(config_path.read_text(encoding="utf-8"))
+        config = parse_user_toml(
+            config_path.read_text(encoding="utf-8"),
+            config_path,
+            shown=_shown(config_path, label),
+            tables=("mcp_servers",),
+        )
         servers = config.get("mcp_servers", {})
         if not isinstance(servers, MutableMapping):
             raise ValueError("mcp_servers must be a table")
@@ -400,7 +429,12 @@ def _clean_claude_config(
     ):
         return 0
     try:
-        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config = parse_user_json(
+            config_path.read_text(encoding="utf-8"),
+            config_path,
+            shown=_shown(config_path, label),
+            require_object=True,
+        )
         if not isinstance(config, dict):
             raise ValueError(f"{label} root must be a mapping")
         servers = config.get("mcpServers", {})
@@ -431,6 +465,51 @@ def _clean_claude_config(
 
 # MCPDependency fields that may carry an authored ``${CLAUDE_PLUGIN_ROOT}``.
 _PLUGIN_ROOT_FIELDS = ("command", "args", "env", "url", "headers", "cwd", "extra")
+
+
+def _clean_registry_mcp_json_configs(
+    target_runtimes: builtins.set,
+    project_root: Path,
+    user_scope: bool,
+    stale_names: builtins.set,
+    stored_configs: dict | None,
+    native_hashes: dict | None,
+    logger,
+    *,
+    fail_on_write_error: bool = False,
+) -> bool:
+    """Clean registry-declared JSON ``mcpServers`` targets (``TargetProfile.mcp_json``).
+
+    Removes only entries whose content still matches what APM wrote. Returns
+    False when a symlinked config stops the cleanup.
+    """
+    from apm_cli.factory import ClientFactory
+    from apm_cli.install.mcp.ownership import require_removable_mcp_connections
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    for declared in sorted(n for n, p in KNOWN_TARGETS.items() if p.mcp_json is not None):
+        if declared not in target_runtimes:
+            continue
+        client = ClientFactory.create_client(
+            declared, project_root=project_root, user_scope=user_scope
+        )
+        config = Path(client.get_config_path())
+        label = f"{harness_label(declared)} MCP config"
+        if _reject_symlink_config(config, label, logger, fail_on_write_error=fail_on_write_error):
+            return False
+        verified_keys = require_removable_mcp_connections(
+            client, stale_names, stored_configs or {}, (native_hashes or {}).get(declared)
+        )
+        _clean_json_mcp_config(
+            config,
+            verified_keys,
+            logger,
+            label,
+            use_rich=True,
+            fail_on_write_error=fail_on_write_error,
+            delete_emptied=True,
+        )
+    return True
 
 
 class MCPIntegrator:
@@ -526,6 +605,7 @@ class MCPIntegrator:
         )
 
         root = plugin_root or plugin_root_of(dep)
+        declared_by = declared_by_dependency(dep)
 
         def absolute(value):
             return render_plugin_root(
@@ -536,6 +616,8 @@ class MCPIntegrator:
             "name": dep.name,
             "is_self_defined": True,
         }
+        if declared_by:
+            info[DECLARED_BY_INFO_KEY] = declared_by
         if root:
             info[PLUGIN_ROOT_INFO_KEY] = root
 
@@ -625,6 +707,41 @@ class MCPIntegrator:
                 continue  # the rendering adapter reports it with its own label
 
     @staticmethod
+    def _canonicalize_remote_headers(info: dict) -> None:
+        """Store each remote's headers as ``{name, value}`` entries (in place).
+
+        The registry schema publishes a list; a payload that sends a mapping is
+        converted so every writer and the env-reference owner read one shape.
+        """
+        for remote in info.get("remotes") or []:
+            if isinstance(remote, dict) and isinstance(remote.get("headers"), dict):
+                remote["headers"] = [
+                    {"name": name, "value": value} for name, value in remote["headers"].items()
+                ]
+
+    @staticmethod
+    def _merge_header_overlay(existing: list, overlay: dict) -> list:
+        """Append *overlay* headers; a non-empty one replaces a same-name entry.
+
+        Names compare case-insensitively, as HTTP does. An empty overlay value
+        keeps the published entry, so the formatter can fall back to it.
+        """
+        replaced = {str(name).casefold() for name, value in overlay.items() if value}
+        merged = [
+            header
+            for header in existing
+            if not (isinstance(header, dict) and str(header.get("name", "")).casefold() in replaced)
+        ]
+        for name, value in overlay.items():
+            merged.append(
+                {
+                    "name": name,
+                    "value": ManifestHeaderValue(value) if isinstance(value, str) else value,
+                }
+            )
+        return merged
+
+    @staticmethod
     def _apply_overlay(server_info_cache: dict, dep) -> None:
         """Apply MCPDependency overlay fields onto cached server_info (in-place).
 
@@ -639,8 +756,13 @@ class MCPIntegrator:
 
         dep = with_absolute_plugin_root(dep, ("headers", "args", "env", "extra"))
         dep.apply_opencode_enabled(info)
+        declared_by = declared_by_dependency(dep)
+        info.pop(DECLARED_BY_INFO_KEY, None)
+        if declared_by:
+            info[DECLARED_BY_INFO_KEY] = declared_by
 
         MCPIntegrator._canonicalize_remote_transports(info)
+        MCPIntegrator._canonicalize_remote_headers(info)
 
         # Transport overlay: select matching transport from available options
         if dep.transport:
@@ -676,20 +798,8 @@ class MCPIntegrator:
             for remote in info["remotes"]:
                 existing_headers = remote.get("headers", [])
                 if isinstance(existing_headers, builtins.list):
-                    for k, v in dep.headers.items():
-                        existing_headers.append(
-                            {
-                                "name": k,
-                                "value": ManifestHeaderValue(v) if isinstance(v, str) else v,
-                            }
-                        )
-                    remote["headers"] = existing_headers
-                elif isinstance(existing_headers, builtins.dict):
-                    existing_headers.update(
-                        {
-                            k: ManifestHeaderValue(v) if isinstance(v, str) else v
-                            for k, v in dep.headers.items()
-                        }
+                    remote["headers"] = MCPIntegrator._merge_header_overlay(
+                        existing_headers, dep.headers
                     )
 
         # Args overlay: merge into package runtime arguments
@@ -1086,6 +1196,18 @@ class MCPIntegrator:
                 use_rich=True,
                 fail_on_write_error=fail_on_write_error,
             )
+
+        if not _clean_registry_mcp_json_configs(
+            target_runtimes,
+            project_root_path,
+            clean_user_scope,
+            stale_names,
+            stored_configs,
+            native_hashes,
+            logger,
+            fail_on_write_error=fail_on_write_error,
+        ):
+            return
 
         # Clean JetBrains Copilot user-scope mcp.json
         if "intellij" in target_runtimes:

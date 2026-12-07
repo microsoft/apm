@@ -127,10 +127,14 @@ class TestInstallFromGitLabIntegration:
 
             install_dir = self.test_dir / "apm_modules" / "acme" / "standards"
 
-            with patch.object(
-                downloader,
-                "_resilient_get",
-                side_effect=_resilient_get_stub(captured_calls),
+            # #5552: an unpinned virtual file locks only with its resolved commit.
+            with (
+                patch.object(
+                    downloader,
+                    "_resilient_get",
+                    side_effect=_resilient_get_stub(captured_calls),
+                ),
+                patch.object(downloader, "_resolve_commit_sha_for_ref", return_value="a" * 40),
             ):
                 pkg_info = downloader.download_package(dep_ref, install_dir)
 

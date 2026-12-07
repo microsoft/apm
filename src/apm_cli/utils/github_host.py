@@ -1,11 +1,13 @@
 """Utilities for handling GitHub, GitHub Enterprise, Azure DevOps, and Artifactory hostnames and URLs."""
 
+import functools
 import os
 import re
 import urllib.parse
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from typing import Any, TypeVar
 
 from apm_cli.core.remediation import GITHUB_GITLAB_HOST_CONFLICT
 
@@ -16,9 +18,109 @@ _ADO_SERVER_BASE_PATH_ERROR = (
 )
 
 
+GITHUB_HOST_BARE_HINT = (
+    "GITHUB_HOST takes a host name such as ghe.example.com, optionally with "
+    ":port; a leading https:// and a trailing slash or dot are ignored; a "
+    "path, query, credentials or another scheme are not supported."
+)
+
+# Host shapes v0.39.2 resolved: DNS labels (also single-label and
+# underscore names) and IPv4 literals.
+_CONFIGURED_HOST = re.compile(
+    r"[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?)*"
+)
+
+
+_T = TypeVar("_T")
+
+
+class InvalidGitHubHostError(ValueError):
+    """``GITHUB_HOST`` names no usable host; never silently replaced by github.com."""
+
+
+def configured_github_host() -> str:
+    """Return ``GITHUB_HOST`` normalised, or ``""`` when unset (#5585).
+
+    The single reader of ``GITHUB_HOST``. Whitespace, an ``http(s)://``
+    scheme, one trailing slash and a trailing dot are stripped and the host
+    is lowercased; a ``:port`` is kept as written, so a host:port value
+    resolves as it did before. A path, query, fragment, credentials, another
+    scheme or an empty or out-of-range port raises
+    :class:`InvalidGitHubHostError`; the message never repeats the raw value.
+    """
+    raw = os.environ.get("GITHUB_HOST", "").strip()
+    if not raw:
+        return ""
+    value = raw
+    if "://" in value:
+        scheme, _, value = value.partition("://")
+        if scheme.lower() not in {"http", "https"}:
+            raise InvalidGitHubHostError(GITHUB_HOST_BARE_HINT)
+    if value.endswith("/"):
+        value = value[:-1]
+    host, colon, port = value.partition(":")
+    host = host.lower().rstrip(".")
+    if colon and not (port.isdigit() and 0 < int(port) < 65536):
+        raise InvalidGitHubHostError(GITHUB_HOST_BARE_HINT)
+    if len(host) > 253 or not _CONFIGURED_HOST.fullmatch(host):
+        raise InvalidGitHubHostError(GITHUB_HOST_BARE_HINT)
+    return f"{host}:{port}" if colon else host
+
+
+def exit_on_unusable_github_host() -> None:
+    """Refuse with a named ``[x]`` and exit 1 when ``GITHUB_HOST`` is unusable.
+
+    Install calls this before its first write (the lifecycle locks), so a
+    command refused on ``GITHUB_HOST`` leaves home and project untouched.
+    """
+    try:
+        configured_github_host()
+    except InvalidGitHubHostError as error:
+        from apm_cli.utils.console import _rich_error
+
+        _rich_error(str(error), symbol="error")
+        raise SystemExit(1) from None
+
+
+def refuse_unusable_github_host(run: Callable[..., _T]) -> Callable[..., _T]:
+    """Run :func:`exit_on_unusable_github_host` before *run* (and its lifecycle lock)."""
+
+    @functools.wraps(run)
+    def wrapped(*args: Any, **kwargs: Any) -> _T:
+        exit_on_unusable_github_host()
+        return run(*args, **kwargs)
+
+    return wrapped
+
+
+def strict_credential_host() -> str:
+    """The one host strict mode lets GitHub-class environment tokens reach.
+
+    ``GITHUB_HOST`` may carry a scheme (``https://ghe.example.com``) or a port;
+    only its hostname counts, as in v0.39.2. Unset means ``github.com``.
+    """
+    try:
+        return configured_github_host().partition(":")[0] or "github.com"
+    except InvalidGitHubHostError:
+        # Strict mode then lets GitHub-class tokens reach no configured host.
+        return ""
+
+
+def predicate_github_host() -> str:
+    """The configured host for a yes/no host predicate; ``""`` when unusable.
+
+    An unusable ``GITHUB_HOST`` makes every predicate answer "not GitHub", so
+    no GitHub token is selected; commands refuse it earlier, before writing.
+    """
+    try:
+        return configured_github_host()
+    except InvalidGitHubHostError:
+        return ""
+
+
 def _get_ghes_host() -> str:
-    """Return the normalised GITHUB_HOST env value."""
-    return os.environ.get("GITHUB_HOST", "").strip().lower().split("/")[0]
+    """Return the normalised GITHUB_HOST env value (``""`` when unusable)."""
+    return predicate_github_host()
 
 
 def _get_gitlab_single_host() -> str:
@@ -68,8 +170,12 @@ def _is_valid_ado_server_fqdn(hostname: str) -> bool:
 
 
 def default_host() -> str:
-    """Return the default Git host (can be overridden via GITHUB_HOST env var)."""
-    return os.environ.get("GITHUB_HOST", "github.com")
+    """Return the default Git host: the normalised ``GITHUB_HOST``, else github.com.
+
+    Raises :class:`InvalidGitHubHostError` for an unusable ``GITHUB_HOST``;
+    callers must not swallow it into a github.com default.
+    """
+    return configured_github_host() or "github.com"
 
 
 # ``default_host:`` of the manifest whose dependency entries are being read or
@@ -330,7 +436,7 @@ def is_github_hostname(hostname: str | None) -> bool:
     # GHES: GITHUB_HOST env var points to a custom GitHub Enterprise Server.
     # Use the same normalization as AuthResolver.classify_host() (.lower()
     # only, no .split("/")[0]) so both stages agree on which env values match.
-    ghes_host = os.environ.get("GITHUB_HOST", "").lower()
+    ghes_host = predicate_github_host()
     return bool(
         ghes_host
         and ghes_host == h
@@ -364,7 +470,7 @@ def is_supported_git_host(hostname: str | None) -> bool:
         return True
 
     # Accept the configured default host (supports custom Azure DevOps Server, etc.)
-    configured_host = os.environ.get("GITHUB_HOST", "").lower()
+    configured_host = predicate_github_host()
     if configured_host and hostname.lower() == configured_host:
         return True
 
@@ -382,7 +488,10 @@ def unsupported_host_error(hostname: str, context: str | None = None) -> str:
     Returns:
         str: A user-friendly error message with fix instructions
     """
-    current_host = os.environ.get("GITHUB_HOST", "")
+    try:
+        current_host = configured_github_host()
+    except InvalidGitHubHostError:
+        current_host = "<not a usable host>"
 
     msg = ""
     if context:
@@ -765,9 +874,12 @@ def build_ado_api_url(
     quoted_repo = urllib.parse.quote(repo, safe="")
     quoted_ref = urllib.parse.quote(ref, safe="")
     org_path = "" if is_visualstudio_legacy_hostname(api_host) else f"{quoted_org}/"
+    # A full commit is a commit version, never a branch of that name (#5583).
+    is_commit = len(ref) in (40, 64) and re.fullmatch(r"[0-9a-fA-F]+", ref) is not None
+    version_type = "&versionDescriptor.versionType=commit" if is_commit else ""
     return (
         f"https://{api_netloc}/{org_path}{quoted_project}/_apis/git/repositories/{quoted_repo}/items"
-        f"?path={encoded_path}&versionDescriptor.version={quoted_ref}&api-version=7.0"
+        f"?path={encoded_path}&versionDescriptor.version={quoted_ref}{version_type}&api-version=7.0"
     )
 
 

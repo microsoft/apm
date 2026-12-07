@@ -1,0 +1,7 @@
+{
+  "id": "list.json_contract",
+  "phase": 0,
+  "oracle_tier": "semantic",
+  "law": "Every apm list -f json outcome is one document carrying schema_version, command, apm_version and ok that validates against the published schema, and summary.items counts logical items: sum(apm.*) + not_apm + not_checked.",
+  "forward": "#5745"
+}

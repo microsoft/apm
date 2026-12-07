@@ -2,6 +2,7 @@
 
 import os
 import re
+import stat
 from pathlib import Path
 
 import pytest
@@ -430,3 +431,73 @@ def test_a_destination_substituted_right_after_publish_is_never_taken_for_ours(
 
     assert (destination / "user.md").read_text(encoding="utf-8") == "user\n"
     assert [path for path, _reason in issues] == [destination]
+
+
+def test_removing_a_created_apm_modules_after_commit_leaves_none_behind(tmp_path: Path) -> None:
+    """Commit keeps the directory; the locked apply removes it when empty (#5159 I2)."""
+    modules = tmp_path / "apm_modules"
+    session = ResolutionStagingSession(modules)
+    session.prepare_replacement(modules / "scratch").mkdir()
+
+    assert session.commit() == []
+    assert modules.is_dir(), "the full run keeps the apm_modules it created"
+    assert session.remove_created_modules_dir() == []
+    assert not modules.exists()
+
+
+def test_removing_created_apm_modules_keeps_one_that_existed_or_holds_a_package(
+    tmp_path: Path,
+) -> None:
+    """Only an empty apm_modules this session created is removed."""
+    existed = tmp_path / "existed" / "apm_modules"
+    existed.mkdir(parents=True)
+    session = ResolutionStagingSession(existed)
+    session.prepare_replacement(existed / "scratch").mkdir()
+    assert session.commit() == []
+    assert session.remove_created_modules_dir() == []
+    assert existed.is_dir()
+
+    modules = tmp_path / "fresh" / "apm_modules"
+    destination = modules / "o" / "p"
+    session = ResolutionStagingSession(modules)
+    replacement = session.prepare_replacement(destination)
+    replacement.mkdir(parents=True)
+    (replacement / "apm.yml").write_text("name: p\n", encoding="utf-8")
+    session.publish_replacement(replacement, clobber=False)
+    assert session.commit() == []
+    assert session.remove_created_modules_dir() == []
+    assert (destination / "apm.yml").is_file()
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="POSIX directory permissions do not bind root"
+)
+def test_rollback_after_a_failure_removes_a_read_only_published_copy(tmp_path: Path) -> None:
+    """#5544: rolling back a copy of a read-only source restores the old package."""
+    modules = tmp_path / "apm_modules"
+    package = modules / "_local" / "pkg"
+    package.mkdir(parents=True)
+    (package / "old.txt").write_text("old", encoding="utf-8")
+    session = ResolutionStagingSession(modules)
+    replacement = session.prepare_replacement(package)
+    skill = replacement / ".apm" / "skills" / "hello"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("hello\n", encoding="utf-8")
+    session.publish_replacement(replacement)
+    # The copy an earlier APM made of a read-only source keeps no write bit.
+    for path in sorted([package, *package.rglob("*")], reverse=True):
+        path.chmod(stat.S_IMODE(path.stat().st_mode) & ~0o222)
+    try:
+        issues = session.rollback()
+
+        assert issues == []
+        assert (package / "old.txt").read_text(encoding="utf-8") == "old"
+        assert not (package / ".apm").exists()
+    finally:
+        stack = [modules]
+        while stack:  # enter each directory before its children: a failed run can leave d-w-
+            path = stack.pop()
+            if os.path.lexists(path) and not path.is_symlink():
+                path.chmod(stat.S_IRWXU)
+                if path.is_dir():
+                    stack.extend(path.iterdir())

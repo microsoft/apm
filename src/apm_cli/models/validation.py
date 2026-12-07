@@ -343,8 +343,13 @@ def validate_apm_package(
     agent_plugin_detection: AgentPluginDetection | None = None,
     read_only: bool = False,
     create_config: bool | None = None,
+    detected: tuple[PackageType, Path | None] | None = None,
 ) -> ValidationResult:
     """Validate that a directory contains a valid APM package or Claude Skill.
+
+    *detected* is the caller's :func:`detect_package_type` result for
+    *package_path*, taken immediately before this call with nothing written
+    in between; it is consumed before any normalization writes (#5838).
 
     Supports six package types:
     - APM_PACKAGE: Has apm.yml (with .apm/ for own primitives, or
@@ -388,10 +393,13 @@ def validate_apm_package(
     native_detection = agent_plugin_detection
     if native_detection is None:
         native_detection = detect_agent_plugin(package_path)
-    pkg_type, plugin_json_path = detect_package_type(
-        package_path,
-        agent_plugin_detection=native_detection,
-    )
+    if detected is None:
+        pkg_type, plugin_json_path = detect_package_type(
+            package_path,
+            agent_plugin_detection=native_detection,
+        )
+    else:
+        pkg_type, plugin_json_path = detected
     if pkg_type not in {PackageType.AGENT_PLUGIN, PackageType.INVALID}:
         native_detection = None
     result.package_type = pkg_type
@@ -657,7 +665,11 @@ def _validate_skill_bundle(
     Returns:
         ValidationResult: Updated validation result
     """
-    from ..utils.path_security import ensure_path_within, validate_path_segments
+    from ..utils.path_security import (
+        ensure_path_within_resolved,
+        resolve_for_containment,
+        validate_path_segments,
+    )
     from ..utils.yaml_io import load_frontmatter
     from .apm_package import APMPackage
 
@@ -678,6 +690,8 @@ def _validate_skill_bundle(
         )
         return result
 
+    # Read-only loop: the base is observed once here; each SKILL.md is resolved at use.
+    resolved_skills_dir = resolve_for_containment(skills_dir)
     skill_names: list[str] = []
     for skill_dir in nested_dirs:
         name = skill_dir.name
@@ -692,7 +706,7 @@ def _validate_skill_bundle(
         # Path safety: ensure resolved SKILL.md is within skills/
         skill_md_path = skill_dir / SKILL_MD_FILENAME
         try:
-            ensure_path_within(skill_md_path, skills_dir)
+            ensure_path_within_resolved(skill_md_path, resolved_skills_dir)
         except ValueError as e:
             result.add_error(str(e))
             continue
@@ -904,8 +918,15 @@ def _validate_marketplace_plugin(
         return _validate_codex_plugin(package_path, result, source_path=source_path)
 
     try:
-        # Normalize the plugin directory; plugin.json is optional metadata
-        apm_yml_path = normalize_plugin_directory(package_path, plugin_json_path)
+        from ..core.scope import manifest_file
+        from ..utils.yaml_io import sealed_bytes
+
+        # An image sealed against its unchanged source this run (#5838) is
+        # already normalized; its verified manifest is served from memory.
+        apm_yml_path = manifest_file(package_path)
+        if sealed_bytes(apm_yml_path) is None:
+            # Normalize the plugin directory; plugin.json is optional metadata
+            apm_yml_path = normalize_plugin_directory(package_path, plugin_json_path)
 
         # Load the synthesized apm.yml
         package = APMPackage.from_apm_yml(apm_yml_path, source_path=source_path)

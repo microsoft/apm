@@ -95,6 +95,24 @@ _HARNESS_EXTRA_ALIASES = frozenset(
 _EXTRA_DENYLIST = _RESERVED_EXTRA_KEYS | _HARNESS_EXTRA_ALIASES
 
 
+def merge_passthrough_extra(config: dict, extra: Any) -> dict:
+    """Merge passthrough ``extra`` keys into a rendered server *config* in place.
+
+    The one guarded merge every MCP render uses (``apm install`` adapters and
+    ``apm pack``). A key in ``_EXTRA_DENYLIST`` is dropped even when *config*
+    lacks it, so passthrough never sets or redirects a modeled field (for
+    example ``command`` on a remote server). Any other key fills only an
+    absent field and never overwrites a value the renderer set.
+    """
+    if extra and isinstance(extra, dict):
+        for k, v in extra.items():
+            if k in _EXTRA_DENYLIST:
+                continue
+            if k not in config:
+                config[k] = v
+    return config
+
+
 class _UnsetEnabled(Enum):
     """Sentinel stable across copies so omitted values remain omitted."""
 

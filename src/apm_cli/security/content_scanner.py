@@ -186,6 +186,51 @@ def _combine_surrogate_pairs(text: str) -> str:
     return "".join(combined)
 
 
+def _character_class() -> str:
+    """One regex class covering exactly the ``_CHAR_LOOKUP`` codepoints plus U+FEFF."""
+    spans: list[list[int]] = []
+    for cp in sorted({*_CHAR_LOOKUP, 0xFEFF}):
+        if spans and cp == spans[-1][1] + 1:
+            spans[-1][1] = cp
+        else:
+            spans.append([cp, cp])
+    members = (f"\\U{low:08x}-\\U{high:08x}" for low, high in spans)
+    return f"[{''.join(members)}]"
+
+
+_SUSPICIOUS_RE = re.compile(_character_class())
+
+
+def _finding(content: str, index: int, line: int, column: int, filename: str) -> ScanFinding:
+    """Classify the suspicious character at *index* (0-based *line* and *column*)."""
+    ch = content[index]
+    cp = ord(ch)
+    if cp == 0xFEFF:
+        # A BOM at the very start of the file is standard practice; mid-file is suspicious.
+        if line == 0 and column == 0:
+            sev, cat, desc = "info", "bom", "Byte order mark at start of file"
+        else:
+            sev, cat = "warning", "zero-width"
+            desc = "Byte order mark in middle of file (possible hidden content)"
+    else:
+        sev, cat, desc = _CHAR_LOOKUP[cp]
+        # ZWJ between emoji is legitimate (e.g. a family emoji). The context check
+        # can read the whole text: a "\n" neighbour is neither an emoji nor skipped.
+        if cp == 0x200D and _zwj_in_emoji_context(content, index):
+            sev = "info"
+            desc = "Zero-width joiner (emoji sequence)"
+    return ScanFinding(
+        file=filename,
+        line=line + 1,
+        column=column + 1,
+        char=repr(ch),
+        codepoint=f"U+{cp:04X}",
+        severity=sev,
+        category=cat,
+        description=desc,
+    )
+
+
 class ContentScanner:
     """Scans text content for hidden or suspicious Unicode characters."""
 
@@ -201,71 +246,25 @@ class ContentScanner:
 
         # Fast path: pure-ASCII content cannot contain any suspicious
         # codepoints.  str.isascii() runs at C speed (<1 µs for typical
-        # prompt files) and lets us skip the Python-level character loop
-        # for the ~90 %+ of files that are plain ASCII.
+        # prompt files) and lets us skip the scan for the ~90 %+ of files
+        # that are plain ASCII. Other text is matched by one regex in C;
+        # Python work is per finding, never per character (#5838).
         if content.isascii():
             return []
 
         content = _combine_surrogate_pairs(content)
         findings: list[ScanFinding] = []
-        lines = content.split("\n")
-
-        for line_idx, line_text in enumerate(lines):
-            for col_idx, ch in enumerate(line_text):
-                cp = ord(ch)
-
-                # Special case: BOM (U+FEFF) at the very start of the
-                # file is standard practice; mid-file is suspicious.
-                if cp == 0xFEFF:
-                    if line_idx == 0 and col_idx == 0:
-                        findings.append(
-                            ScanFinding(
-                                file=filename,
-                                line=1,
-                                column=1,
-                                char=repr(ch),
-                                codepoint="U+FEFF",
-                                severity="info",
-                                category="bom",
-                                description="Byte order mark at start of file",
-                            )
-                        )
-                    else:
-                        findings.append(
-                            ScanFinding(
-                                file=filename,
-                                line=line_idx + 1,
-                                column=col_idx + 1,
-                                char=repr(ch),
-                                codepoint="U+FEFF",
-                                severity="warning",
-                                category="zero-width",
-                                description="Byte order mark in middle of file "
-                                "(possible hidden content)",
-                            )
-                        )
-                    continue
-
-                entry = _CHAR_LOOKUP.get(cp)
-                if entry is not None:
-                    sev, cat, desc = entry
-                    # ZWJ between emoji is legitimate (e.g. 👨‍👩‍👧)
-                    if cp == 0x200D and _zwj_in_emoji_context(line_text, col_idx):
-                        sev = "info"
-                        desc = "Zero-width joiner (emoji sequence)"
-                    findings.append(
-                        ScanFinding(
-                            file=filename,
-                            line=line_idx + 1,
-                            column=col_idx + 1,
-                            char=repr(ch),
-                            codepoint=f"U+{cp:04X}",
-                            severity=sev,
-                            category=cat,
-                            description=desc,
-                        )
-                    )
-
+        line = 0
+        line_start = 0
+        scanned = 0
+        for match in _SUSPICIOUS_RE.finditer(content):
+            index = match.start()
+            newlines = content.count("\n", scanned, index)
+            if newlines:
+                line += newlines
+                line_start = content.rfind("\n", scanned, index) + 1
+            scanned = index
+            findings.append(_finding(content, index, line, index - line_start, filename))
         return findings
 
     @staticmethod

@@ -362,7 +362,10 @@ class TestGitHubDownloaderDownloadVirtualFilePackage:
         target = tmp_path / "target"
 
         with (
-            patch.object(dl, "_resolve_commit_sha_for_ref", return_value="abc123"),
+            patch(
+                "apm_cli.cache.commit_reachability.admit_ref_commit",
+                return_value=("abc123" + "0" * 34,) * 2,
+            ),
             patch.object(
                 dl,
                 "download_raw_file",
@@ -386,7 +389,10 @@ class TestGitHubDownloaderDownloadVirtualFilePackage:
         target = tmp_path / "target"
 
         with (
-            patch.object(dl, "_resolve_commit_sha_for_ref", return_value=None),
+            patch(
+                "apm_cli.cache.commit_reachability.admit_ref_commit",
+                return_value=("b" * 40,) * 2,
+            ),
             patch.object(dl, "download_raw_file", return_value=b"# Agent"),
         ):
             dl.download_virtual_file_package(dep, target)
@@ -404,7 +410,7 @@ class TestGitHubDownloaderDownloadVirtualFilePackage:
         content = b"---\ndescription: My awesome prompt\n---\n\nContent here"
 
         with (
-            patch.object(dl, "_resolve_commit_sha_for_ref", return_value=None),
+            patch.object(dl, "_resolve_commit_sha_for_ref", return_value="a" * 40),
             patch.object(dl, "download_raw_file", return_value=content),
         ):
             info = dl.download_virtual_file_package(dep, target)
@@ -422,7 +428,7 @@ class TestGitHubDownloaderDownloadVirtualFilePackage:
         mock_progress = MagicMock()
 
         with (
-            patch.object(dl, "_resolve_commit_sha_for_ref", return_value=None),
+            patch.object(dl, "_resolve_commit_sha_for_ref", return_value="a" * 40),
             patch.object(dl, "download_raw_file", return_value=b"content"),
         ):
             dl.download_virtual_file_package(

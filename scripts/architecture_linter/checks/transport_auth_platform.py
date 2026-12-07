@@ -10,8 +10,10 @@ Ports four of the canonical owner decisions in
 * ``transport-platform-host-reference-coordinates`` -- ``host_virtual.py`` owns
   host-qualified reference host/repo/subpath coordinates.
 * ``transport-platform-url-path-security`` -- ``utils/path_security.py`` owns
-  symlink-component containment and strict percent-encoded URL-path decoding
-  (legacy symlink-component guard + AC10a).
+  symlink-component containment, filesystem-aware (case-insensitive) path
+  containment and strict percent-encoded URL-path decoding (legacy
+  symlink-component guard + AC10a). The uninstall in-use hook cwd check
+  (``install/local_bundle_hook_cwd.py``) decides containment through it (#5310).
 * ``transport-platform-windows-stable-path`` -- ``install.ps1`` owns the
   Windows ``current/apm.exe`` stable path (legacy AC8 /
   check_windows_stable_path_owner).
@@ -46,6 +48,9 @@ from scripts.architecture_linter.checks.transport_platform_shared import (
     _require_res,
     _require_subs,
     _src_python,
+)
+from scripts.architecture_linter.checks.transport_verdict_link_kind import (
+    verdict_link_routing as _verdict_link_routing,
 )
 from scripts.architecture_linter.checks.tree_index import FUNCTION_NODES
 from scripts.architecture_linter.facts import FactsProvider
@@ -659,14 +664,26 @@ def _check_marketplace_package_remote(provider: FactsProvider) -> tuple[Violatio
                 "lookup = _package_version_remote(plugin, source, dep_ref, canonical, manifest.plugin_root)",
                 "dep_ref = lookup",
                 "canonical = dep_ref.to_canonical()",
-                "transport_scheme = initial_transport_scheme(lookup)",
-                "version_auth['port'] = lookup.port",
+                "version_auth = {**_package_remote_access(lookup, auth_resolver), 'tag_pattern': effective_tag_pattern}",
                 "resolve_version_constraint(plugin_name, lookup.repo_url, version_spec, **version_auth)",
+                "_ref_commit_lookup(lambda: _package_version_remote(plugin, source, dep_ref, canonical, manifest.plugin_root), auth_resolver)",
+            ),
+        ),
+        (
+            "src/apm_cli/marketplace/resolver.py",
+            "_package_remote_access",
+            ("transport_scheme = initial_transport_scheme(lookup)", "access['port'] = lookup.port"),
+        ),
+        (
+            "src/apm_cli/marketplace/resolver.py",
+            "_ref_commit_lookup.commit_of",
+            (
+                "list_package_refs(lookup.repo_url, **_package_remote_access(lookup, auth_resolver))",
             ),
         ),
         (
             "src/apm_cli/marketplace/version_resolver.py",
-            "resolve_version_constraint",
+            "list_package_refs",
             (
                 "resolver_kwargs['transport_scheme'] = transport_scheme",
                 "resolver_kwargs['ssh_user'] = ssh_user",
@@ -895,7 +912,7 @@ def _check_git_child_environment(provider: FactsProvider) -> tuple[Violation, ..
                 "def init_git_remote_worktree(",
                 "def git_no_hooks_args(",
                 "def git_no_templates_args(",
-                "def git_remote_refs(",
+                "def _git_remote_refs_once(",
                 "def redact_git_diagnostic(",
                 "github_pat_",
                 "gl(?:agent|cbt|ft|pat|ptt|rt|soat)",
@@ -930,7 +947,7 @@ def _check_git_child_environment(provider: FactsProvider) -> tuple[Violation, ..
                 'env[_MANAGED_GIT_AUTH_INTENT_ENV] = "1"',
                 'managed_auth_intent=env.get(_MANAGED_GIT_AUTH_INTENT_ENV) == "1"',
                 "if not managed and not reset_headers and not helper_reset:",
-                'f"http.{_http_config_scope(auth_fence.remote_url)}.extraheader"',
+                "scope = _http_config_scope(auth_fence.remote_url) if auth_fence",
                 "suppress_helpers=helper_reset or bool(managed)",
                 "clone_env = git_clone_env(",
                 'return "-c", "core.hooksPath=/dev/null"',
@@ -1724,10 +1741,22 @@ _RID_URL_PATH = "transport-platform-url-path-security"
 _PATH_SECURITY_OWNER = "src/apm_cli/utils/path_security.py"
 
 
-_SYMLINK_DEF = re.compile(r"^def has_symlink_component\(")
+_SYMLINK_DEF = re.compile(r"^def (has_symlink_component|first_symlink_component)\(")
 
 
 _UNQUOTE = re.compile(r"unquote(_to_bytes)?\(")
+
+
+# The bundle-script-in-use check resolves a hook handler's cwd through
+# ensure_path_within; neither module may compute containment itself (#5310).
+_HOOK_CWD_CONTAINMENT = "src/apm_cli/install/local_bundle_hook_cwd.py"
+_HOOK_CWD_CONSUMER = "src/apm_cli/install/local_bundle_hook_trust.py"
+_NO_LOCAL_CONTAINMENT: tuple[tuple[str, str, int, str], ...] = (
+    ("sub", "realpath(", 0, "eq"),
+    ("sub", ".resolve(", 0, "eq"),
+    ("sub", "samefile(", 0, "eq"),
+    ("sub", "commonpath(", 0, "eq"),
+)
 
 
 _URL_PATH_DECODER_CONSUMERS: tuple[str, ...] = (
@@ -1741,6 +1770,67 @@ def _check_url_path_security(provider: FactsProvider) -> tuple[Violation, ...]:
     inv = frozenset(provider.inventory)
     findings: list[Violation] = []
 
+    # Filesystem-aware containment: path_security computes it; git_env only
+    # applies the helper-exclusion policy on top.
+    findings.extend(
+        _count_checks(
+            provider,
+            inv,
+            _RID_URL_PATH,
+            _PATH_SECURITY_OWNER,
+            (("re", r"^def filesystem_containment\(", 1, "eq"),),
+            "filesystem_containment must be owned by utils/path_security.py",
+        )
+    )
+    findings.extend(
+        _count_checks(
+            provider,
+            inv,
+            _RID_URL_PATH,
+            "src/apm_cli/utils/git_env.py",
+            (
+                ("sub", "filesystem_containment(path, root)", 1, "eq"),
+                ("sub", "samefile(", 0, "eq"),
+                ("sub", "normcase(", 0, "eq"),
+                ("sub", "casefold(", 0, "eq"),
+            ),
+            "Helper exclusion must compute containment through "
+            "utils/path_security.filesystem_containment",
+        )
+    )
+
+    findings.extend(
+        _count_checks(
+            provider,
+            inv,
+            _RID_URL_PATH,
+            _HOOK_CWD_CONTAINMENT,
+            (("sub", "ensure_path_within(spelled, root)", 1, "eq"), *_NO_LOCAL_CONTAINMENT),
+            "The hook cwd in-use check must decide link containment through "
+            "utils/path_security.ensure_path_within",
+        )
+    )
+    findings.extend(
+        _count_checks(
+            provider,
+            inv,
+            _RID_URL_PATH,
+            _HOOK_CWD_CONSUMER,
+            (("sub", "runs_through_cwd(document, project_root, scripts)", 1, "eq"),),
+            "The bundle in-use check must resolve a hook cwd through install/local_bundle_hook_cwd.py",
+        )
+    )
+    findings.extend(
+        _count_checks(
+            provider,
+            inv,
+            _RID_URL_PATH,
+            _HOOK_CWD_CONSUMER,
+            _NO_LOCAL_CONTAINMENT,
+            "The bundle in-use check must not compute path containment itself",
+        )
+    )
+
     # Symlink-component containment: owner defines it exactly once, no duplicates.
     findings.extend(
         _count_checks(
@@ -1748,8 +1838,22 @@ def _check_url_path_security(provider: FactsProvider) -> tuple[Violation, ...]:
             inv,
             _RID_URL_PATH,
             _PATH_SECURITY_OWNER,
-            (("re", r"^def has_symlink_component\(", 1, "eq"),),
-            "has_symlink_component must be owned by utils/path_security.py",
+            (
+                ("re", r"^def has_symlink_component\(", 1, "eq"),
+                ("re", r"^def first_symlink_component\(", 1, "eq"),
+            ),
+            "has_symlink_component and first_symlink_component must be owned by "
+            "utils/path_security.py",
+        )
+    )
+    findings.extend(
+        _require_subs(
+            provider,
+            inv,
+            _RID_URL_PATH,
+            _PATH_SECURITY_OWNER,
+            ("return first_symlink_component(base_dir, path) is not None",),
+            "has_symlink_component must decide through first_symlink_component",
         )
     )
     findings.extend(
@@ -1763,6 +1867,7 @@ def _check_url_path_security(provider: FactsProvider) -> tuple[Violation, ...]:
             exempt=False,
         )
     )
+    findings.extend(_verdict_link_routing(provider, inv, _RID_URL_PATH))
 
     # AC10a -- strict percent-encoded URL-path decoding authority.
     findings.extend(

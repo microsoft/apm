@@ -73,7 +73,8 @@ apm lock --verbose
 - **No files deployed or deleted.** The targets, cleanup, post-deps-local, and audit phases are skipped. The integrate phase runs but deploys nothing because the target set is empty. Running `apm lock` is safe to run before you are ready to install.
 - **Idempotent.** If the lockfile already matches the resolution result, it is overwritten with the same content.
 - **Conflicted lockfiles fail closed.** If `apm.lock.yaml` still contains git merge conflict markers, `apm lock` reports the conflict and exits without modifying the file. See the [lockfile specification](../../lockfile-spec/#versioning).
-- **Newer lockfiles fail closed.** If `apm.lock.yaml` was written by a newer APM, `apm lock` refuses before changing anything, names both versions, and tells you how to upgrade. There is no override flag.
+- **Unsupported lockfile formats fail closed.** If your APM does not read the `lockfile_version` of `apm.lock.yaml`, `apm lock` refuses before changing anything and tells you how to upgrade. A lockfile written by a newer APM in a supported format prints one warning, and fields this APM does not know are kept. See [Compatibility](../../compatibility/).
+- **Bots and lock-only output.** `apm lock` keeps the previous deployed-file rows, so in CI that runs `apm install --frozen` a lock-only commit can be refused. Update bots should run `apm install --no-frozen` instead; see [Update bots](../../../consumer/update-and-refresh/#update-bots).
 
 ## Export (SBOM inventory)
 
@@ -122,7 +123,7 @@ Add `apm lock` to your CI workflow to keep the lockfile in sync with `apm.yml`:
     git diff --cached --quiet || git commit -m "chore: update apm lockfile"
 ```
 
-To verify the lockfile is up to date in a PR check (and fail if it drifts), use [`apm install --frozen`](../install/) instead.
+To verify the lockfile is up to date in a PR check (and fail if it drifts), use [`apm install --frozen`](../install/) instead. If that check runs on commits the refresh job makes, the job should run `apm install --no-frozen` and commit the deployed files it changed, not `apm lock`.
 
 ## Related
 

@@ -4,7 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from apm_cli.deps.lockfile import LockedDependency, LockFile
 from apm_cli.install.package_selection import (
+    previous_selected_subtree_keys,
     selected_dependency_identity,
     selected_dependency_keys,
     selected_subtree_dependencies,
@@ -71,3 +73,73 @@ def test_unlocked_local_dependencies_complete_a_partial_install(
     assert selected_subtree_dependencies(["owner/root"], tree, refs) == [root]
     extra = unlocked_local_dependencies(tree, refs, locked_keys)
     assert [dependency.get_unique_key() for dependency in extra] == expected
+
+
+def _lock(*entries: LockedDependency) -> LockFile:
+    lock = LockFile()
+    for entry in entries:
+        lock.dependencies[entry.get_unique_key()] = entry
+    return lock
+
+
+def _migrated_lock() -> LockFile:
+    """``apm update tool`` migrated root ``acme/market`` (with a child) to its subdir."""
+    return _lock(
+        LockedDependency(repo_url="acme/market"),
+        LockedDependency(repo_url="acme/leaf", depth=2, resolved_by="acme/market"),
+        LockedDependency(repo_url="acme/sidecar"),
+    )
+
+
+def test_a_retired_root_is_dropped_with_its_unreached_descendants():
+    """#5669: the migrated root and its subtree go when nothing else reaches them."""
+    dropped, rescued = previous_selected_subtree_keys(
+        ["acme/market/packages/tool"],
+        [],
+        _migrated_lock(),
+        {"acme/market/packages/tool", "acme/sidecar"},
+        retired=["acme/market"],
+    )
+    assert dropped == {"acme/market", "acme/leaf"}
+    assert rescued == frozenset()
+
+
+def test_a_retired_root_with_a_replacement_bound_descendant_is_kept_with_it():
+    """#5676 review (R132r): the orphan owner's replacement veto keeps the migrated
+    root too, so no kept child row points at a removed parent (red at 9e507644: the
+    root was dropped after the owner's decision while its child stayed)."""
+    from apm_cli.models.dependency.replacement import ReplacementBinding, parse_replace_block
+
+    block = [{"for": {"git": "https://github.com/acme/leaf"}, "with": {"path": "../leaf"}}]
+    original = DependencyReference(repo_url="acme/leaf", host="github.com")
+    leaf = LockedDependency(repo_url="acme/leaf", depth=2, resolved_by="acme/market")
+    leaf.replacement = ReplacementBinding(original, parse_replace_block(block)[0])
+    lock = _lock(
+        LockedDependency(repo_url="acme/market"), leaf, LockedDependency(repo_url="acme/sidecar")
+    )
+
+    dropped, _rescued = previous_selected_subtree_keys(
+        ["acme/market/packages/tool"],
+        [],
+        lock,
+        {"acme/market/packages/tool", "acme/sidecar"},
+        retired=["acme/market"],
+    )
+
+    assert dropped == frozenset()
+    kept = set(lock.dependencies) - dropped
+    parents = {lock.dependencies[key].resolved_by for key in kept} - {None}
+    assert parents <= kept, (parents, kept)
+
+
+def test_a_retired_root_another_package_still_needs_is_rescued():
+    """#5669 review: a root a retained package still requires is never removed."""
+    dropped, rescued = previous_selected_subtree_keys(
+        ["acme/market/packages/tool"],
+        [],
+        _migrated_lock(),
+        {"acme/market/packages/tool", "acme/sidecar", "acme/market", "acme/leaf"},
+        retired=["acme/market"],
+    )
+    assert dropped == frozenset()
+    assert "acme/market" not in dropped and "acme/leaf" in rescued

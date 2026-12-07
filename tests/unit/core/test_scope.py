@@ -251,6 +251,7 @@ class TestTargetProfileUserScope:
             "gemini",
             "grok-build",
             "grok-cloud",
+            "pi",
             "antigravity",
             "windsurf",
             "kiro",

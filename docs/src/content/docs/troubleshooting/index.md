@@ -10,6 +10,19 @@ commands under it, and follow the link. Looking up an exact error message instea
 Start with `apm doctor` for most problems: it checks git, network access and credentials,
 and exits non-zero when a critical check fails.
 
+## Git works in the terminal, but APM cannot find it
+
+**What you see:** `apm doctor` reports `git not found on PATH` even though
+Git works in your terminal. Compare the two checks:
+
+```bash frame="terminal"
+git --version
+apm doctor
+```
+
+See [Git discovery troubleshooting](./install-failures/#git-works-in-the-terminal-but-apm-cannot-find-it)
+for recovery steps and a cross-platform example.
+
 ## Nothing was installed (no harness detected)
 
 **What you see:** `Error: No harness detected`, and `apm install` exits with code 2.
@@ -130,19 +143,24 @@ apm find --source .claude/skills/style-checker/SKILL.md
 To keep the change, `apm export-patch` writes it as a patch for the package's author. To discard
 it, move the file aside and rerun `apm install` (plain `apm install` keeps your edit). See [Inventory and drift](../enterprise/drift-detection/).
 
-## `apm list` does not show my packages
+## `apm list` shows items, not packages
 
-**What you see:** `[!] No scripts found.`
+**What you see:** `apm list` shows skills, agents, instructions and other items, not one row per
+package.
 
-`apm list` lists scripts from `apm.yml`. Packages are under `apm deps`:
+Each row is an item a harness reads; its SOURCE column names the package that installed it
+(`apm owner/repo`). To see what one package deployed, pass its name. For the package graph, use
+`apm deps`:
 
 ```bash frame="terminal"
+apm list acme/team-skills
 apm deps list
 apm deps tree
 apm deps why <package>
 ```
 
-See [Add and remove packages](../consumer/install-packages/).
+To see the scripts defined in `apm.yml`, run `apm run --list`.
+See [`apm list`](../reference/cli/list/) and [Add and remove packages](../consumer/install-packages/).
 
 ## Still stuck
 

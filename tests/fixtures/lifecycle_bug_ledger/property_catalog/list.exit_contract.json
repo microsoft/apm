@@ -1,0 +1,7 @@
+{
+  "id": "list.exit_contract",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "apm list exits 0 whenever it renders, whatever the item states; 1 only when NAME matches nothing; 2 on a usage or internal error; never on item state.",
+  "forward": "#5745"
+}
