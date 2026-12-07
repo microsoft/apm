@@ -335,6 +335,8 @@ def test_user_install_keeps_a_value_edited_after_an_earlier_install(
         "references. If the file was synced or backed up, rotate those credentials."
     )
     assert hint in flat, output
+    # Names only: the field, never a value or the reference it replaced.
+    assert "Field headers.x-api-key holds a value" in flat, output
     assert "user-edited-5883" not in output and SENTINEL_T not in output, output
     # The printed hint, executed: remove the entry, then install again.
     document = world.claude_user()
@@ -387,3 +389,25 @@ def test_removing_a_server_keeps_an_entry_with_a_hand_key(
     output = f"{result.stdout}\n{result.stderr}"
     stored = json.loads((world.home / ".claude.json").read_text(encoding="utf-8"))
     assert stored["mcpServers"].get("http-key") == kept, output
+
+
+def test_a_hand_key_at_project_scope_keeps_the_entry_unmanaged(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """C2p: at Claude project scope, a key added by hand beside the keys APM wrote does
+    not prove the entry is APM's: it is kept as written and reported, as before."""
+    world = _World(tmp_path, apm_binary_path)
+    (world.project / ".claude").mkdir()
+    world.manifest(world.project / "apm.yml", [HTTP_KEY], ["claude"])
+    _ok(world.run("install"))
+    config = world.project / ".mcp.json"
+    document = json.loads(config.read_text(encoding="utf-8"))
+    document["mcpServers"]["http-key"]["oauth"] = HAND_OAUTH
+    config.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    before = config.read_bytes()
+
+    result = world.run("install")
+
+    output = " ".join(f"{result.stdout}\n{result.stderr}".split())
+    assert config.read_bytes() == before
+    assert "MCP server 'http-key' conflicts with the existing claude connection" in output, output
