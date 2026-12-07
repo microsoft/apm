@@ -40,6 +40,9 @@ _NETWORK = "needs an MCP registry lookup"
 COMPONENT_ONLY: dict[str, str] = {
     "canvas-extensions-blocked": "needs a published Copilot canvas extension and the "
     "copilot-app flag; approval itself is covered by the executables proofs",
+    "claude-user-mcp-entry-kept": "executed as printed by "
+    "test_user_install_keeps_a_value_edited_after_an_earlier_install (remove the entry, "
+    "rerun apm install -g)",
     "codex-agent-claude-model": _SOURCE,
     "codex-agent-field-not-string": _SOURCE,
     "codex-agent-frontmatter-invalid": _SOURCE,
@@ -66,6 +69,9 @@ COMPONENT_ONLY: dict[str, str] = {
     "mcp-admitted-unapproved": "needs a lockfile admission the manifest approvals no longer hold",
     "mcp-local-package-unresolved": "needs a lockfile local key that no longer resolves",
     "mcp-lockfile-unwritable": _FAULT,
+    "mcp-runtime-env-ignored": "printed by "
+    "test_project_mcp_runtime_variables_take_declared_defaults_not_the_environment; "
+    "the user-scope install is covered by the runtime variable unit tests",
     "mcp-package-manifest-missing": "needs an MCP-only package whose cached manifest vanished "
     "outside the cold-cache restore path",
     "mcp-registry-alternative": _NETWORK,

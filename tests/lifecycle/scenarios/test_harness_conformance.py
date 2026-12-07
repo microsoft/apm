@@ -610,8 +610,10 @@ def test_hc_compile_01(lifecycle_world: World, target, scope, override) -> None:
         scoped = _profile(target).for_scope(user_scope=True)
         root, root_id = lifecycle_world.home / scoped.root_dir, "home"
         if override:
-            root = lifecycle_world.home / "profiles" / target
-            lifecycle_world.env[variable.env_var] = str(root)
+            value = lifecycle_world.home / "profiles" / target
+            lifecycle_world.env[variable.env_var] = str(value)
+            # An XDG base variable selects <value>/<xdg_subdir> (OpenCode, #5844).
+            root = value / variable.xdg_subdir if variable.xdg_subdir else value
     context = root / CONTEXT_FILES.get(family, f"{family.upper()}.md")
     before = scene.snapshot()
 

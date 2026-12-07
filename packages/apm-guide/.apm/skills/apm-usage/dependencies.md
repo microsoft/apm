@@ -754,13 +754,13 @@ dependencies:
         #                            define them in your environment.
         #                            Cursor: translated to ${env:VAR} and resolved at runtime.
         #                            OpenCode: translated to {env:VAR}; export variables at runtime.
-        #                            Claude Code project .mcp.json: kept as ${VAR}
-        #                            (${VAR:-default} too) in command, args, env,
-        #                            url and headers; Claude Code expands them.
-        #                            Reinstall replaces values APM wrote earlier.
+        #                            Claude Code (.mcp.json and -g ~/.claude.json):
+        #                            kept as ${VAR} (${VAR:-default} too) in
+        #                            command, args, env, url and headers; Claude
+        #                            Code expands them. Reinstall replaces values
+        #                            APM wrote earlier.
         #                            Gemini: kept as ${VAR}; Gemini expands it.
-        #                            Claude user scope (-g)/Windsurf:
-        #                            resolved at install time.
+        #                            Windsurf: resolved at install time.
         #                            Codex (project and -g): a stdio env value that
         #                            is exactly KEY: ${KEY} (or ${env:KEY}, <KEY>)
         #                            becomes env_vars = ["KEY"], read from the

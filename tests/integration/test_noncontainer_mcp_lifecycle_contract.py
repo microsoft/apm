@@ -33,8 +33,10 @@ _GENERIC_SERVER = "com.example.lifecycle/generic-server"
 _GENERIC_PACKAGE = "Example.NonContainer"
 _CONFIG_VARIABLE = "MCP_LIFECYCLE_CONFIG"
 _CONFIG_VALUE = "/fixture/noncontainer.json"
-_SECRET_VARIABLE = "MCP_LIFECYCLE_SECRET"
-_SECRET_VALUE = "must-not-be-written"
+_ENV_CONFIG_VALUE = "/env/ignored-at-project-scope.json"
+_GENERIC_VARIABLE = "MCP_LIFECYCLE_PROFILE"
+_GENERIC_DEFAULT = "declared-profile"
+_ENV_GENERIC_VALUE = "must-not-be-written"
 
 
 @dataclass(frozen=True)
@@ -80,6 +82,7 @@ def _server_documents() -> tuple[dict[str, object], ...]:
                                 _CONFIG_VARIABLE: {
                                     "description": "NPM launcher config",
                                     "isRequired": True,
+                                    "default": _CONFIG_VALUE,
                                 }
                             },
                         },
@@ -135,6 +138,7 @@ def _server_documents() -> tuple[dict[str, object], ...]:
                                 _CONFIG_VARIABLE: {
                                     "description": "PyPI launcher config",
                                     "isRequired": True,
+                                    "default": _CONFIG_VALUE,
                                 }
                             },
                         },
@@ -155,13 +159,13 @@ def _server_documents() -> tuple[dict[str, object], ...]:
                     "runtimeArguments": [
                         {
                             "type": "named",
-                            "name": "--secret",
-                            "value": f"{{{_SECRET_VARIABLE}}}",
+                            "name": "--profile",
+                            "value": f"{{{_GENERIC_VARIABLE}}}",
                             "variables": {
-                                _SECRET_VARIABLE: {
-                                    "description": "Generic launcher secret",
+                                _GENERIC_VARIABLE: {
+                                    "description": "Generic launcher profile",
                                     "isRequired": True,
-                                    "isSecret": True,
+                                    "default": _GENERIC_DEFAULT,
                                 }
                             },
                         },
@@ -240,7 +244,6 @@ def _assert_idempotent_state(
 
 def _expected_args(case: _TargetCase) -> dict[str, list[str]]:
     """Return exact typed argv for all registry packages on one target."""
-    secret = f"${{{_SECRET_VARIABLE}}}"
     return {
         _NPM_SERVER: [
             "-y",
@@ -260,8 +263,8 @@ def _expected_args(case: _TargetCase) -> dict[str, list[str]]:
         ],
         _GENERIC_SERVER: [
             _GENERIC_PACKAGE,
-            "--secret",
-            secret,
+            "--profile",
+            _GENERIC_DEFAULT,
             "--mode",
             "strict",
         ],
@@ -295,7 +298,8 @@ def _assert_launcher_document(
         server = section[_server_key(case, server_name)]
         assert server["command"] == command
         assert server["args"].count(package_names[server_name]) == 1
-    assert _SECRET_VALUE not in json.dumps(document, sort_keys=True)
+    assert _ENV_GENERIC_VALUE not in json.dumps(document, sort_keys=True)
+    assert _ENV_CONFIG_VALUE not in json.dumps(document, sort_keys=True)
 
 
 @pytest.mark.parametrize("case", _TARGET_CASES, ids=lambda case: case.runtime)
@@ -327,8 +331,9 @@ def test_noncontainer_launchers_converge_across_install_update_and_audit(
     )
     install_env = isolated.subprocess_env(
         overrides={
-            _CONFIG_VARIABLE: _CONFIG_VALUE,
-            _SECRET_VARIABLE: _SECRET_VALUE,
+            # Project scope takes declared defaults; these environment values are ignored.
+            _CONFIG_VARIABLE: _ENV_CONFIG_VALUE,
+            _GENERIC_VARIABLE: _ENV_GENERIC_VALUE,
         }
     )
     install_env.pop("PYTHONPATH")

@@ -1,0 +1,3 @@
+# Maps commit identities to a canonical one for git log, shortlog and blame.
+# "apm train" was a repo-local identity set by mistake on 2026-12-03..07.
+danielmeppiel <dmeppiel@microsoft.com> apm train <train@users.noreply.github.com>

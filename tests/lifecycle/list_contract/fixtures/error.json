@@ -3,5 +3,10 @@
   "command": "list",
   "apm_version": "0.40.0",
   "ok": false,
-  "errors": [{"code": "usage", "message": "Invalid value for '-f' / '--format': 'yaml' is not one of 'text', 'json'."}]
+  "errors": [
+    {
+      "code": "usage",
+      "message": "Invalid value for '-f' / '--format': 'yaml' is not one of 'text', 'json'."
+    }
+  ]
 }

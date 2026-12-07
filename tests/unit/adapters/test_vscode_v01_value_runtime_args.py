@@ -646,3 +646,40 @@ class TestRenderedDockerLauncher(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_project_secret_argument_is_configured_as_a_vscode_input(tmp_path, monkeypatch):
+    """VS Code holds a secret argument as ${input:...}, so the project gate lets it through."""
+    sentinel = "project-secret-sentinel-5923"
+    monkeypatch.setenv("access_token", sentinel)
+    package = _docker_package(
+        {"type": "positional", "value": "run"},
+        {
+            "type": "positional",
+            "value": "--token={access_token}",
+            "variables": {"access_token": {"isRequired": True, "isSecret": True}},
+        },
+    )
+    server_info = {"id": "team/mcp-server", "name": "team/mcp-server", "packages": [package]}
+    with (
+        patch("apm_cli.adapters.client.vscode.SimpleRegistryClient"),
+        patch("apm_cli.adapters.client.vscode.RegistryIntegration"),
+    ):
+        adapter = VSCodeClientAdapter(project_root=str(tmp_path))
+
+    configured = adapter.configure_mcp_server(
+        "team/mcp-server",
+        server_info_cache={"team/mcp-server": server_info},
+        runtime_vars={"access_token": sentinel},
+    )
+
+    assert configured is True
+    input_id = VSCodeClientAdapter._vscode_argument_secret_input_id(
+        "team/mcp-server", "access_token"
+    )
+    document = json.loads((tmp_path / ".vscode" / "mcp.json").read_text(encoding="utf-8"))
+    (entry,) = document["servers"].values()
+    assert f"--token=${{input:{input_id}}}" in entry["args"]
+    for written in tmp_path.rglob("*"):
+        if written.is_file():
+            assert sentinel not in written.read_text(encoding="utf-8"), written

@@ -165,14 +165,6 @@ def test_registry_server_keeps_references(claude_project: Scenario, apm_binary_p
                     {"name": "E2E_REQUIRED", "required": True},
                     {"name": "E2E_OPTIONAL", "required": False},
                 ],
-                "packageArguments": [
-                    {
-                        "type": "named",
-                        "name": "--api-key",
-                        "value": "{api_key}",
-                        "variables": {"api_key": {"isSecret": True}},
-                    }
-                ],
             }
         ],
     }
@@ -188,7 +180,6 @@ def test_registry_server_keeps_references(claude_project: Scenario, apm_binary_p
     assert result.returncode == 0, output
     server = _servers(project)["claude-refs-registry"]
     assert server["env"] == {"E2E_REQUIRED": "${E2E_REQUIRED}"}
-    assert server["args"][-2:] == ["--api-key", "${api_key}"]
     _assert_no_value(
         [(project / ".mcp.json").read_text(), (project / "apm.lock.yaml").read_text(), output],
         SECRET,
@@ -196,7 +187,7 @@ def test_registry_server_keeps_references(claude_project: Scenario, apm_binary_p
     )
 
 
-def test_user_scope_keeps_install_time_resolution(
+def test_user_scope_writes_references_like_project_scope(
     claude_project: Scenario, apm_binary_path: Path
 ) -> None:
     project, env, isolated = claude_project
@@ -221,7 +212,8 @@ def test_user_scope_keeps_install_time_resolution(
     assert result.returncode == 0, result.stdout + result.stderr
     data = json.loads(user_config.read_text(encoding="utf-8"))
     assert data["numStartups"] == 3
-    assert data["mcpServers"]["user-refs"]["env"] == {"TOKEN": SECRET}
+    assert data["mcpServers"]["user-refs"]["env"] == {"TOKEN": "${E2E_TOKEN}"}
+    assert SECRET not in user_config.read_text(encoding="utf-8")
     assert user_config.stat().st_mode & 0o077 == 0
     assert not (project / ".mcp.json").exists()
 

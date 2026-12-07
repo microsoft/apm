@@ -1,0 +1,7 @@
+{
+  "id": "list.copy_compare_raw_bytes",
+  "phase": 0,
+  "oracle_tier": "open-world",
+  "law": "apm list labels a copy the same as another only on raw-byte equality, never as proof of origin; a copy of a different size reads 0 bytes; a link, FIFO, cap, truncated walk or member swapped after the size pass is not compared; no content digest is published.",
+  "forward": "#5745"
+}

@@ -467,8 +467,15 @@ When replacing a declaration with `--mcp NAME`, `--force` permits changing
 
 ### Registry MCP runtime variables
 
-For registry MCP runtime variables, `apm install` prompts once for a required
-non-secret default and accepts an override; secret defaults remain hidden.
+For registry MCP runtime variables, `apm install -g` prompts once for a
+required non-secret default and accepts an override; secret defaults remain
+hidden. At project scope APM never reads a variable from the environment: a
+non-secret variable takes its declared default, or a prompt on a terminal that
+names the file storing the answer. A same-named environment variable is ignored
+with one `[i]` line. Off a terminal, a required variable with no default skips
+its server with one `[!]` line, as does an argument from a variable the
+registry marks secret: the project file is shared, so install that server with
+`apm install -g`.
 Non-secret values resolve every matching `{variable}` launcher reference.
 A missing required value declines that target configuration. With no terminal
 on stdin, or when `CI`, `GITHUB_ACTIONS`, `TRAVIS`, `JENKINS_URL`, `BUILDKITE`
@@ -620,7 +627,8 @@ execution time.
 For OpenCode user scope, first create or open an OpenCode config directory.
 Then run `apm install -g --target opencode` to deploy skills to
 `~/.config/opencode/skills/`, followed by `apm compile -g` to update
-`~/.config/opencode/AGENTS.md` with scoped instruction sections.
+`~/.config/opencode/AGENTS.md` with scoped instruction sections. An absolute
+`XDG_CONFIG_HOME` moves OpenCode's user root to `$XDG_CONFIG_HOME/opencode`.
 
 `apm compile -g` rejects `--target`, so `target:` or `targets:` in
 `~/.apm/apm.yml` selects
@@ -719,7 +727,7 @@ descendants, are skipped.
 | `apm run SCRIPT` | Execute a named script (experimental; the interface may change, so do not depend on it in automation) | `-p name=value` (repeatable) |
 | `apm preview SCRIPT` | Preview script without running | `-p name=value` |
 | `apm run --list` | List the scripts in `apm.yml`; runs nothing | -- |
-| `apm list [NAME]` | Offline, read-only inventory of skills, agents, instructions, prompts, hooks, MCP servers and plugins on disk: APM-installed items with a STATE (`ok`, `modified`, `missing`, `orphaned`, `unverifiable`) and items other tools placed in each detected harness's documented locations (STATE `-`). Columns NAME, SCOPE, SOURCE, HARNESSES, STATE. Exits 0 whenever it renders (1 = NAME matched nothing, 2 = usage error); `apm audit --ci` is the gate. In CI it reads project scope only. Scripts moved to `apm run --list`. | `-t TARGET[,TARGET]` (one target adds ORDER), `-g` user + system scope, `-f json` (`schema_version` envelope), `-v` evidence + sources read |
+| `apm list [NAME \| FOLDER]` | Offline, read-only inventory: every copy of skills, agents, instructions, MCP servers, hooks and plugins on disk, one row per copy grouped by folder. Columns NAME, KIND, SCOPE, STATUS (`locked`, `modified`, `missing`, `orphaned`, `edits not tracked`, `untracked`), PACKAGE@PIN. `NAME` compares every copy of one name by content (raw bytes); `FOLDER` (a path) shows one folder or everything under it. Makes no claim about which copy a harness loads. Exits 0 whenever it renders (1 = NAME or FOLDER matched nothing, 2 = usage error); `apm audit --ci` is the gate. In CI it reads project scope only. Scripts moved to `apm run --list`. | `-t HARNESS` (harness home + the folders APM deploys to), `-g` user scope only, `-f json` (`schema_version` 1; per-location `harnesses` deprecated), `-v` adds a `files:` comparison line |
 
 ## Security and audit
 
@@ -883,7 +891,7 @@ Credentials resolve via `APM_REGISTRY_TOKEN_{NAME}` env var (or `apm config set 
 | `apm marketplace add SOURCE` | Register a marketplace. `SOURCE` accepts `OWNER/REPO`, `HOST/OWNER/REPO`, nested `HOST/group/sub/.../REPO` (each with optional `#ref`), HTTPS git URL with optional `#ref`, hosted `marketplace.json` URL, SSH URL (`git@host:org/repo.git` or `ssh://git@host[:PORT]/org/repo.git`), local directory or file path (including a local `apm.yml` read as a live catalog), or `file://` URI. `--ref` applies only to git-backed sources; `--host` applies only to shorthand sources. Without `--path`, the catalog is discovered at `marketplace.json`, `.github/plugin/marketplace.json`, then `.claude-plugin/marketplace.json` (first wins). `--path` selects a repository-relative catalog JSON (for example one per audience, `catalogs/frontend/marketplace.json`), is saved in the registration, and must stay inside the repository; not for hosted `marketplace.json` URLs or a direct file. Separate catalogs are not access control. Registering a second name for an already registered catalog (same origin and path) warns `[!]`. Reusing a name for a different catalog needs confirmation or `--yes`. A ref must be a branch or tag of the catalog's repository (or the SHA one points to). | `-n NAME`, `-r REF`, `--host HOST`, `--path PATH`, `-y`/`--yes`, `--offline` (local `apm.yml` only) |
 | `apm marketplace list` | List registered marketplaces | -- |
 | `apm marketplace browse NAME` | Browse marketplace plugins as a list of full install names (`plugin@marketplace`) with wrapped descriptions; reread live local `apm.yml` catalogs | `--offline` (local YAML only) |
-| `apm marketplace update [NAME]` | Revalidate marketplace index; reread live local `apm.yml` catalogs. A failed catalog keeps its last valid cache and the command exits non-zero naming it | -- |
+| `apm marketplace update [NAME]` | Revalidate marketplace index; reread live local `apm.yml` catalogs. A failed catalog keeps its last valid cache and the command exits non-zero naming it. A malformed entry fails its catalog; an entry with a source type APM cannot install (e.g. `command`) is skipped with one `[!]` line naming it (also under `install --refresh`, `update`, `lock --update`) | -- |
 | `apm marketplace remove NAME` | Remove a marketplace | `-y` skip confirm |
 | `apm marketplace validate NAME` | Validate raw structure, plugin schema, and duplicate plugin names. Add accepts unsupported or malformed entries with a warning; validate reports paths and exits 1 without rewriting the source manifest or registered marketplace entry. | `-v` |
 | `apm search QUERY@MARKETPLACE` | Search marketplace | `--limit N` |

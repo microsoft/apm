@@ -97,6 +97,11 @@ def _validate_registry_servers(
     return valid_servers
 
 
+# Server names skipped for at least one runtime in this install run (reported
+# in the summary as skipped, never as configured).
+SKIPPED_SERVERS: builtins.set[str] = builtins.set()
+
+
 def _skip_unsupported_remote_transport(
     runtime: str,
     name: str,
@@ -109,6 +114,7 @@ def _skip_unsupported_remote_transport(
     managed_target_servers: dict[str, set[str]] | None = None,
     native_hashes: dict[str, dict[str, str]] | None = None,
     registry_info: bool = False,
+    runtime_vars: dict | None = None,
 ) -> bool:
     """Warn and skip a remote whose transport *runtime* cannot load (never claimed).
 
@@ -139,7 +145,7 @@ def _skip_unsupported_remote_transport(
         return False
     from apm_cli.mcp_env_reference import refuses_render
 
-    refused = refuses_render(client, server_info, warn=logger.warning)
+    refused = refuses_render(client, server_info, warn=logger.warning, runtime_vars=runtime_vars)
     transport = None if refused else unsupported_remote_transport(client, server_info)
     if transport is None and not refused:
         if is_frozen_unrecorded_mcp_pair(name, runtime):
@@ -150,6 +156,7 @@ def _skip_unsupported_remote_transport(
         return False
     if transport is not None:
         skip_unsupported_remote(client, name, transport, warn=logger.warning)
+    SKIPPED_SERVERS.add(name)
     retire_runtime_claim(
         client,
         runtime,

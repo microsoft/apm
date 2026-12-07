@@ -60,7 +60,9 @@ def test_bare_list_prints_inventory_and_one_scripts_notice(project):
     assert result.stderr.splitlines() == [
         "[i] Scripts moved: 'apm run --list' shows the 2 scripts in apm.yml."
     ]
-    assert result.stdout.splitlines()[4] == "Skills (5)"
+    lines = result.stdout.splitlines()
+    assert lines[-2] == "[>] A ticket:                   apm list -f json"
+    assert sum(1 for line in lines if line.endswith(("copy)", "copies)"))) == 8
     assert _invoke("-v").stderr == ""
 
 
@@ -175,9 +177,35 @@ def test_piped_text_keeps_each_notice_on_one_line(project, monkeypatch):
     assert result.exit_code == 0
     lines = result.stdout.splitlines()
     summary = lines.index(
-        "9 items in 12 locations: 5 managed by APM (all ok), 4 not installed by APM"
+        "[+] 8 copies from APM packages checked: 8 locked, 0 modified, 0 missing."
     )
-    assert lines[summary - 1] == (
-        "[!] Could not read .claude/settings.json (invalid JSON); its items are not listed"
-    )
-    assert all(not line.startswith("    ") for line in result.stdout.splitlines())
+    assert lines[summary - 2 : summary] == [
+        "[!] Could not read .claude/settings.json (invalid JSON); its items are not",
+        "    listed",
+    ]
+    assert all(len(line) <= 80 for line in lines if line.startswith("["))
+
+
+def test_the_folder_hint_works_when_home_is_reached_through_a_link(project, tmp_path, monkeypatch):
+    """QA BUG 1: ~ through a link (macOS /tmp, linked homes) must still match."""
+    from apm_cli.lens.model import Evidence, Item, Location, Source
+
+    real_home = tmp_path / "real-home"
+    skill = real_home / ".agents" / "skills" / "pdf"
+    skill.mkdir(parents=True)
+    link_home = tmp_path / "link-home"
+    link_home.symlink_to(real_home, target_is_directory=True)
+    loc = Location(str(skill), None, (), (), Evidence())
+    item = Item("skill", "pdf", "user", Source("unrecorded", "none", "reads"), "found", (loc,))
+    inv = Inventory({"harnesses": ["claude"]}, (item,))
+    monkeypatch.setattr(_BUILD, lambda ctx: inv)
+    monkeypatch.setenv("HOME", str(link_home))
+    monkeypatch.setenv("USERPROFILE", str(link_home))
+    bare = CliRunner().invoke(cli, ["list"])
+    assert bare.exit_code == 0, bare.output
+    hint = next(line for line in bare.stdout.splitlines() if line.startswith("[>] One folder"))
+    folder = hint.rpartition("apm list ")[2]
+    assert folder == "~/.agents/skills"
+    shown = CliRunner().invoke(cli, ["list", str(link_home) + folder[1:]])
+    assert shown.exit_code == 0, shown.output
+    assert shown.stdout.splitlines()[:2] == ["Everything in ~/.agents/skills (user scope)", ""]

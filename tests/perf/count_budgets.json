@@ -1200,6 +1200,62 @@
         "reason": "21034 -> 16345: measured on main b85de33b + signed #5870@0d52571a + #5876 (scratch #5918, Linux Lifecycle Smoke); #5876: the local-plugin verifier walks each tree once (source + image) instead of ~6 times",
         "pr": "#5876"
       }
+    },
+    "list-50-skills-2-targets": {
+      "fs.files_written": {
+        "budget": 2,
+        "measured": 1,
+        "reason": "baseline: apm list over 50 skills deployed for claude and copilot (50 copy pairs compared by content, size first then raw bytes); Linux PR CI Lifecycle Smoke Shard 7, run 47806834081",
+        "pr": "#5916"
+      },
+      "fs.hash_objects": {
+        "budget": 212,
+        "measured": 201,
+        "reason": "baseline: apm list over 50 skills deployed for claude and copilot (50 copy pairs compared by content, size first then raw bytes); Linux PR CI Lifecycle Smoke Shard 7, run 47806834081",
+        "pr": "#5916"
+      },
+      "fs.hashed_bytes": {
+        "budget": 10206,
+        "measured": 9720,
+        "reason": "baseline: apm list over 50 skills deployed for claude and copilot (50 copy pairs compared by content, size first then raw bytes); Linux PR CI Lifecycle Smoke Shard 7, run 47806834081",
+        "pr": "#5916"
+      },
+      "fs.lockfile_reads": {
+        "budget": 2,
+        "measured": 1,
+        "reason": "baseline: apm list over 50 skills deployed for claude and copilot (50 copy pairs compared by content, size first then raw bytes); Linux PR CI Lifecycle Smoke Shard 7, run 47806834081",
+        "pr": "#5916"
+      },
+      "fs.lstat_calls": {
+        "budget": 1752,
+        "measured": 1668,
+        "reason": "baseline: apm list over 50 skills deployed for claude and copilot (50 copy pairs compared by content, size first then raw bytes); Linux PR CI Lifecycle Smoke Shard 7, run 47806834081",
+        "pr": "#5916"
+      },
+      "fs.open_reads": {
+        "budget": 532,
+        "measured": 506,
+        "reason": "baseline: apm list over 50 skills deployed for claude and copilot (50 copy pairs compared by content, size first then raw bytes); Linux PR CI Lifecycle Smoke Shard 7, run 47806834081",
+        "pr": "#5916"
+      },
+      "fs.realpath_calls": {
+        "budget": 109,
+        "measured": 103,
+        "reason": "baseline: apm list over 50 skills deployed for claude and copilot (50 copy pairs compared by content, size first then raw bytes); Linux PR CI Lifecycle Smoke Shard 7, run 47806834081",
+        "pr": "#5916"
+      },
+      "fs.scandir_calls": {
+        "budget": 213,
+        "measured": 202,
+        "reason": "baseline: apm list over 50 skills deployed for claude and copilot (50 copy pairs compared by content, size first then raw bytes); Linux PR CI Lifecycle Smoke Shard 7, run 47806834081",
+        "pr": "#5916"
+      },
+      "fs.stat_calls": {
+        "budget": 1435,
+        "measured": 1366,
+        "reason": "baseline: apm list over 50 skills deployed for claude and copilot (50 copy pairs compared by content, size first then raw bytes); Linux PR CI Lifecycle Smoke Shard 7, run 47806834081",
+        "pr": "#5916"
+      }
     }
   },
   "imports": {

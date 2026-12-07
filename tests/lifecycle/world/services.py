@@ -281,6 +281,8 @@ class WorldServices:
         self._overridden: dict[str, Path] = {}
         self._directory: Path | None = None
         self.registry_proxy = routes.RegistryProxy(self._slug_repository)
+        # Extra MCP registry server documents a scenario publishes, by name.
+        self.mcp_servers: dict[str, dict] = {}
 
     @property
     def proxy(self) -> ScriptedHttpsProxy:
@@ -729,11 +731,16 @@ class WorldServices:
             "version": "1.0.0",
             "remotes": [{"transport_type": "http", "url": REGISTRY_REMOTE}],
         }
+        documents = {REGISTRY_SERVER: document, **self.mcp_servers}
         path = urlsplit(request.target).path
         if path == "/v0.1/servers":
-            summary = {"name": REGISTRY_SERVER, "description": document["description"]}
-            return _json(200, {"servers": [{"server": summary}], "metadata": {}})
-        detail = f"/v0.1/servers/{quote(REGISTRY_SERVER, safe='')}/versions/latest"
-        if path in (detail, f"/v0.1/servers/{REGISTRY_SERVER}/versions/latest"):
-            return _json(200, {"server": document})
+            summaries = [
+                {"server": {"name": name, "description": doc.get("description", "")}}
+                for name, doc in documents.items()
+            ]
+            return _json(200, {"servers": summaries, "metadata": {}})
+        for name, doc in documents.items():
+            detail = f"/v0.1/servers/{quote(name, safe='')}/versions/latest"
+            if path in (detail, f"/v0.1/servers/{name}/versions/latest"):
+                return _json(200, {"server": doc})
         return _not_found()

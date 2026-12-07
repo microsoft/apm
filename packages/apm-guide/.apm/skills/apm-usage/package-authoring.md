@@ -387,7 +387,7 @@ references so the user-scope config resolves without a fixed cwd. Where the
 harness documents POSIX shell execution, the path is anchored to `$HOME` on
 macOS/Linux (for example `$HOME/.claude/hooks/<pkg>/run.sh`) so the file stays
 identical across machines: Claude Code shell-form `command` (not `args` exec
-form or `shell: "powershell"`), Copilot CLI `bash`, Gemini CLI `command`, and
+form or `shell: "powershell"`), Copilot CLI `bash`, `command` and `powershell`, Gemini CLI `command`, and
 Kiro command actions. Cursor, Codex, and Windsurf keep absolute paths, as do
 Windows hosts, single-quoted references, and config roots outside the home
 directory such as `CLAUDE_CONFIG_DIR`. If a manifest in `hooks/` or `.apm/hooks/` uses
@@ -766,6 +766,11 @@ the agent on any mismatch. APM installs OpenCode agents verbatim
 and emits an install-time warning when it detects either of these
 known incompatibilities -- the file is still copied so you can fix
 it in place, but OpenCode will fail to start until you do.
+
+One exception: an agent from a Claude-style plugin (`.claude-plugin/`)
+that declares no `mode:` is deployed with `mode: all`, because OpenCode
+treats a custom agent without `mode` as `primary`, which cannot run as a
+subagent. An authored `mode:` and agents from APM packages stay as written.
 
 - `tools:` must be a **mapping of tool-name to boolean**, not a list
   or comma-separated string:

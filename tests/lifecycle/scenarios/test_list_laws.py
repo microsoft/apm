@@ -16,6 +16,7 @@ import json
 import os
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -92,6 +93,12 @@ _VIEWS = [
     ("-g", "-f", "json"),
     ("no-such-item",),
     ("no-such-item", "-f", "json"),
+    ("-t", _target()),
+    ("-v", "-t", _target()),
+    (".",),
+    ("~",),
+    ("./no-such-folder",),
+    ("~/no-such-folder",),
 ]
 
 
@@ -100,9 +107,58 @@ def test_list_writes_nothing_and_never_creates_the_apm_home(scene: Scene, flags)
     scene.world.env["APM_HOME"] = str(scene.world.root / "no-apm-home")
     before = _tree(scene.snapshot())
     result = scene.apm("list", *flags, expect=None)
-    assert result.returncode == (1 if "no-such-item" in flags else 0), result.stderr
+    # The scene installs at project scope, so ~ (outside the project) holds no copy.
+    missing = any("no-such" in flag or flag == "~" for flag in flags)
+    assert result.returncode == (1 if missing else 0), result.stderr
     assert _tree(scene.snapshot()) == before
     assert not (scene.world.root / "no-apm-home").exists()
+
+
+_WRITE_PROBE = """
+import os, sys
+WRITE = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC
+writes = []
+def hook(event, args):
+    if event != "open":
+        return
+    path, mode, flags = args
+    if (isinstance(mode, str) and any(c in mode for c in "wax+")) or (
+        isinstance(flags, int) and flags & WRITE
+    ):
+        frame = sys._getframe(1)
+        if not (frame and frame.f_code.co_filename.startswith("<frozen importlib")):
+            writes.append(str(path))
+sys.addaudithook(hook)
+from apm_cli.cli import cli
+try:
+    cli.main(sys.argv[1:], prog_name="apm", standalone_mode=False)
+except SystemExit:
+    pass
+sys.stdout.flush()
+os.write(2, ("\\nWRITES=" + repr(writes) + "\\n").encode())
+"""
+
+
+@pytest.mark.parametrize("flags", [(), ("-v",), ("-f", "json"), ("-t", _target()), (".",)])
+def test_the_list_process_opens_nothing_for_writing(scene: Scene, flags) -> None:
+    """I5 at the open() boundary: apm list itself opens no file for writing.
+
+    The count journey's files_written=1 is the counter harness's own log; this
+    probe has no harness, so any write here is apm list's.
+    """
+    env = {**os.environ, **scene.world.env}
+    child = subprocess.run(
+        [sys.executable, "-c", _WRITE_PROBE, "list", *flags],
+        cwd=scene.world.project,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=300,
+    )
+    found = [line for line in child.stderr.splitlines() if line.startswith("WRITES=")]
+    assert len(found) == 1, child.stderr[-2000:]
+    assert found[0] == "WRITES=[]", found[0]
 
 
 # -- P-LAW-list.exit_contract / extra_files ----------------------------------------
@@ -142,6 +198,115 @@ def test_list_observes_drift_and_audit_gates_it(scene: Scene) -> None:
     assert scene.apm("audit", "--ci", expect=None).returncode == 1
 
 
+def _audit_findings(stdout: str) -> set[tuple[str, str]]:
+    """``(kind, path)`` per finding: each failing check, and each drift entry by kind.
+
+    Text output, because ``--ci -f json`` skips the drift replay.
+    """
+    found: set[tuple[str, str]] = set()
+    kind = ""
+    for line in stdout.splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) >= 2 and cells[0] == "[x]":
+            found.add(("check", cells[1]))
+            continue
+        head = line.strip()
+        if head.endswith("):") and " (" in head and line.startswith("  ") and "- " not in head:
+            kind = head.partition(" (")[0]
+        elif kind and head.startswith("- "):
+            found.add((kind, head[2:].strip()))
+    return found
+
+
+def test_a_crlf_only_apm_copy_is_locked_and_audit_agrees(scene: Scene) -> None:
+    """QL agreement cell (i): STATUS judges like install and audit (line endings normalized).
+
+    Baseline-differential: the scene's audit already reports unrelated drift
+    (hc-list.instructions.md, hc-list-review.prompt.md); the CRLF edit must add
+    nothing to it, and list must still say locked.
+    """
+    baseline = scene.apm("audit", "--ci", expect=None)
+    file = _skill_file(scene)
+    text = file.read_bytes()
+    if b"\r\n" in text or b"\n" not in text:
+        pytest.skip("the installed file has no LF line endings to convert")
+    file.write_bytes(text.replace(b"\n", b"\r\n"))
+    folder = _folder(scene)
+    location = os.path.realpath(folder if folder is not None else file)
+    audited = scene.apm("audit", "--ci", expect=None)
+    # (a) the same verdict; (b) the same set of findings (path + kind).
+    assert audited.returncode == baseline.returncode, audited.stdout[-3000:]
+    assert _audit_findings(audited.stdout) == _audit_findings(baseline.stdout)
+    # (c) the CRLF-edited file appears nowhere in the audit output.
+    edited = file.relative_to(scene.deploy_root).as_posix()
+    assert edited not in baseline.stdout, "the probe file is already a baseline finding"
+    assert edited not in audited.stdout
+    # (d) list says locked for that copy.
+    listed = scene.apm("list", "-f", "json")
+    assert list_oracle.json_view(listed, "@apm_paths")[location] == "ok"
+    statuses = {
+        os.path.realpath(location_["path"]): location_["status"]
+        for item in list_oracle.document(listed)["items"]
+        for location_ in item["locations"]
+    }
+    assert statuses[location] == "locked"
+
+
+# -- Step 9: every printed [>] hint is a literal command that works ---------------
+
+
+def _hints(stdout: str) -> list[list[str]]:
+    import shlex
+
+    commands = []
+    for line in stdout.splitlines():
+        if line.startswith("[>] ") and ": apm " in line:
+            command = line.partition(": ")[2].strip()
+            commands.append(shlex.split(command))
+    return commands
+
+
+def test_every_printed_hint_runs(scene: Scene) -> None:
+    home = scene.world.env.get("HOME") or os.path.expanduser("~")
+    seen: set[tuple[str, ...]] = set()
+    pending = [(), ("-t", _target()), ("-v",)]
+    pending.append((list_oracle.rows(scene.apm("list"))[0][1],))
+    while pending:
+        flags = pending.pop()
+        result = scene.apm("list", *flags, expect=None)
+        assert result.returncode == 0, (flags, result.stderr)
+        for argv in _hints(result.stdout):
+            assert argv[0] == "apm", argv
+            # A shell expands ~ to HOME; the world's HOME stands in for it here.
+            args = tuple(home + a[1:] if a.startswith("~") else a for a in argv[1:])
+            if args in seen:
+                continue
+            seen.add(args)
+            ran = scene.apm(*args, expect=None)
+            assert ran.returncode == 0, (args, ran.stdout[-500:], ran.stderr[-500:])
+            if args and args[0] == "list":
+                pending.append(args[1:])
+    assert seen
+
+
+def test_the_hints_for_a_modified_copy_run(scene: Scene) -> None:
+    file = _skill_file(scene)
+    file.write_bytes(file.read_bytes() + b"\nedit\n")
+    doc = list_oracle.document(scene.apm("list", "-f", "json"))
+    modified = [
+        item["name"]
+        for item in doc["items"]
+        if any(location["status"] == "modified" for location in item["locations"])
+    ]
+    assert modified, "the edited copy is not listed as modified"
+    named = scene.apm("list", modified[0], expect=None)
+    hints = _hints(named.stdout)
+    assert ["apm", "export-patch"] in hints
+    for argv in hints:
+        ran = scene.apm(*argv[1:], expect=None)
+        assert ran.returncode == 0, (argv, ran.stdout[-800:], ran.stderr[-800:])
+
+
 # -- P-LAW-list.json_contract ----------------------------------------------------
 
 
@@ -170,28 +335,20 @@ def test_every_outcome_is_one_schema_valid_document(scene: Scene, flags, code: i
 
 # -- P-LAW-list.text_json_agree --------------------------------------------------
 
-_KIND_SECTION = {kind: section for section, kind in list_oracle.SECTIONS.items()}
-
 
 def test_the_text_view_agrees_with_the_json(scene: Scene) -> None:
     text = scene.apm("list")
     assert text.stdout.isascii() and text.returncode == 0
     doc = list_oracle.document(scene.apm("list", "-f", "json"))
-    assert list_oracle.summary(text) == doc["summary"]
-    header = list_oracle.header(text)
-    shown = {
-        (row[0], row[1 + header.index("NAME")], row[1 + header.index("SCOPE")]): row[
-            1 + header.index("STATE")
-        ]
-        for row in list_oracle.rows(text)
-    }
-    expected = {
-        (_KIND_SECTION[item["kind"]], item["name"], item["scope"]): (
-            "-" if item["state"] == "found" else item["state"]
-        )
+    assert list_oracle.summary(text) == doc["summary"]["copies"]
+    shown = Counter((row[4], row[5]) for row in list_oracle.rows(text))
+    expected = Counter(
+        (location["status"], location["package"] or "no APM package")
         for item in doc["items"]
-    }
+        for location in item["locations"]
+    )
     assert shown == expected
+    assert sum(shown.values()) == doc["summary"]["locations"]
 
 
 # -- P-LAW-list.honesty_vocabulary -----------------------------------------------
@@ -208,14 +365,23 @@ def _words(value: object) -> set[str]:
     return set(cleaned.split())
 
 
+# v25: no reader claims; which copy a harness loads is up to that harness.
+_READER_PHRASES = ("read by", "who reads", "its readers", "load order")
+
+
 def test_no_list_output_uses_a_banned_word(scene: Scene) -> None:
     file = _skill_file(scene)
     file.write_bytes(file.read_bytes() + b"\nedit\n")
-    for flags in ((), ("-v",), ("-g",)):
-        result = scene.apm("list", *flags)
+    name = list_oracle.rows(scene.apm("list"))[0][1]
+    for flags in ((), ("-v",), ("-g",), ("-t", _target()), (name,), ("~",)):
+        result = scene.apm("list", *flags, expect=None)
         for stream in (result.stdout, result.stderr):
             assert _words(stream) & BANNED == set(), flags
+            for phrase in _READER_PHRASES:
+                assert phrase not in stream.lower(), (flags, phrase)
     doc = list_oracle.document(scene.apm("list", "-f", "json"))
+    # The one negated disclaimer, pinned verbatim (it says what list is NOT).
+    assert doc.pop("scope_note") == "local files only; not the effective org-managed policy"
     # Strings read from files are data; APM-written keys and enum values are not.
     for item in doc["items"]:
         item.pop("description", None)

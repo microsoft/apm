@@ -1,0 +1,14 @@
+{
+  "issue": 5835,
+  "fixed_in": "Unreleased",
+  "summary": "apm install -g --mcp without --target did not discover a registry-declared MCP target such as Pi from its user root; user-scope discovery now selects it from ~/.pi/agent or PI_CODING_AGENT_DIR.",
+  "failure_modes": [
+    "routing"
+  ],
+  "properties": [
+    "routing.authorized_targets_only"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_pi_target.py::test_pi_user_mcp_install_without_target_discovers_pi"
+  ]
+}

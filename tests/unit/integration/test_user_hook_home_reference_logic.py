@@ -20,7 +20,7 @@ pytestmark = [
 
 _VERIFIED = {
     "claude": ("command", "bash"),
-    "copilot": ("bash",),
+    "copilot": ("command", "bash", "powershell"),  # #5904
     "gemini": ("command",),
     "kiro": ("command", "bash"),
 }

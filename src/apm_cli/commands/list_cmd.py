@@ -84,10 +84,61 @@ def _context_defaults(ctx: dict, cwd: Path, targets: list[str]) -> dict:
         "harnesses": [],
         "skipped": [],
         "target": targets[0] if len(targets) == 1 else None,
+        "targets": [*targets],
         "profiles_applied": [],
         "has_manifest": (cwd / _MANIFEST).is_file() if ctx["cwd"] else None,
         "name": ctx["name"],
     }
+
+
+def _is_folder_arg(name: str | None) -> bool:
+    """``apm list FOLDER``: a path spelled as one (``~``, ``.``, ``/`` or a separator)."""
+    if not name:
+        return False
+    return name.startswith(("~", ".", "/", os.sep)) or os.path.isabs(name)
+
+
+def _folder_path(name: str, cwd: Path) -> str:
+    expanded = os.path.expanduser(name)
+    # realpath for matching against scanned copies (HOME may be reached through a link).
+    return os.path.realpath(expanded if os.path.isabs(expanded) else os.path.join(cwd, expanded))
+
+
+def harness_folders(
+    targets: list[str], *, cwd: Path | None, home: Path | None
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``(homes, folders)`` for ``-t``: each harness home plus the folders APM deploys to.
+
+    Every name and folder comes from ``KNOWN_TARGETS``; nothing is read from disk.
+    """
+    from ..integration.targets import KNOWN_TARGETS
+
+    homes: list[str] = []
+    found: list[str] = []
+
+    def add(path: Path) -> None:
+        text = os.path.normpath(str(path))
+        if text not in found:
+            found.append(text)
+
+    for name in targets:
+        profile = KNOWN_TARGETS.get(name)
+        if profile is None:
+            continue
+        if cwd is not None:
+            for mapping in profile.primitives.values():
+                add(cwd / (mapping.deploy_root or profile.root_dir) / mapping.subdir)
+            for generated in profile.generated_files or ():
+                add(cwd / profile.root_dir / generated)
+        dynamic = profile.user_root_resolver is not None
+        user = None if home is None or dynamic else profile.for_scope(user_scope=True)
+        if user is not None:
+            root = home / user.root_dir
+            homes.append(os.path.normpath(str(root)))
+            add(root)
+            for mapping in user.primitives.values():
+                add(home / (mapping.deploy_root or user.root_dir) / mapping.subdir)
+    return tuple(homes), tuple(found)
 
 
 def _script_count(cwd: Path) -> int:
@@ -174,15 +225,32 @@ def _run(name: str | None, targets: list[str], global_: bool, as_json: bool, ver
     raw_home = os.path.expanduser("~")
     home = Path(os.path.realpath(raw_home))
     ci = is_ci()
-    ctx = build_context(cwd=cwd, home=home, global_=global_, ci=ci, targets=targets, name=name)
+    folder = _folder_path(name, cwd) if _is_folder_arg(name) else None
+    name = None if folder else name
+    # Text -t filters every copy by folder; JSON -t keeps the schema-1 reader selection.
+    read_targets = targets if as_json else []
+    ctx = build_context(cwd=cwd, home=home, global_=global_, ci=ci, targets=read_targets, name=name)
     inv = _with_defaults(_collect(ctx), ctx, cwd, targets)
 
     match = render.match_name(inv, name) if name else None
     status = EXIT_NO_MATCH if match is not None and not match.found else EXIT_RENDERED
     if as_json:
         shown = render.filtered(inv, match) if match is not None else inv
+        if folder:
+            shown = render.under_folder(shown, folder)
+            status = EXIT_RENDERED if shown.items else EXIT_NO_MATCH
         _emit_json(render.json(shown))
         return status
+
+    homes: tuple[str, ...] = ()
+    folders: tuple[str, ...] = ()
+    if targets:
+        scopes = ctx["scopes"]
+        homes, folders = harness_folders(
+            targets,
+            cwd=cwd if "project" in scopes else None,
+            home=home if "user" in scopes else None,
+        )
 
     if name is None and not targets and not global_ and not verbose:
         scripts = _script_count(cwd)
@@ -197,20 +265,26 @@ def _run(name: str | None, targets: list[str], global_: bool, as_json: bool, ver
         home=str(home),
         home_aliases=(raw_home,),
         ci=ci,
+        target_folders=folders,
+        harness_homes=homes,
+        folder=folder,
     )
+    if folder:
+        _, shown, _ = render.folder_copies(inv, opts)
+        status = EXIT_RENDERED if shown else EXIT_NO_MATCH
     _emit_text(render.lines(inv, opts))
     return status
 
 
 @click.command(name="list")
-@click.argument("name", required=False)
+@click.argument("name", required=False, metavar="[NAME | FOLDER]")
 @click.option(
     "--target",
     "-t",
     "targets",
     multiple=True,
-    metavar="TARGET[,TARGET...]",
-    help="Only show locations these harnesses read (one target adds the ORDER column).",
+    metavar="HARNESS",
+    help="Everything under the harness home, plus the folders APM deploys to for it.",
 )
 @click.option(
     "--global",
@@ -218,7 +292,7 @@ def _run(name: str | None, targets: list[str], global_: bool, as_json: bool, ver
     "global_",
     is_flag=True,
     default=False,
-    help="Read user and system scope only, ignoring the current directory.",
+    help="Only your user folders (~), not this project.",
 )
 @click.option(
     "--format",
@@ -230,19 +304,38 @@ def _run(name: str | None, targets: list[str], global_: bool, as_json: bool, ver
     help="Output format; json is one document with schema_version.",
 )
 @click.option(
-    "--verbose", "-v", is_flag=True, default=False, help="Show evidence and the sources read."
+    "--verbose",
+    "-v",
+    is_flag=True,
+    default=False,
+    help="Add to each copy: its files compared with the other copies of its name.",
 )
 def list(name: str | None, targets: tuple[str, ...], global_: bool, fmt: str, verbose: bool):
-    """List agent config on disk and its origin.
+    """List the agent config on this machine, grouped by folder.
 
-    Skills, agents, instructions, prompts, hooks, MCP servers and plugins,
-    from APM and from the documented locations of every detected harness.
-    Offline and read-only.
+    Skills, agents, instructions, MCP servers, hooks and plugins, in this
+    project and in your user folders. Each row: name, kind, scope, status,
+    and the APM package@pin it came from. Read-only and offline.
+
+    \b
+      apm list                    every copy, grouped by folder
+      apm list genesis            every copy of one name, compared by content
+      apm list ~/.copilot/skills  one folder, with the other copies of each
+      apm list ~/.copilot         everything under a folder
+      apm list -t copilot         everything under ~/.copilot, plus the
+                                  folders APM deploys to for copilot
+      apm list -f json            all of it as one JSON document
+
+    \b
+    Status: locked (files match APM's lock record), modified (edited
+    since install), missing (in apm.yml, not on disk), untracked (no APM
+    package for this path), edits not tracked (from an APM package, but
+    APM did not record its files, so it cannot tell if they changed).
 
     \b
     Exit codes:
-      0  rendered, whatever the item states ('apm audit --ci' is the gate)
-      1  NAME was given and nothing matched
+      0  rendered, whatever the states ('apm audit --ci' is the gate)
+      1  NAME or FOLDER was given and nothing matched
       2  usage or internal error
     """
     as_json = fmt.lower() == "json"

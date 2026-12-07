@@ -409,6 +409,19 @@ MCP_LOCAL_PACKAGE_UNRESOLVED = _entry(
 MCP_PACKAGE_MANIFEST_MISSING = _entry(
     "mcp-package-manifest-missing", "apm install", "restore the package manifest"
 )
+# A ~/.claude.json entry holds values where apm.yml declares references, and
+# APM cannot prove it wrote them (#5883).
+CLAUDE_USER_MCP_ENTRY_KEPT = _entry(
+    "claude-user-mcp-entry-kept",
+    "apm install -g",
+    "write its references",
+    before="remove the '{name}' entry from that file",
+)
+# A project install ignores an environment value for a non-secret registry
+# runtime variable: the project MCP config file is shared (#5911).
+MCP_RUNTIME_ENV_IGNORED = _entry(
+    "mcp-runtime-env-ignored", "apm install -g", "apply it at user scope"
+)
 MCP_LOCKFILE_UNWRITABLE = _entry(
     "mcp-lockfile-unwritable",
     "apm install",
