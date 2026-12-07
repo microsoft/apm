@@ -170,6 +170,10 @@ from scripts.architecture_linter.checks.install_package_content_hash import (
 from scripts.architecture_linter.checks.install_package_content_hash import (
     check_package_content_hash,
 )
+from scripts.architecture_linter.checks.install_package_hash_writer import (
+    GUARD_PACKAGE_HASH_WRITER,
+    check_package_hash_writer,
+)
 from scripts.architecture_linter.checks.install_package_target_authorization import (
     _GUARD_PACKAGE_TARGET,
     check_package_target_authorization,
@@ -215,6 +219,10 @@ from scripts.architecture_linter.checks.install_request_and_source import (
     check_primitive_classification,
     check_request_defaults,
     check_source_plan,
+)
+from scripts.architecture_linter.checks.install_sealed_registry_probe import (
+    GUARD_SEALED_REGISTRY_PROBE,
+    check_sealed_registry_probe,
 )
 from scripts.architecture_linter.checks.install_selection_merge import (
     GUARD_SELECTION_MERGE,
@@ -519,6 +527,16 @@ RULES: tuple[Rule, ...] = (
         GUARD_MANIFEST_TEXT_READ,
         "Package manifests are read only through the sealed manifest readers.",
         check_manifest_text_read,
+    ),
+    _rule(
+        GUARD_PACKAGE_HASH_WRITER,
+        "Only source_helpers.record_package_digests writes ctx.package_hashes.",
+        check_package_hash_writer,
+    ),
+    _rule(
+        GUARD_SEALED_REGISTRY_PROBE,
+        "Only utils/sealed_probe.py looks the seal registry up in sys.modules.",
+        check_sealed_registry_probe,
     ),
     _rule(
         _GUARD_DRY_RUN_PLAN,
