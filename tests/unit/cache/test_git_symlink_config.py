@@ -179,7 +179,15 @@ def test_unmarked_helper_order_survives_the_pin_and_chained_passes(
             for index in range(int(child.get("GIT_CONFIG_COUNT", "0")))
         ]
         assert [value for key, value in entries if key == "credential.helper"] == kept
-        assert _git(child, "-C", str(repo), *_QUERY) == "false"
+        query = subprocess.run(
+            [git_env.get_git_executable(), "-C", str(repo), *_QUERY],
+            env=child,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        )
+        assert query.stdout.strip() == "false"
 
 
 @pytest.mark.parametrize(("parent", "child"), [("true", None), ("true", "true")])

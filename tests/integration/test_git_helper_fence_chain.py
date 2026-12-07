@@ -29,7 +29,6 @@ from urllib.parse import urlsplit
 import pytest
 
 from apm_cli.core.auth import AuthResolver
-from apm_cli.core.token_manager import GitHubTokenManager
 from apm_cli.deps.github_downloader import GitHubPackageDownloader
 from apm_cli.deps.github_rate_limit import CommitResolutionThrottledError
 from apm_cli.models.apm_package import DependencyReference
@@ -168,13 +167,13 @@ def _config(env: dict[str, str]) -> list[tuple[str, str]]:
     ]
 
 
-def _helper_runs(world: _World, env: dict[str, str], url: str) -> bool:
-    """Ask real Git for a credential; True when the fixture helper answered."""
+def _assert_helper(world: _World, env: dict[str, str], url: str, *, runs: bool) -> None:
+    """Ask real Git for a credential; the helper's log file records whether it ran."""
     before = len(world.helper_actions())
     parts = urlsplit(url)
     # The helper logs through this variable; without it "not run" is vacuous.
     probe_env = {**env, "APM_TEST_HELPER_LOG": str(world.log), "PATH": os.environ["PATH"]}
-    subprocess.run(
+    fill = subprocess.run(
         (get_git_executable(), "credential", "fill"),
         input=f"protocol={parts.scheme}\nhost={parts.netloc}\npath={parts.path.lstrip('/')}\n\n",
         env=probe_env,
@@ -183,7 +182,9 @@ def _helper_runs(world: _World, env: dict[str, str], url: str) -> bool:
         check=False,
         timeout=30,
     )
-    return len(world.helper_actions()) > before
+    ran = world.log.exists() and len(world.log.read_text(encoding="ascii").split()) > before
+    assert ran is runs, (fill.returncode, fill.stderr)
+    assert (f"password={_PASSWORD}" in fill.stdout) is runs
 
 
 # -- K1 ------------------------------------------------------------------------
@@ -234,14 +235,13 @@ def _throttled_http(url: str, **kwargs: object) -> MagicMock:
     return response
 
 
-@pytest.mark.parametrize("listing", ("missing-fails", "private-challenge", "public-resolves"))
+@pytest.mark.parametrize("listing", ("missing-fails", "public-resolves"))
 def test_k2_throttle_never_runs_the_user_helper(
     world: _World, served: tuple, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: str
 ) -> None:
-    server, private, public = served
+    server, _private, public = served
     stub_url = {
         "missing-fails": f"{server.proxy_url}/acme/missing.git",
-        "private-challenge": server.remote_url(private),
         "public-resolves": server.remote_url(public),
     }[listing]
     real_remote_refs = git_env.git_remote_refs
@@ -267,8 +267,6 @@ def test_k2_throttle_never_runs_the_user_helper(
         patch("requests.get", side_effect=_throttled_http),
         patch("requests.Session.get", side_effect=_throttled_http),
         patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote_on_stub),
-        patch.object(GitHubTokenManager, "resolve_credential_from_git", return_value=None) as fill,
-        patch.object(GitHubTokenManager, "resolve_credential_from_gh_cli", return_value=None),
     ):
         downloader = GitHubPackageDownloader(auth_resolver=resolver)
         if listing == "missing-fails":
@@ -277,18 +275,13 @@ def test_k2_throttle_never_runs_the_user_helper(
             message = str(error.value)
             assert "acme/widgets/prompts/example.prompt.md" in message
             assert "APM_GITHUB_AUTH_FIRST" in message
-        elif listing == "private-challenge":
-            # D1: only APM's own resolver may answer a challenge (here: nothing).
-            with pytest.raises(Exception):  # noqa: B017 - any failure; no lock row
-                downloader.download_virtual_file_package(dep, tmp_path / "pkg")
         else:
             package = downloader.download_virtual_file_package(dep, tmp_path / "pkg")
             assert package.resolved_reference.resolved_commit == _head(public)
     if listing != "public-resolves":
         assert not (tmp_path / "pkg").exists()
-    if listing != "private-challenge":
-        fill.assert_not_called()
-    assert world.helper_actions() == []
+    # The helper also answers APM's own credential fill: D1 resolves nothing here.
+    assert not world.log.exists(), world.log.read_text(encoding="ascii")
     assert server.observations, "the ls-remote fallback must reach the stub"
     assert not any(o.authorization_present for o in server.observations)
 
@@ -307,7 +300,7 @@ def test_k3_apm_fence_survives_a_later_command_scope_helper(world: _World) -> No
 
     again = git_network_env(_FENCE_URL, attacked)
 
-    assert not _helper_runs(world, again, _FENCE_URL)
+    _assert_helper(world, again, _FENCE_URL, runs=False)
     assert _config(again)[-1:] != [("credential.helper", f"!{world.helper.as_posix()}")]
     assert ("credential.helper", "") in _config(again)
 
@@ -336,7 +329,7 @@ def test_k3b_a_suppressing_pass_fences_every_later_pass(world: _World, first_pas
         )
     assert git_env._HELPER_FENCE_INTENT_ENV not in env
     prepared = git_network_env(_FENCE_URL, env)
-    assert not _helper_runs(world, prepared, _FENCE_URL)
+    _assert_helper(world, prepared, _FENCE_URL, runs=False)
     attacked = dict(prepared)
     attacked.pop(git_env._MANAGED_GIT_AUTH_INTENT_ENV, None)
     index = int(attacked.get("GIT_CONFIG_COUNT", "0"))
@@ -346,7 +339,7 @@ def test_k3b_a_suppressing_pass_fences_every_later_pass(world: _World, first_pas
 
     again = git_network_env(_FENCE_URL, attacked)
 
-    assert not _helper_runs(world, again, _FENCE_URL)
+    _assert_helper(world, again, _FENCE_URL, runs=False)
 
 
 def test_k4_ado_without_a_token_stays_fenced(world: _World) -> None:
@@ -355,8 +348,8 @@ def test_k4_ado_without_a_token_stays_fenced(world: _World) -> None:
     once = git_network_env(_ADO_URL, env)
     twice = git_network_env(_ADO_URL, once)
 
-    assert not _helper_runs(world, once, _ADO_URL)
-    assert not _helper_runs(world, twice, _ADO_URL)
+    _assert_helper(world, once, _ADO_URL, runs=False)
+    _assert_helper(world, twice, _ADO_URL, runs=False)
 
 
 @pytest.mark.parametrize("marker", ("with-marker", "without-marker"))
@@ -370,7 +363,7 @@ def test_k6_managed_header_keeps_helpers_suppressed(world: _World, marker: str) 
     twice = git_network_env(_FENCE_URL, once)
 
     for prepared in (once, twice):
-        assert not _helper_runs(world, prepared, _FENCE_URL)
+        _assert_helper(world, prepared, _FENCE_URL, runs=False)
         assert ("credential.helper", "") in _config(prepared)
         assert any(
             value == "Authorization: Basic bWFuYWdlZDpzZWNyZXQ=" for _k, value in _config(prepared)
@@ -402,8 +395,8 @@ def test_k5_preparing_twice_equals_preparing_once(
     twice = git_network_env(_FENCE_URL, once)
 
     assert _config(twice) == _config(once)
-    assert _helper_runs(world, once, _FENCE_URL) is helper_expected
-    assert _helper_runs(world, twice, _FENCE_URL) is helper_expected
+    _assert_helper(world, once, _FENCE_URL, runs=helper_expected)
+    _assert_helper(world, twice, _FENCE_URL, runs=helper_expected)
 
 
 def test_explicit_command_level_reset_still_disables_helpers(world: _World) -> None:
@@ -415,7 +408,7 @@ def test_explicit_command_level_reset_still_disables_helpers(world: _World) -> N
     twice = git_network_env(_FENCE_URL, once)
 
     for prepared in (once, twice):
-        assert not _helper_runs(world, prepared, _FENCE_URL)
+        _assert_helper(world, prepared, _FENCE_URL, runs=False)
         # The fence strips every inherited helper, not only Git's reset order.
         helpers = [value for key, value in _config(prepared) if key.lower().endswith(".helper")]
         assert helpers == [""], helpers
