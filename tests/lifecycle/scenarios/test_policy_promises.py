@@ -1018,6 +1018,39 @@ def test_mcp_install_sees_a_required_registry_set_in_apm_config(
     assert _configured(lifecycle_world, "p-inline"), _text(result)
 
 
+_V01_SCHEMA = "https://microsoft.github.io/apm/specs/schemas/manifest-v0.1.schema.json"
+
+
+@pytest.mark.parametrize("entry", ["install-mcp", "install"])
+@pytest.mark.parametrize("enforcement", ["warn", "block"])
+def test_mcp_install_reads_v01_string_and_alias_registries(
+    lifecycle_world, enforcement, entry
+) -> None:
+    """An OpenAPM v0.1 apm.yml's string-form entry and alias satisfy the MCP install."""
+    _serve_policy(
+        lifecycle_world,
+        f"policy-g4b-v01-{enforcement}",
+        {
+            "name": "g4b",
+            "version": "1.0",
+            "enforcement": enforcement,
+            "registry_source": {"require": ["g4b-string", "g4b-alias"]},
+        },
+    )
+    manifest = lifecycle_world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["$schema"] = _V01_SCHEMA
+    data["registries"] = {
+        "g4b-string": registry.URL,
+        "g4b-object": {"url": registry.URL, "aliases": ["g4b-alias"]},
+    }
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    result = _mcp_only_install(lifecycle_world, entry)
+    assert result.returncode == 0, _text(result)
+    assert "is not configured" not in _text(result), _text(result)
+    assert _configured(lifecycle_world, "p-inline"), _text(result)
+
+
 @pytest.mark.parametrize("enforcement", ["warn", "block"])
 def test_mcp_install_still_flags_a_required_registry_that_is_absent(
     lifecycle_world, enforcement
