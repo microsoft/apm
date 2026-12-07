@@ -385,6 +385,23 @@ def test_k3b_a_suppressing_pass_fences_every_later_pass(world: _World, first_pas
     _assert_helper(world, again, _FENCE_URL, runs=False)
 
 
+def test_q1_a_fresh_attempt_env_drops_an_inherited_fence(world: _World) -> None:
+    """#3185: the attempt builder (the credentialed retry's path) starts unfenced.
+
+    An env that inherited APM's fence marker from an earlier fenced pass goes
+    through AuthResolver._build_git_env for a generic host; the marker is gone
+    and the user's own helper chain answers again.
+    """
+    inherited = git_subprocess_env()
+    inherited[git_env._HELPER_FENCE_INTENT_ENV] = "1"
+    _assert_helper(world, git_network_env(_FENCE_URL, inherited), _FENCE_URL, runs=False)
+
+    retry = AuthResolver._build_git_env(None, host_kind="generic", base_env=inherited)
+
+    assert git_env._HELPER_FENCE_INTENT_ENV not in retry
+    _assert_helper(world, git_network_env(_FENCE_URL, retry), _FENCE_URL, runs=True)
+
+
 def test_k4_ado_without_a_token_stays_fenced(world: _World) -> None:
     env = AuthResolver._build_git_env(None, host_kind="ado", base_env=dict(os.environ))
 
