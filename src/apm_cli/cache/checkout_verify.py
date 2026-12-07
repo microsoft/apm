@@ -35,10 +35,11 @@ import stat
 import subprocess
 import threading
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..utils.git_env import git_subprocess_env
+from ..utils.git_lfs import may_be_lfs_pointer
 from ..utils.git_object_id import git_object_id, object_format
 from ..utils.git_sparse import _LINK_MODE, _TREE_MODE, _LinkResolver, _TreeEntry
 from ..utils.paths import relative_to
@@ -66,9 +67,12 @@ class _Manifest:
 
     algorithm: str
     files: dict[str, tuple[str, bool]]
+    pointers: tuple[str, ...] = ()  # accepted files shaped like an LFS pointer
 
 
 _MANIFESTS: dict[tuple[str, str], _Manifest] = {}
+# {destination: its verified files shaped like an LFS pointer}, taken once (#5828).
+_POINTERS: dict[str, tuple[str, ...]] = {}
 _MANIFEST_LOCK = threading.Lock()
 
 
@@ -464,12 +468,15 @@ class _Run:
     objects: _Objects
     tree: _Tree
     attributes: _Attributes
+    pointers: list[str] = field(default_factory=list)
 
 
 def _accept_file(run: _Run, rel: str, path: Path, want: _Expect) -> str:
     """Return the blob id of the accepted on-disk bytes, or raise."""
     _check_mode(rel, os.lstat(path), want.executable)
     data = path.read_bytes()
+    if may_be_lfs_pointer(data):
+        run.pointers.append(rel)
     observed = git_object_id(run.algorithm, "blob", data)
     if observed == want.oid:
         return observed
@@ -552,7 +559,7 @@ def _verify_with(repo, sha, scope, cone, algorithm, objects) -> _Manifest:
     missing = sorted(set(expected) - set(accepted))
     if missing:
         raise CheckoutVerificationError(f"{missing[0]} is missing from the checkout")
-    return _Manifest(algorithm, accepted)
+    return _Manifest(algorithm, accepted, tuple(sorted(run.pointers)))
 
 
 def _key(repo: Path, sha: str) -> tuple[str, str]:
@@ -578,6 +585,10 @@ def verify_checkout(
     directory's own files too) and nothing else; without it, any other
     present file must still be a verified file of the commit.
     """
+    return _verified_manifest(repo, sha, paths, cone, git_exe, env) is not None
+
+
+def _verified_manifest(repo, sha, paths, cone, git_exe, env) -> _Manifest | None:
     scope = tuple(sorted(p.strip("/") for p in paths)) if paths else None
     if git_exe is None:
         from ..utils.git_env import get_git_executable
@@ -586,10 +597,25 @@ def verify_checkout(
     try:
         manifest = _verify(Path(repo), sha.lower(), scope, cone, git_exe, env)
     except (CheckoutVerificationError, OSError, ValueError, subprocess.SubprocessError):
-        return False
+        return None
     with _MANIFEST_LOCK:
         _MANIFESTS[_key(repo, sha)] = manifest
-    return True
+    return manifest
+
+
+def _record_pointers(dest: Path, pointers: Iterable[str]) -> None:
+    with _MANIFEST_LOCK:
+        _POINTERS[os.fspath(dest)] = tuple(sorted(pointers))
+
+
+def verified_lfs_candidates(dest: Path) -> tuple[str, ...] | None:
+    """The files of *dest* shaped like an LFS pointer when it was last verified.
+
+    Taken once: ``None`` means no verification of *dest* recorded them. The
+    verification read every file already, so this costs no further I/O.
+    """
+    with _MANIFEST_LOCK:
+        return _POINTERS.pop(os.fspath(dest), None)
 
 
 def _full_sha(repo: Path, sha: str | None) -> str:
@@ -611,10 +637,12 @@ def require_verified_checkout(
 ) -> None:
     """Raise unless *repo* is exactly commit *sha* (see :func:`verify_checkout`)."""
     full = _full_sha(repo, sha)
-    if not verify_checkout(Path(repo), full, paths=paths, env=env):
+    manifest = _verified_manifest(Path(repo), full, paths, False, None, env)
+    if manifest is None:
         raise CheckoutVerificationError(
             f"checkout {Path(repo).name} does not match its commit {(full or '?')[:12]}"
         )
+    _record_pointers(repo, manifest.pointers)
 
 
 def _manifest(
@@ -681,14 +709,19 @@ def require_verified_copy(
         if any(_names_git_dir(entry) for entry in (*subdirs, *names)):
             raise CheckoutVerificationError("the copy holds a .git entry")
     copied: set[str] = set()
+    pointers: list[str] = []
     for rel, path in _worktree_files(Path(dest)):
         source = _join(prefix, rel)
-        _check_bytes(manifest, source, *_read_regular(source, path))
+        data, info = _read_regular(source, path)
+        _check_bytes(manifest, source, data, info)
         copied.add(source)
+        if may_be_lfs_pointer(data):
+            pointers.append(rel)
     under = f"{prefix}/" if prefix else ""
     missing = sorted(rel for rel in manifest.files if rel.startswith(under) and rel not in copied)
     if missing:
         raise CheckoutVerificationError(f"{missing[0]} is missing from the copy")
+    _record_pointers(dest, pointers)
 
 
 def read_verified_file(
@@ -754,3 +787,4 @@ def forget_verdicts() -> None:
     with _MANIFEST_LOCK:
         _MANIFESTS.clear()
         _INPROCESS.clear()
+        _POINTERS.clear()

@@ -862,20 +862,49 @@ class TestMaterializeFromBare:
         assert rev_parse_calls == [], "known_sha must skip rev-parse"
 
     def test_materialize_disables_lfs_smudge(self, tmp_path: Path) -> None:
-        """6.16: materialize MUST set filter.lfs.smudge="" to skip LFS network."""
+        """6.16 / #5828: a required LFS filter never runs; LFS files keep their pointer."""
+        import subprocess as sp
+
         d = self._make_downloader()
+        work = tmp_path / "work"
+        pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:" + b"c" * 64
+        pointer += b"\nsize 7\n"
+        sp.run(["git", "init", "-q", "-b", "main", str(work)], check=True, capture_output=True)
+        (work / ".gitattributes").write_text("*.bin filter=lfs diff=lfs merge=lfs -text\n")
+        (work / "deck.bin").write_bytes(pointer)
+        sp.run(["git", "-C", str(work), "add", "-A"], check=True, capture_output=True)
+        sp.run(
+            [
+                "git",
+                "-C",
+                str(work),
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t.t",
+                "commit",
+                "-qm",
+                "l",
+            ],
+            check=True,
+            capture_output=True,
+        )
         bare = tmp_path / "bare"
-        _make_bare_repo(bare)
+        sp.run(
+            ["git", "clone", "-q", "--bare", str(work), str(bare)], check=True, capture_output=True
+        )
+        failing_filter = {
+            "GIT_CONFIG_COUNT": "2",
+            "GIT_CONFIG_KEY_0": "filter.lfs.smudge",
+            "GIT_CONFIG_VALUE_0": "false",
+            "GIT_CONFIG_KEY_1": "filter.lfs.required",
+            "GIT_CONFIG_VALUE_1": "true",
+        }
         consumer = tmp_path / "consumer"
 
-        d._materialize_from_bare(bare, consumer, ref=None, env={})
+        d._materialize_from_bare(bare, consumer, ref=None, env=failing_filter)
 
-        # Read consumer's .git/config and verify LFS smudge is disabled
-        config_text = (consumer / ".git" / "config").read_text()
-        assert "smudge =" in config_text or "smudge=" in config_text
-        # The empty-string smudge value means LFS pointers stay as pointers
-        # (cross-platform; works on Windows where `cat` is unavailable)
-        assert "required = false" in config_text or "required=false" in config_text
+        assert (consumer / "deck.bin").read_bytes() == pointer
 
     def test_materialize_pins_autocrlf_false(self, tmp_path: Path) -> None:
         """6.10: core.autocrlf=false ensures byte-identical content across users."""
