@@ -29,19 +29,24 @@ _FIXTURES = Path(__file__).resolve().parents[1] / "lifecycle/list_contract/fixtu
 _CELL = "LIST-ORACLE-UNIT|t|project"
 
 TEXT = """\
-Agent config for ~/src/payments (project + user + system scope)
+Agent config for ~/src/payments (project scope) and ~ (user scope)
 Harnesses: alpha, beta, gamma
+One harness, e.g.: apm list -t alpha   One name, e.g.: apm list pr-review
 
-  NAME           SCOPE    SOURCE                HARNESSES  STATE
-Skills (2)
-  pr-review      project  apm acme/team-skills  all        ok
-  test-writer    project  apm acme/team-skills  all        modified
-MCP servers (1)
-  search         user     unrecorded: ~/.x.json  alpha      -
+./.agents/skills (2 copies)
+  NAME         KIND   SCOPE    STATUS                              PACKAGE@PIN
+  pr-review    skill  project  locked                       team-skills@v1.4.0
+  test-writer  skill  project  modified                     team-skills@v1.4.0
 
-3 items in 3 locations: 2 managed by APM (1 ok, 1 modified), 1 not installed by APM
-[>] Inspect the edit: apm view --file .agents/skills/test-writer/SKILL.md
-[i] Not visible to APM: alpha cloud-managed requirements (apm list -v)
+~/.x.json (1 copy)
+  NAME    KIND        SCOPE  STATUS                                  PACKAGE@PIN
+  search  MCP server  user   untracked                            no APM package
+    runs: a local program (stdio)
+
+[+] 2 copies from APM packages checked: 1 locked, 1 modified, 0 missing.
+    1 untracked (no APM package).
+[>] One name, e.g.:             apm list pr-review
+[i] Some agent config is not visible to APM: microsoft.github.io/apm/not-visible
 """
 
 
@@ -53,31 +58,49 @@ def _json(name: str = "clean") -> str:
     return (_FIXTURES / f"{name}.json").read_text(encoding="utf-8")
 
 
-def test_rows_are_cut_at_the_header_columns() -> None:
-    assert list_oracle.header(TEXT) == ("NAME", "SCOPE", "SOURCE", "HARNESSES", "STATE")
+def test_rows_are_one_copy_each_under_its_folder() -> None:
+    assert list_oracle.header(TEXT) == ("NAME", "KIND", "SCOPE", "STATUS", "PACKAGE@PIN")
     assert list_oracle.rows(TEXT) == [
-        ("Skills", "pr-review", "project", "apm acme/team-skills", "all", "ok"),
-        ("Skills", "test-writer", "project", "apm acme/team-skills", "all", "modified"),
-        ("MCP servers", "search", "user", "unrecorded: ~/.x.json", "alpha", "-"),
+        ("./.agents/skills", "pr-review", "skill", "project", "locked", "team-skills@v1.4.0"),
+        ("./.agents/skills", "test-writer", "skill", "project", "modified", "team-skills@v1.4.0"),
+        ("~/.x.json", "search", "MCP server", "user", "untracked", "no APM package"),
     ]
 
 
-def test_the_summary_line_parses_to_the_json_summary_shape() -> None:
+def test_a_wrapped_package_is_read_from_the_next_line() -> None:
+    wrapped = TEXT.replace(
+        "  pr-review    skill  project  locked                       team-skills@v1.4.0",
+        "  pr-review    skill  project  locked\n" + "./packages/team-skills@0.1.0".rjust(80),
+    )
+    assert list_oracle.rows(wrapped)[0][-2:] == ("locked", "./packages/team-skills@0.1.0")
+
+
+def test_the_summary_block_parses_to_the_json_copies_shape() -> None:
     assert list_oracle.summary(TEXT) == {
-        "items": 3,
-        "locations": 3,
-        "apm": {"ok": 1, "modified": 1, "missing": 0, "orphaned": 0, "unverifiable": 0},
-        "not_apm": 1,
+        "total": 3,
+        "locked": 1,
+        "modified": 1,
+        "missing": 0,
+        "orphaned": 0,
+        "edits_not_tracked": 0,
+        "untracked": 1,
         "not_checked": 0,
+        "project_scope": 2,
+        "user_scope": 1,
     }
-    all_ok = "2 items in 4 locations: 2 managed by APM (all ok)"
-    assert list_oracle.summary(all_ok)["apm"]["ok"] == 2
+    edits = TEXT.replace(
+        "    1 untracked (no APM package).\n",
+        "    1 untracked (no APM package).\n"
+        "    Edits not tracked (user-scope skills): genesis, pdf (2 copies)\n",
+    )
+    assert list_oracle.summary(edits)["edits_not_tracked"] == 3
 
 
 def test_the_footer_is_every_line_after_the_summary_exact() -> None:
     assert list_oracle.footer(TEXT) == [
-        "[>] Inspect the edit: apm view --file .agents/skills/test-writer/SKILL.md",
-        "[i] Not visible to APM: alpha cloud-managed requirements (apm list -v)",
+        "    1 untracked (no APM package).",
+        "[>] One name, e.g.:             apm list pr-review",
+        "[i] Some agent config is not visible to APM: microsoft.github.io/apm/not-visible",
     ]
     assert list_oracle.footer(TEXT.replace("\n", "\r\n")) == list_oracle.footer(TEXT)
 
@@ -85,12 +108,11 @@ def test_the_footer_is_every_line_after_the_summary_exact() -> None:
 @pytest.mark.parametrize(
     "broken",
     [
-        TEXT.replace("Skills (2)", "Skills (3)"),
-        TEXT.replace("Skills (2)", "Skillz (2)"),
-        TEXT.replace("  NAME ", "  NOM  "),
-        TEXT.replace("(1 ok, 1 modified)", "(1 ok, 1 changed)"),
-        TEXT.replace("(1 ok, 1 modified)", "(2 ok, 1 modified)"),
-        TEXT.replace("1 not installed by APM", "1 foreign"),
+        TEXT.replace("(2 copies)", "(3 copies)"),
+        TEXT.replace("  NAME         KIND", "  NOM          KIND"),
+        TEXT.replace("project  locked ", "project  lockd  "),
+        TEXT.replace("1 locked, 1 modified", "1 locked, 1 changed"),
+        TEXT.replace("1 untracked (no APM package).", "1 foreign."),
     ],
 )
 def test_a_malformed_text_output_raises(broken: str) -> None:
@@ -188,45 +210,39 @@ def test_parsed_facts_need_a_cli_result() -> None:
     assert len(receipts.earned()) == start
 
 
-VERBOSE = """\
-  NAME           SCOPE    SOURCE                HARNESSES  STATE
-Commands (1)
-  review         project  apm acme/team-skills  alpha      ok
-      .alpha/commands/review.md
-      v1.4.0 @3f9c2ab1
-Skills (1)
-  pr-review      project  apm acme/team-skills  all        modified
-      .agents/skills/pr-review/ differs from recorded hash
-
-2 items in 2 locations: 2 managed by APM (1 ok, 1 modified)
-"""
+VERBOSE = TEXT.replace(
+    "team-skills@v1.4.0\n  test-writer",
+    "team-skills@v1.4.0\n    files: as installed\n  test-writer",
+)
 
 
-def test_verbose_details_attach_to_the_row_above() -> None:
+def test_sub_lines_attach_to_the_row_above() -> None:
     assert list_oracle.details(VERBOSE) == [
         (
-            ("Commands", "review", "project", "apm acme/team-skills", "alpha", "ok"),
-            (".alpha/commands/review.md", "v1.4.0 @3f9c2ab1"),
+            ("./.agents/skills", "pr-review", "skill", "project", "locked", "team-skills@v1.4.0"),
+            ("files: as installed",),
         ),
         (
-            ("Skills", "pr-review", "project", "apm acme/team-skills", "all", "modified"),
-            (".agents/skills/pr-review/ differs from recorded hash",),
+            (
+                "./.agents/skills",
+                "test-writer",
+                "skill",
+                "project",
+                "modified",
+                "team-skills@v1.4.0",
+            ),
+            (),
+        ),
+        (
+            ("~/.x.json", "search", "MCP server", "user", "untracked", "no APM package"),
+            ("runs: a local program (stdio)",),
         ),
     ]
+    assert list_oracle.rows(VERBOSE) == list_oracle.rows(TEXT)
 
 
-def test_rows_refuse_a_verbose_detail_line() -> None:
-    with pytest.raises(list_oracle.ListOutputError, match="use details"):
-        list_oracle.rows(VERBOSE)
-
-
-def test_an_empty_inventory_summary_has_no_clause() -> None:
-    assert list_oracle.summary("0 items in 0 locations\n") == {
-        "items": 0,
-        "locations": 0,
-        "apm": dict.fromkeys(list_oracle.APM_STATES, 0),
-        "not_apm": 0,
-        "not_checked": 0,
-    }
-    with pytest.raises(list_oracle.ListOutputError, match="has no clause"):
-        list_oracle.summary("3 items in 3 locations\n")
+def test_an_empty_inventory_summary_has_only_zeros() -> None:
+    empty = "[i] No copies from APM packages here.\n    0 untracked (no APM package).\n"
+    assert set(list_oracle.summary(empty).values()) == {0}
+    with pytest.raises(list_oracle.ListOutputError, match="bad summary clause"):
+        list_oracle.summary("[+] 3 copies from APM packages checked: \n")

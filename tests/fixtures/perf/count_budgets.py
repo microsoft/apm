@@ -45,7 +45,10 @@ SKILL_JOURNEYS = (
 )
 # The #5838 world: 14 new local Claude-style plugins on 9 installed, then all 23 re-passed.
 PLUGIN_JOURNEYS = ("install-g-14-plugins", "install-g-23-plugins-repass")
-JOURNEYS = TREE_JOURNEYS + SKILL_JOURNEYS + PLUGIN_JOURNEYS
+# apm list over the 50 skills deployed for two targets: 50 same-name copy pairs,
+# compared by content (size first, then raw bytes) -- open_reads and hashed_bytes.
+LIST_JOURNEYS = ("list-50-skills-2-targets",)
+JOURNEYS = TREE_JOURNEYS + SKILL_JOURNEYS + PLUGIN_JOURNEYS + LIST_JOURNEYS
 _FS_COUNTERS = (
     "files_written",
     "lockfile_reads",

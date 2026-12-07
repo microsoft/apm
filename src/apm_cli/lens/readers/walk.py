@@ -85,6 +85,19 @@ def probe(path: str) -> os.stat_result | None:
         return None
 
 
+def root_stat(path: str) -> os.stat_result | None:
+    """``lstat`` a root, following it only when it is a link the current user owns."""
+    st = probe(path)
+    if st is None or not stat.S_ISLNK(st.st_mode):
+        return st
+    if not _owned(path):
+        return None
+    try:
+        return os.stat(path)
+    except OSError:
+        return None
+
+
 def root_status(path: str, *, follow_user_link: bool) -> tuple[WalkStatus | None, str]:
     """Judge a walk root: ``(None, "")`` when it is a directory to scan."""
     try:

@@ -10,13 +10,15 @@
     "command": {"const": "list"},
     "apm_version": {"type": "string", "minLength": 1},
     "ok": {"type": "boolean", "description": "The command completed; NOT a coverage claim."},
+    "scope_note": {"const": "local files only; not the effective org-managed policy"},
     "errors": {"type": "array", "items": {"$ref": "#/$defs/error"}},
     "context": {"$ref": "#/$defs/context"},
     "summary": {"$ref": "#/$defs/summary"},
     "items": {"type": "array", "items": {"$ref": "#/$defs/item"}},
     "duplicates": {"type": "array", "items": {"$ref": "#/$defs/duplicate"}},
     "coverage": {"type": "array", "items": {"$ref": "#/$defs/coverage"}},
-    "not_visible": {"type": "array", "items": {"$ref": "#/$defs/not_visible"}}
+    "not_visible": {"type": "array", "items": {"$ref": "#/$defs/not_visible"}},
+    "different_files": {"type": "array", "description": "Names with two or more copies whose files differ (raw bytes).", "items": {"type": "string"}}
   },
   "additionalProperties": false,
   "if": {"properties": {"ok": {"const": false}}},
@@ -25,7 +27,7 @@
     "properties": {"errors": {"minItems": 1}}
   },
   "else": {
-    "required": ["context", "summary", "items", "duplicates", "coverage", "not_visible"]
+    "required": ["scope_note", "context", "summary", "items", "duplicates", "different_files", "coverage", "not_visible"]
   },
   "$defs": {
     "scope": {"enum": ["project", "user", "system"]},
@@ -73,13 +75,14 @@
     "summary": {
       "type": "object",
       "description": "Counts logical items, not projections: items == sum(apm.*) + not_apm + not_checked.",
-      "required": ["items", "locations", "apm", "not_apm", "not_checked"],
+      "required": ["items", "locations", "apm", "not_apm", "not_checked", "copies"],
       "properties": {
         "items": {"type": "integer", "minimum": 0},
         "locations": {"type": "integer", "minimum": 0},
         "apm": {"$ref": "#/$defs/apm_counts"},
         "not_apm": {"type": "integer", "minimum": 0},
-        "not_checked": {"type": "integer", "minimum": 0}
+        "not_checked": {"type": "integer", "minimum": 0},
+        "copies": {"$ref": "#/$defs/copy_counts"}
       },
       "additionalProperties": false
     },
@@ -138,15 +141,38 @@
       },
       "additionalProperties": false
     },
+    "copy_counts": {
+      "type": "object",
+      "description": "One count per copy (location); equals the text footer numbers.",
+      "required": ["total", "locked", "modified", "missing", "orphaned", "edits_not_tracked", "untracked", "not_checked", "project_scope", "user_scope"],
+      "properties": {
+        "total": {"type": "integer", "minimum": 0},
+        "locked": {"type": "integer", "minimum": 0},
+        "modified": {"type": "integer", "minimum": 0},
+        "missing": {"type": "integer", "minimum": 0},
+        "orphaned": {"type": "integer", "minimum": 0},
+        "edits_not_tracked": {"type": "integer", "minimum": 0},
+        "untracked": {"type": "integer", "minimum": 0},
+        "not_checked": {"type": "integer", "minimum": 0},
+        "project_scope": {"type": "integer", "minimum": 0},
+        "user_scope": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
     "location": {
       "type": "object",
-      "required": ["path", "harnesses", "evidence"],
+      "required": ["path", "harnesses", "evidence", "status", "package", "files", "lock_target", "origin"],
       "properties": {
         "path": {"type": "string", "minLength": 1},
         "entry": {"type": ["string", "null"]},
-        "harnesses": {"type": "array", "items": {"$ref": "#/$defs/harness_ref"}},
+        "harnesses": {"type": "array", "deprecated": true, "description": "Deprecated: a reader claim (which harness documents reading this path). Kept in schema 1; removed in schema 2.", "items": {"$ref": "#/$defs/harness_ref"}},
         "targets": {"type": "array", "items": {"type": "string"}},
-        "evidence": {"$ref": "#/$defs/evidence"}
+        "evidence": {"$ref": "#/$defs/evidence"},
+        "status": {"enum": ["locked", "modified", "missing", "orphaned", "edits not tracked", "untracked", "not checked"]},
+        "package": {"type": ["string", "null"], "description": "name@pin of the APM package, 'this project', personal:NAME, or null when none."},
+        "files": {"type": "string", "description": "This copy's files compared with the other copies of its name (raw bytes; a label, never a digest)."},
+        "lock_target": {"type": ["array", "null"], "items": {"type": "string"}, "description": "The targets APM's lockfile recorded for this path; null when none."},
+        "origin": {"enum": ["apm-lock-record", "unknown"]}
       },
       "additionalProperties": false
     },
