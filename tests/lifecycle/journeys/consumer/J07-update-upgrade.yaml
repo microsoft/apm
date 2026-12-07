@@ -19,6 +19,9 @@ world:
     - apm install p-skill@lifecycle-market
     - git add -A
     - git -c maintenance.auto=false -c gc.auto=0 -c user.name=apm -c user.email=apm@example.invalid commit -qm base
+# apm list FOLDER labels each row's other copies; a copy with none says so on its
+# own row, so this one label line repeats once per copy in the folder.
+allow_repeat: ["other copies of this name: none"]
 steps:
   - n: 1
     run: [apm outdated]
@@ -80,4 +83,16 @@ steps:
     note: the release metadata mirror twin serves the current release as latest
     files: []
     key_lines: ["[i] Current version:", "[+] You're already on the latest version:"]
+  - n: 7
+    run: [apm list, apm list triage, apm list ./.agents/skills, apm list -t claude]
+    exit: 0
+    files: []
+    note: the update dropped legacy and added triage; list shows the new set, all locked
+    key_lines:
+      - "  triage   skill  project  locked"
+      - "  review   skill  project  locked"
+      - "[+] 5 copies from APM packages checked: 5 locked, 0 modified, 0 missing."
+      - "triage (skill): 1 copy"
+      - "Everything in ./.agents/skills (project scope)"
+    forbidden_lines: ["  legacy ", "[x]", "[!]"]
 known_cells:

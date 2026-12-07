@@ -1,0 +1,14 @@
+{
+  "issue": 5845,
+  "fixed_in": "Unreleased",
+  "summary": "Claude-style plugin agents deployed to OpenCode kept no mode, so OpenCode 2.3+ treated them as primary agents and refused to run them as subagents; a plugin agent without mode now deploys with mode: all, while an authored mode and APM-package agents deploy byte-identical.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_opencode_plugin_agent_mode_lifecycle.py::test_plugin_agent_without_mode_deploys_as_mode_all"
+  ]
+}

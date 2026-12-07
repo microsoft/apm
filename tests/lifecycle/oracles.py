@@ -214,6 +214,10 @@ _MODIFIER_FLAGS = {
 MUTATING_COMMANDS = frozenset(
     {"install", "update", "uninstall", "prune", "compile", "lock", "approve", "deny"}
 )
+# Read-only by contract (the list read_only law): I5 holds them to an empty write
+# set, and I2 to output that is byte-stable on an unchanged tree. ``apm run --list``
+# is the ``run`` command, not ``list`` (the scripts_transition law).
+READ_ONLY_COMMANDS = frozenset({"list"})
 
 
 def operation_for(args: tuple[str, ...], *, scope: str = "project", **fields: object) -> Operation:
@@ -232,6 +236,8 @@ def operation_for(args: tuple[str, ...], *, scope: str = "project", **fields: ob
         "mutating": command in MUTATING_COMMANDS and "DRYRUN" not in modifiers,
         "json_output": json_output,
     }
+    if command in READ_ONLY_COMMANDS:
+        defaults["read_only"] = True
     if command == "compile":
         defaults["validate_only"] = "--validate" in args
         roots = [second for first, second in itertools.pairwise(args) if first == "--root"]
@@ -579,9 +585,46 @@ def _service_claim_violations(after: Observation) -> list[Violation]:
     return found
 
 
+# I2 for a read-only command: (node, argv, tree) -> the first run's output.
+_READ_ONLY_OUTPUT: dict[tuple[str, tuple[str, ...], tuple], tuple[str, str]] = {}
+
+
+def _tree_key(observation: Observation) -> tuple:
+    return tuple(
+        (root_id, entry.relative_path, entry.fingerprint)
+        for root_id, snapshot in observation.artifacts.snapshots
+        for entry in snapshot.entries
+    )
+
+
+def _i2_read_only(
+    before: Observation, after: Observation, result: CommandResult | None, op: Operation
+) -> list[Violation] | None:
+    """A repeat of a read-only command on the same tree prints the same bytes, writes none.
+
+    The first run of an argv on a tree only records its output (no credit).
+    """
+    if result is None:
+        return None
+    key = (receipts.current_node(), tuple(result.command), _tree_key(before))
+    output = (result.stdout, result.stderr)
+    first = _READ_ONLY_OUTPUT.setdefault(key, output)
+    if first is output:
+        return None
+    found = []
+    if first != output:
+        found.append(Violation("I2", f"repeated {op.name} printed different output"))
+    changed = _changed_paths(before.artifacts, after.artifacts)
+    if changed:
+        found.append(Violation("I2", f"repeated {op.name} wrote files: {changed}"))
+    return found
+
+
 def _i2_idempotence(
     before: Observation, after: Observation, result, model: OracleModel, op: Operation
 ) -> list[Violation] | None:
+    if op.read_only and op.command in READ_ONLY_COMMANDS:
+        return _i2_read_only(before, after, result, op)
     if not (op.mutating and model.converged_before()):
         return None
     if result is not None and result.returncode != 0:

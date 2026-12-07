@@ -10,7 +10,10 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.integration.opencode_frontmatter import validate_opencode_frontmatter
+from apm_cli.integration.opencode_frontmatter import (
+    validate_opencode_frontmatter,
+    with_plugin_agent_mode,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -194,3 +197,36 @@ class TestValidateOpencodeFrontmatter:
         # misled into thinking only '#rrggbb' is allowed.
         assert "#rgb" in msgs[0]
         assert "#rrggbb" in msgs[0]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        # No frontmatter: one holding only the mode is added.
+        ("Help.\n", "---\nmode: all\n---\nHelp.\n"),
+        # A mapping without mode: mode is appended, other keys byte-identical.
+        (
+            "---\nname: helper\ndescription: 'Help: me'\n---\nHelp.\n",
+            "---\nname: helper\ndescription: 'Help: me'\nmode: all\n---\nHelp.\n",
+        ),
+        # An authored mode, whatever its value, is kept byte-identical.
+        ("---\nname: lead\nmode: primary\n---\nLead.\n", None),
+        ("---\nmode: subagent\n---\nSub.\n", None),
+        # A list, unparsable YAML, or empty frontmatter is left untouched.
+        ("---\n- one\n- two\n---\nBody.\n", None),
+        ("---\nname: [unclosed\n---\nBody.\n", None),
+        ("---\n---\nBody.\n", None),
+    ],
+    ids=[
+        "no-frontmatter",
+        "mapping",
+        "authored-primary",
+        "authored-subagent",
+        "list",
+        "unparsable",
+        "empty",
+    ],
+)
+def test_with_plugin_agent_mode_edge_contract(source: str, expected: str | None) -> None:
+    """#5845: only a plugin agent that declares no mode gains ``mode: all``."""
+    assert with_plugin_agent_mode(source) == (source if expected is None else expected)

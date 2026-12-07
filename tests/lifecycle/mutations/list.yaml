@@ -228,3 +228,31 @@ mutations:
     red: depth-1 and depth-2 extras are not modified
     red_cells: canary-pair
     status: planned
+  - id: list-law-reflects-status-flattened
+    promise: P-LAW-list.reflects_lifecycle_state
+    owner: src/apm_cli/lens/render.py::status_cell
+    breaks: every APM copy is shown locked, whatever its lock and disk state
+    red: an edited copy is not modified in the per-copy JSON status
+    red_cells: canary-pair
+    status: live
+  - id: list-law-one-row-per-item
+    promise: P-LAW-list.one_row_per_copy
+    owner: src/apm_cli/lens/render.py::copies
+    breaks: an item with several locations gets one row (its first copy)
+    red: the text rows no longer equal the JSON locations
+    red_cells: canary-pair
+    status: live
+  - id: list-law-compare-normalized
+    promise: P-LAW-list.copy_compare_raw_bytes
+    owner: src/apm_cli/lens/inventory.py::compare_copies
+    breaks: copies are hashed after line-ending normalization, or a size mismatch is read, or a member link is followed
+    red: an equal-size CRLF/LF pair is same; a size mismatch opens files; a swapped link is hashed
+    red_cells: canary-pair
+    status: live
+  - id: list-law-target-widens
+    promise: P-LAW-list.target_is_filter
+    owner: src/apm_cli/lens/render.py::_in_folders
+    breaks: -t keeps every copy, not only those under the harness folders
+    red: list -t rows differ from list rows restricted to the harness folders
+    red_cells: canary-pair
+    status: live

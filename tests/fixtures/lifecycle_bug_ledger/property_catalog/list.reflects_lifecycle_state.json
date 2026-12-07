@@ -1,0 +1,7 @@
+{
+  "id": "list.reflects_lifecycle_state",
+  "phase": 0,
+  "oracle_tier": "outcome",
+  "law": "After install, update, uninstall and a local edit, every APM copy apm list shows has the status its lock row and the bytes on disk give (locked, modified, missing), update shows the new pin, an uninstalled copy is gone, and an untracked copy is never claimed or changed. The footer projection (INV-L4) is not joined.",
+  "forward": "#5745"
+}
