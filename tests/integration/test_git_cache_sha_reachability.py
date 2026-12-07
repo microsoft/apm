@@ -448,6 +448,23 @@ class TestVerdictStorageSafety:
         assert "sshCommand" not in config.read_text(encoding="utf-8")
 
 
+_MAINTENANCE_OFF = {"gc.auto=0", "maintenance.auto=false"}
+
+
+def _trace2_events(trace: Path) -> list[dict]:
+    return [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+
+
+def _trace2_fetch_argvs(trace: Path) -> list[list[str]]:
+    starts = [e.get("argv", []) for e in _trace2_events(trace) if e.get("event") == "start"]
+    return [argv for argv in starts if "fetch" in argv]
+
+
+def _trace2_maintenance_children(trace: Path) -> list[list[str]]:
+    children = [e.get("argv", []) for e in _trace2_events(trace) if e.get("event") == "child_start"]
+    return [argv for argv in children if {"gc", "maintenance"} & set(argv)]
+
+
 class TestThrowawayReachabilityScratch:
     """A read-only check fetches into scratch that is removed once it answers (#5888)."""
 
@@ -464,14 +481,50 @@ class TestThrowawayReachabilityScratch:
             tmp_path / "cache", origin.url, cache_shard_key(origin.url), origin.m1, persist=False
         )
 
-        events = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
-        starts = [event.get("argv", []) for event in events if event.get("event") == "start"]
-        assert any("fetch" in argv for argv in starts), "the check must fetch into scratch"
-        children = [
-            event.get("argv", []) for event in events if event.get("event") == "child_start"
-        ]
-        assert [argv for argv in children if {"gc", "maintenance"} & set(argv)] == []
+        assert _trace2_fetch_argvs(trace), "the check must fetch into scratch"
+        assert _trace2_maintenance_children(trace) == []
         assert not (tmp_path / "cache").exists()
+
+    def test_an_install_attempt_fetches_into_its_stage_without_maintenance(
+        self, tmp_path: Path, origin: _Origin, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from apm_cli.cache.commit_reachability import open_verdict_stage, require_reachable_commit
+        from apm_cli.cache.url_normalize import cache_shard_key
+
+        trace = tmp_path / "trace2.json"
+        monkeypatch.setenv("GIT_TRACE2_EVENT", str(trace))
+        stage = open_verdict_stage()
+        try:
+            require_reachable_commit(
+                tmp_path / "cache", origin.url, cache_shard_key(origin.url), origin.m1
+            )
+        finally:
+            stage.discard()
+
+        fetches = _trace2_fetch_argvs(trace)
+        assert fetches, "the attempt must fetch into its stage scratch"
+        assert all(set(argv) >= _MAINTENANCE_OFF for argv in fetches), fetches
+        assert _trace2_maintenance_children(trace) == []
+
+    def test_the_persisted_reachability_cache_keeps_git_maintenance(
+        self, tmp_path: Path, origin: _Origin, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only scratch turns maintenance off; the long-lived cache must not grow unbounded."""
+        from apm_cli.cache.commit_reachability import _stage, require_reachable_commit
+        from apm_cli.cache.url_normalize import cache_shard_key
+
+        assert _stage() is None
+        trace = tmp_path / "trace2.json"
+        monkeypatch.setenv("GIT_TRACE2_EVENT", str(trace))
+
+        require_reachable_commit(
+            tmp_path / "cache", origin.url, cache_shard_key(origin.url), origin.m1
+        )
+
+        fetches = _trace2_fetch_argvs(trace)
+        assert fetches, "the check must fetch into the persisted cache"
+        assert all(not (_MAINTENANCE_OFF & set(argv)) for argv in fetches), fetches
+        assert (tmp_path / "cache" / "reachability").is_dir()
 
     @pytest.mark.parametrize("reachable", [True, False], ids=["reached", "unreached"])
     def test_a_racing_writer_in_scratch_keeps_the_verdict(
