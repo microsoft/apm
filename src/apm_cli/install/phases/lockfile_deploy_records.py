@@ -173,7 +173,14 @@ def stage_instruction_records(ctx: InstallContext, lockfile: LockFile) -> None:
             continue  # a row without an install path: finalize walks whatever is on disk
         key = instruction_record_key(dep_key, dep.content_hash)
         entries = None
-        if ctx.package_hashes.get(dep_key) == dep.content_hash and root.is_dir():
+        if dep_key in getattr(ctx, "package_verified_hashes", {}):
+            # A replayed package (#5838 8b) skipped discovery: finalize reads its record
+            # under the hash the seal verified this run; a miss or bad record walks it.
+            verified = ctx.package_hashes.get(dep_key)
+            if not verified:
+                continue
+            key = instruction_record_key(dep_key, verified)
+        elif ctx.package_hashes.get(dep_key) == dep.content_hash and root.is_dir():
             entries = package_instruction_list(root)
             stage_instruction_record(key, {"v": 1, "kind": "instructions", "instructions": entries})
         ctx.root_context_lists[os.path.normpath(str(root))] = (key, entries)

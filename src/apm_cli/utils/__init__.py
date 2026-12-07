@@ -20,6 +20,7 @@ from .diagnostics import (
     DiagnosticCollector,
 )
 from .paths import portable_relpath
+from .sealed_probe import loaded_sealed_files  # loaded with the package: no import on use
 
 __all__ = [
     "CATEGORY_COLLISION",
@@ -37,5 +38,6 @@ __all__ = [
     "_rich_panel",
     "_rich_success",
     "_rich_warning",
+    "loaded_sealed_files",
     "portable_relpath",
 ]
