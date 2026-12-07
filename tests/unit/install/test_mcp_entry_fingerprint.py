@@ -127,6 +127,8 @@ _ALLOWED_DIGEST_CALLS = {
     ("install/mcp/retired_destinations.py", "split_mcp_claims"),
     # A server-name digest for VS Code input ids, not an entry.
     ("adapters/client/vscode.py", "_vscode_argument_secret_input_id"),
+    # A file-content digest for `apm list` copy comparison, not an entry.
+    ("lens/inventory.py", "hash_at"),
 }
 _SCANNED = ("install/mcp/*.py", "integration/mcp_*.py", "adapters/client/*.py", "lens/*.py")
 
