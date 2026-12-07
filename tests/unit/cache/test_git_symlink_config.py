@@ -150,6 +150,38 @@ def test_network_env_symlink_pin_preserves_auth_isolation(
     ]
 
 
+@pytest.mark.parametrize(
+    ("helpers", "kept"),
+    [(("", "!stale-helper"), ["", "!stale-helper"]), (("!stale-helper", ""), [""])],
+    ids=("reset-then-helper-keeps-it", "helper-then-reset-stays-fenced"),
+)
+def test_unmarked_helper_order_survives_the_pin_and_chained_passes(
+    tmp_path: Path,
+    config_env: dict[str, str],
+    helpers: tuple[str, str],
+    kept: list[str],
+) -> None:
+    """Without APM's marker, Git's own reset order decides, on every pass (#5740)."""
+    repo = tmp_path / "repo"
+    _git(config_env, "init", "--quiet", "--template=", str(repo))
+    config_env["GIT_CONFIG_COUNT"] = "3"
+    config_env["GIT_CONFIG_KEY_0"] = "core.symlinks"
+    config_env["GIT_CONFIG_VALUE_0"] = "true"
+    for index, value in enumerate(helpers, start=1):
+        config_env[f"GIT_CONFIG_KEY_{index}"] = "credential.helper"
+        config_env[f"GIT_CONFIG_VALUE_{index}"] = value
+
+    child = config_env
+    for _pass in range(3):
+        child = git_env.git_network_env("https://example.test/org/repo.git", child, worktree=repo)
+        entries = [
+            (child[f"GIT_CONFIG_KEY_{index}"], child[f"GIT_CONFIG_VALUE_{index}"])
+            for index in range(int(child.get("GIT_CONFIG_COUNT", "0")))
+        ]
+        assert [value for key, value in entries if key == "credential.helper"] == kept
+        assert _git(child, "-C", str(repo), *_QUERY) == "false"
+
+
 @pytest.mark.parametrize(("parent", "child"), [("true", None), ("true", "true")])
 def test_isolated_child_pins_over_parent_command_intent(
     tmp_path: Path,
