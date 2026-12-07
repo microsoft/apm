@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 def stage_deployed_file(full: Path, data: bytes) -> str:
     """Stage *data* deployed at *full* and return its canonical digest."""
-    digest = canonical_digest(data)
+    digest = canonical_digest(data, full)
     # Stored by the deploy store only once the install commits.
     stage_deployed_bytes(full, digest, hashlib.sha256(data).hexdigest(), data.isascii())
     return digest

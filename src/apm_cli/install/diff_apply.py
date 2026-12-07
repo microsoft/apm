@@ -184,8 +184,9 @@ def _plan_files(
     another owner or claim (after a branch switch) does not.
     """
     from apm_cli.integration.base_integrator import BaseIntegrator
-    from apm_cli.utils.content_hash import canonical_digest
+    from apm_cli.utils.content_hash import canonical_digest, load_locked_lfs_objects
 
+    load_locked_lfs_objects(project_root, lock.dependencies.values())
     prefixes = BaseIntegrator._get_integration_prefixes(targets=list(targets))
     writes: list[tuple[Path, bytes, str, str]] = []
     for owner, dep in lock.dependencies.items():
@@ -195,7 +196,7 @@ def _plan_files(
                 raise Decline("symlinked deployed file")
             if path.exists():
                 data = path.read_bytes() if path.is_file() else b""
-                if not path.is_file() or f"sha256:{canonical_digest(data)}" != digest:
+                if not path.is_file() or f"sha256:{canonical_digest(data, path)}" != digest:
                     # The full run keeps bytes that differ from the lock as a
                     # local edit (it reports them), so only the full run decides.
                     raise Decline("edited deployed file")

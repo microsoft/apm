@@ -10,6 +10,7 @@ the same invocation share it.
 from __future__ import annotations
 
 import functools
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -48,6 +49,7 @@ def invocation_scope() -> Iterator[None]:
             _memos, _overlapped = {}, False
             if registry is not None:
                 registry.reset()
+            _reset_lfs_objects()
         else:
             _memos, _overlapped = None, True
     if _overlapped:
@@ -63,7 +65,21 @@ def invocation_scope() -> Iterator[None]:
                 registry = loaded_sealed_files()  # install may have loaded it meanwhile
                 if registry is not None:
                     registry.reset()
+                _reset_lfs_objects()
         release_held()
+
+
+def _reset_lfs_objects() -> None:
+    """Forget hydrated LFS objects per command (#5828), never importing content_hash.
+
+    Like ``sealed_probe``: a copy another thread is still importing has
+    registered nothing yet, so it is skipped rather than half-read.
+    """
+    module = sys.modules.get("apm_cli.utils.content_hash")
+    if module is not None and not getattr(
+        getattr(module, "__spec__", None), "_initializing", False
+    ):
+        module.reset_lfs_objects()
 
 
 def invocation_active() -> bool:

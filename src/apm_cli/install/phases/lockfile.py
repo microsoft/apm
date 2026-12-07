@@ -34,6 +34,7 @@ from apm_cli.install.phases.lockfile_deploy_records import (
     stage_package_records,
 )
 from apm_cli.install.phases.lockfile_rekey import with_portable_local_keys
+from apm_cli.utils.content_hash import load_locked_lfs_objects
 
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
@@ -358,12 +359,10 @@ class LockfileBuilder:
         cleanup_retained = getattr(self.ctx, "package_cleanup_retained", {})
         from apm_cli.core.deployment_state import DeploymentLedger
 
-        # `apm lock` (lockfile_only) reconciles the lockfile without touching
-        # the working tree: dropped-target files must stay on disk, with the
-        # physical prune deferred to the next `apm install` (issue #2296). In
-        # that mode we also skip ghost-drop accounting -- rows are preserved,
-        # not removed, so a "Repaired inactive-target entries" report would be
-        # misleading.
+        # `apm lock` (lockfile_only) reconciles without touching the working tree:
+        # dropped-target files stay on disk until the next `apm install` (#2296),
+        # and ghost-drop accounting is skipped (rows are preserved, not removed,
+        # so a "Repaired inactive-target entries" report would mislead).
         lockfile_only = getattr(self.ctx, "lockfile_only", False)
         from apm_cli.install.service import InstallService
 
@@ -384,6 +383,7 @@ class LockfileBuilder:
         }
         authoritative_empty = False
         ghost_count = 0
+        load_locked_lfs_objects(self.ctx.project_root, lockfile.dependencies, package_claims)
         for dep_key in lockfile.dependencies:
             if dep_key in carried_keys:
                 continue
