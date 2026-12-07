@@ -292,6 +292,46 @@ def test_uninstall_lsp_target_selection_cannot_bypass_owner(
     assert any(item.rule_id == rule for item in report.violations)
 
 
+@pytest.mark.parametrize(
+    ("path", "original", "replacement"),
+    [
+        pytest.param(
+            "src/apm_cli/integration/base_integrator.py",
+            "        if has_all_dot_component(rel_path):\n",
+            '        if ".." in rel_path:\n',
+            id="deploy-path-raw-substring",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/cleanup.py",
+            "            if has_all_dot_component(stale_path, min_dots=2):\n",
+            '            if ".." in stale_path:\n',
+            id="cowork-raw-substring",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/cleanup.py",
+            "            if has_all_dot_component(stale_path, min_dots=2):\n",
+            "            if has_all_dot_component(stale_path):\n",
+            id="cowork-drops-min-dots",
+        ),
+    ],
+)
+def test_all_dot_component_gates_cannot_bypass_the_shared_predicate(
+    path: str, original: str, replacement: str
+) -> None:
+    """Deploy and Cowork cleanup gates refuse all-dot components through one predicate (#5889)."""
+    rule = "install-deployment-base-integrator"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
+    )
+    assert report.failures == ()
+    assert any(
+        item.rule_id == rule and "has_all_dot_component" in item.message
+        for item in report.violations
+    ), report.violations
+
+
 def test_install_target_selection_guard_catches_the_projection_site_alone(capsys) -> None:
     """G2: the pipeline's second target-decision site is guarded on its own; the matrix
     case drops only the first."""
