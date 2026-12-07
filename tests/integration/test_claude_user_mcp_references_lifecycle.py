@@ -344,3 +344,24 @@ def test_user_install_keeps_a_value_edited_after_an_earlier_install(
     _ok(world.run("install", "-g"))
 
     _assert_references(world.claude_user()["mcpServers"])
+
+
+def test_a_hand_key_on_another_targets_entry_keeps_it_unmanaged(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """C2n: outside Claude user scope, a key added by hand to an entry APM wrote leaves
+    the entry kept as written and reported, as before."""
+    world = _World(tmp_path, apm_binary_path)
+    world.manifest(world.home / ".apm" / "apm.yml", [HTTP_KEY], ["cursor"])
+    _ok(world.run("install", "-g"))
+    config = world.home / ".cursor" / "mcp.json"
+    document = json.loads(config.read_text(encoding="utf-8"))
+    document["mcpServers"]["http-key"]["oauth"] = HAND_OAUTH
+    config.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    before = config.read_bytes()
+
+    result = world.run("install", "-g")
+
+    output = " ".join(f"{result.stdout}\n{result.stderr}".split())
+    assert config.read_bytes() == before
+    assert "MCP server 'http-key' conflicts with the existing cursor connection" in output, output

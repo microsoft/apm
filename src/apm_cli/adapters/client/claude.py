@@ -370,6 +370,12 @@ class ClaudeClientAdapter(CopilotClientAdapter):
     # Entries written before references were kept (#3252)
     # ------------------------------------------------------------------ #
 
+    @property
+    def proves_written_keys_only(self) -> bool:
+        """At user scope a key added by hand (an OAuth block) beside the keys APM
+        wrote leaves APM's write fingerprint valid for those keys (#5883)."""
+        return self._is_user_scope()
+
     def matches_legacy_managed_server_config(
         self, native: object, expected: dict, *, recorded_write: bool | None = None
     ) -> bool:
