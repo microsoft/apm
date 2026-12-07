@@ -257,3 +257,21 @@ def test_apm_list_classifies_as_the_read_only_list_op() -> None:
         assert (op.name, op.family, op.read_only, op.mutating) == ("list", "list", True, False)
     scripts = operation_for(("run", "--list"))
     assert (scripts.name, scripts.read_only) == ("run", False)
+
+
+def test_i2_flags_a_repeated_list_that_prints_different_bytes(tmp_path: Path) -> None:
+    """Negative control for the read-only I2 half: same tree and argv, other stdout."""
+    from tests.lifecycle.oracles import Observation, _i2_read_only, operation_for
+    from tests.utils.artifact_snapshot import ArtifactSnapshotSet
+
+    (tmp_path / "f.md").write_text("x", encoding="utf-8")
+    tree = ArtifactSnapshotSet.capture({"project": tmp_path})
+    seen = Observation(None, tree, frozenset(), tmp_path, None)
+    op = operation_for(("list",))
+    argv = ("apm", "list", f"--probe-{tmp_path.name}")
+    first = CommandResult(argv, 0, "one\n", "", tmp_path)
+    assert _i2_read_only(seen, seen, first, op) is None
+    assert _i2_read_only(seen, seen, first, op) == []
+    other = CommandResult(argv, 0, "two\n", "", tmp_path)
+    found = _i2_read_only(seen, seen, other, op)
+    assert [(v.law, v.message) for v in found] == [("I2", "repeated list printed different output")]
