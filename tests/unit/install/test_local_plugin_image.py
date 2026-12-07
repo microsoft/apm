@@ -1154,3 +1154,66 @@ def test_a_registry_another_thread_is_still_importing_reads_as_absent(
     assert loaded_sealed_files() is None
     half.__spec__ = SimpleNamespace(_initializing=False)
     assert loaded_sealed_files() is half
+
+
+def test_unsealing_and_reset_forget_every_trace_of_an_image(tmp_path: Path) -> None:
+    """AUD T1: unseal drops one image's members only; reset drops the per-root index too."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.utils import sealed_files
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    for root in (a, b):
+        (root / "skills" / "s0").mkdir(parents=True)
+        (root / "skills" / "s0" / "SKILL.md").write_bytes(b"x\n")
+    digest = "0" * 64
+    with invocation_scope():
+        sealed_files.seal_image(a, {}, {"skills/s0/SKILL.md": digest}, owner="a")
+        sealed_files.seal_image(b, {}, {"skills/s0/SKILL.md": digest}, owner="b")
+        sealed_files.unseal_image(a)
+        member = a / "skills" / "s0" / "SKILL.md"
+        assert sealed_files.member_digest(member) is None
+        assert sealed_files.read_sealed(member) is None
+        assert sealed_files.members_under(a / "skills" / "s0") is None
+        assert sealed_files.member_digest(b / "skills" / "s0" / "SKILL.md") == digest
+        assert sealed_files.members_under(b / "skills" / "s0") == {"SKILL.md"}
+        assert sealed_files.sealed_owner(b / "skills" / "s0" / "SKILL.md") == "b"
+
+        sealed_files.seal_image(a, {}, {"skills/s0/SKILL.md": digest}, owner="a")
+        sealed_files.reset()
+        sealed_files.seal_image(a, {}, {"skills/s1/SKILL.md": digest}, owner="a")
+        assert sealed_files.members_under(a / "skills") == {"s1/SKILL.md"}
+        assert sealed_files.member_digest(b / "skills" / "s0" / "SKILL.md") is None
+
+
+class _CountingRoots(dict):
+    """A root table that counts every scan over its roots."""
+
+    scans = 0
+
+    def __iter__(self):
+        type(self).scans += 1
+        return super().__iter__()
+
+    def items(self):
+        type(self).scans += 1
+        return super().items()
+
+
+def test_a_member_lookup_finds_its_image_without_scanning_every_seal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Big-O: digest, owner and refusal lookups walk the path's parents, never all roots."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.utils import sealed_files
+
+    with invocation_scope():
+        for i in range(300):
+            sealed_files.seal_image(tmp_path / f"img{i}", {}, {"SKILL.md": "0" * 64}, owner=f"p{i}")
+        monkeypatch.setattr(sealed_files, "_ROOTS", _CountingRoots(sealed_files._ROOTS))
+        _CountingRoots.scans = 0
+        added = tmp_path / "img7" / "added.md"
+        assert sealed_files.member_digest(added) == ""
+        assert sealed_files.member_digest(tmp_path / "elsewhere" / "x.md") is None
+        assert sealed_files.sealed_owner(added) == "p7"
+        assert "(added.md)" in str(sealed_files.changed_error(added))
+        assert _CountingRoots.scans == 0
