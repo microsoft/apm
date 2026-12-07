@@ -2349,6 +2349,8 @@ def _assert_shard_entries_partition(
     assert not duplicated, f"{label}: tests run on two shards, e.g. {duplicated[:3]}"
 
 
+# A full collect of the suite. Every test that uses it is in xdist group
+# "ci_topology_full_collection", so one worker builds it instead of each worker (#5899).
 @pytest.fixture(scope="module")
 def full_collection(tmp_path_factory: pytest.TempPathFactory) -> dict[str, list[str]]:
     """One full collect of every sharded root on this SHA, with each node's markers."""
@@ -2385,6 +2387,7 @@ def full_collection(tmp_path_factory: pytest.TempPathFactory) -> dict[str, list[
     return json.loads(out.read_text(encoding="utf-8"))
 
 
+@pytest.mark.xdist_group(name="ci_topology_full_collection")
 @pytest.mark.parametrize(("workflow", "job_id"), SHARD_FILE_LIST_JOBS)
 def test_shard_file_lists_match_full_collection(
     full_collection: dict[str, list[str]], workflow: str, job_id: str
@@ -2398,6 +2401,7 @@ def test_shard_file_lists_match_full_collection(
     )
 
 
+@pytest.mark.xdist_group(name="ci_topology_full_collection")
 def test_windows_unit_shard_file_lists_match_full_collection(
     full_collection: dict[str, list[str]],
 ) -> None:
