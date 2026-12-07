@@ -16,10 +16,14 @@ import pytest
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-LAW-list.read_only")]
 
 _PROBE = (
+    "import json\n"
     "import sys\n"
     "from click.testing import CliRunner\n"
     "from apm_cli.cli import cli\n"
-    "CliRunner().invoke(cli, ['list', '-f', 'json'])\n"
+    "result = CliRunner().invoke(cli, ['list', '-f', 'json'])\n"
+    "assert result.exit_code == 0, result.output\n"
+    "payload = json.loads(result.output)\n"
+    "assert 'schema_version' in payload, result.output\n"
     "heavy = ('git', 'apm_cli.commands._helpers', 'apm_cli.commands.deps',\n"
     "         'apm_cli.integration.agent_integrator', 'apm_cli.integration.dispatch',\n"
     "         'apm_cli.compilation', 'tomlkit')\n"
@@ -38,4 +42,4 @@ def test_list_import_path_stays_lean(tmp_path):
         env=env,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "[]"
+    assert result.stdout.strip() == "[]", result.stdout
