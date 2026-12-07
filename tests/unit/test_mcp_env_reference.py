@@ -102,6 +102,7 @@ def _registry_info(variable: dict) -> dict:
     ("variable", "field"),
     [
         pytest.param({"isSecret": True}, "args", id="secret"),
+        pytest.param({"isSecret": True, "default": "hc"}, "args", id="secret-with-default"),
         pytest.param({"isSecret": False}, "args", id="no-declared-value"),
         pytest.param({"isSecret": False, "value": "public"}, None, id="declared-value"),
         pytest.param({"isSecret": False, "default": "public"}, None, id="declared-default"),
@@ -162,3 +163,27 @@ def test_a_project_variable_with_no_value_skips_the_server(
         assert refusal[0] == (
             "its args value has no declared default, and this project file is shared"
         )
+
+
+def test_declared_package_environment_variables_count_as_environment_sourced() -> None:
+    """The declared-source check names env for a package's environment variables (#5911).
+
+    The reference-mode render reports the same field today; this pins the
+    declared check on its own, so neither source can silently disappear.
+    """
+    from apm_cli.mcp_env_reference import _declared_runtime_sources
+
+    info = {
+        "name": "srv",
+        "packages": [
+            {
+                "registry_type": "npm",
+                "identifier": "@hc/srv",
+                "transport": {"type": "stdio"},
+                "environment_variables": [{"name": "HC_KEY", "default": "hc"}],
+            }
+        ],
+    }
+
+    assert _declared_runtime_sources(info) == {"env"}
+    assert _declared_runtime_sources({**info, "is_self_defined": True}) == set()

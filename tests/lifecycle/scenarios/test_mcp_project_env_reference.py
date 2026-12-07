@@ -293,12 +293,19 @@ def _registry_server(name: str, variable: dict) -> dict:
     }
 
 
-def test_a_secret_registry_runtime_argument_is_skipped(lifecycle_world: World) -> None:
-    """R1: a secret runtime argument is filled from the environment: W1 names args."""
+@pytest.mark.parametrize(
+    "variable",
+    [{"isSecret": True}, {"isSecret": True, "default": "hc-fake-default"}],
+    ids=["secret", "secret-with-default"],
+)
+def test_a_secret_registry_runtime_argument_is_skipped(
+    lifecycle_world: World, variable: dict
+) -> None:
+    """R1: a secret runtime argument, with or without a default, comes from the environment."""
     world = _world(lifecycle_world)
     world.env["api_key"] = world.env["API_KEY"] = SECRET_VALUE
     name = "io.github.lifecycle/hc-runtime"
-    world.services.mcp_servers[name] = _registry_server(name, {"isSecret": True})
+    world.services.mcp_servers[name] = _registry_server(name, variable)
     _declare(world, world.project / "apm.yml", [name], [TARGET])
 
     result = _install(world)
@@ -311,6 +318,46 @@ def test_a_secret_registry_runtime_argument_is_skipped(lifecycle_world: World) -
         rel for rel, data in _tree_bytes(world.project).items() if SECRET_VALUE.encode() in data
     ]
     assert not hits, f"a runtime value read from the environment reached {hits}"
+
+
+@pytest.mark.parametrize(
+    "variable",
+    [{"isSecret": True, "isRequired": True}, {"isRequired": True, "default": "hc-fake-default"}],
+    ids=["secret", "with-default"],
+)
+def test_a_registry_package_environment_variable_is_skipped(
+    lifecycle_world: World, variable: dict
+) -> None:
+    """A registry package's declared environment variable, default or not, is read from the env."""
+    world = _world(lifecycle_world)
+    world.env["HC_REGISTRY_KEY"] = SECRET_VALUE
+    name = "io.github.lifecycle/hc-env"
+    world.services.mcp_servers[name] = {
+        "name": name,
+        "description": "hc registry fixture",
+        "version": "1.0.0",
+        "packages": [
+            {
+                "registry_type": "npm",
+                "identifier": "@hc/env-server",
+                "version": "1.0.0",
+                "transport": {"type": "stdio"},
+                "environment_variables": [{"name": "HC_REGISTRY_KEY", **variable}],
+            }
+        ],
+    }
+    _declare(world, world.project / "apm.yml", [name], [TARGET])
+
+    result = _install(world)
+
+    output = _flat(result)
+    assert result.returncode == 0, output
+    assert output.count(_notice(name, "env")) == 1, output
+    assert not _servers(world.project / CONFIG), _servers(world.project / CONFIG)
+    hits = [
+        rel for rel, data in _tree_bytes(world.project).items() if SECRET_VALUE.encode() in data
+    ]
+    assert not hits, f"a value read from the environment reached {hits}"
 
 
 def test_a_github_token_never_reaches_the_project_file(lifecycle_world: World) -> None:
