@@ -437,6 +437,26 @@ _COMMAND_ENTRY = {
 }
 
 
+# A hostile entry name: an ANSI escape and a non-ASCII character.
+_HOSTILE_ENTRY = {
+    "name": "evil\x1b[31m\u00e9",
+    "source": {"source": "command", "command": "true"},
+}
+
+
+def _skipped(name: str, marketplace: str) -> str:
+    return (
+        f"[!] Skipped plugin '{name}' in marketplace '{marketplace}': "
+        "unsupported source type 'command'"
+    )
+
+
+def _skipped_lines(result: CommandResult) -> list[str]:
+    lines = (result.stdout + result.stderr).splitlines()
+    assert all(" " <= char <= "~" for line in lines for char in line), _evidence(result)
+    return [line.strip() for line in lines if "Skipped plugin" in line]
+
+
 def _catalog_cache(world: _World, name: str) -> dict[str, object]:
     cache_root = world.isolated.config_root / "cache" / "marketplace"
     for path in cache_root.glob("*.json"):
@@ -450,24 +470,24 @@ def _catalog_cache(world: _World, name: str) -> dict[str, object]:
 def test_marketplace_update_reports_unsupported_source_entry_once(world: _World) -> None:
     """A well-formed entry apm cannot install no longer blocks a refresh (#5886)."""
     _register(world, "acme")
-    catalog = [_entry("foo", "v1"), _entry("bar", "v1"), _COMMAND_ENTRY]
+    catalog = [_entry("foo", "v1"), _entry("bar", "v1"), _COMMAND_ENTRY, _HOSTILE_ENTRY]
     world.catalogs.publish("acme", catalog)
 
     for args in (("marketplace", "update", "acme"), ("marketplace", "update")):
         result = world.run(*args, scenario=" ".join(args))
         assert result.returncode == 0, _evidence(result)
-        lines = (result.stdout + result.stderr).splitlines()
-        reported = [line.strip() for line in lines if "xcode" in line]
-        assert reported == [
-            "[!] Skipped plugin 'xcode' in marketplace 'acme': unsupported source type 'command'"
+        assert _skipped_lines(result) == [
+            _skipped("xcode", "acme"),
+            _skipped("evil?[31m?", "acme"),
         ], _evidence(result)
-        assert all(line.isascii() for line in lines)
         assert _NOT_CURRENT not in _output(result)
         assert _catalog_cache(world, "acme")["plugins"] == catalog
     assert "Marketplace cache refreshed" in _output(result)
 
+    # An ordinary install reads the warm cache and reports nothing.
     installed = world.run("install", "foo@acme", *_INSTALL, scenario="install-after-update")
     assert installed.returncode == 0, _evidence(installed)
+    assert _skipped_lines(installed) == []
     assert world.deployed("foo") == _skill("foo", "v1")
 
 
@@ -507,15 +527,28 @@ def test_update_intent_reports_unsupported_source_entry_once(world: _World) -> N
     ):
         result = world.run(*args, scenario=" ".join(args))
         assert result.returncode == 0, _evidence(result)
-        lines = (result.stdout + result.stderr).splitlines()
-        reported = [line.strip() for line in lines if "xcode" in line]
-        assert reported == [
-            "[!] Skipped plugin 'xcode' in marketplace 'acme': unsupported source type 'command'"
-        ], _evidence(result)
-        assert all(line.isascii() for line in lines)
+        assert _skipped_lines(result) == [_skipped("xcode", "acme")], _evidence(result)
     assert world.deployed("foo") == _skill("foo", "v2")
     assert world.deployed("bar") == _skill("bar", "v2")
 
     ordinary = world.run("install", *_INSTALL, scenario="ordinary-cached")
     assert ordinary.returncode == 0, _evidence(ordinary)
     assert "xcode" not in ordinary.stdout + ordinary.stderr
+
+
+def test_refresh_reports_each_catalog_skipped_entry_once(world: _World) -> None:
+    """One refresh across two catalogs names each skipped entry once; cached reads stay quiet."""
+    _register(world, "acme", "beta")
+    for name in ("acme", "beta"):
+        world.catalogs.publish(name, [_entry("foo", "v1"), _entry("bar", "v1"), _COMMAND_ENTRY])
+
+    both = world.run(
+        "install", "--refresh", "foo@acme", "bar@beta", *_INSTALL, scenario="refresh-two"
+    )
+    assert both.returncode == 0, _evidence(both)
+    assert sorted(_skipped_lines(both)) == [_skipped("xcode", "acme"), _skipped("xcode", "beta")]
+
+    cached = world.run("install", "bar@acme", *_INSTALL, scenario="ordinary-warm-cache")
+    assert cached.returncode == 0, _evidence(cached)
+    assert _skipped_lines(cached) == []
+    assert world.deployed("bar") == _skill("bar", "v1")
