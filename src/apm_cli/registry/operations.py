@@ -397,6 +397,19 @@ class MCPServerOperations:
                                                 str,
                                             ):
                                                 continue
+                                            secret = (
+                                                var_info.get(
+                                                    "is_secret", var_info.get("isSecret", False)
+                                                )
+                                                is True
+                                            )
+                                            if project_scope and secret:
+                                                # A project file never holds it (the
+                                                # env-reference owner skips the server):
+                                                # nothing is prompted, read or filled.
+                                                continue
+                                            # Keyed by name: servers sharing a variable
+                                            # name share its value.
                                             collected_runtime_vars[var_name] = {
                                                 "description": var_info.get("description", ""),
                                                 "required": var_info.get(
@@ -404,16 +417,9 @@ class MCPServerOperations:
                                                     var_info.get("isRequired", True),
                                                 ),
                                                 "value": configured_value,
-                                                "secret": var_info.get(
-                                                    "is_secret",
-                                                    var_info.get("isSecret", False),
-                                                )
-                                                is True,
+                                                "secret": secret,
+                                                "declared_only": project_scope,
                                             }
-                                            collected_runtime_vars[var_name]["declared_only"] = (
-                                                project_scope
-                                                and not collected_runtime_vars[var_name]["secret"]
-                                            )
 
             except Exception:  # noqa: S112
                 # Skip servers we can't analyze

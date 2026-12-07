@@ -15,6 +15,7 @@ Covers:
     click fallback, existing env vars, token vars, ADO/copilot tokens
 """
 
+import os
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -405,6 +406,40 @@ class TestCollectRuntimeVariables:
         cache = {"server-a": bad_info}
         result = ops.collect_runtime_variables(["server-a"], server_info_cache=cache)
         assert result == {}
+
+    def test_project_scope_never_reads_a_secret_runtime_variable(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """At project scope a secret variable is not prompted, read or token-filled;
+        a non-secret one takes its declared default without reading the environment."""
+        ops = _make_ops()
+        variables = {
+            "api_key": {"isRequired": True, "isSecret": True},
+            "region": {"isRequired": True, "default": "eu-declared"},
+        }
+        cache = {
+            "server-a": {
+                "packages": [{"package_arguments": [{"variables": variables}]}],
+            }
+        }
+        monkeypatch.setenv("api_key", "env-secret-sentinel")
+        monkeypatch.setenv("region", "env-region-sentinel")
+        monkeypatch.setenv("CI", "1")
+        reads: list[str] = []
+        real_getenv = os.getenv
+
+        def counting_getenv(name, default=None):
+            reads.append(name)
+            return real_getenv(name, default)
+
+        monkeypatch.setattr(os, "getenv", counting_getenv)
+        with patch("rich.prompt.Prompt.ask", side_effect=AssertionError("prompted")):
+            result = ops.collect_runtime_variables(
+                ["server-a"], server_info_cache=cache, project_scope=True
+            )
+
+        assert result == {"region": "eu-declared"}
+        assert "api_key" not in reads and "region" not in reads
 
     def test_preserves_variable_default_and_secret_metadata(self) -> None:
         ops = _make_ops()
