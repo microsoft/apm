@@ -130,6 +130,10 @@ def served(world: _World, tmp_path: Path) -> Iterator[tuple[LocalGitHttpServer, 
     """One private and one public ``acme/*`` repository over loopback HTTPS."""
     root = tmp_path / "repositories"
     env = dict(os.environ)
+    # The disposable HOME has no identity; CI git refuses to commit without one.
+    for role in ("AUTHOR", "COMMITTER"):
+        env[f"GIT_{role}_NAME"] = "Fixture"
+        env[f"GIT_{role}_EMAIL"] = "fixture@example.test"
     repositories = LocalGitRepositoryFactory(root / "acme", env=env)
     private = repositories.create("widgets")
     public = repositories.create("gadgets")
