@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import weakref
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal
 
 from apm_cli.core.remediation import SKILL_CONFLICT_UNMANAGED
@@ -23,13 +25,14 @@ from apm_cli.integration.skill_adoption import (
 from apm_cli.integration.skill_support import skill_dir_has_content
 from apm_cli.models.dependency.subsets import skill_subset_filter_tokens, skill_subset_selects_all
 from apm_cli.utils.diagnostics import DiagnosticCollector, printable_ascii_text
-from apm_cli.utils.paths import relative_to
+from apm_cli.utils.paths import relative_to, resolve_path
 
 if TYPE_CHECKING:
     from apm_cli.install.deployable_source_plan import DeployableSourcePlan
     from apm_cli.integration.skill_integrator import SkillIntegrator
     from apm_cli.integration.targets import TargetProfile
     from apm_cli.models.apm_package import PackageInfo
+    from apm_cli.models.dependency.subsets import SkillTargetSelection
 
 
 @dataclass(frozen=True)
@@ -68,6 +71,159 @@ def selected_skill_sources(package_info: PackageInfo) -> SkillSourceSelection:
     ):
         return SkillSourceSelection("bundle", None, children)
     return SkillSourceSelection("subskills", None, local_children())
+
+
+# Planned maps per live source plan: every primitive of one package asks for
+# the same target's map, so the skill trees are walked once per target.
+_PLANNED_BY_PLAN: dict[int, dict[tuple, Mapping[Path, Path]]] = {}
+
+
+def planned_skill_files(
+    package_info: PackageInfo,
+    target: TargetProfile,
+    project_root: Path,
+    source_plan: DeployableSourcePlan | None,
+    skill_pairing: SkillTargetSelection | None = None,
+    skill_targets: Sequence[TargetProfile] | None = None,
+) -> Mapping[Path, Path]:
+    """Map each source file a promoted skill deploys for *target* to its destination.
+
+    Read-only; callers must not mutate the returned map. It is computed once
+    per source plan, target, project root, pairing and skill targets.
+    """
+    if source_plan is None or not target.supports("skills"):
+        return {}
+    plan_key = id(source_plan)
+    if plan_key not in _PLANNED_BY_PLAN:
+        _PLANNED_BY_PLAN[plan_key] = {}
+        weakref.finalize(source_plan, _PLANNED_BY_PLAN.pop, plan_key, None)
+    key = (
+        str(package_info.install_path),
+        target.name,
+        str(project_root),
+        skill_pairing,
+        tuple(profile.name for profile in skill_targets or ()),
+    )
+    cached = _PLANNED_BY_PLAN[plan_key]
+    if key not in cached:
+        # Read-only view: a caller that mutates the shared map fails loudly.
+        cached[key] = MappingProxyType(
+            _plan_skill_files(
+                package_info, target, project_root, source_plan, skill_pairing, skill_targets
+            )
+        )
+    return cached[key]
+
+
+def _plan_skill_files(
+    package_info: PackageInfo,
+    target: TargetProfile,
+    project_root: Path,
+    source_plan: DeployableSourcePlan,
+    skill_pairing: SkillTargetSelection | None,
+    skill_targets: Sequence[TargetProfile] | None,
+    *,
+    on_skill: Callable[[Path, Path], None] | None = None,
+) -> dict[Path, Path]:
+    """Map each source file a promoted skill deploys for *target* to its destination.
+
+    Read-only projection of the route, name filter, destination and copy filter
+    skill deployment uses, so other primitives can link to the deployed copy
+    instead of gitignored ``apm_modules/`` (#5523). A plugin's normalized
+    ``.apm/skills/<name>`` mirror is keyed too: in-package links resolve there.
+    Unknown plans, native skills and executables yield no entry (the caller
+    keeps its fallback), so the map never names a file deployment skips.
+    *skill_targets* are the targets skill deployment receives: a skills root
+    shared by several of them deploys the union of their paired skills.
+    """
+    from apm_cli.integration.skill_bundle_routes import promoted_skill_name
+    from apm_cli.integration.skill_integrator import SkillIntegrator
+    from apm_cli.integration.skill_support import _build_deployable_copy_ignore
+    from apm_cli.models.apm_package import PackageType
+    from apm_cli.utils.realpath import resolve_path
+
+    selection = selected_skill_sources(package_info)
+    if selection.route not in ("bundle", "subskills"):
+        return {}
+
+    def root_of(profile: TargetProfile) -> Path:
+        if selection.route == "bundle":
+            return project_root / profile.skills_rel_root
+        return SkillIntegrator._target_skills_root(profile, project_root)
+
+    skills_root = root_of(target)
+    sharing: tuple[str, ...] = (target.name,)
+    if skill_pairing is not None and skill_targets:
+        # Group targets by shared skills root, as skill deployment does. Only a
+        # per-target pairing differs across them, so skip the resolves otherwise.
+        sharing = SkillIntegrator._skill_root_target_names(skill_targets, root_of).get(
+            skills_root.resolve(), sharing
+        )
+    # The effective pairing deployment receives, not the raw dependency one.
+    name_filter = SkillIntegrator._paired_name_filter(
+        source_plan.selected_skill_names, skill_pairing, sharing
+    )
+    mirror_root = resolve_path(package_info.install_path) / ".apm" / "skills"
+    is_plugin = package_info.package_type is PackageType.MARKETPLACE_PLUGIN
+    ignore = _build_deployable_copy_ignore(skip_bin=True, source_plan=source_plan)
+    walker = BaseIntegrator()
+    planned: dict[Path, Path] = {}
+    parents: dict[Path, Path] = {}
+    for key, source in selection.children.items():
+        if not (source / "SKILL.md").is_file():
+            continue
+        if name_filter is not None and source.name not in name_filter:
+            continue
+        destination = skills_root / promoted_skill_name(source.name)
+        # Siblings share one resolved parent: one realpath walk per skills
+        # directory, not per skill; a linked skill still resolves itself.
+        if source.is_symlink():
+            source = source.resolve()
+        else:
+            parent = parents.get(source.parent)
+            if parent is None:
+                parent = parents[source.parent] = resolve_path(source.parent)
+            source = parent / source.name
+        aliases = (source, mirror_root / key) if is_plugin else (source,)
+        if on_skill is not None:
+            on_skill(source, destination)
+        # The same admitted-member walk the skill copy performs.
+        for member in walker.admitted_source_members(source, ignore):
+            relative = member.relative_to(source)
+            for alias in aliases:
+                planned[alias / relative] = destination / relative
+    return planned
+
+
+def skill_destinations(
+    package_info: PackageInfo,
+    target: TargetProfile,
+    project_root: Path,
+    source_plan: DeployableSourcePlan,
+    skill_targets: Sequence[TargetProfile],
+) -> tuple[dict[Path, Path], dict[Path, Path]]:
+    """``(skill directory -> destination directory, source file -> destination file)``.
+
+    The planner's own route, name filter, destination and copy filter
+    (:func:`planned_skill_files`), with no link-resolver discovery, for a
+    replayed local plugin (#5838 8b). Raw skill sources only: the normalized
+    ``.apm/skills`` mirror aliases are left out.
+    """
+    skills: dict[Path, Path] = {}
+    planned = _plan_skill_files(
+        package_info,
+        target,
+        project_root,
+        source_plan,
+        None,
+        skill_targets,
+        on_skill=skills.__setitem__,
+    )
+    return skills, {
+        source: destination
+        for source, destination in planned.items()
+        if any(source.is_relative_to(skill) for skill in skills)
+    }
 
 
 def preflight_skill_selection(
@@ -194,6 +350,7 @@ def find_unmanaged_conflicts(
     managed_files: set[str] | None,
     force: bool = False,
     skip_bin: bool = False,
+    skill_pairing: SkillTargetSelection | None = None,
 ) -> tuple[SkillConflict, ...]:
     """Inspect admitted files without copying, claiming, or choosing a managed winner.
 
@@ -213,7 +370,7 @@ def find_unmanaged_conflicts(
         *((selection.native_root,) if selection.native_root is not None else ()),
         *selection.children.values(),
     ]
-    resolver_ready = False
+    resolvers: dict[Path, tuple] = {}
     managed = managed_files or set()
     conflicts: list[SkillConflict] = []
     collision_diagnostics = DiagnosticCollector()
@@ -282,7 +439,7 @@ def find_unmanaged_conflicts(
             if target.supports("skills"):
                 destination = integrator._target_skill_dir(target, project_root, name)
                 try:
-                    resolved = destination.resolve()
+                    resolved = resolve_path(destination)
                 except (OSError, RuntimeError):
                     # A link loop cannot be resolved; it is refused like any link (#5287).
                     refuse_symlinked_deploy(destination, project_root)
@@ -304,6 +461,8 @@ def find_unmanaged_conflicts(
                     ):
                         from apm_cli.utils.path_security import PathTraversalError
 
+                        # A refused link on the way names that link, not the leaf (R81).
+                        refuse_symlinked_deploy(path, project_root)
                         raise PathTraversalError(
                             f"Unsafe skill destination '{relative_target}'; refusing deployment."
                         )
@@ -320,9 +479,16 @@ def find_unmanaged_conflicts(
                         or session.baseline(path, targets) is not None
                     ):
                         continue
-                    if not resolver_ready:
-                        integrator.init_link_resolver(package_info, project_root)
-                        resolver_ready = True
+                    if destination.parent not in resolvers:
+                        # Render links as deployment does for this skills root (#5733).
+                        integrator.init_target_link_resolver(
+                            package_info, project_root, target, source_plan, skill_pairing, targets
+                        )
+                        resolvers[destination.parent] = (
+                            integrator.link_resolver,
+                            integrator._link_scope,
+                        )
+                    integrator.link_resolver, integrator._link_scope = resolvers[destination.parent]
                     identical = _matches_deployed_file(integrator, source, path, source_root)
                     if unmanaged and identical:
                         continue

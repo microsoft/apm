@@ -458,7 +458,7 @@ class TestTrustedExecutableUnderHome:
 
         message = str(excinfo.value)
         expected = f"{name} at {shadow.resolve()} is inside the project {project.resolve()}"
-        assert os.path.normcase(expected) in os.path.normcase(message)
+        assert expected in message
         assert "Install" in message
         assert message.isascii()
 
@@ -563,10 +563,13 @@ class TestGitSubprocessEnv:
             env = git_subprocess_env()
             assert env["GIT_CONFIG_GLOBAL"] == "/etc/gitconfig"
 
-    def test_preserves_ssh_askpass(self) -> None:
+    def test_replaces_an_inherited_ssh_askpass(self) -> None:
+        """An inherited askpass could answer a prompt: the non-answering one replaces it."""
+        from apm_cli.utils.git_env import non_answering_askpass
+
         with patch.dict(os.environ, {"SSH_ASKPASS": "/usr/lib/ssh/ssh-askpass"}):
             env = git_subprocess_env()
-            assert env["SSH_ASKPASS"] == "/usr/lib/ssh/ssh-askpass"
+            assert env["SSH_ASKPASS"] == non_answering_askpass()
 
     def test_preserves_git_terminal_prompt(self) -> None:
         with patch.dict(os.environ, {"GIT_TERMINAL_PROMPT": "0"}):
@@ -1759,6 +1762,11 @@ class TestGitSubprocessEnv:
 
         def stream(_process, _stdout_handler, stderr_handler, **_kwargs) -> None:
             stderr_handler("Receiving objects: 50% (1/2)\n")
+
+        # Import GitPython before Popen is patched: its import-time refresh()
+        # runs ``git version`` and fails against the mock when this test runs
+        # first in a worker (#5673).
+        import git.cmd  # noqa: F401
 
         with (
             patch("apm_cli.utils.git_env.get_git_executable", return_value="git"),

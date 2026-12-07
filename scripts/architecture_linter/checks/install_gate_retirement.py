@@ -5,8 +5,12 @@ monotonicity on the paths that skip install's own gate (#4444, #4445, #4446):
 it judges org-policy dependency denies with ``policy_denied_locked_packages``
 and recorded MCP servers with install's ``McpAdmission.for_project`` through
 ``CurrentMcpConfigView.consent_problems``. ``apm update`` asks it from its plan
-callback, and the uninstall MCP cleanup asks it too, then derives its surviving
-servers with the same admission, never an admit-all admission. Uninstall also
+callback, and the uninstall MCP plan (``commands/uninstall/mcp_plan.py::
+stale_mcp_plan``) asks it too, then derives the surviving servers with the same
+admission, never an admit-all admission. That plan is the ONE post-removal MCP
+derivation (#5602 review): uninstall cleanup and the pre-write preflight
+(``recorded_targets._cleaned_mcp_runtimes`` through ``uninstall_mcp_plan``, for
+the link and readability legs) both read it and never derive the set themselves. Uninstall also
 asks it which survivors' hooks are retired (``locked_hooks_retired``, install's
 executables verdict) and redeploys those survivors in full.
 
@@ -30,6 +34,8 @@ _UNINSTALL = "src/apm_cli/commands/uninstall/engine.py"
 _UNINSTALL_CLI = "src/apm_cli/commands/uninstall/cli.py"
 _PLAN = "src/apm_cli/install/plan_admission.py"
 _KINDS = "src/apm_cli/security/exec_kinds.py"
+_MCP_PLAN = "src/apm_cli/commands/uninstall/mcp_plan.py"
+_PREFLIGHT = "src/apm_cli/commands/uninstall/recorded_targets.py"
 
 # (path, function, call qualname suffix that must appear inside it)
 _REQUIRED = (
@@ -44,13 +50,34 @@ _REQUIRED = (
     (_KINDS, "exec_kinds_phrase", "EXEC_KIND_LABELS.get"),
     (_UPDATE, "_gate_retirements_pending", "gate_retirements"),
     (_UPDATE, "_plan_callback", "_gate_retirements_pending"),
-    (_UNINSTALL, "_cleanup_stale_mcp", "gate_retirements"),
-    (_UNINSTALL, "_cleanup_stale_mcp", "McpAdmission.for_project"),
+    (_MCP_PLAN, "stale_mcp_plan", "gate_retirements"),
+    (_MCP_PLAN, "stale_mcp_plan", "McpAdmission.for_project"),
+    (_MCP_PLAN, "stale_mcp_plan", "CurrentMcpConfigView.derive"),
+    (_MCP_PLAN, "uninstall_mcp_plan", "stale_mcp_plan"),
+    (_UNINSTALL, "_cleanup_stale_mcp", "stale_mcp_plan"),
+    (_PREFLIGHT, "_cleaned_mcp_runtimes", "uninstall_mcp_plan"),
+    (_PREFLIGHT, "refused_uninstall_mcp_configs", "_cleaned_mcp_runtimes"),
+    (_PREFLIGHT, "unreadable_uninstall_mcp_configs", "_cleaned_mcp_runtimes"),
     (_UNINSTALL, "gate_retired_hook_survivors", "gate_retirements"),
     (_UNINSTALL, "gate_retired_hook_survivors", "retired_kinds_warnings"),
     (_UNINSTALL_CLI, "uninstall", "gate_retired_hook_survivors"),
 )
-_FORBIDDEN = ((_UNINSTALL, "_cleanup_stale_mcp", "McpAdmission.admit_all"),)
+# One post-removal MCP derivation: no consumer derives the set beside the plan.
+_FORBIDDEN = (
+    (_MCP_PLAN, "stale_mcp_plan", "McpAdmission.admit_all"),
+    (_UNINSTALL, "_cleanup_stale_mcp", "McpAdmission.admit_all"),
+    (_UNINSTALL, "_cleanup_stale_mcp", "CurrentMcpConfigView.derive"),
+    (_UNINSTALL, "_cleanup_stale_mcp", "gate_retirements"),
+    *(
+        (_PREFLIGHT, function, banned)
+        for function in (
+            "_cleaned_mcp_runtimes",
+            "refused_uninstall_mcp_configs",
+            "unreadable_uninstall_mcp_configs",
+        )
+        for banned in ("CurrentMcpConfigView.derive", "get_mcp_dependencies", "get_server_names")
+    ),
+)
 # A kind-retirement warning worded outside the kinds owner (#4816).
 _HARD_CODED_KIND_WARNING = "are no longer allowed"
 

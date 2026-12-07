@@ -410,6 +410,8 @@ class InstructionIntegrator(BaseIntegrator):
         *,
         force: bool = False,
         diagnostics=None,
+        skill_pairing=None,
+        skill_targets=None,
     ) -> None:
         """Validate authorized instructions and prepare conversions before writes."""
         self._prepared_rule_plans.clear()
@@ -430,7 +432,6 @@ class InstructionIntegrator(BaseIntegrator):
         if not instruction_files:
             return
 
-        self.init_link_resolver(package_info, project_root)
         package_name = getattr(getattr(package_info, "package", None), "name", "")
         prepared_instructions = {
             source_file: self._prepare_instruction(
@@ -445,6 +446,9 @@ class InstructionIntegrator(BaseIntegrator):
         for target, mapping in eligible_targets:
             if not mapping.output_compare:
                 continue
+            self.init_target_link_resolver(
+                package_info, project_root, target, source_plan, skill_pairing, skill_targets
+            )
             effective_root = mapping.deploy_root or target.root_dir
             deploy_dir = project_root / effective_root / mapping.subdir
             key = self._plan_key(
@@ -477,6 +481,8 @@ class InstructionIntegrator(BaseIntegrator):
         diagnostics=None,
         scope=None,
         source_plan=None,
+        skill_pairing=None,
+        skill_targets=None,
     ) -> IntegrationResult:
         """Integrate instructions for a single *target*.
 
@@ -500,7 +506,6 @@ class InstructionIntegrator(BaseIntegrator):
         if not target.auto_create and not (project_root / target.root_dir).is_dir():
             return IntegrationResult(0, 0, 0, [])
 
-        self.init_link_resolver(package_info, project_root)
         package_path = Path(package_info.install_path)
         prepared_instructions = self._prepared_instructions.get(self._package_key(package_path))
         instruction_files = (
@@ -510,6 +515,10 @@ class InstructionIntegrator(BaseIntegrator):
         )
         if not instruction_files:
             return IntegrationResult(0, 0, 0, [])
+        # Only a primitive with files to deploy renders links (#5838).
+        self.init_target_link_resolver(
+            package_info, project_root, target, source_plan, skill_pairing, skill_targets
+        )
         if prepared_instructions is None:
             package_name = getattr(getattr(package_info, "package", None), "name", "")
             prepared_instructions = {
@@ -1117,7 +1126,8 @@ class InstructionIntegrator(BaseIntegrator):
         ``trigger: glob`` plus ONE double-quoted, comma-separated ``globs``
         string (Antigravity rejects a YAML sequence). Each segment is
         re-escaped before joining to preserve APM's literal-comma and
-        backslash boundaries. Instructions without ``applyTo`` become
+        backslash boundaries. Instructions without ``applyTo``, or whose
+        ``applyTo`` is exactly ``**`` or ``**/*``, become
         ``trigger: always_on`` rules, since Antigravity discards rule files
         lacking a valid ``trigger``.
 
@@ -1127,6 +1137,9 @@ class InstructionIntegrator(BaseIntegrator):
         apply_to = normalize_apply_to(metadata.get("applyTo"), default="")
         safe_apply_to = apply_to.replace("\n", " ").replace("\r", " ").strip()
         globs = parse_apply_to(safe_apply_to)
+        # A pattern matching every path is an always-on rule, not a glob rule (#5551).
+        if _is_universal_glob(globs) or globs == ["**/*"]:
+            globs = []
 
         parts = ["---"]
         if globs:

@@ -142,6 +142,15 @@ APM merges it into `.claude/settings.json` for Claude Code, writes
 `.github/hooks/<package>-format.json` for Copilot, and copies
 `scripts/format.sh` where each harness can run it. Event names are renamed per
 harness (`PostToolUse` becomes `postToolUse` for Copilot). OpenCode gets no hooks.
+Each entry under an event must be an object: a bare string such as
+`"${CLAUDE_PLUGIN_ROOT}/scripts/check.sh"` is never written; APM skips that entry for
+each target with one warning and deploys the rest. The exception is a hook-only package
+(hook files and no `apm.yml`): its hook files are checked strictly before any target is chosen,
+so a bare-string entry fails its install with `Invalid hook descriptor <file>`; write the
+entry as an object. Claude Code gets only the events its
+[hooks reference](https://code.claude.com/docs/en/hooks) documents; an unknown event such
+as `PreToolUseX` is skipped for Claude Code with one warning; a malformed name (control bytes,
+punctuation) fails the install before anything is written.
 APM orders its own hook entries by source; do not rely on cross-package order; your own entries never move.
 
 Commands (slash commands) have no folder of their own: APM builds them from your
@@ -209,10 +218,17 @@ Markdown link:
 See [design patterns](../../docs/patterns.md).
 ```
 
-When APM copies an agent, instruction, prompt or command into a consumer's
-harness folder, it rewrites the link so it still points at the file, now inside
-`apm_modules/`. Links inside one skill folder are not rewritten, because the
-folder is copied whole.
+When APM copies a primitive into a consumer's harness folder, it rewrites the
+link so it still points at the file, now inside `apm_modules/`. Links inside
+one skill folder are not rewritten, because the folder is copied whole.
+
+A link to a file in one of your skills, such as `../skills/review/SKILL.md`,
+points at the deployed copy instead (for example
+`.agents/skills/review/SKILL.md`) when the same install deploys that skill into
+the skills folder of the same harness. This holds for agents, skills,
+instructions, prompts and commands, so the committed files work in a fresh
+clone without `apm_modules/`. A skill deployed only for another harness keeps
+the `apm_modules/` link.
 
 `#fragment` and `?query` suffixes are kept. `apm compile` checks only the file
 path, so it does not verify that the heading or query exists in the target.

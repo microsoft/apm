@@ -44,7 +44,7 @@ On a fresh clone or CI runner without local deployment receipts (for example a s
 
 | Argument | Description |
 | --- | --- |
-| `PACKAGES...` | Optional. One or more dependency names to refresh (short name like `compliance-rules`, canonical `owner/repo`, or `plugin@marketplace`). Omit to refresh everything. Unknown names exit 1 with the available list, also when `apm.yml` declares no APM dependencies. |
+| `PACKAGES...` | Optional. One or more dependency names to refresh (short name like `compliance-rules`, canonical `owner/repo`, or `plugin@marketplace`). A dependency's exact key always selects that dependency, before any short name or alias. Omit to refresh everything. Unknown names exit 1 with the available list, also when `apm.yml` declares no APM dependencies. |
 
 ## Options
 
@@ -104,7 +104,7 @@ apm update
 
 ## Behavior
 
-- **Re-resolve every dep.** Each entry in `apm.yml` is resolved against its remote source for the newest version or ref allowed by the constraint (registry version, branch tip, latest matching tag, etc.). Full-SHA revision pins move only to the commit behind the latest annotated semver tag; branch refs and lightweight tags are refused. Local-path deps are skipped.
+- **Re-resolve every dep.** Each entry in `apm.yml` is resolved against its remote source for the newest version or ref allowed by the constraint (registry version, branch tip, latest matching tag, etc.). Full-SHA revision pins move only to the commit behind the latest annotated semver tag; branch refs and lightweight tags are refused. Local-path deps are re-snapshotted, as `apm install` does: a changed local package is redeployed and its lock row updated, and an unchanged one is a no-op. A missing local source (direct or transitive) fails the update with exit 1 and names the fix; nothing is written.
 - **Refreshes preserve the active package.** Replacement content downloads and
   passes package validation in an isolated transaction path before publication.
   Failed downloads or validation keep the previous package active. Failed
@@ -113,7 +113,7 @@ apm update
   [recovery guidance](../../../troubleshooting/install-failures/#windows-file-locks-and-incomplete-recovery)
   before rerunning `apm update`; the prior package may not be active.
 - **Marketplace catalogs are revalidated.** Each catalog behind a `name` + `marketplace` dependency is fetched once per run instead of trusting the cached copy. If it cannot be verified, the update fails with no changes. `plugin@marketplace` selects that dependency. If a marketplace name now points at a different origin than `apm.lock.yaml` recorded (`source_url`), the update fails naming both origins and changes nothing.
-- **Newer lockfiles are refused.** If `apm.lock.yaml` was written by a newer APM, `apm update` exits 1 before changing anything, naming both versions and how to upgrade; see [Lockfile written by a newer APM](../../../troubleshooting/install-failures/#lockfile-written-by-a-newer-apm).
+- **Unsupported lockfile formats are refused.** `apm update` refuses an unsupported lockfile format: it exits 1 before changing anything and says how to upgrade. A lockfile written by a newer APM in a supported format prints one warning, and fields this APM does not know are kept; see [Compatibility](../../compatibility/).
 - **Registry-only proxies.** Under `PROXY_REGISTRY_ONLY=1`, `apm update` re-resolves dependencies locked to direct VCS sources through the registry; a targeted update still requires the entries it keeps to be registry-routed.
 - **Mutable refs require upstream freshness.** APM resolves mutable Git refs through the authenticated upstream. If upstream resolution fails, the update fails instead of silently substituting a ref from the local bare Git cache. Content already cached for the freshly resolved SHA may still be reused.
 - **Registry deps.** Updates stay within the manifest constraint and use the configured registry. An exact `1.7.0` or `=1.7.0` pin remains **unchanged** even when `apm outdated` reports `Latest` as `1.8.0`. To take an outside-constraint release, [select it explicitly](../outdated/#registry-reporting). Unlike read-only `outdated`, `update` can write the manifest, lockfile, modules, and deployed files.

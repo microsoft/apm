@@ -37,11 +37,16 @@ _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _SUBSTITUTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
     # N3: the version line carries the build commit.
     (re.compile(r"version \d+\.\d+\.\d+\S*(?: \([0-9a-f]{7,40}\))?"), "version <VER>"),
+    # N3: the running APM a newer-writer warning names (#5549).
+    (re.compile(r"this APM \d+\.\d+\.\d+[^\s.,;]*"), "this APM <VER>"),
     # N2: hex ids.
     (re.compile(r"sha256:[0-9a-f]{64}"), "sha256:<H>"),
     (re.compile(r"sha256:[0-9a-f]{8,63}(?=\.\.\.)"), "sha256:<H>"),
     (re.compile(r"\b[0-9a-f]{40}\b"), "<SHA40>"),
     (re.compile(r"@[0-9a-f]{8}\b"), "@<SHA8>"),
+    # A mutable ref's plan line: "ref: main (abc1234 -> def5678)" (served commits
+    # carry each runner's own dates, so their SHAs differ across machines).
+    (re.compile(r"\(([0-9a-f]{7}) -> ([0-9a-f]{7})\)"), "(<SHA7> -> <SHA7>)"),
     (re.compile(r"=[0-9a-f]{12}(?=\.\.\.)"), "=<SHA12>"),
     # N3: durations and dates.
     (re.compile(r"\b(in|after) \d+(?:\.\d+)?s\b"), r"\1 <DUR>"),

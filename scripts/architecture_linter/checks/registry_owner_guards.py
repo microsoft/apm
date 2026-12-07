@@ -906,6 +906,8 @@ def _check_install_target_selection(provider: FactsProvider) -> Iterable[Violati
     twice, the raw ``explicit_target=ctx.target`` seam appears exactly once,
     and no consumer smuggles a parallel ``target_context=(... ctx.target``
     tuple.
+    Scope (QL, 0.39.3): each EXISTING pipeline resolution site is held per site;
+    a new selection consumer added without its own resolution is out of scope.
     """
     rule_id = "registry_delegation.install_target_selection"
     paths = (
@@ -937,12 +939,13 @@ def _check_install_target_selection(provider: FactsProvider) -> Iterable[Violati
                 "the effective-target owner",
             )
         )
-    if not _has_fixed(pipeline, "target_decision = resolve_effective_target_decision("):
+    # Both the initial resolution and the project fallback resolve it (G2: each site alone).
+    if _count_fixed_lines(pipeline, "target_decision = resolve_effective_target_decision(") < 2:
         findings.append(
             violation(
                 rule_id,
                 _INSTALL_PIPELINE,
-                "install pipeline must resolve the shared EffectiveTargetDecision",
+                "install pipeline must resolve the shared EffectiveTargetDecision at both sites",
             )
         )
     if not _has_fixed(install, "ctx.target_decision = install_result.target_decision"):

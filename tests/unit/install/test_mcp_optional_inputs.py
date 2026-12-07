@@ -82,7 +82,13 @@ def test_collect_environment_variables_does_not_prompt_optional_without_value(
         },
     )
 
-    assert prompted == {"REQUIRED_TOKEN": {"description": "Required token", "required": True}}
+    assert prompted == {
+        "REQUIRED_TOKEN": {
+            "description": "Required token",
+            "required": True,
+            "declared_by": frozenset({("context7", False)}),
+        }
+    }
     assert result == {"REQUIRED_TOKEN": "required-value"}
 
 

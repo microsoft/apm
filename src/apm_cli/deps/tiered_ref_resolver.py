@@ -55,6 +55,7 @@ from ..models.apm_package import (
     ResolvedReference,
 )
 from ..utils.github_host import default_host
+from .git_remote_ops import ABBREVIATED_SHA_RE
 
 if TYPE_CHECKING:
     from ..cache.git_cache import GitCache
@@ -210,7 +211,7 @@ class L0PerRunCache:
 # ---------------------------------------------------------------------------
 
 
-_ABBREVIATED_COMMIT_RE = re.compile(r"^[0-9a-fA-F]{7,39}$")
+_ABBREVIATED_COMMIT_RE = ABBREVIATED_SHA_RE
 
 
 _UNSAFE_REF_RE = re.compile(r"\.\.|@\{|[\x00-\x20\x7f%~^:?*\[\\]")
@@ -252,14 +253,22 @@ def _listed_exactly(
     """
     if not _exact_ref_queries(ref):
         return False, None
+    from .git_reference_resolver import GitReferenceResolver
     from .git_remote_ops import exact_branch_or_tag_sha
 
+    # The run's one listing per origin (#5552): a package and the files of its
+    # repository never list twice.
+    listing = (
+        resolver.memoized_remote_refs
+        if isinstance(resolver, GitReferenceResolver)
+        else resolver.list_remote_refs
+    )
     records = [
         (
             remote.commit_sha,
             f"refs/{'heads' if remote.ref_type == GitReferenceType.BRANCH else 'tags'}/{remote.name}",
         )
-        for remote in resolver.list_remote_refs(dep_ref)
+        for remote in listing(dep_ref)
     ]
     wanted = {ref} if ref.startswith("refs/") else {f"refs/heads/{ref}", f"refs/tags/{ref}"}
     if not wanted & {name for _sha, name in records}:

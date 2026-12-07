@@ -8,7 +8,9 @@ was then deleted, unmerged.
 from __future__ import annotations
 
 import contextlib
+import errno
 import importlib
+import json
 import os
 import shutil
 import stat
@@ -19,6 +21,7 @@ import pytest
 
 from apm_cli.cache.git_cache import GitCache
 from apm_cli.cache.url_normalize import normalize_repo_url
+from apm_cli.utils.console import EMITTED
 from tests.utils.cached_repo_trust import trust_cached_repos
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
@@ -331,22 +334,22 @@ class TestCachedBareTrust:
     """Real trust checks (no ``trust_cached_repos``): repositories here are real clones."""
 
     def test_a_mirror_rewritten_clone_completes_without_a_discard(
-        self, tmp_path: Path, origin: _Origin, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, origin: _Origin
     ) -> None:
         origin.bare("tag", "v9", origin.f1)
         _rewrite(origin)
         cache = _cache(tmp_path)
 
-        with caplog.at_level("WARNING"):
-            first = cache.get_checkout(_UPSTREAM, origin.f1)
-            second = cache.get_checkout(_UPSTREAM, origin.m1)
+        emitted_from = len(EMITTED)
+        first = cache.get_checkout(_UPSTREAM, origin.f1)
+        second = cache.get_checkout(_UPSTREAM, origin.m1)
 
         assert (first / "f1.txt").is_file()
         assert (second / "m1.txt").is_file()
-        assert "Discarding" not in caplog.text
+        assert "Discarding" not in "\n".join(EMITTED[emitted_from:])
 
     def test_a_bare_recording_the_effective_contact_url_is_kept(
-        self, tmp_path: Path, origin: _Origin, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, origin: _Origin
     ) -> None:
         _rewrite(origin)
         cache = _cache(tmp_path)
@@ -355,25 +358,25 @@ class TestCachedBareTrust:
         # Some git transports record the rewritten URL they contacted.
         origin.git("--git-dir", str(bare), "config", "remote.origin.url", origin.url)
 
-        with caplog.at_level("WARNING"):
-            checkout = cache.get_checkout(_UPSTREAM, origin.m2)
+        emitted_from = len(EMITTED)
+        checkout = cache.get_checkout(_UPSTREAM, origin.m2)
 
         assert (checkout / "m2.txt").is_file()
-        assert "Discarding" not in caplog.text
+        assert "Discarding" not in "\n".join(EMITTED[emitted_from:])
 
     def test_a_bare_recording_another_remote_is_discarded(
-        self, tmp_path: Path, origin: _Origin, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, origin: _Origin
     ) -> None:
         cache = _cache(tmp_path)
         cache.get_checkout(origin.url, origin.m2)
         [bare] = [p for p in (tmp_path / "cache" / "git" / "db_v1").iterdir() if p.is_dir()]
         origin.git("--git-dir", str(bare), "config", "remote.origin.url", _UPSTREAM)
 
-        with caplog.at_level("WARNING"):
-            checkout = cache.get_checkout(origin.url, origin.m1)
+        emitted_from = len(EMITTED)
+        checkout = cache.get_checkout(origin.url, origin.m1)
 
         assert (checkout / "m1.txt").is_file()
-        assert "Discarding cached git repository" in caplog.text
+        assert "Discarding cached git repository" in "\n".join(EMITTED[emitted_from:])
 
 
 class TestVerdictStorageSafety:
@@ -417,7 +420,7 @@ class TestVerdictStorageSafety:
         assert planted.read_text(encoding="utf-8") == "verdict"
 
     def test_foreign_config_in_the_reachability_repository_is_discarded(
-        self, tmp_path: Path, origin: _Origin, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, origin: _Origin
     ) -> None:
         from apm_cli.cache.commit_reachability import require_reachable_commit
         from apm_cli.cache.url_normalize import cache_shard_key
@@ -434,11 +437,132 @@ class TestVerdictStorageSafety:
         origin.git("checkout", "-q", "main")
         origin.git("push", "-q", str(origin.path), "side")
 
-        with caplog.at_level("WARNING"):
-            require_reachable_commit(root, origin.url, shard, side)
+        emitted_from = len(EMITTED)
+        require_reachable_commit(root, origin.url, shard, side)
 
-        assert "Discarding cached git repository refs.git" in caplog.text
+        [notice] = [m for m in EMITTED[emitted_from:] if "Discarding cached" in m]
+        assert (
+            f"Discarding cached git repository {root / 'reachability' / shard / 'refs.git'} ("
+            in notice
+        )
         assert "sshCommand" not in config.read_text(encoding="utf-8")
+
+
+_MAINTENANCE_OFF = {"gc.auto=0", "maintenance.auto=false"}
+
+
+def _trace2_events(trace: Path) -> list[dict]:
+    return [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+
+
+def _trace2_fetch_argvs(trace: Path) -> list[list[str]]:
+    starts = [e.get("argv", []) for e in _trace2_events(trace) if e.get("event") == "start"]
+    return [argv for argv in starts if "fetch" in argv]
+
+
+def _trace2_maintenance_children(trace: Path) -> list[list[str]]:
+    children = [e.get("argv", []) for e in _trace2_events(trace) if e.get("event") == "child_start"]
+    return [argv for argv in children if {"gc", "maintenance"} & set(argv)]
+
+
+class TestThrowawayReachabilityScratch:
+    """A read-only check fetches into scratch that is removed once it answers (#5888)."""
+
+    def test_a_throwaway_fetch_starts_no_background_maintenance(
+        self, tmp_path: Path, origin: _Origin, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from apm_cli.cache.commit_reachability import require_reachable_commit
+        from apm_cli.cache.url_normalize import cache_shard_key
+
+        trace = tmp_path / "trace2.json"
+        monkeypatch.setenv("GIT_TRACE2_EVENT", str(trace))
+
+        require_reachable_commit(
+            tmp_path / "cache", origin.url, cache_shard_key(origin.url), origin.m1, persist=False
+        )
+
+        assert _trace2_fetch_argvs(trace), "the check must fetch into scratch"
+        assert _trace2_maintenance_children(trace) == []
+        assert not (tmp_path / "cache").exists()
+
+    def test_an_install_attempt_fetches_into_its_stage_without_maintenance(
+        self, tmp_path: Path, origin: _Origin, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from apm_cli.cache.commit_reachability import open_verdict_stage, require_reachable_commit
+        from apm_cli.cache.url_normalize import cache_shard_key
+
+        trace = tmp_path / "trace2.json"
+        monkeypatch.setenv("GIT_TRACE2_EVENT", str(trace))
+        stage = open_verdict_stage()
+        try:
+            require_reachable_commit(
+                tmp_path / "cache", origin.url, cache_shard_key(origin.url), origin.m1
+            )
+        finally:
+            stage.discard()
+
+        fetches = _trace2_fetch_argvs(trace)
+        assert fetches, "the attempt must fetch into its stage scratch"
+        assert all(set(argv) >= _MAINTENANCE_OFF for argv in fetches), fetches
+        assert _trace2_maintenance_children(trace) == []
+        # A discarded attempt leaves no reachability state in the cache.
+        assert not (tmp_path / "cache").exists()
+
+    def test_the_persisted_reachability_cache_keeps_git_maintenance(
+        self, tmp_path: Path, origin: _Origin, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only scratch turns maintenance off; the long-lived cache must not grow unbounded."""
+        from apm_cli.cache.commit_reachability import _stage, require_reachable_commit
+        from apm_cli.cache.url_normalize import cache_shard_key
+
+        assert _stage() is None
+        trace = tmp_path / "trace2.json"
+        monkeypatch.setenv("GIT_TRACE2_EVENT", str(trace))
+
+        require_reachable_commit(
+            tmp_path / "cache", origin.url, cache_shard_key(origin.url), origin.m1
+        )
+
+        fetches = _trace2_fetch_argvs(trace)
+        assert fetches, "the check must fetch into the persisted cache"
+        assert all(not (_MAINTENANCE_OFF & set(argv)) for argv in fetches), fetches
+        assert (tmp_path / "cache" / "reachability").is_dir()
+
+    @pytest.mark.parametrize("reachable", [True, False], ids=["reached", "unreached"])
+    def test_a_racing_writer_in_scratch_keeps_the_verdict(
+        self, tmp_path: Path, origin: _Origin, monkeypatch: pytest.MonkeyPatch, reachable: bool
+    ) -> None:
+        """A Git process still writing objects makes scratch removal fail with ENOTEMPTY."""
+        from apm_cli.cache.commit_reachability import (
+            CommitNotReachableError,
+            require_reachable_commit,
+        )
+        from apm_cli.cache.url_normalize import cache_shard_key
+
+        real_rmdir = os.rmdir
+        raced: list[str] = []
+
+        def racing_rmdir(path, *args, **kwargs):
+            if not raced and os.path.basename(os.fsdecode(path)) == "objects":
+                raced.append(os.fsdecode(path))
+                raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY), path)
+            return real_rmdir(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "rmdir", racing_rmdir)
+        check = (
+            contextlib.nullcontext()
+            if reachable
+            else pytest.raises(CommitNotReachableError, match=_UNREACHABLE)
+        )
+        with check:
+            require_reachable_commit(
+                tmp_path / "cache",
+                origin.url,
+                cache_shard_key(origin.url),
+                origin.m1 if reachable else origin.f1,
+                persist=False,
+            )
+        assert raced, "the scratch repository must have been removed"
 
 
 class _RefDownloader(_PlanDownloader):

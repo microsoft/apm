@@ -49,34 +49,41 @@ jobs:
       pull-requests: read
 
     steps:
+    # Full history: rule H4 reads every commit of the PR from git (#5682).
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
     - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       with:
         save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
+
+    # Rule H4 (#4565): a PR that closes an issue a strict known cell cites
+    # must flip that cell in the same PR. It reads the PR body and the PR's
+    # own commit messages (merge commits land them on main, where their
+    # closing keywords close issues), the latter from git (#5682): every
+    # commit in fresh base tip..PR head (reachable from the head, not the
+    # base), which the pull request commits API would cap at 250. Shallow
+    # history, an unresolvable range or any mismatch with the event's
+    # (uncapped) commit count fails closed. The body and the refs only reach the
+    # step through env, never inlined in the script. H4 runs before the lint
+    # chain, whose --depth=1 base fetch marks the clone shallow.
+    - name: Known cells cite no issue this PR closes
+      if: github.event_name == 'pull_request'
+      env:
+        PR_BODY: ${{ github.event.pull_request.body }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        PR_COMMIT_COUNT: ${{ github.event.pull_request.commits }}
+      run: |
+        printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+        git fetch --no-tags origin "+refs/heads/$PR_BASE_REF:refs/h4/base-tip" || { echo "::error::H4: could not fetch the base branch tip; rerun the job"; exit 1; }
+        uv run --frozen --extra dev python -m tests.quality.known_cell_closing "$RUNNER_TEMP/pr-body.md" --head-sha "$PR_HEAD_SHA" --base-tip refs/h4/base-tip --commit-count "$PR_COMMIT_COUNT"
 
     # The chain has one owner, shared with merge-train.yml's guard job.
     - name: Lint chain
       uses: ./.github/actions/lint-chain
       with:
         base-sha: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || inputs.base_sha }}
-
-    # Rule H4 (#4565): a PR that closes an issue a strict known cell cites
-    # must flip that cell in the same PR. It reads the PR body and the PR's
-    # own commit messages (merge commits land them on main, where their
-    # closing keywords close issues), the latter from the GitHub API, one
-    # JSON string each; a truncated list (the API stops at 250) fails closed.
-    # The body only reaches the step through env, never inlined in the script.
-    - name: Known cells cite no issue this PR closes
-      if: github.event_name == 'pull_request'
-      env:
-        PR_BODY: ${{ github.event.pull_request.body }}
-        PR_COMMITS_API: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/commits
-        PR_COMMIT_COUNT: ${{ github.event.pull_request.commits }}
-        GH_TOKEN: ${{ github.token }}
-      run: |
-        printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
-        gh api "$PR_COMMITS_API" --paginate --jq '.[].commit.message | @json' > "$RUNNER_TEMP/pr-commits.jsonl" || { echo "::error::H4: could not read this PR's commit messages from the GitHub API; rerun the job"; exit 1; }
-        uv run --frozen --extra dev python -m tests.quality.known_cell_closing "$RUNNER_TEMP/pr-body.md" --commits "$RUNNER_TEMP/pr-commits.jsonl" --commit-count "$PR_COMMIT_COUNT"
 
   # Windows compatibility gate -- runs at PR time (not just post-merge
   # in build-release.yml) so Windows-only path, encoding, process, and
@@ -380,7 +387,7 @@ jobs:
       env:
         APM_ALLOW_PROVISIONAL_BASELINES: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true && '1' || '0' }}
       run: |
-        uv run --frozen --extra dev pytest -p no:cacheprovider -q \
+        uv run --frozen --extra dev pytest -p no:cacheprovider -q -n 4 --dist loadgroup \
           tests/unit/scripts/test_check_test_assertions.py \
           tests/unit/scripts/test_check_exact_test_duplicates.py \
           tests/unit/scripts/test_check_complexity_ratchet.py \
@@ -390,6 +397,9 @@ jobs:
           tests/quality/test_lifecycle_bug_ledger.py \
           tests/quality/test_ci_topology.py \
           tests/quality/test_promise_obligations.py \
+          tests/quality/test_harness_conformance.py \
+          tests/quality/test_list_conformance_guards.py \
+          tests/quality/test_list_oracle.py \
           tests/quality/test_cli_docs_surface.py \
           tests/quality/test_journey_index.py \
           tests/quality/test_generated_obligations.py \
@@ -405,6 +415,8 @@ jobs:
     runs-on: ubuntu-24.04
     # The job takes about 250 s at p50 and 296 s at p90 (2026-11-23), so a
     # 5-minute cap cancelled it on slow runners; 10 minutes is headroom only.
+    # It runs only the wall-clock ratio, alone and never in parallel (#5804):
+    # the equivalence proofs moved to test-architecture-equivalence.
     timeout-minutes: 10
     permissions:
       contents: read
@@ -433,6 +445,40 @@ jobs:
         uv run --frozen --extra dev pytest -p no:cacheprovider -q
         -m benchmark
         tests/perf/test_architecture_linter_scaling.py::test_ci_real_catalog_work_scales_below_fifteen_x_after_fixed_cost_subtraction
+
+  test-architecture-equivalence:
+    name: Architecture Equivalence (Linux)
+    runs-on: ubuntu-24.04
+    # The linter speed-ups' equivalence proofs (#5196): each filtered path
+    # reports exactly what the unfiltered one does on the real repository.
+    # Split from the wall-clock ratio job so neither nears its cap (#5804).
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      with:
+        enable-cache: true
+        save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
+
+    - name: Install dependencies
+      run: uv sync --frozen --extra dev
+
+    - name: Run architecture equivalence proofs
+      env:
+        PYTEST_PERF: '1'
+      run: >-
+        uv run --frozen --extra dev pytest -p no:cacheprovider -q
+        -m benchmark
         tests/perf/test_architecture_linter_scaling.py::test_binary_selection_prefilter_finds_what_every_detector_finds
         tests/perf/test_architecture_linter_scaling.py::test_definition_index_answers_every_real_query_like_the_direct_scan
 
@@ -782,7 +828,7 @@ jobs:
   # loadgroup preserves xdist_group serialization for HOME-mutating tests,
   # matching the merge-group integration scheduler. The cap includes
   # checkout/setup/sync/cleanup; hosted job duration is the release authority.
-  # scripts/ci_sharding.py balances the five shards by the measured
+  # scripts/ci_sharding.py balances the ten shards by the measured
   # lifecycle smoke durations in .github/ci-durations/lifecycle-smoke.json
   # (weights, not an allowlist; #4943) and writes each shard's disjoint test
   # file list; the drift guard below compares them with a full collect.
@@ -819,12 +865,16 @@ jobs:
         package-manager-cache: false
 
     - name: Install uv
+      # A stalled install fails as a named step, not at the 20-minute job cap (#5824).
+      timeout-minutes: 5
       uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       with:
         enable-cache: true
         save-cache: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'auto' || 'false' }}
 
     - name: Install Unix shell startup test runtimes
+      # Bounds both apt attempts in scripts/ci-apt-install.sh (#5824).
+      timeout-minutes: 11
       run: bash scripts/ci-apt-install.sh fish zsh
 
     - name: Install dependencies
@@ -833,7 +883,7 @@ jobs:
     - name: Select shard test files
       run: |
         uv run --extra dev python -m scripts.ci_sharding files \
-          --shard-count 5 --shard-index "$LIFECYCLE_SHARD" \
+          --shard-count 10 --shard-index "$LIFECYCLE_SHARD" \
           --shard-durations .github/ci-durations/lifecycle-smoke.json \
           -m 'lifecycle_smoke and not lifecycle_merge_group' --out shard-files.txt \
           tests/integration tests/lifecycle
@@ -899,11 +949,61 @@ jobs:
       LIFECYCLE_SHARD: "5"
     steps: *lifecycle-smoke-steps
 
+  lifecycle-smoke-shard-6:
+    name: Lifecycle Smoke Shard 6 (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      LIFECYCLE_SHARD: "6"
+    steps: *lifecycle-smoke-steps
+
+  lifecycle-smoke-shard-7:
+    name: Lifecycle Smoke Shard 7 (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      LIFECYCLE_SHARD: "7"
+    steps: *lifecycle-smoke-steps
+
+  lifecycle-smoke-shard-8:
+    name: Lifecycle Smoke Shard 8 (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      LIFECYCLE_SHARD: "8"
+    steps: *lifecycle-smoke-steps
+
+  lifecycle-smoke-shard-9:
+    name: Lifecycle Smoke Shard 9 (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      LIFECYCLE_SHARD: "9"
+    steps: *lifecycle-smoke-steps
+
+  lifecycle-smoke-shard-10:
+    name: Lifecycle Smoke Shard 10 (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      LIFECYCLE_SHARD: "10"
+    steps: *lifecycle-smoke-steps
+
   # M-GATE (#4031): the union of every lifecycle shard's visited cells must
   # include both scope spines and cover tests/quality/gate_cell_obligations.json.
   gate-cell-coverage:
     name: GATE Cell Coverage (Linux)
-    needs: [lifecycle-smoke-shard-1, lifecycle-smoke-shard-2, lifecycle-smoke-shard-3, lifecycle-smoke-shard-4, lifecycle-smoke-shard-5]
+    needs: [lifecycle-smoke-shard-1, lifecycle-smoke-shard-2, lifecycle-smoke-shard-3, lifecycle-smoke-shard-4, lifecycle-smoke-shard-5, lifecycle-smoke-shard-6, lifecycle-smoke-shard-7, lifecycle-smoke-shard-8, lifecycle-smoke-shard-9, lifecycle-smoke-shard-10]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -941,7 +1041,7 @@ jobs:
 
   lifecycle-smoke:
     name: Lifecycle Smoke (Linux)
-    needs: [lifecycle-smoke-shard-1, lifecycle-smoke-shard-2, lifecycle-smoke-shard-3, lifecycle-smoke-shard-4, lifecycle-smoke-shard-5, gate-cell-coverage]
+    needs: [lifecycle-smoke-shard-1, lifecycle-smoke-shard-2, lifecycle-smoke-shard-3, lifecycle-smoke-shard-4, lifecycle-smoke-shard-5, lifecycle-smoke-shard-6, lifecycle-smoke-shard-7, lifecycle-smoke-shard-8, lifecycle-smoke-shard-9, lifecycle-smoke-shard-10, gate-cell-coverage]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -954,10 +1054,15 @@ jobs:
         SHARD_3_RESULT: ${{ needs.lifecycle-smoke-shard-3.result }}
         SHARD_4_RESULT: ${{ needs.lifecycle-smoke-shard-4.result }}
         SHARD_5_RESULT: ${{ needs.lifecycle-smoke-shard-5.result }}
+        SHARD_6_RESULT: ${{ needs.lifecycle-smoke-shard-6.result }}
+        SHARD_7_RESULT: ${{ needs.lifecycle-smoke-shard-7.result }}
+        SHARD_8_RESULT: ${{ needs.lifecycle-smoke-shard-8.result }}
+        SHARD_9_RESULT: ${{ needs.lifecycle-smoke-shard-9.result }}
+        SHARD_10_RESULT: ${{ needs.lifecycle-smoke-shard-10.result }}
         GATE_COVERAGE_RESULT: ${{ needs.gate-cell-coverage.result }}
       run: |
-        if [ "$SHARD_1_RESULT" != success ] || [ "$SHARD_2_RESULT" != success ] || [ "$SHARD_3_RESULT" != success ] || [ "$SHARD_4_RESULT" != success ] || [ "$SHARD_5_RESULT" != success ]; then
-          echo "::error::Every lifecycle shard must succeed; got '$SHARD_1_RESULT', '$SHARD_2_RESULT', '$SHARD_3_RESULT', '$SHARD_4_RESULT' and '$SHARD_5_RESULT'."
+        if [ "$SHARD_1_RESULT" != success ] || [ "$SHARD_2_RESULT" != success ] || [ "$SHARD_3_RESULT" != success ] || [ "$SHARD_4_RESULT" != success ] || [ "$SHARD_5_RESULT" != success ] || [ "$SHARD_6_RESULT" != success ] || [ "$SHARD_7_RESULT" != success ] || [ "$SHARD_8_RESULT" != success ] || [ "$SHARD_9_RESULT" != success ] || [ "$SHARD_10_RESULT" != success ]; then
+          echo "::error::Every lifecycle shard must succeed; got '$SHARD_1_RESULT', '$SHARD_2_RESULT', '$SHARD_3_RESULT', '$SHARD_4_RESULT', '$SHARD_5_RESULT', '$SHARD_6_RESULT', '$SHARD_7_RESULT', '$SHARD_8_RESULT', '$SHARD_9_RESULT' and '$SHARD_10_RESULT'."
           exit 1
         fi
         if [ "$GATE_COVERAGE_RESULT" != success ]; then

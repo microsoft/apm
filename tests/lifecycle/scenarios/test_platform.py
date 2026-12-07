@@ -8,6 +8,14 @@ dependency keeps one identity and one materialization path, so prune keeps it
 PROMISE: P-OWN-url-path-containment-decoding -- install never writes through a
 symlinked deploy directory (source: .apm/architecture/owners/transport-auth-platform.json).
 PROMISE: P-LAW-ownership.preserve_unowned -- a case-variant user file survives.
+PROMISE: P-OWN-single-file-package-materialization -- a read-only local source
+yields an owner-writable copy under apm_modules and is never modified (#5544,
+source: .apm/architecture/owners/install-deployment.json).
+PROMISE: P-OWN-rmtree-link-safety -- replacing or removing that copy never
+fails with a TypeError (source: .apm/architecture/owners/transport-auth-platform.json).
+PROMISE: P-LAW-transaction.failed_command_preserves_state and
+P-LAW-outcome.status_matches_state -- an unreplaceable copy fails the install
+with exit 1, names the path and leaves every durable path unchanged.
 
 Rows run on the lanes that can express them. A row that needs a capability
 the lane lacks (a case-insensitive or case-sensitive filesystem, symbolic
@@ -21,6 +29,9 @@ CELL: OP={install,prune,uninstall} SRC={git,local-path} PRIM=skill SCOPE={projec
 from __future__ import annotations
 
 import ctypes
+import dataclasses
+import os
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -45,6 +56,10 @@ pytestmark = [
         "P-OWN-dependency-identity-materialization",
         "P-OWN-url-path-containment-decoding",
         "P-LAW-ownership.preserve_unowned",
+        "P-LAW-outcome.status_matches_state",
+        "P-LAW-transaction.failed_command_preserves_state",
+        "P-OWN-rmtree-link-safety",
+        "P-OWN-single-file-package-materialization",
     ),
 ]
 
@@ -330,3 +345,161 @@ def test_windows_standard_user_user_scope_lifecycle(lifecycle_world) -> None:
     scenario.run("uninstall p-skill")
     scenario.assert_deployed()
     scenario.finish()
+
+
+# -- read-only local source (#5544) ------------------------------------------------
+
+
+def _modes(root: Path) -> dict[str, int]:
+    return {
+        path.relative_to(root).as_posix(): stat.S_IMODE(path.lstat().st_mode)
+        for path in [root, *root.rglob("*")]
+    }
+
+
+def _bytes(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }
+
+
+def _grant_owner(root: Path) -> None:
+    """Restore owner access below *root*, entering each directory before its children."""
+    if root.is_symlink() or not root.exists():
+        return
+    mode = stat.S_IMODE(root.lstat().st_mode)
+    root.chmod(mode | (stat.S_IRWXU if root.is_dir() else stat.S_IRUSR | stat.S_IWUSR))
+    if root.is_dir():
+        for child in root.iterdir():
+            _grant_owner(child)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="POSIX mode bits do not bind root, and Windows has no read-only directories",
+)
+@pytest.mark.parametrize("scope", ("project", "user"))
+def test_read_only_local_source_installs_reinstalls_and_uninstalls(lifecycle_world, scope) -> None:
+    name = "p-read-only"
+    source = _skill_package(lifecycle_world, name)
+    specs = {name: str(source), "p-skill": lifecycle_world.packages["p-skill"].spec}
+    scenario = Scenario(lifecycle_world, specs, kinds={name: ["skill"]}, scope=scope)
+    local = scenario.manifest_root / "apm_modules" / "_local"
+    copy = local / source.name
+    # `chmod -R a-w` on the source, as a Nix store path or read-only mount ships it.
+    for path in sorted([source, *source.rglob("*")], reverse=True):
+        path.chmod(stat.S_IMODE(path.lstat().st_mode) & ~0o222)
+    source_modes = _modes(source)
+    try:
+        scenario.run(["install", name])
+        assert (scenario.deploy_root / ".agents" / "skills" / name / "SKILL.md").is_file()
+        unwritable = sorted(
+            entry for entry, mode in _modes(copy).items() if not mode & stat.S_IWUSR
+        )
+        assert not unwritable, f"apm_modules copy is not owner-writable: {unwritable}"
+
+        scenario.run("install")  # converged: I2 byte no-op, the copy is replaced in place
+
+        local.chmod(stat.S_IRUSR | stat.S_IXUSR)  # no copy under _local can be replaced
+        try:
+            failed = scenario.run("install p-skill", exit=1)
+        finally:
+            local.chmod(stat.S_IRWXU)
+        assert failed.changed == frozenset(), sorted(failed.changed)
+        assert str(local) in failed.output or os.path.realpath(local) in failed.output, (
+            failed.output
+        )
+        assert "Permission denied" in failed.output, failed.output
+        for marker in ("TypeError", "missing required argument"):
+            assert marker not in failed.output, failed.output
+
+        scenario.run("install p-skill")  # recovers once _local is writable again
+        scenario.run("install")
+        scenario.run(["uninstall", name])
+        assert not copy.exists(), sorted(_modes(copy))
+        scenario.assert_deployed()
+        assert _modes(source) == source_modes, "the read-only source was modified"
+        scenario.finish()
+    finally:
+        _grant_owner(source)
+        _grant_owner(scenario.manifest_root / "apm_modules")
+
+
+_HELD_LINK_CELLS = [
+    *(
+        ("project", op, parent_mode, link)
+        for op in ("reinstall", "uninstall")
+        for parent_mode in ("read-only", "unsearchable")
+        for link in ("to-file", "to-dir")
+    ),
+    # S113: -g writes may go through a user-owned link, but a followed link is never a
+    # deletion root at any scope; prune has no user scope.
+    ("user", "uninstall", "read-only", "to-dir"),
+    ("user", "uninstall", "read-only", "to-file"),
+    ("project", "prune", "read-only", "to-dir"),
+]
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="POSIX mode bits do not bind root, and Windows symlinks need a privilege",
+)
+@pytest.mark.parametrize(
+    ("scope", "op", "parent_mode", "link"),
+    _HELD_LINK_CELLS,
+    ids=["-".join(cell) for cell in _HELD_LINK_CELLS],
+)
+def test_a_link_in_a_read_only_directory_of_the_copy_is_removed(
+    lifecycle_world, scope, op, parent_mode, link
+) -> None:
+    """#5568: replacing or removing a copy whose read-only directory holds a link removes
+    the link itself; its target outside apm_modules stays byte- and mode-identical."""
+    name = "p-held-link"
+    source = _skill_package(lifecycle_world, name)
+    scenario = Scenario(lifecycle_world, {name: str(source)}, kinds={name: ["skill"]}, scope=scope)
+    copy = scenario.manifest_root / "apm_modules" / "_local" / source.name
+    outside = lifecycle_world.root / "link-targets"
+    (outside / "dir").mkdir(parents=True)
+    (outside / "dir" / "kept.txt").write_text("kept\n", encoding="ascii")
+    target = outside / "file.txt"
+    target.write_text("outside apm_modules\n", encoding="ascii")
+    target.chmod(stat.S_IRUSR)
+    (outside / "dir").chmod(stat.S_IRUSR | stat.S_IXUSR)
+    target_state = _modes(outside), _bytes(outside), os.stat(target)
+    try:
+        scenario.run(["install", name])
+        held = copy / "held"
+        held.mkdir()
+        (held / "link").symlink_to(target if link == "to-file" else outside / "dir")
+        mode = stat.S_IRUSR | stat.S_IXUSR if parent_mode == "read-only" else stat.S_IWUSR
+        held.chmod(mode)
+        # The hand-placed link drifts the APM-owned copy: the next install is not a no-op.
+        scenario.model = dataclasses.replace(scenario.model, converged=False)
+
+        if op == "reinstall":
+            step = scenario.run("install")  # re-materializes every local copy
+            assert (copy / "apm.yml").is_file(), step.output
+        elif op == "prune":
+            scenario.drop_from_manifest(name)
+            step = scenario.run("prune")
+            assert not os.path.lexists(copy), sorted(_modes(copy))
+        else:
+            step = scenario.run(["uninstall", name])
+            assert not os.path.lexists(copy), sorted(_modes(copy))
+        assert step.result.returncode == 0, step.output
+        assert not os.path.lexists(held), step.output
+        # The replaced copy, link included, is removed, not parked in retained staging.
+        staging = scenario.manifest_root / "apm_modules" / ".apm-resolution-staging"
+        assert not staging.exists(), sorted(_modes(staging))
+        assert "cleanup is incomplete" not in step.output, step.output
+        modes, data, info = target_state
+        assert _modes(outside) == modes, "a link target outside apm_modules changed mode"
+        assert _bytes(outside) == data, "a link target outside apm_modules changed bytes"
+        assert os.stat(target).st_mtime_ns == info.st_mtime_ns, "the link target was written"
+        scenario.assert_deployed()
+        scenario.finish()
+    finally:
+        _grant_owner(scenario.manifest_root / "apm_modules")
+        _grant_owner(outside)

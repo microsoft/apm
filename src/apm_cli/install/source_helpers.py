@@ -241,10 +241,11 @@ def materialized_manifest_snapshot(
 
     from apm_cli.core.remediation import MATERIALIZED_MANIFEST_INVALID
     from apm_cli.install.errors import DirectDependencyError
-    from apm_cli.utils.yaml_io import load_yaml
+    from apm_cli.models.manifest_io import load_manifest
 
     try:
-        data = load_yaml(manifest)
+        # Through read_manifest_text, so a sealed image's verified bytes are used (#5838).
+        data = load_manifest(manifest)
         if not isinstance(data, dict):
             raise ValueError("apm.yml must contain a YAML object")
         snapshot = APMPackage.from_mapping(
@@ -347,6 +348,15 @@ def record_package_digests(ctx: Any, dep_key: str, digests: Any) -> str:
     ctx.package_hashes[dep_key] = digests.select(framed=framed)
     ctx.package_framed_hashes[dep_key] = digests.framed
     return ctx.package_hashes[dep_key]
+
+
+def record_local_copy_digests(ctx: Any, dep_key: str, copy: Path) -> None:
+    """Hash an update's local copy before validation normalizes it (#5463).
+
+    That is the image install locks, so the update plan compares like with like.
+    """
+    if ctx.update_refs and copy.is_dir() and dep_key not in ctx.local_copy_digests:
+        ctx.local_copy_digests[dep_key] = package_digests(ctx, copy)
 
 
 def record_carried_package_hash(

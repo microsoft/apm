@@ -72,24 +72,20 @@ def test_frozen_scoped_lockfile_selection_is_read_only(
 
 
 @pytest.mark.parametrize(
-    ("reasons", "lock_state"),
+    "reasons",
     [
-        ([], "package lock state"),
-        (["Missing dependency owner/package"], "package lock state"),
-        (["MCP server example changed"], "MCP lock state"),
-        (
-            ["MCP server example changed", "Missing dependency owner/package"],
-            "package and MCP lock state",
-        ),
+        [],
+        ["Missing dependency owner/package"],
+        ["MCP server example changed"],
+        ["MCP server example changed", "Missing dependency owner/package"],
     ],
 )
-def test_frozen_recovery_preserves_selected_install_scope(
-    reasons: list[str], lock_state: str
-) -> None:
+def test_frozen_recovery_names_no_frozen(reasons: list[str]) -> None:
     tip = frozen_install_tip(FrozenInstallError("Cannot replay", reasons=reasons))
-    assert "'apm install' to create or repair" in tip
-    assert "without --frozen" in tip
-    assert lock_state in tip
-    assert "--root DIR or --global" in tip
+    # With CI set plain `apm install` is frozen again, so the tip names --no-frozen (#5549).
+    assert tip == (
+        "Tip: Run 'apm install --no-frozen' to resolve and update apm.lock.yaml "
+        "(keeping --root DIR or --global if specified)."
+    )
     assert "apm update" not in tip
     assert "apm outdated" not in tip

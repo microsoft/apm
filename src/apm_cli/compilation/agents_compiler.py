@@ -433,6 +433,27 @@ class AgentsCompiler:
             )
 
             agents_failed = False
+            # A non-regular root context file refuses the compile before its
+            # first write, so no sibling output changes (#5627): not even the
+            # copilot-instructions.md the AGENTS.md family emits after its batch.
+            # A distributed run retains a linked root AGENTS.md unread (#5187).
+            single = config.strategy != "distributed" or config.single_agents
+            agents_root = self.base_dir / (config.output_path if single else "AGENTS.md")
+            for family, root, wanted in (
+                ("agents", agents_root, should_compile_agents_md),
+                ("claude", self.base_dir / "CLAUDE.md", should_compile_claude_md),
+                ("gemini", self.base_dir / "GEMINI.md", should_compile_gemini_md),
+            ):
+                retained = family == "agents" and not single and root.is_symlink()
+                if family in requested_outputs and wanted(routing_target) and not retained:
+                    refuse_unsafe_output(root, self.base_dir, managed=False)
+                if family == "agents" and family in requested_outputs and wanted(routing_target):
+                    # The batch then writes it, or its stale cleanup reads it; that cleanup
+                    # retains a link unread, so only a link is left to it (#5622 review).
+                    copilot_root = self.base_dir / ".github" / "copilot-instructions.md"
+                    writes = should_compile_copilot_instructions_md(routing_target)
+                    if writes or not copilot_root.is_symlink():
+                        refuse_unsafe_output(copilot_root, self.base_dir, managed=False)
             # Claude reads these AGENTS.md outputs, so compile records their coverage.
             self._claude_consumes_agents_md = "claude" in requested_outputs and (
                 should_compile_claude_md(routing_target)

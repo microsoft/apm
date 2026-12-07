@@ -1071,7 +1071,6 @@ W4_FROZEN_POLICY_PROOFS: tuple[_BoundProof, ...] = (
         _w4_declare_mcp_server,
         _FROZEN_INSTALL_ARGS,
         1,
-        values=(("lock_state", "MCP lock state"),),
     ),
     _BoundProof(
         "frozen-selections-changed",

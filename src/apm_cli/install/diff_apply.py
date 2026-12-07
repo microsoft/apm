@@ -546,7 +546,7 @@ def _refuse_native_plugins(project_root: Path, lock: Any) -> None:
     """Native plugin registration and retirement run only in the full install's
     last phases (install/pipeline.py: codex_plugins, claude_plugins), which APPLY omits.
     """
-    from apm_cli.codex_plugins.registrar import ledger_path_for
+    from apm_cli.codex_plugins.ledger import ledger_path_for
     from apm_cli.constants import APM_MODULES_DIR
     from apm_cli.models.validation import PackageType
     from apm_cli.native_plugins.record import lock_native_plugins
@@ -758,6 +758,11 @@ def try_apply(
             raise Decline("lockfile from another apm version")
         if lock.lsp_servers or lock.local_deployed_files:
             raise Decline("local content or LSP")
+        if any(
+            dep.marketplace_plugin_name and dep.discovered_via and not dep.virtual_path
+            for dep in lock.dependencies.values()
+        ):
+            raise Decline("locked marketplace root")  # resolve names a stale root (#5669)
         if (project_root / ".apm").exists():
             raise Decline("root project primitives")
         _refuse_native_plugins(project_root, lock)
@@ -785,13 +790,17 @@ def try_apply(
         if user_scope or not targets:
             raise Decline("scope")
         _refuse_claude_carried_rules(project_root, targets, lock)
+        if frozen_disposition.replay:  # the frozen preflight owner, before any decision
+            verdict_attest.refuse_frozen_drift(project_root)
         from apm_cli.cache.deploy_store import DeployStore
 
         session = DeploymentMaterializationSession(project_root, InstallScope.PROJECT, lock)
         deploy = DeployStore.open_default()
         if deploy is None:
             raise Decline("no deploy store")
-        if attested and verdict_attest.attested_gates(project_root, lock, fetch):
+        if attested and verdict_attest.attested_gates(
+            project_root, lock, fetch, frozen_disposition
+        ):
             if decide_only:
                 _trace("no-op (attested record)")
                 return True

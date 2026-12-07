@@ -20,20 +20,30 @@ from __future__ import annotations
 
 import posixpath
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
+
 from click import ClickException
 
+from apm_cli.adapters.client.mcp_json_values import McpJsonSpec
 from apm_cli.core.remediation import AUDIT_TARGET_FLAG_DISABLED
 from apm_cli.core.target_catalog import (
+    GOVERNANCE_SCAN_ORDER,
     TARGET_CAPABILITIES,
     TargetCapability,
     expand_all,
     normalize_target_name,
 )
 from apm_cli.integration import write_seam
+from apm_cli.integration.target_locators import (
+    _decode_cowork_locator,
+    _encode_copilot_app_locator,
+    _encode_cowork_locator,
+)
 from apm_cli.utils.file_ops import obstructed_path_message
 from apm_cli.utils.path_security import (
     PathTraversalError,
@@ -75,6 +85,11 @@ class UserRootVariable:
     """Use a nonblank value untrimmed, as the harness's own resolver does."""
 
 
+_PI_DOCS = (
+    "https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/"
+    "packages/coding-agent/docs/"
+)
+
 USER_ROOT_VARIABLES: dict[str, UserRootVariable] = {
     "claude": UserRootVariable(
         env_var="CLAUDE_CONFIG_DIR",
@@ -94,6 +109,13 @@ USER_ROOT_VARIABLES: dict[str, UserRootVariable] = {
         tool_label="Codex CLI",
         evidence_url="https://developers.openai.com/codex/config-advanced",
         verbatim=True,
+    ),
+    "pi": UserRootVariable(
+        env_var="PI_CODING_AGENT_DIR",
+        default_dir=".pi/agent",
+        tool_label="Pi coding agent",
+        evidence_url=_PI_DOCS + "configuration.md",
+        verbatim=True,  # getAgentDir() does not trim (Pi 1.6.0 config.ts)
     ),
     "copilot": UserRootVariable(
         env_var="COPILOT_HOME",
@@ -159,6 +181,23 @@ def configured_user_root(target: str) -> Path | None:
             f"an absolute path; set one or unset it to use ~/{variable.default_dir}."
         )
     return expanded
+
+
+def _resolve_configured_root(configured: Path) -> Path:
+    """*configured* resolved; a link cycle there is refused, named once (#5648)."""
+    import errno
+
+    try:
+        return configured.resolve(strict=False)
+    except (RuntimeError, OSError) as exc:  # only a loop is named as one; EACCES & co surface
+        if isinstance(exc, OSError) and exc.errno != errno.ELOOP:
+            raise
+        from apm_cli.utils.path_security import SymlinkedDeployError
+
+        home = Path.home()
+        if configured.is_relative_to(home):
+            raise SymlinkedDeployError(configured.relative_to(home).as_posix(), home) from None
+        raise SymlinkedDeployError(configured.as_posix(), Path(configured.anchor)) from None
 
 
 def resolve_user_root(target: str) -> Path:
@@ -433,6 +472,14 @@ class TargetProfile:
     sense at user scope; project-scope cowork is intentionally rejected.
     """
 
+    user_scope: bool = field(default=False, compare=False)
+    """Whether ``for_scope(user_scope=True)`` produced this profile.
+
+    The declared install scope travels with the scoped target, so an owner
+    that receives the target applies that scope's policy (#5587); it is never
+    inferred from whether the deploy root is HOME. Excluded from equality.
+    """
+
     generated_files: tuple[str, ...] = ()
     """Additional generated files associated with this target.
 
@@ -485,6 +532,24 @@ class TargetProfile:
     warn_unsupported_primitives: bool = False
     """Warn when a package contains primitives omitted by this profile."""
 
+    native_plugin_settings: str | None = None
+    """Project settings file that natively activates plugins (OpenAPM 8.5.11 A1-A5)."""
+
+    trust_hint: str | None = None
+    """``[i]`` line a project install prints when the harness requires project trust."""
+
+    mcp_json: McpJsonSpec | None = None
+    """MCP config written as a JSON ``mcpServers`` file at the scope root, if any."""
+
+    hosts_agent_plugins: bool = False
+    """Whether this target natively registers Agent Plugins v1 packages (OpenAPM 8.5.7)."""
+
+    pack_cross_map: tuple[tuple[str, str], ...] = ()
+    """Pack-time ``(from, to)`` prefix equivalences for skills and agents (from ``.github/``)."""
+
+    governance_dirs: tuple[str, ...] = ()
+    """Project dirs the ``unmanaged_files`` policy scans by default."""
+
     @property
     def name(self) -> str:
         """Return the canonical native target name."""
@@ -534,6 +599,11 @@ class TargetProfile:
     def skills_only(self) -> bool:
         """Return ``True`` when skills are the only primitive this target deploys."""
         return set(self.primitives) == {"skills"}
+
+    @property
+    def materializes_root(self) -> bool:
+        """Whether install creates this root up front: only a detected root (#4132)."""
+        return self.detect_by_dir and not self.skills_only
 
     def effective_root(self, user_scope: bool = False) -> str:
         """Return the root directory for the given scope.
@@ -674,6 +744,7 @@ class TargetProfile:
                 self,
                 primitives=filtered,
                 resolved_deploy_root=resolved_root,
+                user_scope=True,
             )
 
         if not self.user_supported:
@@ -698,7 +769,7 @@ class TargetProfile:
             if configured is not None:
                 # ``resolve`` collapses ``..`` so traversal segments cannot
                 # leak into ``root_dir`` and escape ``project_root / root_dir``.
-                abs_path = configured.resolve(strict=False)
+                abs_path = _resolve_configured_root(configured)
                 home = Path.home().resolve(strict=False)
                 try:
                     # Keep ``root_dir`` home-relative so cleanup prefix matching holds.
@@ -726,29 +797,12 @@ class TargetProfile:
             filtered = merged
 
         return replace(
-            self, root_dir=new_root, primitives=filtered, generated_files=generated_files
+            self,
+            root_dir=new_root,
+            primitives=filtered,
+            generated_files=generated_files,
+            user_scope=True,
         )
-
-
-def _encode_cowork_locator(path: Path, deploy_root: Path) -> str:
-    """Translate a Cowork path through its native target adapter."""
-    from apm_cli.integration.copilot_cowork_paths import to_lockfile_path
-
-    return to_lockfile_path(path, deploy_root)
-
-
-def _decode_cowork_locator(locator: str, deploy_root: Path) -> Path:
-    """Translate a Cowork lockfile URI through its native target adapter."""
-    from apm_cli.integration.copilot_cowork_paths import from_lockfile_path
-
-    return from_lockfile_path(locator, deploy_root)
-
-
-def _encode_copilot_app_locator(path: Path) -> str:
-    """Translate an app workflow row through its native target adapter."""
-    from apm_cli.integration.copilot_app_db import to_lockfile_uri
-
-    return to_lockfile_uri(path.name)
 
 
 # ------------------------------------------------------------------
@@ -795,6 +849,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         user_supported=True,
         user_root_dir=".agents",
         generated_files=(),
+        pack_cross_map=((".github/skills/", ".agents/skills/"),),
     ),
     # Antigravity CLI (agy) -- Google's Gemini-derived agentic CLI.
     # Workspace config lives under the cross-tool .agents/ root (the same
@@ -854,6 +909,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
     "claude": TargetProfile(
         capability=TARGET_CAPABILITIES["claude"],
         root_dir=".claude",
+        governance_dirs=(".claude",),
         primitives={
             "instructions": PrimitiveMapping(
                 "rules",
@@ -876,6 +932,11 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
             evidence="https://code.claude.com/docs/en/hooks",
         ),
         hooks_config_display=".claude/settings.json",
+        native_plugin_settings=".claude/settings.json",
+        pack_cross_map=(
+            (".github/skills/", ".claude/skills/"),
+            (".github/agents/", ".claude/agents/"),
+        ),
     ),
     # Codex CLI: skills use the cross-tool .agents/ dir (agent skills standard),
     # agents are TOML under .codex/agents/, hooks merge into .codex/hooks.json.
@@ -901,6 +962,10 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         user_supported="partial",
         pack_prefixes=(".codex/", ".agents/"),
         hooks_config_display=".codex/hooks.json",
+        pack_cross_map=(
+            (".github/skills/", ".agents/skills/"),
+            (".github/agents/", ".codex/agents/"),
+        ),
     ),
     # Copilot (GitHub) -- at user scope, Copilot CLI reads ~/.copilot/
     # instead of ~/.github/. Copilot CLI supports modular, path-scoped
@@ -910,6 +975,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
     "copilot": TargetProfile(
         capability=TARGET_CAPABILITIES["copilot"],
         root_dir=".github",
+        governance_dirs=(".github/agents", ".github/instructions", ".github/hooks"),
         primitives={
             "instructions": PrimitiveMapping(
                 "instructions", ".instructions.md", "github_instructions"
@@ -941,6 +1007,12 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
             evidence="https://docs.github.com/en/copilot/reference/hooks-reference",
         ),
         generated_files=("copilot-instructions.md",),
+        native_plugin_settings=".github/copilot/settings.json",
+        hosts_agent_plugins=True,
+        pack_cross_map=(
+            (".claude/skills/", ".github/skills/"),
+            (".claude/agents/", ".github/agents/"),
+        ),
     ),
     # GitHub Copilot desktop App -- experimental, user-scope only.
     # Prompts whose frontmatter carries workflow-shape keys (``interval``,
@@ -1008,6 +1080,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
     "cursor": TargetProfile(
         capability=TARGET_CAPABILITIES["cursor"],
         root_dir=".cursor",
+        governance_dirs=(".cursor/rules",),
         primitives={
             "instructions": PrimitiveMapping(
                 "rules",
@@ -1041,6 +1114,10 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         user_supported=True,
         user_root_dir=".cursor",
         hooks_config_display=".cursor/hooks.json",
+        pack_cross_map=(
+            (".github/skills/", ".agents/skills/"),
+            (".github/agents/", ".cursor/agents/"),
+        ),
     ),
     # Gemini CLI -- ~/.gemini/ is the documented user-level config directory.
     # Instructions are compile-only (GEMINI.md) -- Gemini CLI does not read
@@ -1096,6 +1173,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         detect_by_dir=False,
         user_supported=True,
         user_root_dir="agent-data",
+        pack_cross_map=((".github/skills/", "agent-data/workflows/"),),
     ),
     # Grok Build -- project and user configuration live under .grok/.
     # Grok reads AGENTS.md for compiled project context and supports native
@@ -1114,6 +1192,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         detect_by_dir=True,
         user_supported=True,
         user_root_dir=".grok",
+        pack_cross_map=((".github/skills/", ".grok/skills/"), (".github/agents/", ".grok/agents/")),
     ),
     # Grok Cloud -- xAI docs verify project ``./.grok/skills/`` and user
     # ``~/.grok/skills/``.  Skills are the only deployed primitive.
@@ -1127,6 +1206,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         detect_by_dir=False,
         user_supported=True,
         user_root_dir=".grok",
+        pack_cross_map=((".github/skills/", ".grok/skills/"),),
     ),
     # Hermes agent (Nous Research) -- stable explicit-only. Hermes natively reads
     # the agentskills.io SKILL.md format and the AGENTS.md context-file
@@ -1150,6 +1230,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         detect_by_dir=False,
         user_supported=True,
         user_root_dir=".hermes",
+        pack_cross_map=((".github/skills/", ".agents/skills/"),),
     ),
     # Kiro IDE/CLI v3 -- spec-driven development editor.
     # Agents are Markdown files under .kiro/agents/; identity derives from
@@ -1167,6 +1248,7 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
     "kiro": TargetProfile(
         capability=TARGET_CAPABILITIES["kiro"],
         root_dir=".kiro",
+        governance_dirs=(".kiro",),
         primitives={
             "agents": PrimitiveMapping("agents", ".md", "kiro_agent"),
             "instructions": PrimitiveMapping(
@@ -1213,12 +1295,14 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         detect_by_dir=False,
         user_supported=True,
         user_root_dir=".openclaw",
+        pack_cross_map=((".github/skills/", ".agents/skills/"),),
     ),
     # OpenCode -- at user scope, ~/.config/opencode/ supports skills, agents,
     # and commands.  OpenCode has no hooks concept, so "hooks" is excluded.
     "opencode": TargetProfile(
         capability=TARGET_CAPABILITIES["opencode"],
         root_dir=".opencode",
+        governance_dirs=(".opencode",),
         primitives={
             "agents": PrimitiveMapping("agents", ".md", "opencode_agent"),
             "commands": PrimitiveMapping("commands", ".md", "opencode_command"),
@@ -1238,6 +1322,43 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
             "skills": PrimitiveMapping("skills", "/SKILL.md", "skill_standard"),
         },
         include_scoped_in_user_root_context=True,
+        pack_cross_map=(
+            (".github/skills/", ".agents/skills/"),
+            (".github/agents/", ".opencode/agents/"),
+        ),
+    ),
+    # Pi coding agent v1.6.0 (_PI_DOCS); its MCP env row is in mcp_env_reference.py.
+    "pi": TargetProfile(
+        capability=TARGET_CAPABILITIES["pi"],
+        root_dir=".pi",
+        governance_dirs=(".pi",),
+        primitives={
+            "commands": PrimitiveMapping("prompts", ".md", "claude_command"),
+            "skills": PrimitiveMapping(
+                "skills", "/SKILL.md", "skill_standard", deploy_root=".agents"
+            ),
+        },
+        auto_create=False,
+        detect_by_dir=True,
+        user_supported=True,
+        user_root_dir=".pi/agent",
+        user_primitive_overrides={
+            "skills": PrimitiveMapping("skills", "/SKILL.md", "skill_standard"),
+        },
+        pack_cross_map=((".github/skills/", ".agents/skills/"),),
+        trust_hint=(
+            "Pi loads .agents/skills, .pi/prompts and .pi/mcp.json only after you "
+            "trust this project (pi --approve, or accept Pi's trust prompt)."
+        ),
+        mcp_json=McpJsonSpec(
+            adapter="apm_cli.adapters.client.pi:PiClientAdapter",
+            config_file="mcp.json",
+            label="Pi",
+            evidence_url=_PI_DOCS + "mcp.md",
+            allowed_keys=("command", "args", "env", "cwd", "type", "url", "headers"),
+            name_equivalent=("-", "_"),
+        ),
+        warn_unsupported_primitives=True,
     ),
     # Windsurf/Cascade (now Devin Desktop) -- .windsurf/ is the workspace
     # config directory.
@@ -1285,8 +1406,34 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         unsupported_user_primitives=("instructions",),
         pack_prefixes=(".windsurf/", ".agents/"),
         hooks_config_display=".windsurf/hooks.json",
+        pack_cross_map=(
+            (".github/skills/", ".agents/skills/"),
+            (".github/agents/", ".windsurf/skills/"),
+        ),
     ),
 }
+
+
+def static_target_roots() -> frozenset[str]:
+    """Top-level directories profiles deploy under; runtime-resolved roots are excluded."""
+    return frozenset(
+        root.split("/")[0]
+        for profile in KNOWN_TARGETS.values()
+        if profile.user_root_resolver is None
+        for root in (
+            profile.root_dir,
+            *(
+                mapping.deploy_root
+                for mapping in profile.primitives.values()
+                if mapping.deploy_root
+            ),
+        )
+    )
+
+
+def agent_plugin_host_names() -> tuple[str, ...]:
+    """Targets that natively host Agent Plugins v1 packages, in registry order."""
+    return tuple(name for name, profile in KNOWN_TARGETS.items() if profile.hosts_agent_plugins)
 
 
 def encode_external_target_locator(target: object, path: Path) -> str | None:
@@ -1325,6 +1472,20 @@ def target_warns_unsupported_primitives(target: object) -> bool:
     name = getattr(target, "name", None)
     profile = KNOWN_TARGETS.get(name) if isinstance(name, str) else None
     return bool(profile and profile.warn_unsupported_primitives)
+
+
+def default_governance_dirs() -> tuple[str, ...]:
+    """The default ``unmanaged_files`` directories, in :data:`GOVERNANCE_SCAN_ORDER`."""
+    return tuple(d for name in GOVERNANCE_SCAN_ORDER for d in KNOWN_TARGETS[name].governance_dirs)
+
+
+def target_compile_family(target: object) -> str | None:
+    """Return the compile family of a concrete or lightweight profile."""
+    if isinstance(target, TargetProfile):
+        return target.compile_family
+    name = getattr(target, "name", None)
+    profile = KNOWN_TARGETS.get(name) if isinstance(name, str) else None
+    return profile.compile_family if profile is not None else None
 
 
 def target_supports_primitive(target: object, primitive: str) -> bool:
@@ -1538,6 +1699,13 @@ def selected_user_profiles() -> dict[str, TargetProfile]:
         if scoped is not None:
             profiles[name] = scoped
     return profiles
+
+
+def user_scope_link_policy(user_scope: bool) -> AbstractContextManager[None]:
+    """Enter the declared scope's link policy for one command (#5578, #5587)."""
+    from apm_cli.integration.user_scope_links import enter_user_scope_link_policy
+
+    return enter_user_scope_link_policy(user_scope)
 
 
 def scoped_profile_or_none(profile: TargetProfile, *, user_scope: bool) -> TargetProfile | None:
@@ -1770,7 +1938,7 @@ def _validate_project_target_root(project_root: Path, profile: TargetProfile) ->
     if profile.resolved_deploy_root is not None:
         return deploy_path
     if has_symlink_component(project_root, deploy_path):
-        raise SymlinkedDeployError(Path(profile.root_dir).as_posix())
+        raise SymlinkedDeployError(Path(profile.root_dir).as_posix(), project_root)
     for mapping in profile.primitives.values():
         primitive_rel = Path(mapping.deploy_root or profile.root_dir, mapping.subdir)
         try:
@@ -1782,7 +1950,7 @@ def _validate_project_target_root(project_root: Path, profile: TargetProfile) ->
             # root) is reported by the obstructed-path diagnostics instead.
             continue
         if linked:
-            raise SymlinkedDeployError(primitive_rel.as_posix())
+            raise SymlinkedDeployError(primitive_rel.as_posix(), project_root)
     return ensure_path_within(deploy_path, project_root)
 
 
@@ -1842,9 +2010,9 @@ def materialize_project_target_profiles(
             raise TargetRootObstructedError(
                 obstructed_path_message(deploy_path, project_root, blocker="file")
             )
-        # Skills-only roots are created by the skill integrator on first write,
-        # so an install that deploys nothing leaves no empty directory behind.
-        if not deploy_path.is_dir() and not profile.skills_only:
+        # Roots that do not signal their target are created on first write, so an
+        # install that deploys nothing leaves no empty directory behind.
+        if not deploy_path.is_dir() and profile.materializes_root:
             write_seam.mkdir(deploy_path, parents=True, exist_ok=True)
             if created is not None:
                 created.append(deploy_path)

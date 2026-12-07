@@ -19,7 +19,6 @@ reproducible team installs, which aligns with PROJECT (VCS-shared) and USER
 See https://code.claude.com/docs/en/mcp
 """
 
-import json
 import logging
 import os
 import re
@@ -170,20 +169,6 @@ class ClaudeClientAdapter(CopilotClientAdapter):
         "values does not remove them from Git history."
     )
 
-    @property
-    def _supports_runtime_env_substitution(self) -> bool:
-        """Keep ``${VAR}`` references in the project-scoped ``.mcp.json``.
-
-        Claude Code expands ``${VAR}`` and ``${VAR:-default}`` in a project
-        ``.mcp.json`` in ``command``, ``args``, ``env``, ``url`` and
-        ``headers`` when it starts a server (checked with Claude Code
-        2.1.310), so secrets stay in each developer's environment instead of
-        being copied into a file teams commit. User scope (``~/.claude.json``,
-        outside the repo, written ``0o600``) keeps install-time resolution.
-        See #1152 and #3252.
-        """
-        return not self._is_user_scope()
-
     def _format_runtime_env_placeholder(self, name: str) -> str:
         """Return Claude Code's native reference syntax, ``${NAME}``."""
         return "${" + name + "}"
@@ -309,7 +294,10 @@ class ClaudeClientAdapter(CopilotClientAdapter):
         if not self._supports_runtime_env_substitution:
             return None
         key = self.determine_config_key(server_url, server_name, server_info)
-        previous = (self.get_current_config().get(self.mcp_servers_key) or {}).get(key)
+        from ...core.conflict_detector import object_server_table
+
+        current = self.get_current_config()
+        previous = (object_server_table(current, self.mcp_servers_key) or {}).get(key)
         return previous if isinstance(previous, dict) else None
 
     def _record_env_diagnostics(self, config_key, server_config, previously_baked):
@@ -365,7 +353,9 @@ class ClaudeClientAdapter(CopilotClientAdapter):
         """Explain a preserved entry where apm.yml has references or APM writes a path."""
         if self._is_user_scope():
             return None
-        servers = self.get_current_config().get(self.mcp_servers_key) or {}
+        from ...core.conflict_detector import object_server_table
+
+        servers = object_server_table(self.get_current_config(), self.mcp_servers_key) or {}
         # Self-defined servers keep their declared name as the key (#3493);
         # registry servers use the historical short key.
         native = servers.get(name, servers.get(self.determine_config_key(name, None)))
@@ -559,13 +549,15 @@ class ClaudeClientAdapter(CopilotClientAdapter):
         path = self._user_claude_json_path() if self._is_user_scope() else self._project_mcp_path()
         if not path.is_file():
             return {"mcpServers": {}}
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict):
-                return {"mcpServers": {}}
-            return {"mcpServers": dict(data.get("mcpServers") or {})}
-        except (json.JSONDecodeError, OSError):
-            return {"mcpServers": {}}
+        # BOM-aware like the merge parser, so a same-name user server is seen (#5596).
+        from ...core.conflict_detector import object_server_table
+        from ...integration.user_config_reader import read_user_json_view
+
+        data = read_user_json_view(path, None if self._is_user_scope() else self.project_root)
+        # A non-object table stays as read, so the one rule (object_server_table)
+        # reports it as not an object and no proof treats it as empty (#5653).
+        table = object_server_table(data, "mcpServers")
+        return {"mcpServers": data["mcpServers"] if table is None else table}
 
     def update_config(
         self, config_updates, enabled=True, *, managed_fields: set[str] | None = None
@@ -639,6 +631,8 @@ class ClaudeClientAdapter(CopilotClientAdapter):
 
             previously_baked = self._begin_env_tracking(server_url, server_name, server_info)
             server_config = self._format_server_config(server_info, env_overrides, runtime_vars)
+            if server_config is None:  # refused (mcp_env_reference) or unsupported
+                return False
             from apm_cli.install.mcp.ownership import mcp_native_hash
 
             fingerprint = mcp_native_hash(

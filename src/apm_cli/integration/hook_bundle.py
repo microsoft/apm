@@ -9,7 +9,11 @@ from dataclasses import dataclass
 from pathlib import Path, PurePath
 
 from apm_cli.install.cache_pin import MARKER_FILENAME
-from apm_cli.install.deployed_paths import deployed_path_entry
+from apm_cli.install.deployed_paths import (
+    deployed_path_entry,
+    refuse_symlinked_deploy,
+    user_link_relpath,
+)
 from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator
 from apm_cli.integration.hook_native_formats import (
@@ -18,7 +22,12 @@ from apm_cli.integration.hook_native_formats import (
     node_module_type,
 )
 from apm_cli.utils.content_hash import content_hash_of_bytes
-from apm_cli.utils.path_security import PathTraversalError, ensure_path_within
+from apm_cli.utils.path_security import (
+    PathTraversalError,
+    ensure_path_within,
+    refuse_foreign_user_link,
+    user_link_policy_active,
+)
 from apm_cli.utils.paths import portable_relpath
 
 _HOOK_SCRIPT_EXTENSIONS = {".js", ".mjs", ".cjs", ".ts"}
@@ -123,12 +132,15 @@ def _hook_module_type(package_path: Path, hook_source_root: Path) -> str:
         current = current.parent
 
 
-def _same_text(path: Path, content: str) -> bool:
-    """Return True when path already contains content."""
-    try:
-        return path.read_text(encoding="utf-8") == content
-    except OSError:
-        return False
+def _same_text(path: Path, content: str, root: Path, *, user_scope: bool = False) -> bool:
+    """Return True when path already contains content.
+
+    Read through the per-file hook reader: a FIFO, socket or device is refused
+    by name instead of waited on or overwritten (#5626).
+    """
+    from apm_cli.integration.hook_config_io import read_per_file_hook
+
+    return read_per_file_hook(path, root, user_scope=user_scope) == content.encode("utf-8")
 
 
 def _is_root_hook_descriptor(
@@ -305,7 +317,7 @@ def copy_deployed_hook_bundle(
     def entry(path: Path) -> str:
         """The lock entry for *path*: an external target root uses its locator."""
         if containment == project_root:
-            return portable_relpath(path, project_root)
+            return user_link_relpath(path, project_root) or portable_relpath(path, project_root)
         return deployed_path_entry(path, project_root, [target])
 
     package_path = package_path.resolve()
@@ -350,6 +362,8 @@ def copy_deployed_hook_bundle(
                 continue
             source_rel = source_file.relative_to(source_root)
             target_file = target_root / source_rel
+            if user_link_policy_active():  # a link -g must not follow is named first (R81)
+                refuse_symlinked_deploy(target_file, project_root)
             ensure_path_within(target_file, containment)
             copy_plan[entry(target_file)] = (target_file, source_file)
             if source_file.suffix.lower() in _HOOK_SCRIPT_EXTENSIONS:
@@ -382,6 +396,7 @@ def copy_deployed_hook_bundle(
             target_file, source_file, target_rel, force, diagnostics, target_paths
         ):
             continue
+        refuse_foreign_user_link(target_file)
         write_seam.mkdir(checked.parent, parents=True, exist_ok=True)
         write_seam.copy2(source_file, checked)
         written = _written_path(target_file, checked)
@@ -398,6 +413,7 @@ def copy_deployed_hook_bundle(
             continue
         target_file = target_root / "package.json"
         checked = ensure_path_within(target_file, containment)
+        refuse_foreign_user_link(target_file)
         target_rel = entry(target_file)
         if target_rel in copy_plan:
             # An enclosing root already deploys this directory's own metadata.
@@ -405,7 +421,8 @@ def copy_deployed_hook_bundle(
         content = (
             json.dumps(hook_module_type_metadata(module_type), indent=2, sort_keys=True) + "\n"
         )
-        if target_file.exists() and _same_text(target_file, content):
+        user_scope = getattr(target, "user_scope", False) is True
+        if _same_text(target_file, content, containment, user_scope=user_scope):
             target_paths.append(target_file)
             continue
         if integrator.check_collision(

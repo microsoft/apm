@@ -73,7 +73,7 @@ backfills one from the other:
 The corrected OpenAPM v0.1 candidate uses
 `https://microsoft.github.io/apm/specs/schemas/manifest-v0.1.48.schema.json`
 as its explicit `$schema` identity. Adopt it only after publication and with a
-CLI that recognizes it; see [schema status](../../../../../docs/src/content/docs/specs/openapm-v0.1.md#appendix-a-normative-json-schemas-inline).
+CLI that recognizes it; see [schema status](https://microsoft.github.io/apm/specs/openapm-v01/#appendix-a-normative-json-schemas-inline).
 It accepts existing Git-plus-path, registry ID/version and self-defined MCP
 forms in both dependency blocks while retaining alias and connection checks.
 The older v0.1 and 0.1.41 URLs keep their bytes and their erroneous rejections.
@@ -173,11 +173,16 @@ resolves it and anchored on the installed plugin root (for example
 source install once the bundle's exact `name#version@sha256:<digest>` key is
 approved in `executables.allow`; otherwise they are skipped with one warning.
 APM orders its own hook entries by source; do not rely on cross-package order; your own entries never move.
+Every entry under a hook event must be an object; a bare-string entry is skipped on every target with
+one warning. In a hook-only package (no `apm.yml`) a bare-string entry instead fails the install with
+`Invalid hook descriptor <file>`. Claude Code gets only events its hooks reference documents; an unknown event such as
+`PreToolUseX` is skipped for Claude Code with one warning, and a malformed event name fails the install.
 A reinstall whose hooks, MCP or LSP servers are unapproved, denied, or no
 longer shipped removes the ones the bundle registered earlier.
 Packing never executes scripts or translates hook semantics between hosts.
 A Claude plugin ships the self-defined MCP servers in `apm.yml` (read from
-`apm.yml`, credentials stripped) and the servers you wrote in `.mcp.json`;
+`apm.yml`, passthrough keys such as `oauth` kept, credentials stripped) and the
+servers you wrote in `.mcp.json`;
 other servers `apm install` manages there are left out with a warning.
 Quoted filenames and selected directory references retain their meaning after
 relocation. Selected files must materialize each referenced directory; empty
@@ -284,9 +289,22 @@ alternatives. Choose one hook route per dependency:
 native `cursor`, or `claude` with Cursor's existing import. APM never changes
 import settings. Reinstall and target retirement preserve unrelated user hooks.
 See the
-[Cursor native hooks guide](../../../../../docs/src/content/docs/producer/author-primitives/hooks-and-commands.md#cursor-native-hooks-and-claude-import)
-for supported mappings and limitations. Test execution in each harness;
+[hooks and commands guide](https://microsoft.github.io/apm/producer/write-primitives/#hooks-and-commands)
+and the [Cursor target notes](https://microsoft.github.io/apm/reference/targets-matrix/#cursor)
+for how hooks are written. Test execution in each harness;
 configuration compatibility does not guarantee equivalent behavior.
+
+For Antigravity, APM translates `PreToolUse`/`PostToolUse` matchers to the
+[documented tool names](https://antigravity.google/docs/hooks) (`Bash` ->
+`run_command`, `Write` -> `write_to_file`, `Edit` ->
+`replace_file_content|multi_replace_file_content`; full map in the targets
+matrix). Antigravity tool names, the documented `browser_.*` pattern, `*`,
+`.*` and an empty matcher pass through. An entry whose matcher has no
+documented Antigravity tool (such as `NotebookEdit` or `run_.*`) is left out of
+`.agents/hooks.json` with one warning; other entries and targets still deploy.
+Cursor still refuses matchers it cannot preserve. Project-scope commands
+are written relative to `.agents/` (`./hooks/<pkg>/...`), the folder holding
+`.agents/hooks.json`.
 
 <!-- Keep this table synchronized with docs/src/content/docs/producer/author-primitives/hooks-and-commands.md. -->
 
@@ -327,6 +345,22 @@ unresolved plugin-root token, follow the package-specific repair: balance the
 quotes, add a relative path, or keep the path inside the package. Then run
 `apm install` again.
 
+A hook entry whose script resolves outside the package (`../`, a link out, or
+an absolute, drive-letter or `~/` script, in any `&&`, `||`, `;`, `|` or newline
+segment) is not deployed to any target; install warns and deploys the
+package's other entries. Interpreter operands (`python3 /opt/x.py`, also
+behind `env`, `sudo`, `timeout` or `uv run`) and script files run directly
+(`/opt/x.sh`) count; `/usr/bin/env`, data arguments and redirections do not.
+Entries APM cannot verify are refused too: `$(...)`, backticks,
+here-documents, `eval`, `source`, escaped or unbalanced quotes, subshells,
+background jobs, `env -S`, `ruby -e`/`perl -e` and unknown wrapper options.
+`npx`, `bunx`, `pnpm dlx` and `yarn dlx` running a registry package deploy; a
+path they run is checked like any script path.
+Name hook scripts without `$` or backticks: Claude rejects such a path;
+Copilot, Cursor, Gemini and Windsurf render it single-quoted after an
+interpreter (`bash '<path>'`); Codex, Kiro, Antigravity, user scope and a script
+run directly as the program skip the entry with a warning.
+
 Root hook JSON descriptors, symlinks, and `.apm-pin` markers are not
 deployed. JavaScript and TypeScript hook bundles get a minimal
 `package.json` sidecar with the source package's Node `type` (defaulting
@@ -342,8 +376,9 @@ extension for ES module scripts targeting Copilot or VS Code.
 
 `apm install` (project-scope, no `-g`) keeps hook `command` paths
 **repo-relative** in checked-in configs (`<repo>/.claude/settings.json`,
-`<repo>/.codex/hooks.json`, and equivalents for Cursor / Gemini / Antigravity /
-Windsurf / Kiro). Native hook files contain only upstream schema fields; each
+`<repo>/.codex/hooks.json`, and equivalents for Cursor / Gemini /
+Windsurf / Kiro; Antigravity commands are relative to `.agents/`, where
+Antigravity runs them). Native hook files contain only upstream schema fields; each
 merged target keeps APM reconciliation ownership in a sibling `apm-hooks.json`
 sidecar, so clones, contributors, and CI runners do not see the installer's
 machine-local absolute prefix. `apm install -g` (user-scope, e.g.
@@ -389,7 +424,7 @@ canonical names plus the deprecated `vscode` alias of `copilot`. The legacy
 | Form | Behaviour |
 |------|-----------|
 | `targets: [claude, copilot]` | Canonical list form; only listed targets are compiled/installed |
-| `target: copilot` | Deprecated singular form (warns: use `targets: [copilot]`); stable values include `copilot`, `claude`, `grok-build`, `cursor`, `opencode`, `codex`, `gemini`, `antigravity`, `windsurf`, `kiro`, and `agent-skills` |
+| `target: copilot` | Deprecated singular form (warns: use `targets: [copilot]`); stable values include `copilot`, `claude`, `grok-build`, `cursor`, `opencode`, `codex`, `gemini`, `antigravity`, `windsurf`, `kiro`, `pi`, and `agent-skills` |
 | `target: claude,copilot` | Deprecated CSV-string form; aliases are normalized and order is preserved |
 | `target: vscode` / `targets: [vscode]` | Deprecated alias; selects exactly what `copilot` selects and warns |
 | `target: all` | Deprecated; selects every supported target (the warning prints the explicit `targets:` list) |
@@ -399,7 +434,7 @@ canonical names plus the deprecated `vscode` alias of `copilot`. The legacy
 | `targets: []`, `targets: ""`, or `targets: null` | **Parse error** -- remove the line if you meant auto-detect |
 | `target: null` | Legacy omission spelling; adds no package restriction |
 | `target: []` or `target: ""` | **Parse error** -- remove the line if you meant auto-detect |
-| `targets:`/`target:` omitted | Resolution falls through to auto-detect from filesystem signals (`.github/copilot-instructions.md`, `.github/instructions/`, `.github/agents/`, `.github/prompts/`, `.github/hooks/`, `.claude/`, `CLAUDE.md`, `.grok/`, `.cursor/`, `.cursorrules`, `.codex/`, `.gemini/`, `GEMINI.md`, `.opencode/`, `.windsurf/`, `.kiro/`). For MCP, this makes lockfile runtime ownership intentionally machine-dependent; declare targets for portable ownership. |
+| `targets:`/`target:` omitted | Resolution falls through to auto-detect from filesystem signals (`.github/copilot-instructions.md`, `.github/instructions/`, `.github/agents/`, `.github/prompts/`, `.github/hooks/`, `.claude/`, `CLAUDE.md`, `.grok/`, `.cursor/`, `.cursorrules`, `.codex/`, `.gemini/`, `GEMINI.md`, `.opencode/`, `.windsurf/`, `.kiro/`, `.pi/`). For MCP, this makes lockfile runtime ownership intentionally machine-dependent; declare targets for portable ownership. |
 | `target: bogus` (unknown token) | **Parse error** -- fix the typo |
 | `target: [all, claude]` (`all` mixed with other targets) | **Parse error** -- use `all` alone |
 
@@ -505,8 +540,8 @@ mixed `**` plus scoped patterns keep `globs:`, and an absent, empty, or null
 `applyTo` emits neither key. Descriptions keep printable non-ASCII text readable
 and are quoted when needed to preserve their value. For Antigravity, APM
 emits `trigger: glob` plus one double-quoted comma-joined string
-(`globs: "**/src/**, **/api/**"`); an instruction without `applyTo` gets
-`trigger: always_on`.
+(`globs: "**/src/**, **/api/**"`); an instruction without `applyTo`, or whose
+`applyTo` is exactly one universal `**` or `**/*`, gets `trigger: always_on`.
 
 With `--global`, Cursor rules deploy to `~/.cursor/rules/<name>.mdc`, which
 local Cursor 2.1+ clients include in context. `apm uninstall -g` removes only
@@ -564,6 +599,9 @@ Deployed as slash commands to targets that support them:
 - Cursor: `.cursor/commands/*.md` (Cursor 1.6+; Cursor is de-emphasizing commands in favor of rules/skills)
 - OpenCode: `.opencode/commands/*.md` (normalized to supported command frontmatter)
 - Gemini CLI: `.gemini/commands/*.toml` (converted to TOML command format)
+- Pi: `.pi/prompts/<name>.md` or `$PI_CODING_AGENT_DIR/prompts/<name>.md`
+  (default `~/.pi/agent/prompts/`) with `--global`; `/name` comes from the
+  filename. Pi loads project prompts and skills only after project trust.
 - Kiro CLI: `.kiro/prompts/<name>.md` or `~/.kiro/prompts/<name>.md`
   with `--global` (body-only Markdown, qualified with CLI 2.33.0 V3).
   APM removes `.prompt` from the filename and strips YAML frontmatter;
@@ -823,7 +861,7 @@ precedence between managed packages.
 Packaged distribution format created with `apm pack` (the default, no-flag
 Claude plugin bundle). This is the Claude-compatible `plugin.json` layout,
 distinct from the portable Agent Plugins v1 `plugin.json` produced by
-`apm pack --format agent-plugin` -- see [Package Types](../../../../../docs/src/content/docs/reference/package-types.md#agent-plugin-pluginjson-with-an-agent-plugins-schema)
+`apm pack --format agent-plugin` -- see [Package Types](https://microsoft.github.io/apm/reference/package-types/#agent-plugin-pluginjson-with-an-agent-plugins-schema)
 for the portable format.
 
 When `apm.yml` `targets:` includes `claude`, `copilot`, or `codex`, `apm pack` also generates an ecosystem-specific `plugin.json` automatically (`.codex-plugin/plugin.json` for Codex) -- authors no longer need to maintain this file manually. The manifest is synthesised from `apm.yml` identity fields (`name`, `version`, `description`, `author`, `license`). See the apm pack reference (reference/cli/pack/#plugin-manifests) for output paths, credential stripping, and per-ecosystem differences, or run `apm pack --help`.
@@ -857,7 +895,7 @@ equivalent. Authoring rules:
   keep them minimal.
 - Governance: the org `executables.deny` policy can deny deployment per
   package (the legacy `bin_deploy` rule remains a deprecated alias).
-  See the [policy schema](../../../../../docs/src/content/docs/reference/policy-schema.md#executables).
+  See the [policy schema](https://microsoft.github.io/apm/reference/policy-schema/#executables).
 
 ## Canvas extensions (experimental, Copilot-only)
 
@@ -877,7 +915,7 @@ first-party canvas in the root package deploys once the flag is on. With
 `--global`, a dependency canvas deploys to `~/.copilot/extensions/<name>/`
 (always requiring the trust flag; default `~/.copilot` only; first-party root
 canvases are project-scope only). `apm pack` preserves `.apm/extensions/`. See
-the [canvas integration guide](../../../../../docs/src/content/docs/integrations/canvas.md).
+the [canvas integration guide](https://microsoft.github.io/apm/integrations/canvas/).
 
 ## Marketplace source bases
 
@@ -960,7 +998,7 @@ apm install org/my-package#v1.0.0
 
 REST-based APM registries are an alternative distribution channel to Git
 (and a separate surface from marketplaces). Use `apm publish` to push a
-package version to a registry that implements the [Registry HTTP API](../../../../../docs/src/content/docs/reference/registry-http-api.md).
+package version to a registry that implements the [Registry HTTP API](https://microsoft.github.io/apm/reference/registry-http-api/).
 
 ```bash
 # 1. Enable the feature
@@ -1005,7 +1043,7 @@ Re-publishing an existing version returns `409 Conflict` (registry
 versions are immutable) -- bump `version:` in `apm.yml` to publish again.
 
 **Supported registries:** any backend that implements the
-[Registry HTTP API](../../../../../docs/src/content/docs/reference/registry-http-api.md)
+[Registry HTTP API](https://microsoft.github.io/apm/reference/registry-http-api/)
 (JFrog Artifactory, custom services). GitHub / Git remotes are NOT
 registries -- they remain the default Git resolver. APM marketplaces
 (`apm pack` + `.claude-plugin/marketplace.json`) are a separate surface.
@@ -1208,7 +1246,7 @@ is a hard error -- run `migrate` to consolidate.
 
 For annotated or signed tags, `source.sha` records the checkout commit,
 while `source.ref` keeps the selected tag. See
-[Publish to a marketplace](../../../../../docs/src/content/docs/producer/publish-to-a-marketplace.md#author-the-registry)
+[Publish to a marketplace](https://microsoft.github.io/apm/producer/publish-to-a-marketplace/#create-the-marketplace)
 for repacking older indexes, signature limitations, and the maintainer workflow.
 
 ## Org-wide packages

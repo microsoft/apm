@@ -22,7 +22,7 @@ PAT / bearer credentials APM reads when cloning packages, calling host APIs, or 
 | `GITHUB_COPILOT_PAT` | First-choice token for the Copilot runtime. | unset | Only consulted by the `copilot` purpose. |
 | `GITHUB_PERSONAL_ACCESS_TOKEN` | Forwarded to the Copilot runtime when present. | unset | Not part of the `modules` resolution chain. |
 | `APM_STRICT_HOST_CREDENTIALS` | Set to `1` (or `true`/`yes`/`on`) to send `GITHUB_APM_PAT_<ORG>`, `GITHUB_APM_PAT`, `GITHUB_TOKEN` and `GH_TOKEN` only to the configured host (`GITHUB_HOST`, else `github.com`); other `github.com` / `*.ghe.com` hosts use `gh auth token` or a credential helper run without those variables. | unset | Unrecognised values turn strict mode on and print a warning. See [Authentication](../../getting-started/authentication/). |
-| `GITHUB_HOST` | GHES / GHE Cloud hostname (e.g. `ghe.example.com`). Switches host classification, transport selection, and auth chain. | `github.com` | Process-wide; affects clone URLs and host detection. |
+| `GITHUB_HOST` | GHES / GHE Cloud hostname (e.g. `ghe.example.com`). Switches host classification, transport selection, and auth chain. | `github.com` | Process-wide; affects clone URLs and host detection. Host name, optionally with `:port`: case, a leading `https://` and a trailing slash or dot are ignored; a path, query or credentials fail the first command that needs a host. |
 | `GITLAB_APM_PAT` | APM module access on GitLab SaaS or self-managed. First in the `gitlab_modules` chain. | unset | |
 | `GITLAB_TOKEN` | GitLab fallback token. | unset | |
 | `GITLAB_HOST` | Single self-managed GitLab hostname (e.g. `gitlab.example.com`). | unset | Recognised as GitLab-class for transport / auth. |
@@ -42,7 +42,7 @@ Controls how APM clones packages and enumerates refs on Git hosts: `APM_GIT_PROT
 |---|---|---|---|
 | `APM_GIT_PROTOCOL` | Preferred Git protocol for cloning and ref enumeration on shorthand (`owner/repo`) dependencies. Accepted values: `ssh`, `https` (`http` is accepted as an alias for `https`). | unset | Equivalent to `--ssh` / `--https` flag. Resolution: CLI flag → env var → `prefer_ssh` in `~/.apm/config.json` (set with `apm config set prefer-ssh`) → git `insteadOf` rules → HTTPS. |
 | `APM_ALLOW_PROTOCOL_FALLBACK` | Set to `1` (or `true`/`yes`/`on`) to enable the legacy cross-protocol fallback chain. When enabled, a failed clone is retried with the opposite protocol. | unset | Equivalent to `--allow-protocol-fallback`. Resolution: CLI flag → env var → `allow_protocol_fallback` in `~/.apm/config.json` (set with `apm config set allow-protocol-fallback`) → `false`. |
-| `APM_GITHUB_AUTH_FIRST` | Set to `1` (or `true`/`yes`/`on`) to skip the initial anonymous HTTPS attempt for exact-host `github.com` when a credential resolves. | unset | Equivalent to `--auth-first`. Resolution: CLI flag, then env var, then `github_auth_first` in `~/.apm/config.json` (set with `apm config set github-auth-first`), then `false`. See [Authentication](../../getting-started/authentication/#tls-inspecting-proxy-blocks-the-anonymous-attempt). |
+| `APM_GITHUB_AUTH_FIRST` | Set to `1` (or `true`/`yes`/`on`) to skip the initial anonymous HTTPS attempt for exact-host `github.com` when a credential resolves. The supported setting for batch and CI runs, where the anonymous API rate limit runs out. | unset | Equivalent to `--auth-first`. Resolution: CLI flag, then env var, then `github_auth_first` in `~/.apm/config.json` (set with `apm config set github-auth-first`), then `false`. See [Authentication](../../getting-started/authentication/#batch-and-ci-runs-hit-the-anonymous-rate-limit). |
 
 ## TLS trust
 
@@ -95,6 +95,7 @@ The additive setting does not derive trust settings for `apm run` children or co
 | `COPILOT_HOME` | Override the GitHub Copilot CLI home for user-scope detection and writes: `apm install -g` instructions, agents, hooks, MCP config (`mcp-config.json`), LSP config (`lsp-config.json`), plugin settings, and skills with `--legacy-skill-paths`. | `~/.copilot` | See [harness home variables](#harness-home-variables). Default skills stay in `~/.agents/skills/`, which Copilot CLI also reads. The Copilot desktop app (`copilot-app`) and `copilot-cowork` targets ignore it; global canvas installs are refused when it is non-default. |
 | `CODEX_HOME` | Override the Codex home used for user-scope writes: `apm compile --global` (`AGENTS.md`) and `apm install -g` agents, hooks, and MCP config (`config.toml`). | `~/.codex` | See [harness home variables](#harness-home-variables). Codex skills stay in `~/.agents/skills/`. User-scope auto-detection checks the same directory (`$CODEX_HOME` when set, else `~/.codex/`). |
 | `HERMES_HOME` | Override the Hermes home used by user-scope skills and MCP config. | `~/.hermes` | See [harness home variables](#harness-home-variables). Used by the explicit `hermes` target; it does not enable auto-detection. |
+| `PI_CODING_AGENT_DIR` | Override the Pi config directory used by user-scope skills and prompt templates. | `~/.pi/agent` | See [harness home variables](#harness-home-variables). Pi reads the same variable. |
 | `APM_BROAD_FETCH_DEPTH` | Maximum commit depth used by the bare-cache broad fetch when resolving git refs. | `50` | Integer-like string; tune for very deep histories where ref resolution misses. |
 | `XDG_CACHE_HOME` | Standard XDG base-directory variable APM consults when `APM_CACHE_DIR` is unset (Linux / macOS). | unset | Honoured per the XDG spec. |
 | `LOCALAPPDATA` | Standard Windows variable APM consults when `APM_CACHE_DIR` is unset. | OS-provided | Used to derive the default Windows cache path. |
@@ -102,11 +103,11 @@ The additive setting does not derive trust settings for `apm run` children or co
 
 ### Harness home variables
 
-`COPILOT_HOME`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and `HERMES_HOME` follow one
-rule for user-scope (`-g`) commands:
+`COPILOT_HOME`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `HERMES_HOME` and
+`PI_CODING_AGENT_DIR` follow one rule for user-scope (`-g`) commands:
 
 - Unset or blank: the harness default (`~/.copilot`, `~/.codex`, `~/.claude`,
-  `~/.hermes`).
+  `~/.hermes`, `~/.pi/agent`).
 - Absolute path (`~` is expanded): that directory, inside or outside your home.
 - Relative path: rejected with an error naming the variable. APM never resolves
   it against the current directory.
@@ -161,7 +162,8 @@ These paths are outside the contract:
 
 1. APM metadata: `APM_HOME`, then `~/.apm`.
 2. Target files: the target's own home variable when it has one (for example
-   `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, or `HERMES_HOME`), then the
+   `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `HERMES_HOME`, or
+   `PI_CODING_AGENT_DIR`), then the
    operating-system home.
 
 The two families never fall back to each other: a target variable does not

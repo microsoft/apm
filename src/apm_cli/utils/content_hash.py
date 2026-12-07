@@ -5,7 +5,7 @@ import os
 import stat
 from collections.abc import Collection
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from apm_cli.install.cache_pin import MARKER_FILENAME as _APM_PIN_MARKER
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
@@ -118,6 +118,13 @@ def compute_package_hash(
     return framed_digest if framed else legacy
 
 
+def _excluded_payload_path(
+    rel: PurePath, excluded: Collection[str], skip_roots: tuple[str, ...]
+) -> bool:
+    """Whether a relative path lies in a directory the payload never covers."""
+    return any(part in excluded for part in rel.parts) or rel.parts[0] in skip_roots
+
+
 def _package_files(
     package_path: Path, *, native: bool = False, skip_roots: tuple[str, ...] = ()
 ) -> list[Path]:
@@ -126,7 +133,7 @@ def _package_files(
     excluded = {".git"} if native else _EXCLUDED_DIRS
     for item in package_path.rglob("*"):
         rel = relative_to(item, package_path)
-        if any(part in excluded for part in rel.parts) or rel.parts[0] in skip_roots:
+        if _excluded_payload_path(rel, excluded, skip_roots):
             continue
         if item.is_symlink():
             if native:
@@ -135,6 +142,97 @@ def _package_files(
         if item.is_file() and not (len(rel.parts) == 1 and rel.name in _EXCLUDED_ROOT_FILES):
             regular_files.append(rel)
     return sorted(regular_files, key=lambda path: path.as_posix())
+
+
+def package_payload_paths(package_path: Path) -> frozenset[str]:
+    """The package-relative POSIX paths a package content hash covers."""
+    return frozenset(path.as_posix() for path in _package_files(package_path))
+
+
+@dataclass(frozen=True)
+class PackageScan:
+    """One walk of a package tree: every view the local-plugin verifier needs (#5838).
+
+    ``payload`` and ``file_digests`` follow :func:`package_payload_paths`
+    (links and special files skipped, ``.git``/``__pycache__`` and the root pin
+    left out); each payload file is read once and ``file_digests`` holds the
+    SHA-256 of exactly those bytes. ``regular`` maps every entry to its path
+    when the tree holds only regular, singly-linked files, and is ``None`` on
+    any link, junction, special or hard-linked file (``strict`` scans only).
+    """
+
+    payload: frozenset[str]
+    file_digests: dict[str, str]
+    regular: dict[str, Path] | None
+    kept: dict[str, bytes]
+
+    def digests(self, *, exclude: Collection[str] = (), legacy: bool = True) -> PackageDigests:
+        """The package digests of the payload minus *exclude*, from the bytes already read."""
+        legacy_hasher = hashlib.sha256() if legacy else None
+        framed_hasher = hashlib.sha256()
+        for rel in sorted(self.payload):
+            if rel in exclude:
+                continue
+            if legacy_hasher is not None:
+                legacy_hasher.update(rel.encode("utf-8"))
+                legacy_hasher.update(self.kept[rel])
+            framed_hasher.update(
+                rel.encode("utf-8") + b"\0" + bytes.fromhex(self.file_digests[rel])
+            )
+        return PackageDigests(
+            f"sha256:{legacy_hasher.hexdigest()}" if legacy_hasher else "",
+            f"sha256:{framed_hasher.hexdigest()}",
+        )
+
+
+def scan_package_tree(root: Path, *, strict: bool = False) -> PackageScan:
+    """Walk *root* once, without following links, and read each payload file once."""
+    entries: list[tuple[str, tuple[str, ...], str, os.stat_result]] = []
+    refused = False
+    pending: list[tuple[str, tuple[str, ...]]] = [(os.fspath(root), ())]
+    while pending:
+        directory, parts = pending.pop()
+        try:
+            children = list(os.scandir(directory))
+        except OSError:
+            refused = True
+            continue
+        for child in children:
+            info = child.stat(follow_symlinks=False)
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 0:
+                info = os.lstat(child.path)  # Windows scandir leaves st_nlink at 0
+            rel_parts = (*parts, child.name)
+            if stat.S_ISDIR(info.st_mode) and not getattr(info, "st_reparse_tag", 0):
+                if strict or child.name not in _EXCLUDED_DIRS:  # the payload never covers them
+                    pending.append((child.path, rel_parts))
+                continue
+            entries.append(("/".join(rel_parts), rel_parts, child.path, info))
+    regular: dict[str, Path] | None = None
+    if strict and not refused:
+        regular = {}
+        for rel, _parts, path, info in entries:
+            if getattr(info, "st_reparse_tag", 0) or not (
+                stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+            ):
+                regular = None
+                break
+            regular[rel] = Path(path)
+    payload = {
+        rel: path
+        for rel, rel_parts, path, info in entries
+        if stat.S_ISREG(info.st_mode)
+        and not getattr(info, "st_reparse_tag", 0)
+        and not any(part in _EXCLUDED_DIRS for part in rel_parts)
+        and rel not in _EXCLUDED_ROOT_FILES
+    }
+    kept: dict[str, bytes] = {}
+    file_digests: dict[str, str] = {}
+    for rel in sorted(payload):
+        with open(payload[rel], "rb") as handle:
+            data = handle.read()
+        kept[rel] = data
+        file_digests[rel] = hashlib.sha256(data).hexdigest()
+    return PackageScan(frozenset(payload), file_digests, regular, kept)
 
 
 def compute_native_bundle_hash(package_path: Path) -> str:
@@ -159,6 +257,18 @@ def native_plugin_files(plugin_root: Path) -> list[Path]:
     which legacy-plugin normalization synthesizes under ``apm_modules``.
     """
     return _package_files(plugin_root, native=True, skip_roots=_APM_NORMALIZATION_ROOTS)
+
+
+def in_native_plugin_files(rel: PurePath) -> bool:
+    """Whether a regular file at *rel* belongs to :func:`native_plugin_files`.
+
+    The same filter without walking the tree: a file under ``.git/``, APM's
+    root ``apm.yml`` or ``.apm/``, or a root pin marker is never deployed.
+    """
+    return not (
+        _excluded_payload_path(rel, {".git"}, _APM_NORMALIZATION_ROOTS)
+        or (len(rel.parts) == 1 and rel.name in _EXCLUDED_ROOT_FILES)
+    )
 
 
 def compute_native_plugin_hash(plugin_root: Path) -> str:

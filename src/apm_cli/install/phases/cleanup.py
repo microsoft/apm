@@ -35,6 +35,7 @@ from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
 from apm_cli.core.remediation import ORPHANED_PACKAGES_PRUNE, kept_note
 from apm_cli.core.scope import is_user_scope
 from apm_cli.drift import detect_stale_files
+from apm_cli.install.deployed_paths import user_link_relpath
 from apm_cli.integration.base_integrator import BaseIntegrator
 from apm_cli.integration.cleanup import DeploymentEvidence, remove_stale_deployed_files
 from apm_cli.utils.paths import portable_relpath
@@ -95,6 +96,9 @@ def run(ctx: InstallContext) -> None:
     try:
         _run_cleanup(ctx, receipt_retirements, frozen_disposition=frozen_disposition)
     finally:
+        from apm_cli.utils.path_security import close_preflight_link_pins
+
+        close_preflight_link_pins()  # the -g link pins stale cleanup took (R-5720)
         DeploymentMaterializationSession.retire_removed(
             ctx.project_root,
             receipt_retirements,
@@ -182,6 +186,8 @@ def _run_cleanup(
         decision = _orphan_decision(ctx, desired_owners, surviving_files, orphan_cleanup_retained)
         _orphan_results: list = []
         _orphan_deleted_targets: list = []
+        # The declared set does not change during the pass: index it once.
+        declared_markers = _declared_hook_markers(ctx)
         for _orphan_key in sorted(decision.candidate_keys):
             _orphan_dep = existing_lockfile.dependencies[_orphan_key]
             if frozen_disposition.retain_package_orphans:
@@ -192,10 +198,16 @@ def _run_cleanup(
                     for path in _orphan_dep.deployed_files
                 }
                 continue
-            if not _retire_orphan_hooks(ctx, _orphan_dep):
-                # A hook config it could not rewrite keeps the row for a retry.
-                orphan_cleanup_retained.setdefault(_orphan_key, {})
-            orphan_only_files = list(decision.removed_files[_orphan_key])
+            kept_scripts: set[str] = set()
+            if not _retire_orphan_hooks(ctx, _orphan_dep, kept_scripts, declared_markers):
+                # A hook config it could not rewrite keeps the row for a retry; a
+                # script a kept hook entry still runs stays deployed and claimed (R94d).
+                orphan_cleanup_retained.setdefault(_orphan_key, {}).update(
+                    {path: _orphan_dep.deployed_file_hashes.get(path) for path in kept_scripts}
+                )
+            orphan_only_files = [
+                path for path in decision.removed_files[_orphan_key] if path not in kept_scripts
+            ]
             if not orphan_only_files:
                 continue
             _orphan_result = remove_stale_deployed_files(
@@ -221,13 +233,14 @@ def _run_cleanup(
             _orphan_results.append(_orphan_result)
             _orphan_deleted_targets.extend(_orphan_result.deleted_targets)
             if _orphan_result.retained:
-                orphan_cleanup_retained[_orphan_key] = {
-                    path: _orphan_dep.deployed_file_hashes.get(path)
-                    for path in _orphan_result.retained
-                }
-            for _skipped in _orphan_result.skipped_user_edit:
-                if logger:
-                    logger.cleanup_skipped_user_edit(_skipped, _orphan_key)
+                # Merge: the kept hook scripts recorded above stay claimed too (R94d).
+                orphan_cleanup_retained.setdefault(_orphan_key, {}).update(
+                    {
+                        path: _orphan_dep.deployed_file_hashes.get(path)
+                        for path in _orphan_result.retained
+                    }
+                )
+            # The cleanup owner already named each kept file once (R143).
         if _orphan_deleted_targets:
             BaseIntegrator.cleanup_empty_parents(_orphan_deleted_targets, project_root)
         if logger:
@@ -331,9 +344,6 @@ def _run_cleanup(
                 }
             if cleanup_result.deleted_targets:
                 BaseIntegrator.cleanup_empty_parents(cleanup_result.deleted_targets, project_root)
-            for _skipped in cleanup_result.skipped_user_edit:
-                if logger:
-                    logger.cleanup_skipped_user_edit(_skipped, dep_key)
             if logger:
                 for _aliased in cleanup_result.aliased:
                     logger.verbose_detail(
@@ -439,6 +449,7 @@ def _orphan_decision(
         intended=desired_owners,
         materialized=materialized,
         reachability=None,
+        retired_roots=(),
         deployment_claims=DeploymentClaims(live_files=surviving_files, retained=retained),
     )
 
@@ -462,63 +473,30 @@ def _unsafe_hook_config(target, project_root: Path) -> str | None:
     """The merged hook config of *target* when its path is linked or escapes; else None."""
     from apm_cli.integration.hook_bundle import hook_cleanup_root
     from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
-    from apm_cli.utils.path_security import has_symlink_component
+    from apm_cli.integration.hook_ownership import project_hook_config, target_user_scope
+    from apm_cli.utils.path_security import followed_user_link, has_symlink_component
 
     config = _MERGE_HOOK_TARGETS.get(target.name)
     if config is None:
         return None
     json_path = project_root / target.root_dir / config.config_filename
     root = hook_cleanup_root(target, project_root)
-    for path in (json_path, json_path.parent / _APM_HOOKS_SIDECAR):
+    # User scope writes through a user's linked config, as merge does (#5578).
+    project = project_hook_config(root, json_path, user_scope=target_user_scope(target))
+    if not project and json_path.is_symlink():
+        try:
+            regular = json_path.resolve(strict=True).is_file()
+        except (OSError, RuntimeError):
+            regular = False
+        # Never through a link to a FIFO, device or nothing, nor one -g does not follow
+        # (into a package, apm_modules or APM's cache, or another user's).
+        if not regular or not followed_user_link(json_path):
+            return f"{target.root_dir}/{config.config_filename}"  # the path as configured
+    checked = json_path if project else json_path.parent
+    for path in (checked, json_path.parent / _APM_HOOKS_SIDECAR):
         if root is None or not path.is_relative_to(root) or has_symlink_component(root, path):
             return portable_relpath(json_path, project_root)
     return None
-
-
-def _edited_hook_configs(target, project_root: Path, marker: str) -> list[str]:
-    """Merged configs holding an entry *marker* recorded that no longer matches (edited)."""
-    from apm_cli.integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
-    from apm_cli.integration.hook_ownership import (
-        read_hook_object,
-    )
-
-    config = _MERGE_HOOK_TARGETS.get(target.name)
-    if config is None:
-        return []
-    json_path = project_root / target.root_dir / config.config_filename
-    try:
-        hooks = read_hook_object(json_path).get(config.event_container_key)
-        sidecar = read_hook_object(json_path.parent / _APM_HOOKS_SIDECAR)
-    except (OSError, ValueError, TypeError):
-        return []
-    if not isinstance(hooks, dict) or not isinstance(sidecar, dict):
-        return []
-    try:
-        return _unmatched_records(hooks, sidecar, marker, json_path, project_root)
-    except (TypeError, AttributeError):
-        # A malformed config: retirement reports it through its own failure path.
-        return []
-
-
-def _unmatched_records(hooks, sidecar, marker, json_path: Path, project_root: Path) -> list[str]:
-    from apm_cli.integration.hook_ownership import reinject_apm_source_from_sidecar
-
-    recorded = sum(
-        1
-        for entries in sidecar.values()
-        if isinstance(entries, list)
-        for entry in entries
-        if isinstance(entry, dict) and entry.get("_apm_source") == marker
-    )
-    reinject_apm_source_from_sidecar(hooks, sidecar)
-    matched = sum(
-        1
-        for entries in hooks.values()
-        if isinstance(entries, list)
-        for entry in entries
-        if isinstance(entry, dict) and entry.get("_apm_source") == marker
-    )
-    return [portable_relpath(json_path, project_root)] if recorded > matched else []
 
 
 def _warn_kept_hook(ctx: InstallContext, dependency, subject: str, reason: str, step: str) -> None:
@@ -526,19 +504,47 @@ def _warn_kept_hook(ctx: InstallContext, dependency, subject: str, reason: str, 
     ctx.diagnostics.warn(kept_note(f"{subject} of {key}", reason, step), package=key)
 
 
-def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
+def _declared_hook_markers(ctx: InstallContext) -> frozenset[str]:
+    """The hook source markers of every dependency this install still deploys."""
+    from apm_cli.integration.hook_ownership import dependency_hook_source_marker
+
+    markers = set()
+    for dep in ctx.deps_to_install or ():
+        try:
+            markers.add(dependency_hook_source_marker(dep))
+        except (AttributeError, TypeError, ValueError):
+            continue
+    return frozenset(markers)
+
+
+def _retire_orphan_hooks(
+    ctx: InstallContext,
+    dependency,
+    kept_scripts: set[str],
+    declared_markers: frozenset[str] | None = None,
+) -> bool:
     """Retire the merged hook entries APM recorded for an undeclared dependency (#5057).
 
     The hook owner removes only entries carrying the dependency's ownership
     marker, as ``apm uninstall`` does; an entry APM did not write stays, and
     one the user edited stays with a warning. A linked or escaping hook
     config is never read or written. Returns False when a config could not be
-    retired, so the lock row stays for the next install to retry.
+    retired, or an edited entry stays claimed, so the lock row stays for the
+    next install to retry. *kept_scripts* gains the deployed scripts a kept
+    entry still runs (R94d): they stay, so no entry runs a missing file.
+    *declared_markers* are the still-declared dependencies' markers
+    (``_declared_hook_markers``), computed once per pass.
     """
     from types import SimpleNamespace
 
+    from apm_cli.integration._hook_dropped_targets import shared_edited_entry_lines
     from apm_cli.integration.hook_integrator import HookIntegrator
-    from apm_cli.integration.hook_ownership import dependency_hook_source_marker
+    from apm_cli.integration.hook_ownership import (
+        dependency_hook_source_marker,
+        edited_entry_notice,
+        kept_entry_claims,
+        restore_records,
+    )
 
     apm_modules_dir = ctx.apm_modules_dir
     targets = _orphan_hook_targets(ctx)
@@ -550,6 +556,16 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
             install_path=ref.get_install_path(apm_modules_dir), dependency_ref=ref
         )
         marker = dependency_hook_source_marker(ref)
+        # A still-declared dependency that renders the same marker (the same
+        # local package name moved to a new path) just wrote these entries in the
+        # targets this run deployed; retire the old ones elsewhere (#5641, R158).
+        if declared_markers is None:
+            declared_markers = _declared_hook_markers(ctx)
+        if marker in declared_markers:
+            written = {target.name for target in ctx.targets or ()}
+            targets = [target for target in targets if target.name not in written]
+            if not targets:
+                return True
     except (ValueError, TypeError) as exc:
         _warn_kept_hook(
             ctx,
@@ -562,20 +578,41 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
     project_root = ctx.project_root
     safe = []
     unsafe = []
+    linked = []
     for target in targets:
         path = _unsafe_hook_config(target, project_root)
         (unsafe if path else safe).append(path or target)
+        if path:
+            linked.append(target)
+    key = dependency.get_unique_key()
+    claims = []
     for target in safe:
-        for path in _edited_hook_configs(target, project_root, marker):
-            _warn_kept_hook(
-                ctx,
-                dependency,
-                f"an edited hook entry in {path}",
-                "it no longer matches what APM deployed",
-                "Remove the entry manually if it is no longer needed.",
-            )
-    stats = HookIntegrator().reconcile_package_target_restriction(package, project_root, safe)
-    failed = [*unsafe, *stats["failed_paths"]]
+        # A config both install scopes use names the entry, never the file (R143a).
+        shared = shared_edited_entry_lines(
+            project_root, None, [target], user_scope=False, markers=frozenset({marker})
+        )
+        for notice in shared or edited_entry_notice(project_root, target, {marker}, key):
+            ctx.diagnostics.warn(notice, package=key)
+        claims.append((target.name, kept_entry_claims(project_root, target, {marker})))
+    integrator = HookIntegrator()
+    stats = integrator.reconcile_package_target_restriction(package, project_root, safe)
+    script_root = integrator._get_package_name(package, project_root)
+    kept_scripts.update(
+        _kept_orphan_scripts(
+            project_root, safe, linked, script_root, marker, dependency.deployed_files
+        )
+    )
+    failed_targets = set(stats.get("failed_targets", ()))
+    for name, claim in claims:
+        # Per target: a config that failed keeps its old sidecar, others keep theirs (R134).
+        if claim and name not in failed_targets:
+            restore_records(*claim)  # An edited entry stays claimed (R134).
+    # Housekeeping keeps an unparseable user config byte-for-byte: one named [!] (#5596).
+    from apm_cli.integration.user_config_reader import warn_refusals
+
+    warn_refusals(stats, ctx.diagnostics, key)  # a hook record named once (1b)
+    refused = set(stats.get("refused_paths") or ())
+    failed = [*unsafe, *(path for path in stats["failed_paths"] if path not in refused)]
     for path in failed:
         _warn_kept_hook(
             ctx,
@@ -584,7 +621,83 @@ def _retire_orphan_hooks(ctx: InstallContext, dependency) -> bool:
             "the file could not be rewritten safely",
             "Repair the file or its linked parent; the next install retries the removal.",
         )
-    return not failed
+    # An edited entry keeps its claim, and its lock row with it, so the next
+    # install names it again until it is removed or restored (R134).
+    return (
+        not failed
+        and not refused
+        and not kept_scripts
+        and not any(claim for _name, claim in claims)
+    )
+
+
+def _kept_orphan_scripts(
+    project_root: Path, safe, linked, script_root, marker, deployed, preview=False
+) -> set[str]:
+    """The undeclared package's scripts install keeps: the one decision run and preview share.
+
+    A kept entry in a config APM reads still runs its scripts (R94d); a config
+    APM will not read or rewrite (a link or an escape) keeps its entries, so it
+    keeps every script of this package they may run, as an unreadable one does (R171b).
+    """
+    return _held_scripts(
+        project_root, safe, script_root, marker, deployed, preview
+    ) | _linked_config_scripts(linked, script_root, deployed)
+
+
+def _linked_config_scripts(targets, script_root, deployed) -> set[str]:
+    """The deployed scripts of *script_root* under each of *targets*' hook-scripts dirs."""
+    from apm_cli.integration.hook_command_paths import hook_scripts_parent
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
+
+    prefixes = tuple(
+        f"{hook_scripts_parent(_MERGE_HOOK_TARGETS[t.name].target_key, t.root_dir)}{script_root}/"
+        for t in targets
+        if t.name in _MERGE_HOOK_TARGETS
+    )
+    return {str(path) for path in deployed or () if prefixes and str(path).startswith(prefixes)}
+
+
+def _held_scripts(project_root: Path, targets, script_root, marker, deployed, preview=False):
+    """The deployed scripts a kept hook entry still runs, as the lock records them (R94d)."""
+    from apm_cli.integration.hook_merge_keeps import kept_script_claims
+
+    held = set()
+    for target in targets:
+        result = kept_script_claims(
+            project_root, target, script_root, {marker}, deployed, preview=preview
+        )
+        held.update(  # the logical path a -g user link deploys under, as recorded
+            user_link_relpath(path, project_root) or portable_relpath(path, project_root)
+            for path in result.target_paths
+        )
+    return held
+
+
+def preview_held_scripts(lockfile, removed_files, project_root: Path, user_scope: bool) -> set:
+    """The orphans' scripts a kept hook entry runs, which install keeps (R94d, --dry-run).
+
+    The real orphan retirement's decision, read-only, before any entry is removed.
+    """
+    from apm_cli.install.local_bundle_hook_trust import bundle_hook_cleanup_targets
+    from apm_cli.integration.hook_ownership import dependency_hook_source_marker
+
+    safe, linked = [], []
+    for target in bundle_hook_cleanup_targets((), user_scope=user_scope):
+        (linked if _unsafe_hook_config(target, project_root) else safe).append(target)
+    held: set[str] = set()
+    for key in removed_files:
+        dependency = lockfile.dependencies.get(key)
+        try:
+            ref = dependency.to_dependency_ref()
+            marker = dependency_hook_source_marker(ref)
+            script_root = ref.get_install_path(Path("apm_modules")).name
+        except (AttributeError, ValueError, TypeError):
+            continue  # the real run keeps such a row and names it
+        held |= _kept_orphan_scripts(
+            project_root, safe, linked, script_root, marker, dependency.deployed_files, True
+        )
+    return held
 
 
 def _remove_dropped_package_dirs(ctx: InstallContext, decision) -> None:
@@ -598,11 +711,14 @@ def _remove_dropped_package_dirs(ctx: InstallContext, decision) -> None:
 
     apm_modules_dir = ctx.apm_modules_dir
     deleted: list[Path] = []
+    from apm_cli.install.local_plugin_image import forget_normalized_image
+
     for relative in decision.removed_paths:
         package_dir = apm_modules_dir / relative
         if not package_dir.is_dir():
             continue
         try:
+            forget_normalized_image(package_dir)  # its re-pass stamp (#5838)
             safe_rmtree(package_dir, apm_modules_dir)
         except (OSError, PathTraversalError) as exc:
             ctx.diagnostics.warn(

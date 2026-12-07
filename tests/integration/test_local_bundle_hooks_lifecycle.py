@@ -209,8 +209,12 @@ def test_bundle_hooks_park_then_register_like_a_source_install(
     assert _run_hook(world, consumer, "Bash") == "hookpkg\n"
     assert (consumer / ".claude" / "skills" / "hs" / "SKILL.md").is_file()
     world.apm(consumer, "audit", "--ci", "--no-policy")
+    # R126 (#5694): the uninstall retired dep's own approval and kept the bundle's.
+    allow = (load_yaml(consumer / "apm.yml").get("executables") or {}).get("allow") or {}
+    assert sorted(allow) == [key], allow
 
     # A newer bundle whose hooks are not approved retires only this bundle's entries.
+    _allow(consumer, key, f"{dep}#1.0.0")  # reinstalling dep needs a fresh approval
     world.apm(consumer, "install", str(dep), "--no-policy")
     unapproved, new_key = _repack(world, producer, tmp_path, "1.0.1", "#!/bin/sh\necho v2\n")
     text = output(world.apm(consumer, "install", str(unapproved), "--no-policy"))
@@ -654,7 +658,11 @@ def test_uninstall_bundle_removes_its_hooks_and_claims(
     removed = world.apm(consumer, "uninstall", str(bundle))
     text = output(removed)
     assert "Removed hooks from local bundle 'hookpkg'" in text, text
-    assert "Kept 1 other file(s) from local bundles" in text, text
+    # R132a: exit 0; the bundle's other files are context with a docs pointer, not a kept item.
+    other = "1 other file(s) from local bundles stay installed"
+    assert text.count(other) == 1, text
+    assert "reference/cli/uninstall/#local-bundles" in text, text
+    assert "Kept 1 other file(s)" not in text, text
     assert "cannot remove local-bundle content" not in text, text
     assert removed.stdout.isascii() and removed.stderr.isascii()
     after = tree_bytes(consumer)
@@ -741,7 +749,7 @@ def test_uninstall_bundle_reaches_targets_outside_the_manifest(
 def test_uninstall_bundle_keeps_ownership_of_a_hook_it_could_not_remove(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """#3700 review: a hook file replaced by a symlink fails the uninstall and stays owned."""
+    """#3700, R94b: a hook file replaced by a symlink refuses the uninstall before any change."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     _producer, bundle, key = _packed_bundle(world, tmp_path)
     consumer = world.consumer("symlink-consumer", targets=("copilot",))
@@ -754,12 +762,18 @@ def test_uninstall_bundle_keeps_ownership_of_a_hook_it_could_not_remove(
     hook.unlink()
     hook.symlink_to(elsewhere)
     sidecar = (consumer / ".github" / "apm-hooks.json").read_text()
+    before = tree_bytes(consumer)
 
-    result = world.apm(consumer, "uninstall", str(bundle), expect=1)
-    text = output(result)
-    assert "Removed hooks from local bundle" not in text, text
-    assert "could not all be removed" in text, text
-    assert f".github/hooks/{hook_name}" in text, text
+    for preview in ((), ("--dry-run",)):
+        result = world.apm(consumer, "uninstall", str(bundle), *preview, expect=1)
+        text = output(result)
+        assert "Removed hooks from local bundle" not in text, text
+        assert "managed hook cleanup is incomplete" in text, text
+        assert (
+            f"Cannot remove hook file .github/hooks/{hook_name}: it is no longer a regular file"
+            in text
+        ), text
+        assert tree_bytes(consumer) == before
     assert hook.is_symlink() and elsewhere.is_file()
     assert "local-bundle::hookpkg" in (consumer / ".github" / "apm-hooks.json").read_text()
     assert sidecar.count("local-bundle::hookpkg") == (
@@ -771,7 +785,6 @@ def test_uninstall_bundle_keeps_ownership_of_a_hook_it_could_not_remove(
     scripts = [claim for claim in claims if claim.endswith("/x.sh")]
     assert scripts, claims
     assert all((consumer / claim).is_file() for claim in scripts), scripts
-    assert (consumer / "apm_modules" / ".local-bundle-pending.json").is_file()
 
 
 def test_uninstall_bundle_path_selects_its_installed_alias(
@@ -1345,8 +1358,8 @@ def test_uninstall_bundle_refuses_an_unreadable_pending_record(
 def test_uninstall_reports_a_kept_hook_when_another_bundle_record_update_fails(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """#4992 review: one bundle keeps an undeletable hook while another's record
-    update fails; both failures are reported, each with its recovery step."""
+    """#4992 review, R94b: a linked hook file of one bundle refuses the uninstall of
+    both bundles before any change, so the other bundle's record is never touched."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     _producer, bundle, key = _packed_bundle(world, tmp_path)
     consumer = world.consumer("two-failures-consumer", targets=("copilot",))
@@ -1359,19 +1372,22 @@ def test_uninstall_reports_a_kept_hook_when_another_bundle_record_update_fails(
     elsewhere.write_bytes(hook.read_bytes())
     hook.unlink()
     hook.symlink_to(elsewhere)
+    before = tree_bytes(consumer)
 
     failed = _source_apm(
         world, consumer, "uninstall", "hookpkg", "team-hooks", expect=1, locked="team-hooks"
     )
 
+    # R126: a refused uninstall exits 1, names the blocker once, and leaves apm.yml,
+    # apm.lock.yaml and every deployed file byte-identical.
     text = " ".join(output(failed).split())
     assert "Traceback" not in failed.stderr, failed.stderr
-    assert "Hooks from local bundle 'hookpkg' could not all be removed" in text, text
-    assert f".github/hooks/{kept_name}" in text, text
-    assert "Removed hooks from local bundle 'team-hooks', but" in text, text
-    assert "run 'apm uninstall team-hooks' again" in text, text
+    refusal = f"Cannot remove hook file .github/hooks/{kept_name}: it is no longer a regular file"
+    assert text.count(refusal) == 1, text
+    assert "managed hook cleanup is incomplete" in text, text
+    assert "Removed hooks from local bundle" not in text, text
     assert hook.is_symlink() and elsewhere.is_file()
-    assert "hooks" in _pending_types(consumer)["team-hooks"]
+    assert tree_bytes(consumer) == before
 
 
 def test_uninstall_bundle_keeps_a_script_an_edited_hook_still_runs(
@@ -2115,3 +2131,321 @@ def test_audit_names_a_bundle_record_whose_hook_files_is_not_a_list(
     assert ".github/apm-hooks.json" in text, text
     assert "ownership record cannot be read" in text, text
     assert "no approval record" not in text, text
+
+
+def _edit_bundle_script(project: Path) -> tuple[Path, str]:
+    script = project / ".claude" / "hooks" / "hookpkg" / "hooks" / "scripts" / "x.sh"
+    script.write_bytes(script.read_bytes() + b"# edited\n")
+    return script, "Cannot remove hook file .claude/hooks/hookpkg/hooks/scripts/x.sh"
+
+
+def _edit_bundle_entry(project: Path) -> tuple[Path, str]:
+    settings = project / ".claude" / "settings.json"
+    data = json.loads(settings.read_text())
+    for entry in data["hooks"]["PreToolUse"]:
+        for hook in entry.get("hooks", []):
+            hook["command"] = f"{hook['command']} --edited"
+    settings.write_text(json.dumps(data, indent=2))
+    return settings, "Cannot remove a hook entry in .claude/settings.json that "
+
+
+@pytest.mark.parametrize("edit", [_edit_bundle_script, _edit_bundle_entry], ids=["script", "entry"])
+def test_uninstall_bundle_refuses_an_edited_hook_before_any_change(
+    tmp_path: Path, apm_binary_path: Path, edit
+) -> None:
+    """R94b (#5602): an edited bundle hook refuses the uninstall; restoring it lets a rerun finish."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    _producer, bundle, key = _packed_bundle(world, tmp_path)
+    consumer = _approved_consumer(world, "edited-consumer", key)
+    world.apm(consumer, "install", str(bundle))
+    pristine = tree_bytes(consumer)
+    path, line = edit(consumer)
+    edited = tree_bytes(consumer)
+
+    for preview in (("--dry-run",), ()):
+        refused = world.apm(consumer, "uninstall", str(bundle), *preview, expect=1)
+        text = output(refused)
+        assert line in text, text
+        assert "managed hook cleanup is incomplete" in text, text
+        assert "Removed hooks from local bundle" not in text, text
+        assert refused.stdout.isascii() and refused.stderr.isascii()
+        assert tree_bytes(consumer) == edited
+
+    rel = path.relative_to(consumer).as_posix()
+    path.write_bytes(pristine[rel])
+    text = output(world.apm(consumer, "uninstall", str(bundle)))
+    assert "Removed hooks from local bundle 'hookpkg'" in text, text
+    assert _bundle_hook_claims(world, consumer) == []
+    assert _hook_entries(consumer) == {}
+
+
+def test_reinstalling_a_bundle_rewrites_no_hook_config_or_receipt(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """I2 (G1 ax-7fdd852105, ax-b2b763c0ed): the same bundle install twice changes no bytes.
+
+    Retiring the bundle's entries under its current key, then merging them back,
+    rewrote .claude/settings.json twice, so its config-file receipt in APM_HOME
+    changed on every rerun. Entries under the current key are merged in place.
+    """
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    producer, bundle, key = _packed_bundle(world, tmp_path)
+    consumer = _approved_consumer(world, "rerun-consumer", key)
+    world.apm(consumer, "install", str(bundle))
+    receipts = world.isolated.config_root / "deployment-receipts"
+    project, recorded = tree_bytes(consumer), tree_bytes(receipts)
+    assert any("config-files" in path for path in recorded), sorted(recorded)
+
+    world.apm(consumer, "install", str(bundle))
+
+    assert tree_bytes(consumer) == project
+    assert tree_bytes(receipts) == recorded
+
+    # The skip is narrow: an entry under an earlier key is still retired on reinstall.
+    updated, new_key = _repack(world, producer, tmp_path, "1.0.1", "#!/bin/sh\necho v2\n")
+    _allow(consumer, key, new_key)
+    world.apm(consumer, "install", str(updated))
+    sidecar = (consumer / ".claude" / "apm-hooks.json").read_text(encoding="utf-8")
+    assert key not in sidecar and new_key in sidecar, sidecar
+    assert _hook_entries(consumer) == {"PreToolUse": ["Bash"]}
+    assert _run_hook(world, consumer, "Bash") == "v2\n"
+
+
+_SKILL = ".claude/skills/hs/SKILL.md"
+
+
+_NULL_HASH = "<present null>"
+
+
+def _set_bundle_hash(project: Path, path: str, digest: object) -> None:
+    """Rewrite *path*'s recorded hash in the lock: absent with None (older lock), else *digest*.
+
+    ``_NULL_HASH`` records the key with a YAML null value. A non-string value goes
+    only into the flat map: a ledger row holding one is an unreadable lock at read.
+    """
+    lock_path = project / "apm.lock.yaml"
+    lock = load_yaml(lock_path)
+    value = None if digest == _NULL_HASH else digest
+    for holder in (lock.get("local_deployed_file_hashes") or {},):
+        holder.pop(path, None)
+        if digest is not None:
+            holder[path] = value
+    for row in lock.get("deployments") or []:
+        if row.get("value") == path:
+            row.pop("content_hash", None)
+            if digest is not None and (value is None or isinstance(value, str)):
+                row["content_hash"] = value
+    dump_yaml(lock, lock_path)
+
+
+def test_bundle_reinstall_over_an_unrecorded_hash_is_no_integrity_refusal(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R140 (i): an ABSENT bundle hash (an older lock) is unprovable, never a corrupt lock.
+
+    The reinstall ships the same skill bytes, so the file is re-proved by the
+    bytes this install renders: one outcome, exit 0 with NO Kept line, and the
+    claim is kept with its hash recorded again. (An unprovable file the bundle
+    no longer ships is #5604's single Kept line.)
+    """
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    _producer, bundle, key = _packed_bundle(world, tmp_path)
+    consumer = _approved_consumer(world, "unrecorded-hash-consumer", key)
+    world.apm(consumer, "install", str(bundle))
+    _set_bundle_hash(consumer, _SKILL, None)
+
+    result = world.apm(consumer, "install", str(bundle))
+
+    text = output(result)
+    assert result.returncode == 0, text
+    assert "canonical sha256" not in text and "local_deployed_file_hashes" not in text, text
+    assert [line for line in text.splitlines() if "[!] Kept" in line] == [], text
+    assert (consumer / _SKILL).is_file()
+    lock = world.lock(consumer)
+    assert _SKILL in lock["local_deployed_files"]
+    assert re.fullmatch(r"sha256:[0-9a-f]{64}", lock["local_deployed_file_hashes"][_SKILL])
+
+
+def test_bundle_install_refuses_a_malformed_recorded_hash_before_any_change(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R140 (ii): a PRESENT non-canonical hash is a corrupt lock: exit 1, one named line, no change."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    _producer, bundle, key = _packed_bundle(world, tmp_path)
+    consumer = _approved_consumer(world, "malformed-hash-consumer", key)
+    world.apm(consumer, "install", str(bundle))
+    _set_bundle_hash(consumer, _SKILL, "sha256:not-a-digest")
+    before = tree_bytes(consumer)
+
+    result = world.apm(consumer, "install", str(bundle), expect=1)
+
+    text = output(result)
+    named = [line for line in text.splitlines() if f"local_deployed_file_hashes[{_SKILL}]" in line]
+    assert len(named) == 1, text
+    assert "Move apm.lock.yaml aside" in named[0], named
+    assert "Kept " not in text, text
+    assert tree_bytes(consumer) == before
+
+
+def test_bundle_reinstall_keeps_an_edited_file_whose_hash_is_absent(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R140 (i) data safety: an absent hash never licenses overwriting the user's edit.
+
+    The claim is unprovable, so the edited bytes are kept, the install exits 0,
+    ONE Kept line names it with a non-destructive remedy first, and the claim
+    stays recorded; a rerun keeps and names it again.
+    """
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    _producer, bundle, key = _packed_bundle(world, tmp_path)
+    consumer = _approved_consumer(world, "edited-unrecorded-consumer", key)
+    world.apm(consumer, "install", str(bundle))
+    skill = consumer / _SKILL
+    edited = skill.read_bytes() + b"\nMy own note.\n"
+    skill.write_bytes(edited)
+    _set_bundle_hash(consumer, _SKILL, None)
+
+    for _run in range(2):  # the I2 rerun names the kept file again (R134)
+        result = world.apm(consumer, "install", str(bundle))
+
+        text = output(result)
+        assert result.returncode == 0, text
+        assert "canonical sha256" not in text, text
+        kept = [line for line in text.splitlines() if f"[!] Kept {_SKILL}" in line]
+        assert len(kept) == 1, text
+        assert "Move it aside and reinstall the bundle" in kept[0], kept
+        assert "or rerun with --force" in kept[0], kept
+        assert skill.read_bytes() == edited, "the user's edit was overwritten"
+        assert _SKILL in world.lock(consumer)["local_deployed_files"]
+
+
+def test_bundle_uninstall_names_a_malformed_bundle_hash_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R140 (ii): bundle uninstall refuses with the same named line, before any change.
+
+    Scoped to the bundle-acting paths (R132r): v0.39.2 failed these too, only
+    after writing; plain readers keep their v0.39.2 exit.
+    """
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    _producer, bundle, key = _packed_bundle(world, tmp_path)
+    consumer = _approved_consumer(world, "audit-malformed-consumer", key)
+    world.apm(consumer, "install", str(bundle))
+    _set_bundle_hash(consumer, _SKILL, "sha256:not-a-digest")
+    before = tree_bytes(consumer)
+
+    result = world.apm(consumer, "uninstall", str(bundle), expect=1)
+
+    text = output(result)
+    named = [line for line in text.splitlines() if f"local_deployed_file_hashes[{_SKILL}]" in line]
+    assert len(named) == 1, text
+    assert "Move apm.lock.yaml aside" in named[0], named
+    assert "Traceback" not in text and "MalformedBundleHashError" not in text, text
+    assert tree_bytes(consumer) == before
+
+
+def test_bundle_reinstall_over_a_v0_39_2_lock_without_hash_keys(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R140 (i): a lock written as v0.39.2 could, with no bundle hash keys, takes path (i)."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    _producer, bundle, key = _packed_bundle(world, tmp_path)
+    consumer = _approved_consumer(world, "v0392-lock-consumer", key)
+    world.apm(consumer, "install", str(bundle))
+    lock_path = consumer / "apm.lock.yaml"
+    lock = load_yaml(lock_path)
+    claims = list(lock["local_deployed_files"])
+    lock.pop("local_deployed_file_hashes", None)
+    for row in lock.get("deployments") or []:
+        row.pop("content_hash", None)
+    lock["apm_version"] = "0.39.2"
+    dump_yaml(lock, lock_path)
+
+    result = world.apm(consumer, "install", str(bundle))
+
+    text = output(result)
+    assert "canonical sha256" not in text and "local_deployed_file_hashes" not in text, text
+    assert set(claims) <= set(world.lock(consumer)["local_deployed_files"])
+
+
+@pytest.mark.parametrize(
+    "command",
+    [("deps", "list"), ("deps", "tree"), ("outdated",)],
+    ids=["deps-list", "deps-tree", "outdated"],
+)
+def test_plain_readers_read_a_malformed_bundle_hash_as_shipped(
+    tmp_path: Path, apm_binary_path: Path, command: tuple[str, ...]
+) -> None:
+    """R132r port trap: plain readers keep their v0.39.2 exit 0 and output (R140 is bundle-only).
+
+    `apm list` is not a case here: it reads the lock only to observe, and its
+    unreadable-lock and drift handling are covered by the HC-LIST witnesses.
+    """
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    _producer, bundle, key = _packed_bundle(world, tmp_path)
+    consumer = _approved_consumer(world, "plain-reader-consumer", key)
+    world.apm(consumer, "install", str(bundle))
+    # One locked dependency beside the bundle: the readers print lock-derived rows,
+    # so a lock refusal or a silent fallback would change their output.
+    dep = world.isolated.work_root / "plainpkg"
+    write(dep / "apm.yml", "name: plainpkg\nversion: 1.0.0\ndescription: p\nlicense: MIT\n")
+    write(
+        dep / ".apm" / "instructions" / "plain.instructions.md", "---\napplyTo: '**'\n---\nPlain.\n"
+    )
+    world.apm(consumer, "install", str(dep))
+    shipped = world.apm(consumer, *command)
+    assert command == ("outdated",) or "plainpkg" in shipped.stdout, shipped.stdout
+    _set_bundle_hash(consumer, _SKILL, "sha256:not-a-digest")
+    before = tree_bytes(consumer)
+
+    result = world.apm(consumer, *command)
+
+    assert result.stdout == shipped.stdout, output(result)
+    assert "local_deployed_file_hashes" not in output(result), output(result)
+    assert tree_bytes(consumer) == before
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    [_NULL_HASH, 12345, "sha256:" + "G" * 64, "sha256:not-a-digest"],
+    ids=["null", "int", "bad-hex", "not-a-digest"],
+)
+def test_audit_ci_reports_a_malformed_bundle_hash_as_a_failed_check(
+    tmp_path: Path, apm_binary_path: Path, malformed: object
+) -> None:
+    """R140 (ii): `apm audit --ci` fails as at v0.39.2, now with the named line in its report.
+
+    Every present non-canonical form (null, another type, bad hex) is malformed (#5602 review).
+    """
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    _producer, bundle, key = _packed_bundle(world, tmp_path)
+    consumer = _approved_consumer(world, "audit-ci-malformed-consumer", key)
+    world.apm(consumer, "install", str(bundle))
+    _set_bundle_hash(consumer, _SKILL, malformed)
+    before = tree_bytes(consumer)
+
+    narrow = world.env
+    world.env = {**narrow, "COLUMNS": "400"}
+    try:
+        result = world.apm(consumer, "audit", "--ci", "--no-policy", expect=1)
+    finally:
+        world.env = narrow
+
+    text = output(result)
+    assert "Traceback" not in text, text
+    assert not [line for line in text.splitlines() if line.lstrip().startswith("Error:")], text
+    named = f"local_deployed_file_hashes[{_SKILL}]"
+    assert " ".join(text.split()).count(named) == 1, text
+
+    # The report renders: a failed lockfile-exists row, not an uncaught drift error,
+    # and only that row names the key, once, with its remedy.
+    report = world.apm(consumer, "audit", "--ci", "--no-policy", "-f", "json", expect=1)
+    checks = json.loads(report.stdout)["checks"]
+    key = f"local_deployed_file_hashes[{_SKILL}]"
+    naming = [check for check in checks if key in (check.get("message") or "")]
+    assert [check["name"] for check in naming] == ["lockfile-exists"], checks
+    assert naming[0]["passed"] is False, naming
+    assert naming[0]["message"].count(key) == 1, naming
+    assert "Move apm.lock.yaml aside" in naming[0]["message"], naming
+    assert "Error:" not in report.stderr, report.stderr
+    assert tree_bytes(consumer) == before

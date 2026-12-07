@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 from dataclasses import dataclass
 from pathlib import Path
@@ -218,9 +219,49 @@ def test_installed_direct_global_mcp_bootstrap_retarget_and_prune(
     assert _workspace(scenario) == before
 
 
+def _link_config(config: Path, *, directory: bool) -> tuple[Path, Path]:
+    """Move the config (or its directory) aside and link it back; return (link, real config)."""
+    if directory:
+        parent = config.parent
+        destination = parent.with_name(parent.name + "-personal")
+        parent.rename(destination)
+        parent.symlink_to(destination, target_is_directory=True)
+        return parent, destination / config.name
+    observed = config.with_name("personal.json")
+    config.rename(observed)
+    config.symlink_to(observed)
+    return config, observed
+
+
+@pytest.mark.parametrize("target", list(_TARGETS))
+@pytest.mark.parametrize("kind", ["file", "directory"])
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_installed_global_mcp_writes_through_a_link_the_user_owns(
+    tmp_path: Path, apm_binary_path: Path, target: str, kind: str
+) -> None:
+    """R104b (#5578): at -g a config the user links to their own file is updated in
+    place; the link stays a link and the server lands in the real file."""
+    scenario = _scenario(tmp_path, apm_binary_path)
+    _seed(scenario, target, {})
+    _write_root(scenario, [_server("probe")])
+    command = ("install", "-g", "--target", target, "--no-policy")
+    assert scenario.run(*command).returncode == 0
+    config = scenario.config(target)
+    link, observed = _link_config(config, directory=kind == "directory")
+    pointer = os.readlink(link)
+    _write_root(scenario, [_server("probe"), _server("second")])
+
+    result = scenario.run(*command)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert link.is_symlink() and os.readlink(link) == pointer
+    assert "second" in observed.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("target", list(_TARGETS))
 @pytest.mark.parametrize(
-    "unsafe", ["jsonc", "file-symlink", "directory-symlink", "unreadable", "invalid-map"]
+    "unsafe",
+    ["jsonc", "file-symlink-foreign", "directory-symlink-foreign", "unreadable", "invalid-map"],
 )
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symlink and permission refusal contract")
 def test_installed_global_mcp_refusal_preserves_owned_state(
@@ -242,16 +283,13 @@ def test_installed_global_mcp_refusal_preserves_owned_state(
         config.write_bytes(b"// personal comment\n" + original)
     elif unsafe == "invalid-map":
         config.write_text(json.dumps({_TARGETS[target][1]: ["personal"]}), encoding="utf-8")
-    elif unsafe == "file-symlink":
-        observed = config.with_name("personal.json")
-        config.rename(observed)
-        config.symlink_to(observed)
-    elif unsafe == "directory-symlink":
-        parent = config.parent
-        destination = parent.with_name(parent.name + "-personal")
-        parent.rename(destination)
-        parent.symlink_to(destination, target_is_directory=True)
-        observed = destination / config.name
+    elif unsafe.endswith("-symlink-foreign"):
+        # R104b (#5578): -g writes through a link only when the user owns it end to
+        # end; a link another user owns (the test seam) keeps the refusal.
+        link, observed = _link_config(config, directory=unsafe.startswith("directory"))
+        scenario.env["APM_TEST_FOREIGN_OWNED"] = os.pathsep.join(
+            str(path) for path in (link, observed.parent if link != config else observed)
+        )
     before = observed.read_bytes()
     if unsafe == "unreadable":
         config.chmod(0)
@@ -474,3 +512,234 @@ def test_direct_retarget_cleanup_write_failure_can_be_repaired(
     assert scenario.run("install", "-g", "--target", other, "--no-policy").returncode == 0
     for runtime in _TARGETS:
         assert _servers(scenario, runtime) == {"foreign": foreign}
+
+
+def _foreign_config_link(
+    scenario: _Scenario, parent: str = ".config"
+) -> tuple[Path, Path, dict[str, bytes]]:
+    """~/<parent> as a link to a directory another user owns (the test seam); return its state."""
+    config = scenario.isolated.home / parent
+    destination = scenario.isolated.work_root / f"someone-elses{parent}"
+    if config.exists():
+        config.rename(destination)
+    else:
+        destination.mkdir()
+    (destination / "git").mkdir(exist_ok=True)
+    (destination / "git" / "config").write_text("[user]\n\tname = other\n", encoding="utf-8")
+    config.symlink_to(destination, target_is_directory=True)
+    scenario.env["APM_TEST_FOREIGN_OWNED"] = os.pathsep.join(
+        dict.fromkeys(str(p) for p in (config, destination, destination.resolve()))
+    )
+    return config, destination, _tree_state(destination)
+
+
+def _tree_state(root: Path) -> dict[str, bytes]:
+    """Every entry under *root*: files by bytes, directories as present."""
+    return {
+        path.relative_to(root).as_posix(): (path.read_bytes() if path.is_file() else b"<dir>")
+        for path in sorted(root.rglob("*"))
+    }
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_install_g_refuses_an_opencode_root_behind_a_foreign_config_link(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """AUD G1 (#5578): ~/.config is a link another user owns and ~/.config/opencode is
+    missing. install -g --target opencode fails before creating anything there: exit 1,
+    the link named once, the foreign directory byte- and entry-unchanged."""
+    scenario = _scenario(tmp_path, apm_binary_path)
+    _write_root(scenario, [_server("probe")])
+    link, destination, before = _foreign_config_link(scenario)
+
+    result = scenario.run("install", "-g", "--target", "opencode", "--no-policy")
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
+    refusals = output.count("Refusing to write through the link") + output.count(
+        "opencode.json: APM does not write MCP config through symlinks"
+    )
+    assert refusals == 1, output
+    assert link.is_symlink() and os.readlink(link) == str(destination)
+    assert _tree_state(destination) == before, output
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_compile_g_refuses_an_opencode_root_behind_a_foreign_config_link(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """AUD G2 (#5578): compile -g writes ~/.config/opencode/AGENTS.md. Once ~/.config is a
+    link another user owns, compile -g fails before creating the output directory or
+    file there: exit 1, the link named once, the foreign directory unchanged."""
+    from tests.utils.local_package import LocalPackageFactory
+
+    scenario = _scenario(tmp_path, apm_binary_path)
+    factory = LocalPackageFactory(scenario.isolated.package_root)
+    package = factory.create("oc-rules", targets=("opencode",))
+    factory.add_instruction(package, "style", "---\ndescription: Style\n---\n# Style\nOC-STYLE\n")
+    installed = scenario.run(
+        "install", "-g", str(package.root), "--target", "opencode", "--no-policy"
+    )
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    opencode = scenario.isolated.home / ".config" / "opencode"
+    if opencode.exists():
+        for path in sorted(opencode.rglob("AGENTS.md")):
+            path.unlink()
+    link, destination, before = _foreign_config_link(scenario)
+
+    result = scenario.run("compile", "-g")
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
+    assert output.count("Refusing to write through the link") == 1, output
+    assert link.is_symlink() and os.readlink(link) == str(destination)
+    assert _tree_state(destination) == before, output
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+@pytest.mark.parametrize(
+    ("target", "parent"),
+    [("opencode", ".config"), ("antigravity", ".gemini"), ("windsurf", ".codeium")],
+)
+def test_install_g_refuses_a_nested_root_behind_a_foreign_parent_link(
+    tmp_path: Path, apm_binary_path: Path, target: str, parent: str
+) -> None:
+    """R104b (#5578): a nested -g root (~/.config/opencode, ~/.gemini/config,
+    ~/.codeium/windsurf) is missing and its PARENT is a link another user owns. With no
+    MCP in play, so no MCP refusal masks it, installing a skill fails before any byte:
+    exit 1, the link named once, the foreign directory byte- and entry-unchanged."""
+    scenario = _scenario(tmp_path, apm_binary_path)
+    _write_root(scenario, [])
+    factory = LocalPackageFactory(scenario.isolated.package_root)
+    package = factory.create(f"{target}-skill", targets=(target,))
+    factory.add_skill(package, "demo", "---\nname: demo\ndescription: Demo\n---\n# Demo\n")
+    link, destination, before = _foreign_config_link(scenario, parent)
+
+    result = scenario.run("install", "-g", str(package.root), "--target", target, "--no-policy")
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert _tree_state(destination) == before, output  # nothing written behind the link
+    assert result.returncode == 1, output
+    refusals = output.count("Refusing to write through the link") + output.count(
+        f"symlinked path component: {parent}."
+    )
+    assert refusals == 1, output
+    assert link.is_symlink() and os.readlink(link) == str(destination)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_uninstall_g_names_a_foreign_parent_link_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5598 (RT-HK): a skill installed under ~/.config/opencode, then ~/.config becomes a
+    link another user owns. uninstall -g fails before any change and names the link once
+    with the link remedy, never as an unmanaged lockfile path (I9)."""
+    scenario = _scenario(tmp_path, apm_binary_path)
+    _write_root(scenario, [])
+    factory = LocalPackageFactory(scenario.isolated.package_root)
+    package = factory.create("opencode-skill", targets=("opencode",))
+    factory.add_skill(package, "demo", "---\nname: demo\ndescription: Demo\n---\n# Demo\n")
+    installed = scenario.run(
+        "install", "-g", str(package.root), "--target", "opencode", "--no-policy"
+    )
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    link, destination, before = _foreign_config_link(scenario)
+    manifest = (scenario.isolated.config_root / "apm.yml").read_bytes()
+
+    result = scenario.run("uninstall", "-g", str(package.root))
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert _tree_state(destination) == before, output
+    assert (scenario.isolated.config_root / "apm.yml").read_bytes() == manifest, output
+    assert result.returncode == 1, output
+    assert "records paths APM does not manage" not in output, output
+    refusals = output.count("Refusing to write through the link") + output.count(
+        "symlinked path component: .config."
+    )
+    assert refusals == 1, output
+    assert link.is_symlink() and os.readlink(link) == str(destination)
+
+
+# The parent link and the file APM writes below it, per nested -g root.
+_NESTED_SKILL_DIRS = {
+    "opencode": (".config", ".config/opencode/skills/demo/SKILL.md"),
+    "antigravity": (".gemini", ".gemini/config/skills/demo/SKILL.md"),
+    "windsurf": (".codeium", ".codeium/windsurf/workflows/demo.md"),
+}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+@pytest.mark.parametrize("target", sorted(_NESTED_SKILL_DIRS))
+def test_install_and_uninstall_g_write_through_a_parent_link_the_user_owns(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """R193 (#5578): a dotfiles-managed parent of a nested -g root (~/.config,
+    ~/.gemini, ~/.codeium) is a link the user owns. install -g delivers the skill once
+    into the link's target and keeps the link; uninstall -g removes only APM's skill
+    and leaves the user's own file. No raw containment error is shown."""
+    parent, written_rel = _NESTED_SKILL_DIRS[target]
+    scenario = _scenario(tmp_path, apm_binary_path)
+    _write_root(scenario, [])
+    factory = LocalPackageFactory(scenario.isolated.package_root)
+    package = factory.create(f"{target}-skill", targets=(target,))
+    factory.add_skill(package, "demo", "---\nname: demo\ndescription: Demo\n---\n# Demo\n")
+    factory.add_command(package, "demo", "---\ndescription: Demo\n---\nRun the demo.\n")
+    home = scenario.isolated.home
+    destination = scenario.isolated.work_root / f"dotfiles{parent}"
+    (destination / "mine").mkdir(parents=True)
+    (destination / "mine" / "keep.txt").write_text("mine\n", encoding="utf-8")
+    link = home / parent
+    if link.exists():
+        shutil.rmtree(link)
+    link.symlink_to(destination, target_is_directory=True)
+    written = destination / Path(written_rel).relative_to(parent)
+
+    installed = scenario.run("install", "-g", str(package.root), "--target", target, "--no-policy")
+
+    output = " ".join((installed.stdout + installed.stderr).split())
+    assert installed.returncode == 0, output
+    assert "Cannot verify containment" not in output, output
+    assert "symlinked path component" not in output, output
+    assert link.is_symlink() and os.readlink(link) == str(destination)
+    assert written.is_file(), output  # delivered into the link's target
+
+    removed = scenario.run("uninstall", "-g", str(package.root))
+
+    output = " ".join((removed.stdout + removed.stderr).split())
+    assert removed.returncode == 0, output
+    assert not written.exists(), output
+    assert (destination / "mine" / "keep.txt").read_text(encoding="utf-8") == "mine\n"
+    assert link.is_symlink() and os.readlink(link) == str(destination)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_compile_g_writes_through_a_config_link_the_user_owns(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """R193 (#5578): with ~/.config a link the user owns, compile -g writes
+    ~/.config/opencode/AGENTS.md into the link's target, once, and keeps the link."""
+    scenario = _scenario(tmp_path, apm_binary_path)
+    _write_root(scenario, [])
+    home = scenario.isolated.home
+    destination = scenario.isolated.work_root / "dotfiles.config"
+    destination.mkdir()
+    link = home / ".config"
+    if link.exists():
+        shutil.rmtree(link)
+    link.symlink_to(destination, target_is_directory=True)
+    factory = LocalPackageFactory(scenario.isolated.package_root)
+    package = factory.create("oc-rules", targets=("opencode",))
+    factory.add_instruction(package, "style", "---\ndescription: Style\n---\n# Style\nOC-STYLE\n")
+    installed = scenario.run(
+        "install", "-g", str(package.root), "--target", "opencode", "--no-policy"
+    )
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+
+    result = scenario.run("compile", "-g")
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, output
+    agents = destination / "opencode" / "AGENTS.md"
+    assert agents.is_file(), output
+    assert agents.read_text(encoding="utf-8").count("OC-STYLE") == 1, output
+    assert link.is_symlink() and os.readlink(link) == str(destination)

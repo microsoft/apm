@@ -154,6 +154,8 @@ class PromptIntegrator(BaseIntegrator):
         diagnostics=None,
         scope=None,
         source_plan=None,
+        skill_pairing=None,
+        skill_targets=None,
     ) -> IntegrationResult:
         """Integrate prompts for a single *target*."""
         mapping = target.primitives.get("prompts")
@@ -197,6 +199,8 @@ class PromptIntegrator(BaseIntegrator):
             diagnostics=diagnostics,
             target=target,
             source_plan=source_plan,
+            skill_pairing=skill_pairing,
+            skill_targets=skill_targets,
         )
 
     def sync_for_target(
@@ -300,6 +304,8 @@ class PromptIntegrator(BaseIntegrator):
         logger=None,
         target: TargetProfile | None = None,
         source_plan=None,
+        skill_pairing=None,
+        skill_targets=None,
     ) -> IntegrationResult:
         """Integrate all prompts from a package into the target prompts directory.
 
@@ -317,8 +323,6 @@ class PromptIntegrator(BaseIntegrator):
         Returns:
             IntegrationResult: Results of the integration operation
         """
-        self.init_link_resolver(package_info, project_root)
-
         if target is None:
             from apm_cli.integration.targets import KNOWN_TARGETS
 
@@ -337,6 +341,10 @@ class PromptIntegrator(BaseIntegrator):
                 files_skipped=0,
                 target_paths=[],
             )
+        # Only a primitive with files to deploy renders links (#5838).
+        self.init_target_link_resolver(
+            package_info, project_root, target, source_plan, skill_pairing, skill_targets
+        )
 
         effective_root = mapping.deploy_root or target.root_dir
         prompts_dir = self._prompts_dir(target, mapping, project_root)

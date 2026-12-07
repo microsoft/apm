@@ -271,9 +271,20 @@ def journey_lanes(index_path: Path = JOURNEY_INDEX_PATH) -> dict[str, str]:
     return {journey["id"]: JOURNEY_LANES[journey["persona"]] for journey in index["journeys"]}
 
 
+def harness_obligations() -> dict[str, tuple[str, str]]:
+    """One ``<promise>|<target>|<scope>`` id (promise ids start with ``HC-``) per APPLIES cell of the harness contract.
+
+    Generated from registry data alone (``tests/lifecycle/harness_contract.py``):
+    a target added to ``KNOWN_TARGETS`` adds its cells, a removed one drops them.
+    """
+    from tests.lifecycle import harness_contract
+
+    return harness_contract.harness_obligations()
+
+
 def generated_obligations() -> dict[str, tuple[str, str]]:
     """Every generated obligation id -> (required strength, owning lane)."""
-    rows: dict[str, tuple[str, str]] = {}
+    rows: dict[str, tuple[str, str]] = dict(harness_obligations())
     for space, ids in security_obligations().items():
         for key, strength in ids.items():
             rows[key] = (strength, SPACE_LANES[space])

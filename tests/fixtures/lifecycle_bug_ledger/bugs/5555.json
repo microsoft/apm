@@ -1,0 +1,18 @@
+{
+  "issue": 5555,
+  "fixed_in": "Unreleased",
+  "summary": "apm install <pkg> configured every MCP server the root manifest declared but had not locked, although the named package declared none; a named install now configures only the servers the named packages contribute and keeps recorded root servers as recorded.",
+  "failure_modes": [
+    "routing"
+  ],
+  "properties": [
+    "routing.authorized_targets_only",
+    "filesystem.open_world_observation"
+  ],
+  "regression_tests": [
+    "tests/integration/test_mcp_dependency_targets_lifecycle.py::test_a_named_install_configures_only_the_named_package_servers",
+    "tests/integration/test_mcp_dependency_targets_lifecycle.py::test_a_named_install_judges_only_the_named_servers_against_org_policy",
+    "tests/integration/test_mcp_dependency_targets_lifecycle.py::test_a_named_install_is_refused_naming_an_unnamed_dependency_with_a_denied_server",
+    "tests/integration/test_mcp_dependency_targets_lifecycle.py::test_a_root_redeclaration_of_a_parked_depth_two_server_blocks_a_named_install"
+  ]
+}

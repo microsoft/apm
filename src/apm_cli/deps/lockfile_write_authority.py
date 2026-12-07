@@ -52,6 +52,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import ParamSpec, TypeVar
 
+from .lockfile_read_memo import forget_lockfile_read
+
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
@@ -317,8 +319,10 @@ def stage_lockfile(path: Path, serialized: str | StagedDocument) -> bool:
 
 
 def _disk_text(path: Path) -> str | None:
+    from .lockfile_regular import read_lockfile_text
+
     try:
-        return path.read_text(encoding="utf-8")
+        return read_lockfile_text(path)
     except FileNotFoundError:
         return None
 
@@ -369,6 +373,12 @@ def stage_document(path: Path, document: dict) -> bool:
     return stage_lockfile(path, StagedDocument(document, render_staged_document))
 
 
+def staged_entry(path: Path) -> object | None:
+    """The entry this command staged (or removed) for *path*, by identity; else ``None``."""
+    scope = _scope()
+    return None if scope is None else scope.pending.get(_key(path))
+
+
 def has_staged_lockfile(path: Path) -> bool | None:
     """``True``/``False`` when this command staged or removed *path*; else ``None``."""
     scope = _scope()
@@ -394,6 +404,7 @@ def remove_lockfile(path: Path) -> None:
         scope.pending.pop(key, None)
         scope.pending[key] = _REMOVED
     path.unlink(missing_ok=True)
+    forget_lockfile_read(path)
 
 
 def restore_lockfile_bytes(path: Path, data: bytes) -> None:
@@ -404,6 +415,7 @@ def restore_lockfile_bytes(path: Path, data: bytes) -> None:
     if scope is not None:
         scope.pending.pop(_key(path), None)
     atomic_write_text(path, data.decode("utf-8"), normalize_line_endings=False)
+    forget_lockfile_read(path)
 
 
 @contextmanager
@@ -555,6 +567,7 @@ def _commit(scope: _WriteScope) -> None:
             except OSError as exc:
                 raise LockfileCommitError(f"Could not generate {key.name}: {exc}") from exc
         del scope.pending[key]
+        forget_lockfile_read(key)
     # The lockfile is on disk: a later failing action must not undo the deploys it records.
     scope.if_uncommitted.clear()
     actions, scope.after_commit = scope.after_commit, []

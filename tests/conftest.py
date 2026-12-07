@@ -43,6 +43,15 @@ def valid_hook_package(tmp_path: Path) -> Path:
 
 
 _TMP_HOME = Path(tempfile.mkdtemp(prefix="apm-test-home-"))
+# Taken before HOME is repointed below: the real home the session must not change (#5594).
+from tests.utils.real_home_guard import RealHomeGuard, real_home, real_root_env  # noqa: E402
+from tests.utils.source_tree_guard import require_local_apm_cli  # noqa: E402
+
+# Before any conftest or test module imports apm_cli: refuse another checkout's (#5808).
+require_local_apm_cli(Path(__file__).resolve().parent.parent)
+
+_REAL_HOME = real_home()
+_REAL_ROOT_ENV = real_root_env()
 
 
 def _ensure_home_env(home: Path) -> None:
@@ -58,13 +67,38 @@ def _ensure_home_env(home: Path) -> None:
 
 _ensure_home_env(_TMP_HOME)
 # User-scope harness roots honor these variables; keep a developer's value
-# from redirecting tests that expect the default roots.
-for _user_root_variable in ("CODEX_HOME", "COPILOT_HOME", "CLAUDE_CONFIG_DIR", "HERMES_HOME"):
+# from redirecting tests that expect the default roots, or from pointing a
+# user-scope cell at a real harness directory. This module must not import
+# apm_cli, so the names are listed here; a quality test holds the list equal
+# to the registry (apm_cli.integration.targets.USER_ROOT_VARIABLES).
+SCRUBBED_USER_ROOT_VARIABLES = (
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "COPILOT_HOME",
+    "HERMES_HOME",
+    "PI_CODING_AGENT_DIR",
+)
+for _user_root_variable in SCRUBBED_USER_ROOT_VARIABLES:
     os.environ.pop(_user_root_variable, None)
+# Adapters that root outside HOME (IntelliJ: %LOCALAPPDATA% on Windows,
+# $XDG_CONFIG_HOME elsewhere) must land in the temporary home too, or a test
+# that only isolates one platform's variable writes the real one (#5594).
+for _xdg_variable in ("XDG_CONFIG_HOME", "XDG_DATA_HOME"):
+    os.environ.pop(_xdg_variable, None)
+if os.name == "nt":
+    os.environ["LOCALAPPDATA"] = str(_TMP_HOME / "AppData" / "Local")
+    os.environ["APPDATA"] = str(_TMP_HOME / "AppData" / "Roaming")
 # A developer's APM_HOME must not redirect user-scope metadata during tests.
 os.environ.pop("APM_HOME", None)
 # A runner's CI makes `apm install` frozen (req-lk-018); tests that need it set it.
 os.environ.pop("CI", None)
+
+# Git must not reach the host's credential helpers (osxkeychain on macOS):
+# a blocked helper stalls each `git credential fill` until its timeout and
+# outlives the killed git (#5474). See tests/utils/credential_helpers.py.
+from tests.utils import credential_helpers as _credential_helpers  # noqa: E402
+
+_credential_helpers.isolate_git_credential_helpers(Path(tempfile.mkdtemp(prefix="apm-test-git-")))
 
 
 def _hermetic_home(_cls=Path) -> Path:
@@ -495,7 +529,37 @@ def pytest_testnodedown(node, error) -> None:
     node.config._apm_worker_mock_globals = collected
 
 
+_MUTMUT_SOURCE_PATHS = pytest.StashKey[list]()
+
+
+def _pin_mutmut_source_paths(config: pytest.Config) -> None:
+    """Make mutmut's source_paths absolute for this in-process pytest run (#5782).
+
+    mutmut 3.6 resolves its relative ``source_paths`` against the working
+    directory on every trampoline hit, so a test that changes directory and
+    reaches mutated code fails with ENOENT. mutmut runs pytest in-process, so
+    :func:`pytest_unconfigure` restores the original paths afterwards.
+    """
+    if "MUTANT_UNDER_TEST" not in os.environ:
+        return
+    from mutmut.configuration import Config
+
+    mutmut_config = Config.get()
+    config.stash[_MUTMUT_SOURCE_PATHS] = mutmut_config.source_paths
+    mutmut_config.source_paths = [Path(path).resolve() for path in mutmut_config.source_paths]
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    """Restore the mutmut source paths :func:`_pin_mutmut_source_paths` replaced."""
+    saved = config.stash.get(_MUTMUT_SOURCE_PATHS, None)
+    if saved is not None:
+        from mutmut.configuration import Config
+
+        Config.get().source_paths = saved
+
+
 _KNOWN_CELLS_PLUGIN = "apm-known-cells"
+_REAL_HOME_GUARD_PLUGIN = "apm-real-home-guard"
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -504,3 +568,9 @@ def pytest_configure(config: pytest.Config) -> None:
 
     if not config.pluginmanager.has_plugin(_KNOWN_CELLS_PLUGIN):
         config.pluginmanager.register(known, _KNOWN_CELLS_PLUGIN)
+    if not config.pluginmanager.has_plugin(_REAL_HOME_GUARD_PLUGIN):
+        config.pluginmanager.register(
+            RealHomeGuard(_REAL_HOME, root_env=_REAL_ROOT_ENV), _REAL_HOME_GUARD_PLUGIN
+        )
+    _credential_helpers.register(config)
+    _pin_mutmut_source_paths(config)

@@ -70,7 +70,8 @@ already trusts the layout.
 
 Remote-cloned packages may declare a relative `path:` only when it resolves
 inside the same authenticated remote repo root. APM expands that path to the
-parent's remote host/repo/ref and fetches the sibling from the same origin.
+parent's remote host/repo and fetches the sibling from the same origin at the
+commit the parent resolved at; the lockfile pins it to that commit.
 Absolute paths, paths that escape the repo root, and cross-repo local paths
 are rejected.
 
@@ -245,7 +246,7 @@ and records each copy under `carried_licenses` in `apm.lock.yaml`. Whole-repo
 skills below the root get the root licence the same way. Uninstall removes the
 copies; `apm audit` flags missing or edited ones.
 
-Git [skill collections](../../../../../docs/src/content/docs/reference/package-types.md)
+Git [skill collections](https://microsoft.github.io/apm/reference/package-types/)
 with `skills/<name>/SKILL.md` support `skills: [name]` without root `apm.yml` or `SKILL.md`.
 
 `skills: ["*"]` installs every skill the package ships, including skills added
@@ -288,7 +289,12 @@ and `alias`.
 | `targets` | OPTIONAL | Consumer-side harness subset for that dependency's target-scoped primitives. Non-empty list of target names. |
 
 Local-path deps inside another local package resolve relative to that
-package's directory, not the project root.
+package's directory, not the project root. The lockfile records such a
+package relative to the project root (`../` for a monorepo sibling in the same
+Git repository, or, outside any repository, for a sibling sharing a parent
+directory other than `/`, a drive root, or your home directory or its parents),
+so clones at different paths write the same lockfile. Anything else records an
+absolute path.
 
 Local strings and `path:` objects can select one `.agent.md`, `.instructions.md`,
 or `.prompt.md` file as well as a directory package. The selected file goes
@@ -399,9 +405,12 @@ registry dependency.
 Unknown keys in a marketplace entry are rejected.
 A committed install records each plugin version's catalog ref under
 `APM_HOME` (`cache/marketplace/version-pins.json`, keyed by the resolved
-version). If the catalog later points that version at another ref, install
-refuses (exit 1) and names both refs; `apm update`
-accepts the new ref. A raw
+version). If the catalog later points that version at another commit, install
+refuses (exit 1) and names both refs; `apm update`, or
+`apm install <package> --accept-ref-change` for a plugin a new package brings,
+accepts the new ref. A catalog SHA that the pinned tag peels to is the same
+commit: it is accepted and the pin moves to the SHA; if the commit cannot be
+read, install still refuses. A raw
 ref override (`version: main`) never checks or records a pin, and a failed or
 `--dry-run` install records nothing. Pins are scoped to the catalog (origin
 and path), not the marketplace name: re-adding a name for another catalog
@@ -487,7 +496,7 @@ marketplace dependencies when downloaded source has no package manifest. Keep
 the consumer declaration in the object form above; catalog server fields do not
 belong in `dependencies.apm`. APM ignores unrelated catalog dependency fields
 and rejects the package if any declared server is invalid. See
-[Catalog-only marketplace packages](../../../../../docs/src/content/docs/reference/package-types.md#catalog-only-marketplace-package).
+[Catalog-only marketplace packages](https://microsoft.github.io/apm/reference/package-types/#catalog-only-marketplace-package).
 
 If the marketplace plugin entry declares `registry`, APM creates a
 registry-sourced dependency instead of Git coordinates. Enable registry support
@@ -507,7 +516,7 @@ registry intent fails closed and never falls back to Git.
 ## Registry-sourced APM dependencies (experimental)
 
 Behind `apm experimental enable registries`. Registry deps resolve over the
-REST [Registry HTTP API](../../../../../docs/src/content/docs/reference/registry-http-api.md)
+REST [Registry HTTP API](https://microsoft.github.io/apm/reference/registry-http-api/)
 alongside the Git resolver -- declare registries in `apm.yml` (or in
 `~/.apm/config.json`) and reference them from `dependencies.apm`. See
 `authentication.md` (Registry tokens) for the required user-owned URL
@@ -672,7 +681,7 @@ dependency's target-scoped primitives. They compose via intersection. See
 
 - Type: list of target keys. Stable targets are `copilot`, `claude`, `grok-build`,
   `cursor`, `codex`, `gemini`, `antigravity`, `windsurf`, `kiro`,
-  `opencode`, `agent-skills`, `hermes`, and `grok-bot`. Experimental targets are `openclaw`,
+  `opencode`, `pi`, `agent-skills`, `hermes`, and `grok-bot`. Experimental targets are `openclaw`,
   `copilot-cowork`, `copilot-app`, and `grok-cloud`. `vscode` is a
   deprecated alias of `copilot` (recorded as `copilot` in the lockfile; the
   consumer manifest warns); use `copilot`.
@@ -717,7 +726,7 @@ use different `alias:` values, the shallowest declaration wins with a warning.
 
 ## MCP dependency formats
 
-See also: [MCP Servers guide](../../../../../docs/src/content/docs/consumer/install-mcp-servers.md) for the CLI-first `apm install --mcp` workflow.
+See also: [MCP Servers guide](https://microsoft.github.io/apm/consumer/install-mcp-servers/) for the CLI-first `apm install --mcp` workflow.
 
 ```yaml
 dependencies:
@@ -741,26 +750,29 @@ dependencies:
         #                            JetBrains: rewritten to ${env:VAR}
         #                            and resolved at runtime.
         #                            Kiro: preserved as ${VAR} and resolved at runtime.
+        #                            Pi: env values are written as ${VAR} placeholders;
+        #                            define them in your environment.
         #                            Cursor: translated to ${env:VAR} and resolved at runtime.
         #                            OpenCode: translated to {env:VAR}; export variables at runtime.
         #                            Claude Code project .mcp.json: kept as ${VAR}
         #                            (${VAR:-default} too) in command, args, env,
         #                            url and headers; Claude Code expands them.
         #                            Reinstall replaces values APM wrote earlier.
-        #                            Claude user scope (-g)/Windsurf/Gemini:
+        #                            Gemini: kept as ${VAR}; Gemini expands it.
+        #                            Claude user scope (-g)/Windsurf:
         #                            resolved at install time.
-        #                            Codex project scope: a stdio env value that is
-        #                            exactly KEY: ${KEY} or KEY: ${env:KEY} becomes
-        #                            env_vars = ["KEY"], read from the environment
-        #                            that launches Codex and never written. Other
-        #                            references are still resolved at install time
-        #                            and written, with a names-only warning.
+        #                            Codex (project and -g): a stdio env value that
+        #                            is exactly KEY: ${KEY} (or ${env:KEY}, <KEY>)
+        #                            becomes env_vars = ["KEY"], read from the
+        #                            environment that launches Codex and never
+        #                            written. Any other env reference cannot be
+        #                            forwarded: the server is skipped for Codex
+        #                            with a warning naming the keys.
         #                            Reinstall replaces an APM-written value only for
         #                            an unchanged managed entry; otherwise it keeps
         #                            the entry, exits 1, and asks you to reconcile
         #                            by hand and rotate any committed credential.
-        #                            Codex user scope (-g): env resolved at install
-        #                            time as before; a remote
+        #                            Codex remote
         #                            server's headers are written as
         #                            bearer_token_env_var / env_http_headers and
         #                            resolved by Codex at server-start.
@@ -772,6 +784,8 @@ dependencies:
         #                            Review/back up manual edits to that entry first.
         #   ${input:<id>}         -> not supported by any target; use ${VAR}
         #   <VAR>                 -> deprecated; auto-translated, emits a warning
+        # A server a DEPENDENCY declares with a value starting with "!" is not
+        # configured on any harness (some run it as a command).
         # Registry-declared optional env/input fields are omitted when unset;
         # see manifest-schema section 4.2.4 for reinstall preservation semantics.
         Authorization: "Bearer ${MY_TOKEN}"
@@ -839,11 +853,11 @@ provenance; this compatibility is not upstream registry schema certification.
 Follow [Repairing existing credentials](https://microsoft.github.io/apm/consumer/install-mcp-servers/#repairing-existing-credentials)
 to replace previously written credentials without losing custom fields.
 See the [MCP
-Servers guide](../../../../../docs/src/content/docs/consumer/install-mcp-servers.md#token-injection-github-mcp-server)
+Servers guide](https://microsoft.github.io/apm/consumer/install-mcp-servers/#token-injection-github-mcp-server)
 for token selection details.
 
 OpenCode requires referenced variables in its launch environment. See the
-[variable reference rules](../../../../../docs/src/content/docs/reference/manifest-schema.md#424-variable-references-in-headers-and-env)
+[variable reference rules](https://microsoft.github.io/apm/reference/manifest-schema/#424-variable-references-in-headers-and-env)
 for supported fields and literal-value handling.
 
 For OpenCode, top-level `enabled` passes the supplied value and JSON type

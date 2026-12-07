@@ -34,9 +34,13 @@ Journey YAML schema (``schema: 1``)
           - {append: <path>, text: <text>}     # creates a missing file
           - {replace: <path>, old: <text>, new: <text>}
           - {serve: <owner/repo>, path: <file>, text: <text>}  # commit upstream
+          - {lockfile: apm.lock.yaml, apm_version: 99.0.0, top: {k: v},
+             dependencies: {k: v}, deployments: {k: v}}  # restamp / add fields to every row
           - {unreachable: <owner/repo>}  # that repo answers 503 ...
           - {reachable: <owner/repo>}    # ... until this edit or the journey's end
         cold_cache: true         # empty APM_CACHE_DIR before run (a fresh machine)
+        fresh_home: true         # empty APM_HOME before run: no receipts (a bot's runner)
+        promises: [P-COMPAT-..]  # catalog ids the step proves (tests/quality/promise-catalog.json)
         chdir: ../teammate       # after run the project is this directory ("cd")
         converged: true          # I2: the step starts converged, so it is a byte no-op
         drift: true              # a user edit of a deployed file is pending: I1 n/a
@@ -78,6 +82,10 @@ O10 (twin fidelity) needs the real upstream: a step that names it announces a
 ``test_twin_fidelity_o10`` checks it (nightly, ``-m live``). O11 has no
 hermetic implementation yet and fails loudly where the index assigns it.
 
+Harness variants: a journey file's ``harness_variants`` block replays the journey
+for each listed registry target (``test_journey_harness_variant``, release tier;
+schema next to ``journey_variant``).
+
 Tiers: golden journeys (index ``golden: true``) carry ``lifecycle_smoke`` (PR);
 the rest run nightly: ``pytest tests/lifecycle/journeys -m "not
 lifecycle_smoke"``. Goldens: ``goldens/<J>/<nn>.txt``, written by
@@ -105,6 +113,7 @@ import pytest
 import yaml
 
 from apm_cli.deps.lockfile import LockFile
+from apm_cli.integration.targets import KNOWN_TARGETS
 from tests.lifecycle import driver
 from tests.lifecycle.journeys import normalize as norm
 from tests.lifecycle.journeys.twins import RELEASE_TAG, TWINS, publish_twins
@@ -155,7 +164,8 @@ _JOURNEY_KEYS = {"schema", "id", "persona", "title", "docs", "steps"}
 _STEP_KEYS = {
     "n", "run", "exit", "edit", "cold_cache", "chdir", "converged", "drift", "git_clean",
     "files", "key_lines", "forbidden_lines", "docs", "help_docs", "remediate", "rerun",
-    "remediate_from", "note", "scope", "env", "file_lines", "diagnose",
+    "remediate_from", "note", "scope", "env", "file_lines", "diagnose", "fresh_home",
+    "promises",
 }  # fmt: skip
 # O8 is split (#4571): O8a remediation advice, O8b diagnostic advice.
 _O_IDS = frozenset({*(f"O{i}" for i in range(1, 14) if i != 8), "O8a", "O8b"})
@@ -245,10 +255,16 @@ def check_journey_file(path: Path, index: dict) -> list[str]:
     if numbers != [step["n"] for step in entry["steps"]]:
         problems.append(f"{jid}: steps {numbers} differ from the index's {len(entry['steps'])}")
     oracles = {spec["n"]: set(spec.get("oracles") or ()) for spec in entry["steps"]}
+    catalog = _promise_catalog()
     for step in data.get("steps") or []:
         unknown = set(step) - _STEP_KEYS
         if unknown:
             problems.append(f"{jid} step {step.get('n')}: unknown keys {sorted(unknown)}")
+        problems += [
+            f"{jid} step {step.get('n')}: promise {promise!r} is not in the promise catalog"
+            for promise in step.get("promises") or ()
+            if promise not in catalog
+        ]
         problems += [f"{jid} step {step.get('n')}: {p}" for p in _advice_problems(step, oracles)]
     for cell in data.get("known_cells") or []:
         if not re.fullmatch(r"#\d+", str(cell.get("tracking"))):
@@ -258,6 +274,11 @@ def check_journey_file(path: Path, index: dict) -> list[str]:
         if cell.get("step") not in numbers:
             problems.append(f"{jid}: known cell {cell.get('id')} names no step")
     return problems
+
+
+def _promise_catalog() -> frozenset[str]:
+    catalog = HERE.parents[1] / "quality" / "promise-catalog.json"
+    return frozenset(json.loads(catalog.read_text(encoding="utf-8"))["promises"])
 
 
 def _advice_problems(step: dict, oracles: Mapping[int, set[str]]) -> list[str]:
@@ -464,7 +485,10 @@ class JourneyRun:
         world = self.journey.get("world") or {}
         self.world.env.update({k: str(v) for k, v in (world.get("env") or {}).items()})
         if world.get("from"):
-            self.replay(journey_by_id(world["from"]))
+            source = journey_by_id(world["from"])
+            if self.journey.get("harness"):
+                source = journey_variant(source, self.journey["harness"])
+            self.replay(source)
         if world.get("project") == "empty":
             (self.world.project / "apm.yml").unlink()
         if world.get("git") == "init":
@@ -497,7 +521,13 @@ class JourneyRun:
             cache = Path(self.world.env["APM_CACHE_DIR"])
             remove_tree(cache)
             cache.mkdir(parents=True)
+        if step.get("fresh_home"):
+            remove_tree(self.world.apm_home)
+            self.world.apm_home.mkdir(parents=True)
         for edit in step.get("edit") or ():
+            if "lockfile" in edit:
+                _edit_lockfile(self.world.project / edit["lockfile"], edit)
+                continue
             if "serve" in edit:
                 self._serve(edit["serve"], edit["path"], _sub(edit["text"]), step["n"])
                 continue
@@ -682,6 +712,9 @@ class JourneyRun:
             mutating=mutating,
             read_only=not mutating and not writes,
             paired={"audit": paired.result.returncode} if paired else {},
+            paired_output=(
+                {"audit": paired.result.stdout + paired.result.stderr} if paired else {}
+            ),
         )
         check_cross_cutting(before, after, command.result, model, op)
         return command
@@ -1152,7 +1185,8 @@ class JourneyRun:
                     found.append(f"advice '{advice}' is not printed")
                 result = self._execute(advice, world).result
                 if result.returncode != 0:
-                    found.append(f"advice {advice!r} exited {result.returncode}")
+                    tail = "\n".join((result.stdout + result.stderr).strip().splitlines()[-6:])
+                    found.append(f"advice {advice!r} exited {result.returncode}:\n{tail}")
         return found
 
     def _o9(self, facts: _StepFacts) -> list[str]:
@@ -1232,11 +1266,13 @@ class JourneyRun:
                 for c in self.outputs.get(n, ())
             )
             pytest.fail(
-                f"{self.journey['id']} step {n}:\n" + "\n".join(unexpected) + f"\n---\n{evidence}"
+                f"{_journey_label(self.journey)} step {n}:\n"
+                + "\n".join(unexpected)
+                + f"\n---\n{evidence}"
             )
         for law, evidence, result, facts in self._pending.pop(n, ()):
             check_obligation(
-                f"J|{self.journey['id']}|{n}|{law}",
+                f"J|{_journey_label(self.journey)}|{n}|{law}",
                 strength="e2e",
                 before=facts.before,
                 after=facts.after,
@@ -1389,6 +1425,118 @@ def _unreachable(services) -> set[str]:
 
 def _label(cell: Mapping) -> str:
     return f"{cell['id']} (tracking {cell['tracking']})"
+
+
+def _edit_lockfile(path: Path, edit: Mapping) -> None:
+    """Restamp a lockfile and add fields to it and to every row (a newer writer's file)."""
+    from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+
+    data = load_yaml(path)
+    assert isinstance(data, dict), path
+    if "apm_version" in edit:
+        assert "apm_version" in data, f"edit: {path.name} records no apm_version"
+        data["apm_version"] = str(edit["apm_version"])
+    data.update(edit.get("top") or {})
+    for section in ("dependencies", "deployments"):
+        rows = data.get(section) or []
+        assert rows or not edit.get(section), f"edit: {path.name} has no {section} rows"
+        for row in rows:
+            row.update(edit.get(section) or {})
+    dump_yaml(data, path)
+
+
+# -- harness variants ----------------------------------------------------------
+# A journey whose lines name a harness set declares ``harness_variants`` in its file:
+#   targets: [<registry key>]       # data: each one replays the journey on the release tier
+#   replace: {<old text>: <new>}    # applied to every string of the world and the steps
+#   steps: {<n>: {<step key>: ...}} # per-step fields that differ for a variant
+#   known_cells: [...]              # the variant's own strict expected failures
+# ``{harness}``, ``{harness_root}``, ``{harness:<primitive>}`` (that primitive's
+# project deploy dir) and ``{harness_user:<primitive>}`` (its user-scope dir, relative
+# to HOME) in ``replace`` values and step overrides come from the variant's
+# registry profile (KNOWN_TARGETS), so no harness name or path lives in code.
+# A variant drops the oracles bound to the baseline's docs and goldens (O1, O2, O13).
+
+_VARIANT_DROPPED = frozenset({"O1", "O2", "O13"})
+_VARIANT_KEYS = frozenset({"targets", "replace", "steps", "known_cells"})
+
+
+_HARNESS_PRIMITIVE = re.compile(r"\{harness(_user)?:(\w+)\}")
+
+
+def _deploy_dir(profile, primitive: str) -> str:
+    """Project directory *profile* deploys *primitive* to (``{harness:<primitive>}``)."""
+    mapping = profile.primitives[primitive]
+    return f"{mapping.deploy_root or profile.root_dir}/{mapping.subdir}"
+
+
+def _journey_label(journey: dict) -> str:
+    harness = journey.get("harness")
+    return f"{journey['id']}@{harness}" if harness else journey["id"]
+
+
+def _fill(value: object, harness: str, pairs: tuple[tuple[str, str], ...] = ()) -> object:
+    """*value* with each *pairs* substitution, then the harness placeholders, applied."""
+    if isinstance(value, str):
+        for old, new in pairs:
+            value = value.replace(old, new)
+        profile = KNOWN_TARGETS[harness]
+        value = _HARNESS_PRIMITIVE.sub(
+            lambda m: _deploy_dir(profile.for_scope(user_scope=bool(m.group(1))), m.group(2)),
+            value,
+        )
+        return value.replace("{harness_root}", profile.root_dir).replace("{harness}", harness)
+    if isinstance(value, list):
+        return [_fill(item, harness, pairs) for item in value]
+    if isinstance(value, dict):
+        return {key: _fill(item, harness, pairs) for key, item in value.items()}
+    return value
+
+
+def journey_variant(journey: dict, harness: str) -> dict:
+    """*journey* replayed for *harness*: its declared substitutions and step overrides."""
+    spec = journey.get("harness_variants") or {}
+    if harness not in (spec.get("targets") or ()):
+        return journey
+    pairs = tuple(
+        (str(old), str(_fill(new, harness))) for old, new in (spec.get("replace") or {}).items()
+    )
+    overrides = spec.get("steps") or {}
+    steps = []
+    for step in journey["steps"]:
+        derived = {k: _fill(v, harness, pairs) for k, v in step.items() if k != "docs"}
+        derived.update(_fill(overrides.get(step["n"]) or {}, harness))
+        steps.append(derived)
+    return {
+        **journey,
+        "harness": harness,
+        "world": _fill(journey.get("world") or {}, harness, pairs),
+        "steps": steps,
+        "known_cells": list(spec.get("known_cells") or ()),
+    }
+
+
+def harness_variant_problems(journey: dict) -> list[str]:
+    """Schema problems of a journey's ``harness_variants`` block."""
+    spec = journey.get("harness_variants")
+    if spec is None:
+        return []
+    jid = journey["id"]
+    unknown_keys = sorted(set(spec) - _VARIANT_KEYS)
+    problems = [f"{jid}: harness_variants keys {unknown_keys} unknown"] if unknown_keys else []
+    problems += [
+        f"{jid}: harness variant {t!r} is not a registered target"
+        for t in spec.get("targets") or ()
+        if t not in KNOWN_TARGETS
+    ]
+    numbers = {step["n"] for step in journey["steps"]}
+    for n, override in (spec.get("steps") or {}).items():
+        if n not in numbers:
+            problems.append(f"{jid}: harness_variants overrides unknown step {n}")
+        unknown = set(override) - _STEP_KEYS
+        if unknown:
+            problems.append(f"{jid}: harness_variants step {n}: unknown keys {sorted(unknown)}")
+    return problems
 
 
 def _sub(text: str) -> str:
@@ -1548,6 +1696,16 @@ def journey_witnesses() -> tuple[dict[str, str], dict[str, str]]:
 _WINDOWS_KNOWN: dict[str, KnownFailure] = {}
 
 
+def _variant_params() -> list:
+    """One node per (journey, declared harness variant); release tier, never lifecycle_smoke."""
+    params = []
+    for path in journey_files():
+        journey = load_journey(path)
+        for harness in (journey.get("harness_variants") or {}).get("targets") or ():
+            params.append(pytest.param(path, harness, id=f"{journey['id']}-{harness}"))
+    return params
+
+
 def _params() -> list:
     golden = {j["id"] for j in load_index()["journeys"] if j.get("golden")}
     params = []
@@ -1584,6 +1742,9 @@ def journey_twins(lifecycle_template, tmp_path_factory) -> Mapping[str, Path]:
 def test_journey_files_agree_with_the_index() -> None:
     index = load_index()
     problems = [p for path in journey_files() for p in check_journey_file(path, index)]
+    problems += [
+        p for path in journey_files() for p in harness_variant_problems(load_journey(path))
+    ]
     for path in journey_files():
         for step in load_journey(path)["steps"]:
             if step.get("docs"):
@@ -1642,6 +1803,23 @@ def test_journey(path: Path, lifecycle_world, journey_twins) -> None:
         for step, spec in zip(journey["steps"], entry["steps"], strict=True):
             oracles = set(spec["oracles"])
             run.settle(step["n"], run.run_step(step, oracles))
+        run.check_seen()
+    finally:
+        run.close()
+
+
+@pytest.mark.parametrize(("path", "harness"), _variant_params())
+def test_journey_harness_variant(path: Path, harness: str, lifecycle_world, journey_twins) -> None:
+    """The journey replayed for another registered harness (contract section 4, step 5)."""
+    del journey_twins
+    index = load_index()
+    journey = journey_variant(load_journey(path), harness)
+    entry = next(j for j in index["journeys"] if j["id"] == journey["id"])
+    run = JourneyRun(lifecycle_world, journey, entry, None)
+    try:
+        run.start()
+        for step, spec in zip(journey["steps"], entry["steps"], strict=True):
+            run.settle(step["n"], run.run_step(step, set(spec["oracles"]) - _VARIANT_DROPPED))
         run.check_seen()
     finally:
         run.close()

@@ -84,6 +84,8 @@ class InstallContext:
     preview_errors: list[str] = field(default_factory=list)
     preview_declaration_errors: list[str] = field(default_factory=list)
     preview_mcp_dependencies: tuple[Any, ...] | None = None
+    # Recorded root servers a named install keeps as recorded (#5555).
+    preview_mcp_kept_roots: frozenset[str] = frozenset()
     transaction: Any = None  # InstallTransaction
     claude_native_plugins: dict[str, ClaudeNativePlugin] = field(default_factory=dict)
     # Dependency keys routed to native Claude this run, admitted or parked.
@@ -96,6 +98,9 @@ class InstallContext:
     # The caller's MCP/LSP reconciliation, run before native Claude
     # registration commits the lockfile (install/phases/services.py, #4329).
     reconcile_services: Any = None
+    # apm install <pkg>: preflight, preview and the MCP stage integrate only the
+    # named packages' servers (service_integration.named_install, #5555).
+    named_install: bool = False
     service_failure: Exception | None = None
 
     dry_run: bool = False
@@ -129,6 +134,8 @@ class InstallContext:
     # (rescued). See package_selection.previous_selected_subtree_keys (#3502).
     partial_dropped_dep_keys: frozenset[str] = frozenset()  # resolve
     partial_rescued_dep_keys: frozenset[str] = frozenset()  # resolve
+    # Roots `apm update` migrated to a subdirectory (#5669): dropped like those.
+    retired_dep_keys: frozenset[str] = frozenset()  # update
     # Dropped entries kept for retry: undeleted files or their dropped ancestors.
     partial_pinned_dep_keys: frozenset[str] = frozenset()  # cleanup
     dependency_graph: Any = None  # resolve
@@ -140,6 +147,9 @@ class InstallContext:
     ref_freshness_policy: RefFreshnessPolicy | None = None  # resolve
     callback_downloaded: dict[str, Any] = field(default_factory=dict)  # resolve
     callback_failures: set[str] = field(default_factory=set)  # resolve
+    # Digests of each local copy an update resolved, taken before validation
+    # normalizes it: the content install would lock (#5463).
+    local_copy_digests: dict[str, Any] = field(default_factory=dict)  # resolve
     transitive_failures: list[tuple[str, str]] = field(default_factory=list)  # resolve
 
     # ------------------------------------------------------------------
@@ -189,6 +199,13 @@ class InstallContext:
     intended_dep_keys: set[str] = field(default_factory=set)
     # An empty result can also mean refusal; completeness is recorded separately.
     package_deployed_files: dict[str, list[str]] = field(default_factory=dict)
+    # Local legacy plugins resolve copied and hashed this run: integrate reuses the image (#5838).
+    resolved_local_plugins: dict[str, Any] = field(default_factory=dict)
+    # Unchanged local plugins whose cached image proved itself this run (#5838).
+    sealed_local_plugins: dict[str, Any] = field(default_factory=dict)
+    # dep_key -> ((value, "sha256:<hex>"), ...) a replay verified against sealed bytes:
+    # the lock records these instead of re-reading the deployed files (#5838).
+    package_verified_hashes: dict[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)
     package_completed_reintegrations: dict[str, CompletedReintegration] = field(
         default_factory=dict
     )
@@ -253,6 +270,9 @@ class InstallContext:
     total_commands_integrated: int = 0  # integrate
     total_hooks_integrated: int = 0  # integrate
     total_links_resolved: int = 0  # integrate
+    # Package root -> (instruction hint record key, this run's list or None) for
+    # the install -g compile hint (lockfile -> finalize, #5838).
+    root_context_lists: dict[str, tuple[str, list | None]] = field(default_factory=dict)
     direct_dep_failed: bool = False  # integrate -- set when any direct dep fails
     skill_baseline_refused: bool = False  # integrate -- preflight refused before any write
     overwrite_preflight_refused: bool = False  # commit gate -- unproven overwrite (#4381)
@@ -298,12 +318,14 @@ class InstallContext:
     old_local_deployed: list[str] = field(default_factory=list)  # pipeline setup
     local_deployed_files: list[str] = field(default_factory=list)  # integrate (root)
     local_hooks_merged: bool = False  # integrate (root merged hook entries, #4033)
+    local_files_changed: int = 0  # integrate (root .apm/ deployed files written this run)
     local_content_errors_before: int = 0  # integrate (pre-root)
 
     # ------------------------------------------------------------------
     # Cowork integration state
     # ------------------------------------------------------------------
     cowork_nonsupported_warned: bool = False  # integrate (once-per-run guard)
+    unsupported_warned_targets: set[str] = field(default_factory=set)  # integrate (per target)
 
     # ------------------------------------------------------------------
     # Failed-install residue report (#3525)

@@ -480,10 +480,16 @@ def _valid_refname(name: str) -> bool:
     )
 
 
-def parse_advertisement(data: bytes, prefixes: tuple[str, ...]) -> str:
-    """``git ls-remote`` stdout for the refs under *prefixes* in a v0 advertisement."""
+def parse_advertisement(data: bytes, prefixes: tuple[str, ...], *, head: bool = False) -> str:
+    """``git ls-remote`` stdout for the refs under *prefixes* in a v0 advertisement.
+
+    With *head*, the stdout of ``git ls-remote --symref <url> HEAD <prefix>*...``:
+    ``HEAD`` and its symref target (the v0 ``symref=HEAD:`` capability) lead.
+    Any other ref git's ``HEAD`` pattern would match falls back to git.
+    """
     pos = 0
     lines: list[str] = []
+    symrefs: list[str] = []
     # Framing: service header, flush, one or more ref lines, flush, end.
     phase = "service"
     first_ref = True
@@ -518,7 +524,12 @@ def parse_advertisement(data: bytes, prefixes: tuple[str, ...]) -> str:
             phase = "separator"
             continue
         if first_ref:
-            payload = payload.split(b"\0", 1)[0]
+            payload, _nul, capabilities = payload.partition(b"\0")
+            symrefs = [
+                cap.decode("ascii", "replace")[len("symref=") :]
+                for cap in capabilities.split()
+                if cap.startswith(b"symref=")
+            ]
             first_ref = False
         elif b"\0" in payload:
             raise _Fallback("NUL outside the first ref line")
@@ -539,7 +550,11 @@ def parse_advertisement(data: bytes, prefixes: tuple[str, ...]) -> str:
         name = ref[:-3] if peeled else ref  # drop the 3-char peeled suffix
         if name == "HEAD":
             last_tag = None
+            if head and not peeled:
+                lines.extend(_head_lines(sha, symrefs))
             continue
+        if head and name.endswith("/HEAD") and not name.startswith(prefixes):
+            raise _Fallback("a ref outside the listing matches the HEAD pattern")
         if not _valid_refname(name):
             raise _Fallback("invalid refname")
         if peeled:
@@ -553,6 +568,16 @@ def parse_advertisement(data: bytes, prefixes: tuple[str, ...]) -> str:
     if phase != "done":
         raise _Fallback("truncated advertisement")
     return "".join(lines)
+
+
+def _head_lines(sha: str, symrefs: list[str]) -> list[str]:
+    """``git ls-remote --symref`` lines for ``HEAD``: its symref target, then its commit."""
+    targets = [entry.partition(":")[2] for entry in symrefs if entry.startswith("HEAD:")]
+    if len(targets) != len(symrefs) or len(targets) > 1:
+        raise _Fallback("symref capability other than one HEAD")
+    if targets and not _valid_refname(targets[0]):
+        raise _Fallback("invalid HEAD symref target")
+    return [*(f"ref: {target}\tHEAD\n" for target in targets), f"{sha}\tHEAD\n"]
 
 
 def _fetch(
@@ -643,12 +668,19 @@ def _fetch_within_deadline(
     return holder["data"]
 
 
-def list_refs_anonymously(url: str, *, include_heads: bool, env: Mapping[str, str]) -> str | None:
-    """``git ls-remote --tags [--heads] <url>`` stdout for an anonymous attempt, or ``None``."""
-    return _list_refs(url, include_heads=include_heads, env=env)
+def list_refs_anonymously(
+    url: str, *, include_heads: bool, env: Mapping[str, str], head: bool = False
+) -> str | None:
+    """``git ls-remote --tags [--heads] <url>`` stdout for an anonymous attempt, or ``None``.
+
+    With *head*, the ``git ls-remote --symref`` listing of HEAD, branches and tags.
+    """
+    return _list_refs(url, include_heads=include_heads, env=env, head=head)
 
 
-def list_refs_authenticated(url: str, *, include_heads: bool, env: Mapping[str, str]) -> str | None:
+def list_refs_authenticated(
+    url: str, *, include_heads: bool, env: Mapping[str, str], head: bool = False
+) -> str | None:
     """The same listing with AuthResolver's managed github-basic header, or ``None`` (run git).
 
     RESEARCH (lever 1): A''s ``_split_managed_auth`` takes only the header
@@ -668,13 +700,20 @@ def list_refs_authenticated(url: str, *, include_heads: bool, env: Mapping[str, 
 
     value = credential_header_value(line)
     try:
-        return _list_refs(url, include_heads=include_heads, env=stripped, credential=value)
+        return _list_refs(
+            url, include_heads=include_heads, env=stripped, credential=value, head=head
+        )
     finally:
         del line, value
 
 
 def _list_refs(
-    url: str, *, include_heads: bool, env: Mapping[str, str], credential: str | None = None
+    url: str,
+    *,
+    include_heads: bool,
+    env: Mapping[str, str],
+    credential: str | None = None,
+    head: bool = False,
 ) -> str | None:
     """``git ls-remote --tags [--heads] <url>`` stdout for an anonymous attempt, or ``None``.
 
@@ -704,7 +743,7 @@ def _list_refs(
         prefixes = ("refs/tags/", "refs/heads/") if include_heads else ("refs/tags/",)
         refs_url = f"https://{_GITHUB_HOST}{path}/info/refs?service=git-upload-pack"
         data = _fetch_within_deadline(refs_url, proxy, verify, credential=credential)
-        return parse_advertisement(data, prefixes)
+        return parse_advertisement(data, prefixes, head=head)
     except _Fallback as reason:
         _log.debug("anonymous ref listing falls back to git: %s", reason)
         return None

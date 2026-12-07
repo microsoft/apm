@@ -1,0 +1,125 @@
+# J27 Mixed-version team on one lockfile, golden, PR tier (#5549). Schema: test_journeys.py.
+# Teammate A runs a newer APM (simulated by restamping apm_version 99.0.0 and adding
+# fields this APM does not know); teammate B and CI run this APM, pinned behind A.
+# Limitation: no newer APM binary exists in the world, so A's writes are edits.
+schema: 1
+id: J27
+persona: consumer
+title: Mixed-version team on one lockfile
+docs: [reference/compatibility.md, consumer/update-and-refresh.mdx]
+world:
+  project: empty
+  git: init
+  setup:
+    - "apm init -y --target copilot,claude"
+    - apm install acme/bot-kit#v1.0.0
+    - apm install acme/live-kit#main
+    - git add -A
+    - git -c maintenance.auto=false -c gc.auto=0 commit -qm base
+steps:
+  - n: 1
+    edit:
+      - lockfile: apm.lock.yaml
+        apm_version: 99.0.0
+        top: {future_top_field: {kept: true}, x-future-vendor: vendor}
+        dependencies: {future_dep_field: kept, x-future-entry: kept}
+    run: ['git -c maintenance.auto=false -c gc.auto=0 commit -qam "A: lock written by APM 99.0.0"']
+    exit: 0
+    files: []
+    note: teammate A, on a newer APM, commits the lockfile
+  - n: 2
+    run: [apm install]
+    exit: 0
+    converged: true
+    promises:
+      - P-COMPAT-format-decides
+      - P-COMPAT-newer-writer-warns-once
+      - P-COMPAT-noop-never-restamps
+      - P-COMPAT-no-auto-download
+    files: []
+    key_lines: ["[!] apm.lock.yaml was written by APM 99.0.0, newer than this APM <VER>."]
+    forbidden_lines: [Refusing, self-update to]
+    docs:
+      page: reference/compatibility.md
+      output:
+        - "[!] apm.lock.yaml was written by APM 0.40.0, newer than this APM 0.39.2. Its format (lockfile_version 4) is supported, so APM continues and keeps fields it does not know. Upgrade when convenient: apm self-update"
+    note: B pulls and installs; nothing changes, so the lockfile is never restamped
+  - n: 3
+    edit:
+      - {serve: acme/live-kit, path: .apm/instructions/live.instructions.md, text: "---\napplyTo: '**'\n---\nlive kit, next commit\n"}
+    run: [apm update --yes]
+    exit: 0
+    promises:
+      - P-COMPAT-newer-writer-warns-once
+      - P-COMPAT-unknown-fields-preserved
+      - P-COMPAT-stale-derived-fields-dropped
+      - P-COMPAT-vendor-keys-always-kept
+      - P-COMPAT-rewrite-stamps-running-version
+    files: [apm.lock.yaml, apm_modules/, .github/instructions/*, .claude/*]
+    key_lines: ["[!] apm.lock.yaml was written by APM 99.0.0, newer than this APM <VER>."]
+    file_lines:
+      apm.lock.yaml: [x-future-vendor, x-future-entry, "future_dep_field: kept"]
+    note: >-
+      input-mutation partner of step 2's no-op (L33): the branch moved, so the fast
+      path must not be taken; live-kit's row drops its stale field, bot-kit's keeps it
+  - n: 4
+    run: [apm uninstall acme/live-kit]
+    exit: 0
+    promises: [P-COMPAT-unknown-fields-preserved, P-COMPAT-vendor-keys-always-kept]
+    files: [apm.yml, apm.lock.yaml, apm_modules/, .agents/*, .claude/*, .github/*]
+    file_lines:
+      apm.lock.yaml: [x-future-vendor, "future_dep_field: kept"]
+    forbidden_lines: ["newer than this APM"]
+  - n: 5
+    run: [apm audit]
+    exit: 0
+    promises: [P-COMPAT-audit-ci-refuses-unknown-fields]
+    files: []
+    note: plain audit warns about nothing new and evaluates
+  - n: 6
+    run: [apm audit --ci]
+    exit: 1
+    promises: [P-COMPAT-audit-ci-refuses-unknown-fields, P-COMPAT-vendor-keys-always-kept]
+    files: []
+    key_lines: ["records fields this APM does not know: dependencies[].future_dep_field"]
+    forbidden_lines: [x-future-entry, x-future-vendor]
+    note: >-
+      B's rewrite kept A's field under B's stamp; audit --ci refuses it whatever the
+      stamp while install --frozen passes: designed I3-X2 (ruling D1; remedy 'apm self-update')
+  - n: 7
+    edit:
+      - lockfile: apm.lock.yaml
+        apm_version: 99.0.0
+    run:
+      - git add -A
+      - 'git -c maintenance.auto=false -c gc.auto=0 commit -qm "B: update and uninstall; A: restamped"'
+    exit: 0
+    files: []
+    note: B commits; A pulls and rewrites the lockfile again on the newer APM
+  - n: 8
+    run: [apm install]
+    exit: 0
+    env: {CI: "true"}
+    converged: true
+    promises:
+      - P-COMPAT-bot-B1-bundle-keeps-working
+      - P-COMPAT-newer-writer-warns-once
+      - P-COMPAT-noop-never-restamps
+    files: []
+    key_lines:
+      - "CI is set and apm.lock.yaml exists: installing as --frozen."
+      - "[!] apm.lock.yaml was written by APM 99.0.0, newer than this APM <VER>."
+    note: CI, pinned one patch behind A, runs the frozen default and stays green
+  - n: 9
+    edit:
+      - {append: .agents/skills/triage/SKILL.md, text: "\nA local edit.\n"}
+    run: [apm install]
+    exit: 1
+    env: {CI: "true"}
+    drift: true
+    promises: [P-COMPAT-unreadable-refused-unchanged]
+    files: []
+    key_lines: ["[x] --frozen: deployed files do not match the hashes recorded in apm.lock.yaml."]
+    note: >-
+      input-mutation partner of step 8 (L33): a mutated deployed file must defeat the
+      frozen fast path and fail with nothing changed, newer stamp or not

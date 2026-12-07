@@ -55,6 +55,46 @@ def umask_file_mode(path: Path) -> int | None:
             os.unlink(probe)
 
 
+def publish_target(path: Path, *, walk: bool = True) -> Path:
+    """The file an atomic write to *path* replaces (#5578).
+
+    A user-scope (``-g``) command writes through a link the user owns at or
+    below a harness root or the Claude profile config (the roots
+    ``user_scope_link_policy`` enters): the staged file replaces the link's
+    regular-file target and the link stays. APM's own state is never a root.
+    Any other link a ``-g`` write meets is refused and named, never replaced.
+    Outside ``-g`` the path is returned unchanged; callers keep their refusal.
+    A link above *path* that another user owns is refused the same way.
+    """
+    from apm_cli.utils.path_security import refuse_foreign_user_link
+
+    if walk:  # the check closest to the write; walk=False only asks where it lands
+        refuse_foreign_user_link(path.parent)
+    if not path.is_symlink():
+        return path
+    from apm_cli.utils.diagnostics import printable_ascii_text
+    from apm_cli.utils.path_security import followed_user_link, user_link_policy_active
+
+    if not user_link_policy_active():
+        return path
+    try:
+        shown = printable_ascii_text(f"{path} -> {os.readlink(path)}")
+    except OSError:
+        shown = printable_ascii_text(str(path))
+    if not followed_user_link(path):
+        raise OSError(
+            f"Refusing to replace the link {shown}: -g writes through only links you own "
+            "under a harness root. Replace the link with a regular file, then retry."
+        )
+    resolved = Path(os.path.realpath(path))
+    if not resolved.is_file() or resolved.is_symlink():
+        raise OSError(
+            f"Refusing to replace the link {shown}: it does not resolve to a regular file. "
+            "Point it at a file or remove it, then retry."
+        )
+    return resolved
+
+
 def _replace_atomic_file(source: str, destination: Path) -> None:
     """Replace one atomic temp file, with a narrow installed-binary test seam."""
     if os.environ.get("APM_TEST_FAIL_LOCK_REPLACE") == "1" and destination.name == "apm.lock.yaml":
@@ -62,7 +102,9 @@ def _replace_atomic_file(source: str, destination: Path) -> None:
     os.replace(source, destination)
 
 
-def atomic_copy(source: Path, destination: Path, *, metadata: bool = True) -> Path:
+def atomic_copy(
+    source: Path, destination: Path, *, metadata: bool = True, data: bytes | None = None
+) -> Path:
     """Copy *source* over *destination* atomically (#4691).
 
     The bytes are written through the descriptor of a temp file created in the
@@ -75,9 +117,13 @@ def atomic_copy(source: Path, destination: Path, *, metadata: bool = True) -> Pa
     one gets the mode a plain ``open()`` would give it. A symlinked
     destination is replaced at its target, as an in-place copy writes
     through the link. On failure the temp file is removed (made writable
-    first, for Windows) and the destination is untouched.
+    first, for Windows) and the destination is untouched. *data*, when given,
+    is *source*'s content already read (and checked) by the caller: those exact
+    bytes are written and the source is not read again.
     """
-    target = Path(os.path.realpath(destination)) if destination.is_symlink() else destination
+    target = publish_target(destination)
+    if target.is_symlink():
+        target = Path(os.path.realpath(destination))
     source_stat = os.stat(source)
     if metadata:
         mode: int | None = stat.S_IMODE(source_stat.st_mode)
@@ -86,7 +132,10 @@ def atomic_copy(source: Path, destination: Path, *, metadata: bool = True) -> Pa
     fd, tmp_name = tempfile.mkstemp(prefix=STAGING_PREFIX, dir=str(target.parent))
     try:
         try:
-            _stage_copy(source, fd)
+            if data is None:
+                _stage_copy(source, fd)
+            else:
+                _stage_bytes(data, fd)
             _stage_metadata(fd, tmp_name, mode, source_stat if metadata else None)
             staged = os.fstat(fd)
             current = os.lstat(tmp_name)
@@ -110,6 +159,13 @@ def _stage_copy(source: Path, fd: int) -> None:
             view = memoryview(chunk)
             while view:
                 view = view[os.write(fd, view) :]
+
+
+def _stage_bytes(data: bytes, fd: int) -> None:
+    """Write *data* into the open staging descriptor *fd*."""
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view) :]
 
 
 def _stage_metadata(fd: int, tmp_name: str, mode: int | None, times: os.stat_result | None) -> None:
@@ -209,6 +265,7 @@ def atomic_write_text(
     On any failure, the temp file is removed and the original target
     file (if any) remains untouched.
     """
+    path = publish_target(path)
     existed = path.exists()
     existing_mode = stat.S_IMODE(path.stat().st_mode) if existed else None
     _validate_temp_name_fragment(temp_prefix, "temp_prefix")

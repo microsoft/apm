@@ -45,6 +45,7 @@ from .local_identity import (
     with_declaring_edge,
 )
 from .local_identity import root_local_dirs as collect_root_local_dirs
+from .same_repo_pin import inherit_remote_parent_fields, same_repo_child_reference
 
 if TYPE_CHECKING:
     from .lockfile import LockFile
@@ -243,6 +244,8 @@ class APMDependencyResolver:
         self._update_refs = update_refs
         self._update_keys = update_keys
         self._scoped_rechecked: set[str] = set()
+        # Marketplace resolution warnings, shown through the install logger (#5635).
+        self._marketplace_warnings: list[str] = []
         self._existing_lockfile = existing_lockfile
         self._reference_resolver = reference_resolver
         self._frozen = frozen
@@ -458,47 +461,22 @@ class APMDependencyResolver:
             child_dep.reference if child_dep.reference is not None else parent_dep.reference
         )
 
-        return self._inherit_remote_parent_fields(
+        return inherit_remote_parent_fields(
             parent_dep,
             child_dep,
             virtual_path=child_dep.virtual_path,
             reference=merged_ref,
             is_virtual=True,
+            pinned_by_parent=child_dep.reference is None and parent_dep.pinned_by_parent,
         )
 
-    @staticmethod
-    def _inherit_remote_parent_fields(
-        parent_dep: DependencyReference,
-        child_dep: DependencyReference,
-        *,
-        virtual_path: str | None,
-        reference: str | None,
-        is_virtual: bool,
-    ) -> DependencyReference:
-        """Return *child_dep* with remote identity inherited from *parent_dep*."""
-        return replace(
-            child_dep,
-            repo_url=parent_dep.repo_url,
-            host=parent_dep.host,
-            host_type=parent_dep.host_type,
-            port=parent_dep.port,
-            explicit_scheme=parent_dep.explicit_scheme,
-            ssh_user=parent_dep.ssh_user,
-            ado_organization=parent_dep.ado_organization,
-            ado_project=parent_dep.ado_project,
-            ado_repo=parent_dep.ado_repo,
-            artifactory_prefix=parent_dep.artifactory_prefix,
-            is_insecure=parent_dep.is_insecure,
-            allow_insecure=parent_dep.allow_insecure,
-            source=parent_dep.source,
-            registry_name=None,
-            reference=reference,
-            virtual_path=virtual_path,
-            is_virtual=is_virtual,
-            is_parent_repo_inheritance=False,
-            is_local=False,
-            local_path=None,
-        )
+    def _same_repo_child_reference(self, parent_dep: DependencyReference) -> str | None:
+        """Return the ref a same-repository ``path:`` child of *parent_dep* is fetched at."""
+        refresh = None
+        if self._update_refs and self._reference_resolver is not None:
+            if self._update_keys is None or parent_dep.get_unique_key() in self._update_keys:
+                refresh = self._reference_resolver.resolve_git_reference
+        return same_repo_child_reference(parent_dep, self._existing_lockfile, refresh=refresh)
 
     @staticmethod
     def _is_absolute_local_path(local_path: str) -> bool:
@@ -545,9 +523,8 @@ class APMDependencyResolver:
         """Expand a remote package's relative ``path:`` dep to a same-repo virtual dep.
 
         The security boundary is the authenticated parent repository root: a
-        relative path must resolve inside that root. The returned dependency keeps
-        the parent's host/repo/ref fields so downstream download code reuses the
-        same origin and shared clone cache instead of treating the path as a
+        relative path must resolve inside that root. The child keeps the parent's
+        host and repo and is fetched at the parent's commit (#5525), never as a
         consumer-filesystem local dependency.
         """
         if not child_dep.local_path:
@@ -566,20 +543,17 @@ class APMDependencyResolver:
         resolved = ensure_path_within(parent_source / local_path, repo_root)
         virtual_path = resolved.relative_to(repo_root).as_posix()
         if virtual_path in ("", "."):
-            return self._inherit_remote_parent_fields(
-                parent_dep,
-                child_dep,
-                virtual_path=None,
-                reference=parent_dep.reference,
-                is_virtual=False,
-            )
-        validate_path_segments(virtual_path, context="same-repo path")
-        return self._inherit_remote_parent_fields(
+            virtual_path = None
+        else:
+            validate_path_segments(virtual_path, context="same-repo path")
+        reference = self._same_repo_child_reference(parent_dep)
+        return inherit_remote_parent_fields(
             parent_dep,
             child_dep,
             virtual_path=virtual_path,
-            reference=parent_dep.reference,
-            is_virtual=True,
+            reference=reference,
+            is_virtual=virtual_path is not None,
+            pinned_by_parent=parent_dep.pinned_by_parent or reference != parent_dep.reference,
         )
 
     def _reject_remote_parent_local_path(
@@ -720,7 +694,7 @@ class APMDependencyResolver:
             dep_ref.marketplace_name,
             version_spec=dep_ref.marketplace_version_spec,
             auth_resolver=self._auth_resolver,
-            warning_handler=_logger.warning,
+            warning_handler=self._marketplace_warnings.append,
             # An update accepts a changed ref for the plugins it selects; an
             # unselected plugin keeps its locked ref, and a catalog read for
             # locked server metadata does not choose the download, so neither
@@ -1238,6 +1212,7 @@ class APMDependencyResolver:
 
         self._propagate_production(tree)
         self._apply_edge_selections(tree)
+        tree.resolution_warnings.extend(dict.fromkeys(self._marketplace_warnings))
         return tree
 
     def _propagate_production(self, tree: DependencyTree) -> None:
@@ -1334,7 +1309,9 @@ class APMDependencyResolver:
         )
         edge = self._edge_refs.get((node.dependency_ref.get_unique_key(), id(chosen)))
         if edge is not None:
-            node.dependency_ref = with_declaring_edge(node.dependency_ref, edge)
+            node.dependency_ref = with_declaring_edge(
+                node.dependency_ref, edge, node.parent, chosen
+            )
         if chosen is node.parent:
             return
         node.parent = chosen
@@ -1741,8 +1718,8 @@ class APMDependencyResolver:
                 had_existing_install,
             )
 
-        package_type, _ = detect_package_type(install_path)
-        if package_type in (
+        detected = detect_package_type(install_path)
+        if detected[0] in (
             PackageType.MARKETPLACE_PLUGIN,
             PackageType.SKILL_BUNDLE,
             PackageType.HOOK_PACKAGE,
@@ -1752,6 +1729,7 @@ class APMDependencyResolver:
                 source_path=dep_source_path,
                 read_only=self._read_only,
                 create_config=self._create_config,
+                detected=detected,  # nothing is written to install_path in between (#5838)
             )
             if not validation.is_valid:
                 self._raise_downloaded_package_error(

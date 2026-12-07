@@ -655,23 +655,38 @@ def test_a_shared_config_without_its_baseline_is_kept_and_reported(
 def test_a_shared_config_a_user_edits_after_the_kill_is_kept(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """The user's edit is kept and named; the sidecar the killed install changed is restored."""
+    """The user's edit is kept and named; the sidecar the killed install changed is restored.
+
+    S27 (QL, R126 rebind of R134r): the kept settings still hold the killed v2 install's
+    entry. It runs no path and does not keep v1's command as its prefix, so under the
+    one provenance owner it is not an edited copy: the merge never claims or calls it
+    edited, the record stays before's, and a rerun is a fixed point (I2).
+    """
     chain, before = _killed_shared_config(tmp_path, apm_binary_path)
     settings = chain.project / _SETTINGS
+    sidecar = chain.project / _SIDECAR
     data = json.loads(settings.read_text(encoding="utf-8"))
     data["permissions"] = {"allow": ["Bash(ls)"]}  # the user's own setting
     settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
     result = chain.run("install")
 
+    text = _text(result)
     assert result.returncode == 0, _evidence(result)
-    assert f"Kept {_SETTINGS}: it changed after the interrupted install" in _text(result), (
-        _evidence(result)
-    )
+    assert text.count(f"Kept {_SETTINGS}: it changed after the interrupted install") == 1, text
+    assert "edited" not in text.split("interrupted install", 1)[1], text
     after = json.loads(settings.read_text(encoding="utf-8"))
     assert after["permissions"] == {"allow": ["Bash(ls)"]}, after
+    commands = sorted(entry["hooks"][0]["command"] for entry in after["hooks"]["Stop"])
+    assert commands == ["echo lint-v1", "echo lint-v2"], after
     assert _tree_state(chain.project)[_SIDECAR] == before[_SIDECAR], _evidence(result)
-    assert _text(result).isascii(), _evidence(result)
+    assert text.isascii(), _evidence(result)
+
+    settled = (settings.read_bytes(), sidecar.read_bytes())
+    rerun = chain.run("install")  # I2: a fixed point
+
+    assert rerun.returncode == 0, _evidence(rerun)
+    assert (settings.read_bytes(), sidecar.read_bytes()) == settled
 
 
 # -- two writers of one shared config in one install (#5051) ---------------------------

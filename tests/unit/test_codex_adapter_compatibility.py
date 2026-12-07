@@ -183,7 +183,8 @@ class TestGetCurrentConfig:
         assert result is not None
         assert "mcp_servers" in result
 
-    def test_returns_none_on_toml_decode_error(self, tmp_path: Path) -> None:
+    def test_refuses_an_unparseable_toml_by_name(self, tmp_path: Path) -> None:
+        """A TOML syntax error is refused by name and position, never read as empty (#5596)."""
         codex_dir = tmp_path / ".codex"
         codex_dir.mkdir()
         config_file = codex_dir / "config.toml"
@@ -192,9 +193,14 @@ class TestGetCurrentConfig:
         with patch("apm_cli.core.null_logger._rich_warning") as mock_warning:
             result = adapter.get_current_config()
         assert result is None
+        mock_warning.assert_called_once()
         warning = mock_warning.call_args.args[0]
+        assert warning.startswith(
+            "Refusing to change .codex/config.toml: it is not valid TOML (line 1 column"
+        )
         assert "read or parse" in warning
         assert "inspect the file or delete it" in warning
+        assert config_file.read_text(encoding="utf-8") == "this is ::: not valid toml !!!"
 
     def test_returns_none_on_os_error(self, tmp_path: Path) -> None:
         codex_dir = tmp_path / ".codex"
@@ -975,14 +981,10 @@ class TestForwardedStdioEnv:
         assert cfg["env"] == {}
 
     @pytest.mark.parametrize("value", [" ${TOKEN} ", "${TOKEN}\n"])
-    def test_value_with_surrounding_whitespace_is_not_forwarded(
-        self, tmp_path: Path, value: str
-    ) -> None:
+    def test_value_with_surrounding_whitespace_is_refused(self, tmp_path: Path, value: str) -> None:
         adapter = _make_adapter(project_root=tmp_path)
         with patch.dict(os.environ, {"TOKEN": "example-token"}):
-            cfg = adapter._format_server_config(_raw_stdio_server(TOKEN=value))
-        assert "env_vars" not in cfg
-        assert "TOKEN" in cfg["env"]
+            assert adapter._format_server_config(_raw_stdio_server(TOKEN=value)) is None
 
     def test_extra_cannot_replace_forwarded_names(self, tmp_path: Path) -> None:
         adapter = _make_adapter(project_root=tmp_path)
@@ -1011,20 +1013,19 @@ class TestForwardedStdioEnv:
         assert "env_vars" not in cfg
         assert cfg["env"] == {"LOG_LEVEL": "debug"}
 
-    def test_reference_under_another_key_keeps_install_time_value(self, tmp_path: Path) -> None:
+    def test_reference_under_another_key_is_refused(self, tmp_path: Path) -> None:
         adapter = _make_adapter(project_root=tmp_path)
         with patch.dict(os.environ, {"FIGMA_API_KEY": "example-token"}):
             cfg = adapter._format_server_config(_raw_stdio_server(TOKEN="${FIGMA_API_KEY}"))
-        assert "env_vars" not in cfg
-        assert cfg["env"] == {"TOKEN": "example-token"}
+        assert cfg is None
 
-    def test_args_still_resolve_forwarded_names_from_the_environment(self, tmp_path: Path) -> None:
+    def test_args_never_read_forwarded_names_from_the_environment(self, tmp_path: Path) -> None:
         adapter = _make_adapter(project_root=tmp_path)
         server = _raw_stdio_server(FIGMA_API_KEY="${FIGMA_API_KEY}")
         server["_raw_stdio"]["args"] = ["--token", "<FIGMA_API_KEY>"]
         with patch.dict(os.environ, {"FIGMA_API_KEY": "example-token"}):
             cfg = adapter._format_server_config(server)
-        assert cfg["args"] == ["--token", "example-token"]
+        assert cfg["args"] == ["--token", "<FIGMA_API_KEY>"]
         assert cfg["env_vars"] == ["FIGMA_API_KEY"]
 
     def test_written_config_keeps_env_vars_at_server_level(self, tmp_path: Path) -> None:
@@ -1040,47 +1041,42 @@ class TestForwardedStdioEnv:
 
 
 class TestForwardedStdioEnvScope:
-    """User scope keeps resolving values; unforwardable references warn by name."""
+    """Both scopes forward by name; an unforwardable reference refuses the server."""
 
-    def test_user_scope_resolves_value_and_has_no_env_vars(self, tmp_path: Path) -> None:
+    @pytest.fixture(autouse=True)
+    def _fresh_warnings(self):
+        with patch("apm_cli.mcp_env_reference._WARNED", set()):
+            yield
+
+    @pytest.mark.parametrize("reference", ["${FIGMA_API_KEY}", "${env:FIGMA_API_KEY}"])
+    def test_user_scope_forwards_by_name(self, tmp_path: Path, reference: str) -> None:
         adapter = _make_adapter(project_root=tmp_path, user_scope=True)
         with patch.dict(os.environ, {"FIGMA_API_KEY": "example-token"}):
-            cfg = adapter._format_server_config(_raw_stdio_server(FIGMA_API_KEY="${FIGMA_API_KEY}"))
-        assert "env_vars" not in cfg
-        assert cfg["env"] == {"FIGMA_API_KEY": "example-token"}
+            cfg = adapter._format_server_config(_raw_stdio_server(FIGMA_API_KEY=reference))
+        assert cfg["env_vars"] == ["FIGMA_API_KEY"]
+        assert cfg["env"] == {}
 
-    def test_user_scope_env_prefixed_reference_resolves(self, tmp_path: Path) -> None:
-        adapter = _make_adapter(project_root=tmp_path, user_scope=True)
-        with patch.dict(os.environ, {"FIGMA_API_KEY": "example-token"}):
-            cfg = adapter._format_server_config(
-                _raw_stdio_server(FIGMA_API_KEY="${env:FIGMA_API_KEY}")
-            )
-        assert "env_vars" not in cfg
-        assert cfg["env"] == {"FIGMA_API_KEY": "example-token"}
-
-    def test_user_scope_never_matches_legacy_baseline(self, tmp_path: Path) -> None:
+    def test_user_scope_matches_legacy_baseline(self, tmp_path: Path) -> None:
         adapter = _make_adapter(project_root=tmp_path, user_scope=True)
         expected = {"command": "npx", "env_vars": ["TOKEN"], "env": {}}
         native = {"command": "npx", "env": {"TOKEN": "${TOKEN}"}}
-        assert adapter.matches_legacy_managed_server_config(native, expected) is False
+        assert adapter.matches_legacy_managed_server_config(native, expected) is True
 
     @pytest.mark.parametrize("user_scope", [False, True])
-    def test_mismatched_and_embedded_references_resolve(
+    def test_mismatched_and_embedded_references_are_refused(
         self, tmp_path: Path, user_scope: bool
     ) -> None:
         adapter = _make_adapter(project_root=tmp_path, user_scope=user_scope)
         server = _raw_stdio_server(TOKEN="${OTHER}", AUTH="Bearer ${OTHER}")
         with patch.dict(os.environ, {"OTHER": "example-token"}):
-            cfg = adapter._format_server_config(server)
-        assert cfg["env"] == {"TOKEN": "example-token", "AUTH": "Bearer example-token"}
-        assert "env_vars" not in cfg
+            assert adapter._format_server_config(server) is None
 
-    def test_project_scope_warns_with_names_only(self, tmp_path: Path) -> None:
+    def test_refusal_names_keys_only(self, tmp_path: Path) -> None:
         adapter = _make_adapter(project_root=tmp_path)
         server = _raw_stdio_server(TOKEN="${OTHER}", AUTH="Bearer <OTHER>", PLAIN="x")
         with (
             patch.dict(os.environ, {"OTHER": "example-token"}),
-            patch("apm_cli.core.null_logger._rich_warning") as warning,
+            patch("apm_cli.mcp_env_reference._rich_warning") as warning,
         ):
             adapter._format_server_config(server)
         assert warning.call_count == 1
@@ -1091,35 +1087,27 @@ class TestForwardedStdioEnvScope:
         assert "example-token" not in message
         assert "KEY: ${KEY}" in message
 
-    def test_user_scope_does_not_emit_the_forwarding_warning(self, tmp_path: Path) -> None:
-        adapter = _make_adapter(project_root=tmp_path, user_scope=True)
-        with (
-            patch.dict(os.environ, {"OTHER": "example-token"}),
-            patch("apm_cli.core.null_logger._rich_warning") as warning,
-        ):
-            adapter._format_server_config(_raw_stdio_server(TOKEN="${OTHER}"))
-        warning.assert_not_called()
-
     def test_baseline_rendering_does_not_warn(self, tmp_path: Path) -> None:
         adapter = _make_adapter(project_root=tmp_path)
         with (
             patch.dict(os.environ, {"OTHER": "example-token"}),
-            patch("apm_cli.core.null_logger._rich_warning") as warning,
+            patch("apm_cli.mcp_env_reference._rich_warning") as warning,
+            pytest.raises(ValueError),
         ):
             adapter.render_server_config(_raw_stdio_server(TOKEN="${OTHER}"))
         warning.assert_not_called()
 
     def test_forwarded_reference_does_not_warn(self, tmp_path: Path) -> None:
         adapter = _make_adapter(project_root=tmp_path)
-        with patch("apm_cli.core.null_logger._rich_warning") as warning:
+        with patch("apm_cli.mcp_env_reference._rich_warning") as warning:
             adapter._format_server_config(_raw_stdio_server(TOKEN="${TOKEN}", B="${env:B}"))
         warning.assert_not_called()
 
 
-class TestUserScopeStdioOutputUnchanged:
-    """User-scope Codex config keeps the exact pre-#3393 output and passthrough."""
+class TestUserScopeStdioOutput:
+    """User-scope Codex config forwards by name and keeps extra passthrough."""
 
-    def test_user_scope_written_config_matches_previous_output(self, tmp_path: Path) -> None:
+    def test_user_scope_written_config_forwards_by_name(self, tmp_path: Path) -> None:
         codex_home = tmp_path / "codex-home"
         codex_home.mkdir()
         server = _raw_stdio_server(FIGMA_API_KEY="${FIGMA_API_KEY}")
@@ -1130,15 +1118,11 @@ class TestUserScopeStdioOutputUnchanged:
             adapter = _make_adapter(user_scope=True)
             cfg = adapter._format_server_config(server)
             assert adapter.update_config({"figma": cfg}) is True
-        assert (codex_home / "config.toml").read_text(encoding="utf-8") == (
-            "[mcp_servers.figma]\n"
-            'command = "npx"\n'
-            'args = ["-y", "figma-developer-mcp", "--stdio"]\n'
-            'cwd = "/srv/tools"\n'
-            "\n"
-            "[mcp_servers.figma.env]\n"
-            'FIGMA_API_KEY = "example-token"\n'
-        )
+        written = (codex_home / "config.toml").read_text(encoding="utf-8")
+        assert "example-token" not in written
+        server_table = tomlkit.parse(written).unwrap()["mcp_servers"]["figma"]
+        assert server_table["env_vars"] == ["FIGMA_API_KEY"]
+        assert server_table["cwd"] == "/srv/tools"
 
     def test_user_scope_extra_env_vars_passthrough_is_unchanged(self, tmp_path: Path) -> None:
         from apm_cli.integration.mcp_integrator import MCPIntegrator

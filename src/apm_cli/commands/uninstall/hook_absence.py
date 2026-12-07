@@ -80,3 +80,29 @@ def _absence_proven_by_handle(
     finally:
         os.close(handle)
     return False
+
+
+def held_hook_scripts(
+    deploy_root: Path, targets, lockfile, keys, logger, *, user_scope: bool = False
+) -> frozenset[str]:
+    """Scripts of the removed *keys* a hook entry uninstall keeps runs; they stay (R189c).
+
+    Read before uninstall's target cleanup: each unclaimed user entry is named
+    once by the hook owner, an entry kept on a target dropped from ``targets:``
+    is named by the retirement (R161a), and the returned rows join the
+    preserved values so the cleanup never deletes the script a kept entry runs.
+    """
+    from apm_cli.integration._hook_dropped_targets import held_dropped_target_scripts
+    from apm_cli.integration.hook_merge_keeps import name_former_twins
+    from apm_cli.integration.hook_ownership import lock_hook_markers
+
+    removed = {
+        path
+        for key in keys
+        if (row := lockfile.get_dependency(key)) is not None
+        for path in row.deployed_files
+    }
+    held = name_former_twins(deploy_root, targets, removed, logger.warning)
+    markers = lock_hook_markers(lockfile, keys)
+    held |= held_dropped_target_scripts(deploy_root, targets, markers, removed, user_scope)
+    return frozenset(held)

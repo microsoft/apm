@@ -45,12 +45,6 @@
         "PLR0911"
       ]
     },
-    "src/apm_cli/adapters/client/codex.py": {
-      "CodexClientAdapter._format_server_config": [
-        "C901",
-        "PLR0915"
-      ]
-    },
     "src/apm_cli/agent_plugins/validation.py": {
       "_is_valid_http_url": [
         "PLR0911"
@@ -261,11 +255,6 @@
         "PLR0911"
       ]
     },
-    "src/apm_cli/core/target_detection.py": {
-      "detect_target": [
-        "PLR0911"
-      ]
-    },
     "src/apm_cli/deps/apm_resolver.py": {
       "APMDependencyResolver.__init__": [
         "PLR0913"
@@ -463,7 +452,6 @@
     "src/apm_cli/integration/hook_integrator.py": {
       "HookIntegrator._integrate_merged_hooks": [
         "C901",
-        "PLR0912",
         "PLR0915"
       ]
     },
@@ -531,11 +519,6 @@
     "src/apm_cli/marketplace/ref_resolver.py": {
       "RefResolver.__init__": [
         "PLR0913"
-      ]
-    },
-    "src/apm_cli/marketplace/resolver.py": {
-      "_extract_in_repo_path_and_ref": [
-        "PLR0911"
       ]
     },
     "src/apm_cli/marketplace/semver.py": {

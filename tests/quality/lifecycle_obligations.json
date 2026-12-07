@@ -10759,7 +10759,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[project]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[project]"
   },
   "T4|OP=audit|SCOPE=project|LOCK=stale": {
    "credited_by": [
@@ -10895,7 +10895,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[project]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[project]"
   },
   "T4|OP=compile|SCOPE=project|LOCK=stale": {
    "credited_by": [
@@ -10931,7 +10931,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[user]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[user]"
   },
   "T4|OP=compile|SCOPE=user|LOCK=newer-generator": {
    "credited_by": [
@@ -10943,7 +10943,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[user]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[user]"
   },
   "T4|OP=compile|SCOPE=user|LOCK=stale": {
    "credited_by": [
@@ -10987,7 +10987,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[project]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[project]"
   },
   "T4|OP=install|SCOPE=project|LOCK=stale": {
    "credited_by": [
@@ -11027,7 +11027,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[user]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[user]"
   },
   "T4|OP=install|SCOPE=user|LOCK=newer-generator": {
    "credited_by": [
@@ -11043,7 +11043,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[user]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[user]"
   },
   "T4|OP=install|SCOPE=user|LOCK=stale": {
    "credited_by": [
@@ -11083,7 +11083,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[project]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[project]"
   },
   "T4|OP=lock|SCOPE=project|LOCK=stale": {
    "credited_by": [
@@ -11119,7 +11119,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[user]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[user]"
   },
   "T4|OP=lock|SCOPE=user|LOCK=newer-generator": {
    "credited_by": [
@@ -11131,7 +11131,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[user]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[user]"
   },
   "T4|OP=lock|SCOPE=user|LOCK=stale": {
    "credited_by": [
@@ -11303,7 +11303,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/scenarios/test_pack_lock_states.py::test_pack_refuses_a_lock_a_newer_apm_wrote"
+   "witness": "tests/lifecycle/scenarios/test_pack_lock_states.py::test_pack_warns_and_builds_from_a_lock_a_newer_apm_wrote"
   },
   "T4|OP=pack|SCOPE=project|LOCK=stale": {
    "family": "T4",
@@ -11339,7 +11339,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[project]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[project]"
   },
   "T4|OP=prune|SCOPE=project|LOCK=stale": {
    "credited_by": [
@@ -11383,7 +11383,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[project]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[project]"
   },
   "T4|OP=uninstall|SCOPE=project|LOCK=stale": {
    "credited_by": [
@@ -11419,7 +11419,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[user]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[user]"
   },
   "T4|OP=uninstall|SCOPE=user|LOCK=newer-generator": {
    "credited_by": [
@@ -11431,7 +11431,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[user]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[user]"
   },
   "T4|OP=uninstall|SCOPE=user|LOCK=stale": {
    "credited_by": [
@@ -11471,7 +11471,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[project]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[project]"
   },
   "T4|OP=update|SCOPE=project|LOCK=stale": {
    "credited_by": [
@@ -11507,7 +11507,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[user]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[user]"
   },
   "T4|OP=update|SCOPE=user|LOCK=newer-generator": {
    "credited_by": [
@@ -11519,7 +11519,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[user]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[user]"
   },
   "T4|OP=update|SCOPE=user|LOCK=stale": {
    "credited_by": [
@@ -14205,7 +14205,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[project]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[project]"
   },
   "pair|LOCK=newer-generator|DEPLOYED=edited": {
    "family": "pair",
@@ -14249,7 +14249,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[project]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[project]"
   },
   "pair|LOCK=newer-generator|GATE=allowed": {
    "family": "pair",
@@ -14293,7 +14293,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[project]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[project]"
   },
   "pair|LOCK=newer-generator|GATE=revoked-after-deploy": {
    "family": "pair",
@@ -14320,7 +14320,7 @@
    "lane": "T-2",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/scenarios/test_host_identity_pairs.py::test_a_newer_lock_is_refused_for_each_host_identity[bare-default]"
+   "witness": "tests/lifecycle/scenarios/test_host_identity_pairs.py::test_a_newer_lock_warns_and_installs_for_each_host_identity[bare-default]"
   },
   "pair|LOCK=newer-generator|HOSTID=proxy-logical": {
    "family": "pair",
@@ -14328,7 +14328,7 @@
    "lane": "T-2",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/scenarios/test_host_identity_pairs.py::test_a_newer_lock_is_refused_for_each_host_identity[proxy-logical]"
+   "witness": "tests/lifecycle/scenarios/test_host_identity_pairs.py::test_a_newer_lock_warns_and_installs_for_each_host_identity[proxy-logical]"
   },
   "pair|LOCK=newer-generator|HOSTID=qualified-host-port": {
    "family": "pair",
@@ -14336,7 +14336,7 @@
    "lane": "T-2",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/scenarios/test_host_identity_pairs.py::test_a_newer_lock_is_refused_for_each_host_identity[qualified-host-port]"
+   "witness": "tests/lifecycle/scenarios/test_host_identity_pairs.py::test_a_newer_lock_warns_and_installs_for_each_host_identity[qualified-host-port]"
   },
   "pair|LOCK=newer-generator|MCPOWN=copilot": {
    "family": "pair",
@@ -14344,7 +14344,7 @@
    "lane": "T-6a",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/scenarios/test_mcp_ownership_history.py::test_newer_generator_lock_is_refused_for_every_mcp_owner[copilot]"
+   "witness": "tests/lifecycle/scenarios/test_mcp_ownership_history.py::test_newer_generator_lock_warns_and_runs_for_every_mcp_owner[copilot]"
   },
   "pair|LOCK=newer-generator|MCPOWN=legacy-receipt": {
    "family": "pair",
@@ -14352,7 +14352,7 @@
    "lane": "T-6a",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/scenarios/test_mcp_ownership_history.py::test_newer_generator_lock_is_refused_for_every_mcp_owner[legacy-receipt]"
+   "witness": "tests/lifecycle/scenarios/test_mcp_ownership_history.py::test_newer_generator_lock_warns_and_runs_for_every_mcp_owner[legacy-receipt]"
   },
   "pair|LOCK=newer-generator|MCPOWN=vscode": {
    "family": "pair",
@@ -14360,7 +14360,7 @@
    "lane": "T-6a",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/scenarios/test_mcp_ownership_history.py::test_newer_generator_lock_is_refused_for_every_mcp_owner[vscode]"
+   "witness": "tests/lifecycle/scenarios/test_mcp_ownership_history.py::test_newer_generator_lock_warns_and_runs_for_every_mcp_owner[vscode]"
   },
   "pair|LOCK=newer-generator|NET=offline": {
    "family": "pair",
@@ -14388,7 +14388,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[project]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[project]"
   },
   "pair|LOCK=newer-generator|NOPOLICY=on": {
    "family": "pair",
@@ -14410,7 +14410,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[project]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[project]"
   },
   "pair|LOCK=newer-generator|TGT=multi-narrowed": {
    "family": "pair",
@@ -14462,7 +14462,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[project]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[project]"
   },
   "pair|LOCK=newer-generator|TGT=single-widened": {
    "family": "pair",
@@ -15428,7 +15428,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[project]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[project]"
   },
   "pair|OP=audit|LOCK=stale": {
    "credited_by": [
@@ -16301,7 +16301,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[project]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[project]"
   },
   "pair|OP=compile|LOCK=stale": {
    "credited_by": [
@@ -16809,7 +16809,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[project]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[project]"
   },
   "pair|OP=install|LOCK=stale": {
    "credited_by": [
@@ -17387,7 +17387,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[project]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[project]"
   },
   "pair|OP=lock|LOCK=stale": {
    "credited_by": [
@@ -18535,7 +18535,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/scenarios/test_pack_lock_states.py::test_pack_refuses_a_lock_a_newer_apm_wrote"
+   "witness": "tests/lifecycle/scenarios/test_pack_lock_states.py::test_pack_warns_and_builds_from_a_lock_a_newer_apm_wrote"
   },
   "pair|OP=pack|LOCK=stale": {
    "family": "pair",
@@ -18842,7 +18842,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[project]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[project]"
   },
   "pair|OP=prune|LOCK=stale": {
    "credited_by": [
@@ -19321,7 +19321,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[project]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[project]"
   },
   "pair|OP=uninstall|LOCK=stale": {
    "credited_by": [
@@ -19804,7 +19804,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[project]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[project]"
   },
   "pair|OP=update|LOCK=stale": {
    "credited_by": [
@@ -21671,7 +21671,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[project]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[project]"
   },
   "pair|PRIM=skill|LOCK=stale": {
    "credited_by": [
@@ -22158,7 +22158,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_refuses_every_write_and_keeps_reads[user]"
+   "witness": "tests/lifecycle/machines/test_m_scope_lock.py::test_scope_lock_spine_runs_on_a_newer_lock_and_refuses_broken_ones[user]"
   },
   "pair|SCOPE=user|GATE=allowed": {
    "credited_by": [
@@ -27220,7 +27220,8 @@
    "grok-cloud",
    "hermes",
    "openclaw",
-   "opencode"
+   "opencode",
+   "pi"
   ],
   "row_targets": {
    "multi": [
@@ -28656,7 +28657,7 @@
     "src/apm_cli/commands/install.py::install",
     "src/apm_cli/models/dependency/reference.py::DependencyReference.parse_from_dict",
     "src/apm_cli/marketplace/registration.py::MarketplaceManifestNotFoundError.__init__",
-    "src/apm_cli/commands/uninstall/engine.py::_mcp_server_hint",
+    "src/apm_cli/commands/uninstall/engine_support.py::_mcp_server_hint",
     "src/apm_cli/commands/uninstall/engine.py::_validate_uninstall_packages",
     "src/apm_cli/commands/uninstall/local_bundle.py::uninstall_local_bundles",
     "src/apm_cli/commands/update.py::_handle_service_only_update",

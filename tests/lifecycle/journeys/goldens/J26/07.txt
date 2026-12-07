@@ -1,0 +1,17 @@
+# apm journey golden v1: J26 step 7
+$ apm install --frozen
+[exit 0]
+--- stdout
+[>] Installing dependencies from apm.yml...
+[>] Resolving acme/bot-kit...
+[>] Resolving acme/live-kit...
+[i] Targets: claude, copilot  (source: apm.yml)
+  [+] acme/bot-kit #v1.1.0 @<SHA8>
+  |-- (files unchanged)
+  [+] acme/live-kit #main @<SHA8>
+  |-- (files unchanged)
+[i] Instructions installed for claude. Run 'apm compile' to update AGENTS.md / CLAUDE.md.
+
+[*] Installed 2 APM dependencies in <DUR>.
+[i] Deployed files verified against apm.lock.yaml.
+--- stderr

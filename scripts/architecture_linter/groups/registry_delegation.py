@@ -13,6 +13,12 @@ from scripts.architecture_linter.checks.registry_cli_startup import RULES as _CL
 from scripts.architecture_linter.checks.registry_console_streams import (
     RULES as _CONSOLE_STREAM_RULES,
 )
+from scripts.architecture_linter.checks.registry_harness_literals import (
+    RULES as _HARNESS_LITERAL_RULES,
+)
+from scripts.architecture_linter.checks.registry_lens_observation import (
+    RULES as _LENS_OBSERVATION_RULES,
+)
 from scripts.architecture_linter.checks.registry_module_ownership import (
     RULES as _MODULE_OWNERSHIP_RULES,
 )
@@ -43,6 +49,8 @@ RULES = (
     + _SEMANTIC_RULES
     + _MODULE_OWNERSHIP_RULES
     + _CONSOLE_STREAM_RULES
+    + _HARNESS_LITERAL_RULES
+    + _LENS_OBSERVATION_RULES
 )
 COLLECTORS = (
     _OWNER_COLLECTORS

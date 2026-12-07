@@ -64,8 +64,11 @@ def _skill_source(root: Path, kind: str) -> tuple[str, ...]:
         return (root.name,)
     _write(
         root / "skills/alpha/SKILL.md",
-        "---\nname: alpha\ndescription: Alpha\n---\nUse [beta](../beta/notes.md).\n",
+        # The sibling link names the deployed copy (#5733); the docs link is rewritten.
+        "---\nname: alpha\ndescription: Alpha\n---\nUse [beta](../beta/notes.md)"
+        " and [docs](../../docs/notes.md).\n",
     )
+    _write(root / "docs/notes.md", "Docs.\n")
     _write(root / "skills/alpha/asset.md", "Alpha asset.\n")
     _write(root / "skills/beta/SKILL.md", "---\nname: beta\ndescription: Beta\n---\nBeta.\n")
     _write(root / "skills/beta/notes.md", "Beta notes.\n")
@@ -143,7 +146,8 @@ def test_fresh_clone_adopts_unchanged_committed_skills(
     lock_before = (clone / "apm.lock.yaml").read_bytes()
     if kind == "skill_bundle":
         rendered = (roots[0] / "alpha/SKILL.md").read_text(encoding="ascii")
-        assert "](../beta/notes.md)" not in rendered, "fixture must exercise link rendering"
+        assert "](../../docs/notes.md)" not in rendered, "fixture must exercise link rendering"
+        assert "[beta](../beta/notes.md)" in rendered
     assert not _receipt_destinations(restore.isolated)
 
     command = ("install", "--no-policy", *(("--frozen",) if frozen else ()))

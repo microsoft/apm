@@ -345,7 +345,6 @@ def integrate_package_primitives(  # noqa: PLR0913
         projection_targets,
         ctx,
         diagnostics,
-        logger,
     )
 
     def _log_integration(msg):
@@ -401,6 +400,8 @@ def integrate_package_primitives(  # noqa: PLR0913
             source_plan,
             force=force,
             diagnostics=diagnostics,
+            skill_pairing=skill_pairing,
+            skill_targets=projection_targets,
         )
 
     _reconcile_excluded_targets()
@@ -536,6 +537,10 @@ def integrate_package_primitives(  # noqa: PLR0913
             # is enforced by the gate above (canvas already skipped if
             # not approved and not is_first_party), so here we always
             # pass trust_canvas=True to let the integrator proceed.
+            # Primitives link sibling skills where this pairing deploys them (#5523, #5531).
+            if _prim_name in ("agents", "instructions", "prompts", "commands"):
+                _call_kwargs["skill_pairing"] = skill_pairing
+                _call_kwargs["skill_targets"] = projection_targets
             if _prim_name == "canvas":
                 _call_kwargs["trust_canvas"] = True
                 _call_kwargs["is_first_party"] = is_first_party
@@ -1116,10 +1121,9 @@ def integrate_local_bundle(
                     skipped += 1
                     if _staged:  # an edited, unrestaged file stays drift (#3718)
                         staged_fallback_hashes[record] = f"sha256:{desired_hash}"
-                    msg = (
-                        f"Skipped {record}: file exists with different "
-                        "content. Re-run with --force to overwrite."
-                    )
+                    from .local_bundle_paths import skipped_bundle_file_message
+
+                    msg = skipped_bundle_file_message(record, project_root, scope)
                     if diagnostics is not None:
                         diagnostics.warn(msg)
                     elif logger is not None:
@@ -1155,7 +1159,6 @@ def integrate_local_bundle(
         )
 
     _record_md_hooks(scope, project_root, targets, str(slug), approval_key, deployed_files, dry_run)
-    from .local_bundle_hooks import hooks_denied_bundle as _hooks_denied_bundle
     from .local_bundle_hooks import integrate_local_bundle_hooks
 
     hook_result = integrate_local_bundle_hooks(
@@ -1164,11 +1167,7 @@ def integrate_local_bundle(
         project_root,
         targets=targets,
         slug=str(slug),
-        hooks_approved=(
-            None
-            if not _hooks_approved_bundle and _hooks_denied_bundle(allow_executables, approval_key)
-            else _hooks_approved_bundle
-        ),
+        allow_executables=allow_executables,
         approval_key=approval_key,
         force=force,
         dry_run=dry_run,
@@ -1193,6 +1192,8 @@ def integrate_local_bundle(
         "agents": 0,
         "commands": 0,
         "hooks": hook_result.hook_files,
+        "hook_config_files": hook_result.configs,
+        "verified_hook_config_files": hook_result.verified_configs,
         "instructions": 0,
         "prompts": 0,
         "sub_skills": 0,

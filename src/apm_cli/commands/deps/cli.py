@@ -27,6 +27,7 @@ from ...core.target_catalog import target_all_exclusion_help, target_help_fragme
 from ...core.target_detection import TargetParamType
 from ...deps.lock_parent_placement import installed_manifest_children, place_legacy_lock_parents
 from ...deps.lockfile import LockedDependency, LockfileConflictError
+from ...deps.lockfile_regular import LockfileNotRegularError
 from ...models.apm_package import APMPackage
 from ...models.dependency.materialization import (
     CachedMaterializationPathReader,
@@ -391,7 +392,7 @@ def _resolve_scope_deps(apm_dir, logger, insecure_only=False, scope="project"):
                     )
                 if getattr(dep, "is_insecure", False):
                     insecure_lock_deps[dep_key] = dep
-    except (PathTraversalError, LockfileConflictError):
+    except (PathTraversalError, LockfileConflictError, LockfileNotRegularError):
         raise
     except Exception:
         pass  # Continue without lockfile if it can't be read
@@ -608,6 +609,9 @@ def _report_native_plugins(apm_dir, logger) -> None:
 
 def _show_scope_deps(scope_label, apm_dir, logger, console, has_rich, insecure_only=False):
     """Display dependencies for a single scope (Project or Global)."""
+    from ...deps.lockfile_generator import warn_for_project
+
+    warn_for_project(apm_dir)  # one [!] line even when no dependency is listed (#5549)
     scope = "user" if scope_label == "Global" else "project"
     installed_packages, orphaned_packages = _resolve_scope_deps(
         apm_dir, logger, insecure_only, scope=scope
@@ -924,8 +928,8 @@ def _build_dep_tree(apm_dir):
                     result["children_map"] = children_map
                     result["unresolved"] = list(placement.unresolved)
                     return result
-    except LockfileConflictError:
-        raise
+    except (LockfileConflictError, LockfileNotRegularError):
+        raise  # refused by name, never a silent apm_modules scan (#5666)
     except Exception:
         pass
 

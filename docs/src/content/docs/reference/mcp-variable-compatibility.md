@@ -13,7 +13,9 @@ writes, and the gaps that remain.
 
 The results were checked on 2026-10-24 with the change for
 [#3252](https://github.com/microsoft/apm/issues/3252); the Codex CLI rows were
-updated on 2026-11-12 for [#3393](https://github.com/microsoft/apm/issues/3393).
+updated on 2026-11-12 for [#3393](https://github.com/microsoft/apm/issues/3393),
+and the Gemini CLI and Codex CLI rows on 2026-12-02 for
+[#5773](https://github.com/microsoft/apm/issues/5773).
 Evidence is marked as:
 
 - **client**: checked against the native client.
@@ -30,7 +32,7 @@ A harness that is only documented or unverified is not counted as passing.
 | GitHub Copilot CLI (1.0.44) | `.mcp.json` (project, shared with Claude Code), `~/.copilot/mcp-config.json` (user) | `${NAME}` in `command`, `args`, `env`, header values (portable format) | Supported (portable format) | Not documented | Project servers load only after folder trust | docs; client for file locations |
 | Cursor | `.cursor/mcp.json` (project), `~/.cursor/mcp.json` (user) | `${env:NAME}` in `command`, `args`, `env`, `url`, `headers` | Not documented | Not documented | Tool calls ask for approval by default | docs |
 | Codex CLI | `.codex/config.toml` (project), `~/.codex/config.toml` (user) | No interpolation. `env_vars` forwards variables; `bearer_token_env_var` and `env_http_headers` name variables for HTTP | Not applicable | Not applicable | Project config only in trusted projects | docs |
-| Gemini CLI | `.gemini/settings.json` (project), `~/.gemini/settings.json` (user) | `$VAR` or `${VAR}` in `env` | Not documented | Empty string | stdio servers connect only in trusted folders | docs |
+| Gemini CLI | `.gemini/settings.json` (project), `~/.gemini/settings.json` (user) | `$VAR` or `${VAR}` in any settings string value | Supported | Empty string | stdio servers connect only in trusted folders | docs |
 | Antigravity | `.agents/mcp_config.json` (project), `~/.gemini/config/mcp_config.json` (user) | No interpolation documented; `env` is literal | Not documented | Not documented | Tool calls run in Ask mode by default | docs |
 | Hermes Agent | `~/.hermes/config.yaml` (user) | `${VAR}` documented for catalog entries (`command`, `args`, `url`, `headers`); `config.yaml` entries not documented | Not documented | Not documented | `enabled: false` skips a server | unverified |
 | OpenCode | `opencode.json` (project), `~/.config/opencode/opencode.json` (user) | `{env:VAR}` in config values | Not documented | Empty string | Not documented | docs |
@@ -51,9 +53,8 @@ an unset one (`${DEMO_MISSING}`) and a static value (`debug`):
 | Copilot, project | `${DEMO_TOKEN}` in every field (the same `.mcp.json` entry as Claude Code) | Kept | Kept | No |
 | Copilot CLI, user | `${DEMO_TOKEN}` | `env`: replaced by `${KEY}`; other fields kept | `env`: replaced by `${KEY}` | No |
 | Cursor, project and user | `${env:DEMO_TOKEN}` in `env`, `args`, `headers`; `command` and `url` copied | Kept | Kept | No |
-| Codex CLI, project | `env` written as `KEY: ${KEY}`: `env_vars = ["KEY"]`; other `env` references and `args`: resolved; `Authorization`: `bearer_token_env_var` | Kept | Kept | Only for references not written as `KEY: ${KEY}` |
-| Codex CLI, user | `env`: resolved; `Authorization`: `bearer_token_env_var` | Kept | Kept | Yes |
-| Gemini CLI, project and user | Resolved at install time | Kept | Kept | Yes |
+| Codex CLI, project and user | `env` written as `KEY: ${KEY}`: `env_vars = ["KEY"]`; any other `env` reference: server skipped for Codex with a warning; `Authorization`: `bearer_token_env_var` | Kept | Kept | No |
+| Gemini CLI, project and user | `${DEMO_TOKEN}` in every field | Kept | Kept | No |
 | Antigravity, project and user | Resolved at install time | Kept | Kept | Yes |
 | Hermes Agent, user | Resolved at install time | Kept | Kept | Yes |
 | OpenCode, project and user | `{env:DEMO_TOKEN}` in `env`, `command`, `headers`; `url` copied | Kept as `${...}` | Kept | No |
@@ -65,24 +66,31 @@ an unset one (`${DEMO_MISSING}`) and a static value (`debug`):
 
 These existed before #3252 and are recorded here rather than changed by it:
 
-- **Codex CLI user scope (and Codex project `env` references not written as
-  `KEY: ${KEY}`), Gemini CLI, Antigravity, Hermes Agent and Windsurf** write
-  the resolved value into their configuration.
+- **Antigravity, Hermes Agent and Windsurf** write the resolved value into
+  their configuration.
 - **Claude Code user scope** resolves at install time although Claude Code
   expands references in `~/.claude.json` too.
-- **Targets that resolve at install time** (Claude Code user scope, Codex CLI
-  user scope, Gemini CLI, Antigravity, Hermes Agent, Windsurf) resolve `env` and `headers`
+- **Targets that resolve at install time** (Claude Code user scope,
+  Antigravity, Hermes Agent, Windsurf) resolve `env` and `headers`
   but copy references in `command`, `args` and `url` unchanged, including
   spellings such as `${env:VAR}` that the harness may not read.
 - **Cursor and OpenCode** copy references in `url` (and Cursor in `command`)
   unchanged.
 - **Copilot CLI user scope, Kiro and JetBrains Copilot** replace static `env` values and
   defaulted `env` references with a reference named after the key.
-- **Cursor, OpenCode, Codex, Gemini CLI, Antigravity, Hermes Agent and
+- **Cursor, OpenCode, Codex, Antigravity, Hermes Agent and
   Windsurf** copy `${VAR:-default}` unchanged, although their documented syntax
   has no defaults.
 - **Every harness**: an MCP `url` must start with a literal `http://` or
   `https://`, so the scheme itself cannot be a reference.
+
+## Values a dependency declares
+
+An MCP server that a dependency (not your own `apm.yml`) declares with an
+`env`, header or argument value starting with `!` is not configured on any
+harness: some harnesses run such a value as a command. `apm install` names the
+server and field once. The same value in your own `apm.yml` is written as
+before.
 
 ## How this was checked
 

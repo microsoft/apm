@@ -1,0 +1,34 @@
+[mcp_servers.root-stdio]
+command = "node"
+args = ["s.js"]
+
+[mcp_servers.root-stdio.env]
+PRICE = "costs $5"
+ROOT_TOKEN = "root-literal-golden"
+HOME_VAR = "host-env-sentinel-golden"
+
+[mcp_servers.root-renamed]
+command = "node"
+args = []
+
+[mcp_servers.root-renamed.env]
+REF = "host-env-sentinel-golden"
+
+[mcp_servers.root-http]
+url = "https://mcp.example.test/root"
+bearer_token_env_var = "HOME_VAR"
+
+[mcp_servers.dep-stdio]
+command = "node"
+args = ["dep.js", "--level", "info"]
+
+[mcp_servers.dep-stdio.env]
+DEP_API_TOKEN = "dep-literal-golden"
+DEP_PLAIN = "plain-value"
+HOME_VAR = "host-env-sentinel-golden"
+
+[mcp_servers.dep-http]
+url = "https://mcp.example.test/dep"
+
+[mcp_servers.dep-http.env_http_headers]
+X-Key = "HOME_VAR"

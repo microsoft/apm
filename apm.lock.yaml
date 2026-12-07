@@ -373,7 +373,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:c3f8520190a3fb657288130515f410c250c8285d7cae11f47bb91d7f9ff1a43c
+  content_hash: sha256:e848216647ce1b4ceb4f13ae8c6ae6fee11dcfc459f34b266d3d26a2c1f7d267
 - kind: project-relative
   target: copilot
   value: .agents/skills/apm-lifecycle-tests/assets/templates.md
@@ -436,7 +436,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:f63fce20f7c44b94531e8622a3b2f909d148804aedeee91532df43e3bf0ff9bd
+  content_hash: sha256:df4dd0aa8f76fc2368604638d9b078d05cfbce9d443917b60181bd175ae81240
 - kind: project-relative
   target: copilot
   value: .agents/skills/apm-spec-guardian
@@ -2515,7 +2515,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:8587900dd05ff28c05053c55a54b0dfb9e54310cb1c4ecb3404991226dfb6cfe
+  content_hash: sha256:4c595920d13ab597213da8d3f94b5377d1fefe27e81a30e24f0229fe624f286c
 - kind: project-relative
   target: copilot
   value: .agents/skills/docs-sync/assets/advisory-comment-template.md
@@ -2956,7 +2956,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:584d84491833f843cd22e04ec3e8ae27a5948d67da398d7d3f9e1f7bba525e28
+  content_hash: sha256:3f6b3a38c0b21f2787c6f4512b155643d120c7f6f8f86399b0119e5e544172c4
 - kind: project-relative
   target: copilot
   value: .agents/skills/supply-chain-security
@@ -3190,7 +3190,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:257098c03c3d78f59f3d0c5c6f5d021145415603c4ca75a702a6f08805d04cda
+  content_hash: sha256:88ba6f7dede91e8de6690b618ef4e40233637cbdd5075551353f029dd2a4f699
 - kind: project-relative
   target: copilot
   value: .github/instructions/cli.instructions.md
@@ -3467,14 +3467,14 @@ local_deployed_files:
 - .github/instructions/python.instructions.md
 - .github/instructions/tests.instructions.md
 local_deployed_file_hashes:
-  .agents/skills/apm-lifecycle-tests/SKILL.md: sha256:c3f8520190a3fb657288130515f410c250c8285d7cae11f47bb91d7f9ff1a43c
+  .agents/skills/apm-lifecycle-tests/SKILL.md: sha256:e848216647ce1b4ceb4f13ae8c6ae6fee11dcfc459f34b266d3d26a2c1f7d267
   .agents/skills/apm-lifecycle-tests/assets/templates.md: sha256:e13f799913ea17e1eeaae3853ae152ef7019019ea71e3d7f9ac334d5000ec833
   .agents/skills/apm-lifecycle-tests/evals/README.md: sha256:a21a6da3a317e27d6d52d6f1680c7235ab05af15b67db1c73d31eb9fb86749c8
   .agents/skills/apm-lifecycle-tests/evals/content-evals.json: sha256:97825cf74f804c8e898e0a9b2ba599f7d79f9b4e47415d5327667a0591223694
   .agents/skills/apm-lifecycle-tests/evals/trigger-evals.json: sha256:f09262490c734ca81770cf85d78caea0999ea965e4839809915f2ee503e69c96
   .agents/skills/apm-lifecycle-tests/references/family.md: sha256:90629e76fc524b80b40351e5ef2658750406e2765f11e28ad27819df1bef189d
   .agents/skills/apm-lifecycle-tests/references/migrate-and-merge.md: sha256:b2e7afbae904ee986ca309ed1a2d509a0c1feb5f2794ab07b4b268d978559fd6
-  .agents/skills/apm-lifecycle-tests/references/oracles.md: sha256:f63fce20f7c44b94531e8622a3b2f909d148804aedeee91532df43e3bf0ff9bd
+  .agents/skills/apm-lifecycle-tests/references/oracles.md: sha256:df4dd0aa8f76fc2368604638d9b078d05cfbce9d443917b60181bd175ae81240
   .agents/skills/apm-spec-guardian/SKILL.md: sha256:a17a88097bdd4414ca2aa2d4956e7fd99b8eb06c843af7cfeffd3c6702e412de
   .agents/skills/apm-spec-guardian/assets/comment-template.md: sha256:8f5703aa98d1036d2418ffa45eac9d0270504dac33f3e9b1892884a9d48da1a6
   .agents/skills/apm-spec-guardian/assets/linter-checklist.md: sha256:b3b60af18f4b37e9f68815aaf8001617b81cc24fb8fe0a1f19074db93efa6b3b
@@ -3684,7 +3684,7 @@ local_deployed_file_hashes:
   .agents/skills/docs-impact-architect/SKILL.md: sha256:3bc13d5ac9e59b094573565ef5fd07cdbf355b6ba64235e399e2f72b2ba587c6
   .agents/skills/docs-impact-classifier/SKILL.md: sha256:3540bb7062835ba254d971be636a60763448aa6b7e0dd1b7624d959c9495e6c2
   .agents/skills/docs-impact-localizer/SKILL.md: sha256:1a46fb1da757ace60ed4bd80a308136a4c0e7ecd62447f1581a51664993dbe0e
-  .agents/skills/docs-sync/SKILL.md: sha256:8587900dd05ff28c05053c55a54b0dfb9e54310cb1c4ecb3404991226dfb6cfe
+  .agents/skills/docs-sync/SKILL.md: sha256:4c595920d13ab597213da8d3f94b5377d1fefe27e81a30e24f0229fe624f286c
   .agents/skills/docs-sync/assets/advisory-comment-template.md: sha256:14f23594a9ad139db5e41c684c01ef2fbc007c42b860ceb22b77b1175c1164c8
   .agents/skills/docs-sync/assets/classifier-return-schema.json: sha256:9e9fda0c39bfe684f367f4c89e69814d43a23e68c18a3603e9d212659c1a8689
   .agents/skills/docs-sync/assets/panelist-return-schema.json: sha256:6e661b1042e8475e15fcc943a290891f041509a903dfa770a6e0ef4bc793326d
@@ -3708,7 +3708,7 @@ local_deployed_file_hashes:
   .agents/skills/release-acceptance/scripts/findings.py: sha256:b6f5bb0466cc1f0becda5290531bc632667d53f428585f953517c21e65a8494d
   .agents/skills/release-acceptance/scripts/journeys.py: sha256:5c887eceb46ea3d9df3352acfaf61cb7ea52125b0a2bc2f59f9eac161e0b39ba
   .agents/skills/release-acceptance/scripts/load_gate.py: sha256:2a022da626bf51cc1e941ab6a920d94c1ee553daa43d0395087044834169059f
-  .agents/skills/release-acceptance/scripts/world.py: sha256:584d84491833f843cd22e04ec3e8ae27a5948d67da398d7d3f9e1f7bba525e28
+  .agents/skills/release-acceptance/scripts/world.py: sha256:3f6b3a38c0b21f2787c6f4512b155643d120c7f6f8f86399b0119e5e544172c4
   .agents/skills/supply-chain-security/SKILL.md: sha256:55ef10cd0f6b68e0db5a435a79851c055eab74d93fd552c6626df631deb51df4
   .github/agents/agentic-workflows.agent.md: sha256:087da35526e15dcec7ebbee6e9e0fbafeca846f520da450a9d364d028fc6737a
   .github/agents/algorithmic-patterns.agent.md: sha256:278321484288eb8965a42c20cfa65ff055d250579849b1c48cbd3f553883fe5d
@@ -3733,7 +3733,7 @@ local_deployed_file_hashes:
   .github/agents/test-coverage-expert.agent.md: sha256:6754110c0c19ad9e787febd92a6e326670b90bf21e39cf4f017002c2638616e0
   .github/instructions/architecture.instructions.md: sha256:71c0da596267f223b6a536234c3ac8e8c565fa7f289bbf23d0fe568bd9681859
   .github/instructions/changelog.instructions.md: sha256:36e968e8cd087501f8933a649ee3c4ae8c1116620c35572bdc61866285f54aac
-  .github/instructions/cicd.instructions.md: sha256:257098c03c3d78f59f3d0c5c6f5d021145415603c4ca75a702a6f08805d04cda
+  .github/instructions/cicd.instructions.md: sha256:88ba6f7dede91e8de6690b618ef4e40233637cbdd5075551353f029dd2a4f699
   .github/instructions/cli.instructions.md: sha256:8e39e8d5047ce88575cb02f87c2bcede584dfef258bd86f7466c7badf136541a
   .github/instructions/doc-sync.instructions.md: sha256:bb3816254f8df6bffc6faacd556871f36903e9d7f348982f1e2de0339384c696
   .github/instructions/encoding.instructions.md: sha256:93db7377dc896f6efecf2c5d8c5d89255a555562f468d034d64c42edd5cf46d5

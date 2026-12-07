@@ -275,24 +275,16 @@ def render_apm_dependency_failure(
 
 
 def frozen_install_tip(error: FrozenInstallError) -> str:
-    """Return recovery guidance tailored to package or MCP lock drift.
+    """Return recovery guidance for package or MCP lock drift.
 
     An explicit empty tip suppresses drift advice when the error already
     names its own action, including missing and unreadable lockfiles.
     """
     if error.tip is not None:
         return error.tip  # the no-rewrite check carries its own remedy
-    has_mcp_drift = any("MCP server" in reason for reason in error.reasons)
-    has_package_drift = any("MCP server" not in reason for reason in error.reasons)
-    if has_mcp_drift and has_package_drift:
-        lock_state = "package and MCP lock state"
-    elif has_mcp_drift:
-        lock_state = "MCP lock state"
-    else:
-        lock_state = "package lock state"
     from apm_cli.core.remediation import FROZEN_LOCK_STATE_DRIFT
 
-    return f"Tip: {FROZEN_LOCK_STATE_DRIFT.bind(lock_state=lock_state).sentence()}"
+    return f"Tip: {FROZEN_LOCK_STATE_DRIFT.sentence()}"
 
 
 class PolicyViolationError(RuntimeError):
@@ -344,6 +336,8 @@ def refuse_policy_transitive(view: CurrentMcpConfigView, admission: McpAdmission
     transitive server ``mcp.allow`` does not list; with ``enforcement: block``
     the install stops before any write, as the direct mcp-allowlist check does.
     """
+    from apm_cli.security.trust import TRUST_TRANSITIVE_FIX
+
     refused = policy_transitive_refusals(view)
     policy = admission.org_policy()
     if not refused or getattr(policy, "enforcement", None) != "block":
@@ -351,7 +345,7 @@ def refuse_policy_transitive(view: CurrentMcpConfigView, admission: McpAdmission
     raise PolicyViolationError(
         "Install blocked by org policy: mcp.trust_transitive is false and mcp.allow does "
         f"not list transitive MCP server(s) {', '.join(refused)}. Ask the policy owner to "
-        "add them to mcp.allow or set mcp.trust_transitive: true."
+        f"{TRUST_TRANSITIVE_FIX}."
     )
 
 

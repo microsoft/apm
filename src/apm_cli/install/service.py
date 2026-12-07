@@ -31,12 +31,14 @@ from typing import TYPE_CHECKING, Any
 
 from apm_cli.core import remediation
 from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_writer
+from apm_cli.install import verdict_record
 from apm_cli.install.frozen_selection import (
     _changed_selections,
     _outermost,  # noqa: F401 -- re-exported for install.frozen_withdrawal and tests
     frozen_selection_changes,
 )
 from apm_cli.install.request import InstallRequest
+from apm_cli.mcp_env_reference import overlay_refusal_pairs_to_confirm, refused_pairs
 from apm_cli.models.results import InstallDisposition
 
 if TYPE_CHECKING:
@@ -134,7 +136,7 @@ def frozen_services_error(reasons: list[str]) -> Exception:
         reasons=reasons,
         tip=(
             "Tip: native MCP/LSP configs were not changed. Rerun the same "
-            "install command without --frozen, retaining the intended --target, "
+            "install command with --no-frozen, retaining the intended --target, "
             "--only, --root DIR or --global options, then commit apm.lock.yaml."
         ),
     )
@@ -152,7 +154,7 @@ class InstallService:
     @staticmethod
     def frozen_disposition(source: Any) -> FrozenDisposition:
         """The single reader of an install context's ``frozen`` flag."""
-        return FrozenDisposition(replay=source.frozen is True)
+        return FrozenDisposition(replay=verdict_record.note_frozen(source.frozen is True))
 
     @staticmethod
     def frozen_replay_lockfile(source: Any) -> LockFile | None:
@@ -208,11 +210,9 @@ class InstallService:
         (*lsp_target_servers* maps each selected runtime to the servers it can
         express), so a server a target skips is never required to be owned there.
 
-        Returns the MCP ``(server, runtime)`` pairs that may be unclaimed only
-        because the runtime refuses the server's remote transport (never
-        claimed) and whose native config has no entry for it. The MCP stage
-        skips them once the registry payload confirms the refusal and raises
-        this same error otherwise.
+        Returns the MCP pairs unclaimed only because the runtime may refuse the
+        remote transport and has no native entry (the MCP stage confirms, else
+        raises). A pair ``mcp_env_reference`` refuses is never written or claimed.
         """
         from apm_cli.adapters.client._remote_shapes import may_refuse_remote
         from apm_cli.install.errors import frozen_unrecorded_reason
@@ -239,8 +239,10 @@ class InstallService:
                     f"  - MCP server {name!a} cannot reproduce its locked config "
                     "from the available source declarations"
                 )
-        deferred: set[tuple[str, str]] = set()
         native = mcp_native_runtimes or {}
+        to_confirm = overlay_refusal_pairs_to_confirm(current_mcp, mcp_targets, user_scope)
+        excused = refused_pairs(current_mcp, mcp_targets, project_root, user_scope) | to_confirm
+        deferred = {(n, t) for n, t in to_confirm if n not in mcp_ownership.get(t, ())}
         claims = [
             (
                 "MCP",
@@ -248,7 +250,7 @@ class InstallService:
                 {
                     name
                     for name in (mcp_target_servers or {}).get(target, mcp_servers)
-                    if target not in native.get(name, ())
+                    if target not in native.get(name, ()) and (name, target) not in excused
                 },
                 mcp_ownership,
             )
@@ -399,6 +401,7 @@ class InstallService:
             allow_insecure=request.allow_insecure,
             allow_insecure_hosts=request.allow_insecure_hosts,
             marketplace_provenance=request.marketplace_provenance,
+            retired_dep_keys=request.retired_dep_keys,
             protocol_pref=request.protocol_pref,
             allow_protocol_fallback=request.allow_protocol_fallback,
             no_policy=request.no_policy,
@@ -413,6 +416,7 @@ class InstallService:
             transaction=request.transaction,
             lsp_preflight=request.lsp_preflight,
             reconcile_services=request.reconcile_services,
+            named_install=request.named_install,
         )
 
     # -- Lifecycle script helpers ------------------------------------------
@@ -555,7 +559,7 @@ class InstallService:
         lockfile_path = _frozen_lockfile_path(request)
         missing_message = (
             f"--frozen requires apm.lock.yaml to exist at {lockfile_path}. "
-            "Rerun the same install command without --frozen, retaining "
+            "Rerun the same install command with --no-frozen, retaining "
             "--root DIR or --global if specified."
         )
 
@@ -617,6 +621,7 @@ class InstallService:
             user_scope=is_user_scope(request.scope),
             one_off=request.trust_transitive_mcp,
             no_policy=request.no_policy,
+            migrate_user_legacy=not request.dry_run,  # a speculative preflight never migrates
         )
         reasons.extend(
             InstallService._frozen_mcp_reasons(
@@ -633,8 +638,10 @@ class InstallService:
 
         satisfied = satisfied and not reasons
         if not satisfied:
+            from apm_cli.install.frozen_mcp_drift import frozen_drift_headline
+
             raise FrozenInstallError(
-                "--frozen: apm.lock.yaml is out of sync with apm.yml.",
+                frozen_drift_headline(reasons),
                 reasons=reasons,
             )
         # A deny of a local bundle refuses before its LSP server is retired (RA-041).
@@ -825,12 +832,16 @@ class InstallService:
             include_dependency_mcp=include_dependency_mcp,
         )
         if reasons:
+            from apm_cli.install.frozen_mcp_drift import frozen_drift_headline
+
             raise FrozenInstallError(
-                "--frozen: restored MCP declarations differ from apm.lock.yaml.",
+                frozen_drift_headline(
+                    reasons, "--frozen: restored MCP declarations differ from apm.lock.yaml."
+                ),
                 reasons=reasons,
                 tip=(
                     "Tip: review the restored sources and lockfile before running "
-                    "'apm install' without --frozen to record the intended declarations. "
+                    "'apm install --no-frozen' to record the intended declarations. "
                     "MCP configuration has not been activated."
                 ),
             )
@@ -923,7 +934,7 @@ class InstallService:
         from apm_cli.claude_plugins.registrar import native_deployed_drift
         from apm_cli.deps.lockfile import LockFile
         from apm_cli.install.errors import FrozenInstallError
-        from apm_cli.install.local_edits import edited_file_remediations
+        from apm_cli.install.local_edits import edited_hook_refusal, frozen_file_advice
         from apm_cli.policy.ci_checks import resolve_audit_scope, verify_deployed_file_hashes
         from apm_cli.policy.ci_checks import resolve_claim_targets as claims  # #5312
 
@@ -933,6 +944,8 @@ class InstallService:
             return
         deploy_root, user_scope, targets = resolve_audit_scope(lockfile_path.parent, committed)
         targets = claims(lockfile_path.parent, committed, user_scope=user_scope, targets=targets)
+        if not deployed and (refusal := edited_hook_refusal(deploy_root, targets, user_scope)):
+            raise refusal  # #5688: an edited managed hook entry, before any change
         drifted, unresolved = verify_deployed_file_hashes(deploy_root, committed, targets)
         if not deployed and drifted:
             # Stale APM output (receipt-proven) is replaced, then re-verified.
@@ -949,10 +962,8 @@ class InstallService:
                 f"{remediation.LOCAL_EDITS_EXPORT.clause()}, or move them aside."
             )
         else:
-            # Never destructive (RA-044): see install/local_edits.py.
-            from apm_cli.core.remediation import either_sentence
-
-            advice = either_sentence(*edited_file_remediations(user_scope=user_scope))
+            # Never destructive (RA-044); export-patch only for upstream edits (R191b).
+            advice = frozen_file_advice(drifted, committed, user_scope)
             tip = f"Tip: nothing was deployed. {advice}"
         raise FrozenInstallError(
             "--frozen: deployed files do not match the hashes recorded in apm.lock.yaml.",

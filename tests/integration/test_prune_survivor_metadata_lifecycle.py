@@ -60,6 +60,30 @@ def _row(world: ReplayWorld, name: str) -> dict:
     return next(row for row in lock["dependencies"] if row.get("name") == name)
 
 
+def _alias_chain_world(tmp_path: Path, apm_binary_path: Path) -> ReplayWorld:
+    """d -> e -> f and a -> z -> f-link (alias), u alone, p -> s, dev q -> r -> s."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    vendor = world.project / "vendor"
+    for path, deps in (
+        ("f", ()),
+        ("e", ("../f",)),
+        ("d", ("../e",)),
+        ("z", ("../f-link",)),
+        ("a", ("../z",)),
+        ("u", ()),
+        ("s", ()),
+        ("p", ("../s",)),
+        ("r", ("../s",)),
+        ("q", ("../r",)),
+    ):
+        _skill_package(vendor / path, path, deps)
+    os.symlink("f", vendor / "f-link", target_is_directory=True)
+    _manifest(world, ["./vendor/d", "./vendor/a", "./vendor/u", "./vendor/p"], ["./vendor/q"])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    return world
+
+
 def _world(tmp_path: Path, apm_binary_path: Path, packages, prod, dev) -> ReplayWorld:
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     for path, deps in packages:
@@ -186,31 +210,14 @@ def test_prune_keeps_the_chain_when_the_new_parent_identity_is_ambiguous(
 def test_prune_keeps_a_survivors_parent_while_it_keeps_an_alias_chain(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """An alias chain is kept fail-closed while u is removed: s keeps its record whole.
+    """An alias chain is kept fail-closed while u is removed: s keeps its parent chain.
 
     s lost its production edge from p and is now reached only through dev
-    q -> r -> s. Re-parenting it without its dev status would leave a row no
-    install records, so while prune keeps the chain it repairs nothing.
+    q -> r -> s. While prune keeps the chain it re-parents nothing, but it
+    records s as dev-only (#5776).
     """
-    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    world = _alias_chain_world(tmp_path, apm_binary_path)
     vendor = world.project / "vendor"
-    for path, deps in (
-        ("f", ()),
-        ("e", ("../f",)),
-        ("d", ("../e",)),
-        ("z", ("../f-link",)),
-        ("a", ("../z",)),
-        ("u", ()),
-        ("s", ()),
-        ("p", ("../s",)),
-        ("r", ("../s",)),
-        ("q", ("../r",)),
-    ):
-        _skill_package(vendor / path, path, deps)
-    os.symlink("f", vendor / "f-link", target_is_directory=True)
-    _manifest(world, ["./vendor/d", "./vendor/a", "./vendor/u", "./vendor/p"], ["./vendor/q"])
-    (world.project / ".claude").mkdir()
-    world.apm("install")
     before = _row(world, "s")
     assert before["resolved_by"] == "_local/p", before
     _skill_package(vendor / "p", "p")
@@ -220,5 +227,36 @@ def test_prune_keeps_a_survivors_parent_while_it_keeps_an_alias_chain(
 
     assert "Retained _local/e:" in pruned, pruned
     assert "_local/u" in pruned, pruned
-    assert _row(world, "s") == before
+    # Only the dev flag changes: no other lockfile field of s (#5776 scope).
+    assert _row(world, "s") == {**before, "is_dev": True}
     assert (world.project / ".claude/skills/s-skill/SKILL.md").is_file()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_pack_right_after_prune_leaves_out_a_survivor_now_reached_only_through_dev(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5776: production declarations go, the alias chain is kept fail-closed.
+
+    Every survivor is now reached only through dev declarations (a moves to
+    devDependencies). Prune records each as dev-only, so ``apm pack`` right
+    after prune ships none of them, exactly as after the next install.
+    """
+    world = _alias_chain_world(tmp_path, apm_binary_path)
+    _manifest(world, [], ["./vendor/q", "./vendor/a"])
+    before = {name: _row(world, name) for name in ("s", "r", "q", "a", "z")}
+    assert not before["s"].get("is_dev"), before["s"]
+
+    pruned = " ".join(world.apm("prune").stdout.split())
+    assert "Retained _local/e:" in pruned, pruned
+
+    world.apm("pack", "-o", "dist")
+    packed = sorted(p.parent.name for p in (world.project / "dist").rglob("SKILL.md"))
+    # Decisive: no dev-only dependency's skill is shipped.
+    assert not [name for name in packed if name.endswith(("s-skill", "a-skill", "z-skill"))], packed
+    for name, row in before.items():
+        assert _row(world, name).get("is_dev") is True, name
+        # s lost its pruned parent p and is re-parented as before (#4989); on
+        # every other survivor only the dev flag changes (#5776 scope).
+        if name != "s":
+            assert _row(world, name) == {**row, "is_dev": True}, name

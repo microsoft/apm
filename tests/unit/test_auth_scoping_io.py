@@ -13,7 +13,7 @@ from git.exc import GitCommandError
 
 from apm_cli.deps.github_downloader import GitHubPackageDownloader
 from apm_cli.models.apm_package import APMPackage, DependencyReference
-from apm_cli.utils.git_env import get_git_executable
+from apm_cli.utils.git_env import get_git_executable, non_answering_askpass
 
 pytestmark = [
     pytest.mark.component,
@@ -152,7 +152,7 @@ class TestCloneWithFallbackEnv:
         assert len(calls) >= 1
 
         env_used = calls[0][1].get("env", calls[0].kwargs.get("env"))
-        assert env_used.get("GIT_ASKPASS") == "echo"
+        assert env_used.get("GIT_ASKPASS") == non_answering_askpass()
         assert env_used.get("GIT_CONFIG_NOSYSTEM") == "1"
         cfg_path = env_used.get("GIT_CONFIG_GLOBAL")
         if sys.platform == "win32":
@@ -170,7 +170,7 @@ class TestCloneWithFallbackEnv:
         assert len(calls) >= 1
 
         env_used = calls[0][1].get("env", calls[0].kwargs.get("env"))
-        assert env_used.get("GIT_ASKPASS") == "echo"
+        assert env_used.get("GIT_ASKPASS") == non_answering_askpass()
         assert env_used.get("GIT_CONFIG_NOSYSTEM") == "1"
         assert env_used.get("GIT_CONFIG_KEY_0") == "credential.helper"
         assert env_used.get("GIT_CONFIG_VALUE_0") == ""
@@ -246,7 +246,7 @@ class TestCloneWithFallbackEnv:
             first_url = MockRepo.clone_from.call_args_list[0][0][0]
             env_used = MockRepo.clone_from.call_args_list[0][1]["env"]
             assert first_url == "http://gitlab.company.internal/acme/rules.git"
-            assert env_used.get("GIT_ASKPASS") == "echo"
+            assert env_used.get("GIT_ASKPASS") == non_answering_askpass()
             assert env_used.get("GIT_CONFIG_GLOBAL") == dl.git_env["GIT_CONFIG_GLOBAL"]
             assert env_used.get("GIT_CONFIG_NOSYSTEM") == "1"
             assert env_used.get("GIT_CONFIG_COUNT") == "1"
@@ -290,7 +290,7 @@ class TestCloneWithFallbackEnv:
                 "git@gitlab.company.internal:acme/rules.git",
             ]
             assert "ghp_TESTTOKEN" not in urls[0]
-            assert envs[0].get("GIT_ASKPASS") == "echo"
+            assert envs[0].get("GIT_ASKPASS") == non_answering_askpass()
             assert envs[0].get("GIT_CONFIG_GLOBAL") == dl.git_env["GIT_CONFIG_GLOBAL"]
             assert envs[0].get("GIT_CONFIG_NOSYSTEM") == "1"
             assert envs[0].get("GIT_CONFIG_COUNT") == "1"
@@ -410,14 +410,14 @@ class TestCloneWithFallbackEnv:
                 assert "GIT_CONFIG_GLOBAL" not in env_used
             elif "ghp_TESTTOKEN" in url:
                 seen_auth_https = True
-                assert env_used.get("GIT_ASKPASS") == "echo", (
+                assert env_used.get("GIT_ASKPASS") == non_answering_askpass(), (
                     f"token URL must run with locked-down env; got env={env_used}"
                 )
             else:
                 # Public GitHub HTTPS is anonymous and credential-fenced.
                 seen_plain_https = True
                 assert url.startswith("https://"), url
-                assert env_used.get("GIT_ASKPASS") == "echo", (
+                assert env_used.get("GIT_ASKPASS") == non_answering_askpass(), (
                     f"plain HTTPS must run with a helper fence; got env={env_used}"
                 )
         assert not seen_auth_https
@@ -790,7 +790,7 @@ class TestValidatePackageExistsEnv:
         assert mock_run.called
         call_kwargs = mock_run.call_args
         env_used = call_kwargs.kwargs.get("env") or call_kwargs[1].get("env", {})
-        assert env_used.get("GIT_ASKPASS") == "echo"
+        assert env_used.get("GIT_ASKPASS") == non_answering_askpass()
         assert env_used.get("GIT_CONFIG_NOSYSTEM") == "1"
         cmd = mock_run.call_args[0][0]
         url_arg = cmd[-1]
@@ -821,7 +821,7 @@ class TestValidatePackageExistsEnv:
         call_kwargs = mock_run.call_args
         env_used = call_kwargs.kwargs.get("env") or call_kwargs[1].get("env", {})
 
-        assert env_used.get("GIT_ASKPASS") == "echo"
+        assert env_used.get("GIT_ASKPASS") == non_answering_askpass()
         assert env_used.get("GIT_CONFIG_NOSYSTEM") == "1"
         assert "GIT_CONFIG_GLOBAL" in env_used
         entries = [

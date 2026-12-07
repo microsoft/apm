@@ -791,7 +791,7 @@ def test_an_abandoned_journal_declines_and_the_full_run_recovers_it(
     _assert_declines_with(project, monkeypatch, capsys, before, "interrupted install journal")
     assert contents() == untouched, "a decline reads; it never changes the project or the journal"
 
-    replay_abandoned_deploys(project / APM_MODULES_DIR, None)
+    replay_abandoned_deploys(project / APM_MODULES_DIR, None, project / "apm.yml")
 
     assert not killed.exists()
     assert not store.exists()
@@ -878,3 +878,39 @@ def test_a_junction_parent_of_a_deployed_path_declines(tmp_path: Path) -> None:
         diff_apply._within(tmp_path, "link/file.md")
 
     assert (outside / "file.md").read_text(encoding="utf-8") == "outside\n"
+
+
+def test_a_locked_marketplace_root_takes_the_full_pipeline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """#5676 review (red at ea78711e: an attested or fast reinstall skipped the resolve
+    phase, so a root the catalog now places in a subdirectory was never named): a lock
+    holding a marketplace root declines the fast path, outside CI mode too."""
+    from apm_cli.deps.lockfile import LockedDependency, LockFile, installed_apm_version
+
+    for name in ("PROXY_REGISTRY_URL", "PROXY_REGISTRY_ONLY", "CI", "GITHUB_ACTIONS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("APM_INSTALL_FAST_PATH", "trace")
+    (tmp_path / "apm.yml").write_text(
+        "name: demo\nversion: 1.0.0\ndependencies:\n  apm:\n    - acme/market\n",
+        encoding="utf-8",
+    )
+    lock = LockFile(apm_version=installed_apm_version())
+    lock.add_dependency(
+        LockedDependency(
+            repo_url="acme/market",
+            host="github.com",
+            resolved_commit="a" * 40,
+            discovered_via="mk",
+            marketplace_plugin_name="tool",
+        )
+    )
+    text = lock.to_yaml()
+    (tmp_path / "apm.lock.yaml").write_text(text, encoding="utf-8")
+    disposition = SimpleNamespace(replay=False, withhold_lockfile_writes=False)
+
+    applied = diff_apply.try_apply({}, ["install"], tmp_path, frozen_disposition=disposition)
+
+    assert applied is False
+    assert "full run (locked marketplace root)" in capsys.readouterr().err
+    assert (tmp_path / "apm.lock.yaml").read_text(encoding="utf-8") == text

@@ -17,6 +17,7 @@ Imports stay light on purpose: the hit runs before the CLI is imported.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import hmac
 import json
@@ -24,6 +25,7 @@ import os
 import re
 import stat
 import sys
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -70,6 +72,9 @@ ENV_ALLOWLIST = (
     "APM_REPO",
     "APM_RESOLVE_PARALLEL",
     "APM_TEMP_DIR",
+    # Test seam (path_security._owner_uid): only adds -g link refusals; keyed so a
+    # run with it never replays a verdict recorded without it.
+    "APM_TEST_FOREIGN_OWNED",
     "APM_TIERED_RESOLVER",
     "APM_VERBOSE",
     "APPDATA",
@@ -119,6 +124,7 @@ ENV_ALLOWLIST = (
 ENV_NOT_VERDICT = (
     "APM_INSTALL_FAST_PATH",
     "APM_TEST_FAIL_LOCK_REPLACE",
+    "APM_TEST_FOREIGN_OWNED",
     "APM_TEST_LOCK_COMMIT",
     # CI detection for the record only: CI never hits or records (QL D2).
     "TF_BUILD",
@@ -173,6 +179,7 @@ _GOVERNED_DIRS = (
     ".grok",
     ".kiro",
     ".opencode",
+    ".pi",
     ".vscode",
     ".windsurf",
     "agent-data",
@@ -207,6 +214,9 @@ _ATTESTED_INSTALL: list[str] = []
 # recording()'s entry state, which an attested check inside the CLI keys (O3).
 _RUN_ENTRY: list[Any] = []
 _RUN_TARGETS: list[str] = []
+# The run's effective --frozen disposition (CI-implied included), noted by its
+# single reader (InstallService.frozen_disposition); attestations key it (W3d AF1).
+_RUN_FROZEN: list[bool] = []
 # Same values as install/noop_diff.disabled() (APM_INSTALL_FAST_PATH kill switch).
 _KILL_VALUES = frozenset({"0", "false", "no", "off"})
 # O1: the summary's elapsed seconds are templated; any other clock-dependent
@@ -589,7 +599,21 @@ def _policy_identity(root: Path) -> Any:
         return _extract_org_host_port_from_git_remote(root)
 
 
+_IDENTITY_LOCK = threading.Lock()  # the resolve pool waits for one tree walk
+
+
 def _build_identity() -> bytes:
+    """:func:`_compute_build_identity`, computed once per process (#5838)."""
+    frozen = getattr(sys, "frozen", False)
+    with _IDENTITY_LOCK:
+        return _identity_of(sys.executable if frozen else sys.modules["apm_cli"].__file__ or "")
+
+
+_identity_of = functools.cache(lambda _key: _compute_build_identity())  # key -> identity
+reset_build_identity = _identity_of.cache_clear  # for tests that edit the APM tree in-process
+
+
+def _compute_build_identity() -> bytes:
     """The running APM implementation (W3d A3): changes with any APM code change.
 
     A frozen binary's own stat; an installed (non-editable) distribution's RECORD,
@@ -783,7 +807,10 @@ def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> 
         raise _Miss("lock")
     digest = _Digest(key)
     rels = _deployed_rels(lock)
-    _inputs(digest, root, argv, lock_text, run_env, surfaces, git_system, rels, notice)
+    keyed = _keyed_argv(record, argv) if attested else argv
+    _inputs(digest, root, keyed, lock_text, run_env, surfaces, git_system, rels, notice)
+    if attested:
+        digest.put("disposition", str(record.get("disposition")).encode())
     _body(digest, record)
     now = time.time()
     issued, expires = float(record.get("issued_at", 0)), float(record.get("expires_at", 0))
@@ -798,6 +825,42 @@ def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> 
     from apm_cli.install import verdict_policy
 
     return record, verdict_policy._render_ages(str(record.get("stdout", "")))
+
+
+# One-way argv class of an attested record (#4770): what a plain install
+# converged on, ``install --frozen`` replays from byte-identical inputs, and
+# re-judges its own frozen refusals live; a frozen attestation never serves a
+# plain install. The keyed argv is bound by the record's MAC ("argv" input).
+_ATTESTED_SERVES = {("install", "--frozen"): (("install", "--frozen"), ("install",))}
+
+
+def _keyed_argv(record: dict, argv: list[str]) -> list[str]:
+    """The argv (and frozen disposition) an attested record was keyed with, when it
+    may serve this run: a frozen run accepts a plain or frozen attestation, a plain
+    run only a plain one (W3d AF1). Both are bound by the record's MAC."""
+    keyed, disposition = record.get("argv"), record.get("disposition")
+    if not _RUN_FROZEN or not _names(keyed) or disposition not in _DISPOSITIONS:
+        raise _Miss("frozen disposition unknown")
+    run_frozen = _RUN_FROZEN[-1]
+    allowed = _ATTESTED_SERVES.get(tuple(argv), (tuple(argv),)) if run_frozen else (tuple(argv),)
+    if tuple(keyed) not in allowed or (disposition == "frozen" and not run_frozen):
+        raise _Miss("inputs changed: argv")
+    return list(keyed)
+
+
+_DISPOSITIONS = ("plain", "frozen")
+
+
+def run_disposition() -> str:
+    """The noted disposition of this run, as an attested record keys it."""
+    return _DISPOSITIONS[_RUN_FROZEN[-1]]
+
+
+def note_frozen(replay: bool) -> bool:
+    """Note the run's effective frozen disposition (its single reader); returns it."""
+    if _ACTIVE:
+        _RUN_FROZEN[:] = [bool(replay)]
+    return replay
 
 
 def replay(argv: list[str]) -> bool:
@@ -886,6 +949,7 @@ def recording(argv: list[str]) -> Iterator[None]:
         _ATTESTED_INSTALL,
         _RUN_ENTRY,
         _RUN_TARGETS,
+        _RUN_FROZEN,
     ):
         state.clear()
     _ENV_READS.clear()

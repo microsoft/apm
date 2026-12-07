@@ -196,6 +196,7 @@ def decide_orphan_removal(
     materialized: Sequence[DependencyReference] | None,
     reachability: ReachabilityProbe | None,
     deployment_claims: DeploymentClaims | None,
+    retired_roots: Collection[str],
 ) -> OrphanRemovalDecision:
     """Return *operation*'s removal decision from explicit evidence.
 
@@ -219,6 +220,10 @@ def decide_orphan_removal(
             incomplete walk.
         deployment_claims: Deployed-file claims of retained owners and the
             files the cleanup owner could not delete.
+        retired_roots: Locked roots a targeted install replaced (``apm update``
+            migrated a marketplace root to its subdirectory, #5669). Each is a
+            candidate itself, under the same vetoes as its descendants: a
+            replacement-bound descendant keeps the root and its subtree.
     """
     supplied = {
         "installed_paths": installed_paths,
@@ -253,7 +258,7 @@ def decide_orphan_removal(
         # descendants the resolve-time decision dropped.
         candidates, rescued = _intent_candidates(lockfile, intended), frozenset()
     else:
-        candidates, rescued = _targeted_candidates(lockfile, roots, resolved_keys)
+        candidates, rescued = _targeted_candidates(lockfile, roots, resolved_keys, retired_roots)
     return _settle_install(
         operation,
         lockfile,
@@ -295,18 +300,23 @@ def _intent_candidates(
 
 
 def _targeted_candidates(
-    lockfile: LockFile, roots: Sequence[object], resolved_keys: Collection[str] | None
+    lockfile: LockFile,
+    roots: Sequence[object],
+    resolved_keys: Collection[str] | None,
+    retired_roots: Collection[str] = (),
 ) -> tuple[frozenset[str], frozenset[str]]:
     """Split the selected roots' locked descendants into ``(dropped, rescued)``.
 
     Unrelated lock entries are never candidates. Nothing is dropped when
     resolution was incomplete, when a candidate carries replacement evidence
     (whose recorded parent only a complete install may rewrite), or when the
-    graph omits a retained entry that may still need a candidate.
+    graph omits a retained entry that may still need a candidate. A retired
+    root is a candidate with its descendants, under the same vetoes.
     """
     if resolved_keys is None:
         return frozenset(), frozenset()
     candidates, _ = _collect_orphan_candidates(lockfile, list(roots))
+    candidates |= {key for key in retired_roots if key in lockfile.dependencies}
     candidates.discard(_SELF_KEY)
     if any(
         (entry := lockfile.dependencies.get(key)) is not None and entry.replacement is not None
@@ -548,7 +558,6 @@ def _decide_installed_paths(
     settled = bool(removed_keys) and not unverified and not anchors
     reparented = _reparented_survivors(lockfile, removed_keys, retained, walk, settled=settled)
     repaired = _repaired_survivors(lockfile, retained, walk, reparented) if settled else []
-    direct = _direct_rows(lockfile, walk, repaired) if settled else []
     return OrphanRemovalDecision(
         operation=operation,
         candidate_keys=frozenset(removed_keys),
@@ -568,9 +577,25 @@ def _decide_installed_paths(
             if walk
             else {}
         ),
-        rescued_dev=MappingProxyType({key: key in walk.dev_only for key in (*repaired, *direct)}),
+        rescued_dev=MappingProxyType(_walked_dev_status(lockfile, walk, removed_keys)),
         reachability=walk,
     )
+
+
+def _walked_dev_status(lockfile, walk, removed_keys) -> dict[str, bool]:
+    """Dev status of every surviving row the complete walk reached (#5126, #5776).
+
+    Reachability alone decides it, as a fresh install records it, so a row
+    left reachable only through dev declarations is dev-only even while prune
+    keeps a chain fail-closed and re-parents nothing.
+    """
+    if walk is None or lockfile is None or not removed_keys:
+        return {}
+    return {
+        key: key in walk.dev_only
+        for key in walk.reachable
+        if key in lockfile.dependencies and key not in removed_keys
+    }
 
 
 def _reparented_survivors(lockfile, removed_keys, retained, walk, *, settled: bool) -> list[str]:
@@ -656,23 +681,6 @@ def _repaired_survivors(lockfile, retained, walk, reparented) -> list[str]:
         ):
             repaired.append(key)
     return repaired
-
-
-def _direct_rows(lockfile, walk, repaired) -> list[str]:
-    """Declared rows the walk reached: their dev status is re-derived too (#5126).
-
-    A dev declaration that lost its last production path records ``is_dev``,
-    as a fresh install does. Only alongside a transitive repair's gate.
-    """
-    if walk is None or lockfile is None:
-        return []
-    return sorted(
-        key
-        for key in walk.reachable
-        if key in lockfile.dependencies
-        and key not in repaired
-        and (lockfile.dependencies[key].depth or 1) < 2
-    )
 
 
 def _lock_keys_by_install_path(

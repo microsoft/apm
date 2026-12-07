@@ -49,6 +49,7 @@ from tests.integration.test_required_lifecycle_state_machine import (
     _skill,
 )
 from tests.lifecycle import driver
+from tests.lifecycle.machines import _list_observation
 from tests.lifecycle.oracles import (
     ExpectedCell,
     Observation,
@@ -152,6 +153,7 @@ _TRANSITION_PROPERTIES = {
     "clean_sources": frozenset({"source.ref_cache_coherent", "ownership.preserve_unowned"}),
     "clean_cache": frozenset({"filesystem.open_world_observation"}),
     "legacy_update": frozenset({"source.ref_cache_coherent"}),
+    "install_escaping_hook": frozenset({"hooks.untranslatable_fail_closed"}),
 }
 _VARIANTS = ("project", "global-canonical", "global-aliased")
 # Run-level expected cell: a preserved user edit of a managed file (see expected_cells).
@@ -384,6 +386,7 @@ class _LifecycleReferenceModel(RuleBasedStateMachine):
         self.published_commit = fixture.source.commit.sha
         self.installed_commit = fixture.source.commit.sha
         self.converged = False
+        self.escaping_hook_refused = False
         self.expected_seen: set[str] = set()
         self._command = ""
         fixture.scenario.runner.machine = self
@@ -1012,6 +1015,91 @@ class _LifecycleReferenceModel(RuleBasedStateMachine):
         assert payload["passed"] is True
         assert_snapshot_set_unchanged(before, self._capture())
 
+    @rule()
+    @precondition(lambda self: not self.escaping_hook_refused)
+    def install_escaping_hook(self) -> None:
+        """A hook entry whose script escapes its package is refused; its sibling deploys (#5565).
+
+        It runs in its own world (project, package and HOME) so the reference
+        model's package and state stay untouched.
+        """
+        side = self.scenario.isolated.root / "escaping-hook"
+        shutil.rmtree(side, ignore_errors=True)
+        package, project, home = side / "pkg", side / "project", side / "home"
+        (package / "hooks").mkdir(parents=True)
+        (package / "apm.yml").write_text("name: pkg\nversion: 1.0.0\n", encoding="utf-8")
+        (package / "hooks" / "ok.py").write_text("print('ok')\n", encoding="utf-8")
+        (side / "outside.py").write_text("print('outside')\n", encoding="utf-8")
+        entries = [
+            {"type": "command", "command": f"python3 ${{CLAUDE_PLUGIN_ROOT}}/{path}"}
+            for path in ("../outside.py", "hooks/ok.py")
+        ]
+        hooks = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": entries}]}}
+        (package / "hooks" / "hooks.json").write_text(json.dumps(hooks), encoding="utf-8")
+        (project / ".claude").mkdir(parents=True)
+        home.mkdir()
+        dump_yaml(
+            {
+                "name": "escaping-hook-consumer",
+                "version": "0.1.0",
+                "targets": ["claude"],
+                "dependencies": {"apm": ["../pkg"]},
+                "executables": {"allow": {"../pkg": {"hooks": True}}},
+            },
+            project / "apm.yml",
+        )
+        env = {
+            **self.fixture.environment,
+            "HOME": str(home),
+            "USERPROFILE": str(home),
+            "APM_HOME": str(home / ".apm"),
+        }
+        env.pop("CLAUDE_CONFIG_DIR", None)
+        before = ArtifactSnapshotSet.capture({"side": side})
+        result = driver.run(
+            _At(project, env), ("install",), entry_point=self.scenario.runner.entry_point
+        )
+        self._next_id("install-escaping-hook")
+        assert result.returncode == 0, _result_evidence(result)
+        assert_snapshot_changes_within(
+            before,
+            ArtifactSnapshotSet.capture({"side": side}),
+            exact_paths={"side": frozenset()},
+            tree_prefixes={"side": frozenset({"project", "home"})},
+        )
+        settings = (project / ".claude" / "settings.json").read_text(encoding="utf-8")
+        assert "hooks/ok.py" in settings, settings
+        assert "outside.py" not in settings, settings
+        output = " ".join(result.stdout.split())
+        refusal = "Hook path escapes package 'pkg': ${CLAUDE_PLUGIN_ROOT}/../outside.py"
+        assert output.count(refusal) == 1, output
+        self.escaping_hook_refused = True
+
+    def list_world(self) -> _list_observation.ListWorld:
+        """What ``apm list`` must show now, from the reference model."""
+        states: dict[Path, str] = {}
+        if self.materialized:
+            states[self.skill_path] = "ok" if self.clean else "modified"
+        roots = {"project": self.fixture.invoke_cwd, "user": self.scenario.isolated.home}
+        if self.fixture.global_scope:
+            roots["target"] = self.fixture.external_roots[0].path
+        return _list_observation.ListWorld(
+            cwd=self.fixture.invoke_cwd,
+            env=self.fixture.environment,
+            entry_point=self.scenario.runner.entry_point,
+            scope=self.scope,
+            deploy_root=self.deploy_root,
+            lock_path=self.project.root / "apm.lock.yaml",
+            roots=roots,
+            expected_states=states,
+            planted=_list_observation.plant(self.scenario.isolated.home),
+        )
+
+    @invariant()
+    def list_observation_matches_model(self) -> None:
+        if _list_observation.every_step():
+            _list_observation.observe_list(self.list_world())
+
     @invariant()
     def durable_state_matches_reference_model(self) -> None:
         manifest = yaml.safe_load(self.project.manifest_path.read_text(encoding="utf-8"))
@@ -1173,8 +1261,11 @@ def mandatory_replay(model: _LifecycleReferenceModel) -> None:
                 model.audit_clean,
             ]
         )
+    operations.append(model.install_escaping_hook)
     for operation in operations:
         transition = operation.hypothesis_stateful_rule
         assert all(condition(model) for condition in transition.preconditions)
         operation()
         model.durable_state_matches_reference_model()
+        model.list_observation_matches_model()
+    _list_observation.observe_list(model.list_world())

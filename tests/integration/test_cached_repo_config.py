@@ -11,10 +11,13 @@ unmodified cache entry is still used as is.
 from __future__ import annotations
 
 import http.server
+import logging
 import os
+import re
 import subprocess
 import sys
 import threading
+import urllib.parse
 from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import patch
@@ -23,6 +26,7 @@ import pytest
 
 from apm_cli.cache.git_cache import GitCache
 from apm_cli.cache.url_normalize import cache_shard_key
+from apm_cli.utils.console import EMITTED
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
 pytestmark = [
@@ -32,6 +36,13 @@ pytestmark = [
 
 _POSIX_ONLY = pytest.mark.skipif(
     sys.platform == "win32", reason="payload commands use a POSIX shell"
+)
+
+
+_REACH_AUTH = re.compile(
+    r"Cannot verify that commit (?P<sha>[0-9a-f]{40}) of (?P<url>\S+) is reachable from a "
+    r"branch or tag: (?P<host>\S+) requires authentication and no credential was "
+    r"accepted\. Provide a token for (?P<named>\S+) \((?P<sources>[^)]*)\), then re-run\."
 )
 
 
@@ -234,9 +245,16 @@ def test_an_unmodified_cached_bare_is_used_as_is(tmp_path: Path, server_url: str
 
 
 def test_an_upgraded_cache_without_a_verdict_fails_closed_offline(
-    tmp_path: Path, server_url: str
+    tmp_path: Path, server_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A cache from an older APM holds no verdict: the one verification needs the origin."""
+    """A cache from an older APM holds no verdict: the one verification needs the origin.
+
+    This origin answers 401 and no credential is configured: an auth condition, named
+    as one with its remedy, never as a network one (#5643 F-LF1).
+    """
+    # The isolated env allows only file://; the listing must reach this http origin
+    # for it to answer the challenge.
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file:http")
     origin, first, _second = _origin(tmp_path)
     url = f"{server_url}/o/r.git"
     _cached_bare(tmp_path / "cache", origin, first, url, verified=False)
@@ -245,8 +263,20 @@ def test_an_upgraded_cache_without_a_verdict_fails_closed_offline(
         GitCache(tmp_path / "cache").get_checkout(url, None, locked_sha=first)
 
     message = " ".join(str(excinfo.value).split())
-    assert "needs network access once" in message
-    assert "pin a branch or tag" in message
+    parsed = _REACH_AUTH.search(message)
+    assert parsed is not None, message
+    expected, reported = urllib.parse.urlsplit(url), urllib.parse.urlsplit(parsed["url"])
+    assert (reported.scheme, reported.hostname, reported.port, reported.path) == (
+        expected.scheme,
+        expected.hostname,
+        expected.port,
+        expected.path,
+    )
+    assert parsed["sha"] == first
+    assert parsed["host"] == parsed["named"] == expected.hostname
+    assert parsed["sources"] == "a git credential helper"
+    assert len(_REACH_AUTH.findall(message)) == 1
+    assert "network access" not in message
     assert not (tmp_path / "cache" / "reachability" / "verified-v2").exists()
     assert not list((tmp_path / "cache").rglob("verified-v2/*"))
 
@@ -414,8 +444,153 @@ def test_an_untrusted_checkout_is_evicted_only_under_its_shard_lock(tmp_path: Pa
     assert "fsmonitor" not in (rebuilt / ".git" / "config").read_text(encoding="utf-8")
 
 
+def _outside_state(root: Path) -> dict[str, object]:
+    """Every entry below *root*: file bytes, link text or "dir" (the outside-tree oracle)."""
+    state: dict[str, object] = {}
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            state[rel] = ("link", os.readlink(path))
+        elif path.is_file():
+            state[rel] = path.read_bytes()
+        else:
+            state[rel] = "dir"
+    return state
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize(
+    "case",
+    ["obstruction", "hit", "integrity", "miss", "linked-shard", "sibling-shard", "read-only"],
+)
+def test_a_linked_sha_dir_leaving_the_cache_is_refused_before_any_eviction(
+    tmp_path: Path, case: str
+) -> None:
+    """#5622 review: a SHA (or shard) directory linked outside the cache is refused at the
+    single lookup entry, on every path: the obstruction preflight, a cache hit, an
+    integrity eviction and a miss. Nothing outside changes and no lock is created there.
+    A read-only lookup treats it as a miss and writes nothing."""
+    import shutil
+
+    from apm_cli.utils.path_security import PathTraversalError
+
+    origin, first, second = _origin(tmp_path)
+    checkout = GitCache(tmp_path / "cache").get_checkout(str(origin), None, locked_sha=first)
+    linked = checkout.parent.parent if case.endswith("shard") else checkout.parent
+    # A sibling shard is inside the cache root, yet still not this shard's directory.
+    outside = linked.parent / "zz-sibling" if case == "sibling-shard" else tmp_path / "outside"
+    outside.mkdir()
+    target = outside / linked.name
+    if case == "obstruction":
+        target.mkdir()
+        (target / checkout.name).write_text("not the cache's\n", encoding="utf-8")
+        shutil.rmtree(linked)
+    elif case == "miss":
+        target.mkdir()
+        shutil.rmtree(linked)
+    else:  # a real checkout at the link target
+        shutil.move(str(linked), str(target))
+        if case == "integrity":
+            head = target / checkout.name / ".git" / "HEAD"
+            head.write_text(second + "\n", encoding="utf-8")
+    linked.symlink_to(target, target_is_directory=True)
+    before = _outside_state(outside)
+    locks_before = sorted(outside.rglob("*.lock"))
+    emitted_from = len(EMITTED)
+
+    if case == "read-only":
+        with pytest.raises(LookupError):
+            GitCache(tmp_path / "cache", read_only=True).get_checkout(
+                str(origin), None, locked_sha=first
+            )
+    else:
+        with pytest.raises(PathTraversalError):
+            GitCache(tmp_path / "cache").get_checkout(str(origin), None, locked_sha=first)
+
+    assert _outside_state(outside) == before
+    assert sorted(outside.rglob("*.lock")) == locks_before  # no lock created there
+    named = [line for line in EMITTED[emitted_from:] if "it was not used" in line]
+    assert len(named) == 1, named  # the set-aside entry is named once, as the user removes it
+    assert linked.as_posix() in named[0] and target.as_posix() not in named[0], named
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_a_set_aside_cache_entry_is_named_once_per_command(tmp_path: Path) -> None:
+    """I9: lookups that meet the same linked cache directory in one command name it once."""
+    import shutil
+
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.utils.path_security import PathTraversalError
+
+    origin, first, _second = _origin(tmp_path)
+    checkout = GitCache(tmp_path / "cache").get_checkout(str(origin), None, locked_sha=first)
+    elsewhere = tmp_path / "elsewhere"
+    shutil.move(str(checkout.parent), str(elsewhere))
+    checkout.parent.symlink_to(elsewhere, target_is_directory=True)
+    emitted_from = len(EMITTED)
+
+    with invocation_scope():
+        for _ in range(3):
+            with pytest.raises(PathTraversalError):
+                GitCache(tmp_path / "cache").get_checkout(str(origin), None, locked_sha=first)
+
+    named = [line for line in EMITTED[emitted_from:] if "it was not used" in line]
+    assert len(named) == 1, named
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_the_named_remedy_restores_a_warm_cache(tmp_path: Path) -> None:
+    """Step 9: removing the named directory, as printed, lets the next lookup rebuild
+    the cache entry without a line, and a warm lookup after it reuses that entry."""
+    import shutil
+
+    from apm_cli.utils.path_security import PathTraversalError
+
+    origin, first, _second = _origin(tmp_path)
+    checkout = GitCache(tmp_path / "cache").get_checkout(str(origin), None, locked_sha=first)
+    elsewhere = tmp_path / "elsewhere"
+    shutil.move(str(checkout.parent), str(elsewhere))
+    checkout.parent.symlink_to(elsewhere, target_is_directory=True)
+    emitted_from = len(EMITTED)
+    with pytest.raises(PathTraversalError):
+        GitCache(tmp_path / "cache").get_checkout(str(origin), None, locked_sha=first)
+    [line] = [line for line in EMITTED[emitted_from:] if "it was not used" in line]
+    printed = line.split("Cached checkout directory ", 1)[1].split(" is a link", 1)[0]
+
+    Path(os.path.expanduser(printed)).unlink()  # the remedy, as printed
+    emitted_from = len(EMITTED)
+    rebuilt = GitCache(tmp_path / "cache").get_checkout(str(origin), None, locked_sha=first)
+    landed = os.stat(rebuilt).st_ino
+    warm = GitCache(tmp_path / "cache").get_checkout(str(origin), None, locked_sha=first)
+
+    assert [line for line in EMITTED[emitted_from:] if "it was not used" in line] == []
+    assert warm == rebuilt == checkout
+    assert (warm / "AGENTS.md").read_text(encoding="ascii") == "one\n"
+    assert not warm.is_symlink() and not warm.parent.is_symlink()
+    assert os.stat(warm).st_ino == landed  # the warm lookup reused it: no fresh clone
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_a_linked_cache_root_still_serves_its_checkouts(tmp_path: Path) -> None:
+    """A cache root that is itself a link is configuration: lookups below it resolve
+    through it, so a warm checkout is served again without a refusal."""
+    origin, first, _second = _origin(tmp_path)
+    real = tmp_path / "real-cache"
+    real.mkdir()
+    (tmp_path / "cache").symlink_to(real, target_is_directory=True)
+    checkout = GitCache(tmp_path / "cache").get_checkout(str(origin), None, locked_sha=first)
+    emitted_from = len(EMITTED)
+
+    again = GitCache(tmp_path / "cache").get_checkout(str(origin), None, locked_sha=first)
+
+    assert [line for line in EMITTED[emitted_from:] if "it was not used" in line] == []
+    assert again == checkout
+    assert (again / "AGENTS.md").read_text(encoding="ascii") == "one\n"
+    assert os.path.realpath(again).startswith(os.path.realpath(real))
+
+
 def test_a_refused_config_never_prints_a_credential(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
     from apm_cli.cache.cached_repo import cached_repo_is_trusted
 
@@ -424,11 +599,13 @@ def test_a_refused_config_never_prints_a_credential(
     with (checkout / ".git" / "config").open("a", encoding="utf-8") as config:
         config.write('[http "https://user:s3cret-token@example.com/"]\n\tproxy = http://x\n')
 
-    with caplog.at_level("WARNING"):
-        assert not cached_repo_is_trusted(checkout, bare=False, origin_ok=lambda _url: True)
+    emitted_from = len(EMITTED)
+    assert not cached_repo_is_trusted(checkout, bare=False, origin_ok=lambda _url: True)
 
-    assert "s3cret-token" not in caplog.text
-    assert "Discarding cached git repository" in caplog.text
+    assert "s3cret-token" not in "\n".join(EMITTED[emitted_from:])
+    assert "Discarding cached git repository" in "\n".join(EMITTED[emitted_from:])
+    printed = capfd.readouterr()
+    assert "s3cret-token" not in "".join((printed.out + printed.err).split())
 
 
 def test_alternates_chained_through_another_cache_entry_are_refused(tmp_path: Path) -> None:
@@ -928,3 +1105,188 @@ def test_an_entry_git_removes_while_it_is_listed_is_skipped(
     monkeypatch.setattr(os, "lstat", lstat_after_removal)
     _gate(checkout, tmp_path)
     assert not lock.exists()
+
+
+def _warm_partial_bare(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[GitCache, Path, str, str, str]:
+    """A partial cache bare APM cloned, then warmed by its own filtered fetch by URL (#5687).
+
+    Return the cache, the bare, its URL, its shard and the fetched commit. In
+    the field the ``cat-file`` probe of ``GitCache._bare_has_sha`` runs without
+    the remote's credentials, so its lazy fetch from the origin promisor fails
+    and ``_fetch_sha_into`` fetches the commit by URL; Git then records that URL
+    as a promisor remote. A local origin would serve the lazy fetch, so it is
+    refused here as it is in the field.
+    """
+    from apm_cli.cache.git_cache import _PARTIAL_BARE_SUFFIX
+
+    origin = tmp_path / "origin"
+    _git("init", "-q", "-b", "main", "--template=", str(origin))
+    for key, value in (
+        ("user.email", "t@example.com"),
+        ("user.name", "T"),
+        ("uploadpack.allowFilter", "true"),
+        ("uploadpack.allowAnySHA1InWant", "true"),
+    ):
+        _git("-C", str(origin), "config", key, value)
+    (origin / "AGENTS.md").write_text("one\n", encoding="ascii")
+    _git("-C", str(origin), "add", "-A")
+    _git("-C", str(origin), "commit", "-q", "-m", "one")
+    url = origin.as_uri()
+    cache = GitCache(tmp_path / "cache")
+    shard = cache_shard_key(url)
+    bare = cache._db_root / (shard + _PARTIAL_BARE_SUFFIX)
+    first = _git("-C", str(origin), "rev-parse", "HEAD")
+    assert cache._ensure_bare_repo(url, shard, first, partial=True) == bare
+    (origin / "AGENTS.md").write_text("two\n", encoding="ascii")
+    _git("-C", str(origin), "commit", "-q", "-am", "two")
+    second = _git("-C", str(origin), "rev-parse", "HEAD")
+
+    monkeypatch.setenv("GIT_NO_LAZY_FETCH", "1")
+
+    assert cache._ensure_bare_repo(url, shard, second, partial=True) == bare
+    assert f'[remote "{url}"]' in (bare / "config").read_text(encoding="utf-8"), (
+        "git no longer records the fetched URL as a promisor remote"
+    )
+    return cache, bare, url, shard, second
+
+
+def _tree_state(root: Path) -> dict[str, tuple[bytes, int]]:
+    """Every file under *root* with its bytes and modification time."""
+    state = {}
+    for directory, _dirs, names in os.walk(root):
+        for name in names:
+            path = Path(directory, name)
+            state[path.relative_to(root).as_posix()] = (path.read_bytes(), path.stat().st_mtime_ns)
+    return state
+
+
+def _raw_cache_log_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name.startswith("apm_cli.cache") and record.levelno >= logging.WARNING
+    ]
+
+
+def test_a_warm_partial_bare_keeps_the_promisor_git_records_for_its_own_url(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache, bare, url, shard, second = _warm_partial_bare(tmp_path, monkeypatch)
+    sentinel = bare / "apm-control"
+    sentinel.write_text("kept\n", encoding="ascii")
+    before = _tree_state(bare)
+    emitted_from = len(EMITTED)
+
+    with caplog.at_level(logging.DEBUG, logger="apm_cli"):
+        assert cache._ensure_bare_repo(url, shard, second, partial=True) == bare
+
+    assert sentinel.read_text(encoding="ascii") == "kept\n", "the warm cache was discarded"
+    # A refetch rewrites FETCH_HEAD and a discard replaces the tree: neither happened.
+    assert _tree_state(bare) == before
+    assert EMITTED[emitted_from:] == []
+    assert _raw_cache_log_lines(caplog) == []
+
+
+@pytest.mark.parametrize("foreign", ["another-repository", "own-url-spelled-differently"])
+def test_a_promisor_for_a_foreign_url_still_discards_the_bare_with_one_console_line(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, foreign: str
+) -> None:
+    cache, bare, url, shard, second = _warm_partial_bare(tmp_path, monkeypatch)
+    other = {
+        "another-repository": (tmp_path / "elsewhere.git").as_uri(),
+        "own-url-spelled-differently": url + "/",
+    }[foreign]
+    planted = f'[remote "{other}"]\n\tpromisor = true\n\tpartialclonefilter = blob:none\n'
+    with (bare / "config").open("a", encoding="utf-8") as config:
+        config.write(planted)
+    sentinel = bare / "apm-control"
+    sentinel.write_text("kept\n", encoding="ascii")
+    emitted_from = len(EMITTED)
+
+    with caplog.at_level(logging.DEBUG, logger="apm_cli"):
+        assert cache._ensure_bare_repo(url, shard, second, partial=True) == bare
+
+    assert not sentinel.exists(), "a bare naming a foreign promisor remote was used"
+    assert planted not in (bare / "config").read_text(encoding="utf-8")
+    emitted = EMITTED[emitted_from:]
+    assert len(emitted) == 1, emitted
+    assert emitted[0].startswith("Discarding cached git repository ")
+    assert "fetching it again" in emitted[0]
+    assert _raw_cache_log_lines(caplog) == []
+
+
+_OWN_URL = "https://github.com/o/r"
+
+
+def _bare_with_promisor(tmp_path: Path, promisor_url: str) -> Path:
+    """A cache bare for ``_OWN_URL`` whose config names *promisor_url* a promisor remote."""
+    bare = tmp_path / "bare"
+    _git("init", "-q", "--bare", "--template=", str(bare))
+    _git("--git-dir", str(bare), "config", "remote.origin.url", _OWN_URL)
+    with (bare / "config").open("a", encoding="utf-8") as config:
+        config.write(
+            f'[remote "{promisor_url}"]\n\tpromisor = true\n\tpartialclonefilter = blob:none\n'
+        )
+    return bare
+
+
+def test_a_promisor_url_byte_exact_to_the_origin_url_is_kept(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    from apm_cli.cache.cached_repo import cached_repo_is_trusted
+
+    bare = _bare_with_promisor(tmp_path, _OWN_URL)
+    emitted_from = len(EMITTED)
+
+    assert cached_repo_is_trusted(bare, bare=True, origin_ok=lambda url: url == _OWN_URL)
+    assert EMITTED[emitted_from:] == []
+    printed = capfd.readouterr()
+    assert "Discarding cached git repository" not in printed.out + printed.err
+
+
+@pytest.mark.parametrize(
+    "promisor_url",
+    [
+        pytest.param("https://GitHub.com/o/r", id="different-case"),
+        pytest.param(_OWN_URL + ".git", id="trailing-dot-git"),
+        pytest.param("https://x-access-token:s3cret-token@github.com/o/r", id="credential-bearing"),
+    ],
+)
+def test_a_promisor_url_only_resembling_the_origin_url_is_refused_with_one_console_line(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], promisor_url: str
+) -> None:
+    """The own-URL match is byte-exact: no case folding, no .git or credential stripping."""
+    from apm_cli.cache.cached_repo import cached_repo_is_trusted
+
+    bare = _bare_with_promisor(tmp_path, promisor_url)
+    emitted_from = len(EMITTED)
+
+    assert not cached_repo_is_trusted(bare, bare=True, origin_ok=lambda url: url == _OWN_URL)
+
+    emitted = EMITTED[emitted_from:]
+    assert len(emitted) == 1, emitted
+    assert emitted[0].startswith("Discarding cached git repository ")
+    printed = capfd.readouterr()
+    assert "s3cret-token" not in "".join(emitted) + printed.out + printed.err
+
+
+def test_a_discard_is_announced_once_per_command_run(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    from apm_cli.cache.cached_repo import cached_repo_is_trusted
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    bare = _bare_with_promisor(tmp_path, _OWN_URL + ".git")
+
+    for run in ("first", "second"):
+        capfd.readouterr()
+        with invocation_scope():
+            for _ in range(2):
+                assert not cached_repo_is_trusted(
+                    bare, bare=True, origin_ok=lambda url: url == _OWN_URL
+                )
+        printed = capfd.readouterr()
+        notices = (printed.out + printed.err).count("Discarding cached git repository")
+        assert notices == 1, f"{run} command run printed {notices} discard notices"

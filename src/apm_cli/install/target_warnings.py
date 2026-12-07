@@ -6,10 +6,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.remediation import HOOKS_SKIPPED_UNAPPROVED
-from apm_cli.integration.targets import (
-    target_supports_primitive,
-    target_warns_unsupported_primitives,
-)
+from apm_cli.integration.primitive_carriers import PRIMITIVE_CARRIERS, uncarried_primitives
+from apm_cli.integration.targets import target_warns_unsupported_primitives
 
 if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
@@ -84,36 +82,45 @@ def warn_unsupported_primitives(
     targets: Any,
     ctx: InstallContext | None,
     diagnostics: DiagnosticCollector,
-    logger: InstallLogger | None,
 ) -> None:
-    """Warn once for profiles that intentionally omit package primitives."""
-    limited_targets = [target for target in targets if target_warns_unsupported_primitives(target)]
-    if not limited_targets or ctx is None or ctx.cowork_nonsupported_warned:
+    """Warn once per target for profiles that intentionally omit package primitives.
+
+    The warning goes through *diagnostics* only; the install summary renders
+    it once. Which kinds a target carries is the carry-equivalence rule of
+    ``integration.primitive_carriers``.
+    """
+    flagged = [target for target in targets if target_warns_unsupported_primitives(target)]
+    if not flagged or ctx is None:
+        return
+    warned = getattr(ctx, "unsupported_warned_targets", None)
+    if not isinstance(warned, set):
+        warned = set()
+        ctx.unsupported_warned_targets = warned
+    limited_targets = [target for target in flagged if target.name not in warned]
+    if not limited_targets:
         return
     apm_dir = Path(package_info.install_path) / ".apm"
-    primitive_dirs = {
-        "agents": "agents",
-        "prompts": "prompts",
-        "instructions": "instructions",
-        "hooks": "hooks",
-    }
+    shipped: dict[str, bool] = {}
+
+    def ships(kind: str) -> bool:
+        # Read a kind's directory only once a target cannot carry the kind.
+        if kind not in shipped:
+            path = apm_dir / kind
+            shipped[kind] = path.is_dir() and any(path.iterdir())
+        return shipped[kind]
+
     for target in limited_targets:
         found_types = [
-            primitive
-            for primitive, subdir in primitive_dirs.items()
-            if not target_supports_primitive(target, primitive)
-            and (apm_dir / subdir).is_dir()
-            and any((apm_dir / subdir).iterdir())
+            kind for kind in uncarried_primitives(target, PRIMITIVE_CARRIERS) if ships(kind)
         ]
         if not found_types:
             continue
         package_label = package_name or getattr(package_info, "name", "unknown")
-        types_text = ", ".join(sorted(set(found_types)))
+        types_text = ", ".join(found_types)
         message = (
             f"{target.name} target does not support these primitives; "
             f"{package_label} ({types_text}) will not deploy them"
         )
-        if logger:
-            logger.warning(message, symbol="warning")
         diagnostics.warn(message)
+        warned.add(target.name)
         ctx.cowork_nonsupported_warned = True

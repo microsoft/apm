@@ -118,6 +118,11 @@ def kept_note(subject: str, reason: str, next_step: str | None = None) -> str:
     return f"{text} {next_step}" if next_step else text
 
 
+def would_keep_note(subject: str, reason: str, next_step: str) -> str:
+    """Render a dry run's predicted keep: ``Would keep <subject>: <reason>. <next step>``."""
+    return f"Would keep {subject}: {reason}. {next_step}"
+
+
 def kept_file_message(
     path: str, reason: str, remedy: Remediation, *alternatives: Remediation
 ) -> str:
@@ -152,6 +157,13 @@ KEPT_UNPROVEN_REASON = (
     "no local deployment receipt or render of the locked package version proves APM deployed it"
 )
 KEPT_DELETE_MANUALLY = "Delete it manually if you no longer need it."
+# A hook config cleanup could not rewrite; its entries stay until it is repaired.
+KEPT_HOOK_PATH_NEXT_STEP = (
+    "Repair it, or replace a linked one with a regular file, then rerun the command "
+    "to finish cleanup."
+)
+# A kept file whose claim stays (R134): the next install finishes its cleanup.
+KEPT_CLAIM_NEXT_STEP = "Move it aside or restore it, then rerun `apm install` to finish cleanup."
 
 
 _CATALOG: dict[str, Remediation] = {}
@@ -189,6 +201,21 @@ ORPHANED_PACKAGES = _entry(
     "orphaned-packages", "apm install", "remove packages apm.yml no longer declares"
 )
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
+# The next install restored the apm.yml a killed ``apm install <package>`` left (#5454).
+INTERRUPTED_ADD_RETRY = _entry("interrupted-add-retry", "apm install {packages}", "add it again")
+# ... and the apm.yml a killed migrating ``apm update`` left (#5676).
+INTERRUPTED_UPDATE_RETRY = _entry("interrupted-update-retry", "apm update", "apply it again")
+# ... or kept it because it changed after the kill.
+INTERRUPTED_ADD_KEPT = _entry("interrupted-add-kept", "apm install", "lock what apm.yml declares")
+# ... or could not be restored because its source directory is gone.
+INTERRUPTED_ADD_ORPHANED = _entry("interrupted-add-orphaned", "apm install", "continue")
+# ... or is still pending for another source that shares the --root workspace.
+INTERRUPTED_ADD_PENDING = _entry(
+    "interrupted-add-pending",
+    "apm install",
+    "restore that apm.yml first",
+    before="change to {source}",
+)
 CLAUDE_MARKETPLACE_TRUST = _entry(
     "claude-marketplace-trust",
     "apm install",
@@ -208,6 +235,20 @@ RESTORE_EDITED = _entry(
     "apm install",
     "restore the locked content",
     before="move {subject} aside",
+)
+# One local package directory locked under two keys after the #5418 re-key.
+LOCAL_IDENTITY_DUPLICATE = _entry(
+    "local-identity-duplicate",
+    "apm install",
+    "record the package once",
+    before="remove the duplicate entry from apm.yml",
+)
+# An apm_modules copy a rolled-back #5418 re-key could not move back.
+LOCAL_SLOT_RESTORE = _entry(
+    "local-slot-restore",
+    "apm install",
+    "rebuild apm_modules",
+    before="close programs using it",
 )
 # A managed file install kept because it may hold local edits (#4360, #4504).
 # Never 'apm install --force': it also deploys despite critical findings (RA-008).
@@ -247,6 +288,12 @@ HOOK_CONFIG_UNREADABLE = _entry(
     "remove APM hook entries left for dropped targets",
     before="delete or fix the file manually",
 )
+PROJECT_HOOK_FILE_UNREADABLE = _entry(
+    "project-hook-file-unreadable",
+    "apm install",
+    "restore the project's own hook entries",
+    before="fix it",
+)
 HOOK_SIDECAR_UNREADABLE = _entry(
     "hook-sidecar-unreadable",
     "apm install",
@@ -266,11 +313,29 @@ HOOK_EVENT_MALFORMED = _entry(
     "merge the package's hooks into it",
     before="fix or remove the event",
 )
+HOOK_CONFIG_NOT_REGULAR = _entry(
+    "hook-config-not-regular",
+    "apm install",
+    "merge the package's hooks into it",
+    before="replace it with a regular file or remove it",
+)
 HOOK_PATH_ESCAPES_PACKAGE = _entry(
     "hook-path-escapes-package",
     "apm install",
     "redeploy the hook",
     before="keep the path inside the package",
+)
+HOOK_SCRIPT_UNVERIFIABLE = _entry(
+    "hook-script-unverifiable",
+    "apm install",
+    "redeploy the hook",
+    before="write the script path plainly",
+)
+HOOK_SCRIPT_SHELL_EXPANSION = _entry(
+    "hook-script-shell-expansion",
+    "apm install",
+    "redeploy the hook",
+    before="rename the script without '$' or backticks",
 )
 CODEX_AGENT_CLAUDE_MODEL = _entry(
     "codex-agent-claude-model",
@@ -406,6 +471,12 @@ UNINSTALL_REANCHOR_STALE_COPY = _entry(
     "recopy the edited local source into apm_modules",
     then="retry the uninstall",
 )
+SHARED_SCOPE_LOCKFILE_UNREADABLE = _entry(
+    "hook-shared-lockfile-unreadable",
+    "apm install",
+    "rebuild that scope's lockfile",
+    before="move {lockfile} aside",
+)
 # -- end W2 integration --
 # -- W2 marketplace --
 MARKETPLACE_DUPLICATE_ALIAS = _entry(
@@ -499,11 +570,15 @@ MARKETPLACE_REF_SWAP_ACCEPT = _entry(
     "accept the new ref (pin '{key}')",
     before="if the publisher moved this version on purpose",
 )
+MARKETPLACE_REF_SWAP_ACCEPT_INSTALL = _entry(
+    "marketplace-ref-swap-accept-install",
+    "apm install <package> --accept-ref-change",
+    "accept it while adding the package that brings it",
+)
 MARKETPLACE_PROJECT_ORIGIN_RELOCK = _entry(
     "marketplace-project-origin-relock",
-    "apm install",
+    "apm install --no-frozen",  # plain 'apm install' is frozen again under CI (#5549)
     "re-resolve it through the apm.yml marketplaces: map",
-    before="drop --frozen",
     then="commit apm.lock.yaml",
 )
 MARKETPLACE_ALLOW_READD = _entry(
@@ -523,6 +598,21 @@ MARKETPLACE_CREDENTIAL_REBIND = _entry(
     "marketplace-credential-rebind",
     "apm marketplace remove {name}",
     "free the name for a new binding",
+)
+# #5669: a v0.39.2 marketplace root the catalog now names at a subdirectory.
+MARKETPLACE_STALE_ROOT = _entry(
+    "marketplace-stale-root", "apm update", "migrate it to the catalog's subdirectory"
+)
+MARKETPLACE_ROOT_SWITCH = _entry(
+    "marketplace-root-switch",
+    "apm install --refresh {plugin}",
+    "switch to the source the catalog now names",
+    before="run 'apm uninstall {plugin}'",
+)
+MARKETPLACE_INVALID_SUBDIR = _entry(
+    "marketplace-invalid-subdir",
+    "apm uninstall {plugin}",
+    "drop it until its catalog entry is fixed",
 )
 # -- end W2 marketplace --
 # -- W2 bundle --
@@ -622,6 +712,8 @@ DEPENDENCY_UNPLACED = _entry(
 ORPHANED_PACKAGES_PRUNE = _entry(
     "orphaned-packages-prune", "apm prune", "remove the orphaned packages"
 )
+# apm list: APM-recorded items whose deployed files are absent (fresh clone).
+LIST_MISSING_ITEMS = _entry("list-missing-items", "apm install", "deploy {count}")
 LOCKFILE_MISSING_LOCK = _entry("lockfile-missing-lock", "apm lock", "generate apm.lock.yaml")
 LOCKFILE_UNREADABLE = _entry(
     "lockfile-unreadable",
@@ -629,13 +721,7 @@ LOCKFILE_UNREADABLE = _entry(
     "regenerate apm.lock.yaml",
     before="move {lockfile} aside",
 )
-# A lockfile written by a newer APM: regenerate it, or upgrade APM (req-lk-004).
-LOCKFILE_VERSION_UNSUPPORTED = _entry(
-    "lockfile-version-unsupported",
-    "apm lock",
-    "regenerate it from apm.yml at a supported version",
-    before="move {lockfile} aside",
-)
+# A lockfile format this APM cannot read: upgrade APM, never discard the file (#5549).
 LOCKFILE_VERSION_UPGRADE_APM = _entry(
     "lockfile-version-upgrade-apm",
     "apm self-update",
@@ -949,6 +1035,46 @@ BUNDLE_EXECUTABLES_ALLOW = _entry(
 LOCKFILE_UNMANAGED_PATHS = _entry(
     "lockfile-unmanaged-paths", "apm install", "repair it", then="retry"
 )
+UNINSTALL_HOOK_CONFIG_REFUSED = _entry(
+    "uninstall-hook-config-refused",
+    "apm uninstall {packages}",
+    "remove the packages and their hook entries",
+    before="repair each hook config named above (replace a linked one with a regular file)",
+)
+PRUNE_HOOK_CONFIG_REFUSED = _entry(
+    "prune-hook-config-refused",
+    "apm prune",
+    "remove the orphaned packages and their hook entries",
+    before="repair each hook config named above (replace a linked one with a regular file)",
+)
+UNINSTALL_MANIFEST_INVALID = _entry(
+    "uninstall-manifest-invalid",
+    "apm uninstall {packages}",
+    "remove the packages and their hook entries",
+    before="fix {manifest}",
+)
+
+UNINSTALL_MCP_CONFIG_REFUSED = _entry(
+    "uninstall-mcp-config-refused",
+    "apm uninstall {packages}",
+    "remove the packages and their MCP servers",
+    before="replace the linked MCP config with a regular file",
+)
+
+UNINSTALL_MCP_CONFIG_UNREADABLE = _entry(
+    "uninstall-mcp-config-unreadable",
+    "apm uninstall {packages}",
+    "remove the packages and their MCP servers",
+    before="fix the named MCP config so APM can read its servers",
+)
+
+UNINSTALL_HOOK_ENTRY_UNPROVEN = _entry(
+    "uninstall-hook-entry-unproven",
+    "apm uninstall {packages}",
+    "remove the packages",
+    before="restore or delete each hook entry or file named above",
+)
+
 UNINSTALL_NEW_TARGET_UNDEPLOYED = _entry(
     "uninstall-new-target-undeployed",
     "apm install",
@@ -1001,7 +1127,7 @@ IMMUTABLE_REQUIREMENTS_CONFLICT_FROZEN = _entry(
 )
 FROZEN_LOCKFILE_STALE = _entry(
     "frozen-lockfile-stale",
-    "apm install",
+    "apm install --no-frozen",
     "regenerate apm.lock.yaml (--frozen never rewrites it)",
 )
 PROTOCOL_FALLBACK_DISALLOWED = _entry(
@@ -1137,6 +1263,14 @@ CLAUDE_PLUGIN_LAYOUT = _entry(
 )
 LOCKED_REFS_SATISFIED = _entry("locked-refs-satisfied", "apm update", "resolve the latest refs")
 DRY_RUN_INCOMPLETE = _entry("dry-run-incomplete", "apm install", "resolve the full dependency plan")
+# A deployment receipt whose root was recreated (same path, scope and
+# installation identity, another inode: for example a rebuilt container; #5611).
+RECEIPT_ROOT_RECREATED = _entry(
+    "receipt-root-recreated",
+    "apm install",
+    "write new receipts for this root",
+    before="move locally edited files aside and remove {receipt}",
+)
 DEPLOYMENT_OWNERS_INVALID = _entry(
     "deployment-owners-invalid",
     "apm prune",
@@ -1152,7 +1286,7 @@ PLUGIN_MCP_OWNERSHIP_UNKNOWN = _entry(
 )
 FROZEN_MARKETPLACE_UNLOCKED = _entry(
     "frozen-marketplace-unlocked",
-    "apm install",
+    "apm install --no-frozen",
     "lock the marketplace dependency",
     then="commit apm.lock.yaml",
 )
@@ -1233,16 +1367,17 @@ GITHUB_GITLAB_HOST_CONFLICT = _entry(
 # -- W4 frozen-policy --
 # Advice printed by policy/ and install/{service,integrity,errors,local_edits}.py
 # and install/phases/content_hash_stream.py. Keep W4 frozen-policy additions here.
-_UNFROZEN = "without --frozen, keeping --root DIR or --global if specified"
+# With CI set, plain `apm install` is frozen again, so frozen remedies name --no-frozen (#5549).
+_KEEP_SCOPE = "keeping --root DIR or --global if specified"
 FROZEN_LOCK_STATE_DRIFT = _entry(
     "frozen-lock-state-drift",
-    "apm install",
-    f"create or repair {{lock_state}} ({_UNFROZEN})",
+    "apm install --no-frozen",
+    f"resolve and update apm.lock.yaml ({_KEEP_SCOPE})",
 )
 FROZEN_SELECTIONS_CHANGED = _entry(
     "frozen-selections-changed",
-    "apm install",
-    f"record the resolved dependency selections ({_UNFROZEN})",
+    "apm install --no-frozen",
+    f"record the resolved dependency selections ({_KEEP_SCOPE})",
     then="commit apm.lock.yaml",
 )
 DEPENDENCY_SELECTION_CHANGED = _entry(
@@ -1253,26 +1388,26 @@ DEPENDENCY_SELECTION_CHANGED = _entry(
 )
 FROZEN_OPERATION_REJECTED = _entry(
     "frozen-operation-rejected",
-    "apm install",
-    "refresh apm.lock.yaml (without --frozen)",
+    "apm install --no-frozen",
+    "refresh apm.lock.yaml",
     before="update apm.yml first",
     then="retry the frozen install",
 )
 FROZEN_LOCAL_CONTENT_CHANGED = _entry(
     "frozen-local-content-changed",
-    "apm install",
-    "accept and record the local content change (without --frozen)",
+    "apm install --no-frozen",
+    "accept and record the local content change",
 )
 FROZEN_TARGET_DROPPED = _entry(
     "frozen-target-dropped",
-    "apm install",
-    f"retire the dropped target and update apm.lock.yaml ({_UNFROZEN})",
+    "apm install --no-frozen",
+    f"retire the dropped target and update apm.lock.yaml ({_KEEP_SCOPE})",
     then="commit apm.lock.yaml",
 )
 FROZEN_LOCKFILE_WITHHELD = _entry(
     "frozen-lockfile-withheld",
-    "apm install",
-    f"record what this install deployed in apm.lock.yaml ({_UNFROZEN})",
+    "apm install --no-frozen",
+    f"record what this install deployed in apm.lock.yaml ({_KEEP_SCOPE})",
     then="commit the deployed files and apm.lock.yaml",
 )
 LOCAL_EDITS_EXPORT = _entry(
@@ -1335,8 +1470,8 @@ DEPENDENCY_NOT_ALLOWED = _entry(
 )
 FROZEN_HOOK_PINS_STALE = _entry(
     "frozen-hook-pins-stale",
-    "apm install",
-    "retire the hooks their approval no longer admits (without --frozen)",
+    "apm install --no-frozen",
+    "retire the hooks their approval no longer admits",
     then="commit apm.yml and apm.lock.yaml",
 )
 # The way out of an org-enforced fail-closed block; never advertise a bypass.
@@ -1423,8 +1558,8 @@ WITHHELD_HOOK_PATHS_UNCHECKED = _entry(
 )
 FROZEN_EXEC_DECISIONS_STALE = _entry(
     "frozen-exec-decisions-stale",
-    "apm install",
-    f"record the executables decisions the gate makes now ({_UNFROZEN})",
+    "apm install --no-frozen",
+    f"record the executables decisions the gate makes now ({_KEEP_SCOPE})",
     then="commit apm.lock.yaml",
 )
 # -- end W4 frozen-policy --
@@ -1511,6 +1646,15 @@ BUNDLE_INSTRUCTIONS_STAGED = _entry(
     "bundle-instructions-staged",
     "apm compile",
     "merge the staged instructions into AGENTS.md / GEMINI.md / equivalent",
+)
+# An edited bundle hook config a trust revocation moved aside (#5667): restore,
+# never auto-restore and never delete.
+BUNDLE_HOOK_CONFIG_RESTORE = _entry(
+    "bundle-hook-config-restore",
+    "apm install <bundle>",
+    "redeploy its hooks",
+    before="approve the bundle again",
+    then="copy your edits back from {aside}",
 )
 BUNDLE_HOOKS_RETIRED = _entry(
     "bundle-hooks-retired",
@@ -1691,6 +1835,11 @@ MATERIALIZED_MANIFEST_INVALID = _entry(
     "apm install",
     "materialize the dependency again",
     before="restore valid dependency metadata",
+)
+SEALED_IMAGE_CHANGED = _entry(
+    "sealed-image-changed",
+    "apm install",
+    "reinstall the plugin from its source",
 )
 HOOK_RECONCILE_INCOMPLETE = _entry(
     "hook-reconcile-incomplete", "apm install", "finish reconciling these hook configs"

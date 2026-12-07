@@ -49,7 +49,17 @@ from ..utils.themed_console import _get_console, _rich_blank_line  # noqa: F401
 from ..utils.version_checker import check_for_updates
 from ..version import get_version
 from ..version_output import print_version  # noqa: F401 -- compatibility re-export
-from .deps._utils import _scan_installed_packages
+
+
+def __getattr__(name: str):
+    """Serve ``_scan_installed_packages`` lazily: ``commands.deps`` imports this
+    module, so an eager import here would load every deps verb with install."""
+    if name == "_scan_installed_packages":
+        from .deps._utils import _scan_installed_packages
+
+        return _scan_installed_packages
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 # Thin compatibility aliases only; core/project_name.py remains the AC18 owner.
 _resolve_bootstrap_project_name = _project_name.resolve_bootstrap_project_name
@@ -274,6 +284,8 @@ def _check_orphaned_packages():
         except Exception:
             return []
 
+        from .deps._utils import _scan_installed_packages
+
         installed = _scan_installed_packages(apm_modules_dir)
         return list(
             _inspect_installed_orphans(
@@ -307,6 +319,7 @@ def _inspect_installed_orphans(declared_deps, lockfile, apm_modules_dir: Path, i
             direct_refs=tuple(declared_deps),
             dev_refs=(),
         ),
+        retired_roots=(),
         deployment_claims=None,
     )
 
@@ -353,10 +366,15 @@ def resolve_requested_packages(
     if not packages:
         return None
 
+    # An exact unique key always selects its own dependency, whatever aliases
+    # another dependency registered first (#5879).
     token_to_canonical: dict[str, str] = {}
     for dep in all_deps:
         canonical_key = dep.get_unique_key() or dep.repo_url or dep.get_display_name()
-        tokens = {canonical_key, dep.get_display_name(), dep.repo_url}
+        token_to_canonical.setdefault(canonical_key, canonical_key)
+    for dep in all_deps:
+        canonical_key = dep.get_unique_key() or dep.repo_url or dep.get_display_name()
+        tokens = {dep.get_display_name(), dep.repo_url}
         if getattr(dep, "alias", None):
             tokens.add(dep.alias)
         parts = dep.repo_url.split("/")

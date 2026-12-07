@@ -1,0 +1,30 @@
+{
+  "issue": 5642,
+  "fixed_in": "Unreleased",
+  "summary": "A reinstall or update over a merged hook config whose apm-hooks.json was missing or unreadable duplicated the package's entry or kept it with only a raw logger WARNING; an exact claimed twin is now adopted, and anything else kept is named once per config.",
+  "failure_modes": [
+    "ownership",
+    "outcome"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_same_version_reinstall_adopts_its_exact_twin",
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_one_byte_off_twin_is_not_adopted",
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_kept_entry_without_proof_is_named_once",
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_unattributed_entries_are_named_once_per_config",
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_recorded_reinstall_names_nothing",
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_first_install_over_user_entries_names_nothing",
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_two_packages_kept_in_one_config_share_one_line",
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_update_to_a_new_commit_names_the_kept_entry_once",
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_cursor_refuses_an_unreadable_record",
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_adopted_twin_beside_a_user_entry_names_the_config_once",
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_twin_claimed_by_this_runs_deploy_is_adopted_in_run_one",
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_exact_twin_without_a_claimed_script_is_not_adopted",
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_other_scopes_rendering_is_not_adopted",
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_twin_whose_own_script_is_unclaimed_is_not_adopted",
+    "tests/integration/test_hook_merge_kept_entry_notice_lifecycle.py::test_twin_running_a_lookalike_path_is_not_adopted"
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "issue": 5776,
+  "fixed_in": "Unreleased",
+  "summary": "After apm prune, a surviving dependency now reachable only through dev declarations is recorded as dev-only by prune itself, also while prune keeps a chain fail-closed, so apm pack right after prune leaves it out as it does after the next install; no other lockfile field changes.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_prune_generated_local_graphs.py::test_prune_never_deletes_a_declared_package_on_generated_graphs",
+    "tests/integration/test_prune_survivor_metadata_lifecycle.py::test_pack_right_after_prune_leaves_out_a_survivor_now_reached_only_through_dev",
+    "tests/integration/test_prune_survivor_metadata_lifecycle.py::test_prune_keeps_a_survivors_parent_while_it_keeps_an_alias_chain"
+  ]
+}

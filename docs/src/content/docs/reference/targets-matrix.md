@@ -29,15 +29,16 @@ see [Primitive types](../primitive-types/).
 | opencode        | `.opencode/`           |     [ ]      |   [ ]   |  [x]   |  [x]   |   [x]    |  [ ]  | [x] |
 | windsurf        | `.windsurf/` + `.agents/` |     [x]      |   [ ]   |  [ ]   |  [x]   |   [x]    |  [x]  | [x] |
 | kiro            | `.kiro/`               |     [x]      |   [x]   |  [x]   |  [x]   |   [ ]    |  [x]  | [x] |
+| pi              | `.pi/` + `.agents/` (`~/.pi/agent/` user scope) | [ ] | [ ] | [ ] | [x] | [x] | [ ] | [x] |
 | intellij        | user MCP config; files via Copilot |    [x] (*)   | [x] (*) | [x] (*) | [x] (*) |   [ ]    | [x] (*) | [x] |
 | agent-skills    | `.agents/`             |     [ ]      |   [ ]   |  [ ]   |  [x]   |   [ ]    |  [ ]  | [ ] |
 | hermes          | `.agents/` (`~/.hermes/` user scope) | [ ] | [ ] | [ ] | [x] | [ ] | [ ] | [x] |
 | grok-bot        | `agent-data/` (`~/agent-data/` user scope) | [ ] | [ ] | [ ] | [x] | [ ] | [ ] | [ ] |
 
 Skills deploy to `.agents/skills/` for Copilot, Cursor, OpenCode,
-Gemini, Antigravity, Codex, Hermes project scope, and Windsurf by default (see
-[Skills convergence](#skills-convergence) below). Claude, Grok Build, Kiro, and
-Hermes user scope keep target-native skill directories.
+Gemini, Antigravity, Codex, Hermes and Pi project scope, and Windsurf by default
+(see [Skills convergence](#skills-convergence) below). Claude, Grok Build, Kiro,
+and Hermes and Pi user scope keep target-native skill directories.
 
 (*) For `intellij`, file primitives route through the Copilot profile:
 instructions, prompts, agents, and hooks use `.github/`, while skills use
@@ -52,7 +53,7 @@ stable but explicit-only. See [Experimental](../experimental/).
 
 After a project install stages dependency instructions, the APM CLI requires a
 separate root-context compile for `claude`, `codex`, `gemini`, `opencode`,
-`hermes`, and `grok-build`. It emits the
+`hermes`, `pi`, and `grok-build`. It emits the
 [`req-tg-007`](../../specs/openapm-v01/#req-tg-007) reminder for those targets.
 All other targets in this matrix either deploy instructions as native per-file
 rules, do not support dependency instructions, or have no verified
@@ -95,6 +96,7 @@ runtime-specific configuration while compile only generates project output. Use
 | opencode | `.opencode/` directory                        |
 | windsurf | `.windsurf/` directory                        |
 | kiro     | `.kiro/` directory                            |
+| pi       | `.pi/` directory                              |
 | intellij | Global `github-copilot/intellij/` config directory (MCP runtime discovery only) |
 
 IntelliJ-specific integration is MCP-only and writes JetBrains Copilot's
@@ -140,8 +142,12 @@ mode no longer gets MCP servers; use the Copilot harness.
   `~/.github/`; hook script commands (`~/.copilot/hooks/`) resolve from any
   working directory (see the per-harness `$HOME` rule in
   [Hooks and commands](../../producer/write-primitives/#hooks-and-commands)).
-- **Global compile.** `apm compile -g` can also render global instructions to
-  `~/.copilot/AGENTS.md` for root-context readers that honor `AGENTS.md`.
+- **Global compile.** `apm compile -g` writes no Copilot root file: Copilot
+  reads user-scope instructions from `~/.copilot/instructions/`, not
+  `~/.copilot/AGENTS.md`. `apm compile -g --clean` removes an unchanged
+  APM-generated `~/.copilot/AGENTS.md` left by earlier versions; hand-authored
+  or edited copies, and a copy whose directory `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`
+  lists, are kept.
 - **Prompt harness limitation.** In VS Code, only Local harness sessions load
   `.github/prompts/` files; the Copilot harness and Copilot CLI do not. See
   [VS Code prompt files](https://code.visualstudio.com/docs/agent-customization/prompt-files).
@@ -167,7 +173,7 @@ Claude Code.
   - agents: `.claude/agents/<name>.md`
   - commands: `.claude/commands/<name>.md`
   - skills: `.claude/skills/<name>/SKILL.md`
-  - hooks: merged into `.claude/settings.json`
+  - hooks: merged into `.claude/settings.json`. Only events the [Claude Code hooks reference](https://code.claude.com/docs/en/hooks) documents are written; an unknown PascalCase event (for example `PreToolUseX`) is left out for Claude Code with one warning naming the package and event, and entries the package already deployed under that name stay.
 - **Compile output.** Root and nested `AGENTS.md`, plus a `CLAUDE.md`
   beside each that imports `@AGENTS.md`. A Claude-only compile omits
   instructions already under `.claude/rules/`. A hand-authored root
@@ -242,9 +248,9 @@ Google Antigravity CLI (`agy`), successor to Gemini CLI.
 - **Deploy directory.** `.agents/` (project scope); `~/.gemini/config/` (user scope, skills only, deployed to `~/.gemini/config/skills/` where the Antigravity App, CLI and IDE read them; instructions and hooks are project-scope only; user MCP goes to `~/.gemini/config/mcp_config.json`). Skills an earlier APM release recorded under `~/.gemini/antigravity-cli/skills/` are removed on the next `apm install -g --target antigravity`; files APM did not record there are left untouched.
 - **Supported primitives.** instructions, skills, hooks, mcp.
 - **File conventions.**
-  - instructions: `.agents/rules/<name>.md` (formatted natively with `trigger: glob` and `globs` frontmatter mapped from the package `applyTo` patterns)
+  - instructions: `.agents/rules/<name>.md` (formatted natively with `trigger: glob` and `globs` frontmatter mapped from the package `applyTo` patterns; no `applyTo`, or exactly one universal `**` or `**/*`, renders `trigger: always_on` with no `globs`)
   - skills: `.agents/skills/<name>/SKILL.md`
-  - hooks: `.agents/hooks.json` (Antigravity's native schema: `PreToolUse`/`PostToolUse`/`PreInvocation`/`PostInvocation`/`Stop`)
+  - <a id="antigravity-hooks"></a>hooks: `.agents/hooks.json` (Antigravity's native schema: `PreToolUse`/`PostToolUse`/`PreInvocation`/`PostInvocation`/`Stop`). Commands are written relative to `.agents/` (`./hooks/<pkg>/...`), the folder that holds `hooks.json`. `PreToolUse`/`PostToolUse` matchers are translated to [Antigravity tool names](https://antigravity.google/docs/hooks): `Bash` -> `run_command`, `Read` -> `view_file`, `Write` -> `write_to_file`, `Edit` -> `replace_file_content|multi_replace_file_content`, `MultiEdit` -> `multi_replace_file_content`, `LS` -> `list_dir`, `Grep` -> `grep_search`, `WebFetch` -> `read_url_content`, `WebSearch` -> `search_web`, `Task` -> `invoke_subagent`. Documented Antigravity tool names, the documented `browser_.*` pattern, `*`, `.*` and an empty matcher pass through. A hook entry whose matcher has no documented Antigravity tool (for example `NotebookEdit`, `Glob`, `mcp__.*` or `run_.*`) is not supported by Antigravity: APM leaves only that entry out of `.agents/hooks.json` and prints one warning naming the package, hook file, event and matcher. The package's other entries and primitives, and every other target, still deploy, and the install succeeds. A hook entry that is a bare string instead of an object is skipped the same way, here and on every other hook target.
   - mcp: `.agents/mcp_config.json` (project; `mcpServers` key) or `~/.gemini/config/mcp_config.json` (user)
 - **Compile output.** `AGENTS.md`. Supports compilation deduplication: if `.agents/rules/` exists and contains at least one deployed instruction rule file (for the discovered `.apm/instructions/*.instructions.md` set), those instructions are omitted from `AGENTS.md` to avoid duplicate context.
 
@@ -324,6 +330,36 @@ Kiro IDE and CLI V3 target layout.
   uninstall removes only APM-owned prompts. Edited managed prompts are
   retained, and uninstall fails until those edits are resolved. This does not establish IDE
   prompt parity or authenticated model execution.
+
+## pi
+
+[Pi](https://pi.dev) coding agent.
+
+- **Status.** Qualified against Pi 1.6.0: a real Pi CLI lists the skills and
+  prompt templates APM deploys, at project and user scope.
+- **Detection.** `.pi/` directory. Included in `all`. For
+  `apm install -g --mcp` without `--target`, an existing `~/.pi/agent/`
+  (or `$PI_CODING_AGENT_DIR`) selects Pi.
+- **Deploy directory.** `.pi/` and `.agents/` at project scope;
+  `~/.pi/agent/` at user scope, or `$PI_CODING_AGENT_DIR` when set (absolute
+  path).
+- **Supported primitives.** skills, commands (Pi prompt templates), MCP.
+  Instructions compile into `AGENTS.md`. Agents and hooks are not supported
+  in this release: `apm install` names a package's skipped agents and hooks
+  in a `[!]` line.
+- **File conventions.**
+  - skills: `.agents/skills/<name>/SKILL.md` (project) or
+    `~/.pi/agent/skills/<name>/SKILL.md` (user)
+  - commands: `.pi/prompts/<name>.md` (project) or
+    `~/.pi/agent/prompts/<name>.md` (user)
+  - MCP: `mcpServers` in `.pi/mcp.json` (project, written only when `.pi/`
+    exists) or `~/.pi/agent/mcp.json` (user). Env values are written as
+    `${VAR}` placeholders; define them in your environment. APM refuses a
+    server whose env or header value starts with `!`, whose name has
+    characters other than letters, digits, `_` and `-`, that needs SSE, or whose name differs from an existing server's only in `-` and `_` (Pi treats those as one server).
+- **Project trust.** Pi loads project skills, prompts and MCP servers only after you trust
+  the project (`pi --approve`, or a saved decision). A project install prints
+  one `[i]` reminder; APM never writes Pi's `trust.json` or `settings.json`.
 
 ## intellij
 
@@ -448,9 +484,9 @@ xAI Grok Cloud skills deployment.
 
 Most targets with a `skills` primitive deploy to
 `.agents/skills/<name>/SKILL.md`. Claude, Grok Build, Kiro, and experimental
-Grok Cloud keep target-native skill directories.
+Grok Cloud keep target-native skill directories; Hermes and Pi do at user scope.
 
-To restore the pre-convergence per-target layout (skills land under each target's own root), use the `--legacy-skill-paths` flag on `apm install` or set `APM_LEGACY_SKILL_PATHS=1`. `apm audit --ci` and `apm uninstall` reuse the layout recorded in `apm.lock.yaml`, so they do not need the flag.
+To restore the pre-convergence per-target layout (skills land under each target's own root), use the `--legacy-skill-paths` flag on `apm install` or set `APM_LEGACY_SKILL_PATHS=1`. `apm audit --ci` and `apm uninstall` reuse the layout recorded in `apm.lock.yaml`, so they do not need the flag. Without the flag, `apm install` retires skill copies an earlier layout left under a per-target root (`.github/skills/`, `~/.copilot/skills/`, ...), at project and user scope, even when `apm.lock.yaml` no longer records them. It removes a copy only when every file matches what the package renders; edited files, renamed folders and symlinks stay and are reported.
 
 ## MCP servers
 

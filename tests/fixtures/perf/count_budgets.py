@@ -21,8 +21,8 @@ from collections.abc import Mapping
 from pathlib import Path
 
 BUDGETS_PATH = Path(__file__).resolve().parents[2] / "perf" / "count_budgets.json"
-# The budgeted journeys, all at tree-10, offline mirror, rtt 0.
-JOURNEYS = (
+# The budgeted journeys at tree-10, offline mirror, rtt 0.
+TREE_JOURNEYS = (
     "install-cold",
     "install-warm",
     "install-noop",
@@ -31,12 +31,29 @@ JOURNEYS = (
     "install-cold-auth",
     "install-warm-auth",
 )
+# One local package of 50 skills, installed at project scope and at user scope
+# (-g): the path-call cost per deployed skill (QL R198, v0.39.2 parity bar).
+SKILL_JOURNEYS = (
+    "install-50-skills",
+    "install-g-50-skills",
+    # ~/.claude a link the user owns (dotfiles): -g writes through it (#5598, R-REG-203).
+    "install-g-50-skills-linked",
+    # The same 50 skills uninstalled at each scope: the per-delete walk cost (R-198u).
+    "uninstall-50-skills",
+    "uninstall-g-50-skills",
+    "uninstall-g-50-skills-linked",
+)
+# The #5838 world: 14 new local Claude-style plugins on 9 installed, then all 23 re-passed.
+PLUGIN_JOURNEYS = ("install-g-14-plugins", "install-g-23-plugins-repass")
+JOURNEYS = TREE_JOURNEYS + SKILL_JOURNEYS + PLUGIN_JOURNEYS
 _FS_COUNTERS = (
     "files_written",
     "lockfile_reads",
     "realpath_calls",
     "stat_calls",
     "lstat_calls",
+    "scandir_calls",
+    "open_reads",
     "hash_objects",
     "hashed_bytes",
 )
@@ -55,6 +72,9 @@ def flatten(counts: Mapping[str, object], traffic: Mapping[str, int]) -> dict[st
     flat.update({f"http.{name}": int(traffic.get(name, 0)) for name in _HTTP_COUNTERS})
     fs = counts.get("fs") or {}
     flat.update({f"fs.{name}": int(fs.get(name, 0)) for name in _FS_COUNTERS})
+    # Engine invariants, present only when a journey counts them (#5838).
+    calls = counts.get("calls") or {}
+    flat.update({f"calls.{name}": int(n) for name, n in calls.items()})
     return dict(sorted(flat.items()))
 
 

@@ -188,7 +188,7 @@ trigger the warning. The suggested replacement deploys the same files and MCP co
 | `agy` | `targets: [antigravity]` |
 | `all` | the explicit list `apm install` expands it to (the warning prints it, e.g. `targets: [claude, codex, copilot, cursor, gemini, grok-build, kiro, opencode, windsurf]`); remove the ones you do not use. Not `targets: [all]`, which means omitted (auto-detect) |
 | empty | delete the key |
-| `all` in `~/.apm/apm.yml`, `intellij`, `copilot-app` | no list deploys identically; write a `targets:` list of the targets you use. Pass MCP-only or experimental targets with `--target <name>` to `apm install` |
+| `all` in `~/.apm/apm.yml`, `intellij`, an experimental target whose flag is disabled (such as `copilot-app`) | no list deploys identically; write a `targets:` list of the targets you use. Pass MCP-only targets with `--target <name>` to `apm install`, and enable an experimental target before listing it |
 :::
 
 **Deprecated: `all`.** Manifests published before the canonical target catalog could declare `all`, meaning "no restriction". The value is deprecated: parsers treat a field containing `all` as if the field were omitted (auto-detect / `--target` decide; any sibling targets listed alongside `all` are ignored, though they are still validated) and emit a deprecation warning once per run. Remove the field to keep this behavior permanently; `all` will become a hard parse error in a future release.
@@ -220,9 +220,17 @@ The deprecated `target:` key still works. `vscode` is a deprecated alias of `cop
 form: it selects exactly what `copilot` selects, including the project MCP file (root `.mcp.json`),
 is recorded as `copilot` in `apm.lock.yaml`, and prints one warning per run
 (`` apm.yml: replace `vscode` with `copilot` ``). `agents` remains a CLI-only alias.
-MCP-only and experimental `--target` values such as `intellij` and
-`copilot-app` are not manifest targets: `apm install` rejects them in
-`apm.yml` before writing any file.
+MCP-only `--target` values such as `intellij` are not manifest targets:
+`apm install` rejects them in `apm.yml` before writing any file. An
+experimental target (such as `openclaw`, `grok-cloud` or `copilot-cowork`) is
+accepted in `apm.yml` only while its flag is enabled
+(`apm experimental enable <name>`), exactly as `--target` accepts it; while the
+flag is disabled, every command that reads the manifest rejects it as an
+unknown target. With its flag enabled, an experimental target not listed in
+`targets:` is reconciled like a stable one: files an earlier
+`apm install --target <name>` deployed for it are removed by the next plain
+`apm install`. While its flag is disabled, those files and lockfile entries
+are kept.
 
 | Value | Effect |
 |---|---|
@@ -663,8 +671,10 @@ absolute or expanded `~/...` paths, and single-file symlinks are rejected.
 
 When the declaring package came from a remote repo, `path:` remains scoped to
 that same repo only. The resolved path must stay inside the parent's cloned repo
-root; APM expands it to the same remote host/repo/ref. Absolute paths, paths
-that escape the repo root, and cross-repo local paths are rejected.
+root; APM expands it to the same remote host/repo and fetches it at the commit
+the parent package resolved at, so the lockfile pins each such file to its
+parent's commit. Absolute paths, paths that escape the repo root, and cross-repo
+local paths are rejected.
 
 Monorepo sibling reference (`git: parent`):
 
@@ -861,14 +871,15 @@ configurations.
 
 | Syntax | Source | JetBrains Copilot | Copilot / Kiro | Codex / Gemini | Cursor |
 |---|---|---|---|---|---|
-| `${VAR}` | host environment | Translated to `${env:VAR}` | Native; passed through verbatim | `env`: resolved at install time from env (or interactive prompt). Codex `headers`: see note below | Translated to `${env:VAR}`; resolved by Cursor at runtime |
-| `${env:VAR}` | host environment | Native; passed through verbatim | Translated to `${VAR}` | `env`: resolved at install time from env (or interactive prompt). Codex `headers`: see note below | Native; passed through verbatim and resolved at runtime |
+| `${VAR}` | host environment | Translated to `${env:VAR}` | Native; passed through verbatim | Gemini: kept as `${VAR}`. Codex `env`: forwarded by name when written as `KEY: ${KEY}`. Codex `headers`: see note below | Translated to `${env:VAR}`; resolved by Cursor at runtime |
+| `${env:VAR}` | host environment | Native; passed through verbatim | Translated to `${VAR}` | Gemini: translated to `${VAR}`. Codex `env`: as `${VAR}`. Codex `headers`: see note below | Native; passed through verbatim and resolved at runtime |
 | `${input:<id>}` | user prompt | Not supported; use `${VAR}` or `${env:VAR}` instead | Not supported; use `${VAR}` or `${env:VAR}` instead | Not supported; use `${VAR}` or `${env:VAR}` instead | Not supported; use `${VAR}` or `${env:VAR}` instead |
-| `<VAR>` (legacy) | host environment | Translated to `${env:VAR}` | Translated to `${VAR}` | Resolved at install time (kept for back-compat) | Translated to `${env:VAR}`; resolved by Cursor at runtime |
+| `<VAR>` (legacy) | host environment | Translated to `${env:VAR}` | Translated to `${VAR}` | Gemini: translated to `${VAR}`. Codex `env`: as `${VAR}` | Translated to `${env:VAR}`; resolved by Cursor at runtime |
 
 - **JetBrains Copilot** has native `${env:VAR}` interpolation in `mcp.json`; APM normalizes `${VAR}` and legacy `<VAR>` to `${env:VAR}`.
 - **Copilot (project `.mcp.json` and user `mcp-config.json`) and Kiro** have native `${VAR}` interpolation in their MCP config files; APM normalizes `${env:VAR}` and legacy `<VAR>` to `${VAR}`.
-- **Codex and Gemini** have no runtime interpolation for `env`, so APM resolves `${VAR}`, `${env:VAR}`, and the legacy `<VAR>` there at install time using `os.environ` (or an interactive prompt when missing). Resolved values are not re-scanned, so a value containing literal `${...}` text is preserved.
+- **Gemini** expands `$VAR` and `${VAR}` in every settings string value when it loads them, so APM writes `${VAR}` (normalizing `${env:VAR}` and legacy `<VAR>`) and never writes a referenced value. Static values stay as authored.
+- **Codex** has no interpolation: it forwards a variable from the launching environment when its name is listed in `env_vars`. APM writes an `env` entry authored as `KEY: ${KEY}` (any of the three syntaxes) as `env_vars = ["KEY"]` at project and user scope. Any other `env` reference (another variable's name, or a reference inside text) cannot be forwarded, so the server is skipped for Codex with a warning naming the keys; APM does not write resolved values. Static values stay as authored.
 - **Claude Code** expands `${VAR}` and `${VAR:-default}` in `command`, `args`, `env`, `url` and `headers` of the project-scoped `.mcp.json` when it starts a server. An unset variable without a default stays as literal text, and `claude mcp list` warns about it. At project scope APM keeps these references, normalizing `${env:VAR}` and legacy `<VAR>` to `${VAR}`, keeps static values as authored, and never writes referenced values into `.mcp.json` or `apm.lock.yaml`. Reinstall replaces values an earlier APM release expanded into `.mcp.json` when APM can confirm it wrote them; otherwise the entry is kept and install names the affected fields. User-scope installs (`-g`, `~/.claude.json`) keep resolving references at install time. See [MCP variable compatibility](../mcp-variable-compatibility/) for every harness.
 - **Cursor** resolves `${env:VAR}` references at runtime. APM translates `${VAR}` and legacy `<VAR>` into that native form in `env`, `args`, and `headers`, so referenced values are not written into the project-local Cursor config. This normalization does not cover `command` or `url`; their existing behavior is unchanged.
 - **Codex `headers` are the exception.** Codex does read a remote server's headers from the environment, through dedicated fields rather than from inside `http_headers`, which it documents as static values. APM writes `Authorization: "Bearer ${VAR}"` as `bearer_token_env_var` and a value that is exactly `${VAR}` as `env_http_headers`; Codex resolves both at server start, so no token is written to `config.toml`. A value Codex cannot express that way -- literal text around the reference, or a shell-style default such as `${VAR:-}` -- is skipped with a warning instead of being written as static text.
