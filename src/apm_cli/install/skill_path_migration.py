@@ -34,7 +34,8 @@ gone -- the next install sees them missing and the cleanup is a no-op.
 from __future__ import annotations
 
 import logging
-import re
+import os
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -43,6 +44,11 @@ from apm_cli.core.remediation import (
     SKILL_PATH_MIGRATION_CONFLICT,
     SKILL_PATH_MIGRATION_LEGACY,
     either_sentence,
+)
+from apm_cli.integration.skill_layout import (
+    legacy_skill_roots,
+    legacy_skill_split,
+    linked_below,
 )
 from apm_cli.integration.write_seam import record_after_write, record_before_write
 from apm_cli.utils.path_security import (
@@ -58,15 +64,6 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger(__name__)
 
-# Legacy per-client skill prefixes that have been converged into .agents/skills/.
-# .claude/skills/ is excluded (Claude is not in the convergence set).
-# .codex/skills/ was never a legacy path (Codex always used .agents/).
-# .windsurf/skills/ is included: windsurf converged onto .agents/skills/ after
-# previously deploying skills under .windsurf/skills/ (see targets.py windsurf
-# profile deploy_root=".agents").
-_LEGACY_SKILL_PATTERN = re.compile(
-    r"^\.(github|cursor|opencode|gemini|windsurf)/skills/([^/]+)/.+$"
-)
 
 # ------------------------------------------------------------------
 # Shared message templates (single source of truth — H6)
@@ -80,6 +77,16 @@ COLLISION_HEADER_TEMPLATE = (
 )
 COLLISION_DETAIL_TEMPLATE = "  {dst_path} conflicts with {src_path} (from {dep_name})"
 COLLISION_HINT = either_sentence(SKILL_PATH_MIGRATION_CONFLICT, SKILL_PATH_MIGRATION_LEGACY)
+LINKED_REASON = "a folder on its path is a link APM did not create"
+
+
+def _warn_kept(path: str, reason: str) -> None:
+    from apm_cli.core.remediation import KEPT_DELETE_MANUALLY, kept_note
+    from apm_cli.utils.console import _rich_warning
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    subject = printable_ascii_text(path)
+    _rich_warning(kept_note(subject, reason, KEPT_DELETE_MANUALLY), symbol="warning")
 
 
 @dataclass(frozen=True)
@@ -95,6 +102,9 @@ class MigrationPlan:
     dep_name: str
     """Dependency key from the lockfile that owns this file."""
 
+    recorded: bool = True
+    """False for an on-disk legacy folder the lockfile no longer records (#5830)."""
+
 
 @dataclass
 class MigrationResult:
@@ -106,6 +116,9 @@ class MigrationResult:
     failed: list[str] = field(default_factory=list)
     """Legacy paths that raised during deletion (retained for retry)."""
 
+    kept: list[str] = field(default_factory=list)
+    """Unrecorded legacy folders kept because evidence did not prove them (#5830)."""
+
     skipped_no_file: list[str] = field(default_factory=list)
     """Legacy paths already absent from disk (no-op)."""
 
@@ -116,45 +129,119 @@ class MigrationResult:
 def detect_legacy_skill_deployments(
     lockfile: LockFile,
     project_root: Path,
+    roots: Iterable[tuple[str, str]] | None = None,
 ) -> list[MigrationPlan]:
-    """Scan the lockfile for deployed_files that match legacy per-client skill paths.
+    """Scan the lockfile for deployed_files under a legacy per-client skill root.
 
-    Returns a list of :class:`MigrationPlan` entries, one per file that should
-    be migrated.  The caller decides whether to act on the plan.
-
-    The *project_root* parameter is accepted for forward-compatibility (e.g.
-    on-disk collision detection) but is unused in the initial implementation.
+    Returns a list of :class:`MigrationPlan` entries, one per recorded file or
+    skill directory (APM <= 0.11 recorded skills as directories) that should be
+    migrated. The caller decides whether to act on the plan. *roots* defaults
+    to the project-scope legacy roots (:func:`legacy_skill_roots`).
     """
     plans: list[MigrationPlan] = []
+    roots = tuple(legacy_skill_roots(user_scope=False) if roots is None else roots)
 
     for dep_key, dep in lockfile.dependencies.items():
         for rel_path in dep.deployed_files:
-            m = _LEGACY_SKILL_PATTERN.match(rel_path)
-            if not m:
+            split = legacy_skill_split(rel_path, roots)
+            if split is None:
                 continue
+            converged, suffix = split
 
             # B1: reject path-traversal in lockfile-recorded paths.
             try:
                 validate_path_segments(rel_path, context="legacy skill path")
+                validate_path_segments(suffix, context="migrated skill suffix")
             except PathTraversalError:
                 _log.warning("Skipping legacy path with traversal segments: %s", rel_path)
                 continue
 
-            # Build the converged destination: .agents/skills/<name>/<rest>
             # e.g. ".github/skills/my-skill/SKILL.md" -> ".agents/skills/my-skill/SKILL.md"
-            client_prefix = f".{m.group(1)}/skills/"
-            suffix = rel_path[len(client_prefix) :]
+            dst = f"{converged}/{suffix}"
+            plans.append(
+                MigrationPlan(src_path=rel_path.rstrip("/"), dst_path=dst, dep_name=dep_key)
+            )
 
-            # B1: also validate the computed destination suffix.
-            try:
-                validate_path_segments(suffix, context="migrated skill suffix")
-            except PathTraversalError:
-                _log.warning("Skipping legacy path whose suffix has traversal: %s", rel_path)
+    return plans
+
+
+def _reported_messages(diagnostics: Any) -> tuple[str, ...]:
+    """Messages this install already reported, so a kept folder is named once."""
+    if diagnostics is None:
+        return ()
+    groups = diagnostics.by_category().values()
+    return tuple(item.message for items in groups for item in items)
+
+
+def _legacy_folder(path: str, roots: Iterable[tuple[str, str]]) -> str:
+    """Return ``<legacy root>/<name>`` for a legacy path (a skill folder or a member)."""
+    split = legacy_skill_split(path, roots)
+    if split is None:
+        return path.rstrip("/")
+    value = path.replace("\\", "/").rstrip("/")
+    return value[: len(value) - len(split[1])] + split[1].split("/", 1)[0]
+
+
+def detect_unrecorded_legacy_skill_dirs(
+    deploy_root: Path,
+    roots: Iterable[tuple[str, str]],
+    deployed: Mapping[str, Iterable[str]],
+    recorded: Iterable[str],
+) -> list[MigrationPlan]:
+    """Plan legacy copies of skills this install deploys that no lockfile row names (#5830).
+
+    Only ``<legacy root>/<name>`` is examined, for each skill *name* this
+    install deployed under the matching converged root (*deployed* maps
+    package keys to their deployed paths). Each legacy root costs one
+    ``scandir`` (a missing root ends there) and no per-name ``stat``; a
+    symlink or anything that is not a directory is never planned. Deletion
+    stays gated by the deployment evidence in :func:`execute_migration`.
+    """
+    roots = tuple(roots)
+    claimed: set[str] = set()
+    for path in recorded:
+        split = legacy_skill_split(path, roots)
+        if split is not None:
+            folder = path.replace("\\", "/").rstrip("/")
+            claimed.add(folder[: len(folder) - len(split[1])] + split[1].split("/", 1)[0])
+    owners: dict[str, dict[str, str]] = {}
+    for dep_key, paths in sorted(deployed.items()):
+        for path in paths:
+            value = path.replace("\\", "/")
+            for _legacy, converged in roots:
+                prefix = f"{converged}/"
+                if value.startswith(prefix) and (name := value[len(prefix) :].split("/", 1)[0]):
+                    owners.setdefault(converged, {}).setdefault(name, dep_key)
+    plans: list[MigrationPlan] = []
+    for legacy, converged in roots:
+        names = owners.get(converged)
+        if not names:
+            continue
+        try:
+            with os.scandir(deploy_root / legacy) as entries:
+                present = {
+                    entry.name
+                    for entry in entries
+                    if entry.name in names and entry.is_dir(follow_symlinks=False)
+                }
+        except OSError:
+            continue
+        for name in sorted(present):
+            src = f"{legacy}/{name}"
+            if src in claimed:
                 continue
-
-            dst = f".agents/skills/{suffix}"
-            plans.append(MigrationPlan(src_path=rel_path, dst_path=dst, dep_name=dep_key))
-
+            try:
+                validate_path_segments(src, context="legacy skill path")
+            except PathTraversalError:
+                continue
+            plans.append(
+                MigrationPlan(
+                    src_path=src,
+                    dst_path=f"{converged}/{name}",
+                    dep_name=names[name],
+                    recorded=False,
+                )
+            )
     return plans
 
 
@@ -224,7 +311,8 @@ def execute_migration(
             result.skipped_no_file.append(plan.src_path)
             # Still update lockfile even if file is gone -- the path entry
             # is stale and should point to the new location.
-            _update_lockfile_entry(lockfile, plan, result)
+            if plan.recorded:
+                _update_lockfile_entry(lockfile, plan, result)
             continue
 
         try:
@@ -242,7 +330,8 @@ def execute_migration(
                     kept_note(plan.src_path, KEPT_UNPROVEN_REASON, KEPT_DELETE_MANUALLY),
                     symbol="warning",
                 )
-                result.failed.append(plan.src_path)
+                # An unrecorded folder is re-examined each install, not retried.
+                (result.failed if plan.recorded else result.kept).append(plan.src_path)
                 continue
             record_before_write(abs_path, expected="absent")
             if abs_path.is_file():
@@ -252,11 +341,24 @@ def execute_migration(
             record_after_write(abs_path)
             result.deleted.append(plan.src_path)
             _cleanup_empty_parents(abs_path, project_root)
-        except (OSError, PathTraversalError):
+        except (OSError, PathTraversalError) as exc:
+            if not plan.recorded:
+                # Outside the project through a link: user content. Any other
+                # failure names its own error; the folder is re-examined next run.
+                linked = isinstance(exc, PathTraversalError)
+                _warn_kept(
+                    plan.src_path,
+                    LINKED_REASON
+                    if linked
+                    else f"could not remove it ({exc.strerror or type(exc).__name__})",
+                )
+                result.kept.append(plan.src_path)
+                continue
             result.failed.append(plan.src_path)
             continue  # Don't update lockfile for failed deletions.
 
-        _update_lockfile_entry(lockfile, plan, result)
+        if plan.recorded:
+            _update_lockfile_entry(lockfile, plan, result)
 
     if result.updated_deps:
         from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
@@ -319,21 +421,55 @@ def _cleanup_empty_parents(deleted_path: Path, base_dir: Path) -> None:
 
 
 def run_skill_path_migration(ctx: Any) -> None:
-    """Migrate legacy skill deployments recorded in the existing lockfile (#737)."""
+    """Migrate legacy skill deployments recorded in the existing lockfile (#737), and
+    proven legacy copies of deployed skills that no lockfile row names (#5830)."""
     from apm_cli.utils.console import _rich_error, _rich_info, _rich_warning
 
     if ctx.dry_run:
         return
+    from apm_cli.core.scope import is_user_scope
+
     # A loose file a parked native replacement keeps stays where it was (#5092).
     kept = getattr(ctx, "parked_native_kept_values", frozenset())
-    plans = [
+    user_scope = is_user_scope(getattr(ctx, "scope", None))
+    roots = legacy_skill_roots(user_scope=user_scope)
+    detected = [
         plan
-        for plan in detect_legacy_skill_deployments(ctx.existing_lockfile, ctx.project_root)
+        for plan in detect_legacy_skill_deployments(ctx.existing_lockfile, ctx.project_root, roots)
         if plan.src_path not in kept
     ]
+    # Legacy copies an older install left without a lockfile row (#5830).
+    unrecorded = detect_unrecorded_legacy_skill_dirs(
+        ctx.project_root,
+        roots,
+        getattr(ctx, "package_deployed_files", {}) or {},
+        (
+            path
+            for dep in ctx.existing_lockfile.dependencies.values()
+            for path in dep.deployed_files
+        ),
+    )
+    unrecorded = [plan for plan in unrecorded if plan.src_path not in kept]
+    # Never through a link APM did not create, at either scope (#5830): at most
+    # one lstat per path component below the scope root, per candidate folder.
+    linked: set[str] = set()
+    reported = _reported_messages(getattr(ctx, "diagnostics", None))
+    for plan in (*detected, *unrecorded):
+        folder = _legacy_folder(plan.src_path, roots)
+        if folder not in linked and linked_below(ctx.project_root, ctx.project_root / folder):
+            linked.add(folder)
+            # The cleanup phase may already have named a recorded folder it kept.
+            if not any(folder in message for message in reported):
+                _warn_kept(folder, LINKED_REASON)
+    detected = [p for p in detected if _legacy_folder(p.src_path, roots) not in linked]
+    unrecorded = [p for p in unrecorded if _legacy_folder(p.src_path, roots) not in linked]
+    # A recorded legacy directory still on disk is stale for the cleanup phase,
+    # which already removed or kept it member by member: never decide it twice.
+    recorded_plans = [p for p in detected if not (ctx.project_root / p.src_path).is_dir()]
+    plans = recorded_plans + unrecorded
     if not plans:
         return
-    collisions = check_collisions(plans, ctx.project_root)
+    collisions = check_collisions(recorded_plans, ctx.project_root)
     if collisions:
         # H2: collision is an error, not a warning.
         _rich_error(COLLISION_HEADER_TEMPLATE.format(count=len(collisions)), symbol="error")
