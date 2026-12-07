@@ -133,6 +133,26 @@ def test_cross_section_moves_keep_the_declared_pin(tmp_path: Path, apm_binary_pa
     world.cross_check(present={"test/c"})
 
 
+def _local_skill_package(world: World) -> None:
+    skill = world.project / "vendor" / "a" / ".apm" / "skills" / "a-skill"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: a-skill\ndescription: a\n---\nbody\n", encoding="ascii"
+    )
+    (world.project / "vendor" / "a" / "apm.yml").write_text(
+        "name: a\nversion: 1.0.0\n", encoding="ascii"
+    )
+
+
+def _deployed_skills(world: World) -> set[str]:
+    return {
+        p.relative_to(world.project).as_posix()
+        for root in (".github/skills", ".agents/skills")
+        for p in (world.project / root).rglob("*")
+        if p.is_file()
+    }
+
+
 @pytest.mark.parametrize(
     "second_spelling",
     ["./vendor/a/", "./vendor/./a"],
@@ -143,20 +163,37 @@ def test_one_directory_spelled_two_ways_is_one_package(
 ) -> None:
     """#5455: trailing-slash and '.' spellings of one local directory are refused before any write."""
     world = World.create(tmp_path, apm_binary_path)
-    pkg = world.project / "vendor" / "a"
-    skill = pkg / ".apm" / "skills" / "a-skill"
-    skill.mkdir(parents=True)
-    (skill / "SKILL.md").write_text(
-        "---\nname: a-skill\ndescription: a\n---\nbody\n", encoding="ascii"
-    )
-    (pkg / "apm.yml").write_text("name: a\nversion: 1.0.0\n", encoding="ascii")
-
+    _local_skill_package(world)
     world.manifest(["./vendor/a", second_spelling])
-    install_result = world.apm("install", NO_POLICY, expect=None)
-    assert install_result.returncode != 0
-    output = install_result.stdout + install_result.stderr
-    assert "./vendor/a" in output
-    assert second_spelling in output
+    manifest_before = (world.project / "apm.yml").read_bytes()
+
+    install_result = world.apm("install", NO_POLICY, expect=1)
+
+    expected = (
+        "[x] Failed to install APM dependencies: "
+        "apm.yml declares the same local dependency directory twice: "
+        f"'./vendor/a' and '{second_spelling}'. Remove the duplicate entry and re-run."
+    )
+    assert expected in install_result.stderr.replace("\r\n", "\n").splitlines()
+    assert (world.project / "apm.yml").read_bytes() == manifest_before
     assert not (world.project / "apm.lock.yaml").exists()
-    assert world.deployed() == set()
+    assert _deployed_skills(world) == set()
     assert not (world.project / "apm_modules").exists()
+
+
+def test_one_directory_spelled_once_installs_one_package(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5455 control: a manifest that names the directory once installs it unchanged."""
+    world = World.create(tmp_path, apm_binary_path)
+    _local_skill_package(world)
+    world.manifest(["./vendor/a"])
+
+    result = world.apm("install", NO_POLICY)
+
+    assert result.returncode == 0
+    rows = load_yaml(world.project / "apm.lock.yaml").get("dependencies") or []
+    assert [row.get("local_path") for row in rows] == ["./vendor/a"]
+    skills = [p for p in _deployed_skills(world) if p.endswith("/a-skill/SKILL.md")]
+    assert skills, _deployed_skills(world)
+    assert (world.project / skills[0]).read_text(encoding="ascii").endswith("body\n")
