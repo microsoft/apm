@@ -21,6 +21,7 @@ import shutil
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -543,3 +544,161 @@ def test_a_crlf_member_replays_with_the_lock_domain_hash(world: _World) -> None:
         check=False,
     )
     assert audit.returncode == 0, audit.stdout[-3000:] + audit.stderr[-3000:]
+
+
+def _user_scope_repass(tmp_path: Path, apm: list[str], mutate) -> tuple[Any, dict, bytes, bytes]:
+    """``install -g --target opencode`` a plugin, run *mutate* on the home, re-pass it."""
+    with serve_offline((), tmp_path / "world") as offline:
+        isolated = offline.isolated
+        env = {**offline.env, "APM_GITHUB_AUTH_FIRST": "0"}
+        (isolated.home / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
+        plugin = _plugin(isolated.package_root / "alpha", "alpha")
+        argv = [*apm, "install", "-g", "--target", "opencode", str(plugin)]
+        first, _ = run_counted(argv, cwd=isolated.home, env=env, log=tmp_path / "1.jsonl", fs=False)
+        assert first.returncode == 0, first.stdout[-3000:] + first.stderr[-3000:]
+        lock = isolated.config_root / "apm.lock.yaml"
+        before = lock.read_bytes()
+        mutate(isolated.home, tmp_path)
+        again, counts = run_counted(
+            argv, cwd=isolated.home, env=env, log=tmp_path / "2.jsonl", fs=False, calls=True
+        )
+        return again, counts["calls"], before, lock.read_bytes()
+
+
+def test_a_user_linked_skill_directory_is_never_replayed(
+    tmp_path: Path, apm_engine_command
+) -> None:
+    """Q9 (security): a deployed skill directory that is now a link is not proven by its bytes.
+
+    At user scope a followed link keeps its logical name (#5578), so only the
+    replay's own no-link check stands between a linked directory and a credited
+    replay. The full path refuses it as today, and the lock is not credited.
+    """
+
+    def link_the_skill(home: Path, work: Path) -> None:
+        skill = home / ".config" / "opencode" / "skills" / "alpha-s0"
+        dotfiles = work / "dotfiles"
+        dotfiles.mkdir()
+        shutil.move(str(skill), dotfiles / "alpha-s0")
+        skill.symlink_to(dotfiles / "alpha-s0", target_is_directory=True)
+
+    again, _calls, before, after = _user_scope_repass(
+        tmp_path, list(apm_engine_command), link_the_skill
+    )
+
+    assert again.returncode != 0, again.stdout[-3000:]
+    assert "Refusing deployment through a symlinked destination" in again.stdout + again.stderr
+    assert "No changes" not in again.stdout
+    assert after == before
+
+
+_UNSEAL_AFTER_RESOLVE = """
+import apm_cli.install.local_plugin_image as image
+from apm_cli.utils import sealed_files
+
+_reuse = image.reuse_unchanged_local_plugin
+
+
+def _unsealed(ctx, dep_ref, source, install_path, modules_root, logger):
+    kept = _reuse(ctx, dep_ref, source, install_path, modules_root, logger)
+    if kept:
+        sealed_files.unseal_image(install_path)  # as a re-materialization does
+    return kept
+
+
+image.reuse_unchanged_local_plugin = _unsealed
+
+import runpy  # noqa: E402 -- then load the counting sitecustomize this one shadows
+
+runpy.run_path({counter!r}, run_name="sitecustomize")
+"""
+
+
+def test_an_image_unsealed_after_resolve_takes_the_full_path(world: _World) -> None:
+    """Q7: a plugin whose seal was dropped after resolve (its image was rewritten) re-plans."""
+    import os
+    import subprocess
+
+    _converged(world, ["alpha"])
+    inject = world.root / "inject"
+    inject.mkdir()
+    from tests.fixtures.perf.counters import SPAWN_COUNTER_DIR
+
+    counter = str(Path(SPAWN_COUNTER_DIR) / "sitecustomize.py")
+    (inject / "sitecustomize.py").write_text(
+        _UNSEAL_AFTER_RESOLVE.replace("{counter!r}", repr(counter)), encoding="utf-8"
+    )
+    log = world.root / "unsealed.jsonl"
+    from tests.fixtures.perf.counters import counted_env, read_spawn_log
+
+    env = counted_env(world.env, log, fs=False, calls=True)
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (str(inject), env.get("PYTHONPATH", "")) if p)
+
+    again = subprocess.run(
+        [*world.apm, "install"],
+        cwd=world.consumer,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
+    assert _planned(read_spawn_log(log)["calls"]) == (1, 1)
+    assert world.deployed("alpha") == world.source("alpha")
+
+
+def test_install_force_takes_the_full_path(world: _World) -> None:
+    """Q2: --force re-deploys every package through the full integrate, never a replay."""
+    _converged(world, ["alpha"])
+
+    again, calls = world.install("--force")
+
+    assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
+    assert _planned(calls) == (1, 1), calls
+    assert world.deployed("alpha") == world.source("alpha")
+
+
+def test_package_declared_targets_take_the_full_path(world: _World) -> None:
+    """Q12: a package that excludes an active target re-plans, so excluded targets reconcile.
+
+    Package-declared targets come only from a plugin's own apm.yml (synthesis
+    keeps them, deps/plugin_parser.py), and such a dual-format plugin never
+    seals today: its source digest counts the apm.yml the image replaces with
+    the synthesized one (install/local_plugin_image.py _matching_members). So
+    this cell pins that premise; if those plugins ever seal, it is the cell
+    that catches a replay skipping the excluded targets' reconciliation.
+    """
+    _converged(
+        world,
+        ["alpha"],
+        alpha={"extra": {"apm.yml": "name: alpha\nversion: 1.0.0\ntargets: [opencode]\n"}},
+    )
+    world.manifest(["alpha"], targets="[opencode, cursor]")
+    first, _ = world.install()
+    assert first.returncode == 0, first.stdout[-3000:] + first.stderr[-3000:]
+
+    again, calls = world.install()
+
+    assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
+    assert min(_planned(calls)) > 0, calls  # planned, never replayed
+    assert world.deployed("alpha") == world.source("alpha")
+    assert not (world.consumer / ".cursor" / "skills" / "alpha-s0").exists()
+
+
+def test_a_per_dependency_target_selection_takes_the_full_path(world: _World) -> None:
+    """Q14: any consumer target selection on the dependency re-plans, even one naming every target."""
+    _converged(world, ["alpha"])
+    (world.consumer / "apm.yml").write_text(
+        "name: consumer\nversion: 1.0.0\ntargets: [opencode]\n"
+        "dependencies:\n  apm:\n    - path: ../plugins/alpha\n      targets: [opencode]\n",
+        encoding="utf-8",
+    )
+    first, _ = world.install()
+    assert first.returncode == 0, first.stdout[-3000:] + first.stderr[-3000:]
+
+    again, calls = world.install()
+
+    assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
+    assert _planned(calls) == (1, 1), calls
+    assert world.deployed("alpha") == world.source("alpha")

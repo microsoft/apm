@@ -803,3 +803,24 @@ def test_a_seal_registry_still_importing_in_another_thread_seals_nothing(
     with invocation_scope():
         assert sealed_bytes(manifest) is None
         assert load_yaml(manifest) == {"name": "probe"}
+
+
+def test_replay_is_allowed_only_inside_one_command() -> None:
+    """Q5: outside an invocation scope (no command running) nothing replays."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.install.local_plugin_replay import replay_allowed
+
+    ctx = SimpleNamespace(
+        targets=[object()],
+        existing_lockfile=object(),
+        sealed_local_plugins={"probe": object()},
+        dry_run=False,
+        force=False,
+        policy_enforcement_active=False,
+        policy_fetch=None,
+        skill_subset_from_cli=False,
+        skill_subset=None,
+    )
+    assert replay_allowed(ctx) is False
+    with invocation_scope():
+        assert replay_allowed(ctx) is True
