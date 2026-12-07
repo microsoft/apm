@@ -28,6 +28,9 @@
     "tests/integration/test_lfs_helper_readmission.py::test_user_helper_answers_the_origin_only",
     "tests/unit/utils/test_content_hash_lfs.py::test_sidecar_loading_is_o_deps_and_once_per_invocation",
     "tests/unit/utils/test_content_hash_lfs.py::test_unsafe_sidecar_reads_as_empty",
-    "tests/unit/utils/test_content_hash_lfs.py::test_registered_objects_last_one_invocation"
+    "tests/unit/utils/test_content_hash_lfs.py::test_bindings_last_one_invocation",
+    "tests/unit/utils/test_content_hash_lfs.py::test_only_the_hydrating_packages_deployed_copy_hashes_in_pointer_form",
+    "tests/unit/utils/test_content_hash_lfs.py::test_a_committed_lfs_record_is_removed_and_never_honored",
+    "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_replaced_files_that_share_a_path_suffix_each_hash_as_their_own_pointer"
   ]
 }
