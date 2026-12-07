@@ -296,9 +296,14 @@ def _environment_sourced_field(adapter: Any, server_info: Mapping[str, Any]) -> 
     adapter.__dict__[_NO_REFERENCES_PROBE] = True
     adapter._supports_runtime_env_substitution = True
     adapter._comparison_render_depth = getattr(adapter, "_comparison_render_depth", 0) + 1
+    from .adapters.client._remote_shapes import UnsupportedRemoteTransportError
+
     found: set[str] = set()
     try:
         rendered = adapter._format_server_config(dict(server_info), None, {})
+    except UnsupportedRemoteTransportError:
+        # Not a value question: the render itself reports the transport.
+        rendered = None
     except (TypeError, ValueError):
         # A required runtime variable has no declared value: the install would
         # read it from the environment or a prompt.

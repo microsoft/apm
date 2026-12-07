@@ -34,6 +34,10 @@ GOLDENS = Path(__file__).parents[1] / "fixtures" / "mcp_env_reference_goldens"
 HOST_VALUE = "host-env-sentinel-golden"
 # Harnesses whose written output this change alters (documented in #5777).
 CHANGED = ("gemini", "codex", "claude-user")
+# Files the parent wrote that this change no longer writes: every server here
+# takes a value from the environment, which the Antigravity project file
+# cannot reference, so each is skipped for it (#5911).
+REMOVED = {"PROJECT/.agents/mcp_config.json"}
 
 _DEP_YML = """name: depmcp
 version: 1.0.0
@@ -196,7 +200,7 @@ def test_written_mcp_configs_match_goldens(
     head = _read_goldens("head", case)
     parent = _read_goldens("parent", case)
     assert written == head
-    assert set(head) == set(parent)
+    assert set(head) == set(parent) - REMOVED
     for relative, text in head.items():
         if _harness_of(relative) in CHANGED:
             assert HOST_VALUE not in text, relative
