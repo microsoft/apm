@@ -879,6 +879,15 @@ def browse(name, verbose, offline=False):
         sys.exit(1)
 
 
+def _warn_unsupported_plugins(logger, marketplace_name, manifest):
+    """Report each catalog entry a refresh skipped for its source type (#5886)."""
+    for plugin in manifest.unsupported_plugins:
+        logger.warning(
+            f"Skipped plugin '{plugin.name}' in marketplace '{marketplace_name}': {plugin.reason}",
+            symbol="warning",
+        )
+
+
 @marketplace.command(
     short_help="Refresh marketplace cache (all, or NAME)",
     help=(
@@ -912,6 +921,7 @@ def update(name, verbose):
                 f"Marketplace '{name}' updated ({len(manifest.plugins)} plugin{'' if len(manifest.plugins) == 1 else 's'})",
                 symbol="check",
             )
+            _warn_unsupported_plugins(logger, source.name, manifest)
             return
 
         sources = get_registered_marketplaces()
@@ -926,6 +936,7 @@ def update(name, verbose):
                 logger.tree_item(
                     f"  {s.name} ({len(manifest.plugins)} plugin{'' if len(manifest.plugins) == 1 else 's'})"
                 )
+                _warn_unsupported_plugins(logger, s.name, manifest)
             except Exception as exc:
                 failed.append(s.name)
                 logger.error(f"  {s.name}: {exc}", symbol="error")

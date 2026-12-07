@@ -421,3 +421,67 @@ def test_marketplace_update_reports_partial_failure(world: _World) -> None:
     browse = world.run("marketplace", "browse", "beta", scenario="browse-fallback")
     assert browse.returncode == 0, _evidence(browse)
     assert "foo@beta" in browse.stdout
+
+
+# Shape of Anthropic's official catalog entry that blocked every refresh (#5886).
+_COMMAND_ENTRY = {
+    "name": "xcode",
+    "source": {
+        "source": "command",
+        "command": "xcrun agent plugin path --plugin-format claude",
+        "mode": "link",
+    },
+}
+
+
+def _catalog_cache(world: _World, name: str) -> dict[str, object]:
+    cache_root = world.isolated.config_root / "cache" / "marketplace"
+    for path in cache_root.glob("*.json"):
+        if not path.name.endswith(".meta.json"):
+            data = json.loads(path.read_text("utf-8"))
+            if data.get("name") == name:
+                return data
+    raise AssertionError(f"no cached catalog for {name!r}")
+
+
+def test_marketplace_update_reports_unsupported_source_entry_once(world: _World) -> None:
+    """A well-formed entry apm cannot install no longer blocks a refresh (#5886)."""
+    _register(world, "acme")
+    catalog = [_entry("foo", "v1"), _entry("bar", "v1"), _COMMAND_ENTRY]
+    world.catalogs.publish("acme", catalog)
+
+    for args in (("marketplace", "update", "acme"), ("marketplace", "update")):
+        result = world.run(*args, scenario=" ".join(args))
+        assert result.returncode == 0, _evidence(result)
+        lines = (result.stdout + result.stderr).splitlines()
+        reported = [line.strip() for line in lines if "xcode" in line]
+        assert reported == [
+            "[!] Skipped plugin 'xcode' in marketplace 'acme': unsupported source type 'command'"
+        ], _evidence(result)
+        assert all(line.isascii() for line in lines)
+        assert _NOT_CURRENT not in _output(result)
+        assert _catalog_cache(world, "acme")["plugins"] == catalog
+    assert "Marketplace cache refreshed" in _output(result)
+
+    installed = world.run("install", "foo@acme", *_INSTALL, scenario="install-after-update")
+    assert installed.returncode == 0, _evidence(installed)
+    assert world.deployed("foo") == _skill("foo", "v1")
+
+
+def test_marketplace_update_still_rejects_malformed_entry(world: _World) -> None:
+    """A malformed entry still fails the refresh and keeps the last valid cache (#5886)."""
+    _register(world, "acme")
+    cached = _catalog_cache(world, "acme")
+    world.catalogs.publish(
+        "acme", [_entry("foo", "v1"), {"name": "broken", "source": {"source": "github"}}]
+    )
+    before = world.state()
+
+    result = world.run("marketplace", "update", "acme", scenario="malformed-update")
+    assert result.returncode == 1, _evidence(result)
+    output = _output(result)
+    assert _NOT_CURRENT in output
+    assert "plugins[1].source: github requires an owner/repository field" in output
+    assert "Skipped plugin" not in output
+    assert world.state() == before
+    assert _catalog_cache(world, "acme") == cached

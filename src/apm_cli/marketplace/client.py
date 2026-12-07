@@ -1497,8 +1497,10 @@ def _parse_catalog(
     Runs before any cache write so an invalid response never replaces the
     last valid cached catalog. Ordinary reads tolerate entry-level problems
     (the model parser records them as structural diagnostics). A *strict*
-    (explicit-refresh) read rejects them, so a malformed catalog cannot pass
-    as a successful refresh that silently drops entries.
+    (explicit-refresh) read rejects malformed entries, so a malformed catalog
+    cannot pass as a successful refresh that silently drops entries. A
+    well-formed entry whose source type apm cannot install is not malformed:
+    it stays out of ``plugins`` and the caller reports it (#5886).
     """
     if not isinstance(data, dict):
         raise MarketplaceFetchError(source.name, "marketplace.json root must be an object")
@@ -1509,9 +1511,9 @@ def _parse_catalog(
     manifest = parse_marketplace_json(
         data, source.name, source_url=source_url, source_digest=source_digest
     )
-    if strict and manifest.structural_errors:
+    if strict and manifest.malformed_errors:
         raise MarketplaceFetchError(
-            source.name, "invalid catalog: " + "; ".join(manifest.structural_errors[:3])
+            source.name, "invalid catalog: " + "; ".join(manifest.malformed_errors[:3])
         )
     return manifest
 
