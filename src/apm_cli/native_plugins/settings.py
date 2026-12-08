@@ -213,7 +213,10 @@ def write_settings_document(path: Path, document: dict[str, Any]) -> None:
     """Write a whole settings document APM already changed in memory."""
     target = settings_target(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(target, json.dumps(document, indent=2) + "\n")
+    atomic_write_text(
+        target,
+        json.dumps(document, indent=2, ensure_ascii=False) + "\n",
+    )
 
 
 def write_declaration(path: Path, declaration: SettingsDeclaration) -> SettingsChange:
@@ -223,5 +226,8 @@ def write_declaration(path: Path, declaration: SettingsDeclaration) -> SettingsC
     change = apply_declaration(document, declaration, target)
     if change.changed:
         target.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(target, json.dumps(document, indent=2) + "\n")
+        atomic_write_text(
+            target,
+            json.dumps(document, indent=2, ensure_ascii=False) + "\n",
+        )
     return change

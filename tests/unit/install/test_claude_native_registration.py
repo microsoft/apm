@@ -36,6 +36,7 @@ from apm_cli.native_plugins.settings import (
     SettingsDeclaration,
     apply_declaration,
     write_declaration,
+    write_settings_document,
 )
 
 _NAME = "apm-u-3f9c"
@@ -343,3 +344,49 @@ def test_retiring_apm_entries_keeps_a_binding_a_user_enable_still_needs(tmp_path
     assert document["enabledPlugins"] == {f"beta@{_NAME}": True}
     assert _NAME in document["extraKnownMarketplaces"]
     assert change.removed == [f"enabledPlugins.alpha@{_NAME}"]
+
+
+def test_write_settings_document_preserves_unicode(tmp_path: Path) -> None:
+    settings = tmp_path / "settings.json"
+    document = {
+        "hooks": {
+            "Stop": [{"statusMessage": "型チェックを実行中"}]
+        }
+    }
+
+    write_settings_document(settings, document)
+
+    content = settings.read_text(encoding="utf-8")
+
+    assert "型チェックを実行中" in content
+    assert "\\u578b" not in content
+    assert json.loads(content) == document
+
+
+def test_write_declaration_preserves_existing_unicode(tmp_path: Path) -> None:
+    settings = tmp_path / "settings.json"
+
+    document = {
+        "hooks": {
+            "Stop": [{"statusMessage": "型チェックを実行中"}]
+        }
+    }
+
+    settings.write_text(
+        json.dumps(document, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+    declaration = SettingsDeclaration(
+        _NAME,
+        str(tmp_path),
+        frozenset({"alpha"}),
+        frozenset(),
+    )
+
+    write_declaration(settings, declaration)
+
+    content = settings.read_text(encoding="utf-8")
+
+    assert "型チェックを実行中" in content
+    assert json.loads(content)["hooks"] == document["hooks"]

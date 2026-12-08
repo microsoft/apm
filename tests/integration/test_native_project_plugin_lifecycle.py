@@ -456,3 +456,93 @@ def test_a_user_gitattributes_that_converts_the_roots_refuses_the_deployment(
     ).read_bytes()
     apm("install", "--frozen", cwd=clone)
     apm("audit", "--ci", cwd=clone)
+
+
+def test_native_plugin_settings_preserve_unicode_across_install_lifecycle(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Both native settings writers preserve Unicode and converge byte-for-byte."""
+    status_message = "型チェックを実行中"
+    seed = {"hooks": {"Stop": [{"statusMessage": status_message}]}}
+    isolated = IsolatedApmEnvironment.create(
+        tmp_path / "world", base_env=dict(os.environ)
+    )
+    env = isolated.subprocess_env()
+    env["APM_NON_INTERACTIVE"] = "1"
+    factory = LocalGitRepositoryFactory(isolated.repository_root, env=env)
+    repository = factory.create("sp-like")
+    for relative, content in _FILES.items():
+        path = repository.worktree / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="ascii")
+    (repository.worktree / "hooks/session-start").chmod(0o755)
+    revision = factory.commit(
+        repository, message="Unicode settings lifecycle fixture"
+    ).sha
+    env = factory.url_rewrite_subprocess_env(
+        repository, f"https://github.com/{_DEPENDENCY}.git"
+    )
+    project = isolated.work_root / "consumer"
+    project.mkdir()
+    (project / "apm.yml").write_text(
+        json.dumps(
+            {
+                "name": "consumer",
+                "version": "1.0.0",
+                "targets": ["claude", "copilot"],
+                "dependencies": {"apm": [{"git": _DEPENDENCY, "ref": revision}]},
+                "executables": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    for settings in _SETTINGS:
+        path = project / settings
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(seed, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+
+    def apm(*args: str) -> CommandResult:
+        result = runner.run(args, cwd=project, env=env)
+        _assert_output_oracles(result)
+        assert result.returncode == 0, _evidence(result)
+        return result
+
+    apm("install")
+    apm("approve", _DEPENDENCY)
+    apm("install")
+
+    def settings_bytes() -> dict[str, bytes]:
+        return {settings: (project / settings).read_bytes() for settings in _SETTINGS}
+
+    def assert_unicode_settings() -> None:
+        for settings in _SETTINGS:
+            content = (project / settings).read_text(encoding="utf-8")
+            assert status_message in content, settings
+            assert "\\u578b" not in content, settings
+            assert json.loads(content)["hooks"]["Stop"][0]["statusMessage"] == status_message
+
+    assert_unicode_settings()
+    installed = settings_bytes()
+    apm("install")
+    assert settings_bytes() == installed
+
+    # Escaping the existing value and removing APM's declarations makes the
+    # next install pass through both settings writers again.
+    for settings in _SETTINGS:
+        path = project / settings
+        document = json.loads(path.read_text(encoding="utf-8"))
+        document.pop("extraKnownMarketplaces", None)
+        document.pop("enabledPlugins", None)
+        path.write_text(json.dumps(document, ensure_ascii=True, indent=2), encoding="utf-8")
+        escaped = path.read_text(encoding="utf-8")
+        assert "\\u578b" in escaped, settings
+
+    escaped_settings = settings_bytes()
+    apm("install")
+    rewritten = settings_bytes()
+    assert rewritten != escaped_settings
+    assert_unicode_settings()
+    apm("install")
+    assert settings_bytes() == rewritten
