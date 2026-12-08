@@ -18,8 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Breaking changes and upgrade notes
 
 - Bare `apm list` no longer prints `apm.yml` scripts; use the new `apm run --list`, which prints them without running anything. In `apm list -f json`, `harnesses` is deprecated in favour of `lock_target` and is removed in schema 2. (#5806, #5812, #5916)
-- Non-interactive installs no longer fill a required registry MCP variable from the environment, and an Antigravity project `.agents/mcp_config.json` never receives environment values (such servers are skipped with a warning). Set those variables where the harness starts, and rotate any secret that was in a committed `.agents/mcp_config.json`; GitHub's own MCP server keeps its token variable. (#5915)
-- Claude Code user scope now writes `${VAR}` MCP references instead of values; run `apm install -g` once to rewrite `~/.claude.json`. Rotate any token that was in a synced or committed `~/.claude.json`. (#5919)
+- Non-interactive installs no longer fill a required registry MCP variable from other environment variables; it stays unset and is named in a warning. Set it where the harness starts; GitHub's own MCP server keeps its documented token variable.
+- An Antigravity project `.agents/mcp_config.json` never receives values resolved from the environment: such servers are skipped with a warning, and the next `apm install` removes old entries. Rotate any secret that was in a committed `.agents/mcp_config.json`. (#5915)
+- Claude Code user scope now writes `${VAR}` MCP references instead of values; set them where Claude Code starts and run `apm install -g` once to rewrite `~/.claude.json`. Rotate any token that was in a synced or committed `~/.claude.json`. (#5919)
 
 ### Changed
 
