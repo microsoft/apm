@@ -1086,8 +1086,7 @@ class TestBuildContentsApiUrls:
             "github.com", "owner", "repo", "apm.yml", "main"
         )
         assert urls
-        parsed = urlparse(urls[0])
-        assert "api.github.com" in parsed.netloc
+        assert all(urlparse(u).hostname == "api.github.com" for u in urls)
 
     def test_ghe_com_uses_the_api_subdomain(self) -> None:
         """*.ghe.com yields ``https://api.<subdomain>.ghe.com`` (#5575), never /api/v3."""
