@@ -1000,10 +1000,12 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         user_supported="partial",
         user_root_dir=".copilot",
         # Copilot CLI loads ~/.copilot/hooks/*.json; ``bash`` is the Unix shell
-        # command. ``command`` is also copied to ``powershell``, and
-        # ``exec``/``args`` bypass the shell, so both stay absolute.
+        # command and ``command`` the cross-platform one. PowerShell expands
+        # ``$HOME`` too, and an absolute POSIX path never resolves on Windows,
+        # so ``powershell`` anchors on a POSIX host as well (#5904).
+        # ``exec``/``args`` bypass the shell and stay absolute.
         user_hook_home_reference=UserHookHomeReference(
-            shell_selectors=("bash",),
+            shell_selectors=("command", "bash", "powershell"),
             evidence="https://docs.github.com/en/copilot/reference/hooks-reference",
         ),
         generated_files=("copilot-instructions.md",),
