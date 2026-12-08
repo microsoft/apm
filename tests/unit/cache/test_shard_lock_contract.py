@@ -131,6 +131,8 @@ def test_a_held_shard_lock_times_out_another_instance(tmp_path: Path) -> None:
         outcome = results.get(timeout=60)
         child.join(timeout=60)
     assert outcome == "timeout"
+    assert child.exitcode == 0
+    assert Path(shard_lock(shard).lock_file).is_file()  # the holder's file, untouched by the waiter
 
 
 def _try_lock_in_child(shard: str, results) -> None:
