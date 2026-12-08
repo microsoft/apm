@@ -103,10 +103,14 @@ def test_only_an_unheld_activity_lock_counts_as_orphaned(tmp_path: Path) -> None
     try:
         assert held.wait(timeout=60)
         issues = session._remove_abandoned_staging_roots()
+        # Checked while the child still holds it: on Windows the child's own
+        # release unlinks the file, so a later check proves nothing about the sweep.
+        held_survived_sweep = held_path.exists()
     finally:
         done.set()
         holder.join(timeout=60)
 
     reported = {path.name: reason for path, reason in issues}
     assert reported == {unheld.name: "orphaned activity lock remains without a staging directory"}
-    assert held_path.exists()
+    assert held_survived_sweep
+    assert holder.exitcode == 0
