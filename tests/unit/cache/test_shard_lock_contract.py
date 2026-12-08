@@ -181,3 +181,25 @@ def test_an_ambiguous_unlock_makes_the_next_acquire_raise_not_hang(
     assert not lock.is_locked
     with lock:
         assert lock.is_locked
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="only POSIX filelock refuses a link with ELOOP")
+def test_a_link_that_appears_after_the_check_is_refused_by_eloop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """L3 race: a link planted after the islink check still ends in one CacheLockError."""
+    victim = tmp_path / "victim.txt"
+    victim.write_bytes(b"precious\n")
+    shard = tmp_path / "sha" / "full"
+    shard.parent.mkdir(parents=True)
+    lock_path = Path(shard_lock(shard).lock_file)
+    lock_path.symlink_to(victim)
+    monkeypatch.setattr(os.path, "islink", lambda _path: False)  # the check ran before the swap
+
+    with pytest.raises(CacheLockError) as refused:
+        with shard_lock(shard, timeout=0):
+            pass
+
+    assert str(lock_path) in str(refused.value)
+    assert isinstance(refused.value.__cause__, OSError)
+    assert victim.read_bytes() == b"precious\n"
