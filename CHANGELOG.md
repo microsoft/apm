@@ -11,25 +11,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Highlights
 
-- `apm list` is now an offline inventory of the agent config on disk.
-- New `pi` target for the Pi coding agent, with MCP servers.
-- `apm install` is faster, most of all with many local plugins.
+- `apm list` is now an offline inventory of your agent config: every skill, agent, instruction, hook, plugin and MCP server on disk for each detected harness, at project and user scope, grouped by folder with package, pin and lock state; `-f json` gives a versioned document. (#5812, #5916)
+- New `pi` target for the Pi coding agent: skills in `.agents/skills/`, prompts in `.pi/prompts/`, instructions in `AGENTS.md` and MCP servers in `.pi/mcp.json` (user scope under `~/.pi/agent/` or `$PI_CODING_AGENT_DIR`); auto-detected and part of `--target all`. (closes #2908, #5771, #5785, #5906)
+- `apm install` is faster, most of all with many local plugins: fewer modules at start-up, one walk per package, copy-on-write clones, and reuse of verified local plugin copies and stored records for the `apm compile -g` hint. (#5839, #5840, #5841, #5842, #5843, #5849, #5852, #5858, #5866, #5870, #5876)
 
 ### Breaking changes and upgrade notes
 
-- Bare `apm list` prints the inventory instead of `apm.yml` scripts; use `apm run --list` for scripts. In `apm list -f json`, `harnesses` is deprecated in favour of `lock_target` and is removed in schema 2. (#5806, #5812, #5916)
-- Non-interactive installs no longer fill a required registry MCP variable from the environment, and an Antigravity project `.agents/mcp_config.json` never receives environment values (such servers are skipped with a warning). Set those variables where the harness starts; GitHub's own MCP server keeps its token variable. (#5915)
-- Claude Code user scope now writes `${VAR}` MCP references instead of values; run `apm install -g` once to rewrite `~/.claude.json`. Rotate any token that was in a synced or committed `~/.claude.json` or `.agents/mcp_config.json`. (#5915, #5919)
-
-### Added
-
-- `apm list` shows every skill, agent, instruction, hook, plugin and MCP server on disk for each detected harness, at project and user scope, grouped by folder with package, pin and lock state; `-f json` gives a versioned document. (#5812, #5916)
-- `pi` target: skills in `.agents/skills/`, prompts in `.pi/prompts/`, instructions in `AGENTS.md` and MCP servers in `.pi/mcp.json` (user scope under `~/.pi/agent/` or `$PI_CODING_AGENT_DIR`); auto-detected and part of `--target all`. (closes #2908, #5771, #5785, #5906)
-- `apm run --list` prints the scripts in `apm.yml` without running them. (#5806)
+- Bare `apm list` no longer prints `apm.yml` scripts; use the new `apm run --list`, which prints them without running anything. In `apm list -f json`, `harnesses` is deprecated in favour of `lock_target` and is removed in schema 2. (#5806, #5812, #5916)
+- Non-interactive installs no longer fill a required registry MCP variable from the environment, and an Antigravity project `.agents/mcp_config.json` never receives environment values (such servers are skipped with a warning). Set those variables where the harness starts, and rotate any secret that was in a committed `.agents/mcp_config.json`; GitHub's own MCP server keeps its token variable. (#5915)
+- Claude Code user scope now writes `${VAR}` MCP references instead of values; run `apm install -g` once to rewrite `~/.claude.json`. Rotate any token that was in a synced or committed `~/.claude.json`. (#5919)
 
 ### Changed
 
-- `apm install` does less repeated work: fewer modules at start-up, one walk per package, copy-on-write clones, and reuse of verified local plugin copies and stored records for the `apm compile -g` hint. (#5839, #5840, #5841, #5842, #5843, #5849, #5852, #5858, #5866, #5870, #5876)
 - Copilot user-scope hooks anchor `command` and `powershell` script paths to `$HOME` on macOS and Linux, so they survive a home move. (#5933)
 - On Antigravity user scope, Hermes and Windsurf, a hand edit that changes only an MCP value is no longer reported on install, and `apm uninstall` removes that server's entry. (#5915)
 
@@ -52,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `apm update <key>` always updates the dependency with that exact key, even when a virtual package of the same repository is declared first. (#5925)
 - `apm update` moves a marketplace plugin to the subdirectory its catalog now names. (#5926)
 - Claude-style plugin agents deployed to OpenCode without `mode:` get `mode: all`, so OpenCode can run them as subagents. (#5932)
+
 
 ## [0.39.4] - 2026-12-02
 
