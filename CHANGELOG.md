@@ -11,30 +11,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Highlights
 
-- `apm list` is the new inventory of your agent config: every skill, agent, instruction, hook, plugin and MCP server on disk, for the project and user scope, grouped by folder, with each copy's package, pin and lock state. Offline; `-f json` gives a versioned document. (#5812, #5916)
-- New `pi` target for the Pi coding agent, including MCP servers. (closes #2908, #5771, #5785)
-- `apm install` is faster on large and repeated installs, especially with many local plugins. (#5840, #5849, #5852, #5870, #5876)
+- `apm list` is now an offline inventory of the agent config on disk.
+- New `pi` target for the Pi coding agent, with MCP servers.
+- `apm install` is faster, most of all with many local plugins.
 
 ### Breaking changes and upgrade notes
 
-- Bare `apm list` now prints the agent config inventory instead of `apm.yml` scripts; use `apm run --list` for scripts. (#5812, #5806)
-- In `apm list -f json`, the per-location `harnesses` field is deprecated; use `lock_target`. It stays in schema_version 1 and is removed in schema 2. (#5916)
-- Non-interactive installs no longer fill a required registry MCP variable from other environment variables; it stays unset and is named in a warning. Set it explicitly where the harness starts. GitHub's own MCP server keeps its documented token variable.
-- Claude Code user scope (`apm install -g`) now writes `${VAR}` MCP references, so `~/.claude.json` holds no MCP env or header values; set them where Claude Code starts, run `apm install -g` once, and rotate tokens if that file was synced or committed. (#5919)
-- An Antigravity project `.agents/mcp_config.json` no longer receives values resolved from the environment; such servers are skipped with a warning and the next `apm install` removes old entries. Rotate any secret that was committed there. (#5915)
+- Bare `apm list` prints the inventory instead of `apm.yml` scripts; use `apm run --list` for scripts. In `apm list -f json`, `harnesses` is deprecated in favour of `lock_target` and is removed in schema 2. (#5806, #5812, #5916)
+- Non-interactive installs no longer fill a required registry MCP variable from the environment, and an Antigravity project `.agents/mcp_config.json` never receives environment values (such servers are skipped with a warning). Set those variables where the harness starts; GitHub's own MCP server keeps its token variable. (#5915)
+- Claude Code user scope now writes `${VAR}` MCP references instead of values; run `apm install -g` once to rewrite `~/.claude.json`. Rotate any token that was in a synced or committed `~/.claude.json` or `.agents/mcp_config.json`. (#5915, #5919)
 
 ### Added
 
-- New `pi` target: skills deploy to `.agents/skills/` (user scope `~/.pi/agent/skills/` or `$PI_CODING_AGENT_DIR`), prompts to `.pi/prompts/`, instructions compile into `AGENTS.md`; `.pi/` is auto-detected and included in `--target all`. (closes #2908, #5771)
-- The `pi` target deploys MCP servers to `.pi/mcp.json` (user scope `~/.pi/agent/mcp.json`) with `${VAR}` placeholders; `apm install -g --mcp` configures Pi when `~/.pi/agent` exists. (#5785, #5906)
-- `apm list` lists agent config on disk for every detected harness, with each item's origin and state, grouped by folder, comparing same-name copies by content. (#5812, #5916)
-- `apm run --list` prints the scripts in `apm.yml` and runs nothing. (#5806)
+- `apm list` shows every skill, agent, instruction, hook, plugin and MCP server on disk for each detected harness, at project and user scope, grouped by folder with package, pin and lock state; `-f json` gives a versioned document. (#5812, #5916)
+- `pi` target: skills in `.agents/skills/`, prompts in `.pi/prompts/`, instructions in `AGENTS.md` and MCP servers in `.pi/mcp.json` (user scope under `~/.pi/agent/` or `$PI_CODING_AGENT_DIR`); auto-detected and part of `--target all`. (closes #2908, #5771, #5785, #5906)
+- `apm run --list` prints the scripts in `apm.yml` without running them. (#5806)
 
 ### Changed
 
-- Copilot user-scope hooks now anchor `command` and `powershell` script paths to `$HOME` on macOS and Linux, so they survive a home move. (#5933)
+- `apm install` does less repeated work: fewer modules at start-up, one walk per package, copy-on-write clones, and reuse of verified local plugin copies and stored records for the `apm compile -g` hint. (#5839, #5840, #5841, #5842, #5843, #5849, #5852, #5858, #5866, #5870, #5876)
+- Copilot user-scope hooks anchor `command` and `powershell` script paths to `$HOME` on macOS and Linux, so they survive a home move. (#5933)
 - On Antigravity user scope, Hermes and Windsurf, a hand edit that changes only an MCP value is no longer reported on install, and `apm uninstall` removes that server's entry. (#5915)
-- `apm install` does less repeated work: fewer modules at start-up, one walk per package, copy-on-write clones, reuse of verified local plugin copies and stored records for the `apm compile -g` hint. (#5839, #5840, #5841, #5842, #5843, #5849, #5852, #5858, #5866, #5870, #5876)
 
 ### Fixed
 
