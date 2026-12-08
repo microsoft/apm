@@ -4409,6 +4409,12 @@ def test_train_cleanup_without_the_ref_guard_deletes_main(tmp_path: Path) -> Non
     assert "refs/heads/main" in _run_cleanup(step, tmp_path, "main", "exit 0")[1]
 
 
+def test_lint_chain_rejects_non_pypi_lockfile_sources() -> None:
+    """The lint chain runs the uv.lock source guard: a private index never reaches main."""
+    runs = [str(step.get("run", "")).strip() for step in _lint_chain_steps()]
+    assert "python3 scripts/check_uv_lock_sources.py" in runs
+
+
 def test_lint_chain_has_one_owner() -> None:
     workflows = _train_workflows()
     _assert_lint_chain_single_owner(workflows["ci.yml"], workflows[MERGE_TRAIN_WORKFLOW])

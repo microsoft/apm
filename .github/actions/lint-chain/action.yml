@@ -125,6 +125,10 @@ runs:
       shell: bash
       run: python3 scripts/check_committed_symlinks.py
 
+    - name: Lint - uv.lock sources are PyPI only
+      shell: bash
+      run: python3 scripts/check_uv_lock_sources.py
+
     - name: Lint - auth-protocol boundary (#1212 anti-regression)
       shell: bash
       run: bash scripts/lint-auth-signals.sh
