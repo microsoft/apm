@@ -25,10 +25,13 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from filelock import FileLock, Timeout
+if TYPE_CHECKING:
+    from filelock import FileLock
 
 _log = logging.getLogger(__name__)
 
@@ -49,8 +52,21 @@ def shard_lock(shard_dir: Path, *, timeout: float = DEFAULT_LOCK_TIMEOUT) -> Fil
 
     Returns:
         A :class:`FileLock` instance (not yet acquired).
+
+    Exclusion comes from the OS lock on the open handle, never from the
+    lock file's existence. The file outlives its release on every platform
+    (POSIX filelock never removes it; on Windows APM asks it to keep the
+    file), so the cache sees one lock-file lifetime whatever filelock
+    version is installed. Only Windows passes the flag: on POSIX it would
+    also turn off filelock's fallback for filesystems without ``flock``.
+    filelock is imported here, not at module load, so commands that never
+    take a cache lock (``apm list``) do not import it.
     """
+    from filelock import FileLock
+
     lock_path = shard_dir.with_suffix(".lock")
+    if sys.platform == "win32":
+        return FileLock(str(lock_path), timeout=timeout, preserve_lock_file=True)
     return FileLock(str(lock_path), timeout=timeout)
 
 
@@ -104,6 +120,8 @@ def atomic_land(staged: Path, final: Path, lock: FileLock) -> bool:
         filelock.Timeout: If the lock cannot be acquired within its
             configured timeout.
     """
+    from filelock import Timeout
+
     from apm_cli.utils.realpath_win import release_held
 
     release_held(final)  # a held directory would block this replace on Windows

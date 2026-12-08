@@ -1260,14 +1260,14 @@
   },
   "imports": {
     "list": {
-      "budget": 111,
-      "measured": 111,
+      "budget": 103,
+      "measured": 103,
       "measured_by_platform": {
-        "linux": 111,
-        "darwin": 111
+        "linux": 103,
+        "darwin": 103
       },
-      "reason": "modules 'apm list -f json' imports beyond 'import apm_cli.cli' on the first-run journey (empty project, empty HOME, minimal env). Exact per platform, no slack, shrink-only: linux 111 (CI runner, train t1203010 run 47014489183), darwin 111 (local). The trim to +90: #5817",
-      "pr": "#5817"
+      "reason": "modules 'apm list -f json' imports beyond 'import apm_cli.cli' on the first-run journey (empty project, empty HOME, minimal env). Exact per platform, no slack, shrink-only: linux 103, darwin 103 (local). filelock now loads at the first cache lock, not on 'apm list' (-8 modules at filelock 4.2.10, -21 at 4.3.3). The trim to +90: #5817",
+      "pr": "#5817; filelock 4.3.3 bump"
     }
   }
 }
