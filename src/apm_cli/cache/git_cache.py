@@ -186,6 +186,8 @@ def _safe_git_args() -> list[str]:
     - ``git_symlink_pin_args`` writes in-repo links as link text on every
       host, so checkout never needs OS symlink capability; the shard then
       replaces them with their Git-object content (#3457).
+    - ``git_lfs_pin_args`` keeps a user's Git LFS filter inert: the bare
+      holds no LFS objects, so a shard holds each LFS file's pointer (#5828).
 
     These flags are scoped per-invocation via ``-c`` and never mutate
     the user's gitconfig. The cache layer is the single source of
@@ -193,6 +195,7 @@ def _safe_git_args() -> list[str]:
     helper rather than ad-hoc ``git`` argv construction.
     """
     from ..utils.git_env import (
+        git_lfs_pin_args,
         git_line_ending_pin_args,
         git_long_paths_args,
         git_no_hooks_args,
@@ -208,6 +211,7 @@ def _safe_git_args() -> list[str]:
         "submodule.recurse=false",
         *git_line_ending_pin_args(),
         *git_symlink_pin_args(),
+        *git_lfs_pin_args(),
     ]
 
 

@@ -604,3 +604,34 @@ def test_a_macro_unset_by_a_later_line_converts_nothing(tmp_path: Path) -> None:
     assert not verify_checkout(repo, sha, env=neutral_git_env())
     agents.write_bytes(b"Package instructions\n")
     assert verify_checkout(repo, sha, env=neutral_git_env())
+
+
+def test_verification_names_lfs_pointers_so_discovery_walks_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.deps.lfs_hydration import find_lfs_pointers
+    from apm_cli.utils.content_hash import canonical_lfs_pointer
+
+    pointer = canonical_lfs_pointer("a" * 64, 7)
+    repo, _ = _plain_repo(tmp_path)
+    for depth in ("pkg/a", "pkg/a/b", "pkg/a/b/c"):
+        (repo / depth).mkdir()
+        (repo / depth / "note.md").write_bytes(b"version https://git-lfs is prose here\n")
+    (repo / "pkg" / "a" / "b" / "asset.bin").write_bytes(pointer)
+    git("-C", str(repo), "add", "-A")
+    git("-C", str(repo), "commit", "-q", "-m", "lfs")
+    sha = git("-C", str(repo), "rev-parse", "HEAD")
+    require_verified_checkout(repo, sha, env=neutral_git_env())
+    dest = tmp_path / "dest"
+    shutil.copytree(repo / "pkg", dest)
+    require_verified_copy(dest, repo, sha, "pkg")
+
+    scans: list[object] = []
+    real_scandir = os.scandir
+    monkeypatch.setattr(os, "scandir", lambda path=".": scans.append(path) or real_scandir(path))
+    copied = find_lfs_pointers(dest)
+    checkout = find_lfs_pointers(repo)
+    assert scans == []
+    assert [(p.path, p.oid, p.size) for p in copied] == [("a/b/asset.bin", "a" * 64, 7)]
+    assert [p.path for p in checkout] == ["pkg/a/b/asset.bin"]
+    assert (dest / "a" / "b" / "asset.bin").read_bytes() == pointer  # discovery only reads

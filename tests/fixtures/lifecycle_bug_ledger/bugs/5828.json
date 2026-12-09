@@ -1,0 +1,36 @@
+{
+  "issue": 5828,
+  "fixed_in": "Unreleased",
+  "summary": "For a user who ran 'git lfs install', fetching a marketplace catalog and resolving or installing a package from a repository with Git LFS files no longer runs the LFS filter against APM's LFS-less caches (which failed as 'git fetch failed' or downloaded every LFS object). Install now fetches each LFS file's content from the dependency's HTTPS origin, verified against the pointer's oid and size, and hashes it in canonical pointer form so one lockfile verifies with and without git-lfs; content it cannot fetch keeps its pointer and is reported once per file.",
+  "failure_modes": [
+    "outcome",
+    "observation"
+  ],
+  "properties": [
+    "portability.byte_deterministic",
+    "auth.credentials_isolated"
+  ],
+  "regression_tests": [
+    "tests/integration/test_git_lfs_package_lifecycle.py::test_lfs_content_is_hydrated_from_the_origin",
+    "tests/integration/test_git_lfs_package_lifecycle.py::test_bc3_download_href_on_another_host_gets_no_credential",
+    "tests/integration/test_git_lfs_package_lifecycle.py::test_bc1_helper_only_lfs_store_is_hydrated_through_the_scoped_helper",
+    "tests/integration/test_git_lfs_package_lifecycle.py::test_bc5_lfsconfig_cannot_move_the_lfs_endpoint",
+    "tests/integration/test_git_lfs_package_lifecycle.py::test_throttled_lfs_endpoint_keeps_the_pointer",
+    "tests/integration/test_git_lfs_package_lifecycle.py::test_bc2_off_origin_redirect_gets_no_credential",
+    "tests/integration/test_git_lfs_package_lifecycle.py::test_missing_lfs_object_keeps_the_pointer",
+    "tests/integration/test_git_lfs_package_lifecycle.py::test_over_limit_object_is_never_requested",
+    "tests/integration/test_git_lfs_package_lifecycle.py::test_the_same_lock_verifies_with_and_without_lfs_content",
+    "tests/integration/test_git_lfs_package_lifecycle.py::test_forged_lfs_sidecar_fails_audit",
+    "tests/integration/test_git_lfs_checkout_pin.py::test_clone_and_checkout_write_pointers_without_running_the_lfs_filter",
+    "tests/unit/utils/test_content_hash_lfs.py::test_hydrated_and_pointer_packages_hash_the_same",
+    "tests/unit/utils/test_content_hash_lfs.py::test_forged_sidecar_entry_hashes_the_raw_bytes",
+    "tests/integration/test_lfs_helper_readmission.py::test_bc4_policy_fenced_attempt_readmits_no_helper",
+    "tests/integration/test_lfs_helper_readmission.py::test_user_helper_answers_the_origin_only",
+    "tests/unit/utils/test_content_hash_lfs.py::test_sidecar_loading_is_o_deps_and_once_per_invocation",
+    "tests/unit/utils/test_content_hash_lfs.py::test_unsafe_sidecar_reads_as_empty",
+    "tests/unit/utils/test_content_hash_lfs.py::test_bindings_last_one_invocation",
+    "tests/unit/utils/test_content_hash_lfs.py::test_only_the_hydrating_packages_deployed_copy_hashes_in_pointer_form",
+    "tests/unit/utils/test_content_hash_lfs.py::test_a_committed_lfs_record_is_removed_and_never_honored",
+    "tests/spec_conformance/test_lfs_canonical_content_reqs.py::test_replaced_files_that_share_a_path_suffix_each_hash_as_their_own_pointer"
+  ]
+}

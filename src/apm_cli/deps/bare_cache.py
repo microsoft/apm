@@ -715,9 +715,8 @@ def materialize_from_bare(
       - ``git_symlink_pin_args`` writes in-repo links as link text, so
         checkout never needs OS symlink capability; they are then
         replaced with their Git-object content (#3457).
-      - ``filter.lfs.smudge=""`` + ``filter.lfs.required=false``
-        disables LFS smudge cross-platform (the empty string trick
-        works everywhere; ``cat`` is not on Windows PATH).
+      - ``git_lfs_pin_args`` keeps LFS filters inert, so each LFS file
+        holds its committed pointer (#5828).
 
     Sparse-cone (perf #1433):
       - When ``sparse_paths`` is set, ``git sparse-checkout init --cone``
@@ -737,6 +736,7 @@ def materialize_from_bare(
     """
     from ..utils.git_env import (
         get_git_executable,
+        git_lfs_pin_args,
         git_line_ending_pin_args,
         git_line_ending_pin_entries,
         git_no_hooks_args,
@@ -751,6 +751,7 @@ def materialize_from_bare(
     # A partial bare may fetch missing objects on demand: no prompt is answered.
     set_non_answering_prompts(env)
     pin_args = [*git_symlink_pin_args(), *git_line_ending_pin_args()]
+    pin_args += git_lfs_pin_args()
 
     if known_sha:
         resolved_sha = known_sha
@@ -792,22 +793,6 @@ def materialize_from_bare(
         env=env,
         check=True,
     )
-    # Disable LFS smudge cross-platform: empty-string smudge is the
-    # portable equivalent of `git lfs smudge --skip`. The `cat`
-    # alternative is not on Windows PATH.
-    for key, val in (
-        ("filter.lfs.smudge", ""),
-        ("filter.lfs.clean", ""),
-        ("filter.lfs.process", ""),
-        ("filter.lfs.required", "false"),
-    ):
-        run_git_text(
-            [git_exe, "-C", str(consumer_dir), "config", key, val],
-            capture_output=True,
-            timeout=10,
-            env=env,
-            check=False,
-        )
     checkout_target = known_sha or "HEAD"
     if sparse_paths:
         apply_sparse_cone(

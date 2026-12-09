@@ -709,10 +709,11 @@ def _deployed_rels(lock: dict) -> frozenset[str]:
 def _deployed_intact(root: Path, lock: dict) -> bool:
     """Every deployed file and package copy, re-hashed no-follow (QL D5)."""
     from apm_cli.install.verdict_inputs import has_linked_parent, hash_blind
-    from apm_cli.utils.content_hash import canonical_digest
+    from apm_cli.utils.content_hash import canonical_digest, load_locked_lfs_objects
 
     if not _provable(lock):
         return False
+    load_locked_lfs_objects(root, lock.get("dependencies") or [])
     proven: set[str] = set()
     for dep in lock.get("dependencies") or []:
         for rel, expected in (dep.get("deployed_file_hashes") or {}).items():
@@ -720,7 +721,7 @@ def _deployed_intact(root: Path, lock: dict) -> bool:
                 return False  # the engine never deploys through a link (#5438)
             data = _read_nofollow(root / rel)
             # The engine's own judgment of a present deployed file (diff_apply._plan_files).
-            if data is None or f"sha256:{canonical_digest(data)}" != expected:
+            if data is None or f"sha256:{canonical_digest(data, root / rel)}" != expected:
                 return False
         repo = str(dep.get("repo_url", ""))
         expected = dep.get("content_hash")

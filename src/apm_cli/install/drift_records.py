@@ -193,7 +193,10 @@ def _verbatim(
             return None
         canonical, raw = record["files"][rel][:2]
         # Raw bytes the install recorded, and the lock-bound canonical digest.
-        if hashlib.sha256(data).hexdigest() != raw or canonical_digest(data) != canonical:
+        if (
+            hashlib.sha256(data).hexdigest() != raw
+            or canonical_digest(data, root / rel) != canonical
+        ):
             return None
         served[rel] = data
     return served

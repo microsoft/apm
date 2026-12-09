@@ -1,11 +1,12 @@
 """Deterministic SHA-256 content hashing for package integrity verification."""
 
 import hashlib
+import json
 import os
 import stat
 from collections.abc import Collection
 from dataclasses import dataclass
-from pathlib import Path, PurePath
+from pathlib import Path, PurePath, PurePosixPath
 
 from apm_cli.install.cache_pin import MARKER_FILENAME as _APM_PIN_MARKER
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
@@ -22,7 +23,11 @@ _EXCLUDED_DIRS = {".git", "__pycache__"}
 # install, falsely tripping the supply-chain content-hash mismatch
 # check. Scoped to root paths only so a package cannot slip a
 # ``subdir/.apm-pin`` past the integrity hash.
-_EXCLUDED_ROOT_FILES = {_APM_PIN_MARKER}
+# ``.apm-lfs.json`` names the files deps/lfs_hydration turned from Git LFS
+# pointers into content (#5828). It is APM's own record, never package content.
+LFS_SIDECAR = ".apm-lfs.json"
+_EXCLUDED_ROOT_FILES = {_APM_PIN_MARKER, LFS_SIDECAR}
+_LFS_OID_CHARS = frozenset("0123456789abcdef")
 
 # Well-known hash for empty/missing packages
 _EMPTY_HASH = "sha256:" + hashlib.sha256(b"").hexdigest()
@@ -43,6 +48,143 @@ class PackageDigests:
     def select(self, *, framed: bool) -> str:
         """Return the digest for the stream a lockfile records."""
         return self.framed if framed else self.legacy
+
+
+def canonical_lfs_pointer(oid: str, size: int) -> bytes:
+    """Re-derive the git-lfs v1 pointer bytes for ``(oid, size)``."""
+    return f"version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {size}\n".encode(
+        "ascii"
+    )
+
+
+_LFS_SIDECAR_MAX_BYTES = 1024 * 1024
+
+
+def read_lfs_sidecar(package_path: Path) -> dict[str, tuple[str, int]]:
+    """Package-relative path -> ``(oid, size)`` from a package's LFS sidecar.
+
+    The sidecar lives in user-writable ``apm_modules``, so it only names paths
+    to check: a path is hashed in pointer form solely when its bytes have
+    exactly that sha256 and size (:func:`lfs_canonical_bytes`). It is read
+    no-follow and bounded; a link, a non-regular or oversized file reads as
+    empty, so every file hashes raw.
+    """
+    from apm_cli.utils.path_security import open_regular_file
+
+    try:
+        with open_regular_file(package_path / LFS_SIDECAR) as handle:
+            raw = handle.read(_LFS_SIDECAR_MAX_BYTES + 1)
+        if len(raw) > _LFS_SIDECAR_MAX_BYTES:
+            return {}
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, TypeError, ValueError):
+        return {}
+    entries: dict[str, tuple[str, int]] = {}
+    for path, entry in (data.get("objects") or {}).items() if isinstance(data, dict) else ():
+        oid, size = (entry.get("oid"), entry.get("size")) if isinstance(entry, dict) else (0, 0)
+        if (
+            isinstance(path, str)
+            and isinstance(oid, str)
+            and len(oid) == 64
+            and set(oid) <= _LFS_OID_CHARS
+            and type(size) is int
+            and size >= 0
+        ):
+            entries[path] = (oid, size)
+    return entries
+
+
+# Normalized deployed path -> (oid, size) of each hydrated LFS file it may have
+# been deployed from. Bound by provenance, never by content alone (#5828).
+_LFS_DEPLOYED: dict[str, frozenset[tuple[str, int]]] = {}
+
+
+def _deployed_key(path: Path) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def reset_lfs_objects() -> None:
+    """Forget every deployed LFS binding: ``invocation_scope`` calls this per command."""
+    _LFS_DEPLOYED.clear()
+
+
+def note_lfs_hydrated() -> None:
+    """A package was just hydrated: sidecars read earlier in this invocation are stale."""
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    loaded = invocation_memo("lfs-sidecars")
+    if loaded is not None:
+        loaded.clear()
+
+
+def register_deployed_lfs(
+    deploy_root: Path, deployed_files, objects: dict[str, tuple[str, int]]
+) -> None:
+    """Bind each deployed file copied from a hydrated path to that path's pointer.
+
+    *objects* is one package's sidecar and *deployed_files* that same
+    package's deployed paths. A deployed file is bound when its last path
+    components equal the hydrated path's (a deployed skill keeps its own
+    layout). Another package's file, project content, or another path with
+    the same bytes stays raw. Paths that share a suffix keep every candidate,
+    and a bound file hashes in pointer form only when its own bytes match one
+    candidate's ``(oid, size)`` (:func:`lfs_canonical_bytes`).
+    """
+    if not objects:
+        return
+    tails: dict[tuple[str, ...], set[tuple[str, int]]] = {}
+    for rel, entry in objects.items():
+        tails.setdefault(PurePosixPath(rel).parts[-2:], set()).add(entry)
+    for rel in deployed_files or ():
+        if not isinstance(rel, str) or "://" in rel:
+            continue
+        parts = PurePosixPath(rel.replace("\\", "/")).parts
+        candidates = tails.get(parts[-2:]) or tails.get(parts[-1:])
+        if candidates:
+            key = _deployed_key(Path(deploy_root) / rel)
+            _LFS_DEPLOYED[key] = _LFS_DEPLOYED.get(key, frozenset()) | candidates
+
+
+def load_locked_lfs_objects(deploy_root: Path, dependencies, claims=None) -> None:
+    """Bind the deployed copies of every locked dependency's hydrated LFS files.
+
+    *dependencies* holds lock rows (or their dicts), or maps keys to them;
+    *claims* optionally maps those keys to this run's deployed files (objects
+    with ``current_files``), which replace the rows' ``deployed_files``. One
+    bounded no-follow open per install root, each root at most once per
+    invocation until a package is hydrated: a project without LFS content
+    costs one failed open per dependency and no read.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.deps.lfs_hydration import lfs_install_roots
+
+    loaded = invocation_memo("lfs-sidecars")
+    for key, locked, root in lfs_install_roots(deploy_root, dependencies):
+        objects = loaded.get(root) if loaded is not None else None
+        if objects is None:
+            objects = read_lfs_sidecar(root)
+            if loaded is not None:
+                loaded[root] = objects
+        if objects:
+            claim = (claims or {}).get(key)
+            files = getattr(claim, "current_files", None) if claim is not None else None
+            register_deployed_lfs(deploy_root, files or locked.deployed_files, objects)
+
+
+def lfs_canonical_bytes(payload: bytes, entry: tuple[str, int] | None) -> bytes:
+    """*payload* in canonical git form: its LFS pointer when it is that object's content.
+
+    The pointer is re-derived from ``(oid, size)``, never read from the
+    sidecar, and only for bytes whose sha256 and size match; anything else
+    (a forged entry, a plain file, edited content) is hashed raw (#5828).
+    """
+    if (
+        entry is not None
+        and len(payload) == entry[1]
+        and hashlib.sha256(payload).hexdigest() == entry[0]
+    ):
+        return canonical_lfs_pointer(*entry)
+    return payload
 
 
 def compute_package_digests(
@@ -83,10 +225,13 @@ def _hash_package_tree(
         return (_EMPTY_HASH if legacy else ""), (_EMPTY_HASH if framed else "")
     legacy_hasher = hashlib.sha256() if legacy else None
     framed_hasher = hashlib.sha256() if framed else None
+    lfs = read_lfs_sidecar(package_path)
     for rel_path in _package_files(package_path):
         if exclude and rel_path.as_posix() in exclude:
             continue
         payload = (package_path / rel_path).read_bytes()
+        if lfs:
+            payload = lfs_canonical_bytes(payload, lfs.get(rel_path.as_posix()))
         if legacy_hasher is not None:
             legacy_hasher.update(rel_path.as_posix().encode("utf-8"))
             legacy_hasher.update(payload)
@@ -415,7 +560,7 @@ def compute_file_hash(file_path: Path) -> str:
     """
     if not file_path.is_file() or file_path.is_symlink():
         return _EMPTY_HASH
-    return f"sha256:{canonical_digest(file_path.read_bytes())}"
+    return f"sha256:{canonical_digest(file_path.read_bytes(), file_path)}"
 
 
 def exact_hash_of_bytes(raw: bytes) -> str:
@@ -454,8 +599,18 @@ def text_write_size(data: str, *, lf: bool = False) -> int:
     return len((normalize_crlf_to_lf(data) if lf else data).encode("utf-8"))
 
 
-def canonical_digest(raw: bytes) -> str:
-    """Return the hex digest :func:`compute_file_hash` records for *raw* bytes."""
+def canonical_digest(raw: bytes, path: Path | None = None) -> str:
+    """Return the hex digest :func:`compute_file_hash` records for *raw* bytes.
+
+    *raw* read from a deployed *path* that was copied from a hydrated LFS file
+    (:func:`load_locked_lfs_objects`) is digested in its pointer form, so every
+    record and verify site sees one hash with and without git-lfs (#5828).
+    """
+    candidates = _LFS_DEPLOYED.get(_deployed_key(path)) if _LFS_DEPLOYED and path else None
+    if candidates and any(size == len(raw) for _, size in candidates):
+        own = (hashlib.sha256(raw).hexdigest(), len(raw))
+        if own in candidates:  # the bytes are the object: one hash, no re-check
+            raw = canonical_lfs_pointer(*own)
     return hashlib.sha256(_canonical_hash_bytes(raw)).hexdigest()
 
 

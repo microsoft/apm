@@ -209,6 +209,7 @@ requirements:
     keyword: MUST
     section: "5.2"
     conformance_class: consumer
+    notes: "canonical content: text folds CRLF to LF; in a Git-sourced dependency tree, a path committed as a canonical Git LFS pointer hashes as that pointer blob when its bytes are the pointer or the object matching its oid and size; any other bytes hash as on disk"
   - id: req-lk-013
     keyword: MUST
     section: "5.2"
@@ -226,7 +227,7 @@ requirements:
     keyword: MUST
     section: "5.2"
     conformance_class: consumer
-    notes: "lockfile_version names the content_hash byte stream: framed in version 4, legacy in 1-3; only a writable install promotes, from verified bytes"
+    notes: "lockfile_version names the content_hash byte stream: framed in version 4, legacy in 1-3; only a writable install promotes, from verified bytes; in the version 4 stream a path covered by the req-lk-012 Git LFS rule contributes the digest of its pointer blob"
   - id: req-lk-017
     keyword: MUST
     section: "5.2"

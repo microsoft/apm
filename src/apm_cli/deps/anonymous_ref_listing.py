@@ -750,14 +750,22 @@ def _list_refs(
 
 
 # ``-c`` keys whose values cannot change an https ref advertisement request
-# (hooks, fsmonitor, submodules, checkout line endings and links).
+# (hooks, fsmonitor, submodules, checkout line endings, links and LFS filters).
 _INERT_BASE_KEYS = ("core.hookspath", "core.fsmonitor", "submodule.recurse", "core.longpaths")
 
 
 def _inert_git_arg_keys() -> frozenset[str]:
     from apm_cli.utils.git_env import git_line_ending_pin_entries, git_symlink_pin_entry
+    from apm_cli.utils.git_lfs import git_lfs_pin_entries
 
-    pins = (key for key, _value in (*git_line_ending_pin_entries(), git_symlink_pin_entry()))
+    pins = (
+        key
+        for key, _value in (
+            *git_line_ending_pin_entries(),
+            git_symlink_pin_entry(),
+            *git_lfs_pin_entries(),
+        )
+    )
     return frozenset((*_INERT_BASE_KEYS, *(key.lower() for key in pins)))
 
 
