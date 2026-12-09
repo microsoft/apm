@@ -30,6 +30,8 @@ class ResolvedLocalPlugin:
     destination: Path
     # The name the image was normalized under, when it differs from the destination's.
     staged_name: str | None = None
+    # The token of the seal a re-pass verified this image under (#5838 slice 5b).
+    seal: object | None = None
 
 
 def _plain_legacy_plugin(dep_ref: Any, image: Path) -> tuple[bool, Path | None]:
@@ -123,12 +125,14 @@ def reuse_resolved_local_plugin(
     every raw file resolve hashed, with the same bytes, and may add only what
     normalization writes (the synthesized manifest and ``.apm/``). Anything
     else, including a file turned into a link, takes the copy-and-validate path.
+    An image a re-pass sealed this command, still under that same seal, is taken
+    without a second walk: a member changed after the seal is refused where it is
+    planned, scanned or copied.
     """
     from apm_cli.core.scope import manifest_file
-    from apm_cli.install.source_helpers import package_digests
     from apm_cli.models.apm_package import APMPackage
     from apm_cli.models.validation import PackageType
-    from apm_cli.utils.content_hash import package_payload_paths
+    from apm_cli.utils import sealed_files
 
     record = ctx.resolved_local_plugins.pop(dep_key, None)
     if record is None or install_path.is_symlink() or not install_path.is_dir():
@@ -137,24 +141,36 @@ def reuse_resolved_local_plugin(
         return None
     if not _validated_at(ctx, dep_key, install_path, record.destination):
         return None
+    # An image verified this command and still under that seal is the record's:
+    # every later reader takes its sealed or verified bytes (#5838 slice 5b).
+    sealed = record.seal is not None and sealed_files.seal_of(install_path, dep_key) is record.seal
+    if not sealed and not _still_recorded(ctx, record, install_path):
+        return None
+    package = APMPackage.from_apm_yml(manifest_file(install_path), source_path=source_path)
+    return record.digests, package, PackageType.MARKETPLACE_PLUGIN
+
+
+def _still_recorded(ctx: Any, record: ResolvedLocalPlugin, install_path: Path) -> bool:
+    """Whether *install_path* still holds the raw files and digest *record* hashed."""
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.install.source_helpers import package_digests
+    from apm_cli.utils.content_hash import package_payload_paths
+
     apm_yml = manifest_file(install_path)
     if not apm_yml.is_file():
-        return None
+        return False
     current = package_payload_paths(install_path)
     added = current - record.files
     synthesized = {apm_yml.name}
     if not record.files <= current or any(
         path not in synthesized and not path.startswith(".apm/") for path in added
     ):
-        return None
+        return False
     if record.staged_name is not None and _names_staging(
         install_path, added, apm_yml, record.staged_name
     ):
-        return None
-    if package_digests(ctx, install_path, exclude=added) != record.digests:
-        return None
-    package = APMPackage.from_apm_yml(apm_yml, source_path=source_path)
-    return record.digests, package, PackageType.MARKETPLACE_PLUGIN
+        return False
+    return package_digests(ctx, install_path, exclude=added) == record.digests
 
 
 # -- Re-pass of an unchanged local plugin (#5838 slice 8) ----------------------
@@ -432,7 +448,7 @@ def reuse_unchanged_local_plugin(
                 "reinstalled from source"
             )
         return False
-    sealed_files.seal_image(
+    token = sealed_files.seal_image(
         install_path,
         {
             manifest_file(install_path).name: seal.manifest,
@@ -440,9 +456,10 @@ def reuse_unchanged_local_plugin(
         },
         seal.members,
         owner=dep_ref.get_display_name(),
+        key=dep_key,
     )
     ctx.resolved_local_plugins[dep_key] = ResolvedLocalPlugin(
-        seal.digests, seal.files, install_path.resolve()
+        seal.digests, seal.files, install_path.resolve(), seal=token
     )
     ctx.sealed_local_plugins[dep_key] = seal
     return True

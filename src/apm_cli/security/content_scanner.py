@@ -274,8 +274,16 @@ class ContentScanner:
         Handles encoding errors gracefully — returns an empty list if the
         file cannot be decoded as UTF-8 (binary files, etc.).
         """
+        from apm_cli.utils.sealed_probe import loaded_sealed_files
+
+        registry = loaded_sealed_files()  # loaded only by install
+        # A sealed image member is scanned in the bytes it will be deployed with (#5838).
+        verified = None if registry is None else registry.read_sealed(path)
         try:
-            content = path.read_text(encoding="utf-8")
+            if verified is not None:
+                content = verified.decode("utf-8")
+            else:
+                content = path.read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
             return []
         return ContentScanner.scan_text(content, filename=str(path))

@@ -117,14 +117,24 @@ def warn_unrecognized_plugin_schema(diagnostics, package_key: str, install_path:
     """Surface non-fatal plugin schema identification misses."""
     if diagnostics is None:
         return
-    from apm_cli.agent_plugins.io import read_json_document
+
+    from apm_cli.agent_plugins.io import decode_json_document, read_json_document
     from apm_cli.utils.helpers import find_plugin_json
 
     plugin_json_path = find_plugin_json(install_path)
     if plugin_json_path is None or not plugin_json_path.is_file():
         return
+    from apm_cli.utils.sealed_probe import loaded_sealed_files
+
+    registry = loaded_sealed_files()  # loaded only by install
+    # A sealed image's manifest is judged in its verified bytes (#5838).
+    verified = None if registry is None else registry.read_sealed(plugin_json_path)
     try:
-        document = read_json_document(plugin_json_path)
+        document = (
+            read_json_document(plugin_json_path)
+            if verified is None
+            else decode_json_document(verified, path=plugin_json_path)
+        )
     except (OSError, ValueError):
         return
     if not isinstance(document, dict):
