@@ -13,7 +13,6 @@ import pytest
 
 from apm_cli.cache.git_cache import GitCache
 from apm_cli.cache.locking import shard_lock
-from tests.utils.filelock_retention import retain_native_lock_unlink
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 
@@ -83,18 +82,9 @@ def test_successful_checkout_reuse_survives_prune(
     cache, environment, (used, stale, fresh) = _populated_cache(recency_root, sparse_paths)
     original_inode = used.stat().st_ino
     lock_path = Path(shard_lock(used).lock_file)
+    # The shard lock file outlives its release on every platform (cache/locking.py),
+    # so no unlink can refresh the SHA root: only the recorded access may.
     lock_path.touch()
-    original_unlink = Path.unlink
-
-    def retain_lock(path: Path, missing_ok: bool = False) -> None:
-        # FileLock suppresses this on Windows when another handle prevents
-        # deletion. Older supported Unix filelock versions also retain locks.
-        if path == lock_path:
-            raise PermissionError("Fixture retains the checkout lock file")
-        original_unlink(path, missing_ok=missing_ok)
-
-    monkeypatch.setattr(Path, "unlink", retain_lock)
-    retain_native_lock_unlink(monkeypatch, lock_path)
     for checkout in (used, stale):
         os.utime(checkout.parent, ns=(_STALE_NS, _STALE_NS))
     os.utime(fresh.parent, ns=(_FRESH_NS, _FRESH_NS))
@@ -214,3 +204,25 @@ print(checkout)
     assert "Denied timestamp" in result.stderr
     assert "cache prune may evict" in result.stderr
     assert "APM_CACHE_DIR" in result.stderr
+
+
+@pytest.mark.windows_compat
+def test_prune_and_clean_remove_the_lock_files_a_release_leaves(recency_root: Path) -> None:
+    """Shard lock files outlive release; they go with the entries prune and clean remove."""
+    cache, _environment, (used, stale, fresh) = _populated_cache(recency_root, None)
+    locks = {
+        name: Path(shard_lock(checkout).lock_file)
+        for name, checkout in (("used", used), ("stale", stale), ("fresh", fresh))
+    }
+    assert all(lock.is_file() for lock in locks.values()), locks
+    for checkout in (used, stale):
+        os.utime(checkout.parent, ns=(_STALE_NS, _STALE_NS))
+    os.utime(fresh.parent, ns=(_FRESH_NS, _FRESH_NS))
+
+    assert cache.prune(max_age_days=30) == 2
+    assert not locks["used"].exists() and not locks["stale"].exists()
+    assert locks["fresh"].is_file() and fresh.is_dir()
+
+    assert cache.clean_all() == []
+    leftovers = [p for p in cache._cache_root.rglob("*.lock")]
+    assert leftovers == []
