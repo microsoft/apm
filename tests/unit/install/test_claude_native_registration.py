@@ -350,7 +350,7 @@ def test_write_settings_document_preserves_unicode(tmp_path: Path) -> None:
     settings = tmp_path / "settings.json"
     document = {
         "hooks": {
-            "Stop": [{"statusMessage": "型チェックを実行中"}]
+            "Stop": [{"statusMessage": "\u578b\u30c1\u30a7\u30c3\u30af\u3092\u5b9f\u884c\u4e2d"}]
         }
     }
 
@@ -358,7 +358,7 @@ def test_write_settings_document_preserves_unicode(tmp_path: Path) -> None:
 
     content = settings.read_text(encoding="utf-8")
 
-    assert "型チェックを実行中" in content
+    assert "\u578b\u30c1\u30a7\u30c3\u30af\u3092\u5b9f\u884c\u4e2d" in content
     assert "\\u578b" not in content
     assert json.loads(content) == document
 
@@ -368,7 +368,7 @@ def test_write_declaration_preserves_existing_unicode(tmp_path: Path) -> None:
 
     document = {
         "hooks": {
-            "Stop": [{"statusMessage": "型チェックを実行中"}]
+            "Stop": [{"statusMessage": "\u578b\u30c1\u30a7\u30c3\u30af\u3092\u5b9f\u884c\u4e2d"}]
         }
     }
 
@@ -388,5 +388,5 @@ def test_write_declaration_preserves_existing_unicode(tmp_path: Path) -> None:
 
     content = settings.read_text(encoding="utf-8")
 
-    assert "型チェックを実行中" in content
+    assert "\u578b\u30c1\u30a7\u30c3\u30af\u3092\u5b9f\u884c\u4e2d" in content
     assert json.loads(content)["hooks"] == document["hooks"]

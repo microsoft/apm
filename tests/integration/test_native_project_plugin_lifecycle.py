@@ -462,7 +462,7 @@ def test_native_plugin_settings_preserve_unicode_across_install_lifecycle(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """Both native settings writers preserve Unicode and converge byte-for-byte."""
-    status_message = "型チェックを実行中"
+    status_message = "\u578b\u30c1\u30a7\u30c3\u30af\u3092\u5b9f\u884c\u4e2d"
     seed = {"hooks": {"Stop": [{"statusMessage": status_message}]}}
     isolated = IsolatedApmEnvironment.create(
         tmp_path / "world", base_env=dict(os.environ)
