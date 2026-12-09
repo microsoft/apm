@@ -404,6 +404,10 @@
       "disposition": "semantic_na",
       "reason": "Removes discovery catalogs, not installed direct dependencies."
     },
+    "marketplace search": {
+      "disposition": "semantic_na",
+      "reason": "Searches catalog entries; no catalog is declared."
+    },
     "marketplace update": {
       "disposition": "semantic_na",
       "reason": "Refreshes catalog state, distinct from dependency revision update."
