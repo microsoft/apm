@@ -190,6 +190,25 @@ def _parse_v01_registries_block(
     return registries or None, default_name
 
 
+def manifest_registries(manifest_path: Path) -> dict[str, str] | None:
+    """Return *manifest_path*'s own ``registries:`` map under its manifest contract.
+
+    The same contract-aware parse :meth:`APMPackage.from_apm_yml` applies
+    (an OpenAPM v0.1 string entry or alias counts), without the user and
+    config layers. Raises like the manifest loader on an invalid file.
+    """
+    from ..utils.yaml_io import load_yaml
+    from .manifest_contract import negotiate_manifest_contract
+
+    data = load_yaml(manifest_path) or {}
+    if not isinstance(data, dict):
+        raise ValueError(f"{manifest_path} must be a YAML mapping")
+    registries, _default = _parse_registries_block(
+        data, manifest_path, negotiate_manifest_contract(data), create_config=False
+    )
+    return registries
+
+
 def _parse_registries_block(
     data: dict,
     apm_yml_path: Path,

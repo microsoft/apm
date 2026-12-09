@@ -573,6 +573,7 @@ def run_mcp_integration(  # noqa: PLR0913
             project_root=project_root,
             no_policy=no_policy,
             logger=logger,
+            registries=getattr(apm_package, "registries", None),
         )
 
     mcp_count = 0

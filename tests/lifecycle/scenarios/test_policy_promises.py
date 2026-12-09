@@ -21,7 +21,7 @@ import pytest
 import yaml
 
 from tests.lifecycle import driver
-from tests.lifecycle.world import use_policy, use_registry
+from tests.lifecycle.world import registry, use_policy, use_registry
 from tests.lifecycle.world.services import REGISTRY_SERVER
 from tests.utils.local_package import LocalPackageFactory
 
@@ -954,6 +954,118 @@ def test_registry_only_policy_refuses_a_non_registry_package(lifecycle_world) ->
     assert "non-registry source not permitted" in output, output
     assert manifest.read_bytes() == before
     assert not (lifecycle_world.project / ".agents/skills/t-local").exists(), output
+
+
+# -- G4b: registry_source.require on an MCP-only install (#5779) -------------------
+
+# A registry name no world layer configures; only ``apm config`` may add it.
+_CONFIG_ONLY_REGISTRY = "g4b-config-only"
+_MISSING_REGISTRY = f"required registry '{_CONFIG_ONLY_REGISTRY}' is not configured"
+_INLINE_SERVER = {
+    "name": "p-inline",
+    "registry": False,
+    "transport": "stdio",
+    "command": "apm-lifecycle-inert-server",
+    "args": ["--stdio"],
+}
+
+
+def _require_registry(world, enforcement: str, *, configured: bool) -> None:
+    """A policy requiring one registry; *configured* sets it in ``apm config`` only."""
+    _serve_policy(
+        world,
+        f"policy-g4b-require-{enforcement}",
+        {
+            "name": "g4b",
+            "version": "1.0",
+            "enforcement": enforcement,
+            "registry_source": {
+                "require": [_CONFIG_ONLY_REGISTRY],
+                "allow_non_registry": False,
+            },
+        },
+    )
+    if configured:
+        for args in (
+            ["experimental", "enable", "registries"],
+            ["config", "set", f"registry.{_CONFIG_ONLY_REGISTRY}.url", registry.URL],
+        ):
+            result = driver.run(world, args)
+            assert result.returncode == 0, _text(result)
+
+
+def _mcp_only_install(world, entry: str):
+    """Install one inline MCP server: ``install --mcp``, or a plain install of apm.yml."""
+    if entry == "install-mcp":
+        return driver.run(world, list(_INLINE))
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data.setdefault("dependencies", {})["mcp"] = [_INLINE_SERVER]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return driver.run(world, ["install"])
+
+
+@pytest.mark.parametrize("entry", ["install-mcp", "install"])
+@pytest.mark.parametrize("enforcement", ["warn", "block"])
+def test_mcp_install_sees_a_required_registry_set_in_apm_config(
+    lifecycle_world, enforcement, entry
+) -> None:
+    """A required registry configured only in apm config satisfies the MCP install."""
+    _require_registry(lifecycle_world, enforcement, configured=True)
+    result = _mcp_only_install(lifecycle_world, entry)
+    assert result.returncode == 0, _text(result)
+    assert _MISSING_REGISTRY not in _text(result), _text(result)
+    assert _configured(lifecycle_world, "p-inline"), _text(result)
+
+
+_V01_SCHEMA = "https://microsoft.github.io/apm/specs/schemas/manifest-v0.1.schema.json"
+
+
+@pytest.mark.parametrize("entry", ["install-mcp", "install"])
+@pytest.mark.parametrize("enforcement", ["warn", "block"])
+def test_mcp_install_reads_v01_string_and_alias_registries(
+    lifecycle_world, enforcement, entry
+) -> None:
+    """An OpenAPM v0.1 apm.yml's string-form entry and alias satisfy the MCP install."""
+    _serve_policy(
+        lifecycle_world,
+        f"policy-g4b-v01-{enforcement}",
+        {
+            "name": "g4b",
+            "version": "1.0",
+            "enforcement": enforcement,
+            "registry_source": {"require": ["g4b-string", "g4b-alias"]},
+        },
+    )
+    manifest = lifecycle_world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["$schema"] = _V01_SCHEMA
+    data["registries"] = {
+        "g4b-string": registry.URL,
+        "g4b-object": {"url": registry.URL, "aliases": ["g4b-alias"]},
+    }
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    result = _mcp_only_install(lifecycle_world, entry)
+    assert result.returncode == 0, _text(result)
+    assert "is not configured" not in _text(result), _text(result)
+    assert _configured(lifecycle_world, "p-inline"), _text(result)
+
+
+@pytest.mark.parametrize("enforcement", ["warn", "block"])
+def test_mcp_install_still_flags_a_required_registry_that_is_absent(
+    lifecycle_world, enforcement
+) -> None:
+    """With the required registry configured nowhere, the check stays fail-closed."""
+    _require_registry(lifecycle_world, enforcement, configured=False)
+    result = _mcp_only_install(lifecycle_world, "install-mcp")
+    text = _text(result)
+    assert _MISSING_REGISTRY in text, text
+    if enforcement == "warn":
+        assert result.returncode == 0, text
+        assert _configured(lifecycle_world, "p-inline"), text
+    else:
+        assert result.returncode == 1, text
+        assert not _configured(lifecycle_world, "p-inline"), text
 
 
 # -- mcp.self_defined: warn reports at install (#5070) -------------------------------
