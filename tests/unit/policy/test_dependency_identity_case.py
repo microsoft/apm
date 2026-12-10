@@ -158,7 +158,6 @@ def test_host_qualified_pattern_matches_effective_host_case_insensitively(
 @pytest.mark.parametrize(
     ("options", "require"),
     [
-        ({"host": "ghe.enterprise.test"}, "CONTOSO/WIDGET"),
         ({"host": "contoso.ghe.com"}, "contoso.ghe.com/CONTOSO/WIDGET"),
         (
             {"host": "artifacts.example.test", "source": "registry", "artifactory_prefix": "apm"},
@@ -170,7 +169,10 @@ def test_enterprise_and_registry_policy_subjects_are_host_blind(
     options: dict[str, str], require: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Allow/deny hostless patterns match any host; an exact require entry
-    names the dependency's written host, else the default host (#3993)."""
+    names the dependency's written host, else the default host (#3993).
+
+    A GitHub Enterprise Server host is no longer folded by GITHUB_HOST (#5965);
+    its policy rows live in test_ghes_policy_case.py."""
     monkeypatch.setenv("GITHUB_HOST", "ghe.enterprise.test")
     dependency = DependencyReference(repo_url="Contoso/Widget", **options)
     assert dependency.get_canonical_dependency_string() == "contoso/widget"
