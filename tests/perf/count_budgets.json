@@ -291,9 +291,9 @@
         "pr": "#5847"
       },
       "fs.stat_calls": {
-        "budget": 175,
-        "measured": 175,
-        "reason": "165 -> 175: apm outdated reads the root apm.yml and each locked parent's apm.yml to query a dependency over its declared transport (#5954). Linux PR CI Lifecycle Smoke shard 2 at 60a75af4",
+        "budget": 181,
+        "measured": 181,
+        "reason": "165 -> 181: apm outdated reads the root apm.yml and each locked parent's apm.yml to query a dependency over its declared transport (#5954). Linux PR CI Integration Tests shard 8 (token set) observes 181 and Lifecycle Smoke shard 2 (no token) 175, both at merge ea833d8",
         "pr": "#5968"
       },
       "git.config": {
