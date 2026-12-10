@@ -124,8 +124,13 @@ class DeployableSourcePlan:
         native_plugin_root: Path | None = None,
         diagnostics: DiagnosticCollector | None = None,
         package_name: str = "",
+        shadowed_skills: frozenset[str] = frozenset(),
     ) -> DeployableSourcePlan:
-        """Build the authorized deploy set after all deployment gates resolve."""
+        """Build the authorized deploy set after all deployment gates resolve.
+
+        *shadowed_skills* names skills the project ships itself: local files win
+        on collision, so a dependency's skill of the same name is not deployed.
+        """
         from apm_cli.integration.base_integrator import BaseIntegrator
 
         source_root = Path(package_info.install_path).resolve()
@@ -306,7 +311,7 @@ class DeployableSourcePlan:
                     for name in (
                         sorted(selected) if selected is not None else sorted(plugin_sources)
                     )
-                    if name in plugin_sources
+                    if name in plugin_sources and name not in shadowed_skills
                 ]
             else:
                 candidates = []
@@ -326,7 +331,7 @@ class DeployableSourcePlan:
                         else skills_root.iterdir()
                     )
 
-            for skill_dir in candidates:
+            for skill_dir in _unshadowed(candidates, shadowed_skills):
                 if not (
                     safe(skill_dir)
                     and skill_dir.is_dir()
@@ -396,3 +401,8 @@ class DeployableSourcePlan:
                 continue
             ignored.append(name)
         return ignored
+
+
+def _unshadowed(candidates: list[Path], shadowed: frozenset[str]) -> list[Path]:
+    """*candidates* without the skills the project ships itself (#5962)."""
+    return [path for path in candidates if path.name not in shadowed]

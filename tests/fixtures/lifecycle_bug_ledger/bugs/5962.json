@@ -1,0 +1,17 @@
+{
+  "issue": 5962,
+  "fixed_in": "Unreleased",
+  "summary": "A project skill that shadows a dependency skill of the same name was recorded under the dependency with the project's hash, so apm install --frozen on a clean checkout and an install from committed files on another machine failed, and the dependency's other files mixed into the project's skill. The dependency's shadowed skill is no longer deployed or claimed, the project's entry records its own bytes, and a lock an earlier release wrote heals on the next install.",
+  "failure_modes": [
+    "outcome",
+    "ownership"
+  ],
+  "properties": [
+    "lockfile.frozen_preserves_bytes",
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_local_skill_shadow.py::test_a_shadowing_project_skill_is_recorded_as_the_projects_and_replays",
+    "tests/lifecycle/scenarios/test_local_skill_shadow.py::test_a_project_installed_before_the_fix_keeps_its_skill_and_drops_the_mixed_files"
+  ]
+}

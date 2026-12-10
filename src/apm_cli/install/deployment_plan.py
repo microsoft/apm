@@ -260,6 +260,7 @@ def prepare_package_deployment(  # noqa: PLR0913
     bin_skip_reason_override: str | None = None,
     read_only: bool = False,
     native_claude_user_scope: bool = False,
+    shadowed_skills: frozenset[str] = frozenset(),
 ) -> PackageDeploymentPlan:
     """Resolve deployment authorization without writing native target content."""
     import sys
@@ -363,6 +364,7 @@ def prepare_package_deployment(  # noqa: PLR0913
         skip_bin=skip_bin,
         diagnostics=diagnostics,
         package_name=package_name,
+        shadowed_skills=shadowed_skills,
         native_plugin_root=native_plugin.source_root if native_plugin else None,
         plugin_bin_deployable=plugin_bin_deployable(
             package_info,

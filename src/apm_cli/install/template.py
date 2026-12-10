@@ -182,7 +182,34 @@ def dependency_deployment_plan(
         ctx=ctx,
         allow_executables=effective_allow_map(ctx),
         trust_bin=ctx.trust_bin,
+        shadowed_skills=project_local_skill_names(ctx),
     )
+
+
+def project_local_skill_names(ctx: InstallContext) -> frozenset[str]:
+    """Skills the project ships in its own ``.apm/skills`` this run deploys (#5962).
+
+    Local files win on collision, so a dependency's skill of the same name is
+    shadowed: never deployed or claimed by the dependency. Project scope only.
+    """
+    from apm_cli.core.scope import is_user_scope
+    from apm_cli.install.project_package import build_project_local_package_info
+    from apm_cli.integration.skill_integrator import SkillIntegrator
+
+    if ctx.shadowing_local_skills is not None:
+        return ctx.shadowing_local_skills
+    names: set[str] = set()
+    if ctx.root_has_local_primitives and not is_user_scope(getattr(ctx, "scope", None)):
+        local = build_project_local_package_info(ctx.source_root or ctx.project_root)
+        try:
+            names = set(SkillIntegrator.skill_source_paths(local.install_path, local.package_type))
+        except OSError:
+            names = set()
+        subset = effective_dependency_selection(None, ctx).skill_subset
+        if subset is not None:
+            names &= set(subset)
+    ctx.shadowing_local_skills = frozenset(names)
+    return ctx.shadowing_local_skills
 
 
 def preflight_skill_materializations(
