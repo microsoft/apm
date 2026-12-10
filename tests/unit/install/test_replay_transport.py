@@ -117,16 +117,20 @@ def test_project_transports_follow_root_and_installed_package_declarations(
     modules = tmp_path / "apm_modules"
     lockfile = LockFile()
     rows = {}
-    for repo_url, row_host, depth in [
-        ("g/parent", host, 1),
-        ("g/absent", host, 1),
-        ("g/web", host, 1),
-        ("acme/short", "github.com", 1),
-        ("g/child", host, 2),
-        ("g/orphan", host, 2),
+    for repo_url, row_host, parent in [
+        ("g/parent", host, None),
+        ("g/absent", host, None),
+        ("g/web", host, None),
+        ("acme/short", "github.com", None),
+        ("g/child", host, "g/parent"),
+        ("g/orphan", host, "g/absent"),
     ]:
         rows[repo_url] = LockedDependency(
-            repo_url=repo_url, host=row_host, resolved_commit=_SHA, depth=depth
+            repo_url=repo_url,
+            host=row_host,
+            resolved_commit=_SHA,
+            depth=2 if parent else 1,
+            resolved_by=rows[parent].get_unique_key() if parent else None,
         )
         lockfile.add_dependency(rows[repo_url])
     for parent, child in [("g/parent", "g/child"), ("g/absent", "g/orphan")]:
