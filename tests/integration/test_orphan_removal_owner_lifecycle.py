@@ -201,7 +201,7 @@ def test_uninstall_preview_matches_real_run_and_rescues_shared_dependency(
 def test_install_preview_keeps_files_a_retained_owner_still_claims(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Safety retention: an orphan's file the project's own content also deploys survives."""
+    """An orphan never takes the files of the project skill that shadows its own (#5962)."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "lifecycle", base_env=dict(os.environ))
     environment = isolated.subprocess_env()
     environment["APM_NO_CACHE"] = "1"
@@ -221,18 +221,16 @@ def test_install_preview_keeps_files_a_retained_owner_still_claims(
         ApmLifecycleRunner((str(apm_binary_path),)), environment, root, {"claimed": package}
     )
     project.install(str(package.root))
-    shared = set(project.lock()["claimed"]["deployed_files"])
-    assert shared
+    # The project's skill shadows the dependency's: the project owns its files.
+    assert not project.lock()["claimed"].get("deployed_files")
+    local = load_yaml(root / "apm.lock.yaml")["local_deployed_files"]
+    shared = {path for path in local if path.startswith(".claude/skills/claimed")}
+    assert ".claude/skills/claimed" in shared
     project.undeclare("claimed")
 
     preview = project.run("install", "--dry-run", "--verbose", *_INSTALL_FLAGS)
+    assert preview.returncode == 0, preview.stderr
     assert "Files that would be removed" not in preview.stdout
-    kept = {
-        line.removeprefix("Kept ").split(":", 1)[0]
-        for line in _lines(preview.stdout)
-        if line.startswith("Kept ") and line.endswith("still deployed by a remaining package.")
-    }
-    assert kept == shared
 
     project.install()
     assert "claimed" not in project.lock()
