@@ -211,17 +211,17 @@ def derive_tag_pattern(ref: object, version: object) -> str | None:
     A Copilot CLI catalog has no ``tag_pattern`` key, so its source keeps the
     rendered ``ref`` (``review-v1.0.0``) and the plugin keeps the resolved
     ``version`` (``1.0.0``) (#5963). Returns ``None`` -- the caller keeps the
-    legacy default -- unless *ref* is tag-shaped (no ``/``), *version* is an
-    exact semver that occurs once in *ref* as its complete version token, and
-    the result is a valid pattern. A ``-``/``+`` suffix (a prerelease or build
-    of that version), an adjacent digit or ``.<digit>`` (a longer version), a
-    branch or a commit SHA all keep the fallback.
+    legacy default -- unless *ref* is tag-shaped (no ``/``), ENDS with
+    *version* as a whole version token (no digit or ``<digit>.`` before it),
+    and the result is a valid pattern. Anything after the version (``-rc.1``,
+    ``rc1``, ``.rc1``, ``+build``, ``.release``) keeps the fallback, so a
+    prerelease tag can never read as a stable release.
     """
     if not isinstance(ref, str) or not isinstance(version, str) or "/" in ref:
         return None
     if version.startswith("v") or not _PLAIN_SEMVER_RE.match(version):
         return None
-    token = re.compile(r"(?<![0-9])(?<![0-9]\.)" + re.escape(version) + r"(?![0-9]|\.[0-9]|[-+])")
+    token = re.compile(r"(?<![0-9])(?<![0-9]\.)" + re.escape(version) + r"$")
     if token.search(ref) is None:
         return None
     try:

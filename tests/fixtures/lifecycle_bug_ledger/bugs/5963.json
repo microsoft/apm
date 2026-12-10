@@ -1,7 +1,7 @@
 {
   "issue": 5963,
   "fixed_in": "Unreleased",
-  "summary": "A marketplace packed with the copilot output (.github/plugin/marketplace.json, read before the Claude file) carried no tag_pattern, so a consumer's semver range on a package with a non-default tag pattern fell back to {name}--v{version} and failed; the copilot output now records the resolved plugin version next to the rendered ref, the consumer derives the pattern from them within the Copilot schema, and only a tag-shaped ref holding that exact version as its whole version token (no -/+ prerelease or build suffix, no / branch) derives a pattern, so an RC tag is never selected as a stable release and a branch, SHA or ambiguous ref keeps the legacy fallback.",
+  "summary": "A marketplace packed with the copilot output (.github/plugin/marketplace.json, read before the Claude file) carried no tag_pattern, so a consumer's semver range on a package with a non-default tag pattern fell back to {name}--v{version} and failed; the copilot output now records the resolved plugin version next to the rendered ref, the consumer derives the pattern from them within the Copilot schema, and only a tag-shaped ref (no / branch) that ends with that exact version as a whole version token derives a pattern, so an RC tag is never selected as a stable release and a branch, SHA or ambiguous ref keeps the legacy fallback.",
   "failure_modes": [
     "outcome"
   ],

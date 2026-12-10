@@ -53,9 +53,9 @@ def _consumer_plugin(mapper: str, *, pattern: str, ref: str, subdir: str | None)
         ("review-v{version}", "review-v1.0.0"),
         ("v{version}", "v1.0.0"),
         ("release.{version}", "release.1.0.0"),
-        ("review-v{version}.release", "review-v1.0.0.release"),
+        ("review.v{version}", "review.v1.0.0"),
     ],
-    ids=["package-pattern", "default-pattern", "dot-before", "dot-after"],
+    ids=["package-pattern", "default-pattern", "dot-before", "dot-prefix"],
 )
 @pytest.mark.parametrize("mapper", sorted(MARKETPLACE_OUTPUT_MAPPERS))
 def test_every_output_carries_the_effective_tag_pattern_to_the_consumer(
@@ -103,7 +103,9 @@ _REPO = {"source": "github", "repo": "acme/skills"}
         ("v1.0.0.1", "1.0.0", None),
         ("v1.1.0.0", "1.0.0", None),
         ("release.1.0.0", "1.0.0", "release.{version}"),
-        ("review-v1.0.0.release", "1.0.0", "review-v{version}.release"),
+        ("review-v1.0.0.release", "1.0.0", None),
+        ("v1.0.0rc1", "1.0.0", None),
+        ("v1.0.0.rc1", "1.0.0", None),
         ("review-v1.0.0-rc.1", "1.0.0-rc.1", "review-v{version}"),
     ],
     ids=[
@@ -122,7 +124,9 @@ _REPO = {"source": "github", "repo": "acme/skills"}
         "longer-version-after",
         "longer-version-before",
         "dot-before",
-        "dot-after",
+        "literal-suffix",
+        "bare-rc-suffix",
+        "dot-rc-suffix",
         "prerelease-version",
     ],
 )

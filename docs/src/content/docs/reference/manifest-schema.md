@@ -717,8 +717,9 @@ writes the resolved plugin `version` next to the rendered source `ref`. The
 resolver then derives the pattern from them (`ref: review-v1.0.0` with
 `version: 1.0.0` gives `review-v{version}`). A source with no `tag_pattern` falls
 back to the legacy `{name}--v{version}` consumer convention when its `ref` is a
-branch (contains `/`) or a commit SHA, or does not hold the plugin `version` exactly
-once as a whole version (for example `review--v1.0.0-rc.1` for `1.0.0`). A pattern must contain exactly one
+branch (contains `/`) or a commit SHA, or does not end with the plugin `version` as
+a whole version (for example `review--v1.0.0-rc.1` for `1.0.0`), so a tag pattern
+with text after `{version}` is not recovered from a Copilot catalog. A pattern must contain exactly one
 `{version}` placeholder; `{name}` is optional. Unsupported or malformed
 patterns, and ranges or bare versions with no matching tags, fail without
 falling back to a raw ref. Pre-release versions are excluded from range resolution; target them
