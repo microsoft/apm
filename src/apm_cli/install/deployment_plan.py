@@ -254,12 +254,14 @@ def planned_local_skills(
     shadowed: never deployed, claimed or replayed for the dependency. Install
     and audit replay both reach this through ``prepare_package_deployment``.
     The names are the project's planned skill roots on the route local
-    integration takes, so a local skill the plan refuses shadows nothing.
+    integration takes, as deployed (``promoted_skill_name``), so a local skill
+    the plan refuses shadows nothing.
     Under ``-g`` a dependency keeps its claims (#3772), so nothing is shadowed.
     """
     from apm_cli.install.deployable_source_plan import DeployableSourcePlan
     from apm_cli.install.package_resolution import effective_dependency_selection
     from apm_cli.install.project_package import build_project_local_package_info
+    from apm_cli.integration.skill_bundle_routes import promoted_skill_name
     from apm_cli.integration.skill_preflight import selected_skill_sources
     from apm_cli.utils.paths import portable_relpath
 
@@ -279,16 +281,18 @@ def planned_local_skills(
     if not root.is_dir():
         return frozenset()
     local = build_project_local_package_info(root)
+    # The project deploys to every target of the run, whatever this dependency's
+    # projection: a native plugin planned first must not empty the set.
     plan = DeployableSourcePlan.create(
         local,
-        list(targets),
+        list(getattr(ctx, "targets", None) or targets),
         skill_subset=effective_dependency_selection(None, ctx).skill_subset,
         hooks_approved=False,
         canvas_approved=False,
         skip_bin=True,
     )
     names = frozenset(
-        name
+        promoted_skill_name(name)
         for name, source in selected_skill_sources(local).children.items()
         if portable_relpath(source, root) in plan.skill_source_roots
     )

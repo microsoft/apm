@@ -48,13 +48,20 @@ class DeclaredTransportIndex:
     winner is the shallowest, then lexically smallest resolution key, and only
     winners are expanded. Shorthand declarations take part, so they keep a
     key on the default transport even when a later manifest declares SSH.
+
+    Recording a package only reads its manifest; its declarations are expanded
+    against the declaration that selects it, inside one selection pass, so
+    recording N packages costs one pass rather than one per package.
     """
 
     modules_dir: Path | None = None
     _root: list[DependencyReference] = field(default_factory=list)
-    _children: dict[str, list[DependencyReference]] = field(default_factory=dict)
+    _packages: dict[str, tuple[APMPackage, LockedDependency]] = field(default_factory=dict)
+    # Expanded declarations per (package key, the declaration that selected it).
+    _children: dict[tuple[str, int], list[DependencyReference]] = field(default_factory=dict)
     _selected: dict[str, DependencyReference] | None = field(default=None, repr=False)
     _resolver: APMDependencyResolver | None = field(default=None, repr=False)
+    selection_passes: int = field(default=0, repr=False)
 
     def record(self, dependencies: Iterable[DependencyReference]) -> None:
         """Record root manifest declarations in install's enqueue order."""
@@ -62,15 +69,10 @@ class DeclaredTransportIndex:
         self._selected = None
 
     def record_package(self, package_root: Path, lock_dep: LockedDependency) -> None:
-        """Record declarations of the package materialized for *lock_dep*."""
+        """Record the manifest of the package materialized for *lock_dep*."""
         parent_key = lock_dep.get_unique_key()
-        if parent_key in self._children:
+        if parent_key in self._packages:
             return
-        # Expand against the declaration install selected (its node reference),
-        # falling back to the lock-derived reference for replacement rows.
-        parent = None if lock_dep.replacement is not None else self._selection().get(parent_key)
-        if parent is None:
-            parent = self.apply(lock_dep, lock_dep.to_dependency_ref())
         manifest_path = manifest_file(package_root)
         if not manifest_path.is_file():
             return
@@ -84,6 +86,22 @@ class DeclaredTransportIndex:
             # Install's resolver also skips a package whose apm.yml cannot be
             # loaded; replay surfaces content problems through its own checks.
             return
+        self._packages[parent_key] = (package, lock_dep)
+        self._selected = None
+
+    def _children_of(self, selected: DependencyReference) -> list[DependencyReference]:
+        """Declarations of the recorded package *selected* names, expanded once."""
+        key = selected.get_unique_key()
+        cached = self._children.get((key, id(selected)))
+        if cached is not None:
+            return cached
+        recorded = self._packages.get(key)
+        if recorded is None:
+            return []
+        package, lock_dep = recorded
+        # Expand against the declaration install selected (its node reference);
+        # a replacement row expands against its lock-derived reference.
+        parent = lock_dep.to_dependency_ref() if lock_dep.replacement is not None else selected
         if not lock_dep.is_local_source and not package.source:
             package = replace(package, source=parent.repo_url)
         resolver = self._expansion_resolver()
@@ -93,8 +111,8 @@ class DeclaredTransportIndex:
             if (dep := resolver.expand_transitive_declaration(parent, package, declared))
             is not None
         ]
-        self._children[parent_key] = expanded
-        self._selected = None
+        self._children[key, id(selected)] = expanded
+        return expanded
 
     def apply(
         self, lock_dep: LockedDependency, dep_ref: DependencyReference
@@ -114,6 +132,7 @@ class DeclaredTransportIndex:
         return self._selected
 
     def _select(self) -> dict[str, DependencyReference]:
+        self.selection_passes += 1
         selected: dict[str, DependencyReference] = {}
         admitted: set[str] = set()
         level = list(self._root)
@@ -136,7 +155,7 @@ class DeclaredTransportIndex:
                 child
                 for dep in fresh
                 if winners[dep.get_unique_key()] is dep
-                for child in self._children.get(dep.get_unique_key(), ())
+                for child in self._children_of(dep)
             ]
         return selected
 

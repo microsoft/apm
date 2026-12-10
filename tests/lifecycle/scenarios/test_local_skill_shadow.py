@@ -293,3 +293,62 @@ def test_a_refused_project_skill_shadows_nothing_and_the_dependency_skill_is_aud
     edited = driver.run(world, ("audit", "--ci"))
     assert edited.returncode == 1, (edited.stdout, edited.stderr)
     assert _SKILL in edited.stdout + edited.stderr
+
+
+@pytest.mark.parametrize(
+    ("project_dir", "dep_dir"),
+    [("review_lint", "review-lint"), ("review-lint", "review_lint")],
+    ids=["project-raw", "dependency-raw"],
+)
+def test_a_project_skill_shadows_a_dependency_skill_with_the_same_deployed_name(
+    lifecycle_world: World, project_dir: str, dep_dir: str
+) -> None:
+    """Names compare as deployed: review_lint and review-lint both deploy as review-lint."""
+    world = lifecycle_world
+    _world(world)
+    dep_skill = world.project.parent / "acme" / ".apm" / "skills" / dep_dir
+    _skill_dir(dep_skill.parent, dep_dir, _skill(dep_dir, "UPSTREAM-LINT"))
+    (dep_skill / "references").mkdir()
+    (dep_skill / "references" / "lint.md").write_bytes(b"lint notes\n")
+    project_skill = _skill(project_dir, "PROJECT-LINT")
+    _skill_dir(world.project / ".apm" / "skills", project_dir, project_skill)
+
+    result = driver.run(world, ("install",))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    deployed = world.project / ".claude/skills/review-lint"
+    assert (deployed / "SKILL.md").read_bytes() == project_skill
+    assert not (deployed / "references").exists()
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    (dep,) = lock["dependencies"]
+    claimed = dep.get("deployed_files") or []
+    assert not any(path.startswith(".claude/skills/review-lint") for path in claimed)
+    ci = driver.run(world, ("audit", "--ci"))
+    assert ci.returncode == 0, (ci.stdout, ci.stderr)
+
+
+def test_a_native_plugin_dependency_first_does_not_disable_shadowing(
+    lifecycle_world: World,
+) -> None:
+    """The project's skills shadow every loose dependency, whatever the dependency order."""
+    world = lifecycle_world
+    _world(world)
+    plugin = world.project.parent / "aaa-plugin"
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    (plugin / ".claude-plugin" / "plugin.json").write_text(
+        '{"name": "aaa-plugin", "version": "1.0.0", "description": "Native plugin."}\n',
+        encoding="ascii",
+    )
+    _skill_dir(plugin / "skills", "aaa-plugin", _skill("aaa-plugin", "PLUGIN"))
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"] = ["../aaa-plugin", "../acme"]
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+
+    result = driver.run(world, ("install",))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert (world.project / _SKILL).read_bytes() == _PROJECT
+    assert not (world.project / _NOTES).exists()
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    acme = next(d for d in lock["dependencies"] if "acme" in str(d.get("repo_url")))
+    assert _SKILL not in (acme.get("deployed_files") or [])
+    ci = driver.run(world, ("audit", "--ci"))
+    assert ci.returncode == 0, (ci.stdout, ci.stderr)
