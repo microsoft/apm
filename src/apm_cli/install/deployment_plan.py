@@ -240,6 +240,63 @@ def _warn_parked_plugin(package_name, package_info, allow_executables, diagnosti
     return verdict
 
 
+def planned_local_skills(
+    package_info: Any,
+    project_root: Path,
+    targets: Any,
+    *,
+    user_scope: bool,
+    ctx: InstallContext | None,
+) -> frozenset[str]:
+    """Skill names the project's own planned deployment writes (#5962).
+
+    Local files win on collision, so a dependency's skill of the same name is
+    shadowed: never deployed, claimed or replayed for the dependency. Install
+    and audit replay both reach this through ``prepare_package_deployment``.
+    The names are the project's planned skill roots on the route local
+    integration takes, so a local skill the plan refuses shadows nothing.
+    Under ``-g`` a dependency keeps its claims (#3772), so nothing is shadowed.
+    """
+    from apm_cli.install.deployable_source_plan import DeployableSourcePlan
+    from apm_cli.install.package_resolution import effective_dependency_selection
+    from apm_cli.install.project_package import build_project_local_package_info
+    from apm_cli.integration.skill_preflight import selected_skill_sources
+    from apm_cli.utils.paths import portable_relpath
+
+    # Audit replay writes to scratch; its frame names the live project root.
+    frame = getattr(package_info, "deployment_frame", None)
+    root = Path(getattr(ctx, "source_root", None) or (frame[1] if frame else project_root))
+    root = root.resolve()
+    if (
+        user_scope
+        or getattr(package_info, "root_local_project_root", None) is not None
+        or Path(package_info.install_path).resolve() == root
+    ):
+        return frozenset()
+    cached = getattr(ctx, "shadowing_local_skills", None)
+    if cached is not None:
+        return cached
+    if not root.is_dir():
+        return frozenset()
+    local = build_project_local_package_info(root)
+    plan = DeployableSourcePlan.create(
+        local,
+        list(targets),
+        skill_subset=effective_dependency_selection(None, ctx).skill_subset,
+        hooks_approved=False,
+        canvas_approved=False,
+        skip_bin=True,
+    )
+    names = frozenset(
+        name
+        for name, source in selected_skill_sources(local).children.items()
+        if portable_relpath(source, root) in plan.skill_source_roots
+    )
+    if ctx is not None:
+        ctx.shadowing_local_skills = names
+    return names
+
+
 def prepare_package_deployment(  # noqa: PLR0913
     package_info: Any,
     project_root: Path,
@@ -363,6 +420,15 @@ def prepare_package_deployment(  # noqa: PLR0913
         skip_bin=skip_bin,
         diagnostics=diagnostics,
         package_name=package_name,
+        shadowed_skills=frozenset()
+        if is_first_party
+        else planned_local_skills(
+            package_info,
+            project_root,
+            projection_targets,
+            user_scope=native_claude_user_scope or scope is InstallScope.USER,
+            ctx=ctx,
+        ),
         native_plugin_root=native_plugin.source_root if native_plugin else None,
         plugin_bin_deployable=plugin_bin_deployable(
             package_info,
