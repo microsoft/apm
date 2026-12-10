@@ -207,6 +207,11 @@ def normalize_skill_name(name: str) -> str:
     return to_hyphen_case(name)
 
 
+def native_skill_name(raw: str) -> str:
+    """Return the skill dir name a root ``SKILL.md`` package deploys as."""
+    return raw if validate_skill_name(raw)[0] else normalize_skill_name(raw)
+
+
 def copy_skill_to_target(
     package_info,
     source_path: Path,
