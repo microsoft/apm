@@ -133,12 +133,15 @@ def run_mcp_policy_preflight(
     the registry override is active so the transport check resolves a
     registry server against the same registry the install will query. A
     blocked server is refused exactly as ``apm install`` refuses it.
-    *policy_root* is the scope manifest root (``$APM_HOME`` under ``-g``).
+    *policy_root* is the scope manifest root (``$APM_HOME`` under ``-g``);
+    org ``dependencies.require`` is judged against the APM dependencies its
+    manifest declares (#5964).
     """
     registry_url, registry_source = registry
+    from ...models.apm_package import APMPackage
     from ...models.dependency.mcp import MCPDependency
     from ...policy.install_preflight import PolicyBlockError
-    from ..commit_gate import enforce_mcp_policy, refuse_blocked_mcp
+    from ..commit_gate import enforce_mcp_policy, mcp_gate_apm_deps, refuse_blocked_mcp
 
     resolved_transport = transport
     if resolved_transport is None:
@@ -152,6 +155,8 @@ def run_mcp_policy_preflight(
         registry=False if url or command_argv else None,
         url=url,
     )
+    manifest_path = manifest_file(policy_root)
+    manifest = APMPackage.from_apm_yml(manifest_path) if manifest_path.is_file() else None
     try:
         with registry_env_override(
             registry_url,
@@ -162,6 +167,7 @@ def run_mcp_policy_preflight(
             # a policy subject; target policy judges the selection itself.
             enforce_mcp_policy(
                 [dependency],
+                require_deps=mcp_gate_apm_deps(manifest=manifest),
                 brought_in_by=None,
                 runtime=None,
                 target_decision=None,

@@ -992,3 +992,325 @@ def test_install_reports_a_declared_self_defined_server_under_warn(lifecycle_wor
     assert result.returncode == 0, _text(result)
     assert _configured(lifecycle_world, "p-inline"), _text(result)
     assert _self_defined_warnings(result) == _WARNED, _text(result)
+
+
+# -- dependencies.require at the MCP gate (#5964) ------------------------------------
+# Every install path judges org ``dependencies.require`` against the APM dependencies
+# it declares or resolved, including the MCP gate and ``install --mcp``.
+
+_REQUIRED = "lifecycle/p-skill"
+_UNDECLARED = "required by org policy but not declared"
+
+
+def _require_policy(world, case: str, enforcement: str = "block") -> None:
+    _serve_policy(
+        world,
+        f"policy-5964-{case}",
+        {
+            "name": "r5964",
+            "version": "1.0",
+            "enforcement": enforcement,
+            "dependencies": {"require": [_REQUIRED]},
+        },
+    )
+
+
+def _declare(world, *, required: bool) -> None:
+    """apm.yml declares a dependency that ships one skill and one MCP server,
+    and the required package when *required*."""
+    factory = LocalPackageFactory(world.root / "r5964")
+    package = factory.create("t-mcp", version="1.0.0", mcp_dependencies=[REGISTRY_SERVER])
+    _skill(factory, package, "t-mcp")
+    _gate_off(world)
+    specs = [world.packages["p-skill:git"].spec] if required else []
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data.setdefault("dependencies", {})["apm"] = [*specs, str(package.root)]
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+
+def _project_files(world) -> dict[str, bytes]:
+    root = world.project
+    return {
+        str(path.relative_to(root)): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and ".git" not in path.relative_to(root).parts
+    }
+
+
+def test_a_declared_required_package_passes_the_mcp_gate(lifecycle_world) -> None:
+    """A required package apm.yml declares is not reported missing once an MCP server joins."""
+    _declare(lifecycle_world, required=True)
+    _require_policy(lifecycle_world, "declared")
+    result = driver.run(lifecycle_world, ["install"])
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert _UNDECLARED not in text, text
+    assert _configured(lifecycle_world, "p-registry"), text
+    lock = yaml.safe_load((lifecycle_world.project / "apm.lock.yaml").read_text("utf-8"))
+    assert REGISTRY_SERVER in lock.get("mcp_servers", []), text
+    assert any(lifecycle_world.project.rglob("skills/t-mcp/SKILL.md")), text
+    assert any(lifecycle_world.project.rglob("skills/p-skill/SKILL.md")), text
+
+
+def test_a_dry_run_previews_no_missing_required_package(lifecycle_world) -> None:
+    """--dry-run judges the same declared set: no false "Would be blocked" preview."""
+    _declare(lifecycle_world, required=True)
+    _require_policy(lifecycle_world, "dry-run")
+    before = _project_files(lifecycle_world)
+    result = driver.run(lifecycle_world, ["install", "--dry-run"])
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert "Would be blocked" not in text, text
+    assert _project_files(lifecycle_world) == before, text
+
+
+@pytest.mark.parametrize("enforcement", ["block", "warn"])
+def test_an_undeclared_required_package_is_still_reported_with_an_mcp_server(
+    lifecycle_world, enforcement
+) -> None:
+    """A required package apm.yml does not declare is reported once; block writes nothing."""
+    _declare(lifecycle_world, required=False)
+    _require_policy(lifecycle_world, f"undeclared-{enforcement}", enforcement)
+    before = _project_files(lifecycle_world)
+    result = driver.run(lifecycle_world, ["install"])
+    text = _text(result)
+    lines = (result.stdout + result.stderr).splitlines()
+    assert sum(_UNDECLARED in line for line in lines) == 1, text
+    if enforcement == "block":
+        assert result.returncode == 1, text
+        assert f"Policy violation: {_REQUIRED} -- {_UNDECLARED}" in text, text
+        assert _project_files(lifecycle_world) == before, text
+    else:
+        assert result.returncode == 0, text
+        assert f"[{_REQUIRED}] {_UNDECLARED}" in text, text
+        assert _configured(lifecycle_world, "p-registry"), text
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["declared", "undeclared"])
+def test_install_mcp_judges_require_against_the_declared_packages(
+    lifecycle_world, declared
+) -> None:
+    """``install --mcp`` judges dependencies.require against what apm.yml declares."""
+    if declared:
+        result = driver.run(
+            lifecycle_world, ["install", lifecycle_world.packages["p-skill:git"].spec]
+        )
+        assert result.returncode == 0, _text(result)
+    _require_policy(lifecycle_world, f"install-mcp-{declared}")
+    before = _project_files(lifecycle_world)
+    result = driver.run(lifecycle_world, list(_INLINE))
+    text = _text(result)
+    if declared:
+        assert result.returncode == 0, text
+        assert _UNDECLARED not in text, text
+        assert _configured(lifecycle_world, "p-inline"), text
+    else:
+        assert result.returncode == 1, text
+        assert f"Policy violation: {_REQUIRED} -- {_UNDECLARED}" in text, text
+        assert _project_files(lifecycle_world) == before, text
+
+
+# A named install (``apm install <pkg>``) resolves only the named package's subtree,
+# but dependencies.require is a promise about the whole project: the package gate
+# judges what apm.yml declares plus the named package, never the subtree alone.
+
+
+def _other(world) -> str:
+    """A package apm.yml does not declare yet: one skill and one MCP server."""
+    factory = LocalPackageFactory(world.root / "r5964-named")
+    package = factory.create("t-other", version="1.0.0", mcp_dependencies=[REGISTRY_SERVER])
+    _skill(factory, package, "t-other")
+    return str(package.root)
+
+
+def test_a_named_install_keeps_a_declared_required_package_satisfied(lifecycle_world) -> None:
+    """``apm install <pkg>`` passes when apm.yml already declares the required package."""
+    _gate_off(lifecycle_world)
+    manifest = lifecycle_world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data.setdefault("dependencies", {})["apm"] = [lifecycle_world.packages["p-skill:git"].spec]
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    _require_policy(lifecycle_world, "named-declared")
+    control = driver.run(lifecycle_world, ["install"])
+    assert control.returncode == 0, _text(control)
+    other = _other(lifecycle_world)
+    result = driver.run(lifecycle_world, ["install", other])
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert _UNDECLARED not in text, text
+    assert any(lifecycle_world.project.rglob("skills/t-other/SKILL.md")), text
+    assert any(lifecycle_world.project.rglob("skills/p-skill/SKILL.md")), text
+    assert _configured(lifecycle_world, "p-registry"), text
+    assert other in manifest.read_text(encoding="utf-8"), text
+    lock = yaml.safe_load((lifecycle_world.project / "apm.lock.yaml").read_text("utf-8"))
+    locked = " ".join(str(row) for row in lock.get("dependencies", []))
+    assert "p-skill" in locked and "t-other" in locked, locked
+
+
+@pytest.mark.parametrize("enforcement", ["block", "warn"])
+def test_a_named_install_still_reports_an_undeclared_required_package(
+    lifecycle_world, enforcement
+) -> None:
+    """A named install in a project that never declared the required package is
+    reported once: block exits 1 and writes nothing, warn installs and says so."""
+    _gate_off(lifecycle_world)
+    _require_policy(lifecycle_world, f"named-undeclared-{enforcement}", enforcement)
+    other = _other(lifecycle_world)
+    before = _project_files(lifecycle_world)
+    result = driver.run(lifecycle_world, ["install", other])
+    text = _text(result)
+    lines = (result.stdout + result.stderr).splitlines()
+    assert sum(_UNDECLARED in line for line in lines) == 1, text
+    if enforcement == "block":
+        assert result.returncode == 1, text
+        assert f"Policy violation: {_REQUIRED} -- {_UNDECLARED}" in text, text
+        assert _project_files(lifecycle_world) == before, text
+    else:
+        assert result.returncode == 0, text
+        assert f"[{_REQUIRED}] {_UNDECLARED}" in text, text
+        assert any(lifecycle_world.project.rglob("skills/t-other/SKILL.md")), text
+
+
+def test_a_named_install_names_a_declared_required_package_not_yet_installed(
+    lifecycle_world,
+) -> None:
+    """A required package apm.yml declares but nothing installed passes a named install
+    with an [i] line; audit --ci fails it until the hinted ``apm install`` runs."""
+    _gate_off(lifecycle_world)
+    manifest = lifecycle_world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data.setdefault("dependencies", {})["apm"] = [lifecycle_world.packages["p-skill:git"].spec]
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    _require_policy(lifecycle_world, "named-unlocked")
+    note = (
+        f"[i] Required package {_REQUIRED} is declared but not installed. "
+        "Run 'apm install' to record the required packages in the lockfile."
+    )
+    result = driver.run(lifecycle_world, ["install", _other(lifecycle_world)])
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert sum(note in line for line in result.stdout.splitlines()) == 1, result.stdout
+    assert _UNDECLARED not in text, text
+    assert any(lifecycle_world.project.rglob("skills/t-other/SKILL.md")), text
+    deployed = [
+        path
+        for path in lifecycle_world.project.rglob("skills/p-skill/SKILL.md")
+        if "apm_modules" not in path.parts
+    ]
+    assert deployed == [], text
+    lock_text = (lifecycle_world.project / "apm.lock.yaml").read_text("utf-8")
+    assert "p-skill" not in lock_text, lock_text
+    # Plain audit stops at the baseline lockfile check; --no-fail-fast also reaches
+    # the org require check, so both name the package and the same hinted fix.
+    audit = driver.run(lifecycle_world, ["audit", "--ci"])
+    audit_text = _text(audit)
+    assert audit.returncode == 1, audit_text
+    assert "lifecycle/p-skill: not found in lockfile" in audit_text, audit_text
+    assert "run 'apm install'" in audit_text, audit_text
+    full = driver.run(lifecycle_world, ["audit", "--ci", "--no-fail-fast"])
+    full_text = _text(full)
+    assert full.returncode == 1, full_text
+    assert "required-packages-deployed" in full_text, full_text
+    assert "Run 'apm install' to record the required packages in the lockfile" in full_text, (
+        full_text
+    )
+    hinted = driver.run(lifecycle_world, ["install"])
+    assert hinted.returncode == 0, _text(hinted)
+    assert "is declared but not installed" not in _text(hinted), _text(hinted)
+    assert "p-skill" in (lifecycle_world.project / "apm.lock.yaml").read_text("utf-8")
+    green = driver.run(lifecycle_world, ["audit", "--ci"])
+    assert green.returncode == 0, _text(green)
+
+
+def test_install_mcp_leaves_package_deny_to_the_package_gate(lifecycle_world) -> None:
+    """``install --mcp`` judges require only: a denied APM package apm.yml declares does
+    not refuse the server, while a plain install still refuses the package."""
+    _gate_off(lifecycle_world)
+    seeded = driver.run(lifecycle_world, ["install", lifecycle_world.packages["p-skill:git"].spec])
+    assert seeded.returncode == 0, _text(seeded)
+    _serve_policy(
+        lifecycle_world,
+        "policy-5964-mcp-deny",
+        {
+            "name": "d5964",
+            "version": "1.0",
+            "enforcement": "block",
+            "dependencies": {"deny": ["**/p-skill"]},
+        },
+    )
+    result = driver.run(lifecycle_world, list(_INLINE))
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert "denied by pattern" not in text, text
+    assert _configured(lifecycle_world, "p-inline"), text
+    before = _project_files(lifecycle_world)
+    plain = driver.run(lifecycle_world, ["install"])
+    plain_text = _text(plain)
+    assert plain.returncode == 1, plain_text
+    assert "p-skill -- denied by pattern: **/p-skill" in plain_text, plain_text
+    assert _project_files(lifecycle_world) == before, plain_text
+
+
+_REPLACE_SCHEMA = (
+    "https://microsoft.github.io/apm/specs/schemas/manifest-source-replacements-v1.schema.json"
+)
+
+
+def test_install_mcp_judges_require_against_the_replace_selected_source(lifecycle_world) -> None:
+    """A required package apm.yml reaches through ``replace:`` satisfies require at the
+    MCP gate of ``install --mcp``, as it does at the package gate of a plain install."""
+    _gate_off(lifecycle_world)
+    manifest = lifecycle_world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["$schema"] = _REPLACE_SCHEMA
+    data.setdefault("dependencies", {})["apm"] = ["lifecycle/p-lsp#v1.0.0"]
+    data["replace"] = [
+        {
+            "for": {"git": "https://github.com/lifecycle/p-lsp.git"},
+            "with": {"git": "https://github.com/lifecycle/p-skill.git", "ref": "v1.0.0"},
+        }
+    ]
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    _require_policy(lifecycle_world, "replace")
+    control = driver.run(lifecycle_world, ["install"])
+    assert control.returncode == 0, _text(control)
+    assert _UNDECLARED not in _text(control), _text(control)
+    result = driver.run(lifecycle_world, list(_INLINE))
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert _UNDECLARED not in text, text
+    assert _configured(lifecycle_world, "p-inline"), text
+
+
+def test_mcp_gates_leave_pinned_constraints_to_the_package_gate(lifecycle_world) -> None:
+    """With require_pinned_constraint, a root whose own dependency tracks a branch
+    passes the package gate; no MCP gate (pipeline, fast path, ``install --mcp``)
+    judges that transitive as if it were direct."""
+    _gate_off(lifecycle_world)
+    factory = LocalPackageFactory(lifecycle_world.root / "r5964-pin")
+    root = factory.create(
+        "t-pinned-root",
+        version="1.0.0",
+        dependencies=["lifecycle/p-skill#main"],
+        mcp_dependencies=[REGISTRY_SERVER],
+    )
+    _skill(factory, root, "t-pinned-root")
+    _serve_policy(
+        lifecycle_world,
+        "policy-5964-pinned",
+        {
+            "name": "p5964",
+            "version": "1.0",
+            "enforcement": "block",
+            "dependencies": {"require_pinned_constraint": True},
+        },
+    )
+    for argv in (["install", str(root.root)], ["install"], list(_INLINE)):
+        result = driver.run(lifecycle_world, argv)
+        text = _text(result)
+        assert result.returncode == 0, text
+        assert "Policy violation" not in text, text
+    assert _configured(lifecycle_world, "p-registry"), text
+    assert _configured(lifecycle_world, "p-inline"), text
+    assert any(lifecycle_world.project.rglob("skills/p-skill/SKILL.md")), text

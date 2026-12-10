@@ -711,9 +711,15 @@ The `marketplace` key is mutually exclusive with `git`, `path`, `registry`, and 
 When `version` is a semver range or bare version number (for example
 `~2.1.0`, `^2.0`, or `2.1.0`), the resolver uses the plugin source's
 `tag_pattern`. `apm pack` emits that effective pattern from the package's
-`tag_pattern` override, then `marketplace.build.tagPattern`. Marketplace files
-created before this field existed fall back to the legacy
-`{name}--v{version}` consumer convention. A pattern must contain exactly one
+`tag_pattern` override, then `marketplace.build.tagPattern`. The Copilot CLI
+catalog (`.github/plugin/marketplace.json`) has no `tag_pattern` key, so `apm pack`
+writes the resolved plugin `version` next to the rendered source `ref`. The
+resolver then derives the pattern from them (`ref: review-v1.0.0` with
+`version: 1.0.0` gives `review-v{version}`). A source with no `tag_pattern` falls
+back to the legacy `{name}--v{version}` consumer convention when its `ref` is a
+branch (contains `/`) or a commit SHA, or does not end with the plugin `version` as
+a whole version (for example `review--v1.0.0-rc.1` for `1.0.0`), so a tag pattern
+with text after `{version}` is not recovered from a Copilot catalog. A pattern must contain exactly one
 `{version}` placeholder; `{name}` is optional. Unsupported or malformed
 patterns, and ranges or bare versions with no matching tags, fail without
 falling back to a raw ref. Pre-release versions are excluded from range resolution; target them

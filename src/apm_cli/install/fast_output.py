@@ -220,9 +220,10 @@ def run_policy_gate(project_root: Path, manifest: Any, lock: Any, logger: Any) -
     from types import SimpleNamespace
 
     from apm_cli.core.scope import InstallScope
+    from apm_cli.install.commit_gate import mcp_gate_apm_deps
     from apm_cli.install.phases import policy_gate
 
-    locked = [dep.to_dependency_ref() for key, dep in lock.dependencies.items() if key != "."]
+    locked = mcp_gate_apm_deps(lock=lock)
     gate = SimpleNamespace(
         project_root=project_root,
         scope=InstallScope.PROJECT,
@@ -332,6 +333,7 @@ def check_merged_mcp(
         _AnnouncedPolicyLogger,
         _SilentLogger,
         enforce_mcp_policy,
+        mcp_gate_apm_deps,
     )
     from apm_cli.install.mcp.integration import prepare_mcp_integration
 
@@ -354,6 +356,7 @@ def check_merged_mcp(
     view = prepared.current_view
     enforce_mcp_policy(
         list(prepared.dependencies),
+        require_deps=mcp_gate_apm_deps(lock=lock),
         brought_in_by=view.brought_in_by if view is not None else None,
         runtime=None,
         target_decision=None,

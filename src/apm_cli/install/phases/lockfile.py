@@ -373,22 +373,22 @@ class LockfileBuilder:
             if lockfile_only or frozen_disposition.withhold_lockfile_writes
             else getattr(self.ctx, "package_completed_reintegrations", {})
         )
-        # A kept native plugin deployed nothing this run: its previous ledger
-        # records stand, never re-attributed to this run (#3921). Seeded first,
-        # so a dependency this run evaluated wins any record it co-owns.
+        # A kept native plugin deployed nothing this run: its records stand (#3921).
+        # Seeded first, so a dependency this run evaluated wins any record it co-owns.
         carried_keys = getattr(self.ctx, "native_carried_keys", None) or set()
         canonical_records = {
             key: record
             for key, record in (prior_ledger.records.items() if prior_ledger else ())
             if carried_keys & set(record.owners)
         }
-        authoritative_empty = False
-        ghost_count = 0
+        authoritative_empty, ghost_count = False, 0
+        user_scope = is_user_scope(getattr(self.ctx, "scope", None))  # -g keeps #3772 claims
+        local_won = frozenset(() if user_scope else getattr(self.ctx, "local_deployed_files", ()))
         for dep_key in lockfile.dependencies:
             if dep_key in carried_keys:
                 continue
             claim = package_claims[dep_key]
-            current = list(claim.current_files)
+            current = [path for path in claim.current_files if path not in local_won]
             retained_hashes = cleanup_retained.get(dep_key, {})
             completed = completed_reintegrations.get(dep_key)
             verified = dict(getattr(self.ctx, "package_verified_hashes", {}).get(dep_key, ()))
@@ -396,8 +396,8 @@ class LockfileBuilder:
                 (path for path in current if path not in retained_hashes and path not in verified),
                 self.ctx.project_root,
             ) | {p: h for p, h in verified.items() if p in current and p not in retained_hashes}
-            prior_files = list(claim.prior_files)
-            prior_hashes = claim.prior_hashes
+            prior_files = [path for path in claim.prior_files if path not in local_won]
+            prior_hashes = {p: h for p, h in claim.prior_hashes.items() if p not in local_won}
 
             def _log_ghost_drop(path: str, package_key: str = dep_key) -> None:
                 nonlocal ghost_count

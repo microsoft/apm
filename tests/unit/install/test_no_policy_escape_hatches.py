@@ -193,6 +193,7 @@ class TestPreflightEscapeHatch:
 
         logger = MagicMock()
         fetch, active = run_policy_preflight(
+            apm_deps=[],
             project_root=Path("/tmp/fake"),
             mcp_deps=[],
             no_policy=True,
@@ -211,6 +212,7 @@ class TestPreflightEscapeHatch:
         env_patch = patch.dict(os.environ, {"APM_POLICY_DISABLE": "1"})
         with env_patch:
             fetch, active = run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
                 mcp_deps=[],
                 no_policy=False,

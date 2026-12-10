@@ -124,8 +124,13 @@ class DeployableSourcePlan:
         native_plugin_root: Path | None = None,
         diagnostics: DiagnosticCollector | None = None,
         package_name: str = "",
+        shadowed_skills: frozenset[str] = frozenset(),
     ) -> DeployableSourcePlan:
-        """Build the authorized deploy set after all deployment gates resolve."""
+        """Build the authorized deploy set after all deployment gates resolve.
+
+        *shadowed_skills* names skills the project ships itself: local files win
+        on collision, so a dependency's skill of the same name is not deployed.
+        """
         from apm_cli.integration.base_integrator import BaseIntegrator
 
         source_root = Path(package_info.install_path).resolve()
@@ -266,6 +271,7 @@ class DeployableSourcePlan:
                 add_tree(bundle)
 
         if "skills" in target_primitives:
+            from apm_cli.integration.skill_integrator import native_skill_name
             from apm_cli.models.apm_package import PackageType
 
             is_marketplace_plugin = (
@@ -276,7 +282,9 @@ class DeployableSourcePlan:
                 discovery_complete = False
             source_skill = source_root / "SKILL.md"
             has_root_skill = safe(source_skill) and source_skill.is_file()
-            if has_root_skill:
+            if has_root_skill and native_skill_name(package_info.install_path.name) not in (
+                shadowed_skills
+            ):
                 skill_source_roots.add(".")
                 for path in tree_files(source_root):
                     relative = path.relative_to(source_root)
@@ -306,7 +314,7 @@ class DeployableSourcePlan:
                     for name in (
                         sorted(selected) if selected is not None else sorted(plugin_sources)
                     )
-                    if name in plugin_sources
+                    if name in plugin_sources and name not in shadowed_skills
                 ]
             else:
                 candidates = []
@@ -326,7 +334,7 @@ class DeployableSourcePlan:
                         else skills_root.iterdir()
                     )
 
-            for skill_dir in candidates:
+            for skill_dir in _unshadowed(candidates, shadowed_skills):
                 if not (
                     safe(skill_dir)
                     and skill_dir.is_dir()
@@ -396,3 +404,8 @@ class DeployableSourcePlan:
                 continue
             ignored.append(name)
         return ignored
+
+
+def _unshadowed(candidates: list[Path], shadowed: frozenset[str]) -> list[Path]:
+    """*candidates* without the skills the project ships itself (#5962)."""
+    return [path for path in candidates if path.name not in shadowed]

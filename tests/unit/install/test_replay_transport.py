@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
-from apm_cli.deps.lockfile import LockedDependency
-from apm_cli.install.replay_transport import DeclaredTransportIndex
+from apm_cli.deps.lockfile import LockedDependency, LockFile
+from apm_cli.install.replay_transport import DeclaredTransportIndex, project_declared_transports
 from apm_cli.models.dependency.reference import DependencyReference
+from apm_cli.utils.yaml_io import dump_yaml
 
 pytestmark = pytest.mark.unit
 
@@ -90,3 +92,139 @@ def test_replacement_rows_keep_their_projected_source() -> None:
     dep_ref = DependencyReference.parse("acme/pkg")
 
     assert index.apply(lock_dep, dep_ref) is dep_ref
+
+
+def test_project_transports_follow_root_and_installed_package_declarations(
+    tmp_path: Path,
+) -> None:
+    """``apm outdated`` reads the transports install and audit replay use (#5954)."""
+    host = "ssh.gitlab.test"
+    dump_yaml(
+        {
+            "name": "consumer",
+            "version": "1.0.0",
+            "dependencies": {
+                "apm": [
+                    f"git@{host}:g/parent.git",
+                    f"git@{host}:g/absent.git",
+                    f"https://{host}/g/web.git",
+                    "acme/short",
+                ]
+            },
+        },
+        tmp_path / "apm.yml",
+    )
+    modules = tmp_path / "apm_modules"
+    lockfile = LockFile()
+    rows = {}
+    for repo_url, row_host, parent in [
+        ("g/parent", host, None),
+        ("g/absent", host, None),
+        ("g/web", host, None),
+        ("acme/short", "github.com", None),
+        ("g/child", host, "g/parent"),
+        ("g/orphan", host, "g/absent"),
+    ]:
+        rows[repo_url] = LockedDependency(
+            repo_url=repo_url,
+            host=row_host,
+            resolved_commit=_SHA,
+            depth=2 if parent else 1,
+            resolved_by=rows[parent].get_unique_key() if parent else None,
+        )
+        lockfile.add_dependency(rows[repo_url])
+    for parent, child in [("g/parent", "g/child"), ("g/absent", "g/orphan")]:
+        manifest = rows[parent].to_dependency_ref().get_install_path(modules) / "apm.yml"
+        if parent == "g/parent":
+            manifest.parent.mkdir(parents=True)
+            dump_yaml(
+                {
+                    "name": "parent",
+                    "version": "1.0.0",
+                    "dependencies": {"apm": [f"ssh://git@{host}/{child}.git"]},
+                },
+                manifest,
+            )
+
+    index = project_declared_transports(tmp_path, modules, lockfile)
+
+    assert {repo_url: _apply(index, row).explicit_scheme for repo_url, row in rows.items()} == {
+        "g/parent": "ssh",
+        "g/absent": "ssh",
+        "g/web": "https",
+        "acme/short": None,
+        "g/child": "ssh",
+        "g/orphan": None,
+    }
+
+
+def _write_manifest(path: Path, name: str, children: list) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    dump_yaml(
+        {"name": name, "version": "1.0.0", "dependencies": {"apm": children}},
+        path / "apm.yml",
+    )
+
+
+def test_a_child_keeps_the_transport_of_the_parent_install_selected_it_from(
+    tmp_path: Path,
+) -> None:
+    """Root [z, a]: z declares the child over SSH, a over HTTPS. Install selects z's
+    declaration, while the lock row names the lowest-key parent, a (#5954 review)."""
+    host = "ssh.gitlab.test"
+    _write_manifest(
+        tmp_path,
+        "consumer",
+        [f"https://{host}/g/z.git", f"https://{host}/g/a.git"],
+    )
+    modules = tmp_path / "apm_modules"
+    lockfile = LockFile()
+    rows = {}
+    for repo_url, parent in [("g/z", None), ("g/a", None), ("g/child", "g/a")]:
+        rows[repo_url] = LockedDependency(
+            repo_url=repo_url,
+            host=host,
+            resolved_commit=_SHA,
+            depth=2 if parent else 1,
+            resolved_by=rows[parent].get_unique_key() if parent else None,
+        )
+        lockfile.add_dependency(rows[repo_url])
+    for parent, child in [
+        ("g/z", f"ssh://git@{host}/g/child.git"),
+        ("g/a", f"https://{host}/g/child.git"),
+    ]:
+        _write_manifest(rows[parent].to_dependency_ref().get_install_path(modules), parent, [child])
+
+    index = project_declared_transports(tmp_path, modules, lockfile)
+
+    assert _apply(index, rows["g/child"]).explicit_scheme == "ssh"
+
+
+def test_an_installed_local_parent_declares_its_childs_transport(tmp_path: Path) -> None:
+    """A root ``path:`` package that declares an SSH child is read too (#5954 review)."""
+    host = "ssh.gitlab.test"
+    _write_manifest(tmp_path / "packages" / "parent", "parent", [f"ssh://git@{host}/g/child.git"])
+    _write_manifest(tmp_path, "consumer", [{"path": "./packages/parent"}])
+    modules = tmp_path / "apm_modules"
+    lockfile = LockFile()
+    local = LockedDependency(
+        repo_url="_local/parent",
+        source="local",
+        local_path="./packages/parent",
+        depth=1,
+    )
+    lockfile.add_dependency(local)
+    child = LockedDependency(
+        repo_url="g/child",
+        host=host,
+        resolved_commit=_SHA,
+        depth=2,
+        resolved_by=local.get_unique_key(),
+    )
+    lockfile.add_dependency(child)
+    installed = local.to_dependency_ref().get_install_path(modules)
+    _write_manifest(installed, "parent", [f"ssh://git@{host}/g/child.git"])
+
+    index = project_declared_transports(tmp_path, modules, lockfile)
+
+    assert _apply(index, child).explicit_scheme == "ssh"

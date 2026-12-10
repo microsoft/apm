@@ -1133,6 +1133,18 @@ IMMUTABLE_REQUIREMENTS_CONFLICT_FROZEN = _entry(
     "regenerate apm.lock.yaml (--frozen never rewrites it)",
     before="align the requested refs in the root or parent manifests to the same commit",
 )
+VERSION_RANGES_CONFLICT = _entry(
+    "version-ranges-conflict",
+    "apm install",
+    "regenerate apm.lock.yaml",
+    before="change the version ranges in the root or parent manifests so one release satisfies all of them",
+)
+VERSION_RANGES_CONFLICT_FROZEN = _entry(
+    "version-ranges-conflict-frozen",
+    "apm install",
+    "regenerate apm.lock.yaml (--frozen never rewrites it)",
+    before="change the version ranges in the root or parent manifests so one release satisfies all of them",
+)
 FROZEN_LOCKFILE_STALE = _entry(
     "frozen-lockfile-stale",
     "apm install --no-frozen",

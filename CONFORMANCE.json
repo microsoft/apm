@@ -2280,21 +2280,34 @@
         "tests/spec_conformance/test_resolution_reqs.py::test_immutable_diamond_constraints_reach_install_consumer[False-True]",
         "tests/spec_conformance/test_resolution_reqs.py::test_immutable_diamond_constraints_reach_install_consumer[True-False]",
         "tests/spec_conformance/test_resolution_reqs.py::test_immutable_diamond_constraints_reach_install_consumer[True-True]",
-        "tests/spec_conformance/test_resolution_reqs.py::test_offline_preview_preserves_breadth_first_declaration_order"
+        "tests/spec_conformance/test_resolution_reqs.py::test_offline_preview_preserves_breadth_first_declaration_order",
+        "tests/spec_conformance/test_resolution_reqs.py::test_unmet_version_ranges_fail_closed_without_first_wins[False-^1.0.0-^1.2.0-True]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_unmet_version_ranges_fail_closed_without_first_wins[False-^1.0.0-^2.0.0-False]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_unmet_version_ranges_fail_closed_without_first_wins[False-v1.5.0-^2.0.0-False]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_unmet_version_ranges_fail_closed_without_first_wins[True-^1.0.0-^1.2.0-True]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_unmet_version_ranges_fail_closed_without_first_wins[True-^1.0.0-^2.0.0-False]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_unmet_version_ranges_fail_closed_without_first_wins[True-v1.5.0-^2.0.0-False]"
       ],
       "conformance_class": "consumer",
       "id": "req-rs-001",
       "keyword": "MUST",
+      "partial": "breadth-first traversal in declaration order and fail-closed conflicts are implemented; a package reached through several constraints takes the release of its shallowest, then lexically first, declaration, and the install fails closed when that release misses any declared range, even when another release would satisfy them all (no intersection-pick, clause 1); resolved_by is not recorded",
       "section": "7.2",
-      "status": "active",
-      "test_count": 6,
+      "status": "partial",
+      "test_count": 12,
       "tests": [
         "tests/spec_conformance/test_resolution_reqs.py::test_immutable_diamond_constraints_reach_install_consumer[False-False]",
         "tests/spec_conformance/test_resolution_reqs.py::test_immutable_diamond_constraints_reach_install_consumer[False-True]",
         "tests/spec_conformance/test_resolution_reqs.py::test_immutable_diamond_constraints_reach_install_consumer[True-False]",
         "tests/spec_conformance/test_resolution_reqs.py::test_immutable_diamond_constraints_reach_install_consumer[True-True]",
         "tests/spec_conformance/test_resolution_reqs.py::test_offline_preview_preserves_breadth_first_declaration_order",
-        "tests/spec_conformance/test_resolution_reqs.py::test_resolver_walks_dependency_graph_deterministically"
+        "tests/spec_conformance/test_resolution_reqs.py::test_resolver_walks_dependency_graph_deterministically",
+        "tests/spec_conformance/test_resolution_reqs.py::test_unmet_version_ranges_fail_closed_without_first_wins[False-^1.0.0-^1.2.0-True]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_unmet_version_ranges_fail_closed_without_first_wins[False-^1.0.0-^2.0.0-False]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_unmet_version_ranges_fail_closed_without_first_wins[False-v1.5.0-^2.0.0-False]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_unmet_version_ranges_fail_closed_without_first_wins[True-^1.0.0-^1.2.0-True]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_unmet_version_ranges_fail_closed_without_first_wins[True-^1.0.0-^2.0.0-False]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_unmet_version_ranges_fail_closed_without_first_wins[True-v1.5.0-^2.0.0-False]"
       ]
     },
     {
@@ -3515,8 +3528,8 @@
   "spec_version": "v0.1.1",
   "summary_by_class": {
     "consumer": {
-      "active": 110,
-      "partial": 2,
+      "active": 109,
+      "partial": 3,
       "skipped": 2,
       "text-only": 3,
       "unbound": 0,
