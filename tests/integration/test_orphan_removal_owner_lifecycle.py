@@ -240,6 +240,57 @@ def test_install_preview_keeps_files_a_retained_owner_still_claims(
     )
 
 
+def test_install_preview_keeps_files_a_remaining_dependency_co_claims(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Safety retention: an orphan's file a remaining dependency also claims survives."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "lifecycle", base_env=dict(os.environ))
+    environment = isolated.subprocess_env()
+    environment["APM_NO_CACHE"] = "1"
+    environment["COLUMNS"] = "500"
+    environment.pop("CLAUDE_CONFIG_DIR", None)
+    factory = LocalPackageFactory(isolated.package_root)
+    packages = {}
+    for name in ("first", "second"):
+        packages[name] = factory.create(name)
+        factory.add_skill(
+            packages[name], "shared", f"---\nname: shared\ndescription: {name}\n---\n# {name}\n"
+        )
+    root = isolated.work_root / "consumer"
+    root.mkdir(parents=True)
+    (root / "apm.yml").write_text("name: consumer\nversion: 1.0.0\n", encoding="utf-8")
+    project = _Project(ApmLifecycleRunner((str(apm_binary_path),)), environment, root, packages)
+    project.install(str(packages["first"].root), str(packages["second"].root))
+    # A lock in which both dependencies claim the same skill, as an earlier
+    # release could record it: the claim the orphan shares must keep the file.
+    lock_path = root / "apm.lock.yaml"
+    lock = load_yaml(lock_path)
+    entries = {entry["name"]: entry for entry in lock["dependencies"]}
+    owner = next(entry for entry in entries.values() if entry.get("deployed_files"))
+    orphan = next(name for name, entry in entries.items() if entry is not owner)
+    shared = set(owner["deployed_files"])
+    assert ".claude/skills/shared" in shared
+    entries[orphan]["deployed_files"] = sorted(shared)
+    entries[orphan]["deployed_file_hashes"] = dict(owner.get("deployed_file_hashes") or {})
+    dump_yaml(lock, lock_path)
+    before = (root / ".claude" / "skills" / "shared" / "SKILL.md").read_bytes()
+    project.undeclare(orphan)
+
+    preview = project.run("install", "--dry-run", "--verbose", *_INSTALL_FLAGS)
+    assert "Files that would be removed" not in preview.stdout
+    kept = {
+        line.removeprefix("Kept ").split(":", 1)[0]
+        for line in _lines(preview.stdout)
+        if line.startswith("Kept ") and line.endswith("still deployed by a remaining package.")
+    }
+    assert kept == shared
+
+    project.install()
+    assert orphan not in project.lock()
+    assert all((root / path).exists() for path in shared)
+    assert (root / ".claude" / "skills" / "shared" / "SKILL.md").read_bytes() == before
+
+
 def test_install_preview_names_an_edited_orphan_it_would_keep(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
