@@ -301,6 +301,30 @@ def is_implicit_local(dep_ref: Any, ctx: Any | None) -> bool:
         return False
 
 
+def receives_cli_skill_overlay(dep_ref: Any, ctx: Any | None) -> bool:
+    """Return True when the CLI ``--skill`` overlay applies to *dep_ref*.
+
+    The overlay narrows only the packages named on the command line (#5961):
+    their transitive dependencies keep the selection their parents declared,
+    and the implicit locals a partial install adds never take it (#4198).
+    """
+    if ctx is None or is_implicit_local(dep_ref, ctx):
+        return False
+    named = getattr(ctx, "only_packages", None)
+    if not named:
+        return True
+    keys = getattr(ctx, "cli_skill_overlay_keys", None)
+    if keys is None:
+        from apm_cli.install.package_selection import selected_dependency_keys
+
+        keys = frozenset(selected_dependency_keys(named, getattr(ctx, "all_apm_deps", ())))
+        ctx.cli_skill_overlay_keys = keys
+    try:
+        return dep_ref.get_unique_key() in keys
+    except (AttributeError, TypeError):
+        return False
+
+
 def effective_dependency_selection(
     dep_ref: Any | None,
     ctx: Any | None = None,
@@ -319,8 +343,8 @@ def effective_dependency_selection(
     """
     if dep_ref is None:
         return EffectiveDependencySelection(None, None)
-    if is_implicit_local(dep_ref, ctx):
-        ctx = None  # #4198: the CLI --skill overlay targets the named packages only
+    if not receives_cli_skill_overlay(dep_ref, ctx):
+        ctx = None  # the CLI --skill overlay targets the named packages only
     skill_subset = effective_deploy_skill_subset(
         skill_subset_from_cli=bool(getattr(ctx, "skill_subset_from_cli", False)),
         cli_subset=getattr(ctx, "skill_subset", None),
