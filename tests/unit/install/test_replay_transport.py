@@ -228,3 +228,39 @@ def test_an_installed_local_parent_declares_its_childs_transport(tmp_path: Path)
     index = project_declared_transports(tmp_path, modules, lockfile)
 
     assert _apply(index, child).explicit_scheme == "ssh"
+
+
+def test_recording_many_packages_selects_declarations_once(tmp_path: Path) -> None:
+    """N installed packages cost one declaration-selection pass, not one each (#5977)."""
+    host = "ssh.gitlab.test"
+    names = [f"p{index:02d}" for index in range(12)]
+    _write_manifest(tmp_path, "consumer", [f"ssh://git@{host}/g/{name}.git" for name in names])
+    modules = tmp_path / "apm_modules"
+    lockfile = LockFile()
+    rows = {}
+    for name in names:
+        rows[name] = LockedDependency(
+            repo_url=f"g/{name}", host=host, resolved_commit=_SHA, depth=1
+        )
+        lockfile.add_dependency(rows[name])
+        _write_manifest(
+            rows[name].to_dependency_ref().get_install_path(modules),
+            name,
+            [f"ssh://git@{host}/g/{name}-child.git"],
+        )
+    children = []
+    for name in names:
+        child = LockedDependency(
+            repo_url=f"g/{name}-child",
+            host=host,
+            resolved_commit=_SHA,
+            depth=2,
+            resolved_by=rows[name].get_unique_key(),
+        )
+        lockfile.add_dependency(child)
+        children.append(child)
+
+    index = project_declared_transports(tmp_path, modules, lockfile)
+
+    assert {_apply(index, row).explicit_scheme for row in [*rows.values(), *children]} == {"ssh"}
+    assert index.selection_passes == 1
