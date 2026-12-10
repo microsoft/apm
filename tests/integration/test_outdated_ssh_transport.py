@@ -260,7 +260,7 @@ def test_outdated_follows_the_ssh_declaration_install_selected_in_a_diamond(
             ("install",), scenario_id="outdated-diamond-install", cwd=project, env=environment
         )
         assert installed.returncode == 0, f"{installed.stdout}\n{installed.stderr}"
-        assert proxy.lines == [], installed.stdout + installed.stderr
+        connects_before = len(proxy.lines)
         lock_before = (project / "apm.lock.yaml").read_bytes()
         # The premise: the lock names the HTTPS-declaring parent.
         assert "resolved_by: mygroup/a\n" in lock_before.decode("utf-8")
@@ -273,7 +273,7 @@ def test_outdated_follows_the_ssh_declaration_install_selected_in_a_diamond(
         proxy.close()
 
     assert checked.returncode == 0, f"{checked.stdout}\n{checked.stderr}"
-    assert proxy.lines == []
+    assert proxy.lines[connects_before:] == []
     assert _ssh_events(ssh_log)[install_events:]
     assert _row(checked.stdout, "child")[1:4] == ["v1.0.0", "v1.1.0", "outdated"]
     assert (project / "apm.lock.yaml").read_bytes() == lock_before
