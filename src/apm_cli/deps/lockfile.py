@@ -25,9 +25,11 @@ from ..models.apm_package import DependencyReference
 from ..models.dependency.identity import (
     build_port_blind_dependency_key,
     canonical_dependency_key,
+    folds_repository_case,
     is_case_insensitive_package_identity,
     is_legacy_folded_pair,
     normalize_package_repo_url,
+    record_lock_case,
 )
 from ..models.dependency.manifest_host import dependency_host
 from ..models.dependency.object_fields import parse_alias_override
@@ -49,6 +51,7 @@ from ..models.dependency.subsets import (
     copy_subset_pairings,
 )
 from ..native_plugins import record as native_rec
+from ..utils.github_host import default_host
 from .carried_license import CarriedLicense, records_from_lock_data, records_to_lock_data
 from .lockfile_container import parse_lockfile_text, records_mcp_target_servers
 from .lockfile_container import validate_lockfile_container as _validate_lockfile_container
@@ -337,6 +340,9 @@ class LockedDependency:
 
     repo_url: str
     materialization_repo_url: str | None = None
+    # "insensitive" when this row's repository path folds on a host whose name
+    # alone does not fold it (a GITHUB_HOST-admitted GHES host, #5965).
+    repo_case: str | None = None
     host: str | None = None
     host_type: str | None = None
     port: int | None = None  # Non-standard SSH/HTTPS port (e.g. 7999 for Bitbucket DC)
@@ -453,11 +459,14 @@ class LockedDependency:
                 "Do not delete content at a rejected alias destination."
             ) from exc
         original_repo_url = self.repo_url
+        # The row's own record decides; reads never consult GITHUB_HOST (#5965).
+        recorded = self.repo_case == "insensitive"
         canonical_repo_url = normalize_package_repo_url(
             self.repo_url,
             host=self.host,
             source=self.source,
             registry_prefix=self.registry_prefix,
+            recorded_insensitive=recorded,
         )
         materialization_repo_url = self.materialization_repo_url or original_repo_url
         materialization_identity = normalize_package_repo_url(
@@ -465,28 +474,33 @@ class LockedDependency:
             host=self.host,
             source=self.source,
             registry_prefix=self.registry_prefix,
+            recorded_insensitive=recorded,
         )
         if materialization_identity != canonical_repo_url:
-            if is_legacy_folded_pair(
+            if recorded or not is_legacy_folded_pair(
                 original_repo_url,
                 materialization_repo_url,
                 host=self.host,
                 host_type=self.host_type,
             ):
-                # An earlier APM folded this path under GITHUB_HOST. The identity
-                # becomes the declared spelling it recorded; LockFile.from_yaml
-                # moves references to the old key, and the next write records it.
-                self.legacy_folded_repo_url = original_repo_url
-                self.repo_url = materialization_repo_url
-                self.materialization_repo_url = None
-                return
-            raise ValueError(
-                f"materialization_repo_url {materialization_repo_url!r} does not "
-                f"identify the same package as repo_url {self.repo_url!r}"
-            )
+                raise ValueError(
+                    f"materialization_repo_url {materialization_repo_url!r} does not "
+                    f"identify the same package as repo_url {self.repo_url!r}"
+                )
+            # A row an earlier APM folded under GITHUB_HOST, without the field.
+            recorded = True
+            canonical_repo_url = original_repo_url
         self.repo_url = canonical_repo_url
         self.materialization_repo_url = (
             materialization_repo_url if materialization_repo_url != canonical_repo_url else None
+        )
+        self.repo_case = (
+            "insensitive"
+            if recorded
+            and self.source not in ("local", "registry")
+            and not self.registry_prefix
+            and not folds_repository_case(self.host or default_host())
+            else None
         )
 
     @property
@@ -530,6 +544,8 @@ class LockedDependency:
         result: dict[str, Any] = {"repo_url": self.repo_url}
         if self.materialization_repo_url:
             result["materialization_repo_url"] = self.materialization_repo_url
+        if self.repo_case:
+            result["repo_case"] = self.repo_case
         if self.alias is not None:
             result["alias"] = self.alias
         if self.name is not None:
@@ -665,6 +681,7 @@ class LockedDependency:
         locked = cls(
             repo_url=data["repo_url"],
             materialization_repo_url=data.get("materialization_repo_url"),
+            repo_case=data.get("repo_case"),
             alias=data.get("alias"),
             host=dependency_host(data.get("host")),
             host_type=host_type,
@@ -859,8 +876,17 @@ class LockedDependency:
             is_local=dep_ref.is_local,
             is_marketplace=dep_ref.is_marketplace,
         )
+        folded_by_admission = (
+            canonical_repo_url != dep_ref.repo_url or dep_ref.has_case_insensitive_repo_identity
+        ) and not folds_repository_case(dep_ref.host or default_host())
         return cls(
             repo_url=canonical_repo_url,
+            repo_case="insensitive"
+            if folded_by_admission
+            and not dep_ref.is_local
+            and not dep_ref.artifactory_prefix
+            and dep_ref.source != "registry"
+            else None,
             alias=dep_ref.alias,
             materialization_repo_url=(
                 dep_ref.repo_url if dep_ref.repo_url != canonical_repo_url else None
@@ -1574,6 +1600,9 @@ class LockFile:
 
         dependencies = [LockedDependency.from_dict(row) for row in data.get("dependencies", [])]
         rekeyed = _rekey_legacy_folded_rows(dependencies)
+        for dep in dependencies:
+            if dep.source not in ("local", "registry") and not dep.registry_prefix:
+                record_lock_case(dep.host, dep.repo_url, dep.repo_case == "insensitive")
         project_per_row = DeploymentLedgerCodec.load_observes_per_row_projection(dependencies)
         for dep in dependencies:
             lock.add_dependency(dep, project_ledger=project_per_row)

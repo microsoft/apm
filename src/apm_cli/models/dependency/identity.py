@@ -78,6 +78,7 @@ def normalize_package_repo_url(
     registry_prefix: str | None = None,
     is_local: bool = False,
     is_marketplace: bool = False,
+    recorded_insensitive: bool | None = None,
 ) -> str:
     """Return the canonical repository path for package identity.
 
@@ -92,6 +93,8 @@ def normalize_package_repo_url(
         registry_prefix=registry_prefix,
         is_local=is_local,
         is_marketplace=is_marketplace,
+        repo_url=repo_url,
+        recorded_insensitive=recorded_insensitive,
     )
     if identity_case is PackageIdentityCase.SENSITIVE:
         return repo_url
@@ -105,15 +108,51 @@ def classify_package_identity_case(
     registry_prefix: str | None = None,
     is_local: bool = False,
     is_marketplace: bool = False,
+    repo_url: str | None = None,
+    recorded_insensitive: bool | None = None,
 ) -> PackageIdentityCase:
-    """Return the canonical case-normalization extent for a package identity."""
+    """Return the canonical case-normalization extent for a package identity.
+
+    The one owner of the case decision (#5965). A lock row passes its own
+    record (*recorded_insensitive*) and never consults the environment. A
+    declaration uses the case the lock recorded for its host and path; only
+    when the lock has none does the GITHUB_HOST admission (#3970) decide,
+    at write time, that a GitHub Enterprise Server path folds.
+    """
     if is_local or source == "local" or is_marketplace:
         return PackageIdentityCase.SENSITIVE
     if source == "registry" or registry_prefix:
         return PackageIdentityCase.ALL
-    if folds_repository_case(host or default_host()):
+    effective_host = host or default_host()
+    if folds_repository_case(effective_host):
+        return PackageIdentityCase.REPOSITORY
+    if recorded_insensitive is None and repo_url is not None:
+        recorded_insensitive = _RECORDED_CASE.get((effective_host.lower(), repo_url.lower()))
+        if recorded_insensitive is None:
+            recorded_insensitive = admits_github_class_host(effective_host)
+    if recorded_insensitive:
         return PackageIdentityCase.REPOSITORY
     return PackageIdentityCase.SENSITIVE
+
+
+# The case each lock row recorded for its host and folded path, from the lock
+# read this run. Declarations follow it, so the lock wins in every environment.
+_RECORDED_CASE: dict[tuple[str, str], bool] = {}
+
+
+def record_lock_case(host: str | None, repo_url: str, insensitive: bool) -> None:
+    """Remember the case a lock row recorded, for declarations to follow."""
+    _RECORDED_CASE[((host or default_host()).lower(), repo_url.lower())] = insensitive
+
+
+def admits_github_class_host(host: str | None) -> bool:
+    """The #3970 admission: a GitHub Enterprise Server host GITHUB_HOST names."""
+    from ...core.host_providers import classify_host_provider
+
+    try:
+        return classify_host_provider(host or default_host()).kind == "ghes"
+    except ValueError:
+        return False
 
 
 # Hosts whose repository paths are case-insensitive by their own name. A fixed
@@ -158,6 +197,7 @@ def is_case_insensitive_package_identity(
     registry_prefix: str | None = None,
     is_local: bool = False,
     is_marketplace: bool = False,
+    repo_url: str | None = None,
 ) -> bool:
     """Return whether repository casing is excluded from package identity."""
     return (
@@ -167,6 +207,7 @@ def is_case_insensitive_package_identity(
             registry_prefix=registry_prefix,
             is_local=is_local,
             is_marketplace=is_marketplace,
+            repo_url=repo_url,
         )
         is not PackageIdentityCase.SENSITIVE
     )
@@ -188,6 +229,7 @@ def case_insensitive_identity_prefix_segments(
         registry_prefix=registry_prefix,
         is_local=is_local,
         is_marketplace=is_marketplace,
+        repo_url=repo_url,
     )
     if identity_case is PackageIdentityCase.SENSITIVE:
         return 0

@@ -64,6 +64,8 @@ DEPENDENCY_FIELDS: Mapping[str, str] = MappingProxyType(
     {
         "repo_url": _A,
         "materialization_repo_url": _A,
+        # Repository case a GITHUB_HOST-admitted GHES row folds by (#5965 spike).
+        "repo_case": _A,
         "alias": _A,
         "host": _A,
         "host_type": _A,

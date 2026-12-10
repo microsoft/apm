@@ -185,6 +185,7 @@ class DependencyReference(ProviderCoordinateMixin):
             registry_prefix=self.artifactory_prefix,
             is_local=self.is_local,
             is_marketplace=self.is_marketplace,
+            repo_url=self.repo_url,
         )
 
     @property
