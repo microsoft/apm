@@ -365,7 +365,8 @@ def _range_parents(lifecycle_world, one: str, two: str) -> tuple[Scenario, dict[
     }
     kinds = {"g-one": ("skill",), "g-two": ("skill",), "g-tags": ("skill",)}
     requires = {"g-one": ("g-tags",), "g-two": ("g-tags",)}
-    return _scenario(lifecycle_world, specs, kinds=kinds, requires=requires), specs
+    packages = {**specs, "g-tags": f"lifecycle/g-tags#{one}"}
+    return _scenario(lifecycle_world, packages, kinds=kinds, requires=requires), specs
 
 
 def test_disjoint_version_ranges_fail_closed_naming_both_chains(
