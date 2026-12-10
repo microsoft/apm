@@ -271,7 +271,7 @@ class DeployableSourcePlan:
                 add_tree(bundle)
 
         if "skills" in target_primitives:
-            from apm_cli.integration.skill_integrator import native_skill_name
+            from apm_cli.integration.skill_bundle_routes import promoted_skill_name
             from apm_cli.models.apm_package import PackageType
 
             is_marketplace_plugin = (
@@ -282,7 +282,7 @@ class DeployableSourcePlan:
                 discovery_complete = False
             source_skill = source_root / "SKILL.md"
             has_root_skill = safe(source_skill) and source_skill.is_file()
-            if has_root_skill and native_skill_name(package_info.install_path.name) not in (
+            if has_root_skill and promoted_skill_name(package_info.install_path.name) not in (
                 shadowed_skills
             ):
                 skill_source_roots.add(".")
@@ -314,7 +314,8 @@ class DeployableSourcePlan:
                     for name in (
                         sorted(selected) if selected is not None else sorted(plugin_sources)
                     )
-                    if name in plugin_sources and name not in shadowed_skills
+                    if name in plugin_sources
+                    and promoted_skill_name(plugin_sources[name].name) not in shadowed_skills
                 ]
             else:
                 candidates = []
@@ -408,4 +409,6 @@ class DeployableSourcePlan:
 
 def _unshadowed(candidates: list[Path], shadowed: frozenset[str]) -> list[Path]:
     """*candidates* without the skills the project ships itself (#5962)."""
-    return [path for path in candidates if path.name not in shadowed]
+    from apm_cli.integration.skill_bundle_routes import promoted_skill_name
+
+    return [path for path in candidates if promoted_skill_name(path.name) not in shadowed]

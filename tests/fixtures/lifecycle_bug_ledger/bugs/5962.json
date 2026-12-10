@@ -1,7 +1,7 @@
 {
   "issue": 5962,
   "fixed_in": "Unreleased",
-  "summary": "A project skill that shadows a dependency skill of the same name was recorded under the dependency with the project's hash, so apm install --frozen on a clean checkout and an install from committed files on another machine failed, and the dependency's other files mixed into the project's skill. The dependency's shadowed skill is no longer deployed, claimed or replayed by audit, the project's entry records its own bytes, and a lock an earlier release wrote heals on the next install.",
+  "summary": "A project skill that shadows a dependency skill of the same name was recorded under the dependency with the project's hash, so apm install --frozen on a clean checkout and an install from committed files on another machine failed, and the dependency's other files mixed into the project's skill. The dependency's shadowed skill is no longer deployed, claimed or replayed by audit, the project's entry records its own bytes, and a lock an earlier release wrote heals on the next install. Follow-up: shadowing compares skill names as deployed (promoted_skill_name), so review_lint and review-lint collide, and a native plugin planned first no longer empties the shadow set.",
   "failure_modes": [
     "outcome",
     "ownership"
@@ -17,6 +17,8 @@
     "tests/lifecycle/scenarios/test_local_skill_shadow.py::test_a_root_skill_dependency_named_like_the_project_skill_is_shadowed",
     "tests/lifecycle/scenarios/test_local_skill_shadow.py::test_audit_agrees_with_install_and_still_checks_every_unshadowed_file",
     "tests/lifecycle/scenarios/test_local_skill_shadow.py::test_a_project_skill_dir_without_skill_md_shadows_nothing",
-    "tests/lifecycle/scenarios/test_local_skill_shadow.py::test_a_refused_project_skill_shadows_nothing_and_the_dependency_skill_is_audited"
+    "tests/lifecycle/scenarios/test_local_skill_shadow.py::test_a_refused_project_skill_shadows_nothing_and_the_dependency_skill_is_audited",
+    "tests/lifecycle/scenarios/test_local_skill_shadow.py::test_a_project_skill_shadows_a_dependency_skill_with_the_same_deployed_name",
+    "tests/lifecycle/scenarios/test_local_skill_shadow.py::test_a_native_plugin_dependency_first_does_not_disable_shadowing"
   ]
 }

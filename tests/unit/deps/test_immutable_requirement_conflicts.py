@@ -431,6 +431,43 @@ def test_a_range_rewritten_to_its_tag_during_download_is_still_checked(
     assert sorted(path.name for path in tmp_path.iterdir()) == ["apm.yml", "apm_modules"]
 
 
+@pytest.mark.parametrize("tag", ["v1.5.0", "1.5.0"], ids=["v-tag", "bare-tag"])
+def test_a_same_depth_winner_with_a_child_is_still_checked_after_its_rewrite(
+    tmp_path: Path, tag: str
+) -> None:
+    """A same-depth winner that declares a child opens another level (#5977 review).
+
+    Its download rewrites ``^1.0.0`` to the tag, and the next level's selection
+    then sorts the unresolved ``^2.0.0`` first. The tag the download selected
+    must still be checked against both ranges, naming both chains.
+    """
+    _project(tmp_path, "^1.0.0", "^2.0.0", transitive=True)
+    modules = tmp_path / "apm_modules" / "org"
+    _manifest(modules / "leaf", "leaf", [])
+    shared = modules / "shared"
+    for path in sorted(shared.rglob("*"), reverse=True):
+        path.unlink()
+    shared.rmdir()
+
+    def download(dep_ref, modules_dir, parent_chain=""):
+        if dep_ref.ref_kind == "semver":
+            # What install's resolve phase does once the range picks a tag.
+            dep_ref.reference = tag
+            _manifest(dep_ref.get_install_path(modules_dir), "shared", ["org/leaf"])
+        return dep_ref.get_install_path(modules_dir)
+
+    graph = APMDependencyResolver(
+        apm_modules_dir=tmp_path / "apm_modules", download_callback=download
+    ).resolve_dependencies(tmp_path)
+
+    assert not graph.is_valid()
+    (diagnostic,) = graph.resolution_errors
+    assert f"Selected {tag}, which does not satisfy ^2.0.0" in diagnostic
+    assert "consumer -> org/other@HEAD -> org/shared@^1.0.0" in diagnostic
+    assert "consumer -> org/parent@HEAD -> org/shared@^2.0.0" in diagnostic
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["apm.yml", "apm_modules"]
+
+
 def test_an_unpinned_winner_keeps_the_default_branch_policy(tmp_path: Path) -> None:
     """A ref-less declaration selects no release, so ranges below it are not checked."""
     _project(tmp_path, "^1.0.0", "^2.0.0")

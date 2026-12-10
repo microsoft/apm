@@ -395,6 +395,37 @@ def test_disjoint_version_ranges_fail_closed_naming_both_chains(
     scenario.finish()
 
 
+def test_disjoint_ranges_fail_when_the_selected_release_has_a_child(lifecycle_world) -> None:
+    """The selected release declares a child, so resolution walks another level
+    after its download rewrote the range to its tag; the conflict still fails
+    closed naming both chains (#5977 review)."""
+    factory = LocalGitRepositoryFactory(lifecycle_world.root / "repos", env=lifecycle_world.env)
+    packages = LocalPackageFactory(lifecycle_world.root / "tag-src")
+    leaf = factory.create("g-leaf", source_tree=skill_package(packages, "g-leaf"))
+    factory.commit(leaf, message="g-leaf")
+    serve_repository(lifecycle_world, "lifecycle/g-leaf", leaf.origin)
+    tree = skill_package(packages, "g-tags", dependencies=("lifecycle/g-leaf",))
+    repository = factory.create("g-tags", source_tree=tree)
+    factory.tag(repository, "v1.0.0", factory.commit(repository, message="g-tags v1"))
+    (repository.worktree / "skills" / "g-tags" / "SKILL.md").write_text(
+        "---\nname: g-tags\ndescription: Scenario skill g-tags v2.\n---\n\nUse g-tags v2.\n",
+        encoding="ascii",
+    )
+    factory.tag(repository, "v2.0.0", factory.commit(repository, message="g-tags v2"))
+    serve_repository(lifecycle_world, "lifecycle/g-tags", repository.origin)
+    scenario, _ = _range_parents(lifecycle_world, "^1.0.0", "^2.0.0")
+
+    step = scenario.run("install g-one g-two", exit=1)
+
+    assert_changes(step.changed, (), label="conflicting ranges, winner with a child")
+    assert "Cannot resolve lifecycle/g-tags: conflicting version ranges." in step.output
+    assert "lifecycle/g-tags@^1.0.0" in step.output, "I7: names the first chain"
+    assert "lifecycle/g-tags@^2.0.0" in step.output, "I7: names the second chain"
+    assert "which does not satisfy ^2.0.0" in step.output
+    scenario.assert_deployed()
+    scenario.finish()
+
+
 def test_compatible_version_ranges_still_resolve(lifecycle_world, tagged_repository) -> None:
     """Ranges the selected release satisfies together keep resolving (#5959 control)."""
     scenario, _ = _range_parents(lifecycle_world, "^1.0.0", "~1.0.0")
