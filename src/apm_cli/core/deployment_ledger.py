@@ -237,6 +237,7 @@ class DeploymentMaterializationSession:
         self._claims: dict[str, list[DeploymentRecord]] = {}
         # Receipts a proven owner rename carries, trusted for this run only.
         self._aliases: dict[str, tuple[DeploymentRecord, list[str]]] = {}
+        self._proven_renames = dict(getattr(lockfile, "proven_identity_renames", None) or {})
         if lockfile is not None:
             for record in DeploymentLedgerCodec.from_lockfile(lockfile).records.values():
                 self._claims.setdefault(
@@ -664,13 +665,16 @@ class DeploymentMaterializationSession:
         """Return the deployed entries this session wrote, sorted."""
         return sorted(set(self._written.values()))
 
-    def admit_proven_renames(self, renames: Mapping[str, str]) -> None:
+    def admit_proven_renames(self, renames: Mapping[str, str] | None = None) -> None:
         """Trust, for this run only, receipts an owner rename the caller proved carries.
 
         The install proves every renamed owner's receipts on the lock under its
         old keys (``reanchor_receipt_problems``) and carries them after the lock
         commits; until then each is read as renamed, never persisted so.
         """
+        if self.verify_only:
+            return  # a frozen replay verifies; it never borrows trust
+        renames = self._proven_renames if renames is None else renames
         new_owners = set(renames.values())
         for key, record in self._records.items():
             value = DeploymentLedgerCodec.legacy_value(record.locator)

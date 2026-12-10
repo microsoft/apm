@@ -122,8 +122,8 @@ class LegacyReceiptCarry:
     leaves every receipt as it was.
     """
 
-    def __init__(self, project_root: Path, scope: Any) -> None:
-        self.project_root, self.scope = project_root, scope
+    def __init__(self, project_root: Path, scope: Any, lockfile: Any = None) -> None:
+        self.project_root, self.scope, self.lockfile = project_root, scope, lockfile
         self.renames: dict[str, str] = {}
 
     def prove(self, legacy: LockFile, renames: dict[str, str]) -> None:
@@ -131,6 +131,12 @@ class LegacyReceiptCarry:
 
         if not reanchor_receipt_problems(self.project_root, self.scope, legacy, renames):
             self.renames.update(renames)
+            if self.lockfile is not None:
+                # Only #5965 folds may be trusted within this install's own run.
+                folded = self.lockfile.legacy_identity_renames
+                self.lockfile.proven_identity_renames.update(
+                    {old: new for old, new in renames.items() if old in folded}
+                )
 
     def carry_after_commit(self, apm_dir: Path) -> None:
         if not self.renames:

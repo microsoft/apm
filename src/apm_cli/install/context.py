@@ -312,8 +312,6 @@ class InstallContext:
     skill_subset: tuple[str, ...] | None = None  # --skill filter for SKILL_BUNDLE packages
     skill_subset_from_cli: bool = False  # True when user passed --skill (even --skill '*')
     early_lockfile: Any = None  # LockFile read before pipeline phases (avoids re-read)
-    # Old -> new owner keys whose receipts this install proved (#5418, #5965).
-    proven_receipt_renames: dict[str, str] = field(default_factory=dict)
     direct_mcp_deps: list[Any] | None = None  # Direct MCP deps from apm.yml for policy gate
     direct_lsp_deps: list[Any] | None = None  # Direct LSP deps from apm.yml for LSP integration
 

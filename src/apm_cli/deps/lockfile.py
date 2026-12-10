@@ -1083,6 +1083,8 @@ class LockFile:
     # Rows an earlier APM keyed by a GITHUB_HOST fold, re-keyed at load (#5965);
     # the next install writes them once in the fixed rule's spelling.
     _identity_renames: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
+    # The subset a writable install proved receipts for; in memory, never written.
+    proven_identity_renames: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
     _mcp_target_servers_present: bool = field(default=False, repr=False, compare=False)
     _lsp_target_servers_present: bool = field(default=False, repr=False, compare=False)
     _apm_version_null: bool = field(default=False, repr=False, compare=False)
