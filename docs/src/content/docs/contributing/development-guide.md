@@ -563,7 +563,7 @@ state only in `~/.apm/config.json` through `update_config`.
 When a flag graduates to the default, remove its gate and `FLAGS` entry in the
 same PR. Add one changelog fragment: `changelog.d/<pr>.changed.md`, or, if users
 must act because the previous default differed, only
-`changelog.d/<pr>.breaking-changes-and-upgrade-notes.md` with the migration.
+`changelog.d/<pr>.upgrade-notes.md` with the migration.
 
 ## Adding or changing a normative requirement (OpenAPM v0.1)
 
