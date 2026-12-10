@@ -26,6 +26,7 @@ from ..models.dependency.identity import (
     build_port_blind_dependency_key,
     canonical_dependency_key,
     is_case_insensitive_package_identity,
+    is_legacy_folded_pair,
     normalize_package_repo_url,
 )
 from ..models.dependency.manifest_host import dependency_host
@@ -466,6 +467,15 @@ class LockedDependency:
             registry_prefix=self.registry_prefix,
         )
         if materialization_identity != canonical_repo_url:
+            if is_legacy_folded_pair(
+                original_repo_url,
+                materialization_repo_url,
+                host=self.host,
+                host_type=self.host_type,
+            ):
+                # Trusted as recorded: the key an earlier APM wrote stays the key.
+                self.materialization_repo_url = materialization_repo_url
+                return
             raise ValueError(
                 f"materialization_repo_url {materialization_repo_url!r} does not "
                 f"identify the same package as repo_url {self.repo_url!r}"
@@ -1110,7 +1120,32 @@ class LockFile:
             if len(parts) == 3:
                 index = self.marketplace_index() if marketplace_index is None else marketplace_index
                 return index.get((parts[1], parts[2]))
-        return self.dependencies.get(key)
+        found = self.dependencies.get(key)
+        if found is None:
+            found = self._legacy_folded_row(key)
+        return found
+
+    def _legacy_folded_row(self, key: str) -> LockedDependency | None:
+        """The row an earlier APM folded under GITHUB_HOST, found by its recorded spelling.
+
+        Only an exact match on the declared spelling the row recorded answers;
+        two rows answering one key is ambiguous and fails closed (#5965).
+        """
+        matches = [
+            dep
+            for dep in self.dependencies.values()
+            if dep.materialization_repo_url
+            and is_legacy_folded_pair(
+                dep.repo_url, dep.materialization_repo_url, host=dep.host, host_type=dep.host_type
+            )
+            and replace(dep, repo_url=dep.materialization_repo_url).get_unique_key() == key
+        ]
+        if len(matches) > 1:
+            raise ValueError(
+                f"apm.lock.yaml has more than one entry for {key}. Restore a known-good "
+                "apm.lock.yaml from version control, then run 'apm install'."
+            )
+        return matches[0] if matches else None
 
     def marketplace_index(self) -> dict[tuple[str, str], LockedDependency | None]:
         """Index recorded discovery labels, with None for ambiguous associations.
