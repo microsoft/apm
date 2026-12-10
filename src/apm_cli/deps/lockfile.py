@@ -473,8 +473,12 @@ class LockedDependency:
                 host=self.host,
                 host_type=self.host_type,
             ):
-                # Trusted as recorded: the key an earlier APM wrote stays the key.
-                self.materialization_repo_url = materialization_repo_url
+                # An earlier APM folded this path under GITHUB_HOST. The identity
+                # becomes the declared spelling it recorded; LockFile.from_yaml
+                # moves references to the old key, and the next write records it.
+                self.legacy_folded_repo_url = original_repo_url
+                self.repo_url = materialization_repo_url
+                self.materialization_repo_url = None
                 return
             raise ValueError(
                 f"materialization_repo_url {materialization_repo_url!r} does not "
@@ -1025,6 +1029,48 @@ def local_staging_slug(path: str) -> str | None:
     return slug
 
 
+def _rekey_legacy_folded_rows(dependencies: list[LockedDependency]) -> dict[str, str]:
+    """Map each legacy folded row's old key to its key now, and move references (#5965)."""
+    rekeyed: dict[str, str] = {}
+    for dep in dependencies:
+        legacy = getattr(dep, "legacy_folded_repo_url", None)
+        if legacy is not None:
+            old = build_dependency_unique_key(
+                legacy,
+                host=dep.host,
+                port=dep.port,
+                source=dep.source,
+                local_path=dep.local_path,
+                is_virtual=dep.is_virtual,
+                virtual_path=dep.virtual_path,
+                registry_prefix=dep.registry_prefix,
+                declaring_parent=dep.declaring_parent,
+                anchored_local_path=dep.anchored_local_path,
+            )
+            rekeyed[old] = dep.get_unique_key()
+    if rekeyed:
+        for dep in dependencies:
+            dep.resolved_by = rekeyed.get(dep.resolved_by, dep.resolved_by)
+            dep.declaring_parent = rekeyed.get(dep.declaring_parent, dep.declaring_parent)
+    return rekeyed
+
+
+def _rekey_owners(rows: Any, rekeyed: dict[str, str]) -> Any:
+    """Move deployment owners recorded under a legacy folded key to its key now."""
+    if not rekeyed or not isinstance(rows, list):
+        return rows
+    moved = []
+    for row in rows:
+        if isinstance(row, dict):
+            row = dict(row)
+            if isinstance(row.get("owners"), list):
+                row["owners"] = [rekeyed.get(owner, owner) for owner in row["owners"]]
+            if row.get("active_owner") in rekeyed:
+                row["active_owner"] = rekeyed[row["active_owner"]]
+        moved.append(row)
+    return moved
+
+
 @dataclass
 class LockFile:
     """APM lock file for reproducible dependency resolution."""
@@ -1120,32 +1166,7 @@ class LockFile:
             if len(parts) == 3:
                 index = self.marketplace_index() if marketplace_index is None else marketplace_index
                 return index.get((parts[1], parts[2]))
-        found = self.dependencies.get(key)
-        if found is None:
-            found = self._legacy_folded_row(key)
-        return found
-
-    def _legacy_folded_row(self, key: str) -> LockedDependency | None:
-        """The row an earlier APM folded under GITHUB_HOST, found by its recorded spelling.
-
-        Only an exact match on the declared spelling the row recorded answers;
-        two rows answering one key is ambiguous and fails closed (#5965).
-        """
-        matches = [
-            dep
-            for dep in self.dependencies.values()
-            if dep.materialization_repo_url
-            and is_legacy_folded_pair(
-                dep.repo_url, dep.materialization_repo_url, host=dep.host, host_type=dep.host_type
-            )
-            and replace(dep, repo_url=dep.materialization_repo_url).get_unique_key() == key
-        ]
-        if len(matches) > 1:
-            raise ValueError(
-                f"apm.lock.yaml has more than one entry for {key}. Restore a known-good "
-                "apm.lock.yaml from version control, then run 'apm install'."
-            )
-        return matches[0] if matches else None
+        return self.dependencies.get(key)
 
     def marketplace_index(self) -> dict[tuple[str, str], LockedDependency | None]:
         """Index recorded discovery labels, with None for ambiguous associations.
@@ -1552,6 +1573,7 @@ class LockFile:
         from ..core.deployment_ledger import DeploymentLedgerCodec
 
         dependencies = [LockedDependency.from_dict(row) for row in data.get("dependencies", [])]
+        rekeyed = _rekey_legacy_folded_rows(dependencies)
         project_per_row = DeploymentLedgerCodec.load_observes_per_row_projection(dependencies)
         for dep in dependencies:
             lock.add_dependency(dep, project_ledger=project_per_row)
@@ -1597,7 +1619,7 @@ class LockFile:
         if lock.local_deployed_files:
             lock.dependencies[_SELF_KEY] = lock.project_self_entry()
         if "deployments" in data:
-            deployment_rows = data["deployments"]
+            deployment_rows = _rekey_owners(data["deployments"], rekeyed)
             lock.deployment_ledger = DeploymentLedgerCodec.from_rows(deployment_rows)
             lock._deployments_present = isinstance(deployment_rows, list) and (
                 not deployment_rows or bool(lock.deployment_ledger.records)
