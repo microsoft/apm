@@ -4,7 +4,7 @@ These tests run in the NORMAL test suite (no ``@pytest.mark.benchmark``).
 They compare execution time at two input sizes and assert the ratio stays
 below a threshold, catching O(n^2) regressions without full benchmarking.
 Guards whose timings are too small to survive shared-runner noise count
-the work done instead of timing it (#4753, #4857).
+the work done instead of timing it (#4753, #4857, manifest union).
 
 Threshold rationale
 -------------------
@@ -423,38 +423,102 @@ class TestSemanticEquivalenceScaling:
 # ---------------------------------------------------------------------------
 
 
-def _reconcile_manifest_size(n: int) -> None:
+_PATH_TESTS = [0]
+
+
+class _CountedPath(str):
+    """A deployed path that counts every equality test made on it.
+
+    Set and dict lookups find these paths by identity, so a linear reconcile
+    tests none; a list scan per path tests every element and is counted.
+    """
+
+    __slots__ = ()
+
+    def __eq__(self, other: object) -> bool:
+        _PATH_TESTS[0] += 1
+        return str.__eq__(self, other)
+
+    def __ne__(self, other: object) -> bool:
+        _PATH_TESTS[0] += 1
+        return str.__ne__(self, other)
+
+    __hash__ = str.__hash__
+
+
+def _counting_lines(source_root: str, lines: list[int]):
+    def _local(frame, event, _arg):
+        if event == "line":
+            lines[0] += 1
+        return _local
+
+    def _global(frame, _event, _arg):
+        return _local if frame.f_code.co_filename.startswith(source_root) else None
+
+    return _global
+
+
+def _reconcile_operation_counts(reconcile) -> dict[int, int]:
+    """Count the work *reconcile* does at 50 and 500 paths, checking its output.
+
+    Work is every line apm_cli executes plus every equality test on a path, so
+    a Python loop and a C-level list scan both show up. The count does not
+    depend on the runner's speed, unlike the wall-clock ratio this replaced,
+    whose 6 ms small side let shared-runner noise cross the limit (run 48560061631).
+    """
+    import apm_cli
+
+    source_root = str(Path(apm_cli.__file__).parent)
+
+    def _count(n: int) -> int:
+        current = [_CountedPath(f"custom/current-{i}.json") for i in range(n // 2)]
+        prior = [*current, *(_CountedPath(f"custom/prior-{i}.json") for i in range(n // 2))]
+        hashes = {path: f"sha256:{'ab' * 32}" for path in prior}
+        lines = [0]
+        _PATH_TESTS[0] = 0
+        previous = sys.gettrace()
+        with patch("apm_cli.integration.targets.KNOWN_TARGETS", {}):
+            sys.settrace(_counting_lines(source_root, lines))
+            try:
+                files, _hashes = reconcile(
+                    current, {path: hashes[path] for path in current}, prior, hashes
+                )
+            finally:
+                sys.settrace(previous)
+        assert sorted(files) == sorted(prior)
+        return lines[0] + _PATH_TESTS[0]
+
+    # The first call also runs one-time imports and caches; keep them out of the count.
+    _count(50)
+    counts = {n: _count(n) for n in (50, 500)}
+    assert counts[50] > 0
+    return counts
+
+
+def _reconcile(current, current_hashes, prior, prior_hashes):
     from apm_cli.install.manifest_reconcile import union_preserving
 
-    current = [f"custom/current-{i}.json" for i in range(n // 2)]
-    prior = [*current, *(f"custom/prior-{i}.json" for i in range(n // 2))]
-    hashes = {path: f"sha256:{'ab' * 32}" for path in prior}
-    with patch("apm_cli.integration.targets.KNOWN_TARGETS", {}):
-        union_preserving(
-            current,
-            {path: hashes[path] for path in current},
-            prior,
-            hashes,
-            targets=[],
-        )
+    return union_preserving(current, current_hashes, prior, prior_hashes, targets=[])
+
+
+def _seeded_quadratic_reconcile(current, current_hashes, prior, prior_hashes):
+    """The owner's union, then the preserved paths rechecked by a list scan each."""
+    files, hashes = _reconcile(current, current_hashes, prior, prior_hashes)
+    return [path for path in files if path in prior], hashes
 
 
 class TestDeploymentManifestReconcileScaling:
-    """Manifest union must stay linear in the number of deployed paths."""
+    """Manifest union must stay linear in deployed paths, counted rather than timed."""
 
-    def test_scaling_ratio(self):
-        t_small = _median_time(lambda: _reconcile_manifest_size(1000), repeats=3)
-        t_large = _median_time(lambda: _reconcile_manifest_size(10000), repeats=3)
-
-        if t_small < 1e-7:
-            pytest.skip("below measurement threshold -- too fast to measure reliably")
-
-        ratio = t_large / t_small
-        assert ratio < 25, (
-            f"Scaling ratio {ratio:.1f}x for 10x input suggests "
-            f"O(n^2) regression (t_small={t_small:.6f}s, "
-            f"t_large={t_large:.6f}s)"
+    def test_operation_count_grows_linearly(self):
+        counts = _reconcile_operation_counts(_reconcile)
+        assert _grows_linearly(counts), (
+            f"union_preserving did {counts[500]} operations for 500 paths and "
+            f"{counts[50]} for 50, an O(n^2) regression"
         )
+        # Negative control: the same union with a list scan per path fails the guard.
+        seeded = _reconcile_operation_counts(_seeded_quadratic_reconcile)
+        assert not _grows_linearly(seeded), seeded
 
 
 # ---------------------------------------------------------------------------
