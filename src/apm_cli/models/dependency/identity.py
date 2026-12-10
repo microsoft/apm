@@ -124,9 +124,10 @@ FOLDED_HOST_SUFFIXES = (".ghe.com",)
 
 
 def folds_repository_case(host: str | None) -> bool:
-    """Whether *host* compares repository paths case-insensitively (fixed rule)."""
-    name = (host or "").lower()
-    return name in FOLDED_HOSTS or name.endswith(FOLDED_HOST_SUFFIXES)
+    """C1 variant: writers keep folding a GHES host named by GITHUB_HOST."""
+    from ...utils.github_host import is_github_hostname
+
+    return is_github_hostname(host)
 
 
 def is_legacy_folded_pair(
