@@ -1,0 +1,20 @@
+{
+  "issue": 5959,
+  "fixed_in": "Unreleased",
+  "summary": "Two packages requiring one dependency through disjoint semver ranges (^1.0.0 beside ^2.0.0) installed with exit 0 and the first declaration's release, in normal and --frozen installs; install now fails closed naming every requiring chain when the selected release misses a declared range (req-rs-001 clause 2), without picking a release that satisfies all ranges.",
+  "failure_modes": [
+    "reference",
+    "outcome"
+  ],
+  "properties": [
+    "reference.depth_reuses_canonical_shallowest_node_identity",
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_graph_version.py::test_disjoint_version_ranges_fail_closed_naming_both_chains",
+    "tests/lifecycle/scenarios/test_graph_version.py::test_compatible_version_ranges_still_resolve",
+    "tests/lifecycle/scenarios/test_graph_version.py::test_frozen_install_refuses_a_lock_that_misses_a_declared_range",
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_range_rewritten_to_its_tag_during_download_is_still_checked",
+    "tests/unit/deps/test_immutable_requirement_conflicts.py::test_a_selected_release_must_satisfy_every_declared_range"
+  ]
+}
