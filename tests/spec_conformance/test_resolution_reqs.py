@@ -78,6 +78,9 @@ from tests.unit.adopt.test_native_skill_collision import (
     test_native_skill_preserves_unowned_directory as _native_skill_collision_contract,
 )
 from tests.unit.deps.test_immutable_requirement_conflicts import (
+    test_a_selected_release_must_satisfy_every_declared_range as _run_range_contract,
+)
+from tests.unit.deps.test_immutable_requirement_conflicts import (
     test_conflicting_commit_requirements_fail_with_both_chains as _run_immutable_chain_contract,
 )
 from tests.unit.install.test_dry_run_graph import _preview
@@ -125,6 +128,20 @@ def test_immutable_diamond_constraints_reach_install_consumer(
 ) -> None:
     """Fail empty immutable intersections and accept proven equivalent refs."""
     _run_immutable_install_contract(tmp_path, monkeypatch, frozen, True, compatible, True, False)
+
+
+@pytest.mark.req("req-rs-001")
+@pytest.mark.parametrize(
+    ("first", "second", "valid"),
+    [("^1.0.0", "^2.0.0", False), ("v1.5.0", "^2.0.0", False), ("^1.0.0", "^1.2.0", True)],
+)
+@pytest.mark.parametrize("frozen", [False, True])
+def test_unmet_version_ranges_fail_closed_without_first_wins(
+    tmp_path: Path, first: str, second: str, valid: bool, frozen: bool
+) -> None:
+    """Clause 2: a release missing a declared range fails closed naming both chains."""
+    _run_range_contract(tmp_path, first, second, valid, frozen)
+    assert not (tmp_path / "apm.lock.yaml").exists(), "no lock is written on a conflict"
 
 
 @pytest.mark.req("req-rs-010")

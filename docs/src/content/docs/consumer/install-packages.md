@@ -58,6 +58,11 @@ repository's tags (`v1.2.3`, `review-skills-v1.2.3` or
 `review-skills--v1.2.3`) and locks the highest match. Clones replay that tag;
 [`apm update`](../update-and-refresh/) or an edit to the range moves it.
 
+When two packages require the same dependency, APM keeps the release the
+shallowest declaration selects. If that release misses another declared range
+(`^1.0.0` beside `^2.0.0`), `apm install` and `apm install --frozen` fail and
+name both requiring chains. Align the ranges, then run `apm install`.
+
 ## Install one skill from a collection
 
 When a repository ships many skills under `skills/<name>/`, take the ones you

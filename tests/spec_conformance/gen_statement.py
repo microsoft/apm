@@ -70,6 +70,13 @@ STAGED_REPLACEMENT_RECOVERY = (
 # Requirements APM implements only in part. An otherwise active requirement
 # is reported `partial` with this scope statement.
 PARTIAL_CONFORMANCE = {
+    "req-rs-001": (
+        "breadth-first traversal in declaration order and fail-closed conflicts are implemented; "
+        "a package reached through several constraints takes the release of its shallowest, "
+        "then lexically first, declaration, and the install fails closed when that release "
+        "misses any declared range, even when another release would satisfy them all "
+        "(no intersection-pick, clause 1); resolved_by is not recorded"
+    ),
     "req-lk-018": (
         "default frozen in CI when a lockfile exists; without a lockfile, resolve normally"
     ),
