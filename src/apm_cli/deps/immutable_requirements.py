@@ -157,27 +157,21 @@ class ImmutableRequirements:
                 self._require_satisfied(key, *selected, from_lock=False)
 
     def _selected_release(self, dep: DependencyReference) -> tuple[SemVer, str] | None:
+        reference = dep.reference
+        if not reference:
+            # No ref: the default branch, which names no release.
+            return None
+        exact = parse_semver(reference)
+        if exact is not None:
+            # An exact version, or a range a download rewrote to a bare tag.
+            return exact, reference
         if dep.ref_kind == "semver":
             # Not re-resolved this run: the lock replays the release it recorded.
             locked = self._lockfile.get_dependency(dep.get_unique_key()) if self._lockfile else None
-            if locked is None or locked.constraint != dep.reference:
+            if locked is None or locked.constraint != reference:
                 return None
             return _locked_release(locked)
-        from apm_cli.deps.git_semver_resolver import (
-            DEFAULT_TAG_PATTERNS,
-            FALLBACK_BARE_PATTERN,
-            iter_semver_tags,
-        )
-        from apm_cli.install.helpers.ref_reuse import git_semver_package_name
-        from apm_cli.marketplace.ref_resolver import RemoteRef as TagRef
-
-        tag = dep.reference.removeprefix("refs/tags/")
-        matches = iter_semver_tags(
-            [TagRef(name=f"refs/tags/{tag}", sha="")],
-            package_name=git_semver_package_name(dep),
-            patterns=(*DEFAULT_TAG_PATTERNS, FALLBACK_BARE_PATTERN),
-        )
-        return (matches[0][0], tag) if matches else None
+        return _tag_release(reference, dep)
 
     def _check_locked_range(self, key: str) -> None:
         locked = self._lockfile.get_dependency(key) if self._lockfile else None
@@ -334,7 +328,32 @@ class ImmutableRequirements:
         return commit.lower()
 
 
+def _tag_release(tag: str, dep: DependencyReference) -> tuple[SemVer, str] | None:
+    """The release a literal tag names, read with the resolver's tag patterns."""
+    from apm_cli.deps.git_semver_resolver import (
+        DEFAULT_TAG_PATTERNS,
+        FALLBACK_BARE_PATTERN,
+        iter_semver_tags,
+    )
+    from apm_cli.install.helpers.ref_reuse import git_semver_package_name
+    from apm_cli.marketplace.ref_resolver import RemoteRef as TagRef
+
+    tag = tag.removeprefix("refs/tags/")
+    matches = iter_semver_tags(
+        [TagRef(name=f"refs/tags/{tag}", sha="")],
+        package_name=git_semver_package_name(dep),
+        patterns=(*DEFAULT_TAG_PATTERNS, FALLBACK_BARE_PATTERN),
+    )
+    return (matches[0][0], tag) if matches else None
+
+
 def _locked_release(locked) -> tuple[SemVer, str] | None:
-    """The release a lock row recorded for a range, when it recorded one."""
-    version = parse_semver(locked.version or "") if locked.resolved_tag else None
-    return None if version is None else (version, locked.resolved_tag)
+    """The release a lock row recorded: its resolved tag, or a literal tag it resolved."""
+    if locked.resolved_tag:
+        version = parse_semver(locked.version or "")
+        if version is not None:
+            return version, locked.resolved_tag
+    if locked.resolved_ref and not is_full_revision_pin(locked.resolved_ref):
+        # Lock rows written from a literal tag record it in resolved_ref only.
+        return _tag_release(locked.resolved_ref, locked.to_dependency_ref())
+    return None
