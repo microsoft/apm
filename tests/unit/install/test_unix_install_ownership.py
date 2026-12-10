@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -1374,6 +1375,61 @@ def test_writable_custom_install(installation: tuple[Path, dict[str, str]]) -> N
     assert f"export PATH='{target}':\"$PATH\"" in result.stdout
     assert list((root / "home").iterdir()) == []
     assert not (root / "sudo.log").exists()
+
+
+@pytest.mark.parametrize(
+    "umask", [0o000, 0o022, 0o077], ids=["umask-000", "umask-022", "umask-077"]
+)
+@pytest.mark.parametrize("upgrade", [False, True], ids=["fresh", "upgrade"])
+def test_installed_bundle_is_searchable_by_every_user(
+    installation: tuple[Path, dict[str, str]], umask: int, upgrade: bool
+) -> None:
+    """#5966: the 0700 mktemp stage lands as a 0755 bundle with no group/other-writable entry."""
+    root, env = installation
+    shared = root / "download/apm-fixture/shared"
+    shared.mkdir()
+    (shared / "data").write_text("x\n", encoding="ascii")
+    (shared / "data").chmod(0o666)
+    shared.chmod(0o777)
+    if upgrade:
+        bindir, lib = _prior(root)
+        overrides = {"PATH": f"{bindir}:{env['PATH']}"}
+    else:
+        lib = root / "custom/lib/apm"
+        overrides = {"APM_INSTALL_DIR": str(root / "custom/bin")}
+    previous = os.umask(umask)
+    try:
+        result = _run(installation, **overrides)
+    finally:
+        os.umask(previous)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (lib / "VERSION").read_text(encoding="ascii") == "new\n"
+    assert stat.S_IMODE(lib.stat().st_mode) == 0o755
+    group_or_other_writable = [
+        path.relative_to(lib).as_posix()
+        for path in (lib, *lib.rglob("*"))
+        if not path.is_symlink() and path.lstat().st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+    ]
+    assert group_or_other_writable == []
+
+
+@pytest.mark.parametrize("failing_arg", ["755", "-R"], ids=["stage-mode", "contents-go-w"])
+def test_bundle_permission_failure_keeps_prior_bundle(
+    installation: tuple[Path, dict[str, str]], failing_arg: str
+) -> None:
+    """#5966: a failed bundle chmod stops before the swap and removes the stage."""
+    root, env = installation
+    bindir, lib = _prior(root)
+    _replace_tool(
+        root,
+        "chmod",
+        f'#!/bin/sh\n[ "$1" = "{failing_arg}" ] && exit 73\nexec __REAL__ "$@"\n',
+    )
+    result = _run(installation, PATH=f"{bindir}:{env['PATH']}")
+    assert result.returncode == 1
+    assert "Could not set permissions on the staged APM bundle" in result.stdout + result.stderr
+    assert (lib / "VERSION").read_text(encoding="ascii") == "old\n"
+    assert not list(lib.parent.glob(".apm-stage.*"))
 
 
 @pytest.mark.parametrize(

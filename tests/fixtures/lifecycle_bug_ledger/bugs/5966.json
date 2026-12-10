@@ -1,0 +1,17 @@
+{
+  "issue": 5966,
+  "fixed_in": "Unreleased",
+  "summary": "install.sh staged the bundle with mktemp -d, which always creates a 0700 directory, and moved it into place unchanged, so a root install with --prefix left lib/apm unreadable and apm unusable for every other user. The stage is now set to 0755 with no group- or other-writable entry before it is moved into place, and a failed chmod stops before the swap.",
+  "failure_modes": [
+    "outcome",
+    "transaction"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/unit/install/test_unix_install_ownership.py::test_installed_bundle_is_searchable_by_every_user",
+    "tests/unit/install/test_unix_install_ownership.py::test_bundle_permission_failure_keeps_prior_bundle"
+  ]
+}
