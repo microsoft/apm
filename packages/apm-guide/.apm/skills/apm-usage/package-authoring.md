@@ -268,7 +268,9 @@ APM automatically normalises event names per target (e.g. `postToolUse`
 becomes `PostToolUse` in Claude; see the alias table below) and rewrites path variables
 (`${PLUGIN_ROOT}`, `${CURSOR_PLUGIN_ROOT}`, `${CLAUDE_PLUGIN_ROOT}`) to
 the correct target-specific form. Kiro materializes one JSON document per
-hook action under `.kiro/hooks/`.
+hook action under `.kiro/hooks/`, named `<package> <name>` when the handler
+sets `name` (for example `{ "type": "command", "name": "format check", ... }`),
+otherwise `<package> <Event> <n>`.
 
 For Claude and Codex, APM wraps flat command entries in hook groups with a
 nested `hooks` array: `{ "matcher", "hooks": [...] }` in
