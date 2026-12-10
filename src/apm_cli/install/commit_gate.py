@@ -101,12 +101,17 @@ def mcp_gate_apm_deps(
     Each install path passes the set its package policy gate judges: the
     *resolved* set when the install pipeline resolved one, the *lock* rows a
     fast install deploys, else the dependencies *manifest* declares
-    (production and dev). Without a manifest nothing is declared. With both
-    *resolved* and *manifest*, the declared dependencies the resolution left
-    out are added: a named install resolves only the named subtree, yet the
-    project still declares the rest.
+    (production and dev, through its ``replace:`` rules). Without a manifest
+    nothing is declared. With both *resolved* and *manifest*, the declared
+    dependencies the resolution left out are added: a named install resolves
+    only the named subtree, yet the project still declares the rest.
     """
-    declared = list(manifest.get_all_apm_dependencies()) if manifest is not None else []
+    declared: list[Any] = []
+    if manifest is not None:
+        from apm_cli.models.dependency.replacement import project_manifest_dependencies
+
+        # The sources ``replace:`` selects, as the package gate and audit judge them.
+        declared = project_manifest_dependencies(manifest)
     if resolved is None:
         if lock is not None:
             return [dep.to_dependency_ref() for key, dep in lock.dependencies.items() if key != "."]

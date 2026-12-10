@@ -46,7 +46,9 @@ def test_require_judges_the_resolved_set_plus_every_declared_dependency(
 ) -> None:
     """A named install resolves only its subtree; the declared rest still counts, once."""
     manifest = SimpleNamespace(
-        get_all_apm_dependencies=lambda: [DependencyReference.parse(d) for d in declared]
+        get_apm_dependencies=lambda: [DependencyReference.parse(d) for d in declared],
+        get_dev_apm_dependencies=list,
+        replace_rules=None,
     )
     judged = mcp_gate_apm_deps(
         resolved=[DependencyReference.parse("acme/named")], manifest=manifest
@@ -409,7 +411,9 @@ def prepared(monkeypatch: pytest.MonkeyPatch) -> Mock:
 def _mcp_package(*servers: object, declared: tuple[str, ...] = ()) -> Mock:
     package = Mock()
     package.get_all_mcp_dependencies.return_value = servers
-    package.get_all_apm_dependencies.return_value = [DependencyReference.parse(d) for d in declared]
+    package.get_apm_dependencies.return_value = [DependencyReference.parse(d) for d in declared]
+    package.get_dev_apm_dependencies.return_value = []
+    package.replace_rules = None
     return package
 
 

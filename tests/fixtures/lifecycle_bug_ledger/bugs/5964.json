@@ -1,7 +1,7 @@
 {
   "issue": 5964,
   "fixed_in": "Unreleased",
-  "summary": "An install whose resolved set held any MCP server, under an org policy with dependencies.require, failed with 'required by org policy but not declared' although apm.yml declared the required package, because the MCP policy gate judged require against an empty dependency list; install --mcp and --dry-run showed the same false refusal. Every MCP gate path now passes the APM dependencies its package gate judges (resolved, locked or declared), and a required package that apm.yml really omits still blocks under block and warns once under warn. A named install (apm install <pkg>) was also refused because its package gate judged require against the named subtree alone; both pipeline gates now judge the resolved set plus every dependency apm.yml declares, and an undeclared required package still blocks a named install. The MCP gates judge only require against that set; allow, deny and pin stay with the package gate, and a named install names a declared required package nothing has installed yet.",
+  "summary": "An install whose resolved set held any MCP server, under an org policy with dependencies.require, failed with 'required by org policy but not declared' although apm.yml declared the required package, because the MCP policy gate judged require against an empty dependency list; install --mcp and --dry-run showed the same false refusal. Every MCP gate path now passes the APM dependencies its package gate judges (resolved, locked or declared), and a required package that apm.yml really omits still blocks under block and warns once under warn. A named install (apm install <pkg>) was also refused because its package gate judged require against the named subtree alone; both pipeline gates now judge the resolved set plus every dependency apm.yml declares, and an undeclared required package still blocks a named install. The MCP gates judge only require against that set; allow, deny and pin stay with the package gate, and a named install names a declared required package nothing has installed yet. The declared set follows apm.yml replace: rules, and no MCP gate judges pinned constraints on transitive dependencies.",
   "failure_modes": [
     "outcome"
   ],
@@ -16,6 +16,8 @@
     "tests/lifecycle/scenarios/test_policy_promises.py::test_a_named_install_keeps_a_declared_required_package_satisfied",
     "tests/lifecycle/scenarios/test_policy_promises.py::test_a_named_install_still_reports_an_undeclared_required_package",
     "tests/lifecycle/scenarios/test_policy_promises.py::test_a_named_install_names_a_declared_required_package_not_yet_installed",
-    "tests/lifecycle/scenarios/test_policy_promises.py::test_install_mcp_leaves_package_deny_to_the_package_gate"
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_install_mcp_leaves_package_deny_to_the_package_gate",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_install_mcp_judges_require_against_the_replace_selected_source",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_mcp_gates_leave_pinned_constraints_to_the_package_gate"
   ]
 }

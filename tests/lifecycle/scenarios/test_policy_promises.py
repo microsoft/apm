@@ -1250,3 +1250,67 @@ def test_install_mcp_leaves_package_deny_to_the_package_gate(lifecycle_world) ->
     assert plain.returncode == 1, plain_text
     assert "p-skill -- denied by pattern: **/p-skill" in plain_text, plain_text
     assert _project_files(lifecycle_world) == before, plain_text
+
+
+_REPLACE_SCHEMA = (
+    "https://microsoft.github.io/apm/specs/schemas/manifest-source-replacements-v1.schema.json"
+)
+
+
+def test_install_mcp_judges_require_against_the_replace_selected_source(lifecycle_world) -> None:
+    """A required package apm.yml reaches through ``replace:`` satisfies require at the
+    MCP gate of ``install --mcp``, as it does at the package gate of a plain install."""
+    _gate_off(lifecycle_world)
+    manifest = lifecycle_world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["$schema"] = _REPLACE_SCHEMA
+    data.setdefault("dependencies", {})["apm"] = ["lifecycle/p-lsp#v1.0.0"]
+    data["replace"] = [
+        {
+            "for": {"git": "https://github.com/lifecycle/p-lsp.git"},
+            "with": {"git": "https://github.com/lifecycle/p-skill.git", "ref": "v1.0.0"},
+        }
+    ]
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    _require_policy(lifecycle_world, "replace")
+    control = driver.run(lifecycle_world, ["install"])
+    assert control.returncode == 0, _text(control)
+    assert _UNDECLARED not in _text(control), _text(control)
+    result = driver.run(lifecycle_world, list(_INLINE))
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert _UNDECLARED not in text, text
+    assert _configured(lifecycle_world, "p-inline"), text
+
+
+def test_mcp_gates_leave_pinned_constraints_to_the_package_gate(lifecycle_world) -> None:
+    """With require_pinned_constraint, a root whose own dependency tracks a branch
+    passes the package gate; no MCP gate (pipeline, fast path, ``install --mcp``)
+    judges that transitive as if it were direct."""
+    _gate_off(lifecycle_world)
+    factory = LocalPackageFactory(lifecycle_world.root / "r5964-pin")
+    root = factory.create(
+        "t-pinned-root",
+        version="1.0.0",
+        dependencies=["lifecycle/p-skill#main"],
+        mcp_dependencies=[REGISTRY_SERVER],
+    )
+    _skill(factory, root, "t-pinned-root")
+    _serve_policy(
+        lifecycle_world,
+        "policy-5964-pinned",
+        {
+            "name": "p5964",
+            "version": "1.0",
+            "enforcement": "block",
+            "dependencies": {"require_pinned_constraint": True},
+        },
+    )
+    for argv in (["install", str(root.root)], ["install"], list(_INLINE)):
+        result = driver.run(lifecycle_world, argv)
+        text = _text(result)
+        assert result.returncode == 0, text
+        assert "Policy violation" not in text, text
+    assert _configured(lifecycle_world, "p-registry"), text
+    assert _configured(lifecycle_world, "p-inline"), text
+    assert any(lifecycle_world.project.rglob("skills/p-skill/SKILL.md")), text
