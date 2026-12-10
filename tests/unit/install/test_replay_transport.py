@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
-from apm_cli.deps.lockfile import LockedDependency
-from apm_cli.install.replay_transport import DeclaredTransportIndex
+from apm_cli.deps.lockfile import LockedDependency, LockFile
+from apm_cli.install.replay_transport import DeclaredTransportIndex, project_declared_transports
 from apm_cli.models.dependency.reference import DependencyReference
+from apm_cli.utils.yaml_io import dump_yaml
 
 pytestmark = pytest.mark.unit
 
@@ -90,3 +92,63 @@ def test_replacement_rows_keep_their_projected_source() -> None:
     dep_ref = DependencyReference.parse("acme/pkg")
 
     assert index.apply(lock_dep, dep_ref) is dep_ref
+
+
+def test_project_transports_follow_root_and_installed_package_declarations(
+    tmp_path: Path,
+) -> None:
+    """``apm outdated`` reads the transports install and audit replay use (#5954)."""
+    host = "ssh.gitlab.test"
+    dump_yaml(
+        {
+            "name": "consumer",
+            "version": "1.0.0",
+            "dependencies": {
+                "apm": [
+                    f"git@{host}:g/parent.git",
+                    f"git@{host}:g/absent.git",
+                    f"https://{host}/g/web.git",
+                    "acme/short",
+                ]
+            },
+        },
+        tmp_path / "apm.yml",
+    )
+    modules = tmp_path / "apm_modules"
+    lockfile = LockFile()
+    rows = {}
+    for repo_url, row_host, depth in [
+        ("g/parent", host, 1),
+        ("g/absent", host, 1),
+        ("g/web", host, 1),
+        ("acme/short", "github.com", 1),
+        ("g/child", host, 2),
+        ("g/orphan", host, 2),
+    ]:
+        rows[repo_url] = LockedDependency(
+            repo_url=repo_url, host=row_host, resolved_commit=_SHA, depth=depth
+        )
+        lockfile.add_dependency(rows[repo_url])
+    for parent, child in [("g/parent", "g/child"), ("g/absent", "g/orphan")]:
+        manifest = rows[parent].to_dependency_ref().get_install_path(modules) / "apm.yml"
+        if parent == "g/parent":
+            manifest.parent.mkdir(parents=True)
+            dump_yaml(
+                {
+                    "name": "parent",
+                    "version": "1.0.0",
+                    "dependencies": {"apm": [f"ssh://git@{host}/{child}.git"]},
+                },
+                manifest,
+            )
+
+    index = project_declared_transports(tmp_path, modules, lockfile)
+
+    assert {repo_url: _apply(index, row).explicit_scheme for repo_url, row in rows.items()} == {
+        "g/parent": "ssh",
+        "g/absent": "ssh",
+        "g/web": "https",
+        "acme/short": None,
+        "g/child": "ssh",
+        "g/orphan": None,
+    }

@@ -14,6 +14,8 @@ key. Declarations are expanded through the resolver itself
 scheme is handed to the canonical transport owner
 (:mod:`apm_cli.deps.transport_selection`) through
 ``DependencyReference.explicit_scheme``; this module never selects a transport.
+Read-only commands that query a locked dependency's remote (``apm outdated``,
+#5954) take the same index from :func:`project_declared_transports`.
 """
 
 from __future__ import annotations
@@ -27,7 +29,8 @@ from apm_cli.core.scope import manifest_file
 
 if TYPE_CHECKING:
     from apm_cli.deps.apm_resolver import APMDependencyResolver
-    from apm_cli.deps.lockfile import LockedDependency
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.models.apm_package import APMPackage
     from apm_cli.models.dependency.reference import DependencyReference
 
 
@@ -157,18 +160,52 @@ def replay_sources(
     from apm_cli.core.auth import AuthResolver
     from apm_cli.deps.github_downloader import GitHubPackageDownloader
     from apm_cli.deps.registry.resolver import RegistryPackageResolver
-    from apm_cli.models.apm_package import APMPackage
 
     registries: dict[str, str] | None = None
     registry_resolver = None
     downloader = GitHubPackageDownloader(auth_resolver=AuthResolver())
     declared_transports = DeclaredTransportIndex(modules_dir=apm_modules_dir)
-    if (apm_yml := manifest_file(project_root)).exists():
-        manifest = APMPackage.from_apm_yml(apm_yml)
-        declared_transports.record(
-            [*manifest.get_apm_dependencies(), *manifest.get_dev_apm_dependencies()]
-        )
+    manifest = _record_root_declarations(declared_transports, project_root)
+    if manifest is not None:
         registries = getattr(manifest, "registries", None) or {}
         if registries:
             registry_resolver = RegistryPackageResolver(registries)
     return downloader, registry_resolver, registries, declared_transports
+
+
+def _record_root_declarations(
+    index: DeclaredTransportIndex, project_root: Path
+) -> APMPackage | None:
+    """Record the project's prod then dev declarations; return its manifest, if any."""
+    apm_yml = manifest_file(project_root)
+    if not apm_yml.exists():
+        return None
+    from apm_cli.models.apm_package import APMPackage
+
+    manifest = APMPackage.from_apm_yml(apm_yml)
+    index.record([*manifest.get_apm_dependencies(), *manifest.get_dev_apm_dependencies()])
+    return manifest
+
+
+def project_declared_transports(
+    project_root: Path, apm_modules_dir: Path, lockfile: LockFile
+) -> DeclaredTransportIndex:
+    """The declared transports of a project's locked dependencies, for read-only remote queries.
+
+    Records the root manifest, then the manifest of each locked package
+    installed under *apm_modules_dir*, shallowest first, as the audit replay
+    does. A package that is not installed contributes no declarations, so its
+    children keep the lockfile's default transport.
+    """
+    index = DeclaredTransportIndex(modules_dir=apm_modules_dir)
+    _record_root_declarations(index, project_root)
+    for lock_dep in lockfile.get_package_dependencies():
+        if lock_dep.is_local_source:
+            continue
+        try:
+            install_path = lock_dep.to_dependency_ref().get_install_path(apm_modules_dir)
+        except (OSError, ValueError):
+            # An unsafe or unresolvable path contributes no declarations.
+            continue
+        index.record_package(install_path, lock_dep)
+    return index
