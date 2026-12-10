@@ -562,10 +562,11 @@ def run_mcp_integration(  # noqa: PLR0913
     # deployed (policy_enforced); service-only entries enforce it here,
     # before MCPIntegrator writes runtime configs.
     if should_install and not policy_enforced:
-        from apm_cli.install.commit_gate import enforce_mcp_policy
+        from apm_cli.install.commit_gate import enforce_mcp_policy, mcp_gate_apm_deps
 
         enforce_mcp_policy(
             mcp_deps,
+            require_deps=mcp_gate_apm_deps(manifest=apm_package),
             brought_in_by=current_view.brought_in_by if current_view is not None else None,
             runtime=runtime,
             target_decision=target_decision,

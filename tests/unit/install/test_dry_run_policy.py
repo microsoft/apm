@@ -399,6 +399,7 @@ class TestDryRunMcpDenied:
             return_value=fetch_result,
         ):
             result_fetch, result_active = run_policy_preflight(  # noqa: RUF059
+                apm_deps=[],
                 project_root=Path("/fake"),
                 mcp_deps=[denied_mcp],
                 no_policy=False,
@@ -434,6 +435,7 @@ class TestDryRunMcpDenied:
             pytest.raises(PolicyBlockError),
         ):
             run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/fake"),
                 mcp_deps=[denied_mcp],
                 no_policy=False,

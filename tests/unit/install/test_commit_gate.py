@@ -15,17 +15,45 @@ from apm_cli.install.commit_gate import (
     check_before_lockfile,
     check_before_resolve,
     enforce_mcp_policy,
+    mcp_gate_apm_deps,
     policy_subject_mcp_deps,
     prospective_lockfile,
     refuse_blocked_mcp,
 )
 from apm_cli.install.errors import InstallFailureAlreadyRendered
+from apm_cli.models.dependency.reference import DependencyReference
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-install-commit-order")]
 
 
 def _server(name: str, native: set[str] | None = None) -> SimpleNamespace:
     return SimpleNamespace(name=name, native_runtimes=native)
+
+
+# -- which APM dependencies dependencies.require is judged against (#5964) ------------
+
+
+@pytest.mark.parametrize(
+    ("declared", "expected"),
+    [
+        ([], ["acme/named"]),
+        (["acme/required", "acme/named"], ["acme/named", "acme/required"]),
+    ],
+    ids=["nothing-declared", "declared-beyond-the-named-subtree"],
+)
+def test_require_judges_the_resolved_set_plus_every_declared_dependency(
+    declared: list[str], expected: list[str]
+) -> None:
+    """A named install resolves only its subtree; the declared rest still counts, once."""
+    manifest = SimpleNamespace(
+        get_apm_dependencies=lambda: [DependencyReference.parse(d) for d in declared],
+        get_dev_apm_dependencies=list,
+        replace_rules=None,
+    )
+    judged = mcp_gate_apm_deps(
+        resolved=[DependencyReference.parse("acme/named")], manifest=manifest
+    )
+    assert [dep.repo_url for dep in judged] == expected
 
 
 # -- which MCP servers policy judges -------------------------------------------------
@@ -75,6 +103,7 @@ def preflight(monkeypatch: pytest.MonkeyPatch) -> Mock:
 def test_no_subject_and_no_target_projection_skips_policy(preflight: Mock, tmp_path: Path) -> None:
     enforce_mcp_policy(
         [_server("n", {"claude"})],
+        require_deps=[],
         brought_in_by=None,
         runtime="claude",
         target_decision=None,
@@ -91,9 +120,10 @@ def test_policy_judges_the_subjects_from_the_scope_manifest(
     preflight: Mock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, user_scope: bool
 ) -> None:
     monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-home"))
-    server, logger = _server("x"), object()
+    server, logger, declared = _server("x"), object(), [object()]
     enforce_mcp_policy(
         [server],
+        require_deps=declared,
         brought_in_by={"x": "acme/pkg"},
         runtime="claude",
         target_decision=None,
@@ -103,8 +133,11 @@ def test_policy_judges_the_subjects_from_the_scope_manifest(
         logger=logger,
         dry_run=True,
     )
+    # Only require judges the APM packages at this gate (#5964).
+    assert preflight.call_args.kwargs["apm_deps"].deps == tuple(declared)
     preflight.assert_called_once_with(
         project_root=(tmp_path / "apm-home") if user_scope else (tmp_path / "project"),
+        apm_deps=preflight.call_args.kwargs["apm_deps"],
         mcp_deps=[server],
         mcp_brought_in_by={"x": "acme/pkg"},
         no_policy=True,
@@ -120,6 +153,7 @@ def test_a_target_projection_is_judged_even_without_servers(
 ) -> None:
     enforce_mcp_policy(
         [],
+        require_deps=[],
         brought_in_by=None,
         runtime=None,
         target_decision=None,
@@ -374,9 +408,12 @@ def prepared(monkeypatch: pytest.MonkeyPatch) -> Mock:
     return prepare
 
 
-def _mcp_package(*servers: object) -> Mock:
+def _mcp_package(*servers: object, declared: tuple[str, ...] = ()) -> Mock:
     package = Mock()
     package.get_all_mcp_dependencies.return_value = servers
+    package.get_apm_dependencies.return_value = [DependencyReference.parse(d) for d in declared]
+    package.get_dev_apm_dependencies.return_value = []
+    package.replace_rules = None
     return package
 
 
@@ -467,7 +504,7 @@ def test_the_merged_mcp_check_collects_silently_and_enforces_once(
     )
     decision = Mock()
     decision.runtime_targets_for_scope.return_value = ("claude",)
-    package = _mcp_package("m1", "m2")
+    package = _mcp_package("m1", "m2", declared=("acme/required",))
     logger = Mock(spec=["refusal", "policy_resolved"])
     ctx = _mcp_ctx(
         scope=scope,
@@ -514,6 +551,9 @@ def test_the_merged_mcp_check_collects_silently_and_enforces_once(
         decision.runtime_targets_for_scope.assert_not_called()
     enforced = preflight.call_args.kwargs
     assert enforced["mcp_deps"] == [servers[judged]]
+    # require is judged against the declared set, not only what this run resolved (#5964).
+    # Only require judges the APM packages here; allow, deny and pin stay at the package gate.
+    assert [dep.repo_url for dep in enforced["apm_deps"].deps] == ["acme/required"]
     assert enforced["mcp_brought_in_by"] == ({"x": "acme/p"} if view else None)
     assert enforced["project_root"] == ((tmp_path / "apm-home") if user_scope else Path("/project"))
     assert enforced["no_policy"] is False
@@ -540,6 +580,7 @@ def test_policy_subjects_follow_the_target_decision_for_the_scope(
     decision.runtime_targets_for_scope.return_value = ("claude",)
     enforce_mcp_policy(
         [native, plain],
+        require_deps=[],
         brought_in_by=None,
         runtime=None,
         target_decision=decision,
