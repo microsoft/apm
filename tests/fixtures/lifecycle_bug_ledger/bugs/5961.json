@@ -1,0 +1,17 @@
+{
+  "issue": 5961,
+  "fixed_in": "Unreleased",
+  "summary": "apm install <pkg> --skill X applied the skill filter to the named package's transitive dependencies too, so a dependency that lacks X failed the install and rolled it back. The filter now narrows only the packages named on the command line; their dependencies keep the skills their parents declared.",
+  "failure_modes": [
+    "outcome",
+    "transaction"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_skill_filter_named_package.py::test_skill_filter_narrows_the_named_package_and_not_its_dependencies",
+    "tests/lifecycle/scenarios/test_skill_filter_named_package.py::test_skill_filter_missing_from_the_named_package_fails_and_writes_nothing"
+  ]
+}

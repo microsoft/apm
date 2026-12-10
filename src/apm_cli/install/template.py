@@ -23,7 +23,10 @@ from apm_cli.agent_plugins.errors import (
     AgentPluginTargetExcludedError,
 )
 from apm_cli.install.outcome import package_install_count
-from apm_cli.install.package_resolution import effective_dependency_selection, is_implicit_local
+from apm_cli.install.package_resolution import (
+    effective_dependency_selection,
+    receives_cli_skill_overlay,
+)
 from apm_cli.install.services import (
     IntegratorBundle,
     PackageDeploymentPlan,
@@ -563,7 +566,7 @@ def _integrate_materialization(
     except AgentPluginDeploymentBoundaryError as exc:
         return _record_agent_plugin_boundary_failure(source, m, exc)
 
-    if ctx.skill_subset_from_cli and ctx.skill_subset and not is_implicit_local(dep_ref, ctx):
+    if ctx.skill_subset_from_cli and ctx.skill_subset and receives_cli_skill_overlay(dep_ref, ctx):
         from apm_cli.install.outcome import require_requested_components
         from apm_cli.integration.skill_integrator import SkillIntegrator
 
