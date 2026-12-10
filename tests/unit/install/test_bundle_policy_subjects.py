@@ -202,7 +202,9 @@ def _ghes_bundle(root: Path) -> SimpleNamespace:
     return SimpleNamespace(source_dir=root, package_id="tool", plugin_json={"name": "tool"})
 
 
-def _record_ghes_bundle(tmp_path: Path, *, legacy: bool, host: str | None = None) -> Path:
+def _record_ghes_bundle(
+    tmp_path: Path, *, legacy: bool, host: str | None = None, edit: dict | None = None
+) -> Path:
     """Record the bundle; ``legacy`` drops the deny key as v0.40.1 wrote it."""
     scope = tmp_path / "scope"
     BundleRecordStage(
@@ -220,6 +222,8 @@ def _record_ghes_bundle(tmp_path: Path, *, legacy: bool, host: str | None = None
             del item["deny_case_insensitive_identity_prefix_segments"]
         if host is not None and item["canonical_ref"] == "Org/Repo":
             item["host"] = host
+        if edit and item["canonical_ref"] == "Org/Repo":
+            item.update(edit)
     record_path.write_text(json.dumps(record), encoding="utf-8")
     return scope
 
@@ -258,6 +262,28 @@ def test_v0401_record_that_cannot_be_rebuilt_needs_a_reinstall(tmp_path: Path) -
     # The recorded host no longer rebuilds the recorded identity, so the
     # deny prefix is unknown: the record is refused, never matched exactly.
     scope = _record_ghes_bundle(tmp_path, legacy=True, host="not a host")
+
+    stored = recorded_bundle(scope, "tool#1.0@sha256:abc123")
+    assert stored is not None
+    assert stored.policy_subjects is None
+    record = (scope / "apm_modules" / ".local-bundle-pending.json").read_text(encoding="utf-8")
+    assert "deny_case_insensitive_identity_prefix_segments" not in record
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        {"case_insensitive_identity_prefix_segments": 2},
+        {"host": "github.com"},
+    ],
+    ids=["identity-prefix-disagrees", "canonical-ref-rebuilds-differently"],
+)
+def test_v0401_record_that_parses_but_disagrees_needs_a_reinstall(
+    tmp_path: Path, edit: dict
+) -> None:
+    # The subject rebuilds, but not to the recorded identity, so the owner's
+    # deny prefix would describe another package: re-capture instead.
+    scope = _record_ghes_bundle(tmp_path, legacy=True, edit=edit)
 
     stored = recorded_bundle(scope, "tool#1.0@sha256:abc123")
     assert stored is not None

@@ -72,3 +72,102 @@ def test_other_hosts_deny_any_case_but_allow_and_require_exactly(host: str) -> N
     assert not _check_required_packages(
         [_dep(host, "Org/Base")], DependencyPolicy(require=(f"{host}/org/base",))
     ).passed, "require fails closed when the case differs"
+
+
+# -- a deny never narrows (#5965, AUD) -----------------------------------------
+# A ``**`` pattern stops folding at the glob while the subject folds every
+# repository segment, so the deny is tried under the identity rule too.
+
+_GLOB_DEPS = {
+    "ghes": f"https://{GHES}/Org/Repo.git",
+    "gitlab": "gitlab.com/Grp/Sub/Repo",
+    "ado": "https://dev.azure.com/Org/Proj/_git/Repo",
+}
+
+
+@pytest.mark.usefixtures("github_host")
+@pytest.mark.parametrize(
+    ("dep", "pattern"),
+    [
+        ("ghes", "**/Repo"),
+        ("ghes", "**/repo"),
+        ("ghes", f"{GHES}/**/Repo"),
+        ("ghes", "org/**"),
+        ("gitlab", "**/Repo"),
+        ("gitlab", "Grp/**/Repo"),
+        ("gitlab", "**/Sub/Repo"),
+        ("gitlab", "grp/**/repo"),
+        ("ado", "**/Repo"),
+        ("ado", "**/repo"),
+    ],
+)
+def test_glob_deny_blocks_in_any_case_on_other_hosts(dep: str, pattern: str) -> None:
+    ref = DependencyReference.parse(_GLOB_DEPS[dep])
+
+    assert not _check_dependency_denylist([ref], DependencyPolicy(deny=(pattern,))).passed
+
+
+class _ExactSubject:
+    """The same dependency judged by the identity rule alone, as before #5965."""
+
+    def __init__(self, ref: DependencyReference) -> None:
+        self._ref = ref
+        self.case_insensitive_identity_prefix_segments = (
+            ref.case_insensitive_identity_prefix_segments
+        )
+        self.deny_case_insensitive_identity_prefix_segments = (
+            ref.case_insensitive_identity_prefix_segments
+        )
+        self.policy_host = ref.policy_host
+
+    def get_canonical_dependency_string(self) -> str:
+        return self._ref.get_canonical_dependency_string()
+
+    def get_unique_key(self) -> str:
+        return self._ref.get_unique_key()
+
+
+_CORPUS = (
+    "**/Repo",
+    "**/repo",
+    "**/REPO",
+    "Org/*",
+    "org/*",
+    "Org/Repo",
+    "org/repo",
+    "**",
+    "Grp/**",
+    "grp/**",
+    "Grp/**/Repo",
+    "**/Sub/Repo",
+    "Org/Proj/**",
+    "*/Repo",
+    "x/**",
+)
+
+
+@pytest.mark.parametrize(
+    "dependency",
+    [
+        *_GLOB_DEPS.values(),
+        "Org/Repo",
+        "corp.ghe.com/Org/Repo",
+        "gitlab.corp.test/Org/Repo",
+        "ghes.corp.test/Org/Repo/skills/Tool",
+    ],
+)
+def test_deny_is_a_superset_of_the_exact_identity_rule(dependency: str) -> None:
+    ref = DependencyReference.parse(dependency)
+    host = ref.policy_host
+    patterns = _CORPUS + tuple(f"{host}/{pattern}" for pattern in _CORPUS)
+
+    def denied(subject: object) -> set[str]:
+        return {
+            pattern
+            for pattern in patterns
+            if not _check_dependency_denylist([subject], DependencyPolicy(deny=(pattern,))).passed
+        }
+
+    exact = denied(_ExactSubject(ref))
+    widened = denied(ref)
+    assert exact <= widened, sorted(exact - widened)

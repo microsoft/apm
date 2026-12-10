@@ -259,28 +259,35 @@ def _first_matching_dependency_pattern(
     A host-qualified pattern applies only when its host equals the
     dependency's effective host; its remaining path is matched like a hostless
     pattern. Hostless patterns match the dependency on any host.
+
+    A deny also matches repository coordinates in any case (#5965). It is
+    tried under the identity rule and under that wider prefix, so widening
+    can only add matches: a ``**`` pattern stops folding where the subject
+    does not, and must still match as it does under the identity rule.
     """
-    # A deny matches repository coordinates in any case on every host (#5965).
-    prefix_segments = (
-        dependency.deny_case_insensitive_identity_prefix_segments
-        if deny
-        else dependency.case_insensitive_identity_prefix_segments
-    )
-    canonical_ref = normalize_package_policy_identity(
-        dependency.get_canonical_dependency_string(),
-        case_insensitive_prefix_segments=prefix_segments,
-    )
+    identity_prefix = dependency.case_insensitive_identity_prefix_segments
+    prefixes = [identity_prefix]
+    if deny and dependency.deny_case_insensitive_identity_prefix_segments != identity_prefix:
+        prefixes.append(dependency.deny_case_insensitive_identity_prefix_segments)
+    raw_ref = dependency.get_canonical_dependency_string()
+    canonical_refs = [
+        (
+            prefix,
+            normalize_package_policy_identity(raw_ref, case_insensitive_prefix_segments=prefix),
+        )
+        for prefix in prefixes
+    ]
     dependency_host = dependency.policy_host
     for pattern in patterns or ():
         pattern_host, path_pattern = split_policy_pattern_host(pattern)
         if pattern_host is not None and pattern_host != dependency_host:
             continue
-        normalized_pattern = normalize_package_policy_identity(
-            path_pattern,
-            case_insensitive_prefix_segments=prefix_segments,
-        )
-        if matches_pattern(canonical_ref, normalized_pattern):
-            return pattern
+        for prefix, canonical_ref in canonical_refs:
+            normalized_pattern = normalize_package_policy_identity(
+                path_pattern, case_insensitive_prefix_segments=prefix
+            )
+            if matches_pattern(canonical_ref, normalized_pattern):
+                return pattern
     return None
 
 
