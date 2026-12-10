@@ -261,6 +261,8 @@ def test_outdated_follows_the_ssh_declaration_install_selected_in_a_diamond(
         )
         assert installed.returncode == 0, f"{installed.stdout}\n{installed.stderr}"
         connects_before = len(proxy.lines)
+        # Install never falls back to HTTPS on the SSH host; only the update check may connect.
+        assert all(line.startswith("CONNECT api.github.com:443") for line in proxy.lines)
         lock_before = (project / "apm.lock.yaml").read_bytes()
         # The premise: the lock names the HTTPS-declaring parent.
         assert "resolved_by: mygroup/a\n" in lock_before.decode("utf-8")
