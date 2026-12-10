@@ -757,20 +757,15 @@ def check_dependency_identity(provider: FactsProvider) -> tuple[Violation, ...]:
                 "materialization must preserve source casing",
             )
         )
-    # #5965: the case rule is a fixed function of the host, never GITHUB_HOST.
+    env_case_rule = r"effective_host.*==.*default_host|configured_default_host|is_github_hostname"
     if not _present(identity, "if folds_repository_case(host or default_host()):") or _present_re(
-        identity,
-        re.compile(
-            r"effective_host.*==.*default_host|configured_default_host"
-            r"|is_github_hostname|GITHUB_HOST\"|predicate_github_host"
-        ),
+        identity, re.compile(env_case_rule + r"|GITHUB_HOST\"|predicate_github_host")
     ):
         findings.append(
             _summary(
                 rule_id,
                 _IDENTITY_OWNER,
-                "Package identity casing must route through the fixed "
-                "folds_repository_case rule, never GITHUB_HOST",
+                "Package identity casing must use folds_repository_case, never GITHUB_HOST",
             )
         )
     # #3927: a non-default port names another server, so both identity models

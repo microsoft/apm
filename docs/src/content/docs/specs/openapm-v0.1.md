@@ -1975,8 +1975,9 @@ host not documented as case-insensitive under
 The Governance implementation MUST NOT substitute a different case
 rule from the one disclosed for that host or registry source, with one
 exception: for `dependencies.deny` only, it MAY compare the
-repository-coordinate segments of a dependency on a case-sensitive host
-case-insensitively, so that a respelled dependency cannot avoid a deny.
+repository-coordinate segments of a git dependency on a case-sensitive
+host case-insensitively (local and marketplace dependencies keep the
+disclosed rule), so that a respelled dependency cannot avoid a deny.
 It MUST NOT widen `dependencies.allow` or `dependencies.require` this
 way; those keep the disclosed rule. An implementation that widens deny
 MUST disclose it under

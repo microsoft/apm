@@ -29,6 +29,11 @@ class _DependencyPolicySubject(Protocol):
         ...
 
     @property
+    def deny_case_insensitive_identity_prefix_segments(self) -> int:
+        """Return the repository-prefix length a deny compares without case."""
+        ...
+
+    @property
     def policy_host(self) -> str | None:
         """Return the effective host for host-qualified patterns, or ``None``."""
         ...
@@ -255,12 +260,12 @@ def _first_matching_dependency_pattern(
     dependency's effective host; its remaining path is matched like a hostless
     pattern. Hostless patterns match the dependency on any host.
     """
-    prefix_segments = dependency.case_insensitive_identity_prefix_segments
-    if deny:
-        # A deny matches repository coordinates in any case on every host (#5965).
-        prefix_segments = getattr(
-            dependency, "deny_case_insensitive_identity_prefix_segments", prefix_segments
-        )
+    # A deny matches repository coordinates in any case on every host (#5965).
+    prefix_segments = (
+        dependency.deny_case_insensitive_identity_prefix_segments
+        if deny
+        else dependency.case_insensitive_identity_prefix_segments
+    )
     canonical_ref = normalize_package_policy_identity(
         dependency.get_canonical_dependency_string(),
         case_insensitive_prefix_segments=prefix_segments,
