@@ -355,3 +355,34 @@ def test_case_pairs_follow_the_host_rule(
     lock_path = project / "apm.lock.yaml"
     rows = _rows(lock_path, "/repo") if lock_path.exists() else []
     assert len(rows) == (1 if folds else 2), (rows, result.stdout + result.stderr)
+
+
+@pytest.mark.parametrize("state", sorted(_STATES))
+@pytest.mark.parametrize(
+    ("rule", "reason"),
+    [
+        ({"deny": [f"{GHES}/org/*"]}, f"denied by pattern: {GHES}/org/*"),
+        ({"allow": [f"{GHES}/org/*"]}, "not in allowed sources"),
+    ],
+    ids=["deny-any-case", "allow-exact"],
+)
+def test_ghes_policy_case_rule_never_depends_on_github_host(
+    tmp_path: Path, apm_binary_path: Path, state: str, rule: dict, reason: str
+) -> None:
+    """req-pl-018: a GHES deny matches any case, an allow matches exactly, in every env.
+
+    A deny written lowercase still blocks the declared ``Org/Repo`` (no bypass by
+    respelling); an allow written lowercase does not admit it (fails closed).
+    """
+    _, env, project = _world(tmp_path, ["Org/Repo"])
+    policy = tmp_path / "policy.yml"
+    dump_yaml({"name": "p", "version": "1", "enforcement": "block", "dependencies": rule}, policy)
+
+    result, _ = _run(
+        apm_binary_path, project, env, _STATES[state], "install", "--policy", str(policy)
+    )
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert reason in result.stdout + result.stderr
+    assert not (project / "apm.lock.yaml").exists()
+    assert not (project / ".claude").exists()

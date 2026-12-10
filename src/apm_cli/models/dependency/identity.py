@@ -194,6 +194,36 @@ def case_insensitive_identity_prefix_segments(
     return len(repo_url.split("/"))
 
 
+def deny_identity_prefix_segments(
+    repo_url: str,
+    *,
+    host: str | None = None,
+    source: str | None = None,
+    registry_prefix: str | None = None,
+    is_local: bool = False,
+    is_marketplace: bool = False,
+) -> int:
+    """Repository-prefix length a policy ``deny`` compares without case (#5965).
+
+    Identity keeps each host's case rule, but a deny pattern matches the
+    repository coordinates of every git dependency in any case: a broader
+    deny only blocks more, so a respelled declaration cannot pass it.
+    ``allow`` and ``require`` keep the identity rule, where narrower fails
+    closed. A fixed rule, never GITHUB_HOST.
+    """
+    identity_prefix = case_insensitive_identity_prefix_segments(
+        repo_url,
+        host=host,
+        source=source,
+        registry_prefix=registry_prefix,
+        is_local=is_local,
+        is_marketplace=is_marketplace,
+    )
+    if identity_prefix or is_local or source == "local" or is_marketplace:
+        return identity_prefix
+    return len(repo_url.split("/"))
+
+
 @lru_cache(maxsize=512)
 def normalize_package_policy_identity(
     value: str,

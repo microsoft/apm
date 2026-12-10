@@ -220,6 +220,7 @@ def _resolve_allow_deny(
     allow: tuple[str, ...] | None,
     deny: tuple[str, ...],
     first_match: Callable[[tuple[str, ...] | None], str | None],
+    first_deny_match: Callable[[tuple[str, ...] | None], str | None] | None = None,
 ) -> tuple[bool, str]:
     """Shared allow/deny logic.
 
@@ -229,7 +230,7 @@ def _resolve_allow_deny(
     4. If ref matches any allow pattern -> allowed.
     5. Otherwise -> not in allowed sources.
     """
-    denied = first_match(deny)
+    denied = (first_deny_match or first_match)(deny)
     if denied is not None:
         return False, f"denied by pattern: {denied}"
 
@@ -245,6 +246,8 @@ def _resolve_allow_deny(
 def _first_matching_dependency_pattern(
     dependency: _DependencyPolicySubject,
     patterns: tuple[str, ...] | None,
+    *,
+    deny: bool = False,
 ) -> str | None:
     """Return the first pattern matching one dependency's identity semantics.
 
@@ -253,6 +256,11 @@ def _first_matching_dependency_pattern(
     pattern. Hostless patterns match the dependency on any host.
     """
     prefix_segments = dependency.case_insensitive_identity_prefix_segments
+    if deny:
+        # A deny matches repository coordinates in any case on every host (#5965).
+        prefix_segments = getattr(
+            dependency, "deny_case_insensitive_identity_prefix_segments", prefix_segments
+        )
     canonical_ref = normalize_package_policy_identity(
         dependency.get_canonical_dependency_string(),
         case_insensitive_prefix_segments=prefix_segments,
@@ -298,6 +306,7 @@ def check_dependency_allowed(
         policy.allow,
         policy.effective_deny,
         lambda patterns: _first_matching_dependency_pattern(dependency, patterns),
+        lambda patterns: _first_matching_dependency_pattern(dependency, patterns, deny=True),
     )
 
 

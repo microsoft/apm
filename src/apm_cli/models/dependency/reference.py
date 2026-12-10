@@ -47,6 +47,7 @@ from .identity import (
     build_canonical_dependency_string,
     build_dependency_unique_key,
     case_insensitive_identity_prefix_segments,
+    deny_identity_prefix_segments,
     effective_policy_host,
     is_case_insensitive_package_identity,
     normalise_local_path_separators,
@@ -191,6 +192,18 @@ class DependencyReference(ProviderCoordinateMixin):
     def case_insensitive_identity_prefix_segments(self) -> int:
         """Return the repository-prefix length whose casing is presentation-only."""
         return case_insensitive_identity_prefix_segments(
+            self.repo_url,
+            host=self.host,
+            source=self.source,
+            registry_prefix=self.artifactory_prefix,
+            is_local=self.is_local,
+            is_marketplace=self.is_marketplace,
+        )
+
+    @property
+    def deny_case_insensitive_identity_prefix_segments(self) -> int:
+        """Return the repository-prefix length a policy deny compares without case."""
+        return deny_identity_prefix_segments(
             self.repo_url,
             host=self.host,
             source=self.source,

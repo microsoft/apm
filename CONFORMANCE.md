@@ -16,7 +16,7 @@ The coverage summary counts a class as tested only through behavioral tests. The
 
 ## Repository case rules
 
-Repository-coordinate segments are case-insensitive for `github.com`, GitHub Enterprise Cloud hosts ending in `.ghe.com`, and registry-sourced dependencies (including registry prefixes). The rule is a fixed function of the recorded host: `GITHUB_HOST` never changes it, so a GitHub Enterprise Server host keeps exact case. Local paths, marketplace identities, and every other host remain case-sensitive. A lockfile entry an earlier APM folded under `GITHUB_HOST` is read under its declared spelling and rewritten once. Policy matching and repository identity use the same rule (req-rs-016 clause 3; req-pl-018).
+Repository-coordinate segments are case-insensitive for `github.com`, GitHub Enterprise Cloud hosts ending in `.ghe.com`, and registry-sourced dependencies (including registry prefixes). The rule is a fixed function of the recorded host: `GITHUB_HOST` never changes it, so a GitHub Enterprise Server host keeps exact case. Local paths, marketplace identities, and every other host remain case-sensitive. A lockfile entry an earlier APM folded under `GITHUB_HOST` is read under its declared spelling and rewritten once. Policy `allow` and `require` matching use the same rule as repository identity (req-rs-016 clause 3; req-pl-018). Policy `deny` patterns compare repository-coordinate segments case-insensitively on every host, so a respelled dependency cannot avoid a deny (req-pl-018 clause (b) deny-only widening).
 
 ## Default host
 

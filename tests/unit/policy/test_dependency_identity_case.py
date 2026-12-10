@@ -193,13 +193,13 @@ def test_enterprise_and_registry_policy_subjects_are_host_blind(
         "dev.azure.com/DevExpGbb/Factory/_git/Secure-Baseline",
     ],
 )
-def test_non_github_dependency_matching_remains_case_sensitive(dependency: str) -> None:
+def test_non_github_allow_is_exact_and_deny_matches_any_case(dependency: str) -> None:
     ref = DependencyReference.parse(dependency)
     allow = DependencyPolicy(allow=("devexpgbb/**",))
     deny = DependencyPolicy(deny=("devexpgbb/**",))
 
     assert not _check_dependency_allowlist([ref], allow).passed
-    assert _check_dependency_denylist([ref], deny).passed
+    assert not _check_dependency_denylist([ref], deny).passed
 
 
 def test_github_virtual_path_matching_preserves_repository_path_case() -> None:
