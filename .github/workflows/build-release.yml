@@ -9,8 +9,6 @@ env:
   # Architecture-linter contracts are platform-agnostic: Linux x86_64 runs
   # them once, every other lane deselects them.
   ARM_MARK_EXPR: "not live and not requires_github_token and not requires_network_integration and not architecture_contract"
-  # macOS runners are scarce: they run the platform-sensitive subset only.
-  MACOS_MARK_EXPR: "(lifecycle_smoke or windows_compat or platform_sensitive) and not live and not requires_github_token and not requires_network_integration and not architecture_contract"
 
 on:
   push:
@@ -458,12 +456,12 @@ jobs:
     env:
       MACOS_BINARY: apm-darwin-x86_64
       # Intel keeps the filesystem/shell/path-sensitive slice; arm64 also
-      # runs the lifecycle family on macOS.
+      # runs the lifecycle family on macOS, in integration-macos-arm.
       MACOS_MARK_EXPR: "(windows_compat or platform_sensitive) and not live and not requires_github_token and not requires_network_integration and not architecture_contract"
     permissions:
       contents: read
 
-    steps: &macos-steps
+    steps:
       - &macos-checkout
         name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -507,12 +505,14 @@ jobs:
         run: uv sync --frozen --extra dev --extra build
 
       # PHASE 1: BUILD BINARY
-      - name: Build binary
+      - &macos-build
+        name: Build binary
         run: |
           chmod +x scripts/build-binary.sh
           uv run ./scripts/build-binary.sh
 
-      - name: Test macOS non-shell binary startup
+      - &macos-startup
+        name: Test macOS non-shell binary startup
         env:
           APM_E2E_TESTS: "1"
           APM_BINARY_PATH: ${{ github.workspace }}/dist/${{ env.MACOS_BINARY }}/apm
@@ -525,7 +525,8 @@ jobs:
 
       # A stalled upload once hung a release job for 11.5 min. Time-box it
       # and retry once instead of failing the whole platform leg.
-      - name: Upload binary as workflow artifact
+      - &macos-upload
+        name: Upload binary as workflow artifact
         id: upload-binary
         timeout-minutes: 5
         continue-on-error: true
@@ -542,7 +543,8 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      - name: Retry binary upload
+      - &macos-upload-retry
+        name: Retry binary upload
         if: steps.upload-binary.outcome == 'failure'
         timeout-minutes: 5
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -560,9 +562,10 @@ jobs:
           overwrite: true
 
       # PHASE 2: PLATFORM-SENSITIVE INTEGRATION SUBSET (full validation only)
-      # Lifecycle, cross-platform, filesystem/shell-sensitive and binary
-      # contracts against the native binary. The platform-agnostic remainder
-      # (architecture contracts, network lane) runs once on Linux.
+      # Cross-platform, filesystem/shell-sensitive and binary contracts
+      # against the native binary. The platform-agnostic remainder
+      # (architecture contracts, network lane) runs once on Linux. arm64
+      # runs its larger subset in the sharded integration-macos-arm job.
       - name: Run platform-sensitive integration tests
         if: needs.release-plan.outputs.full == 'true'
         env:
@@ -578,7 +581,8 @@ jobs:
         timeout-minutes: 150
 
       # PHASE 3: RELEASE VALIDATION
-      - name: Prepare isolated release-validation environment
+      - &macos-validation-env
+        name: Prepare isolated release-validation environment
         run: |
           mkdir -p /tmp/apm-isolated-test/dist
           cp -R "./dist/$MACOS_BINARY" /tmp/apm-isolated-test/dist/
@@ -592,7 +596,8 @@ jobs:
           ln -s "$(pwd)/dist/$MACOS_BINARY/apm" "$(pwd)/apm"
           echo "/tmp/apm-isolated-test" >> "$GITHUB_PATH"
 
-      - name: Run release validation tests
+      - &macos-validation
+        name: Run release validation tests
         env:
           APM_E2E_TESTS: "1"
           GITHUB_API_TOKEN: ${{ github.token }}
@@ -603,9 +608,11 @@ jobs:
           ./test-release-validation.sh
         timeout-minutes: 20
 
-  # Consolidated macOS ARM build + validation. Same single-job shape as
-  # Intel; never runs on push. It is the macOS authority for the lifecycle
-  # family; its unit tests run in the parallel unit-macos-arm job below.
+  # macOS ARM build + validation: Intel's steps without the inline
+  # integration subset. Never runs on push. Its unit tests run in the
+  # parallel unit-macos-arm job, and its integration subset (the macOS
+  # authority for the lifecycle family) in the sharded integration-macos-arm
+  # job against the binary this job uploads.
   build-and-validate-macos-arm:
     name: Build & Validate (macOS arm64)
     needs: [release-plan]
@@ -615,7 +622,21 @@ jobs:
       MACOS_BINARY: apm-darwin-arm64
     permissions:
       contents: read
-    steps: *macos-steps
+    steps:
+      - *macos-checkout
+      - *macos-node
+      - *macos-python
+      - *macos-xcode
+      - *macos-upx
+      - *macos-shells
+      - *macos-uv
+      - *macos-sync
+      - *macos-build
+      - *macos-startup
+      - *macos-upload
+      - *macos-upload-retry
+      - *macos-validation-env
+      - *macos-validation
 
   # macOS arm64 unit tests, split from the build job so they run in parallel
   # on the same SHA. Same environment and selection as before the split; it
@@ -749,6 +770,84 @@ jobs:
         shard: ${{ fromJSON(needs.integration-plan.outputs.arm_shards) }}
     steps: *linux-integration-steps
 
+  # macOS arm64 platform subset (lifecycle family, cross-platform and
+  # filesystem/shell-sensitive tests) against the exact binary the arm64
+  # build job uploaded. One inline step took 60-75 min; a fixed, small shard
+  # count keeps macOS capacity bounded. Balanced by measured macOS durations,
+  # which the nightly run republishes.
+  integration-macos-arm:
+    name: Integration Tests (macOS arm64, shard ${{ matrix.shard }})
+    needs: [release-plan, integration-plan, build-and-validate-macos-arm]
+    if: needs.release-plan.outputs.full == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      BINARY_NAME: apm-darwin-arm64
+      LANE: macos-arm64
+      SHARD_COUNT: "3"
+      LANE_MARK_EXPR: "(lifecycle_smoke or windows_compat or platform_sensitive) and not live and not requires_github_token and not requires_network_integration and not architecture_contract"
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - *macos-checkout
+
+      - name: Download APM binary from build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ env.BINARY_NAME }}
+          path: ./
+
+      - name: Download shard plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: integration-shard-plan
+          path: ./shard-plan/
+
+      - *macos-node
+      - *macos-python
+      - *macos-shells
+      - *macos-uv
+
+      - name: Install test dependencies
+        run: uv sync --frozen --extra dev
+
+      - name: Select shard test files
+        run: >-
+          uv run --frozen python -m scripts.ci_sharding files
+          --shard-count ${{ env.SHARD_COUNT }} --shard-index ${{ matrix.shard }}
+          --shard-durations shard-plan/${{ env.LANE }}.json
+          -m "$LANE_MARK_EXPR" --out shard-files.txt tests/integration
+
+      # loadgroup preserves HOME-mutating test serialization.
+      - name: Run platform-sensitive integration tests
+        env:
+          APM_E2E_TESTS: "1"
+          GITHUB_API_TOKEN: ${{ github.token }}
+          GITHUB_APM_PAT: ${{ secrets.GH_CLI_PAT }}
+          PYTEST_MARK_EXPR: ${{ env.LANE_MARK_EXPR }}
+          PYTEST_TARGETS: "@shard-files.txt"
+          PYTEST_EXTRA_ARGS: >-
+            -p scripts.ci_sharding
+            --shard-store-durations durations-${{ env.LANE }}-${{ matrix.shard }}.json
+            -n 4 --dist loadgroup --durations=15
+        run: |
+          chmod +x scripts/test-integration.sh
+          uv run ./scripts/test-integration.sh
+        timeout-minutes: 50
+
+      - name: Upload measured durations
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: durations-${{ env.LANE }}-${{ matrix.shard }}
+          path: durations-${{ env.LANE }}-${{ matrix.shard }}.json
+          retention-days: 7
+          if-no-files-found: ignore
+
   # Network-dependent tests in their own small lane, with bounded retries of
   # only the failed tests, so one DNS blip cannot fail a long hermetic job.
   integration-network:
@@ -870,6 +969,7 @@ jobs:
       - integration-plan
       - integration-linux-x86
       - integration-linux-arm
+      - integration-macos-arm
       - integration-network
       - integration-windows
     if: always() && needs.release-plan.outputs.full == 'true'
@@ -882,14 +982,14 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:
-          pattern: durations-linux-*
+          pattern: durations-*
           path: measured/
           merge-multiple: true
 
       - name: Merge measured durations per lane
         run: |
           mkdir -p merged
-          for lane in linux-x86_64 linux-arm64; do
+          for lane in linux-x86_64 linux-arm64 macos-arm64; do
             if compgen -G "measured/durations-$lane-*.json" > /dev/null; then
               python3 - "merged/$lane.json" measured/durations-"$lane"-*.json <<'PY'
           import json
@@ -918,11 +1018,12 @@ jobs:
           PLAN: ${{ needs.integration-plan.result }}
           LINUX_X86: ${{ needs.integration-linux-x86.result }}
           LINUX_ARM: ${{ needs.integration-linux-arm.result }}
+          MACOS_ARM: ${{ needs.integration-macos-arm.result }}
           NETWORK: ${{ needs.integration-network.result }}
           WINDOWS: ${{ needs.integration-windows.result }}
         run: |
           failed=0
-          for lane in PLAN LINUX_X86 LINUX_ARM NETWORK WINDOWS; do
+          for lane in PLAN LINUX_X86 LINUX_ARM MACOS_ARM NETWORK WINDOWS; do
             result="${!lane}"
             echo "$lane: $result"
             [ "$result" = success ] || failed=1
