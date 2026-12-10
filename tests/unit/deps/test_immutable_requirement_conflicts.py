@@ -382,6 +382,8 @@ def test_a_selected_release_must_satisfy_every_declared_range(
     )
 
     assert graph.is_valid() is valid, graph.resolution_errors
+    # Resolution writes nothing: no lock and no deployed files, conflict or not.
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["apm.yml", "apm_modules"]
     if not valid:
         (diagnostic,) = graph.resolution_errors
         assert "Cannot resolve org/shared: conflicting version ranges." in diagnostic

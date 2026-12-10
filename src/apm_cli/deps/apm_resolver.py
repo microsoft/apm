@@ -874,6 +874,7 @@ class APMDependencyResolver:
         # the conflict.
         queued_keys: set[str] = set()
         winner_candidates: list[DependencyNode] = []
+        winner_ids: dict[str, str] = {}
 
         # Add root dependencies to queue
         root_deps = root_package.get_apm_dependencies()
@@ -1210,10 +1211,31 @@ class APMDependencyResolver:
                             processing_queue.append((sub_dep, node.depth + 1, node, is_dev))
                             queued_keys.add(queue_key)
 
+        if not self._ranges_hold(tree, requirements, winner_candidates, winner_ids):
+            return tree
         self._propagate_production(tree)
         self._apply_edge_selections(tree)
         tree.resolution_warnings.extend(dict.fromkeys(self._marketplace_warnings))
         return tree
+
+    @staticmethod
+    def _ranges_hold(
+        tree: DependencyTree,
+        requirements: ImmutableRequirements,
+        candidates: list[DependencyNode],
+        winner_ids: dict[str, str],
+    ) -> bool:
+        """Record a version-range conflict among the selected nodes (req-rs-001)."""
+        try:
+            requirements.require_ranges(
+                node
+                for node in candidates
+                if winner_ids.get(node.dependency_ref.get_unique_key()) == node.get_id()
+            )
+        except ImmutableRequirementError as exc:
+            tree.resolution_errors.append(str(exc))
+            return False
+        return True
 
     def _propagate_production(self, tree: DependencyTree) -> None:
         """Mark every node a production node declares production (prod wins over dev).
