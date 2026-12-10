@@ -96,18 +96,36 @@ def mcp_gate_apm_deps(
     lock: LockFile | None = None,
     manifest: Any = None,
 ) -> list[Any]:
-    """The APM dependencies the MCP gate judges ``dependencies.require`` against (#5964).
+    """The APM dependencies an install judges ``dependencies.require`` against (#5964).
 
     Each install path passes the set its package policy gate judges: the
     *resolved* set when the install pipeline resolved one, the *lock* rows a
     fast install deploys, else the dependencies *manifest* declares
-    (production and dev). Without a manifest nothing is declared.
+    (production and dev). Without a manifest nothing is declared. With both
+    *resolved* and *manifest*, the declared dependencies the resolution left
+    out are added: a named install resolves only the named subtree, yet the
+    project still declares the rest.
     """
-    if resolved is not None:
-        return list(resolved)
-    if lock is not None:
-        return [dep.to_dependency_ref() for key, dep in lock.dependencies.items() if key != "."]
-    return list(manifest.get_all_apm_dependencies()) if manifest is not None else []
+    declared = list(manifest.get_all_apm_dependencies()) if manifest is not None else []
+    if resolved is None:
+        if lock is not None:
+            return [dep.to_dependency_ref() for key, dep in lock.dependencies.items() if key != "."]
+        return declared
+    judged = list(resolved)
+    seen = {dep.get_unique_key() for dep in judged}
+    for dep in declared:
+        if dep.get_unique_key() not in seen:
+            seen.add(dep.get_unique_key())
+            judged.append(dep)
+    return judged
+
+
+def pipeline_require_deps(ctx: InstallContext) -> list[Any]:
+    """What the install pipeline's package and MCP gates judge ``dependencies.require``
+    against: the resolved set plus every dependency the root manifest declares."""
+    return mcp_gate_apm_deps(
+        resolved=ctx.deps_to_install, manifest=getattr(ctx, "apm_package", None)
+    )
 
 
 def enforce_mcp_policy(
@@ -285,7 +303,7 @@ def _check_merged_mcp_policy(ctx: InstallContext, prospective: LockFile) -> None
     ctx.preview_mcp_kept_roots = frozenset(getattr(view, "kept_root_names", ()))
     enforce_mcp_policy(
         list(prepared.dependencies),
-        apm_deps=mcp_gate_apm_deps(resolved=ctx.deps_to_install),
+        apm_deps=pipeline_require_deps(ctx),
         brought_in_by=view.brought_in_by if view is not None else None,
         runtime=ctx.mcp_runtime,
         target_decision=ctx.target_decision,

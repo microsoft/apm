@@ -136,7 +136,7 @@ def run(ctx: InstallContext) -> None:
         if registries_map is not None:
             extra_kwargs["registries"] = registries_map
 
-    from apm_cli.install.commit_gate import resolved_lockfile
+    from apm_cli.install.commit_gate import pipeline_require_deps, resolved_lockfile
     from apm_cli.policy.schema import DependencyPolicy
 
     audit_result = run_dependency_policy_checks(
@@ -151,6 +151,8 @@ def run(ctx: InstallContext) -> None:
         declared_refs=getattr(ctx, "declared_direct_refs", None) or None,
         # This install locks deps_to_install; a required one it adds is not absent.
         installing=True,
+        # require judges the whole declared set, not only a named install's subtree.
+        require_deps=pipeline_require_deps(ctx),
         # max_depth judges the graph this install resolved, not the lockfile
         # it replaces (#4826); without a limit the check reads no rows.
         depth_lockfile=(

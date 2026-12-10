@@ -15,17 +15,43 @@ from apm_cli.install.commit_gate import (
     check_before_lockfile,
     check_before_resolve,
     enforce_mcp_policy,
+    mcp_gate_apm_deps,
     policy_subject_mcp_deps,
     prospective_lockfile,
     refuse_blocked_mcp,
 )
 from apm_cli.install.errors import InstallFailureAlreadyRendered
+from apm_cli.models.dependency.reference import DependencyReference
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-install-commit-order")]
 
 
 def _server(name: str, native: set[str] | None = None) -> SimpleNamespace:
     return SimpleNamespace(name=name, native_runtimes=native)
+
+
+# -- which APM dependencies dependencies.require is judged against (#5964) ------------
+
+
+@pytest.mark.parametrize(
+    ("declared", "expected"),
+    [
+        ([], ["acme/named"]),
+        (["acme/required", "acme/named"], ["acme/named", "acme/required"]),
+    ],
+    ids=["nothing-declared", "declared-beyond-the-named-subtree"],
+)
+def test_require_judges_the_resolved_set_plus_every_declared_dependency(
+    declared: list[str], expected: list[str]
+) -> None:
+    """A named install resolves only its subtree; the declared rest still counts, once."""
+    manifest = SimpleNamespace(
+        get_all_apm_dependencies=lambda: [DependencyReference.parse(d) for d in declared]
+    )
+    judged = mcp_gate_apm_deps(
+        resolved=[DependencyReference.parse("acme/named")], manifest=manifest
+    )
+    assert [dep.repo_url for dep in judged] == expected
 
 
 # -- which MCP servers policy judges -------------------------------------------------
@@ -378,9 +404,10 @@ def prepared(monkeypatch: pytest.MonkeyPatch) -> Mock:
     return prepare
 
 
-def _mcp_package(*servers: object) -> Mock:
+def _mcp_package(*servers: object, declared: tuple[str, ...] = ()) -> Mock:
     package = Mock()
     package.get_all_mcp_dependencies.return_value = servers
+    package.get_all_apm_dependencies.return_value = [DependencyReference.parse(d) for d in declared]
     return package
 
 
@@ -471,7 +498,7 @@ def test_the_merged_mcp_check_collects_silently_and_enforces_once(
     )
     decision = Mock()
     decision.runtime_targets_for_scope.return_value = ("claude",)
-    package = _mcp_package("m1", "m2")
+    package = _mcp_package("m1", "m2", declared=("acme/required",))
     logger = Mock(spec=["refusal", "policy_resolved"])
     ctx = _mcp_ctx(
         scope=scope,
@@ -518,6 +545,8 @@ def test_the_merged_mcp_check_collects_silently_and_enforces_once(
         decision.runtime_targets_for_scope.assert_not_called()
     enforced = preflight.call_args.kwargs
     assert enforced["mcp_deps"] == [servers[judged]]
+    # require is judged against the declared set, not only what this run resolved (#5964).
+    assert [dep.repo_url for dep in enforced["apm_deps"]] == ["acme/required"]
     assert enforced["mcp_brought_in_by"] == ({"x": "acme/p"} if view else None)
     assert enforced["project_root"] == ((tmp_path / "apm-home") if user_scope else Path("/project"))
     assert enforced["no_policy"] is False

@@ -1630,6 +1630,7 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     marketplace_origins: MarketplaceOrigins | None = None,
     bundled_deps: Iterable[DependencyReference] | LocalBundleSubjects = (),
     depth_lockfile: LockFile | None = None,
+    require_deps: Iterable[DependencyReference] | None = None,
 ) -> CIAuditResult:
     """Evaluate :class:`ApmPolicy` against an already-resolved dependency set.
 
@@ -1709,6 +1710,10 @@ def run_dependency_policy_checks(  # noqa: PLR0913
         origins of marketplace-resolved dependencies (lock rows and fresh
         resolutions), checked against ``marketplace.allow`` when the policy
         sets it, so a lock cannot bypass it.
+    require_deps:
+        Optional dependency set the required-package checks judge. Defaults
+        to ``deps_to_install``. A named install resolves only the named
+        subtree, so the install gate passes the whole declared set (#5964).
     bundled_deps:
         Packages shipped without an apm.yml entry in this project. A plain
         iterable meets ``dependencies.deny`` only. A local bundle's
@@ -1751,28 +1756,29 @@ def run_dependency_policy_checks(  # noqa: PLR0913
         return result
     if _run(_check_dependency_denylist(source_list, policy.dependencies, deny_bundled)):
         return result
+    required = deps_list if require_deps is None else list(require_deps)
     dep_names = None
     if policy.dependencies.effective_require or (
         policy.executables.require and lockfile is not None
     ):
-        dep_names = _required_policy_index(deps_list, None)
-    if _run(_check_required_packages(deps_list, policy.dependencies, dep_names=dep_names)):
+        dep_names = _required_policy_index(required, None)
+    if _run(_check_required_packages(required, policy.dependencies, dep_names=dep_names)):
         return result
     if _run(
         _check_required_packages_deployed(
-            deps_list, lockfile, policy.dependencies, dep_names=dep_names, installing=installing
+            required, lockfile, policy.dependencies, dep_names=dep_names, installing=installing
         )
     ):
         return result
     if _run(
         _check_required_executable_untrusted(
-            deps_list, lockfile, policy.executables, dep_names=dep_names
+            required, lockfile, policy.executables, dep_names=dep_names
         )
     ):
         return result
     if _run(
         _check_required_package_version(
-            deps_list, lockfile, policy.dependencies, dep_names=dep_names
+            required, lockfile, policy.dependencies, dep_names=dep_names
         )
     ):
         return result
