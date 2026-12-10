@@ -257,3 +257,28 @@ def test_cache_key_uses_the_canonical_provider_identity():
     dep = _typed("gitlab")
     expected = effective_host_provider_identity("git.example.com", host_type="gitlab")
     assert _identity_key(dep, True)[-1] == expected
+
+
+def test_ssh_users_never_share_a_listing():
+    """The SSH user the declaration names is part of the listing identity (#5954 review)."""
+    inner = MagicMock()
+    inner.list_remote_refs.side_effect = [[_tag("v1.0.0")], [_tag("v2.0.0")]]
+    cache = OutdatedRefCache(inner)
+    deps = [
+        DependencyReference(
+            repo_url="owner/repo",
+            reference="v1.0.0",
+            host="git.example.com",
+            explicit_scheme="ssh",
+            ssh_user=user,
+        )
+        for user in ("git", "deploy")
+    ]
+
+    listings = [cache.list_remote_refs(dep) for dep in deps]
+
+    assert [call.args[0].ssh_user for call in inner.list_remote_refs.call_args_list] == [
+        "git",
+        "deploy",
+    ]
+    assert listings[0] != listings[1]

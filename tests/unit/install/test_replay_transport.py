@@ -156,3 +156,75 @@ def test_project_transports_follow_root_and_installed_package_declarations(
         "g/child": "ssh",
         "g/orphan": None,
     }
+
+
+def _write_manifest(path: Path, name: str, children: list) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    dump_yaml(
+        {"name": name, "version": "1.0.0", "dependencies": {"apm": children}},
+        path / "apm.yml",
+    )
+
+
+def test_a_child_keeps_the_transport_of_the_parent_install_selected_it_from(
+    tmp_path: Path,
+) -> None:
+    """Root [z, a]: z declares the child over SSH, a over HTTPS. Install selects z's
+    declaration, while the lock row names the lowest-key parent, a (#5954 review)."""
+    host = "ssh.gitlab.test"
+    _write_manifest(
+        tmp_path,
+        "consumer",
+        [f"https://{host}/g/z.git", f"https://{host}/g/a.git"],
+    )
+    modules = tmp_path / "apm_modules"
+    lockfile = LockFile()
+    rows = {}
+    for repo_url, parent in [("g/z", None), ("g/a", None), ("g/child", "g/a")]:
+        rows[repo_url] = LockedDependency(
+            repo_url=repo_url,
+            host=host,
+            resolved_commit=_SHA,
+            depth=2 if parent else 1,
+            resolved_by=rows[parent].get_unique_key() if parent else None,
+        )
+        lockfile.add_dependency(rows[repo_url])
+    for parent, child in [
+        ("g/z", f"ssh://git@{host}/g/child.git"),
+        ("g/a", f"https://{host}/g/child.git"),
+    ]:
+        _write_manifest(rows[parent].to_dependency_ref().get_install_path(modules), parent, [child])
+
+    index = project_declared_transports(tmp_path, modules, lockfile)
+
+    assert _apply(index, rows["g/child"]).explicit_scheme == "ssh"
+
+
+def test_an_installed_local_parent_declares_its_childs_transport(tmp_path: Path) -> None:
+    """A root ``path:`` package that declares an SSH child is read too (#5954 review)."""
+    host = "ssh.gitlab.test"
+    _write_manifest(tmp_path / "packages" / "parent", "parent", [f"ssh://git@{host}/g/child.git"])
+    _write_manifest(tmp_path, "consumer", [{"path": "./packages/parent"}])
+    modules = tmp_path / "apm_modules"
+    lockfile = LockFile()
+    local = LockedDependency(
+        repo_url="_local/parent",
+        source="local",
+        local_path="./packages/parent",
+        depth=1,
+    )
+    lockfile.add_dependency(local)
+    child = LockedDependency(
+        repo_url="g/child",
+        host=host,
+        resolved_commit=_SHA,
+        depth=2,
+        resolved_by=local.get_unique_key(),
+    )
+    lockfile.add_dependency(child)
+    installed = local.to_dependency_ref().get_install_path(modules)
+    _write_manifest(installed, "parent", [f"ssh://git@{host}/g/child.git"])
+
+    index = project_declared_transports(tmp_path, modules, lockfile)
+
+    assert _apply(index, child).explicit_scheme == "ssh"

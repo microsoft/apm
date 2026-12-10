@@ -196,3 +196,84 @@ def test_outdated_checks_ssh_declared_deps_on_a_dedicated_ssh_host_over_ssh(
     output = checked.stdout + checked.stderr
     assert [token for token in _TOKENS.values() if token in output] == []
     assert (project / "apm.lock.yaml").read_bytes() == lock_before
+
+
+def test_outdated_follows_the_ssh_declaration_install_selected_in_a_diamond(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Root [z, a]: z declares the child over SSH, a over HTTPS. Install selects z's
+    declaration, while the lock names the lowest-key parent, a, as resolved_by. Outdated
+    must read every installed parent, so the child is checked over SSH (#5954 review)."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env={})
+    environment = isolated.subprocess_env()
+    repositories = LocalGitRepositoryFactory(isolated.repository_root, env=environment)
+    child = repositories.create("child")
+    _release(repositories, child, {"name": "child"})
+    origins = {"child": child.origin}
+    for name, child_url in (
+        ("z", _URL.format(name="child")),
+        ("a", f"https://{_SSH_HOST}/mygroup/child.git"),
+    ):
+        parent = repositories.create(name)
+        _release(
+            repositories,
+            parent,
+            {"name": name, "dependencies": {"apm": [child_url + "#v1.0.0"]}},
+        )
+        origins[name] = parent.origin
+
+    git = shutil.which("git")
+    assert git is not None
+    ssh_log = isolated.root / "ssh.jsonl"
+    helper = isolated.root / "ssh_shim.py"
+    _write_ssh_shim(helper, log=ssh_log, origins=origins, git=git)
+    proxy = _ConnectLog()
+    environment.update(
+        _TOKENS,
+        GIT_SSH_COMMAND=shlex.join([sys.executable, str(helper)]),
+        GIT_SSH_VARIANT="ssh",
+        GIT_ALLOW_PROTOCOL="file:ssh:https",
+        HTTPS_PROXY=proxy.url,
+        https_proxy=proxy.url,
+        NO_PROXY="",
+        no_proxy="",
+        APM_PROGRESS="never",
+        APM_DISABLE_UPDATE_CHECK="1",
+    )
+    project = isolated.work_root / "consumer"
+    project.mkdir()
+    dump_yaml(
+        {
+            "name": "consumer",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {
+                "apm": [_URL.format(name=name) + "#v1.0.0" for name in ("z", "a")],
+                "mcp": [],
+            },
+        },
+        project / "apm.yml",
+    )
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    try:
+        installed = runner.run(
+            ("install",), scenario_id="outdated-diamond-install", cwd=project, env=environment
+        )
+        assert installed.returncode == 0, f"{installed.stdout}\n{installed.stderr}"
+        assert proxy.lines == [], installed.stdout + installed.stderr
+        lock_before = (project / "apm.lock.yaml").read_bytes()
+        # The premise: the lock names the HTTPS-declaring parent.
+        assert "resolved_by: mygroup/a\n" in lock_before.decode("utf-8")
+        install_events = len(_ssh_events(ssh_log))
+
+        checked = runner.run(
+            ("outdated",), scenario_id="outdated-diamond-check", cwd=project, env=environment
+        )
+    finally:
+        proxy.close()
+
+    assert checked.returncode == 0, f"{checked.stdout}\n{checked.stderr}"
+    assert proxy.lines == []
+    assert _ssh_events(ssh_log)[install_events:]
+    assert _row(checked.stdout, "child")[1:4] == ["v1.0.0", "v1.1.0", "outdated"]
+    assert (project / "apm.lock.yaml").read_bytes() == lock_before
