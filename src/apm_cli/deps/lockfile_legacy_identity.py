@@ -59,11 +59,46 @@ def legacy_folded_renames(
             rekeyed[old] = dep.get_unique_key()
             dep.legacy_unique_key = old
             paths.setdefault(legacy, set()).add(dep.repo_url)
+    _refuse_duplicates(dependencies, rekeyed)
     current = {dep.repo_url for dep in dependencies}
     unambiguous = {
         old: next(iter(new)) for old, new in paths.items() if len(new) == 1 and old not in current
     }
     return rekeyed, unambiguous
+
+
+def _refuse_duplicates(dependencies: list[LockedDependency], rekeyed: dict[str, str]) -> None:
+    """Refuse a legacy row whose key now is another row's, before any change.
+
+    Merging them would let one row's receipts vouch for the other's bytes.
+    """
+    from collections import Counter
+
+    from ..core.remediation import LOCKFILE_UNREADABLE
+    from ..utils.diagnostics import printable_ascii_text
+    from .lockfile import LockfileFormatError
+
+    keys = Counter(dep.get_unique_key() for dep in dependencies)
+    for old, new in sorted(rekeyed.items()):
+        if keys[new] > 1:
+            label, legacy = printable_ascii_text(new), printable_ascii_text(old)
+            raise LockfileFormatError(
+                f"apm.lock.yaml records package {label} twice: as {legacy} and as "
+                f"{label}. " + LOCKFILE_UNREADABLE.bind(lockfile="apm.lock.yaml").sentence()
+            )
+
+
+def legacy_keyed_view(lock: LockFile) -> LockFile:
+    """A copy of *lock* under the keys an earlier APM recorded, to prove its receipts."""
+    import copy
+
+    from ..core.deployment_reanchor import rekey_rows, rename_ledger_owners
+
+    inverse = {new: old for old, new in lock.legacy_identity_renames.items()}
+    view = copy.deepcopy(lock)
+    rekey_rows(view, inverse)
+    rename_ledger_owners(view, inverse)
+    return view
 
 
 def apply_legacy_folded_renames(

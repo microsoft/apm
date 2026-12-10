@@ -11,6 +11,7 @@ sentinels that must never reach git (AUD A1/A2).
 from __future__ import annotations
 
 import base64
+import json
 import os
 from pathlib import Path
 
@@ -47,13 +48,24 @@ def _world(tmp_path: Path, declared: list[str], *, mcp: bool = False):
     skill = repository.worktree / ".apm" / "skills" / "case-skill" / "SKILL.md"
     skill.parent.mkdir(parents=True)
     skill.write_text("---\nname: case-skill\ndescription: d\n---\nbody\n", encoding="ascii")
+    (skill.parent / "notes.md").write_text("notes\n", encoding="ascii")
     package = {"name": "case-skill", "version": "1.0.0"}
     if mcp:
         package["dependencies"] = {"mcp": [_ECHO_SERVER]}
     dump_yaml(package, repository.worktree / "apm.yml")
     repositories.tag(repository, "v1.0.0", repositories.commit(repository, message="v1"))
+    skill.write_text("---\nname: case-skill\ndescription: d\n---\nbody v2\n", encoding="ascii")
+    (skill.parent / "notes.md").write_text("notes v2\n", encoding="ascii")
+    repositories.tag(repository, "v1.1.0", repositories.commit(repository, message="v2"))
+    other = repositories.create("other")
+    other_skill = other.worktree / ".apm" / "skills" / "other-skill" / "SKILL.md"
+    other_skill.parent.mkdir(parents=True)
+    other_skill.write_text("---\nname: other-skill\ndescription: d\n---\nother\n", encoding="ascii")
+    dump_yaml({"name": "other-skill", "version": "1.0.0"}, other.worktree / "apm.yml")
+    repositories.tag(other, "v1.0.0", repositories.commit(other, message="v1"))
     env = repositories.url_rewrite_subprocess_env_many(
         [(repository, f"https://{GHES}/{spelling}.git") for spelling in SPELLINGS]
+        + [(other, f"https://{GHES}/Team/Other.git")]
     )
     env.update(
         GITHUB_APM_PAT=SENTINEL,
@@ -467,3 +479,251 @@ def test_forged_parked_mcp_evidence_stays_unbound(tmp_path: Path, apm_binary_pat
     output = audit.stdout + audit.stderr
     assert audit.returncode == 1, output
     assert "omission evidence is missing, damaged or stale" in " ".join(output.split())
+
+
+# -- deployment receipts across the upgrade (#5965, review; AUD C1-C6) ---------
+# 0.40.x bound each receipt to the folded owner key. One plain install proves
+# them under that key and carries them to the declared spelling after the lock
+# commits (the #5418 carry); nothing else moves trust.
+
+
+def _receipt_files(isolated: IsolatedApmEnvironment) -> list[Path]:
+    return sorted(isolated.root.rglob("deployment-receipts/*.json"))
+
+
+def _fold_receipts(isolated: IsolatedApmEnvironment) -> list[Path]:
+    """Rewrite the receipts as 0.40.x bound them: to the folded owner key."""
+    files = _receipt_files(isolated)
+    assert files, "the install must leave receipts"
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        assert f"{GHES}/Org/Repo" in text
+        path.write_text(text.replace(f"{GHES}/Org/Repo", f"{GHES}/org/repo"), encoding="utf-8")
+    return files
+
+
+def _legacy_world(tmp_path: Path, apm: Path, *, user: bool = False):
+    isolated, env, project = _world(tmp_path, ["Org/Repo"])
+    scope: tuple[str, ...] = ("-g",) if user else ()
+    root = isolated.home / ".apm" if user else project
+    if user:
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "apm.yml").write_bytes((project / "apm.yml").read_bytes())
+    installed, _ = _run(apm, project, env, GHES, "install", *scope)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    lock_path = root / "apm.lock.yaml"
+    current = lock_path.read_text(encoding="utf-8")
+    lock_path.write_text(_as_written_by_0_40_0(current), encoding="utf-8")
+    receipts = _fold_receipts(isolated)
+    skill = (
+        (isolated.home / ".claude" if user else project / ".claude")
+        / "skills"
+        / "case-skill"
+        / "SKILL.md"
+    )
+    assert skill.is_file()
+    return isolated, env, project, scope, lock_path, current, receipts, skill
+
+
+def _bump(isolated: IsolatedApmEnvironment, project: Path, *, user: bool = False) -> None:
+    manifest = isolated.home / ".apm" / "apm.yml" if user else project / "apm.yml"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace("v1.0.0", "v1.1.0"))
+
+
+@pytest.mark.parametrize("user", [False, True], ids=["project", "user"])
+def test_an_update_overwrites_files_its_folded_receipts_prove(
+    tmp_path: Path, apm_binary_path: Path, user: bool
+) -> None:
+    """C1/C5: the upgrade install trusts proven receipts; uninstall then retires the files."""
+    isolated, env, project, scope, _, _, receipts, skill = _legacy_world(
+        tmp_path, apm_binary_path, user=user
+    )
+    _bump(isolated, project, user=user)
+
+    installed, _ = _run(apm_binary_path, project, env, None, "install", *scope)
+
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert skill.read_text(encoding="ascii").endswith("body v2\n")
+    assert (skill.parent / "notes.md").read_text(encoding="ascii") == "notes v2\n"
+    for path in receipts:
+        text = path.read_text(encoding="utf-8")
+        assert f"{GHES}/Org/Repo" in text and f"{GHES}/org/repo" not in text, path
+    removed, _ = _run(
+        apm_binary_path, project, env, None, "uninstall", f"https://{GHES}/Org/Repo.git", *scope
+    )
+    assert removed.returncode == 0, removed.stdout + removed.stderr
+    assert not skill.exists(), "a carried receipt lets uninstall retire the file"
+
+
+def _forge(receipts: list[Path], suffix: str = "") -> None:
+    """Bind receipts to a claim signature the lock does not hold."""
+    for path in receipts:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for key, binding in data["bindings"].items():
+            if key.endswith(suffix):
+                binding[1] = binding[1].replace("case-skill", "case-skilX")
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+
+@pytest.mark.parametrize("damage", ["none", "forged", "mixed"])
+def test_only_a_fully_proven_rename_reaches_the_session(
+    tmp_path: Path, apm_binary_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    """C2/A3: the proof gate admits the whole rename or none of it, on 0.40.x receipts."""
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.deps.lockfile_legacy_identity import legacy_keyed_view
+    from apm_cli.install.phases.lockfile_rekey import LegacyReceiptCarry
+
+    _, env, project, _, lock_path, _, receipts, _ = _legacy_world(tmp_path, apm_binary_path)
+    if damage != "none":
+        _forge(receipts, "/notes.md" if damage == "mixed" else "")
+    for name in ("HOME", "APM_HOME"):
+        monkeypatch.setenv(name, env[name])
+    lock = LockFile.from_yaml(lock_path.read_text(encoding="utf-8"))
+    carry = LegacyReceiptCarry(project.resolve(), InstallScope.PROJECT)
+
+    carry.prove(legacy_keyed_view(lock), lock.legacy_identity_renames)
+
+    expected = {f"{GHES}/org/repo": f"{GHES}/Org/Repo"} if damage == "none" else {}
+    assert carry.renames == expected
+    assert all(f"{GHES}/org/repo" in path.read_text(encoding="utf-8") for path in receipts)
+
+
+def test_a_proven_receipt_never_vouches_for_edited_bytes(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A1: the alias replaces only the owner check; edited bytes stay the user's."""
+    isolated, env, project, _, _, _, _, skill = _legacy_world(tmp_path, apm_binary_path)
+    skill.write_text(skill.read_text(encoding="ascii") + "my edit\n", encoding="ascii")
+    edited = skill.read_bytes()
+    _bump(isolated, project)
+
+    installed, _ = _run(apm_binary_path, project, env, None, "install")
+
+    output = " ".join((installed.stdout + installed.stderr).split())
+    assert installed.returncode == 1, output
+    assert (
+        "Kept .claude/skills/case-skill/SKILL.md: it was modified since APM deployed it"
+    ) in output, output
+    assert skill.read_bytes() == edited
+
+
+def test_a_failed_upgrade_install_keeps_folded_receipts(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """C4/A4: a later package fails after the first one's writes; nothing moves."""
+    isolated, env, project, _, lock_path, _, receipts, _ = _legacy_world(tmp_path, apm_binary_path)
+    _bump(isolated, project)
+    manifest = project / "apm.yml"
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8").replace(
+            "  mcp: []", f"  - git: https://{GHES}/Team/Other.git\n    ref: v1.0.0\n  mcp: []"
+        ),
+        encoding="utf-8",
+    )
+    user_file = project / ".claude" / "skills" / "other-skill" / "SKILL.md"
+    user_file.parent.mkdir(parents=True)
+    user_file.write_text("mine\n", encoding="ascii")
+    before = (lock_path.read_bytes(), {path: path.read_bytes() for path in receipts})
+
+    failed, _ = _run(apm_binary_path, project, env, None, "install")
+
+    output = failed.stdout + failed.stderr
+    assert failed.returncode == 1, output
+    assert user_file.read_text(encoding="ascii") == "mine\n"
+    assert lock_path.read_bytes() == before[0]
+    for path in receipts:
+        text = path.read_text(encoding="utf-8")
+        assert f"{GHES}/org/repo" in text and f"{GHES}/Org/Repo" not in text, output
+
+
+def test_dry_run_on_a_folded_lock_writes_nothing(tmp_path: Path, apm_binary_path: Path) -> None:
+    """A5: a dry run builds no trust and changes no byte."""
+    isolated, env, project, _, lock_path, _, receipts, skill = _legacy_world(
+        tmp_path, apm_binary_path
+    )
+    _bump(isolated, project)
+    before = (lock_path.read_bytes(), skill.read_bytes(), [p.read_bytes() for p in receipts])
+
+    preview, _ = _run(apm_binary_path, project, env, None, "install", "--dry-run")
+
+    assert preview.returncode == 0, preview.stdout + preview.stderr
+    assert (
+        lock_path.read_bytes(),
+        skill.read_bytes(),
+        [p.read_bytes() for p in receipts],
+    ) == before
+
+
+@pytest.mark.parametrize("deployments", [False, True], ids=["plain", "with-deployments"])
+def test_a_folded_row_beside_its_declared_spelling_is_refused(
+    tmp_path: Path, apm_binary_path: Path, deployments: bool
+) -> None:
+    """C3: two rows for one GHES package never merge; every command refuses by name."""
+    _, env, project = _world(tmp_path, ["Org/Repo"])
+    installed, _ = _run(apm_binary_path, project, env, GHES, "install")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    lock_path = project / "apm.lock.yaml"
+    folded = (
+        f"- repo_url: org/repo\n  materialization_repo_url: Org/Repo\n  host: {GHES}\n"
+        f"  resolved_commit: {'f' * 40}\n"
+    )
+    text = lock_path.read_text(encoding="utf-8").replace(
+        "dependencies:\n", "dependencies:\n" + folded, 1
+    )
+    if deployments:
+        claim = (
+            "- kind: project-relative\n  target: claude\n  value: .claude/skills/a/SKILL.md\n"
+            f"  scope: project\n  owners: [{GHES}/org/repo]\n  active_owner: {GHES}/org/repo\n"
+        )
+        assert "deployments:\n" in text
+        text = text.replace("deployments:\n", "deployments:\n" + claim, 1)
+    lock_path.write_text(text, encoding="utf-8")
+    before = lock_path.read_bytes()
+    skill = project / ".claude" / "skills" / "case-skill" / "SKILL.md"
+    deployed = skill.read_bytes()
+
+    for args in (("install",), ("install", "--frozen"), ("audit", "--ci")):
+        result, _ = _run(apm_binary_path, project, env, None, *args)
+        output = " ".join((result.stdout + result.stderr).split())
+        assert result.returncode != 0, f"{args}: {output}"
+        assert (
+            f"apm.lock.yaml records package {GHES}/Org/Repo twice: as {GHES}/org/repo and as "
+            f"{GHES}/Org/Repo. Move apm.lock.yaml aside, then run 'apm install' to "
+            "regenerate apm.lock.yaml."
+        ) in output, f"{args}: {output}"
+        assert lock_path.read_bytes() == before, args
+    assert skill.read_bytes() == deployed
+    # The printed hint, executed: the lock regenerates with one row.
+    lock_path.rename(project / "apm.lock.yaml.aside")
+    regenerated, _ = _run(apm_binary_path, project, env, None, "install")
+    assert regenerated.returncode == 0, regenerated.stdout + regenerated.stderr
+    assert _rows(lock_path, "/repo") == [f"{GHES}/Org/Repo"]
+
+
+def test_frozen_and_audit_agree_before_the_one_rewrite(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """C6: a not-yet-rewritten lock with folded receipts; then the printed hint converges."""
+    _, env, project, _, lock_path, current, receipts, skill = _legacy_world(
+        tmp_path, apm_binary_path
+    )
+    legacy = lock_path.read_bytes()
+    deployed = skill.read_bytes()
+
+    frozen, _ = _run(apm_binary_path, project, env, None, "install", "--frozen")
+    audit, _ = _run(apm_binary_path, project, env, None, "audit", "--ci")
+    # Unchanged files need no trusted hash: both accept the legacy lock as locked.
+    assert (frozen.returncode, audit.returncode) == (0, 0), frozen.stdout + audit.stdout
+    assert lock_path.read_bytes() == legacy and skill.read_bytes() == deployed
+
+    converged, _ = _run(apm_binary_path, project, env, None, "install")
+    assert converged.returncode == 0, converged.stdout + converged.stderr
+    assert lock_path.read_text(encoding="utf-8") == current
+    assert all(f"{GHES}/org/repo" not in p.read_text(encoding="utf-8") for p in receipts)
+    rewritten = (lock_path.read_bytes(), {p: p.read_bytes() for p in receipts})
+    for args in (("install", "--frozen"), ("audit", "--ci"), ("install",)):
+        result, _ = _run(apm_binary_path, project, env, None, *args)
+        assert result.returncode == 0, f"{args}: {result.stdout}{result.stderr}"
+    assert (lock_path.read_bytes(), {p: p.read_bytes() for p in receipts}) == rewritten

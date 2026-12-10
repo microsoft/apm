@@ -40,6 +40,12 @@ def rekey_legacy_local_identities(
     """
     if lockfile is None or not lockfile.dependencies:
         return {}
+    if before_rename is not None and (folded := lockfile.legacy_identity_renames):
+        # Rows an earlier APM keyed by a GITHUB_HOST fold were re-keyed at load
+        # (#5965); their receipts are proven under the old keys like these.
+        from apm_cli.deps.lockfile_legacy_identity import legacy_keyed_view
+
+        before_rename(legacy_keyed_view(lockfile), folded)
     from apm_cli.core.deployment_reanchor import (
         move_materializations,
         rekey_requests,
@@ -124,7 +130,7 @@ class LegacyReceiptCarry:
         from apm_cli.core.deployment_reanchor import reanchor_receipt_problems
 
         if not reanchor_receipt_problems(self.project_root, self.scope, legacy, renames):
-            self.renames = dict(renames)
+            self.renames.update(renames)
 
     def carry_after_commit(self, apm_dir: Path) -> None:
         if not self.renames:

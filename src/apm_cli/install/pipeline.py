@@ -164,6 +164,8 @@ def _run_integration_phase(ctx: InstallContext) -> DeploymentMaterializationSess
     if session is not None:
         session.locked_sources = locked
         session.verify_only = InstallService.frozen_disposition(ctx).replay
+        if not session.verify_only and ctx.proven_receipt_renames:
+            session.admit_proven_renames(ctx.proven_receipt_renames)
         ctx.old_local_deployed = session.adopt_root_receipts(ctx.old_local_deployed, ctx.targets)
         retire_receipts_of_missing_projects()
     try:
@@ -623,6 +625,12 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         skill_subset=skill_subset,
         skill_subset_from_cli=skill_subset_from_cli,
         early_lockfile=_early_lockfile,
+        # Only the #5965 GITHUB_HOST fold renames are trusted in this run.
+        proven_receipt_renames={
+            old: new
+            for old, new in (_receipts.renames if _receipts is not None else {}).items()
+            if _early_lockfile is not None and old in _early_lockfile.legacy_identity_renames
+        },
         legacy_skill_paths=legacy_skill_paths,
         refresh=refresh,
         lockfile_only=lockfile_only,
