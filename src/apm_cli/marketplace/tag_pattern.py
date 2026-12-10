@@ -21,6 +21,7 @@ __all__ = [
     "DEFAULT_TAG_PATTERNS",
     "TagPatternError",
     "build_tag_regex",
+    "derive_tag_pattern",
     "infer_tag_pattern",
     "infer_tag_pattern_from_refs",
     "is_version_tag_ref",
@@ -202,6 +203,29 @@ def parse_tag_version(tag: str, pattern: str, *, name: str | None = None) -> str
     if match is None:
         return None
     return match.groupdict().get("version")
+
+
+def derive_tag_pattern(ref: object, version: object) -> str | None:
+    """Recover a tag pattern from a rendered tag *ref* and its exact *version*.
+
+    A Copilot CLI catalog has no ``tag_pattern`` key, so its source keeps the
+    rendered ``ref`` (``review-v1.0.0``) and the plugin keeps the resolved
+    ``version`` (``1.0.0``) (#5963). Returns ``None`` -- the caller keeps the
+    legacy default -- unless *version* is an exact semver that occurs exactly
+    once in *ref* and the result is a valid pattern (so never for a branch or
+    commit SHA ref).
+    """
+    if not isinstance(ref, str) or not isinstance(version, str):
+        return None
+    if version.startswith("v") or not _PLAIN_SEMVER_RE.match(version):
+        return None
+    # A whole version only: "1.0.0" is not inside "v11.0.0" or "v1.0.0.1".
+    occurrence = re.compile(r"(?<![0-9.])" + re.escape(version) + r"(?![0-9.])")
+    try:
+        # Validation demands exactly one {version}: none or two occurrences fail.
+        return validate_tag_pattern(occurrence.sub(_PLACEHOLDER_VERSION, ref))
+    except TagPatternError:
+        return None
 
 
 def is_version_tag_ref(ref: str, package_name: str | None = None) -> bool:

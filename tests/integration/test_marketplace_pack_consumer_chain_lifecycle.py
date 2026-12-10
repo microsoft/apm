@@ -279,3 +279,64 @@ def test_producer_bump_repack_then_consumer_update(tmp_path: Path, apm_binary_pa
     world.apm(project, "install", "--no-policy")
     assert (project / "apm.lock.yaml").read_bytes() == lock_bytes
     world.apm(project, "audit", "--ci", "--no-policy")
+
+
+@pytest.mark.parametrize(
+    "outputs", [("claude", "copilot"), ("copilot",)], ids=["claude-and-copilot", "copilot-only"]
+)
+def test_a_copilot_catalog_resolves_a_range_with_the_package_tag_pattern(
+    tmp_path: Path, apm_binary_path: Path, outputs: tuple[str, ...]
+) -> None:
+    """A `^1.0.0` consumer resolves the producer's `review-v{version}` tags whatever
+    outputs the marketplace packs; the copilot file is read first (#5963)."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    src = world.isolated.package_root
+    mono = src / "skills"
+    write(mono / "apm.yml", "name: skills\nversion: 1.0.0\n")
+    write(mono / "packages" / "review" / "apm.yml", "name: review\nversion: 1.0.0\n")
+    write(mono / "packages" / "review" / "skills" / "review" / "SKILL.md", skill_md("review"))
+    repo, commit = world.publish("skills", mono)
+    world.repos.tag(repo, "review-v1.0.0", commit)
+
+    producer = src / "market"
+    manifest = {
+        "name": "acme-market",
+        "version": "1.0.0",
+        "license": "MIT",
+        "marketplace": {
+            "owner": {"name": "acme"},
+            "outputs": {name: {} for name in outputs},
+            "packages": [
+                {
+                    "name": "review",
+                    "source": f"{remote_url('skills')}.git",
+                    "subdir": "packages/review",
+                    "version": "^1.0.0",
+                    "tag_pattern": "review-v{version}",
+                }
+            ],
+        },
+    }
+    producer.mkdir(parents=True)
+    dump_yaml(manifest, producer / "apm.yml")
+    world.apm(producer, "pack")
+    world.publish("market", producer)
+
+    project = world.consumer(
+        "range-consumer",
+        targets=("claude",),
+        deps=[{"name": "review", "marketplace": "acme", "version": "^1.0.0"}],
+    )
+    consumer = load_yaml(project / "apm.yml")
+    consumer["marketplaces"] = [{"name": "acme", "source": remote_url("market"), "ref": "main"}]
+    dump_yaml(consumer, project / "apm.yml")
+    world.apm(project, "install")
+    review = lock_dep(world.lock(project), "acme/skills", "packages/review")
+    assert review["resolved_ref"] == "review-v1.0.0", review
+    assert (project / ".claude" / "skills" / "review" / "SKILL.md").is_file()
+    # Copilot's catalog schema has no tag_pattern key: the resolved version and
+    # the rendered ref carry it.
+    copilot = _plugins(producer / _OUTPUTS["copilot"])["review"]
+    assert copilot["version"] == "1.0.0", copilot
+    assert copilot["source"]["ref"] == "review-v1.0.0", copilot
+    assert "tag_pattern" not in copilot["source"], copilot

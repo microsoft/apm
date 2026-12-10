@@ -1,0 +1,17 @@
+{
+  "issue": 5963,
+  "fixed_in": "Unreleased",
+  "summary": "A marketplace packed with the copilot output (.github/plugin/marketplace.json, read before the Claude file) carried no tag_pattern, so a consumer's semver range on a package with a non-default tag pattern fell back to {name}--v{version} and failed; the copilot output now records the resolved plugin version next to the rendered ref, the consumer derives the pattern from them within the Copilot schema, and a branch, SHA or ambiguous ref keeps the legacy fallback.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_marketplace_pack_consumer_chain_lifecycle.py::test_a_copilot_catalog_resolves_a_range_with_the_package_tag_pattern",
+    "tests/unit/marketplace/test_output_tag_pattern.py::test_every_output_carries_the_effective_tag_pattern_to_the_consumer",
+    "tests/unit/marketplace/test_output_tag_pattern.py::test_a_source_without_tag_pattern_derives_it_from_ref_and_version",
+    "tests/unit/marketplace/test_output_tag_pattern.py::test_an_explicit_source_tag_pattern_wins_over_the_derivation"
+  ]
+}

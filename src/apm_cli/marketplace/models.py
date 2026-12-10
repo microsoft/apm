@@ -595,19 +595,9 @@ def _parse_plugin_entry(
                 f"but version {version!r} is not a valid semver selector"
             )
 
-    tag_pattern: str | None = None
-    if isinstance(source, dict):
-        raw_tp = source.get("tag_pattern")
-        if raw_tp is not None:
-            from .tag_pattern import TagPatternError, validate_tag_pattern
-
-            try:
-                tag_pattern = validate_tag_pattern(
-                    raw_tp,
-                    context=f"Plugin {name!r} source.tag_pattern",
-                )
-            except TagPatternError as exc:
-                return None, f"source.tag_pattern: {printable_ascii_text(str(exc))}"
+    tag_pattern, error = _plugin_tag_pattern(name, source, version, registry=registry_name)
+    if error is not None:
+        return None, error
 
     return (
         MarketplacePlugin(
@@ -627,6 +617,29 @@ def _parse_plugin_entry(
         ),
         None,
     )
+
+
+def _plugin_tag_pattern(
+    name: str, source: Any, version: Any, *, registry: str
+) -> tuple[str | None, str | None]:
+    """The plugin's tag pattern and an entry error, if ``source.tag_pattern`` is malformed.
+
+    A source without ``tag_pattern`` (the Copilot CLI catalog has no such key)
+    derives it from its rendered ``ref`` and the plugin ``version`` (#5963);
+    ``None`` keeps the legacy default.
+    """
+    if not isinstance(source, dict):
+        return None, None
+    from .tag_pattern import TagPatternError, derive_tag_pattern, validate_tag_pattern
+
+    raw_tp = source.get("tag_pattern")
+    if raw_tp is None:
+        return (None if registry else derive_tag_pattern(source.get("ref"), version)), None
+    try:
+        tag_pattern = validate_tag_pattern(raw_tp, context=f"Plugin {name!r} source.tag_pattern")
+    except TagPatternError as exc:
+        return None, f"source.tag_pattern: {printable_ascii_text(str(exc))}"
+    return tag_pattern, None
 
 
 def catalog_digest(data: dict[str, Any]) -> str:

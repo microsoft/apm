@@ -388,8 +388,10 @@ is a semver range or bare version number, the resolver lists the package
 repository's git tags (the catalog's tags only for in-catalog packages)
 using the `source.tag_pattern` emitted by `apm pack`. The package-level
 `tag_pattern` overrides `marketplace.build.tagPattern`. APM filters by the
-constraint and picks the highest matching tag. Old `marketplace.json` files
-that omit `source.tag_pattern` fall back to `{name}--v{version}`. Patterns
+constraint and picks the highest matching tag. A source without
+`source.tag_pattern` (the Copilot CLI catalog has no such key) derives it from
+its rendered `ref` and the plugin `version` (`review-v1.0.0` + `1.0.0` ->
+`review-v{version}`); otherwise it falls back to `{name}--v{version}`. Patterns
 must contain exactly one `{version}` placeholder, and a no-match does not
 silently become a raw ref or consult a different repository. Use
 object-form `version: v1.0.1` or `apm install pkg@catalog#v1.0.1` for a literal
