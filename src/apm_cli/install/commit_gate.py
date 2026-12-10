@@ -90,9 +90,30 @@ def policy_subject_mcp_deps(
     ]
 
 
+def mcp_gate_apm_deps(
+    *,
+    resolved: Sequence[Any] | None = None,
+    lock: LockFile | None = None,
+    manifest: Any = None,
+) -> list[Any]:
+    """The APM dependencies the MCP gate judges ``dependencies.require`` against (#5964).
+
+    Each install path passes the set its package policy gate judges: the
+    *resolved* set when the install pipeline resolved one, the *lock* rows a
+    fast install deploys, else the dependencies *manifest* declares
+    (production and dev). Without a manifest nothing is declared.
+    """
+    if resolved is not None:
+        return list(resolved)
+    if lock is not None:
+        return [dep.to_dependency_ref() for key, dep in lock.dependencies.items() if key != "."]
+    return list(manifest.get_all_apm_dependencies()) if manifest is not None else []
+
+
 def enforce_mcp_policy(
     mcp_deps: list[Any],
     *,
+    apm_deps: Sequence[Any],
     brought_in_by: dict[str, str] | None,
     runtime: str | None,
     target_decision: EffectiveTargetDecision | None,
@@ -106,6 +127,9 @@ def enforce_mcp_policy(
 ) -> None:
     """Enforce org MCP policy on the merged direct and transitive server set.
 
+    *apm_deps* is the APM dependency set the same policy call judges
+    ``dependencies.require`` against: the resolved set when a package pipeline
+    ran, as :func:`mcp_gate_apm_deps` selects it (#5964).
     An entry without a package pipeline (``install --mcp``) also passes its
     *effective_target* projection so target policy is judged in the same call.
     """
@@ -121,6 +145,7 @@ def enforce_mcp_policy(
     run_policy_preflight(
         # Org policy is discovered from the scope manifest ($APM_HOME under -g).
         project_root=manifest_root(project_root, user_scope=user_scope),
+        apm_deps=apm_deps,
         mcp_deps=subjects,
         mcp_brought_in_by=brought_in_by,
         no_policy=no_policy,
@@ -260,6 +285,7 @@ def _check_merged_mcp_policy(ctx: InstallContext, prospective: LockFile) -> None
     ctx.preview_mcp_kept_roots = frozenset(getattr(view, "kept_root_names", ()))
     enforce_mcp_policy(
         list(prepared.dependencies),
+        apm_deps=mcp_gate_apm_deps(resolved=ctx.deps_to_install),
         brought_in_by=view.brought_in_by if view is not None else None,
         runtime=ctx.mcp_runtime,
         target_decision=ctx.target_decision,

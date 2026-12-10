@@ -75,6 +75,7 @@ def preflight(monkeypatch: pytest.MonkeyPatch) -> Mock:
 def test_no_subject_and_no_target_projection_skips_policy(preflight: Mock, tmp_path: Path) -> None:
     enforce_mcp_policy(
         [_server("n", {"claude"})],
+        apm_deps=[],
         brought_in_by=None,
         runtime="claude",
         target_decision=None,
@@ -91,9 +92,10 @@ def test_policy_judges_the_subjects_from_the_scope_manifest(
     preflight: Mock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, user_scope: bool
 ) -> None:
     monkeypatch.setenv("APM_HOME", str(tmp_path / "apm-home"))
-    server, logger = _server("x"), object()
+    server, logger, declared = _server("x"), object(), [object()]
     enforce_mcp_policy(
         [server],
+        apm_deps=declared,
         brought_in_by={"x": "acme/pkg"},
         runtime="claude",
         target_decision=None,
@@ -105,6 +107,7 @@ def test_policy_judges_the_subjects_from_the_scope_manifest(
     )
     preflight.assert_called_once_with(
         project_root=(tmp_path / "apm-home") if user_scope else (tmp_path / "project"),
+        apm_deps=declared,
         mcp_deps=[server],
         mcp_brought_in_by={"x": "acme/pkg"},
         no_policy=True,
@@ -120,6 +123,7 @@ def test_a_target_projection_is_judged_even_without_servers(
 ) -> None:
     enforce_mcp_policy(
         [],
+        apm_deps=[],
         brought_in_by=None,
         runtime=None,
         target_decision=None,
@@ -540,6 +544,7 @@ def test_policy_subjects_follow_the_target_decision_for_the_scope(
     decision.runtime_targets_for_scope.return_value = ("claude",)
     enforce_mcp_policy(
         [native, plain],
+        apm_deps=[],
         brought_in_by=None,
         runtime=None,
         target_decision=decision,

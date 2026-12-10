@@ -111,7 +111,7 @@ def render_dry_run_verdicts(logger, audit_result, enforcement: str) -> None:
 def run_policy_preflight(
     *,
     project_root: Path,
-    apm_deps=None,
+    apm_deps: Iterable,
     mcp_deps=None,
     mcp_brought_in_by: Mapping[str, str] | None = None,
     no_policy: bool = False,
@@ -130,8 +130,10 @@ def run_policy_preflight(
     project_root:
         Project root directory (for policy discovery via git remote).
     apm_deps:
-        Iterable of ``DependencyReference``, or ``None`` to skip APM
-        dep checks.
+        Iterable of ``DependencyReference``: the APM dependencies the
+        caller declared or resolved. Required: ``dependencies.require``
+        is judged against it, so a caller with nothing declared passes
+        an empty list (#5964).
     mcp_deps:
         Iterable of ``MCPDependency``, or ``None`` to skip MCP checks.
     mcp_brought_in_by:
@@ -215,7 +217,7 @@ def run_policy_preflight(
         return fetch_result, False
 
     # -- Enforcement (warn or block) -----------------------------------
-    apm_deps_list = list(apm_deps) if apm_deps is not None else []
+    apm_deps_list = list(apm_deps)
     if isinstance(bundled_deps, DenyOnlySubjects):
         audit_result = run_dependency_deny_check(apm_deps_list, policy, bundled_deps.deps)
     else:
