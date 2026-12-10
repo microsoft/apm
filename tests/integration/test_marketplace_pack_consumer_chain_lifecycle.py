@@ -340,3 +340,63 @@ def test_a_copilot_catalog_resolves_a_range_with_the_package_tag_pattern(
     assert copilot["version"] == "1.0.0", copilot
     assert copilot["source"]["ref"] == "review-v1.0.0", copilot
     assert "tag_pattern" not in copilot["source"], copilot
+
+
+@pytest.mark.parametrize(
+    ("version", "selected"),
+    [("^2.0.0", None), ("^1.0.0", "review--v1.0.0")],
+    ids=["rc-never-stable", "stable-selected"],
+)
+def test_a_copilot_catalog_rc_ref_never_turns_a_prerelease_into_a_stable_match(
+    tmp_path: Path, apm_binary_path: Path, version: str, selected: str | None
+) -> None:
+    """A copilot catalog whose ref is a prerelease tag of its plain version keeps the
+    legacy pattern: review--v2.0.0-rc.1 is never selected as stable 2.0.0 (#5963)."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    src = world.isolated.package_root
+    mono = src / "skills"
+    write(mono / "apm.yml", "name: skills\nversion: 1.0.0\n")
+    write(mono / "packages" / "review" / "apm.yml", "name: review\nversion: 1.0.0\n")
+    write(mono / "packages" / "review" / "skills" / "review" / "SKILL.md", skill_md("review"))
+    repo, commit = world.publish("skills", mono)
+    for tag in ("review--v1.0.0-rc.1", "review--v1.0.0", "review--v2.0.0-rc.1"):
+        world.repos.tag(repo, tag, commit)
+
+    market = src / "market"
+    catalog = {
+        "name": "acme",
+        "owner": {"name": "acme"},
+        "plugins": [
+            {
+                "name": "review",
+                "version": "1.0.0",
+                "source": {
+                    "source": "url",
+                    "url": f"{remote_url('skills')}.git",
+                    "path": "packages/review",
+                    "ref": "review--v1.0.0-rc.1",
+                },
+            }
+        ],
+    }
+    write(market / ".github" / "plugin" / "marketplace.json", json.dumps(catalog, indent=2))
+    world.publish("market", market)
+
+    project = world.consumer(
+        "rc-consumer",
+        targets=("claude",),
+        deps=[{"name": "review", "marketplace": "acme", "version": version}],
+    )
+    consumer = load_yaml(project / "apm.yml")
+    consumer["marketplaces"] = [{"name": "acme", "source": remote_url("market"), "ref": "main"}]
+    dump_yaml(consumer, project / "apm.yml")
+    result = world.apm(project, "install", expect=None)
+    if selected is None:
+        assert result.returncode == 1, output(result)
+        assert "No tag matching version '^2.0.0'" in output(result), output(result)
+        assert not (project / "apm.lock.yaml").exists(), output(result)
+        assert not (project / ".claude" / "skills" / "review").exists(), output(result)
+    else:
+        assert result.returncode == 0, output(result)
+        review = lock_dep(world.lock(project), "acme/skills", "packages/review")
+        assert review["resolved_ref"] == selected, review

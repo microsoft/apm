@@ -49,8 +49,13 @@ def _consumer_plugin(mapper: str, *, pattern: str, ref: str, subdir: str | None)
 @pytest.mark.parametrize("subdir", [None, "packages/review"], ids=["root", "subdir"])
 @pytest.mark.parametrize(
     ("pattern", "ref"),
-    [("review-v{version}", "review-v1.0.0"), ("v{version}", "v1.0.0")],
-    ids=["package-pattern", "default-pattern"],
+    [
+        ("review-v{version}", "review-v1.0.0"),
+        ("v{version}", "v1.0.0"),
+        ("release.{version}", "release.1.0.0"),
+        ("review-v{version}.release", "review-v1.0.0.release"),
+    ],
+    ids=["package-pattern", "default-pattern", "dot-before", "dot-after"],
 )
 @pytest.mark.parametrize("mapper", sorted(MARKETPLACE_OUTPUT_MAPPERS))
 def test_every_output_carries_the_effective_tag_pattern_to_the_consumer(
@@ -92,17 +97,33 @@ _REPO = {"source": "github", "repo": "acme/skills"}
         ("v11.0.0", "1.0.0", None),
         ("review-v1.0.0", "^1.0.0", None),
         ("review-v1.0.0", None, None),
+        ("review--v1.0.0-rc.1", "1.0.0", None),
+        ("v1.0.0+build.5", "1.0.0", None),
+        ("release/1.0.0", "1.0.0", None),
+        ("v1.0.0.1", "1.0.0", None),
+        ("v1.1.0.0", "1.0.0", None),
+        ("release.1.0.0", "1.0.0", "release.{version}"),
+        ("review-v1.0.0.release", "1.0.0", "review-v{version}.release"),
+        ("review-v1.0.0-rc.1", "1.0.0-rc.1", "review-v{version}"),
     ],
     ids=[
         "rendered-tag",
         "plain-tag",
-        "branch",
+        "main-branch",
         "sha",
         "version-absent",
         "version-twice",
         "version-inside-a-number",
         "range-version",
         "no-version",
+        "prerelease-suffix",
+        "build-suffix",
+        "branch",
+        "longer-version-after",
+        "longer-version-before",
+        "dot-before",
+        "dot-after",
+        "prerelease-version",
     ],
 )
 def test_a_source_without_tag_pattern_derives_it_from_ref_and_version(

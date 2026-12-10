@@ -206,24 +206,27 @@ def parse_tag_version(tag: str, pattern: str, *, name: str | None = None) -> str
 
 
 def derive_tag_pattern(ref: object, version: object) -> str | None:
-    """Recover a tag pattern from a rendered tag *ref* and its exact *version*.
+    """Recover a tag pattern from a rendered release tag *ref* and its exact *version*.
 
     A Copilot CLI catalog has no ``tag_pattern`` key, so its source keeps the
     rendered ``ref`` (``review-v1.0.0``) and the plugin keeps the resolved
     ``version`` (``1.0.0``) (#5963). Returns ``None`` -- the caller keeps the
-    legacy default -- unless *version* is an exact semver that occurs exactly
-    once in *ref* and the result is a valid pattern (so never for a branch or
-    commit SHA ref).
+    legacy default -- unless *ref* is tag-shaped (no ``/``), *version* is an
+    exact semver that occurs once in *ref* as its complete version token, and
+    the result is a valid pattern. A ``-``/``+`` suffix (a prerelease or build
+    of that version), an adjacent digit or ``.<digit>`` (a longer version), a
+    branch or a commit SHA all keep the fallback.
     """
-    if not isinstance(ref, str) or not isinstance(version, str):
+    if not isinstance(ref, str) or not isinstance(version, str) or "/" in ref:
         return None
     if version.startswith("v") or not _PLAIN_SEMVER_RE.match(version):
         return None
-    # A whole version only: "1.0.0" is not inside "v11.0.0" or "v1.0.0.1".
-    occurrence = re.compile(r"(?<![0-9.])" + re.escape(version) + r"(?![0-9.])")
+    token = re.compile(r"(?<![0-9])(?<![0-9]\.)" + re.escape(version) + r"(?![0-9]|\.[0-9]|[-+])")
+    if token.search(ref) is None:
+        return None
     try:
-        # Validation demands exactly one {version}: none or two occurrences fail.
-        return validate_tag_pattern(occurrence.sub(_PLACEHOLDER_VERSION, ref))
+        # Exactly one {version}: a second occurrence fails validation.
+        return validate_tag_pattern(ref.replace(version, _PLACEHOLDER_VERSION))
     except TagPatternError:
         return None
 

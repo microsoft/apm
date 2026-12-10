@@ -391,7 +391,8 @@ using the `source.tag_pattern` emitted by `apm pack`. The package-level
 constraint and picks the highest matching tag. A source without
 `source.tag_pattern` (the Copilot CLI catalog has no such key) derives it from
 its rendered `ref` and the plugin `version` (`review-v1.0.0` + `1.0.0` ->
-`review-v{version}`); otherwise it falls back to `{name}--v{version}`. Patterns
+`review-v{version}`) only when the ref is a tag holding that exact version once,
+with no prerelease or build suffix; otherwise it falls back to `{name}--v{version}`. Patterns
 must contain exactly one `{version}` placeholder, and a no-match does not
 silently become a raw ref or consult a different repository. Use
 object-form `version: v1.0.1` or `apm install pkg@catalog#v1.0.1` for a literal
