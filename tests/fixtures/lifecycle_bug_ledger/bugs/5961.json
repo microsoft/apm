@@ -12,6 +12,7 @@
   ],
   "regression_tests": [
     "tests/lifecycle/scenarios/test_skill_filter_named_package.py::test_skill_filter_narrows_the_named_package_and_not_its_dependencies",
+    "tests/lifecycle/scenarios/test_skill_filter_named_package.py::test_an_unrestricted_dependency_keeps_every_skill_including_the_requested_one",
     "tests/lifecycle/scenarios/test_skill_filter_named_package.py::test_skill_filter_missing_from_the_named_package_fails_and_writes_nothing"
   ]
 }

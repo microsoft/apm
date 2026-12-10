@@ -90,6 +90,31 @@ def test_skill_filter_narrows_the_named_package_and_not_its_dependencies(
     assert _snapshot(world) == installed
 
 
+def test_an_unrestricted_dependency_keeps_every_skill_including_the_requested_one(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    _world(world)
+    lib = world.project.parent / "lib"
+    lib.mkdir()
+    (lib / "apm.yml").write_text("name: lib\nversion: 1.0.0\n", encoding="ascii")
+    _skill(lib, "awesome-skill")
+    _skill(lib, "lib-extra")
+    (world.project.parent / "parent" / "apm.yml").write_text(
+        "name: parent\nversion: 1.0.0\ndependencies:\n  apm:\n    - ../lib\n", encoding="ascii"
+    )
+
+    result = driver.run(world, ("install", "../parent", "--skill", "awesome-skill"))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    deployed = sorted(p.name for p in (world.project / _SKILLS).iterdir())
+    # The unrestricted dependency ships the requested skill too, and keeps all of it.
+    assert deployed == ["awesome-skill", "lib-extra"]
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    (locked_lib,) = [d for d in lock["dependencies"] if "lib" in str(d.get("repo_url", ""))]
+    assert not locked_lib.get("skill_subset")
+    assert f"{_SKILLS}/lib-extra" in (locked_lib.get("deployed_files") or [])
+
+
 def test_skill_filter_missing_from_the_named_package_fails_and_writes_nothing(
     lifecycle_world: World,
 ) -> None:
