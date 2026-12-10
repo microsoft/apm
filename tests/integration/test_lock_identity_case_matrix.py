@@ -727,3 +727,44 @@ def test_frozen_and_audit_agree_before_the_one_rewrite(
         result, _ = _run(apm_binary_path, project, env, None, *args)
         assert result.returncode == 0, f"{args}: {result.stdout}{result.stderr}"
     assert (lock_path.read_bytes(), {p: p.read_bytes() for p in receipts}) == rewritten
+
+
+def test_in_run_trust_never_reaches_disk(
+    tmp_path: Path, apm_binary_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A4 (N3): a flush after admitting a proven rename persists only real writes."""
+    from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.utils.content_hash import compute_file_hash
+
+    _, env, project, _, lock_path, _, receipts, skill = _legacy_world(tmp_path, apm_binary_path)
+    for name in ("HOME", "APM_HOME"):
+        monkeypatch.setenv(name, env[name])
+    lock = LockFile.from_yaml(lock_path.read_text(encoding="utf-8"))
+    targets = [KNOWN_TARGETS["claude"]]
+    root = project.resolve()
+    (state,) = receipts
+    recorded = json.loads(state.read_text(encoding="utf-8"))
+    (key,) = [k for k in recorded["bindings"] if k.endswith("/case-skill/SKILL.md")]
+
+    session = DeploymentMaterializationSession(root, InstallScope.PROJECT, lock)
+    assert session.baseline(skill, targets) is None, "unproven: no trust"
+    session.admit_proven_renames(lock.legacy_identity_renames)
+    assert session.baseline(skill, targets) is not None, "proven: trusted this run"
+    other = project / ".claude" / "skills" / "other-skill" / "SKILL.md"
+    other.parent.mkdir(parents=True)
+    other.write_text("---\nname: other-skill\ndescription: d\n---\nother\n", encoding="ascii")
+    session.record({other: compute_file_hash(other)}, targets, f"{GHES}/Org/Repo")
+    session.flush()
+
+    persisted = json.loads(state.read_text(encoding="utf-8"))
+    assert any(k.endswith("/other-skill/SKILL.md") for k in persisted["bindings"])
+    assert persisted["bindings"][key] == recorded["bindings"][key]
+    row = next(r for r in persisted["records"] if r["value"].endswith("case-skill/SKILL.md"))
+    old = next(r for r in recorded["records"] if r["value"].endswith("case-skill/SKILL.md"))
+    assert (row["owners"], row["active_owner"]) == (old["owners"], old["active_owner"])
+    assert row["active_owner"] == f"{GHES}/org/repo"
+    fresh = DeploymentMaterializationSession(root, InstallScope.PROJECT, lock)
+    assert fresh.baseline(skill, targets) is None, "the trust ended with the run"
