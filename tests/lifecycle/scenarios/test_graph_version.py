@@ -19,6 +19,7 @@ graphs and tag shapes are authored inside each test.
 from __future__ import annotations
 
 import itertools
+from pathlib import Path
 
 import pytest
 
@@ -344,5 +345,91 @@ def test_dry_run_lists_indirect_dependencies(lifecycle_world) -> None:
     for child in CHAIN[1:]:
         assert f"../{child} -> install" in step.output, f"I7: dry-run hides {child}"
     assert f"would install {len(CHAIN)} APM dependencies" in step.output
+    scenario.assert_deployed()
+    scenario.finish()
+
+
+def _set_range(package: str, old: str, new: str) -> None:
+    manifest = Path(package) / "apm.yml"
+    text = manifest.read_text(encoding="ascii")
+    assert f"#{old}" in text
+    manifest.write_text(text.replace(f"#{old}", f"#{new}"), encoding="ascii")
+
+
+def _range_parents(lifecycle_world, one: str, two: str) -> tuple[Scenario, dict[str, str]]:
+    """g-one and g-two each require ``lifecycle/g-tags`` through a version range."""
+    factory = LocalPackageFactory(lifecycle_world.root / "graph")
+    specs = {
+        name: str(skill_package(factory, name, dependencies=(f"lifecycle/g-tags#{ref}",)))
+        for name, ref in (("g-one", one), ("g-two", two))
+    }
+    kinds = {"g-one": ("skill",), "g-two": ("skill",), "g-tags": ("skill",)}
+    requires = {"g-one": ("g-tags",), "g-two": ("g-tags",)}
+    return _scenario(lifecycle_world, specs, kinds=kinds, requires=requires), specs
+
+
+def test_disjoint_version_ranges_fail_closed_naming_both_chains(
+    lifecycle_world, tagged_repository
+) -> None:
+    """req-rs-001: an unsatisfiable set of ranges never resolves first-wins (#5959)."""
+    scenario, specs = _range_parents(lifecycle_world, "^1.0.0", "^2.0.0")
+
+    step = scenario.run("install g-one g-two", exit=1)
+
+    assert_changes(step.changed, (), label="conflicting ranges")
+    assert "Cannot resolve lifecycle/g-tags: conflicting version ranges." in step.output
+    assert "lifecycle/g-tags@^1.0.0" in step.output, "I7: names the first chain"
+    assert "lifecycle/g-tags@^2.0.0" in step.output, "I7: names the second chain"
+    assert "which does not satisfy ^2.0.0" in step.output
+    assert "Change the version ranges in the root or parent manifests" in step.output
+
+    # The printed hint: change the range so one release satisfies both, then install.
+    _set_range(specs["g-two"], "^2.0.0", "^1.0.0")
+    healed = scenario.run("install g-one g-two")
+    assert_changes(
+        healed.changed, (*INSTALL_WRITES, *_skills("g-one", "g-two", "g-tags")), label="hint"
+    )
+    scenario.assert_deployed()
+    scenario.finish()
+
+
+def test_compatible_version_ranges_still_resolve(lifecycle_world, tagged_repository) -> None:
+    """Ranges the selected release satisfies together keep resolving (#5959 control)."""
+    scenario, _ = _range_parents(lifecycle_world, "^1.0.0", "~1.0.0")
+
+    step = scenario.run("install g-one g-two")
+
+    assert_changes(
+        step.changed, (*INSTALL_WRITES, *_skills("g-one", "g-two", "g-tags")), label="compatible"
+    )
+    rows = [
+        row
+        for row in scenario.lock().get_package_dependencies()
+        if row.repo_url == "lifecycle/g-tags"
+    ]
+    assert [row.resolved_ref for row in rows] == ["v1.0.0"]
+    scenario.assert_deployed()
+    scenario.pair()
+    scenario.finish()
+
+
+def test_frozen_install_refuses_a_lock_that_misses_a_declared_range(
+    lifecycle_world, tagged_repository
+) -> None:
+    """``install --frozen`` detects the same conflict against the lock's release (#5959)."""
+    scenario, specs = _range_parents(lifecycle_world, "^1.0.0", "~1.0.0")
+    scenario.run("install g-one g-two")
+    _set_range(specs["g-two"], "~1.0.0", "^2.0.0")
+
+    step = scenario.run("install --frozen", exit=1)
+
+    assert_changes(step.changed, (), label="frozen conflicting ranges")
+    assert "Cannot resolve lifecycle/g-tags: conflicting version ranges." in step.output
+    assert "apm.lock.yaml selects v1.0.0, which does not satisfy ^2.0.0" in step.output
+    assert "--frozen never rewrites it" in step.output
+
+    # The printed hint: change the range back into agreement, then a plain install.
+    _set_range(specs["g-two"], "^2.0.0", "^1.0.0")
+    scenario.run("install")
     scenario.assert_deployed()
     scenario.finish()

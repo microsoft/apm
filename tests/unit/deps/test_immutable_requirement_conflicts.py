@@ -342,3 +342,51 @@ def test_an_incompatible_pin_past_max_depth_is_a_conflict_not_a_silent_win(
     assert "Dependency depth limit" not in diagnostic
     # Resolution refuses before anything is written.
     assert {p: p.read_bytes() for p in sorted(tmp_path.rglob("*")) if p.is_file()} == before
+
+
+def _range_lock(constraint: str = "^1.0.0", tag: str = "v1.5.0") -> LockFile:
+    lock = LockFile()
+    lock.add_dependency(LockedDependency(repo_url="org/parent", resolved_commit="c" * 40))
+    lock.add_dependency(
+        LockedDependency(
+            repo_url="org/shared",
+            resolved_ref=tag,
+            resolved_commit=OLD,
+            resolved_tag=tag,
+            constraint=constraint,
+            version=tag.removeprefix("v"),
+        )
+    )
+    return lock
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "valid"),
+    [
+        pytest.param("^1.0.0", "^2.0.0", False, id="disjoint-ranges"),
+        pytest.param("v1.5.0", "^2.0.0", False, id="tag-outside-range"),
+        pytest.param("^1.0.0", "^1.2.0", True, id="selected-satisfies-both"),
+        pytest.param("v1.5.0", "~1.5.0", True, id="tag-inside-range"),
+    ],
+)
+@pytest.mark.parametrize("frozen", [False, True])
+def test_a_selected_release_must_satisfy_every_declared_range(
+    tmp_path: Path, first: str, second: str, valid: bool, frozen: bool
+) -> None:
+    """req-rs-001: no first-wins substitution when a declared range is unmet (#5959)."""
+    _project(tmp_path, first, second)
+    lock = _range_lock(constraint=first if first.startswith("^") else "")
+
+    graph = APMDependencyResolver(existing_lockfile=lock, frozen=frozen).resolve_dependencies(
+        tmp_path
+    )
+
+    assert graph.is_valid() is valid, graph.resolution_errors
+    if not valid:
+        (diagnostic,) = graph.resolution_errors
+        assert "Cannot resolve org/shared: conflicting version ranges." in diagnostic
+        assert f"consumer -> org/parent@HEAD -> org/shared@{second}" in diagnostic
+        assert f"which does not satisfy {second}" in diagnostic
+        assert ("--frozen never rewrites it" in diagnostic) is frozen
+        if first.startswith("^"):
+            assert f"consumer -> org/shared@{first}" in diagnostic
