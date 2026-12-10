@@ -57,6 +57,8 @@ def _identity_key(dep_ref: DependencyReference, include_heads: bool) -> tuple:
     return (
         # The declared transport: an SSH-declared dep never reuses an HTTPS listing.
         (getattr(dep_ref, "explicit_scheme", None) or "").lower(),
+        # Another SSH user is another endpoint (git_reference_resolver._listing_origin).
+        getattr(dep_ref, "ssh_user", None) or "",
         dep_ref.host or "",
         dep_ref.repo_url or "",
         getattr(dep_ref, "port", None),

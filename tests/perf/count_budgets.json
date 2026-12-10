@@ -273,9 +273,9 @@
         "pr": "#5345"
       },
       "fs.open_reads": {
-        "budget": 33,
-        "measured": 33,
-        "reason": "27 -> 33: apm outdated reads the root apm.yml and each locked parent's apm.yml to query a dependency over its declared transport (#5954); leaves are skipped. Linux PR CI Lifecycle Smoke shard 2 at 60a75af4",
+        "budget": 38,
+        "measured": 38,
+        "reason": "27 -> 38: apm outdated reads the root apm.yml and every installed package's apm.yml (local packages included) to query a dependency over its declared transport (#5954); resolved_by names only one declaring parent. Linux PR CI Lifecycle Smoke shard 2 measured 38 at ed43e439, which read every installed manifest",
         "pr": "#5968"
       },
       "fs.realpath_calls": {
@@ -291,9 +291,9 @@
         "pr": "#5847"
       },
       "fs.stat_calls": {
-        "budget": 181,
-        "measured": 181,
-        "reason": "165 -> 181: apm outdated reads the root apm.yml and each locked parent's apm.yml to query a dependency over its declared transport (#5954). Linux PR CI Integration Tests shard 8 (token set) observes 181 and Lifecycle Smoke shard 2 (no token) 175, both at merge ea833d8",
+        "budget": 206,
+        "measured": 206,
+        "reason": "165 -> 206: apm outdated reads the root apm.yml and every installed package's apm.yml (local packages included) to query a dependency over its declared transport (#5954). Lifecycle Smoke shard 2 (no token) measured 200 at ed43e439; the token-set Integration Tests shard adds 6 (181 vs 175 at merge ea833d8)",
         "pr": "#5968"
       },
       "git.config": {

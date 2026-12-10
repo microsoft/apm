@@ -194,20 +194,16 @@ def project_declared_transports(
 
     Records the root manifest, then the manifest of each locked package
     installed under *apm_modules_dir*, shallowest first, as the audit replay
-    does. Only a package some lock row names as its parent (``resolved_by``)
-    can declare a locked dependency, so leaf manifests are not read. A package
-    that is not installed contributes no declarations, so its children keep
-    the lockfile's default transport.
+    does, local packages included (their installed image). Every installed
+    package is read, not only the lock row's ``resolved_by`` parent: that names
+    the nearest lowest-key parent, while install selects the first-admitted
+    declaration, which another parent may own (#5954). A package that is not
+    installed contributes no declarations, so its children keep the lockfile's
+    default transport.
     """
     index = DeclaredTransportIndex(modules_dir=apm_modules_dir)
     _record_root_declarations(index, project_root)
-    rows = lockfile.get_package_dependencies()
-    parents = {row.resolved_by for row in rows if row.resolved_by}
-    for lock_dep in rows:
-        if lock_dep.is_local_source or not (
-            lock_dep.get_unique_key() in parents or lock_dep.canonical_repo_url in parents
-        ):
-            continue
+    for lock_dep in lockfile.get_package_dependencies():
         try:
             install_path = lock_dep.to_dependency_ref().get_install_path(apm_modules_dir)
         except (OSError, ValueError):
