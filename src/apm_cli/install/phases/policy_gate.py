@@ -139,6 +139,8 @@ def run(ctx: InstallContext) -> None:
     from apm_cli.install.commit_gate import pipeline_require_deps, resolved_lockfile
     from apm_cli.policy.schema import DependencyPolicy
 
+    require_deps = pipeline_require_deps(ctx)
+
     audit_result = run_dependency_policy_checks(
         _with_prefetch_denials(ctx),
         lockfile=ctx.existing_lockfile,
@@ -152,7 +154,7 @@ def run(ctx: InstallContext) -> None:
         # This install locks deps_to_install; a required one it adds is not absent.
         installing=True,
         # require judges the whole declared set, not only a named install's subtree.
-        require_deps=pipeline_require_deps(ctx),
+        require_deps=require_deps,
         # max_depth judges the graph this install resolved, not the lockfile
         # it replaces (#4826); without a limit the check reads no rows.
         depth_lockfile=(
@@ -209,11 +211,28 @@ def run(ctx: InstallContext) -> None:
             audit_result=audit_result,
             policy_source=source or "unknown",
         )
+    if logger and getattr(ctx, "named_install", False):
+        _note_required_not_installed(ctx, policy, require_deps)
 
 
 # ------------------------------------------------------------------
 # Helpers
 # ------------------------------------------------------------------
+
+
+def _note_required_not_installed(ctx: InstallContext, policy, require_deps: list) -> None:
+    """A named install passes a required package apm.yml declares but nothing installed
+    yet; say so, so the pass is not silent (``apm audit --ci`` fails it)."""
+    from apm_cli.core.remediation import REQUIRED_PACKAGE_UNLOCKED
+    from apm_cli.policy.policy_checks import required_packages_not_installed
+
+    for name in required_packages_not_installed(
+        require_deps, ctx.deps_to_install, ctx.existing_lockfile, policy.dependencies
+    ):
+        ctx.logger.info(
+            f"Required package {name} is declared but not installed. "
+            f"{REQUIRED_PACKAGE_UNLOCKED.sentence()}"
+        )
 
 
 def _with_prefetch_denials(ctx: InstallContext) -> list:

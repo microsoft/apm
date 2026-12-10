@@ -131,7 +131,7 @@ def pipeline_require_deps(ctx: InstallContext) -> list[Any]:
 def enforce_mcp_policy(
     mcp_deps: list[Any],
     *,
-    apm_deps: Sequence[Any],
+    require_deps: Sequence[Any],
     brought_in_by: dict[str, str] | None,
     runtime: str | None,
     target_decision: EffectiveTargetDecision | None,
@@ -145,13 +145,14 @@ def enforce_mcp_policy(
 ) -> None:
     """Enforce org MCP policy on the merged direct and transitive server set.
 
-    *apm_deps* is the APM dependency set the same policy call judges
-    ``dependencies.require`` against: the resolved set when a package pipeline
-    ran, as :func:`mcp_gate_apm_deps` selects it (#5964).
+    *require_deps* is the APM dependency set this gate judges
+    ``dependencies.require`` against, as :func:`mcp_gate_apm_deps` selects it
+    (#5964). Only require reads it: allow, deny and pin checks judge APM
+    packages at the package gate, never here.
     An entry without a package pipeline (``install --mcp``) also passes its
     *effective_target* projection so target policy is judged in the same call.
     """
-    from apm_cli.policy.install_preflight import run_policy_preflight
+    from apm_cli.policy.install_preflight import RequireOnlySubjects, run_policy_preflight
 
     subjects = policy_subject_mcp_deps(
         mcp_deps, runtime=runtime, target_decision=target_decision, user_scope=user_scope
@@ -163,7 +164,7 @@ def enforce_mcp_policy(
     run_policy_preflight(
         # Org policy is discovered from the scope manifest ($APM_HOME under -g).
         project_root=manifest_root(project_root, user_scope=user_scope),
-        apm_deps=apm_deps,
+        apm_deps=RequireOnlySubjects(tuple(require_deps)),
         mcp_deps=subjects,
         mcp_brought_in_by=brought_in_by,
         no_policy=no_policy,
@@ -303,7 +304,7 @@ def _check_merged_mcp_policy(ctx: InstallContext, prospective: LockFile) -> None
     ctx.preview_mcp_kept_roots = frozenset(getattr(view, "kept_root_names", ()))
     enforce_mcp_policy(
         list(prepared.dependencies),
-        apm_deps=pipeline_require_deps(ctx),
+        require_deps=pipeline_require_deps(ctx),
         brought_in_by=view.brought_in_by if view is not None else None,
         runtime=ctx.mcp_runtime,
         target_decision=ctx.target_decision,

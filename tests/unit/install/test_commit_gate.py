@@ -101,7 +101,7 @@ def preflight(monkeypatch: pytest.MonkeyPatch) -> Mock:
 def test_no_subject_and_no_target_projection_skips_policy(preflight: Mock, tmp_path: Path) -> None:
     enforce_mcp_policy(
         [_server("n", {"claude"})],
-        apm_deps=[],
+        require_deps=[],
         brought_in_by=None,
         runtime="claude",
         target_decision=None,
@@ -121,7 +121,7 @@ def test_policy_judges_the_subjects_from_the_scope_manifest(
     server, logger, declared = _server("x"), object(), [object()]
     enforce_mcp_policy(
         [server],
-        apm_deps=declared,
+        require_deps=declared,
         brought_in_by={"x": "acme/pkg"},
         runtime="claude",
         target_decision=None,
@@ -131,9 +131,11 @@ def test_policy_judges_the_subjects_from_the_scope_manifest(
         logger=logger,
         dry_run=True,
     )
+    # Only require judges the APM packages at this gate (#5964).
+    assert preflight.call_args.kwargs["apm_deps"].deps == tuple(declared)
     preflight.assert_called_once_with(
         project_root=(tmp_path / "apm-home") if user_scope else (tmp_path / "project"),
-        apm_deps=declared,
+        apm_deps=preflight.call_args.kwargs["apm_deps"],
         mcp_deps=[server],
         mcp_brought_in_by={"x": "acme/pkg"},
         no_policy=True,
@@ -149,7 +151,7 @@ def test_a_target_projection_is_judged_even_without_servers(
 ) -> None:
     enforce_mcp_policy(
         [],
-        apm_deps=[],
+        require_deps=[],
         brought_in_by=None,
         runtime=None,
         target_decision=None,
@@ -546,7 +548,8 @@ def test_the_merged_mcp_check_collects_silently_and_enforces_once(
     enforced = preflight.call_args.kwargs
     assert enforced["mcp_deps"] == [servers[judged]]
     # require is judged against the declared set, not only what this run resolved (#5964).
-    assert [dep.repo_url for dep in enforced["apm_deps"]] == ["acme/required"]
+    # Only require judges the APM packages here; allow, deny and pin stay at the package gate.
+    assert [dep.repo_url for dep in enforced["apm_deps"].deps] == ["acme/required"]
     assert enforced["mcp_brought_in_by"] == ({"x": "acme/p"} if view else None)
     assert enforced["project_root"] == ((tmp_path / "apm-home") if user_scope else Path("/project"))
     assert enforced["no_policy"] is False
@@ -573,7 +576,7 @@ def test_policy_subjects_follow_the_target_decision_for_the_scope(
     decision.runtime_targets_for_scope.return_value = ("claude",)
     enforce_mcp_policy(
         [native, plain],
-        apm_deps=[],
+        require_deps=[],
         brought_in_by=None,
         runtime=None,
         target_decision=decision,

@@ -1170,3 +1170,83 @@ def test_a_named_install_still_reports_an_undeclared_required_package(
         assert result.returncode == 0, text
         assert f"[{_REQUIRED}] {_UNDECLARED}" in text, text
         assert any(lifecycle_world.project.rglob("skills/t-other/SKILL.md")), text
+
+
+def test_a_named_install_names_a_declared_required_package_not_yet_installed(
+    lifecycle_world,
+) -> None:
+    """A required package apm.yml declares but nothing installed passes a named install
+    with an [i] line; audit --ci fails it until the hinted ``apm install`` runs."""
+    _gate_off(lifecycle_world)
+    manifest = lifecycle_world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data.setdefault("dependencies", {})["apm"] = [lifecycle_world.packages["p-skill:git"].spec]
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    _require_policy(lifecycle_world, "named-unlocked")
+    note = (
+        f"[i] Required package {_REQUIRED} is declared but not installed. "
+        "Run 'apm install' to record the required packages in the lockfile."
+    )
+    result = driver.run(lifecycle_world, ["install", _other(lifecycle_world)])
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert sum(note in line for line in result.stdout.splitlines()) == 1, result.stdout
+    assert _UNDECLARED not in text, text
+    assert any(lifecycle_world.project.rglob("skills/t-other/SKILL.md")), text
+    deployed = [
+        path
+        for path in lifecycle_world.project.rglob("skills/p-skill/SKILL.md")
+        if "apm_modules" not in path.parts
+    ]
+    assert deployed == [], text
+    lock_text = (lifecycle_world.project / "apm.lock.yaml").read_text("utf-8")
+    assert "p-skill" not in lock_text, lock_text
+    # Plain audit stops at the baseline lockfile check; --no-fail-fast also reaches
+    # the org require check, so both name the package and the same hinted fix.
+    audit = driver.run(lifecycle_world, ["audit", "--ci"])
+    audit_text = _text(audit)
+    assert audit.returncode == 1, audit_text
+    assert "lifecycle/p-skill: not found in lockfile" in audit_text, audit_text
+    assert "run 'apm install'" in audit_text, audit_text
+    full = driver.run(lifecycle_world, ["audit", "--ci", "--no-fail-fast"])
+    full_text = _text(full)
+    assert full.returncode == 1, full_text
+    assert "required-packages-deployed" in full_text, full_text
+    assert "Run 'apm install' to record the required packages in the lockfile" in full_text, (
+        full_text
+    )
+    hinted = driver.run(lifecycle_world, ["install"])
+    assert hinted.returncode == 0, _text(hinted)
+    assert "is declared but not installed" not in _text(hinted), _text(hinted)
+    assert "p-skill" in (lifecycle_world.project / "apm.lock.yaml").read_text("utf-8")
+    green = driver.run(lifecycle_world, ["audit", "--ci"])
+    assert green.returncode == 0, _text(green)
+
+
+def test_install_mcp_leaves_package_deny_to_the_package_gate(lifecycle_world) -> None:
+    """``install --mcp`` judges require only: a denied APM package apm.yml declares does
+    not refuse the server, while a plain install still refuses the package."""
+    _gate_off(lifecycle_world)
+    seeded = driver.run(lifecycle_world, ["install", lifecycle_world.packages["p-skill:git"].spec])
+    assert seeded.returncode == 0, _text(seeded)
+    _serve_policy(
+        lifecycle_world,
+        "policy-5964-mcp-deny",
+        {
+            "name": "d5964",
+            "version": "1.0",
+            "enforcement": "block",
+            "dependencies": {"deny": ["**/p-skill"]},
+        },
+    )
+    result = driver.run(lifecycle_world, list(_INLINE))
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert "denied by pattern" not in text, text
+    assert _configured(lifecycle_world, "p-inline"), text
+    before = _project_files(lifecycle_world)
+    plain = driver.run(lifecycle_world, ["install"])
+    plain_text = _text(plain)
+    assert plain.returncode == 1, plain_text
+    assert "p-skill -- denied by pattern: **/p-skill" in plain_text, plain_text
+    assert _project_files(lifecycle_world) == before, plain_text

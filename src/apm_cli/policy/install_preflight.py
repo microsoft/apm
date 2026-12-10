@@ -47,6 +47,13 @@ class DenyOnlySubjects:
     deps: tuple[Any, ...]
 
 
+@dataclass(frozen=True)
+class RequireOnlySubjects:
+    """APM dependencies an MCP gate judges against ``dependencies.require`` alone (#5964)."""
+
+    deps: tuple[Any, ...]
+
+
 def emit_check_violations(logger, check, *, severity: str, source: str | None) -> None:
     """Report one ``policy_violation`` per subject of *check*.
 
@@ -111,7 +118,7 @@ def render_dry_run_verdicts(logger, audit_result, enforcement: str) -> None:
 def run_policy_preflight(
     *,
     project_root: Path,
-    apm_deps: Iterable,
+    apm_deps: Iterable | RequireOnlySubjects,
     mcp_deps=None,
     mcp_brought_in_by: Mapping[str, str] | None = None,
     no_policy: bool = False,
@@ -133,7 +140,9 @@ def run_policy_preflight(
         Iterable of ``DependencyReference``: the APM dependencies the
         caller declared or resolved. Required: ``dependencies.require``
         is judged against it, so a caller with nothing declared passes
-        an empty list (#5964).
+        an empty list (#5964). A :class:`RequireOnlySubjects` (an MCP
+        gate) is judged against ``dependencies.require`` alone: the allow,
+        deny and pin checks see no APM packages.
     mcp_deps:
         Iterable of ``MCPDependency``, or ``None`` to skip MCP checks.
     mcp_brought_in_by:
@@ -217,7 +226,11 @@ def run_policy_preflight(
         return fetch_result, False
 
     # -- Enforcement (warn or block) -----------------------------------
-    apm_deps_list = list(apm_deps)
+    require_deps = None
+    if isinstance(apm_deps, RequireOnlySubjects):
+        apm_deps_list, require_deps = [], list(apm_deps.deps)
+    else:
+        apm_deps_list = list(apm_deps)
     if isinstance(bundled_deps, DenyOnlySubjects):
         audit_result = run_dependency_deny_check(apm_deps_list, policy, bundled_deps.deps)
     else:
@@ -230,6 +243,7 @@ def run_policy_preflight(
             effective_target_source=effective_target_source,
             registries=registries,
             bundled_deps=bundled_deps,
+            require_deps=require_deps,
         )
 
     if not dry_run:

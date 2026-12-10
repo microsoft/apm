@@ -353,6 +353,29 @@ def _wrong_host_hint(index: DependencyPolicyIndex, subjects: Iterable[PolicySubj
     return f" {'; '.join(fixes)}." if fixes else ""
 
 
+def required_packages_not_installed(
+    declared: Iterable[DependencyReference],
+    installing: Iterable[DependencyReference],
+    lock: LockFile | None,
+    policy: DependencyPolicy,
+) -> list[str]:
+    """Required packages the project declares that neither *lock* records nor this
+    install locks: a named install passes them, and ``apm audit --ci`` flags them."""
+    if not policy.effective_require:
+        return []
+    index = _required_policy_index(list(declared), None)
+    installing_keys = {dep.get_unique_key() for dep in installing}
+    pending: list[str] = []
+    for req in policy.effective_require:
+        pkg_name = req.split("#", 1)[0]
+        match = index.find(pkg_name)
+        if match is None or match.lock_key in installing_keys:
+            continue
+        if lock is None or match.locked_in(lock) is None:
+            pending.append(pkg_name)
+    return pending
+
+
 def _check_required_packages_deployed(
     deps: list[DependencyReference],
     lock: LockFile | None,
