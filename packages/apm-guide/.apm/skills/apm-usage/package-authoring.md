@@ -296,8 +296,8 @@ configuration compatibility does not guarantee equivalent behavior.
 
 For Antigravity, APM translates `PreToolUse`/`PostToolUse` matchers to the
 [documented tool names](https://antigravity.google/docs/hooks) (`Bash` ->
-`run_command`, `Write` -> `write_to_file`, `Edit` ->
-`replace_file_content|multi_replace_file_content`; full map in the targets
+`run_command`, `Read` -> `read_file`, `Write` -> `write_file`, `Edit` ->
+`edit_file`; full map in the targets
 matrix). Antigravity tool names, the documented `browser_.*` pattern, `*`,
 `.*` and an empty matcher pass through. An entry whose matcher has no
 documented Antigravity tool (such as `NotebookEdit` or `run_.*`) is left out of

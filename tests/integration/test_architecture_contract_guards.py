@@ -304,7 +304,7 @@ _PORTABLE_MATCHER = ("fs_write|str_replace", "fs_write|str_replace")
         ("codex", "hooks", "PreToolUse", 10, _PORTABLE_MATCHER),
         ("gemini", "hooks", "BeforeTool", 10000, _PORTABLE_MATCHER),
         # Antigravity translates only documented tool names and rejects the rest (#5551).
-        ("antigravity", "apm", "PreToolUse", 10, ("Write", "write_to_file")),
+        ("antigravity", "apm", "PreToolUse", 10, ("Write", "write_file")),
     ],
 )
 def test_integrator_writes_nested_hook_metadata_to_native_json(
