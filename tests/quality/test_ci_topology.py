@@ -2220,6 +2220,7 @@ SHARD_FILE_LIST_JOBS = (
     ("ci.yml", "lifecycle-smoke-shard-1"),
     ("build-release.yml", "integration-linux-x86"),
     ("build-release.yml", "integration-linux-arm"),
+    ("build-release.yml", "integration-macos-arm"),
 )
 SHARDED_ROOTS = (
     "tests/unit",
