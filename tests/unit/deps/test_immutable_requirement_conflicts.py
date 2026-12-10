@@ -392,3 +392,39 @@ def test_a_selected_release_must_satisfy_every_declared_range(
         assert ("--frozen never rewrites it" in diagnostic) is frozen
         if first.startswith("^"):
             assert f"consumer -> org/shared@{first}" in diagnostic
+
+
+@pytest.mark.parametrize("transitive", [False, True], ids=["winner-shallower", "same-depth"])
+def test_a_range_rewritten_to_its_tag_during_download_is_still_checked(
+    tmp_path: Path, transitive: bool
+) -> None:
+    """Install's download callback replaces the winner's range with its tag (#5959).
+
+    The winner must still be found and checked after that rewrite, whether
+    selection reran after the download (a deeper conflicting edge) or not (both
+    edges at one depth, as two packages requiring one dependency).
+    """
+    _project(tmp_path, "^1.0.0", "^2.0.0", transitive=transitive)
+    shared = tmp_path / "apm_modules" / "org" / "shared"
+    for path in sorted(shared.rglob("*"), reverse=True):
+        path.unlink()
+    shared.rmdir()
+
+    def download(dep_ref, modules_dir, parent_chain=""):
+        if dep_ref.ref_kind == "semver":
+            # What install's resolve phase does once the range picks a tag.
+            dep_ref.reference = "v1.5.0"
+            _manifest(dep_ref.get_install_path(modules_dir), "shared", [])
+        return dep_ref.get_install_path(modules_dir)
+
+    graph = APMDependencyResolver(
+        apm_modules_dir=tmp_path / "apm_modules", download_callback=download
+    ).resolve_dependencies(tmp_path)
+
+    assert not graph.is_valid()
+    (diagnostic,) = graph.resolution_errors
+    assert "Selected v1.5.0, which does not satisfy ^2.0.0" in diagnostic
+    first = "consumer -> org/other@HEAD -> " if transitive else "consumer -> "
+    assert f"{first}org/shared@^1.0.0" in diagnostic
+    assert "consumer -> org/parent@HEAD -> org/shared@^2.0.0" in diagnostic
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["apm.yml", "apm_modules"]

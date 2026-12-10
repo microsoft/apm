@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Protocol
 
@@ -91,10 +91,14 @@ class ImmutableRequirements:
         self._commits: dict[str, str | None] = {}
         self._remote_refs: dict[str, dict[tuple[str, GitReferenceType], list[RemoteRef]]] = {}
         self._ranges: dict[str, list[_Requirement]] = {}
+        # Nodes by the id they had when admitted: the ids winner selection
+        # records. A download later rewrites a range to its tag, changing the id.
+        self._admitted: dict[str, DependencyNode] = {}
 
     def add(self, node: DependencyNode) -> None:
         """Validate one declared edge before its ref or materialization changes."""
         dep = node.dependency_ref
+        self._admitted.setdefault(node.get_id(), node)
         if (
             dep.is_local
             or dep.source == "registry"
@@ -131,19 +135,24 @@ class ImmutableRequirements:
             current = current.parent
         return " -> ".join([self._root_name, *reversed(parts)])
 
-    def require_ranges(self, winners: Iterable[DependencyNode]) -> None:
+    def require_ranges(self, winner_ids: Mapping[str, str]) -> None:
         """Fail closed unless each selected release satisfies every recorded range.
 
-        *winners* are the nodes selected per package. A selection whose
-        release cannot be read (a branch, a commit, an unresolved range)
-        is left to the existing policy.
+        *winner_ids* maps each package to its selected node's id, recorded
+        before or after a download rewrote a range to its tag. The node's live
+        reference is read, so that tag is what is checked. A selection whose
+        release cannot be read (a branch, a commit, an unresolved range) is
+        left to the existing policy.
         """
-        for node in winners:
-            dep = node.dependency_ref
-            key = dep.get_unique_key()
-            if key not in self._ranges:
+        # A winner id is the node's add-time id or, once selection reran after
+        # its download, its live id; look both up.
+        nodes = {node.get_id(): node for node in self._admitted.values()}
+        nodes.update(self._admitted)
+        for key in self._ranges:
+            node = nodes.get(winner_ids.get(key, ""))
+            if node is None:
                 continue
-            selected = self._selected_release(dep)
+            selected = self._selected_release(node.dependency_ref)
             if selected is not None:
                 self._require_satisfied(key, *selected, from_lock=False)
 
