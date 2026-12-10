@@ -343,29 +343,76 @@ def _populate_hash_dir(base: Path, file_count: int) -> None:
         (subdir / f"file-{i}.dat").write_bytes(os.urandom(1024))
 
 
-class TestComputePackageHashScaling:
-    """compute_package_hash must stay O(n) in file count."""
+def _counting_lines(source_root: str, lines: list[int]):
+    """A tracer counting the lines run in files under *source_root* ("" for all)."""
 
-    def test_scaling_ratio(self, tmp_path):
+    def _local(frame, event, _arg):
+        if event == "line":
+            lines[0] += 1
+        return _local
+
+    def _global(frame, _event, _arg):
+        return _local if frame.f_code.co_filename.startswith(source_root) else None
+
+    return _global
+
+
+def _package_hash_operation_counts(hash_tree, tmp_path: Path) -> dict[int, int]:
+    """Count the Python lines *hash_tree* runs over 50 and 500 files.
+
+    Every frame is traced, the standard library's included, so pathlib's
+    path comparisons count too: a list scan per file shows up as well as a
+    nested loop. The count does not depend on the runner's speed or disk,
+    unlike the wall-clock ratio this replaced (#5983).
+    """
+    from apm_cli.utils.content_hash import compute_package_hash
+
+    trees = {}
+    for n in (50, 500):
+        trees[n] = tmp_path / f"files-{n}"
+        _populate_hash_dir(trees[n], n)
+
+    def _count(n: int) -> int:
+        lines = [0]
+        previous = sys.gettrace()
+        sys.settrace(_counting_lines("", lines))
+        try:
+            digest = hash_tree(trees[n])
+        finally:
+            sys.settrace(previous)
+        assert digest == compute_package_hash(trees[n])
+        return lines[0]
+
+    # The first call also runs one-time imports and caches; keep them out of the count.
+    hash_tree(trees[50])
+    counts = {n: _count(n) for n in (50, 500)}
+    assert counts[50] > 0
+    return counts
+
+
+def _seeded_quadratic_package_hash(package_path: Path) -> str:
+    """The owner's hash after rechecking every file against the list of all files."""
+    from apm_cli.utils.content_hash import compute_package_hash
+
+    files = sorted(package_path.rglob("*.dat"))
+    assert all(path in files for path in files)
+    return compute_package_hash(package_path)
+
+
+class TestComputePackageHashScaling:
+    """compute_package_hash must stay O(n) in file count, counted rather than timed."""
+
+    def test_operation_count_grows_linearly(self, tmp_path):
         from apm_cli.utils.content_hash import compute_package_hash
 
-        small_dir = tmp_path / "small"
-        large_dir = tmp_path / "large"
-        _populate_hash_dir(small_dir, 50)
-        _populate_hash_dir(large_dir, 500)
-
-        t_small = _median_time(lambda: compute_package_hash(small_dir))
-        t_large = _median_time(lambda: compute_package_hash(large_dir))
-
-        if t_small < 1e-7:
-            pytest.skip("below measurement threshold -- too fast to measure reliably")
-
-        ratio = t_large / t_small
-        assert ratio < 16, (
-            f"Scaling ratio {ratio:.1f}x for 10x input suggests "
-            f"O(n^2) regression (t_small={t_small:.6f}s, "
-            f"t_large={t_large:.6f}s)"
+        counts = _package_hash_operation_counts(compute_package_hash, tmp_path / "owner")
+        assert _grows_linearly(counts), (
+            f"compute_package_hash ran {counts[500]} lines for 500 files and "
+            f"{counts[50]} for 50, an O(n^2) regression"
         )
+        # Negative control: the same hash with a list scan per file fails the guard.
+        seeded = _package_hash_operation_counts(_seeded_quadratic_package_hash, tmp_path / "seeded")
+        assert not _grows_linearly(seeded), seeded
 
 
 # ---------------------------------------------------------------------------
@@ -444,18 +491,6 @@ class _CountedPath(str):
         return str.__ne__(self, other)
 
     __hash__ = str.__hash__
-
-
-def _counting_lines(source_root: str, lines: list[int]):
-    def _local(frame, event, _arg):
-        if event == "line":
-            lines[0] += 1
-        return _local
-
-    def _global(frame, _event, _arg):
-        return _local if frame.f_code.co_filename.startswith(source_root) else None
-
-    return _global
 
 
 def _reconcile_operation_counts(reconcile) -> dict[int, int]:
