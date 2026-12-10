@@ -273,10 +273,10 @@
         "pr": "#5345"
       },
       "fs.open_reads": {
-        "budget": 29,
-        "measured": 27,
-        "reason": "27 -> 27 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
-        "pr": "#5847"
+        "budget": 33,
+        "measured": 33,
+        "reason": "27 -> 33: apm outdated reads the root apm.yml and each locked parent's apm.yml to query a dependency over its declared transport (#5954); leaves are skipped. Linux PR CI Lifecycle Smoke shard 2 at 60a75af4",
+        "pr": "#5968"
       },
       "fs.realpath_calls": {
         "budget": 33,
@@ -291,10 +291,10 @@
         "pr": "#5847"
       },
       "fs.stat_calls": {
-        "budget": 174,
-        "measured": 165,
-        "reason": "the TLS probe stamp stats the git config files it names on each probe lookup (W3d cost line): Lifecycle Smoke shard 3, run 45446283432 at 9b26dd0d",
-        "pr": "#5370"
+        "budget": 175,
+        "measured": 175,
+        "reason": "165 -> 175: apm outdated reads the root apm.yml and each locked parent's apm.yml to query a dependency over its declared transport (#5954). Linux PR CI Lifecycle Smoke shard 2 at 60a75af4",
+        "pr": "#5968"
       },
       "git.config": {
         "budget": 4,
