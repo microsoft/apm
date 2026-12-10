@@ -69,6 +69,9 @@ COMPONENT_ONLY: dict[str, str] = {
     "mcp-admitted-unapproved": "needs a lockfile admission the manifest approvals no longer hold",
     "mcp-local-package-unresolved": "needs a lockfile local key that no longer resolves",
     "mcp-lockfile-unwritable": _FAULT,
+    "mcp-runtime-env-ignored": "printed by "
+    "test_project_mcp_runtime_variables_take_declared_defaults_not_the_environment; "
+    "the user-scope install is covered by the runtime variable unit tests",
     "mcp-package-manifest-missing": "needs an MCP-only package whose cached manifest vanished "
     "outside the cold-cache restore path",
     "mcp-registry-alternative": _NETWORK,

@@ -165,14 +165,6 @@ def test_registry_server_keeps_references(claude_project: Scenario, apm_binary_p
                     {"name": "E2E_REQUIRED", "required": True},
                     {"name": "E2E_OPTIONAL", "required": False},
                 ],
-                "packageArguments": [
-                    {
-                        "type": "named",
-                        "name": "--api-key",
-                        "value": "{api_key}",
-                        "variables": {"api_key": {"isSecret": True}},
-                    }
-                ],
             }
         ],
     }
@@ -188,7 +180,6 @@ def test_registry_server_keeps_references(claude_project: Scenario, apm_binary_p
     assert result.returncode == 0, output
     server = _servers(project)["claude-refs-registry"]
     assert server["env"] == {"E2E_REQUIRED": "${E2E_REQUIRED}"}
-    assert server["args"][-2:] == ["--api-key", "${api_key}"]
     _assert_no_value(
         [(project / ".mcp.json").read_text(), (project / "apm.lock.yaml").read_text(), output],
         SECRET,

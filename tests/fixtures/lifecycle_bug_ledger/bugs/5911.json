@@ -15,6 +15,10 @@
     "tests/lifecycle/scenarios/test_mcp_project_env_reference.py::test_the_next_install_heals_an_entry_an_earlier_release_wrote",
     "tests/lifecycle/scenarios/test_mcp_project_env_reference.py::test_an_authored_literal_is_still_written",
     "tests/lifecycle/scenarios/test_mcp_project_env_reference.py::test_the_lock_holds_no_hash_of_a_resolved_value",
-    "tests/lifecycle/scenarios/test_mcp_project_env_reference.py::test_the_printed_user_scope_hint_installs_the_server"
+    "tests/lifecycle/scenarios/test_mcp_project_env_reference.py::test_the_printed_user_scope_hint_installs_the_server",
+    "tests/lifecycle/scenarios/test_mcp_project_secret_argument.py::test_a_secret_argument_is_skipped_for_the_project_file",
+    "tests/lifecycle/scenarios/test_mcp_project_secret_argument.py::test_a_non_secret_default_is_still_written",
+    "tests/lifecycle/scenarios/test_mcp_project_secret_argument.py::test_a_non_secret_variable_without_a_default_is_skipped_off_a_terminal",
+    "tests/integration/test_oci_mcp_lifecycle_contract.py::test_project_mcp_runtime_variables_take_declared_defaults_not_the_environment"
   ]
 }

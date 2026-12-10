@@ -37,6 +37,7 @@ _WORKDIR_VARIABLE = "MCP_TEST_WORKDIR"
 _WORKDIR_VALUE = "/fixture/workdir"
 _CONFIG_VARIABLE = "MCP_TEST_CONFIG"
 _CONFIG_VALUE = "/fixture/config.json"
+_CONFIG_DEFAULT = "/fixture/default-config.json"
 
 
 @dataclass(frozen=True)
@@ -166,6 +167,7 @@ def _vscode_value_server_document() -> dict[str, object]:
                             _CONFIG_VARIABLE: {
                                 "description": "Container config path",
                                 "isRequired": True,
+                                "default": _CONFIG_DEFAULT,
                             }
                         },
                     },
@@ -338,11 +340,11 @@ def test_oci_mcp_install_lifecycle_is_cross_adapter_and_idempotent(
     assert audit_payload["passed"] is True
 
 
-def test_mcp_runtime_variable_default_override_lifecycle(
+def test_project_mcp_runtime_variables_take_declared_defaults_not_the_environment(
     tmp_path: Path,
     apm_binary_path: Path,
 ) -> None:
-    """Render collected v0.1 values through the installed CLI and keep state exact."""
+    """A shared project file gets declared defaults; same-named env values are ignored."""
     isolated = IsolatedApmEnvironment.create(
         tmp_path / "vscode-value-runtime-args",
         base_env=dict(os.environ),
@@ -385,14 +387,14 @@ def test_mcp_runtime_variable_default_override_lifecycle(
         "--rm",
         "--read-only",
         "-v",
-        f"{_WORKDIR_VALUE}:{_WORKDIR_VALUE}",
+        "${workspaceFolder}:${workspaceFolder}",
         "-w",
-        _WORKDIR_VALUE,
+        "${workspaceFolder}",
         _VALUE_SERVER_IMAGE,
         "--transport",
         "stdio",
         "--config",
-        _CONFIG_VALUE,
+        _CONFIG_DEFAULT,
     ]
 
     with registry_factory.start(_vscode_value_server_document()) as registry:
@@ -415,13 +417,21 @@ def test_mcp_runtime_variable_default_override_lifecycle(
             "--trust-transitive-mcp",
             "--no-policy",
         )
-        runner.run_sequence(
+        (installed,) = runner.run_sequence(
             (initial_install,),
             expected_returncodes=(0,),
-            scenario_id="mcp-runtime-variable-default-override-initial-install",
+            scenario_id="mcp-runtime-variable-project-defaults-initial-install",
             cwd=project,
             env=install_env,
         )
+        output = f"{installed.stdout}\n{installed.stderr}"
+        for variable in (_WORKDIR_VARIABLE, _CONFIG_VARIABLE):
+            ignored = (
+                f"[i] Ignoring ${variable} from the environment for project-scope MCP "
+                f"server '{_VALUE_SERVER_NAME}'; run 'apm install -g' to apply it at "
+                "user scope."
+            )
+            assert output.count(ignored) == 1, output
         first = LifecycleStateSnapshot.capture(project, config_paths=(config_path,))
         document = json.loads((project / config_path).read_text(encoding="utf-8"))
         assert document == {
@@ -437,12 +447,17 @@ def test_mcp_runtime_variable_default_override_lifecycle(
         runner.run_sequence(
             (reinstall, update),
             expected_returncodes=(0, 0),
-            scenario_id="mcp-runtime-variable-default-override-reinstall-update",
+            scenario_id="mcp-runtime-variable-project-defaults-reinstall-update",
             cwd=project,
             env=install_env,
         )
         converged = LifecycleStateSnapshot.capture(project, config_paths=(config_path,))
         _assert_idempotent_state(first, converged)
+        for written in project.rglob("*"):
+            if written.is_file() and ".git" not in written.parts:
+                text = written.read_bytes().decode("utf-8", errors="replace")
+                assert _WORKDIR_VALUE not in text, written
+                assert _CONFIG_VALUE not in text, written
         assert any(path.startswith("/v0.1/servers?") for path in registry.request_paths)
         assert any(path.endswith("/versions/latest") for path in registry.request_paths)
 
@@ -450,7 +465,7 @@ def test_mcp_runtime_variable_default_override_lifecycle(
     before_audit = LifecycleStateSnapshot.capture(project, config_paths=(config_path,))
     audit = runner.run(
         ("audit", "--ci", "--no-policy", "--format", "json"),
-        scenario_id="mcp-runtime-variable-default-override-offline-audit",
+        scenario_id="mcp-runtime-variable-project-defaults-offline-audit",
         cwd=project,
         env=audit_env,
     )
