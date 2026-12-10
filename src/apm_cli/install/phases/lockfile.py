@@ -373,17 +373,17 @@ class LockfileBuilder:
             if lockfile_only or frozen_disposition.withhold_lockfile_writes
             else getattr(self.ctx, "package_completed_reintegrations", {})
         )
-        # A kept native plugin deployed nothing this run: its previous ledger
-        # records stand, never re-attributed to this run (#3921). Seeded first,
-        # so a dependency this run evaluated wins any record it co-owns.
+        # A kept native plugin deployed nothing this run: its records stand (#3921).
+        # Seeded first, so a dependency this run evaluated wins any record it co-owns.
         carried_keys = getattr(self.ctx, "native_carried_keys", None) or set()
         canonical_records = {
             key: record
             for key, record in (prior_ledger.records.items() if prior_ledger else ())
             if carried_keys & set(record.owners)
         }
-        authoritative_empty = False
-        ghost_count, local_won = 0, frozenset(getattr(self.ctx, "local_deployed_files", ()))  # 5962
+        authoritative_empty, ghost_count = False, 0
+        user_scope = is_user_scope(getattr(self.ctx, "scope", None))  # -g keeps #3772 claims
+        local_won = frozenset(() if user_scope else getattr(self.ctx, "local_deployed_files", ()))
         for dep_key in lockfile.dependencies:
             if dep_key in carried_keys:
                 continue
