@@ -295,18 +295,23 @@ def test_a_refused_project_skill_shadows_nothing_and_the_dependency_skill_is_aud
     assert _SKILL in edited.stdout + edited.stderr
 
 
+@pytest.mark.parametrize(
+    ("project_dir", "dep_dir"),
+    [("review_lint", "review-lint"), ("review-lint", "review_lint")],
+    ids=["project-raw", "dependency-raw"],
+)
 def test_a_project_skill_shadows_a_dependency_skill_with_the_same_deployed_name(
-    lifecycle_world: World,
+    lifecycle_world: World, project_dir: str, dep_dir: str
 ) -> None:
-    """Names compare as deployed: project review_lint and dependency review-lint collide."""
+    """Names compare as deployed: review_lint and review-lint both deploy as review-lint."""
     world = lifecycle_world
     _world(world)
-    dep_skill = world.project.parent / "acme" / ".apm" / "skills" / "review-lint"
-    _skill_dir(dep_skill.parent, "review-lint", _skill("review-lint", "UPSTREAM-LINT"))
+    dep_skill = world.project.parent / "acme" / ".apm" / "skills" / dep_dir
+    _skill_dir(dep_skill.parent, dep_dir, _skill(dep_dir, "UPSTREAM-LINT"))
     (dep_skill / "references").mkdir()
     (dep_skill / "references" / "lint.md").write_bytes(b"lint notes\n")
-    project_skill = _skill("review_lint", "PROJECT-LINT")
-    _skill_dir(world.project / ".apm" / "skills", "review_lint", project_skill)
+    project_skill = _skill(project_dir, "PROJECT-LINT")
+    _skill_dir(world.project / ".apm" / "skills", project_dir, project_skill)
 
     result = driver.run(world, ("install",))
     assert result.returncode == 0, (result.stdout, result.stderr)
