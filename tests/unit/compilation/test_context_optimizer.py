@@ -971,6 +971,34 @@ class TestApplyToCommaInOptimizer:
         assert placement
         assert not any("matched no files" in w for w in opt._warnings)
 
+    @pytest.mark.parametrize(
+        "apply_to",
+        [
+            pytest.param(r"data/q1\,q2.csv", id="sole-escaped"),
+            pytest.param(r"**/q1\,q2.csv", id="sole-escaped-recursive"),
+            pytest.param(r"data/q1\,q2.csv,**/*.nope", id="listed-escaped"),
+            pytest.param("data/*.csv", id="sole-plain"),
+            pytest.param("data/*.csv,**/*.nope", id="listed-plain"),
+        ],
+    )
+    def test_escaped_comma_matches_sole_or_listed(self, comma_project, apply_to):
+        """A pattern matches the same file alone or in a list, escaped or not."""
+        (comma_project / "data").mkdir()
+        (comma_project / "data" / "q1,q2.csv").touch()
+        opt = ContextOptimizer(str(comma_project))
+        instr = Instruction(
+            name="escaped",
+            file_path=Path("escaped.instructions.md"),
+            description="escaped",
+            apply_to=apply_to,
+            content="rules",
+            source="local",
+        )
+        placement = opt.optimize_instruction_placement([instr])
+        assert placement
+        assert not any("matched no files" in w for w in opt._warnings)
+        assert not any("matches no files" in w for w in opt._warnings)
+
     def test_single_glob_regression(self, comma_project):
         """Pre-existing single-glob behavior is unchanged."""
         opt = ContextOptimizer(str(comma_project))
