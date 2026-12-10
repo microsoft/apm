@@ -131,6 +131,55 @@ class TestPrereleaseHandling:
         assert result.resolved_version == "1.5.3"
         assert result.resolved_tag == "v1.5.3"
 
+    def test_exact_prerelease_pin_resolves_to_its_tag(self) -> None:
+        """An exact pre-release pin opts in to its own tuple (OpenAPM 7.3.1)."""
+        refs = _refs_from(
+            ("v1.5.3", "a" * 40),
+            ("4.0.1-b9ba1bf9fe7d0.1", "b" * 40),
+        )
+        resolver = GitSemverResolver(_ref_resolver_returning(refs))
+
+        result = resolver.resolve(
+            owner_repo="acme/foo",
+            package_name="foo",
+            constraint="4.0.1-b9ba1bf9fe7d0.1",
+        )
+
+        assert result.resolved_version == "4.0.1-b9ba1bf9fe7d0.1"
+        assert result.resolved_tag == "4.0.1-b9ba1bf9fe7d0.1"
+
+    def test_same_tuple_range_selects_the_prerelease(self) -> None:
+        """``>=1.2.0-alpha <1.3.0`` permits 1.2.0-beta per the spec example."""
+        refs = _refs_from(
+            ("v1.1.0", "a" * 40),
+            ("v1.2.0-beta", "b" * 40),
+        )
+        resolver = GitSemverResolver(_ref_resolver_returning(refs))
+
+        result = resolver.resolve(
+            owner_repo="acme/foo",
+            package_name="foo",
+            constraint=">=1.2.0-alpha <1.3.0",
+        )
+
+        assert result.resolved_version == "1.2.0-beta"
+
+    def test_opt_in_does_not_leak_to_other_tuples(self) -> None:
+        """The spec's counter-example: ``>=1.2.0-alpha <1.4.0`` excludes 1.3.0-alpha."""
+        refs = _refs_from(
+            ("v1.2.0", "a" * 40),
+            ("v1.3.0-alpha", "b" * 40),
+        )
+        resolver = GitSemverResolver(_ref_resolver_returning(refs))
+
+        result = resolver.resolve(
+            owner_repo="acme/foo",
+            package_name="foo",
+            constraint=">=1.2.0-alpha <1.4.0",
+        )
+
+        assert result.resolved_version == "1.2.0"
+
     def test_resolve_includes_prereleases_when_flag_set(self) -> None:
         refs = _refs_from(
             ("v1.5.3", "a" * 40),

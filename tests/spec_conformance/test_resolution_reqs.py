@@ -25,6 +25,7 @@ from apm_cli.deps.git_remote_ops import (
     parse_ls_remote_output,
     validate_ls_remote_tag_output,
 )
+from apm_cli.deps.git_semver_resolver import GitSemverResolver
 from apm_cli.deps.plugin_parser import _map_plugin_artifacts
 from apm_cli.deps.registry.semver import pick_best
 from apm_cli.deps.revision_pins import (
@@ -42,6 +43,7 @@ from apm_cli.deps.tiered_ref_resolver import (
     TieredRefResolver,
     _repository_cache_identity,
 )
+from apm_cli.marketplace.ref_resolver import RemoteRef as GitSemverRemoteRef
 from apm_cli.models.dependency.reference import DependencyReference
 from apm_cli.models.dependency.types import GitReferenceType, RemoteRef
 from apm_cli.utils.yaml_io import load_yaml
@@ -471,6 +473,82 @@ def test_registry_picker_matches_semver_dialect_oracle(case):
 @pytest.mark.parametrize("case", _registry_oracle_cases(grammar_gaps=True))
 def test_registry_picker_range_grammar_gaps(case):
     assert pick_best(case["range"], case["tags"]) == case["expected"]
+
+
+class _FixedRemoteRefs:
+    """Ref source returning a fixed tag list, so selection is tested without git."""
+
+    def __init__(self, tags: list[str]) -> None:
+        self._tags = tags
+
+    def list_remote_refs(
+        self, owner_repo: str, remote_url: str | None = None
+    ) -> list[GitSemverRemoteRef]:
+        return [
+            GitSemverRemoteRef(name=f"refs/tags/{tag}", sha=f"{index:040x}")
+            for index, tag in enumerate(self._tags)
+        ]
+
+
+# Section 7.3.1 condition (1), taken from the normative example and its
+# counter-example: ">=1.2.0-alpha <1.3.0 permits 1.2.0-beta and 1.2.0, but
+# does NOT permit 1.3.0-alpha".
+_SPEC_731_SAME_TUPLE_CASES = [
+    pytest.param(
+        ">=1.2.0-alpha <1.3.0",
+        ["1.1.0", "1.2.0-beta"],
+        "1.2.0-beta",
+        id="same-tuple-permits-prerelease",
+    ),
+    pytest.param(
+        ">=1.2.0-alpha <1.3.0",
+        ["1.1.0", "1.2.0-beta", "1.2.0"],
+        "1.2.0",
+        id="same-tuple-still-prefers-the-release",
+    ),
+    pytest.param(
+        ">=1.2.0-alpha <1.4.0",
+        ["1.2.0", "1.3.0-alpha"],
+        "1.2.0",
+        id="opt-in-does-not-reach-another-tuple",
+    ),
+    pytest.param(
+        "1.2.0-beta",
+        ["1.1.0", "1.2.0-beta"],
+        "1.2.0-beta",
+        id="exact-prerelease-pin-opts-in-to-its-own-tuple",
+    ),
+    pytest.param(
+        "^1.0.0",
+        ["1.0.0", "1.1.0-rc.1"],
+        "1.0.0",
+        id="stable-range-discards-prereleases",
+    ),
+]
+
+
+@pytest.mark.req("req-rs-002")
+@pytest.mark.req("req-rs-007")
+@pytest.mark.parametrize("constraint,tags,expected", _SPEC_731_SAME_TUPLE_CASES)
+def test_git_semver_selection_honours_prerelease_opt_in(constraint, tags, expected):
+    """git-semver selection MUST apply the section 7.3.1 pre-release opt-in."""
+    resolver = GitSemverResolver(_FixedRemoteRefs(tags))
+
+    result = resolver.resolve(owner_repo="acme/foo", package_name="foo", constraint=constraint)
+
+    assert result.resolved_version == expected
+
+
+@pytest.mark.req("req-rs-002")
+def test_git_semver_selection_honours_declared_prerelease_opt_in():
+    """Section 7.3.1 condition (2), driven by the shipped dialect oracle."""
+    oracle = load_json_fixture("resolution", "semver-dialect.json")
+    case = next(c for c in oracle["cases"] if c["id"] == "prerelease-optin-field")
+    resolver = GitSemverResolver(_FixedRemoteRefs(case["tags"]), include_prerelease=True)
+
+    result = resolver.resolve(owner_repo="acme/foo", package_name="foo", constraint=case["range"])
+
+    assert result.resolved_version == case["expected"]
 
 
 @pytest.mark.req("req-rs-015")
