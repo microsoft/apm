@@ -286,6 +286,46 @@ class TestBuildArtifactoryArchiveUrl:
             f"/artifactory/github/owner/repo/zip/{sha}",
         ]
 
+    def test_mixed_case_owner_repo_adds_lowercase_fallback(self):
+        """A case-sensitive proxy path must not strand a case-insensitive identity."""
+        urls = build_artifactory_archive_url(
+            "art.example.com", "artifactory/github", "MyOrg", "My-Package", ref="1.38.1"
+        )
+        paths = [urlparse(url).path for url in urls]
+
+        # Literal casing is tried first: an uppercase path that exists still wins.
+        assert paths[0] == "/artifactory/github/MyOrg/My-Package/archive/refs/heads/1.38.1.zip"
+        # The lowercase path is reachable as a fallback.
+        assert "/artifactory/github/myorg/my-package/zip/refs/tags/1.38.1" in paths
+        assert paths.index(
+            "/artifactory/github/MyOrg/My-Package/zip/refs/tags/1.38.1"
+        ) < paths.index("/artifactory/github/myorg/my-package/zip/refs/tags/1.38.1")
+
+    def test_lowercase_owner_repo_adds_no_duplicate_candidates(self):
+        """An already-lowercase path gains no extra requests."""
+        urls = build_artifactory_archive_url(
+            "art.example.com", "artifactory/github", "myorg", "my-package", ref="1.38.1"
+        )
+
+        assert len(urls) == len(set(urls))
+        assert all("/myorg/my-package/" in url for url in urls)
+
+    def test_mixed_case_commit_sha_keeps_commit_addressed_candidates_only(self):
+        """The lowercase fallback must not reintroduce mutable refs for a commit."""
+        sha = "a" * 40
+        urls = build_artifactory_archive_url(
+            "art.example.com", "artifactory/github", "MyOrg", "My-Package", ref=sha
+        )
+
+        assert [urlparse(url).path for url in urls] == [
+            f"/artifactory/github/MyOrg/My-Package/archive/{sha}.zip",
+            f"/artifactory/github/MyOrg/My-Package/-/archive/{sha}/My-Package-{sha}.zip",
+            f"/artifactory/github/MyOrg/My-Package/zip/{sha}",
+            f"/artifactory/github/myorg/my-package/archive/{sha}.zip",
+            f"/artifactory/github/myorg/my-package/-/archive/{sha}/my-package-{sha}.zip",
+            f"/artifactory/github/myorg/my-package/zip/{sha}",
+        ]
+
     def test_short_hex_ref_does_not_add_commit_archive_fallback(self):
         urls = build_artifactory_archive_url(
             "art.example.com", "artifactory/github", "owner", "repo", ref="abc123"

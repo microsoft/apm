@@ -1086,8 +1086,32 @@ def build_artifactory_archive_url(
         scheme: URL scheme (default 'https'; 'http' for local dev proxies)
 
     Returns:
-        Tuple of URLs to try in order
+        Tuple of URLs to try in order. When ``owner`` or ``repo`` carries
+        uppercase characters, the same patterns are repeated for the
+        all-lowercase path after the literal ones, because Artifactory paths
+        are case-sensitive while repository casing is excluded from package
+        identity.
     """
+    candidates = _archive_url_candidates(scheme, host, prefix, owner, repo, ref)
+    # Repository casing is excluded from package identity on case-insensitive
+    # hosts (see ``classify_package_identity_case``), but an Artifactory path is
+    # case-sensitive, so ``Owner/Repo`` and ``owner/repo`` address different
+    # artifacts. Publishers commonly write the lowercase path, which leaves a
+    # consumer who used the organisation's own capitalisation with a 404 that
+    # reads as a missing release. Try the literal casing first -- an uppercase
+    # path that really exists still wins -- then fall back to the lowercase one.
+    lowered_owner, lowered_repo = owner.lower(), repo.lower()
+    if (lowered_owner, lowered_repo) != (owner, repo):
+        candidates += _archive_url_candidates(
+            scheme, host, prefix, lowered_owner, lowered_repo, ref
+        )
+    return candidates
+
+
+def _archive_url_candidates(
+    scheme: str, host: str, prefix: str, owner: str, repo: str, ref: str
+) -> tuple:
+    """Return the archive URLs to try for one exact ``owner``/``repo`` casing."""
     base = f"{scheme}://{host}/{prefix}/{owner}/{repo}"
     # GitLab archive filenames use only the project basename, even when the
     # project sits inside a subgroup (e.g. ``group/sub/pkg`` becomes
