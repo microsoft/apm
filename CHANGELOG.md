@@ -9,16 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.40.1] - 2026-12-10
 
-### Breaking changes and upgrade notes
-
-- Install now fails, naming both requiring chains, when the release it selects for a package misses a version range another dependency declares, such as `^1.0.0` beside `^2.0.0`; reconcile the ranges. Some conflicts between dependencies at the same depth still resolve to the first range. -- reported by @mjrousos (closes #5959, #5969)
-
 ### Fixed
 
 - Antigravity hooks on `Read`, `Write` and `Edit` now fire: APM writes the `read_file`, `write_file` and `edit_file` tool names agy matches. -- reported by @AS-prog (closes #5922, #5967)
 - `apm compile` places an instruction whose sole `applyTo` pattern contains an escaped comma, as it does when that pattern is listed. -- by @Shizoqua (closes #5939, #5970)
 - `apm install <pkg> --skill X` filters only the named package, so a dependency without `X` no longer fails the install. -- reported by @desaiuditd, proposed by @rohitkrchandoliya (closes #5961, #5974)
 - `apm outdated` checks a dependency declared with an SSH URL over SSH, so dedicated SSH hosts no longer hang or report unknown. -- reported by @dmar-spec (closes #5954, #5968)
+- Install now fails, naming both requiring chains, when the release it selects for a package misses a version range another dependency declares, such as `^1.0.0` beside `^2.0.0`; reconcile the ranges. Some conflicts between dependencies at the same depth still resolve to the first range. -- reported by @mjrousos (closes #5959, #5969)
 - `apm install <pkg>`, `apm install --mcp` and installs that add an MCP server no longer report a declared `dependencies.require` package as missing. -- reported by @yogeek (closes #5964, #5971)
 - `apm install` resolves a version range from a marketplace that ships the `copilot` output, which now records the resolved plugin `version`. -- reported by @yogeek (closes #5963, #5973)
 - A project skill with the same name as a dependency's skill now replays with `apm install --frozen` and on other machines; the dependency's copy is not deployed. -- reported by @yogeek (closes #5962, #5972)

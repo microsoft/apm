@@ -152,9 +152,28 @@ class ImmutableRequirements:
             node = nodes.get(winner_ids.get(key, ""))
             if node is None:
                 continue
-            selected = self._selected_release(node.dependency_ref)
+            selected = self._selected_release(node.dependency_ref) or self._materialized_release(
+                key
+            )
             if selected is not None:
                 self._require_satisfied(key, *selected, from_lock=False)
+
+    def _materialized_release(self, key: str) -> tuple[SemVer, str] | None:
+        """The release a download selected for *key*, if selection later moved off it.
+
+        Only the winner is downloaded, and its download rewrites the range to a
+        tag, changing its id. When that winner has children, a later level
+        reselects among the same nodes by live id, and a tag such as ``v1.0.0``
+        sorts after an unresolved ``^2.0.0``. The downloaded node is the one
+        whose live id is no longer its admission id.
+        """
+        for admitted_id, node in self._admitted.items():
+            dep = node.dependency_ref
+            if dep.get_unique_key() == key and node.get_id() != admitted_id:
+                selected = self._selected_release(dep)
+                if selected is not None:
+                    return selected
+        return None
 
     def _selected_release(self, dep: DependencyReference) -> tuple[SemVer, str] | None:
         reference = dep.reference
