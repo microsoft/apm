@@ -87,3 +87,83 @@ def test_a_lock_in_the_fixed_rule_needs_no_rewrite() -> None:
         f"  host: {GHES}\n  resolved_commit: " + "a" * 40 + "\n"
     )
     assert not lock.needs_identity_rewrite
+
+
+# -- parent references across the upgrade (#5965, review) ----------------------
+# Both locks were written by main 34d70afb under GITHUB_HOST=ghes.corp.test.
+
+_REPLACEMENT_LOCK = f"""lockfile_version: '3'
+dependencies:
+- repo_url: org/repo
+  materialization_repo_url: Org/Repo
+  host: {GHES}
+  resolved_commit: {"a" * 40}
+- repo_url: owner/upstream
+  host: github.com
+  resolved_commit: {"b" * 40}
+  resolved_ref: fixed
+  depth: 2
+  resolved_by: {GHES}/org/repo
+  replacement:
+    source:
+      git: https://github.com/fork/upstream
+      ref: fixed
+    requests:
+    - parent: {GHES}/org/repo
+      ref: v1.0
+      skills: null
+      targets: null
+      dev: false
+      alias: null
+deployments: []
+replacements:
+- for:
+    git: https://github.com/owner/upstream.git
+  with:
+    git: https://github.com/fork/upstream
+    ref: fixed
+"""
+
+_PLAIN_LOCK = f"""lockfile_version: '1'
+dependencies:
+- repo_url: org/repo
+  materialization_repo_url: Org/Repo
+  host: {GHES}
+  resolved_commit: {"a" * 40}
+- repo_url: team/child
+  materialization_repo_url: Team/Child
+  host: {GHES}
+  resolved_commit: {"c" * 40}
+  depth: 2
+  resolved_by: org/repo
+deployments: []
+"""
+
+
+def test_replacement_requests_follow_a_rekeyed_parent() -> None:
+    lock = LockFile.from_yaml(_REPLACEMENT_LOCK)
+
+    child = lock.dependencies["owner/upstream"]
+    assert child.resolved_by == f"{GHES}/Org/Repo"
+    assert [request.parent for request in child.replacement.requests] == [f"{GHES}/Org/Repo"]
+    assert lock.legacy_identity_renames == {f"{GHES}/org/repo": f"{GHES}/Org/Repo"}
+
+
+def test_a_repository_path_parent_follows_a_rekeyed_parent() -> None:
+    lock = LockFile.from_yaml(_PLAIN_LOCK)
+
+    assert lock.dependencies[f"{GHES}/Team/Child"].resolved_by == "Org/Repo"
+    assert lock.dependencies[f"{GHES}/Org/Repo"].repo_url == "Org/Repo"
+
+
+def test_an_ambiguous_repository_path_parent_is_left_as_recorded() -> None:
+    # github.com/org/repo also answers to "org/repo": the edge is not moved.
+    lock = LockFile.from_yaml(
+        _PLAIN_LOCK.replace(
+            "deployments: []\n",
+            f"- repo_url: org/repo\n  host: github.com\n  resolved_commit: {'d' * 40}\n"
+            "deployments: []\n",
+        )
+    )
+
+    assert lock.dependencies[f"{GHES}/Team/Child"].resolved_by == "org/repo"

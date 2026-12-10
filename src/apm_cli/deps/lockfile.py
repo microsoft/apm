@@ -494,6 +494,19 @@ class LockedDependency:
         """Return the repository identity; ``__post_init__`` already canonicalised it."""
         return self.repo_url
 
+    def legacy_identity_view(self) -> Any:
+        """This row as an earlier APM keyed it, or ``None`` (#5965).
+
+        A row re-keyed at load keeps the key evidence was bound to, so the
+        #5418 re-key owner can verify that evidence before carrying it.
+        """
+        legacy_key = getattr(self, "legacy_unique_key", None)
+        if legacy_key is None:
+            return None
+        from .lockfile_legacy_identity import LegacyKeyView
+
+        return LegacyKeyView(self, legacy_key)
+
     def get_unique_key(self) -> str:
         """Returns unique key for this dependency."""
         return build_dependency_unique_key(
@@ -1029,48 +1042,6 @@ def local_staging_slug(path: str) -> str | None:
     return slug
 
 
-def _rekey_legacy_folded_rows(dependencies: list[LockedDependency]) -> dict[str, str]:
-    """Map each legacy folded row's old key to its key now, and move references (#5965)."""
-    rekeyed: dict[str, str] = {}
-    for dep in dependencies:
-        legacy = getattr(dep, "legacy_folded_repo_url", None)
-        if legacy is not None:
-            old = build_dependency_unique_key(
-                legacy,
-                host=dep.host,
-                port=dep.port,
-                source=dep.source,
-                local_path=dep.local_path,
-                is_virtual=dep.is_virtual,
-                virtual_path=dep.virtual_path,
-                registry_prefix=dep.registry_prefix,
-                declaring_parent=dep.declaring_parent,
-                anchored_local_path=dep.anchored_local_path,
-            )
-            rekeyed[old] = dep.get_unique_key()
-    if rekeyed:
-        for dep in dependencies:
-            dep.resolved_by = rekeyed.get(dep.resolved_by, dep.resolved_by)
-            dep.declaring_parent = rekeyed.get(dep.declaring_parent, dep.declaring_parent)
-    return rekeyed
-
-
-def _rekey_owners(rows: Any, rekeyed: dict[str, str]) -> Any:
-    """Move deployment owners recorded under a legacy folded key to its key now."""
-    if not rekeyed or not isinstance(rows, list):
-        return rows
-    moved = []
-    for row in rows:
-        if isinstance(row, dict):
-            row = dict(row)
-            if isinstance(row.get("owners"), list):
-                row["owners"] = [rekeyed.get(owner, owner) for owner in row["owners"]]
-            if row.get("active_owner") in rekeyed:
-                row["active_owner"] = rekeyed[row["active_owner"]]
-        moved.append(row)
-    return moved
-
-
 @dataclass
 class LockFile:
     """APM lock file for reproducible dependency resolution."""
@@ -1111,7 +1082,7 @@ class LockFile:
     _deployments_present: bool = field(default=False, repr=False, compare=False)
     # Rows an earlier APM keyed by a GITHUB_HOST fold, re-keyed at load (#5965);
     # the next install writes them once in the fixed rule's spelling.
-    _identity_rekeyed: bool = field(default=False, repr=False, compare=False)
+    _identity_renames: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
     _mcp_target_servers_present: bool = field(default=False, repr=False, compare=False)
     _lsp_target_servers_present: bool = field(default=False, repr=False, compare=False)
     _apm_version_null: bool = field(default=False, repr=False, compare=False)
@@ -1576,8 +1547,10 @@ class LockFile:
         from ..core.deployment_ledger import DeploymentLedgerCodec
 
         dependencies = [LockedDependency.from_dict(row) for row in data.get("dependencies", [])]
-        rekeyed = _rekey_legacy_folded_rows(dependencies)
-        lock._identity_rekeyed = bool(rekeyed)
+        from .lockfile_legacy_identity import apply_legacy_folded_renames, legacy_folded_renames
+
+        rekeyed, parent_paths = legacy_folded_renames(dependencies)
+        lock._identity_renames = rekeyed
         project_per_row = DeploymentLedgerCodec.load_observes_per_row_projection(dependencies)
         for dep in dependencies:
             lock.add_dependency(dep, project_ledger=project_per_row)
@@ -1610,6 +1583,8 @@ class LockFile:
                 lock.replacements = raw_replacements
             else:
                 raise LockfileFormatError("'replacements' must be a list")
+        if rekeyed:
+            apply_legacy_folded_renames(lock, rekeyed, parent_paths)
         if lock._needs_v3() and data.get("lockfile_version", "1") not in {"3", "4"}:
             raise LockfileFormatError("Replacement evidence requires lockfile_version '3' or '4'")
         if lock.replacements is not None:
@@ -1623,13 +1598,17 @@ class LockFile:
         if lock.local_deployed_files:
             lock.dependencies[_SELF_KEY] = lock.project_self_entry()
         if "deployments" in data:
-            deployment_rows = _rekey_owners(data["deployments"], rekeyed)
+            deployment_rows = data["deployments"]
             lock.deployment_ledger = DeploymentLedgerCodec.from_rows(deployment_rows)
             lock._deployments_present = isinstance(deployment_rows, list) and (
                 not deployment_rows or bool(lock.deployment_ledger.records)
             )
         else:
             lock.deployment_ledger = DeploymentLedgerCodec.from_lockfile(lock)
+        if rekeyed:
+            from ..core.deployment_reanchor import rename_ledger_owners
+
+            rename_ledger_owners(lock, rekeyed)
         return lock
 
     def write(
@@ -1911,7 +1890,12 @@ class LockFile:
     @property
     def needs_identity_rewrite(self) -> bool:
         """Whether rows an earlier APM keyed by a GITHUB_HOST fold were re-keyed at load."""
-        return self._identity_rekeyed
+        return bool(self._identity_renames)
+
+    @property
+    def legacy_identity_renames(self) -> dict[str, str]:
+        """Old key -> key now of each row re-keyed at load (#5965); empty when none."""
+        return dict(self._identity_renames)
 
     def is_semantically_equivalent(self, other: LockFile) -> bool:
         """Return True if *other* has the same deps, MCP/LSP servers, and configs.
@@ -1922,8 +1906,8 @@ class LockFile:
         if (
             self.lockfile_version != other.lockfile_version
             or self.replacements != other.replacements
-            or self._identity_rekeyed
-            or other._identity_rekeyed
+            or self.needs_identity_rewrite
+            or other.needs_identity_rewrite
         ):
             return False
         self_dependency_keys = set(self.dependencies).difference({_SELF_KEY})

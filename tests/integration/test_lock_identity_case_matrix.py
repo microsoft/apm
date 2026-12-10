@@ -35,7 +35,10 @@ SPELLINGS = ("Org/Repo", "org/repo")
 _STATES = {"same": GHES, "unset": None, "other": OTHER}
 
 
-def _world(tmp_path: Path, declared: list[str]):
+_ECHO_SERVER = {"name": "echo-srv", "registry": False, "transport": "stdio", "command": "echo"}
+
+
+def _world(tmp_path: Path, declared: list[str], *, mcp: bool = False):
     isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env={})
     repositories = LocalGitRepositoryFactory(
         isolated.repository_root, env=isolated.subprocess_env()
@@ -44,7 +47,10 @@ def _world(tmp_path: Path, declared: list[str]):
     skill = repository.worktree / ".apm" / "skills" / "case-skill" / "SKILL.md"
     skill.parent.mkdir(parents=True)
     skill.write_text("---\nname: case-skill\ndescription: d\n---\nbody\n", encoding="ascii")
-    dump_yaml({"name": "case-skill", "version": "1.0.0"}, repository.worktree / "apm.yml")
+    package = {"name": "case-skill", "version": "1.0.0"}
+    if mcp:
+        package["dependencies"] = {"mcp": [_ECHO_SERVER]}
+    dump_yaml(package, repository.worktree / "apm.yml")
     repositories.tag(repository, "v1.0.0", repositories.commit(repository, message="v1"))
     env = repositories.url_rewrite_subprocess_env_many(
         [(repository, f"https://{GHES}/{spelling}.git") for spelling in SPELLINGS]
@@ -386,3 +392,78 @@ def test_ghes_policy_case_rule_never_depends_on_github_host(
     assert reason in result.stdout + result.stderr
     assert not (project / "apm.lock.yaml").exists()
     assert not (project / ".claude").exists()
+
+
+# -- MCP omission evidence across the upgrade (#5965, review) ------------------
+# 0.40.x bound a parked server's evidence to the folded key. The #5418 re-key
+# owner carries it to the declared spelling only when it verifies under the
+# folded key; anything else stays unbound and must be selected again.
+
+
+class _FoldedRow:
+    """A lock row as 0.40.x keyed it under GITHUB_HOST=ghes.corp.test."""
+
+    def __init__(self, row: object) -> None:
+        self._row = row
+
+    def get_unique_key(self) -> str:
+        return f"{GHES}/org/repo"
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._row, name)
+
+
+def _legacy_only_apm_lock(tmp_path: Path, apm: Path) -> tuple[dict, Path, str, str]:
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.integration.mcp_config_view import _declaration_fingerprint
+    from apm_cli.models.dependency.mcp import MCPDependency
+
+    _, env, project = _world(tmp_path, ["Org/Repo"], mcp=True)
+    installed, _ = _run(apm, project, env, GHES, "install", "--only", "apm")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    lock_path = project / "apm.lock.yaml"
+    current = lock_path.read_text(encoding="utf-8")
+    (row,) = LockFile.from_yaml(current).get_package_dependencies()
+    fresh = _declaration_fingerprint(row, MCPDependency.from_dict(dict(_ECHO_SERVER)))
+    folded = _declaration_fingerprint(_FoldedRow(row), MCPDependency.from_dict(dict(_ECHO_SERVER)))
+    assert f"declaration: {fresh}" in current and fresh != folded
+    lock_path.write_text(_as_written_by_0_40_0(current).replace(fresh, folded), encoding="utf-8")
+    return env, project, current, folded
+
+
+@pytest.mark.parametrize("read_state", sorted(_STATES))
+def test_parked_mcp_evidence_follows_the_upgrade(
+    tmp_path: Path, apm_binary_path: Path, read_state: str
+) -> None:
+    """Evidence bound to the folded key verifies; one --only apm install rebinds it."""
+    env, project, current, _ = _legacy_only_apm_lock(tmp_path, apm_binary_path)
+    lock_path = project / "apm.lock.yaml"
+    legacy = lock_path.read_bytes()
+    host = _STATES[read_state]
+
+    for args in (("audit", "--ci"), ("install", "--frozen", "--only", "apm")):
+        result, _ = _run(apm_binary_path, project, env, host, *args)
+        assert result.returncode == 0, f"{args}: {result.stdout}{result.stderr}"
+        assert "MCP selection is unknown" not in result.stdout + result.stderr
+        assert lock_path.read_bytes() == legacy, f"{args} wrote the lock"
+    converged, _ = _run(apm_binary_path, project, env, host, "install", "--only", "apm")
+    assert converged.returncode == 0, converged.stdout + converged.stderr
+    assert lock_path.read_text(encoding="utf-8") == current, "one install rebinds the evidence"
+
+
+def test_forged_parked_mcp_evidence_stays_unbound(tmp_path: Path, apm_binary_path: Path) -> None:
+    """A stored value that is not the folded-key fingerprint is never carried."""
+    env, project, _, folded = _legacy_only_apm_lock(tmp_path, apm_binary_path)
+    lock_path = project / "apm.lock.yaml"
+    forged = "sha256:" + "0" * 64
+    lock_path.write_text(
+        lock_path.read_text(encoding="utf-8").replace(folded, forged), encoding="utf-8"
+    )
+
+    audit, _ = _run(
+        apm_binary_path, project, env, None, "audit", "--ci", "--no-policy", "--no-fail-fast"
+    )
+
+    output = audit.stdout + audit.stderr
+    assert audit.returncode == 1, output
+    assert "omission evidence is missing, damaged or stale" in " ".join(output.split())
