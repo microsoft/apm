@@ -386,6 +386,7 @@ def test_disjoint_version_ranges_fail_closed_naming_both_chains(
 
     # The printed hint: change the range so one release satisfies both, then install.
     _set_range(specs["g-two"], "^2.0.0", "^1.0.0")
+    scenario.source_moved()
     healed = scenario.run("install g-one g-two")
     assert_changes(
         healed.changed, (*INSTALL_WRITES, *_skills("g-one", "g-two", "g-tags")), label="hint"
@@ -414,6 +415,26 @@ def test_compatible_version_ranges_still_resolve(lifecycle_world, tagged_reposit
     scenario.finish()
 
 
+def _relock_local_content(scenario: Scenario, package: str) -> None:
+    """Record *package*'s current bytes in the lock, as the install that wrote it would.
+
+    Reproduces a lock an earlier, first-wins APM wrote while the conflicting
+    ranges were already declared: every row matches the manifests on disk.
+    """
+    from apm_cli.install.phases.local_content import compute_local_package_hash
+
+    lock = scenario.lock()
+    name = Path(package).name
+    (row,) = [
+        row
+        for row in lock.get_package_dependencies()
+        if row.local_path and Path(row.local_path).name == name
+    ]
+    row.content_hash = compute_local_package_hash(Path(package), framed=row.content_hash_framed)
+    lock.write(scenario.lock_path)
+    scenario.source_moved()
+
+
 def test_frozen_install_refuses_a_lock_that_misses_a_declared_range(
     lifecycle_world, tagged_repository
 ) -> None:
@@ -421,6 +442,7 @@ def test_frozen_install_refuses_a_lock_that_misses_a_declared_range(
     scenario, specs = _range_parents(lifecycle_world, "^1.0.0", "~1.0.0")
     scenario.run("install g-one g-two")
     _set_range(specs["g-two"], "~1.0.0", "^2.0.0")
+    _relock_local_content(scenario, specs["g-two"])
 
     step = scenario.run("install --frozen", exit=1)
 
@@ -431,6 +453,7 @@ def test_frozen_install_refuses_a_lock_that_misses_a_declared_range(
 
     # The printed hint: change the range back into agreement, then a plain install.
     _set_range(specs["g-two"], "^2.0.0", "^1.0.0")
+    scenario.source_moved()
     scenario.run("install")
     scenario.assert_deployed()
     scenario.finish()
