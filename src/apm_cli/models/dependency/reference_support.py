@@ -169,6 +169,10 @@ def parse_ssh_url(dependency_str: str):
     first_segment = segments[0]
     if re.fullmatch(r"[0-9]+", first_segment):
         port_candidate = int(first_segment)
+        # The SSH user may be a pasted token: the input is echoed through the
+        # credential owner, and the suggestion names only the conventional user.
+        shown = source_preview(f"{user}@{host}:{repo_url}")
+        user = user if user == "git" else "<user>"
         if 1 <= port_candidate <= 65535:
             remaining_path = segments[1] if len(segments) > 1 else ""
             if remaining_path:
@@ -177,14 +181,14 @@ def parse_ssh_url(dependency_str: str):
                 alias_suffix = f"@{alias}" if alias else ""
                 suggested = f"ssh://{user}@{host}:{port_candidate}/{remaining_path}{git_suffix}{ref_suffix}{alias_suffix}"
                 raise ValueError(
-                    f"It looks like '{first_segment}' in '{user}@{host}:{repo_url}' "
+                    f"It looks like '{first_segment}' in '{shown}' "
                     f"is a port number, but SCP-style URLs (<user>@host:path) cannot "
                     f"carry a port. Use the ssh:// URL form instead:\n"
                     f"  {suggested}"
                 )
             else:
                 raise ValueError(
-                    f"It looks like '{first_segment}' in '{user}@{host}:{first_segment}' "
+                    f"It looks like '{first_segment}' in '{shown}' "
                     f"is a port number, but no repository path follows it. "
                     f"SCP-style URLs (<user>@host:path) cannot carry a port. "
                     f"Use the ssh:// URL form: ssh://{user}@{host}:{port_candidate}/<owner>/<repo>.git"
@@ -214,3 +218,234 @@ def extract_artifactory_prefix(dependency_str, host):
         if art_result:
             return art_result[0]
     return None
+
+
+# --- Forge web URLs (npx skills parity, #5990) -------------------------------
+#
+# ``npx skills add`` accepts the URL a browser shows for a skill directory:
+# GitHub ``/o/r/tree/<ref>/<path>``, GitLab ``/g/r/-/tree/<ref>/<path>`` and
+# Azure Repos ``/_git/repo?path=<path>&version=GB<branch>``. These helpers read
+# such a URL into repository URL + ref + subpath for DependencyReference.parse.
+# Every form they cannot read exactly is refused; none falls back to a guess.
+
+_GITHUB_PROVIDER_KINDS = frozenset({"github", "ghe_cloud", "ghes"})
+_ADO_VERSION_RE = re.compile(r"^(GB|GT|GC)(.+)$")
+_ADO_REF_NAMESPACES = {"GB": "refs/heads/", "GT": "refs/tags/"}
+_FULL_SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
+_ADO_QUERY_KEYS = frozenset({"path", "version", "_a"})
+_GITLAB_TREE_QUERY_KEYS = frozenset({"ref_type"})
+
+
+class WebSourceInManifestError(ValueError):
+    """A forge web URL used as a dependency string outside ``apm install <url>``.
+
+    Only the install command reads a browser URL (it may need one ref listing
+    to find where the ref ends) and saves the result as the object form. A
+    dependency string in ``apm.yml`` must be a clone URL or shorthand
+    (OpenAPM 4.3.1), so a web URL there is refused, never misread.
+    """
+
+    def __init__(self, raw: str) -> None:
+        # Callers already name the entry, so the URL is not repeated here.
+        del raw
+        super().__init__(
+            "A web page URL is not a dependency string. 'apm install <url>' reads it "
+            "and saves the object form; in apm.yml write 'git: <repo-url>' + "
+            "'path: <path>' + 'ref: <ref>' instead."
+        )
+
+
+class WebSourceUrl:
+    """Repository URL, ref and subpath read from a forge web URL."""
+
+    __slots__ = ("raw", "ref", "repo_url", "subpath", "tree_tail")
+
+    def __init__(
+        self,
+        raw: str,
+        repo_url: str,
+        ref: str | None = None,
+        subpath: str | None = None,
+        tree_tail: tuple[str, ...] = (),
+    ) -> None:
+        self.raw = raw
+        self.repo_url = repo_url
+        self.ref = ref
+        self.subpath = subpath
+        # Decoded segments after the tree marker when the split is ambiguous.
+        self.tree_tail = tree_tail
+
+    def with_split(self, ref: str, subpath: str | None) -> WebSourceUrl:
+        return WebSourceUrl(self.raw, self.repo_url, ref, subpath)
+
+
+def source_preview(raw: str) -> str:
+    """Printable, bounded echo of a source string with URL credentials removed.
+
+    A pasted URL may carry ``user:token@``; no error message may repeat it.
+    """
+    from ...utils.credential_rendering import redact_url_userinfo
+
+    text = redact_url_userinfo(raw.strip())
+    text = "".join(ch if 32 <= ord(ch) <= 126 else "?" for ch in text)
+    return text if len(text) <= 160 else f"{text[:157]}..."
+
+
+_preview = source_preview
+
+
+def _refuse(raw: str, reason: str) -> ValueError:
+    return ValueError(f"Unsupported source URL '{_preview(raw)}': {reason}")
+
+
+def _decode_segment(raw: str, segment: str) -> str:
+    decoded = urllib.parse.unquote(segment)
+    if not decoded or any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded):
+        raise _refuse(raw, "a path segment decodes to an empty or control-character value.")
+    return decoded
+
+
+def _query_pairs(raw: str, query: str, allowed: frozenset[str], form: str) -> dict[str, str]:
+    pairs = urllib.parse.parse_qsl(query, keep_blank_values=True)
+    keys = [key for key, _ in pairs]
+    unknown = sorted(set(keys) - allowed)
+    if unknown:
+        raise _refuse(
+            raw,
+            f"query parameter(s) {', '.join(unknown)} are not read from {form} URLs "
+            f"(only {', '.join(sorted(allowed))}).",
+        )
+    if len(keys) != len(set(keys)):
+        raise _refuse(raw, "a query parameter is given more than once.")
+    return dict(pairs)
+
+
+def _tree_source(raw: str, repo_url: str, tail_raw: list[str], fragment: str) -> WebSourceUrl:
+    if fragment:
+        raise _refuse(raw, "the ref is given twice (in the tree path and after '#').")
+    tail = [_decode_segment(raw, segment) for segment in tail_raw]
+    # Refuse a traversal before any ref listing is spent on the URL.
+    validate_path_segments("/".join(tail), context="path")
+    if len(tail) == 1:
+        return WebSourceUrl(raw, repo_url, ref=tail[0])
+    # A percent-encoded '/' (%2F) in the ref segment marks the ref boundary.
+    if "/" in tail[0]:
+        return WebSourceUrl(raw, repo_url, ref=tail[0], subpath="/".join(tail[1:]))
+    return WebSourceUrl(
+        raw, repo_url, ref=tail[0], subpath="/".join(tail[1:]), tree_tail=tuple(tail)
+    )
+
+
+def _ado_source(raw: str, parts: urllib.parse.SplitResult, base: str) -> WebSourceUrl:
+    query = _query_pairs(raw, parts.query, _ADO_QUERY_KEYS, "Azure Repos")
+    ref = None
+    version = query.get("version")
+    if version is not None:
+        match = _ADO_VERSION_RE.match(version)
+        if match is None:
+            raise _refuse(
+                raw,
+                "Azure Repos 'version' must be GB<branch>, GT<tag> or GC<full commit SHA>.",
+            )
+        kind, ref = match.group(1), match.group(2)
+        if kind == "GC" and not _FULL_SHA_RE.match(ref):
+            raise _refuse(raw, "Azure Repos 'version=GC...' must carry a full commit SHA.")
+        # Keep the namespace: a branch and a tag may share a name.
+        if kind != "GC":
+            ref = f"{_ADO_REF_NAMESPACES[kind]}{ref}"
+    if ref is not None and parts.fragment:
+        raise _refuse(raw, "the ref is given twice (in 'version=' and after '#').")
+    subpath = None
+    path_value = query.get("path")
+    if path_value is not None:
+        subpath = path_value.replace("\\", "/").strip("/") or None
+    fragment = f"#{parts.fragment}" if parts.fragment else ""
+    return WebSourceUrl(raw, base + parts.path + fragment, ref=ref, subpath=subpath)
+
+
+def _split_web_url(raw: str) -> urllib.parse.SplitResult | None:
+    lowered = raw.lower()
+    if lowered.startswith(("https://", "http://")):
+        return urllib.parse.urlsplit(raw)
+    if lowered.startswith(("ssh://", "git@")) or "://" in raw:
+        return None
+    # Scheme-less ``github.com/o/r/tree/...`` and ``gitlab.com/g/r/-/tree/...``.
+    host = raw.split("/", 1)[0]
+    if "." not in host or ":" in host or "@" in host:
+        return None
+    return urllib.parse.urlsplit(f"https://{raw}")
+
+
+def parse_web_source_url(raw: str, *, host_type: str | None = None) -> WebSourceUrl | None:
+    """Read a GitHub/GitLab tree URL or an Azure Repos query URL.
+
+    Returns ``None`` when *raw* is not one of these web forms, so the regular
+    parser handles it. Raises ``ValueError`` for a web form APM cannot read
+    exactly (a GitHub ``/blob/`` file page, a GitLab page other than
+    ``/-/tree/``, an unknown query key or Azure ``version`` prefix).
+    """
+    stripped = raw.strip()
+    parts = _split_web_url(stripped)
+    if parts is None or not parts.hostname:
+        return None
+    segments = [segment for segment in parts.path.split("/") if segment]
+    base = f"{parts.scheme.lower()}://{parts.netloc}"
+    if "_git" in segments:
+        if not parts.query:
+            return None
+        return _ado_source(stripped, parts, base)
+
+    has_gitlab_marker = "-" in segments
+    has_github_marker = len(segments) >= 3 and segments[2] in ("tree", "blob")
+    if not (has_gitlab_marker or has_github_marker):
+        return None
+    from ...core.host_providers import classify_host_provider
+
+    kind = classify_host_provider(parts.hostname, host_type=host_type).kind
+    if "-" in segments and (kind == "gitlab" or "tree" in segments):
+        dash = segments.index("-")
+        if dash >= 2 and segments[dash + 1 : dash + 2] == ["tree"] and len(segments) > dash + 2:
+            _query_pairs(stripped, parts.query, _GITLAB_TREE_QUERY_KEYS, "GitLab tree")
+            repo_url = f"{base}/{'/'.join(segments[:dash])}"
+            return _tree_source(stripped, repo_url, segments[dash + 2 :], parts.fragment)
+        if kind == "gitlab":
+            raise _refuse(
+                stripped,
+                "only GitLab '/-/tree/<ref>/<path>' pages name an installable source; "
+                "use that page or the repository URL.",
+            )
+        return None
+    if kind in _GITHUB_PROVIDER_KINDS and len(segments) >= 3 and segments[2] in ("tree", "blob"):
+        if segments[2] == "blob":
+            raise _refuse(
+                stripped,
+                "a '/blob/' URL points at one file; use the '/tree/<ref>/<path>' URL "
+                "of the skill or package directory.",
+            )
+        if len(segments) == 3:
+            raise _refuse(stripped, "the '/tree/' URL has no ref after it.")
+        if parts.query:
+            raise _refuse(stripped, "a GitHub tree URL takes no query parameters.")
+        repo_url = f"{base}/{segments[0]}/{segments[1]}"
+        return _tree_source(stripped, repo_url, segments[3:], parts.fragment)
+    return None
+
+
+def split_tree_tail(source: WebSourceUrl, ref_names: set[str]) -> WebSourceUrl:
+    """Split an ambiguous tree tail at the longest ref the remote advertises.
+
+    A full commit SHA in the ref position is accepted when no advertised ref
+    matches. Anything else is refused: the split is never guessed.
+    """
+    tail = source.tree_tail
+    for end in range(len(tail), 0, -1):
+        candidate = "/".join(tail[:end])
+        if candidate in ref_names:
+            return source.with_split(candidate, "/".join(tail[end:]) or None)
+    if _FULL_SHA_RE.match(tail[0]):
+        return source.with_split(tail[0], "/".join(tail[1:]) or None)
+    raise ValueError(
+        f"No branch or tag on the remote matches the ref in '{_preview(source.raw)}'. "
+        "Check the URL, or use the object form "
+        "'git: <repo-url>' + 'ref: <ref>' + 'path: <path>'."
+    )
