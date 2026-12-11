@@ -8,6 +8,7 @@ reused by the backward-compatible ``apm deps info`` alias.
 
 import sys
 from pathlib import Path
+from typing import Any, NoReturn
 
 import click
 
@@ -95,6 +96,44 @@ def resolve_package_path(
     sys.exit(1)
 
 
+class AmbiguousDependencyNameError(Exception):
+    """*package* names more than one locked dependency by a path segment (#5996)."""
+
+    def __init__(self, package: str, keys: list[str]) -> None:
+        super().__init__(package)
+        self.package = package
+        self.keys = keys
+
+
+def _locked_dependency(lockfile: Any, package: str) -> Any:
+    """Return the lock entry *package* names: its exact key or a whole-segment suffix.
+
+    ``foo`` and ``owner/foo`` name ``owner/foo`` (or ``host/owner/foo``), never
+    ``owner/foo-utils``. A name that matches more than one entry is refused.
+    """
+    dep = lockfile.dependencies.get(package)
+    if dep is not None:
+        return dep
+    wanted = [segment for segment in package.split("/") if segment]
+    if not wanted:
+        return None
+    matches = sorted(
+        key for key in lockfile.dependencies if key.split("/")[-len(wanted) :] == wanted
+    )
+    if len(matches) > 1:
+        raise AmbiguousDependencyNameError(package, matches)
+    return lockfile.dependencies[matches[0]] if matches else None
+
+
+def _exit_ambiguous(logger: CommandLogger, exc: AmbiguousDependencyNameError) -> NoReturn:
+    names = ", ".join(exc.keys)
+    logger.error(
+        f"'{exc.package}' matches more than one dependency: {names}. "
+        f"Use the full name, for example: apm view {exc.keys[0]}"
+    )
+    sys.exit(1)
+
+
 def _lookup_lockfile_ref(package: str, project_root: Path) -> tuple[str, str, str]:
     """Return (ref, commit, source) from the lockfile for *package*, or ("", "", "")."""
     try:
@@ -106,17 +145,10 @@ def _lookup_lockfile_ref(package: str, project_root: Path) -> tuple[str, str, st
         if lockfile is None:
             return "", "", ""
 
-        # Try exact key first, then substring match
-        dep = lockfile.dependencies.get(package)
-        if dep is None:
-            for key, d in lockfile.dependencies.items():
-                if package in key or key.endswith(f"/{package}"):
-                    dep = d
-                    break
-
+        dep = _locked_dependency(lockfile, package)
         if dep is not None:
             return dep.resolved_ref or "", dep.resolved_commit or "", dep.source or ""
-    except LockfileNotRegularError:
+    except (LockfileNotRegularError, AmbiguousDependencyNameError):
         raise  # a FIFO lockfile is refused by name, not read as absent (#5666)
     except Exception:
         pass
@@ -229,6 +261,8 @@ def display_package_info(
                 click.echo("Hooks:")
                 click.echo(f"  * {package_info['hooks']} hook file(s)")
 
+    except AmbiguousDependencyNameError as exc:
+        _exit_ambiguous(logger, exc)
     except Exception as e:
         logger.error(f"Error reading package information: {e}")
         sys.exit(1)
@@ -421,18 +455,13 @@ def _display_registry_versions(
             lf_path = get_lockfile_path(Path("."))
             lf = LockFile.read(lf_path)
             if lf:
-                locked = lf.dependencies.get(package)
-                if locked is None:
-                    for key, d in lf.dependencies.items():
-                        if package in key or key.endswith(f"/{package}"):
-                            locked = d
-                            break
+                locked = _locked_dependency(lf, package)
                 if locked and locked.resolved_url:
                     sep = "/v1/packages/"
                     idx = locked.resolved_url.find(sep)
                     if idx != -1:
                         registry_url = locked.resolved_url[:idx]
-        except LockfileNotRegularError:
+        except (LockfileNotRegularError, AmbiguousDependencyNameError):
             raise
         except Exception:
             pass
@@ -771,12 +800,15 @@ def view(
             sys.exit(1)
 
         if field == "versions":
-            display_versions(
-                package,
-                logger,
-                project_root=None if global_ else Path("."),
-                registry=registry,
-            )
+            try:
+                display_versions(
+                    package,
+                    logger,
+                    project_root=None if global_ else Path("."),
+                    registry=registry,
+                )
+            except AmbiguousDependencyNameError as exc:
+                _exit_ambiguous(logger, exc)
             return
 
     # --- marketplace ref without explicit field -> show versions ---
