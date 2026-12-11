@@ -161,9 +161,10 @@ def test_x4_an_internal_skill_installs_only_when_named(lifecycle_world: World) -
     assert _deployed(world) == ["hidden"]
     manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
     (entry,) = manifest["dependencies"]["apm"]
-    assert entry["skills"] == ["hidden-helper"]
+    assert entry["skills"] == ["hidden"]  # B-2: the resolved folder, still explicit
     (locked,) = _lock(world)["dependencies"]
-    assert locked["skill_subset"] == ["hidden-helper"]
+    assert locked["skill_subset"] == ["hidden"]
+    assert "[i] --skill 'hidden-helper' -> hidden" in result.stdout
     assert any(p.startswith(f"{_SKILLS}/hidden/") for p in locked["deployed_files"])
 
 
@@ -185,3 +186,67 @@ def test_a_folder_name_two_skills_share_is_refused_naming_both(lifecycle_world: 
     assert _deployed(world) == ["x"]
     skill = (world.project / _SKILLS / "x" / "SKILL.md").read_text(encoding="ascii")
     assert "x-beta" in skill
+
+
+def _declare(world: World, skills: list[str]) -> None:
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest.setdefault("dependencies", {})["apm"] = [{"git": _SLUG, "skills": skills}]
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+
+
+def test_b1_a_frontmatter_name_is_recorded_as_its_folder_once(lifecycle_world: World) -> None:
+    """B-1/B-4: the CLI name resolves once, apm.yml and the lock record the folder."""
+    world = lifecycle_world
+    _world(world)
+
+    result = driver.run(world, ("install", _SLUG, "--skill", "code-review"))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert result.stdout.count("[i] --skill 'code-review' -> reviewer") == 1, result.stdout
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    (entry,) = manifest["dependencies"]["apm"]
+    assert entry["skills"] == ["reviewer"]
+    (locked,) = _lock(world)["dependencies"]
+    assert locked["skill_subset"] == ["reviewer"]
+    # B-4: a converged re-run changes no byte and translates nothing.
+    manifest_bytes = (world.project / "apm.yml").read_bytes()
+    installed = _snapshot(world)
+    again = driver.run(world, ("install",))
+    assert again.returncode == 0, (again.stdout, again.stderr)
+    assert "->" not in again.stdout
+    assert (world.project / "apm.yml").read_bytes() == manifest_bytes
+    assert _snapshot(world) == installed
+
+
+def test_b3_a_hand_written_name_is_refused_by_frozen_and_audit_until_installed(
+    lifecycle_world: World,
+) -> None:
+    """B-3: --frozen and audit --ci never translate; `apm install` records the folder."""
+    world = lifecycle_world
+    _world(world)
+    _declare(world, ["reviewer"])
+    first = driver.run(world, ("install",))
+    assert first.returncode == 0, (first.stdout, first.stderr)
+    _declare(world, ["code-review"])  # hand-written frontmatter name
+    before = _snapshot(world)
+    manifest_bytes = (world.project / "apm.yml").read_bytes()
+
+    outputs = []
+    for command in (("install", "--frozen"), ("audit", "--ci")):
+        refused = driver.run(world, command)
+        output = refused.stdout + refused.stderr
+        assert refused.returncode == 1, (command, output)
+        assert "apm install" in output, output
+        assert (world.project / "apm.yml").read_bytes() == manifest_bytes
+        assert _snapshot(world) == before
+        outputs.append(output)
+
+    # The hint: a plain install resolves the name once and records the folder.
+    hint = driver.run(world, ("install",))
+    assert hint.returncode == 0, (hint.stdout, hint.stderr)
+    assert "[i] --skill 'code-review' -> reviewer" in hint.stdout
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    assert manifest["dependencies"]["apm"][0]["skills"] == ["reviewer"]
+    frozen = driver.run(world, ("install", "--frozen"))
+    assert frozen.returncode == 0, (frozen.stdout, frozen.stderr)
+    audit = driver.run(world, ("audit", "--ci"))
+    assert audit.returncode == 0, (audit.stdout, audit.stderr)

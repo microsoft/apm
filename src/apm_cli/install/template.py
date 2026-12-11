@@ -175,6 +175,30 @@ def preflight_agent_plugin_materializations(
             continue
 
 
+def _selector_root(ctx: InstallContext, package_info: Any) -> Any:
+    """The root to translate --skill names in: fresh resolution only, never a frozen replay."""
+    from apm_cli.install.service import InstallService
+
+    return None if InstallService.frozen_disposition(ctx).replay else package_info.install_path
+
+
+def _persist_selector_folders(ctx: InstallContext, dep_ref: Any, dep_key: str) -> None:
+    """Record the folders frontmatter names resolved to, in apm.yml and the lock (#5990)."""
+    mapping = ctx.skill_selector_folders.get(dep_key) or {}
+    declared = list(getattr(dep_ref, "skill_subset", None) or ())
+    named = {t for t in (*declared, *(ctx.skill_subset or ())) if t in mapping}
+    if not named:
+        return
+    for name in sorted(named):
+        if ctx.logger:
+            ctx.logger.progress(f"[i] --skill '{name}' -> {mapping[name]}")
+    if declared:
+        dep_ref.skill_subset = sorted({mapping.get(t, t) for t in declared})
+    from apm_cli.install.package_resolution import persist_skill_selector_folders
+
+    persist_skill_selector_folders(ctx, dep_key, mapping)
+
+
 def _with_frontmatter_names(available: frozenset[str], package_info: Any) -> frozenset[str]:
     """Add the frontmatter names --skill also accepts (#5990)."""
     from apm_cli.integration.skill_selection import selector_index
@@ -206,7 +230,7 @@ def dependency_deployment_plan(
 ) -> PackageDeploymentPlan:
     """One dependency's authorized deployment plan for this run (preflight and replay)."""
     selection = effective_dependency_selection(
-        source.dep_ref, ctx, package_root=materialization.package_info.install_path
+        source.dep_ref, ctx, package_root=_selector_root(ctx, materialization.package_info)
     )
     return prepare_package_deployment(
         materialization.package_info,
@@ -270,7 +294,7 @@ def preflight_skill_materializations(
         except AgentPluginTargetExcludedError:
             continue
         selection = effective_dependency_selection(
-            source.dep_ref, ctx, package_root=materialization.package_info.install_path
+            source.dep_ref, ctx, package_root=_selector_root(ctx, materialization.package_info)
         )
         plan = dependency_deployment_plan(ctx, source, materialization)
         plans[materialization.dep_key] = plan
@@ -656,8 +680,9 @@ def _integrate_materialization(
         # with the current CLI ``--skill`` values. ``--skill '*'`` resets
         # to the full bundle (None).
         selection = effective_dependency_selection(
-            dep_ref, ctx, package_root=m.package_info.install_path
+            dep_ref, ctx, package_root=_selector_root(ctx, m.package_info)
         )
+        _persist_selector_folders(ctx, dep_ref, dep_key)
         from apm_cli.integration.skill_discovery import report_skill_discovery
 
         if not report_skill_discovery(

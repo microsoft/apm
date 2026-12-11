@@ -713,9 +713,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                     dep_key = lock_dep.get_unique_key()
 
                     # Replay deploys the locked selection, as uninstall does (#3760, #5990).
-                    selection = effective_dependency_selection(
-                        package_info.dependency_ref, package_root=install_path
-                    )
+                    selection = effective_dependency_selection(package_info.dependency_ref)
                     if served.serve(lock_dep, install_path, package_info, selection):
                         continue
                     # Withhold what the install gate withheld (#3924) or would

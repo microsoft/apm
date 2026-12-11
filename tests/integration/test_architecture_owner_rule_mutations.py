@@ -246,14 +246,14 @@ def test_github_host_env_reads_cannot_bypass_the_owner(
         ),
         pytest.param(
             "src/apm_cli/install/drift.py",
-            "package_info.dependency_ref, package_root=install_path\n",
-            "package_info.dependency_ref, ctx\n",
+            "effective_dependency_selection(package_info.dependency_ref)\n",
+            "effective_dependency_selection(package_info.dependency_ref, ctx)\n",
             id="replay-selection-takes-the-cli-overlay",
         ),
         pytest.param(
             "src/apm_cli/install/drift.py",
-            "package_info.dependency_ref, package_root=install_path\n",
-            "package_info, package_root=install_path\n",
+            "effective_dependency_selection(package_info.dependency_ref)\n",
+            "effective_dependency_selection(package_info)\n",
             id="replay-selection-without-the-locked-ref",
         ),
     ],

@@ -325,6 +325,32 @@ def receives_cli_skill_overlay(dep_ref: Any, ctx: Any | None) -> bool:
         return False
 
 
+def _folder_selectors(dep_ref: Any, ctx: Any, package_root: Any, tokens: Any) -> Any:
+    """Map frontmatter-name selectors to folders (#5990): once per run, never on replay.
+
+    A fresh resolution passes *package_root*; its map is memoized on *ctx*
+    per dependency, so later calls (the lockfile, a second plan) reuse it.
+    Without a root and a memo, tokens pass through: a replay never walks.
+    """
+    if not tokens:
+        return tokens
+    memo = getattr(ctx, "skill_selector_folders", None)
+    try:
+        key = dep_ref.get_unique_key()
+    except (AttributeError, TypeError):
+        key = None
+    mapping = memo.get(key) if memo is not None and key is not None else None
+    if mapping is None and package_root is not None:
+        from apm_cli.integration.skill_selection import selector_folders
+
+        mapping = selector_folders(package_root)
+        if memo is not None and key is not None:
+            memo[key] = mapping
+    if not mapping:
+        return tokens
+    return builtins.tuple(dict.fromkeys(mapping.get(str(t), str(t)) for t in tokens))
+
+
 def effective_dependency_selection(
     dep_ref: Any | None,
     ctx: Any | None = None,
@@ -352,20 +378,13 @@ def effective_dependency_selection(
         cli_subset=getattr(ctx, "skill_subset", None),
         persisted_subset=getattr(dep_ref, "skill_subset", None),
     )
-    if package_root is not None and skill_subset:
-        # --skill may name a skill by its frontmatter name (#5990): select its folder.
-        from apm_cli.integration.skill_selection import resolve_skill_selectors
-
-        skill_subset = resolve_skill_selectors(package_root, skill_subset)
+    skill_subset = _folder_selectors(dep_ref, ctx, package_root, skill_subset)
     target_subset = getattr(dep_ref, "target_subset", None)
     pairing = getattr(dep_ref, "subset_pairings", None)
     if not isinstance(pairing, SkillTargetSelection):
         pairing = None  # raw lock records are decoded via LockedDependency.selection()
     cli_subset = getattr(ctx, "skill_subset", None)
-    if package_root is not None and cli_subset:
-        from apm_cli.integration.skill_selection import resolve_skill_selectors
-
-        cli_subset = resolve_skill_selectors(package_root, cli_subset)
+    cli_subset = _folder_selectors(dep_ref, ctx, package_root, cli_subset)
     if pairing is not None and getattr(ctx, "skill_subset_from_cli", False) and not cli_subset:
         pairing = None  # --skill '*': every skill on every selected target
     elif pairing is not None and cli_subset:
@@ -771,3 +790,37 @@ def settle_cross_section_declarations(
     for identity in declarations.moved if logger else ():
         logger.progress(f"{action} {identity} from dependencies to devDependencies")
     return changed
+
+
+def persist_skill_selector_folders(ctx: Any, dep_key: str, mapping: dict[str, str]) -> None:
+    """Rewrite *dep_key*'s apm.yml ``skills:`` from frontmatter names to their folders.
+
+    Only that entry's selectors change; the manifest round-trips through the
+    journaled writer, so the rest of apm.yml keeps its bytes (#5990).
+    """
+    from apm_cli.core.scope import InstallScope, get_manifest_path
+    from apm_cli.install.manifest_journal import publish_journaled_manifest
+    from apm_cli.models.dependency.reference import DependencyReference
+    from apm_cli.models.manifest_io import load_manifest_roundtrip
+    from apm_cli.utils.yaml_io import dump_yaml_roundtrip
+
+    manifest = get_manifest_path(getattr(ctx, "scope", None) or InstallScope.PROJECT)
+    if not manifest.is_file():
+        return
+    data = load_manifest_roundtrip(manifest)
+    for entry in (data.get("dependencies") or {}).get("apm") or ():
+        if not isinstance(entry, dict) or not entry.get("skills"):
+            continue
+        try:
+            key = DependencyReference.parse_from_dict(dict(entry)).get_unique_key()
+        except (ValueError, TypeError, AttributeError):
+            continue
+        if key != dep_key:
+            continue
+        skills = [mapping.get(str(name), str(name)) for name in entry["skills"]]
+        if skills == list(entry["skills"]):
+            return
+        entry["skills"] = sorted(dict.fromkeys(skills))
+        if not publish_journaled_manifest(manifest, data):
+            dump_yaml_roundtrip(data, manifest)
+        return

@@ -131,6 +131,7 @@ class InstallContext:
     # (#4198). The invocation's CLI --skill overlay never applies to them.
     implicit_local_keys: frozenset[str] = frozenset()  # resolve
     cli_skill_overlay_keys: frozenset[str] | None = None  # named packages (#5961)
+    skill_selector_folders: dict[str, dict[str, str]] = field(default_factory=dict)  # #5990
     update_plan_complete_dep_keys: set[str] = field(default_factory=set)  # resolve
     # Partial installs: the selected packages' previously locked descendants
     # that the complete graph no longer needs (dropped) or reaches elsewhere

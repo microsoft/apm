@@ -86,16 +86,13 @@ def selector_index(package_root: Path) -> SkillSelectorIndex | None:
     )
 
 
-def resolve_skill_selectors(
-    package_root: Path | None, selectors: Iterable[str] | None
-) -> tuple[str, ...] | None:
-    """Translate frontmatter-name selectors to the tokens deployment selects by."""
-    if selectors is None:
-        return None
-    values = tuple(selectors)
-    if package_root is None or not values:
-        return values
+def selector_folders(package_root: Path) -> dict[str, str]:
+    """``{frontmatter name: folder or path}`` for every name that picks exactly one skill."""
     index = selector_index(package_root)
     if index is None:
-        return values
-    return tuple(dict.fromkeys(index.resolve(str(value)) for value in values))
+        return {}
+    return {
+        name: index.resolve(name)
+        for name, skills in index.by_frontmatter.items()
+        if len(skills) == 1 and name not in index.folders and name not in index.subpaths
+    }
