@@ -227,3 +227,21 @@ def test_audit_ci_binds_recorded_skills_to_deployed_ones(deployed, subset, probl
     )
     found = _skill_paths_mismatch(dep)
     assert (found is None) if problem is None else (problem in found)
+
+
+def test_a_locked_root_has_skills_without_a_walk(tmp_path: Path) -> None:
+    """finds_skills answers a registered root from its record: a walk would find nothing here."""
+    from apm_cli.integration.skill_discovery import finds_skills, lock_package_roots
+
+    recorded, legacy, empty = tmp_path / "recorded", tmp_path / "legacy", tmp_path / "empty"
+    for root in (recorded, empty):
+        root.mkdir()
+    _skill(legacy, "skills/alpha")
+    try:
+        lock_package_roots({recorded: {"x": "deep/x"}, legacy: {}, empty: {}}, strict=True)
+        assert finds_skills(recorded) is True
+        assert finds_skills(legacy) is True
+        assert finds_skills(empty) is False
+    finally:
+        lock_package_roots({}, strict=True)
+    assert finds_skills(recorded) is False

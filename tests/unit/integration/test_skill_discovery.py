@@ -642,3 +642,89 @@ def test_a_huge_folder_stops_the_walk_without_being_read_whole(
     with pytest.raises(SkillDiscoveryError, match="directory entries"):
         discover_skills(tmp_path, limits=DiscoveryLimits(max_entries=10))
     assert max(consumed) <= 11
+
+
+# --- Gate B: a file swapped between lstat and open is never taken as the listed one ---
+
+
+def _fake_lstat(monkeypatch: pytest.MonkeyPatch, mapping: dict) -> None:
+    real = os.lstat
+
+    def fake(path, *args, **kwargs):
+        key = os.fspath(path)
+        return mapping[key]() if key in mapping else real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", fake)
+
+
+def _as_regular(info: os.stat_result) -> os.stat_result:
+    import stat
+
+    values = list(info)
+    values[0] = stat.S_IFREG | 0o644
+    return os.stat_result(values)
+
+
+def test_a_file_swapped_after_lstat_is_not_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second, other = tmp_path / "a", tmp_path / "b", tmp_path / "c"
+    for path in (first, second, other):
+        path.write_bytes(b"same")
+    _fake_lstat(monkeypatch, {os.fspath(second): lambda: os.stat(other)})
+    assert skill_discovery._same_bytes(first, second, 4) is False
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs FIFOs")
+def test_a_fifo_swapped_after_lstat_is_not_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    empty, fifo = tmp_path / "empty", tmp_path / "fifo"
+    empty.write_bytes(b"")
+    os.mkfifo(fifo)
+    _fake_lstat(monkeypatch, {os.fspath(fifo): lambda: _as_regular(os.stat(fifo))})
+    outcome: list[object] = []
+    worker = threading.Thread(
+        target=lambda: outcome.append(skill_discovery._same_bytes(empty, fifo, 0)), daemon=True
+    )
+    worker.start()
+    worker.join(5)
+    assert outcome == [False]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs FIFOs")
+def test_opening_a_fifo_swapped_after_lstat_never_blocks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    empty, fifo = tmp_path / "empty", tmp_path / "fifo"
+    empty.write_bytes(b"")
+    os.mkfifo(fifo)
+    _fake_lstat(monkeypatch, {os.fspath(fifo): lambda: _as_regular(os.stat(fifo))})
+    worker = threading.Thread(
+        target=lambda: skill_discovery._same_bytes(empty, fifo, 0), daemon=True
+    )
+    worker.start()
+    worker.join(5)
+    assert not worker.is_alive(), "opening a FIFO blocked"
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "O_NOFOLLOW"),
+    reason="no O_NOFOLLOW: a link swapped in after lstat is indistinguishable",
+)
+def test_a_link_swapped_in_after_lstat_is_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target, link = tmp_path / "target", tmp_path / "link"
+    target.write_bytes(b"x")
+    os.symlink(target, link)
+    _fake_lstat(monkeypatch, {os.fspath(link): lambda: os.stat(target)})
+    try:
+        outcome = skill_discovery._same_bytes(link, target, 1)
+    except OSError:
+        outcome = False
+    assert outcome is False

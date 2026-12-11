@@ -653,14 +653,19 @@ def _with_update_remedy(exc: SkillReplayError, root: Path) -> SkillReplayError:
 def walks_package(root: Path) -> bool:
     """Whether this walk, not APM's own layout, decides a skill bundle's skills.
 
-    A package with an ``apm.yml`` keeps APM's layout (``skills/<name>/`` and
-    ``.apm/skills/``), so committed copies under ``.github/skills/`` or
-    ``.agents/skills/`` never become package content; a root ``SKILL.md`` is
-    one native skill.
+    A package with an ``apm.yml`` or an ``.apm/`` folder keeps APM's layout
+    (``skills/<name>/`` and ``.apm/skills/``), so committed copies under
+    ``.github/skills/`` or ``.agents/skills/`` never become package content, and
+    an APM package whose manifest is missing is still not a skill repository;
+    a root ``SKILL.md`` is one native skill.
     """
     from apm_cli.core.scope import manifest_file
 
-    return not manifest_file(root).exists() and not (root / SKILL_MD).exists()
+    return (
+        not manifest_file(root).exists()
+        and not os.path.lexists(root / ".apm")  # any entry, a link included: no walk
+        and not (root / SKILL_MD).exists()
+    )
 
 
 def finds_skills(root: Path) -> bool:
@@ -669,8 +674,10 @@ def finds_skills(root: Path) -> bool:
     A package whose lock records its skill folders has skills without a walk.
     """
     registered = locked_package_root(root)
-    if registered is not None:
+    if registered is not None:  # a locked root replays its recorded (or legacy) set
         return bool(registered[0] or legacy_subpaths(root))
+    if not walks_package(Path(root)):
+        return False
     found = discover_skills(root)
     return bool(found.skills or found.conflicts or found.internal)
 

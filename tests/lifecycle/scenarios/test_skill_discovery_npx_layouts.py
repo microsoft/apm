@@ -283,3 +283,26 @@ def test_install_internal_skills_has_no_effect(lifecycle_world: World, flag: str
     assert result.returncode != 0, output
     assert "--skill .agents/skills/wip" in output
     assert _snapshot(world) == before
+
+
+def test_the_printed_shadow_hint_installs_the_differing_copy(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    package = _package(world)
+    _skill(package, "skills/review", frontmatter="---\nname: review\ndescription: r.\n---\nfirst\n")
+    _skill(
+        package,
+        ".claude/skills/review",
+        frontmatter="---\nname: review\ndescription: r.\n---\nsecond\n",
+    )
+    first = driver.run(world, ("install", "../npx-layout"))
+    output = first.stdout + first.stderr
+    assert first.returncode == 0, output
+    match = re.search(r"Run 'apm (install [^']+ --skill [^']+)' to install that one skill", output)
+    assert match, output
+    hint = shlex.split(match.group(1))
+    assert hint[-1] == ".claude/skills/review"
+
+    second = driver.run(world, tuple(hint))
+    assert second.returncode == 0, (second.stdout, second.stderr)
+    deployed = (world.project / _SKILLS / "review" / "SKILL.md").read_text(encoding="ascii")
+    assert deployed.endswith("second\n")
