@@ -1247,12 +1247,6 @@ class ArchiveAttempts:
         return casing_hint(self.owner, self.repo) if self._clean_miss() else ""
 
 
-def answered_lowercase(urls: tuple) -> bool:
-    """Whether this run found the package only under its lowercase proxy path."""
-    count = getattr(urls, "literal_count", len(urls))
-    return len(urls) > count and tuple(urls[:count]) in _FOLDED_WINNERS
-
-
 def is_full_commit_sha(ref: str | None) -> bool:
     """Return whether *ref* is a complete hexadecimal commit SHA."""
     return bool(ref and re.fullmatch(r"[0-9a-fA-F]{40}", ref))

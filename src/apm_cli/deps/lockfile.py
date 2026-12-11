@@ -875,11 +875,8 @@ class LockedDependency:
         return cls(
             repo_url=canonical_repo_url,
             alias=dep_ref.alias,
-            # A proxy that answered only under the lowercase path records that
-            # spelling, so a cold replay requests the same archive (#5984).
             materialization_repo_url=(
-                dep_ref.proxy_spelling
-                or (dep_ref.repo_url if dep_ref.repo_url != canonical_repo_url else None)
+                dep_ref.repo_url if dep_ref.repo_url != canonical_repo_url else None
             ),
             host=host,
             host_type=dep_ref.host_type,
@@ -1800,7 +1797,6 @@ class LockFile:
         cls,
         installed_packages,
         dependency_graph,
-        prior: LockFile | None = None,
     ) -> LockFile:
         """Create a lock file from installed packages.
 
@@ -1811,8 +1807,6 @@ class LockFile:
                 ``(dep_ref, resolved_commit, depth, resolved_by[, is_dev])``.
                 The 5th tuple element is optional for backward compatibility.
             dependency_graph: The resolved DependencyGraph for additional metadata.
-            prior: The lock this install started from; a proxied package this
-                run reused keeps the proxy spelling it recorded (#5984).
         """
         from .installed_package import InstalledPackage
 
@@ -1828,11 +1822,6 @@ class LockFile:
                 resolved_by = entry.resolved_by
                 is_dev = entry.is_dev
                 registry_config = getattr(entry, "registry_config", None)
-                if registry_config is not None and prior is not None:
-                    from .artifactory_orchestrator import ArtifactoryRouter
-                    from .lockfile_lookup import locked_row_for
-
-                    ArtifactoryRouter.carry_proxy_spelling(dep_ref, locked_row_for(prior, dep_ref))
                 registry_resolution = getattr(entry, "registry_resolution", None)
                 git_semver_resolution = getattr(entry, "git_semver_resolution", None)
             elif len(entry) >= 5:

@@ -238,10 +238,10 @@ def test_registry_only_installs_a_github_package_however_it_is_capitalised(
         assert "case-sensitive" not in text, text
         assert (chain.project / "apm.lock.yaml").read_bytes() == lock_bytes
 
-        # The lock keeps the spelling the proxy answered under, so a lock replay
-        # requests that same archive; the identity stays the folded one.
+        # One spelling on disk and in the lock: the declared one (#5984).
         locked = LockFile.read(chain.project / "apm.lock.yaml").get_dependency(_PACKAGE)
-        assert locked.to_dependency_ref().repo_url == "acme/pkg"
+        assert locked.to_dependency_ref().repo_url == "AcMe/Pkg"
+        assert _package_dirs(chain.project) == ["AcMe/Pkg"]
 
         # A fresh CI runner: no materialized package, no cache, same lock.
         _cold(chain, env)
@@ -250,8 +250,31 @@ def test_registry_only_installs_a_github_package_however_it_is_capitalised(
         assert rc == 0, text
         assert _deployed_bytes(chain.project) == deployed
         assert any(_PUBLISHED in urlparse(target).path for _m, target in proxy.requests)
+        assert _package_dirs(chain.project) == ["AcMe/Pkg"]
         assert (chain.project / "apm.lock.yaml").read_bytes() == lock_bytes
+
+        rc, text = chain.run(env, "audit", "--ci", step="6-audit-ci")
+        assert rc == 0, text
+        rc, text = chain.run(env, "uninstall", "AcMe/Pkg", step="7-uninstall")
+        assert rc == 0, text
+        assert _package_dirs(chain.project) == []
+        lock = chain.project / "apm.lock.yaml"
+        assert not lock.exists() or LockFile.read(lock).get_dependency(_PACKAGE) is None
         chain.no_upstream(proxy)
+
+
+def _package_dirs(project: Path) -> list[str]:
+    """The owner/repo directories under apm_modules, spelled as they are on disk."""
+    modules = project / "apm_modules"
+    if not modules.exists():
+        return []
+    return sorted(
+        f"{owner.name}/{repo.name}"
+        for owner in modules.iterdir()
+        if owner.is_dir() and not owner.name.startswith(".")
+        for repo in owner.iterdir()
+        if repo.is_dir()
+    )
 
 
 def _cold(chain: _RegistryOnlyChain, env: dict[str, str]) -> None:

@@ -270,10 +270,10 @@ def test_a_file_missing_from_the_literal_archive_never_comes_from_the_lowercase_
 
 
 @pytest.mark.parametrize("host", [None, "ghes.example.com"])
-def test_the_lock_records_the_path_the_proxy_answered_under(
+def test_the_lock_keeps_the_declared_spelling_whichever_path_answered(
     tmp_path: Path, host: str | None
 ) -> None:
-    """Provenance, not identity: a cold replay requests the archive the install used."""
+    """The materialization spelling, and so the apm_modules path, is the declared one."""
     from apm_cli.deps.lockfile import LockedDependency
 
     proxy = _Proxy(literal=_zip("My-Package-12.0.0") if host else None)
@@ -290,7 +290,7 @@ def test_the_lock_records_the_path_the_proxy_answered_under(
     replay = locked.to_dependency_ref()
 
     assert (tmp_path / "pkg" / "apm.yml").exists()
-    assert replay.repo_url == ("MyOrg/My-Package" if host else "myorg/my-package")
+    assert replay.repo_url == "MyOrg/My-Package"
 
 
 def test_a_file_read_after_a_lowercase_win_uses_the_lowercase_root(tmp_path: Path) -> None:
@@ -363,7 +363,7 @@ def _unsafe_zip(ref: str) -> bytes:
 def test_an_unusable_lowercase_archive_is_never_the_recorded_winner(
     tmp_path: Path, body: bytes | None, ref: str, read_file: bool
 ) -> None:
-    from apm_cli.utils.github_host import answered_lowercase, build_artifactory_archive_url
+    from apm_cli.utils.github_host import ArchiveAttempts, build_artifactory_archive_url
 
     proxy = _UnusableLowercase(body if body is not None else _unsafe_zip(ref))
     with pytest.raises(RuntimeError):
@@ -376,4 +376,5 @@ def test_an_unusable_lowercase_archive_is_never_the_recorded_winner(
 
     assert not (tmp_path / "pkg" / "apm.yml").exists()
     urls = build_artifactory_archive_url(*PROXY[:2], "MyOrg", "My-Package", ref, fold_case=True)
-    assert not answered_lowercase(urls)
+    # Not recorded as the winner: the next lookup still tries the literal path first.
+    assert next(iter(ArchiveAttempts(urls, owner="MyOrg", repo="My-Package"))) == urls[0]
