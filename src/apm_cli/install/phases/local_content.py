@@ -53,6 +53,7 @@ from apm_cli.core.remediation import (
 from apm_cli.core.scope import manifest_file
 from apm_cli.deps.virtual_file import materialize_virtual_file_package, virtual_file_subdirectory
 from apm_cli.models.dependency import DependencyReference
+from apm_cli.security.gate import is_vcs_metadata_name
 from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
@@ -386,6 +387,9 @@ def _copy_tree_dereferencing_validated(
                        immediately, aborting the copy.
     * Directory     -> recurse.
 
+    Version-control metadata (``.git`` directories and gitlink files, at
+    any depth) is never copied.
+
     Each symlink undergoes a per-file resolve -> validate -> copy2 sequence
     rather than a bulk copytree that resolves and copies in separate passes,
     so the containment check fires before any filesystem write for that entry.
@@ -418,6 +422,9 @@ def _copy_tree_dereferencing_validated(
         ) from exc
 
     for entry in entries:
+        if is_vcs_metadata_name(entry.name):
+            # Repository state (remotes, hooks, objects), never package content.
+            continue
         dst_entry = dst / entry.name
 
         if entry.is_symlink():

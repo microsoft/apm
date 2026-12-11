@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -445,3 +446,32 @@ def test_symlinked_skill_roots_are_not_traversed(tmp_path: Path, symlink_root: s
     )
 
     assert plan.paths == frozenset()
+
+
+def test_skill_plan_never_includes_version_control_metadata(tmp_path: Path) -> None:
+    """A non-native skill source plan excludes .git at any depth and in any spelling."""
+    from apm_cli.install.deployable_source_plan import DeployableSourcePlan
+
+    skill = tmp_path / "skills" / "clean"
+    (skill / ".git").mkdir(parents=True)
+    (skill / ".git" / "config").write_text("[remote]\n", encoding="utf-8")
+    (skill / "vendor").mkdir()
+    (skill / "vendor" / ".GIT").write_text("gitdir: x\n", encoding="utf-8")
+    (skill / "SKILL.md").write_text("---\nname: clean\ndescription: d\n---\n", encoding="utf-8")
+    (skill / "vendor" / "notes.md").write_text("notes\n", encoding="utf-8")
+
+    plan = DeployableSourcePlan.create(
+        _package(tmp_path),
+        [_skill_target()],
+        skill_subset=None,
+        hooks_approved=False,
+        canvas_approved=False,
+        skip_bin=True,
+    )
+
+    dest = tmp_path / "copy"
+    shutil.copytree(skill, dest, ignore=plan.copy_ignore)
+    assert (dest / "SKILL.md").exists()
+    assert (dest / "vendor" / "notes.md").exists()
+    assert not (dest / ".git").exists()
+    assert not (dest / "vendor" / ".GIT").exists()

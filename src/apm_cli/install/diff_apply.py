@@ -112,12 +112,6 @@ def _outcomes(lock: Any, files: list, records: dict[str, dict]) -> list[PackageO
 _CI_DIRS = (".github/workflows/", ".github/actions/")
 
 
-def _is_git_dir_name(part: str) -> bool:
-    """``.git`` in any case, and its Windows aliases (trailing dots/spaces, 8.3 name)."""
-    name = part.lower()
-    return name.rstrip(". ") == ".git" or name == "git~1"
-
-
 def _within(root: Path, rel: str, prefixes: tuple[str, ...] | None = None) -> Path:
     """The project path of a lock-named file, only inside an active target's deploy root.
 
@@ -128,8 +122,10 @@ def _within(root: Path, rel: str, prefixes: tuple[str, ...] | None = None) -> Pa
     parts = rel.split("/") if rel else []
     if not rel or rel.startswith("/") or "\\" in rel or any(p in ("", ".", "..") for p in parts):
         raise Decline(f"unsafe path {rel!r}")
+    from apm_cli.security.gate import is_vcs_metadata_name
+
     windows_name = "/".join(p.lower().rstrip(". ") for p in parts) + "/"
-    if any(_is_git_dir_name(p) for p in parts) or windows_name.startswith(_CI_DIRS):
+    if any(is_vcs_metadata_name(part) for part in parts) or windows_name.startswith(_CI_DIRS):
         raise Decline(f"unsafe path {rel!r}")
     if prefixes is not None:
         from apm_cli.integration.base_integrator import BaseIntegrator
@@ -290,14 +286,17 @@ def _stage_package(checkout: Path, key: str, dep: Any, lock: Any, sha: str, stag
     from apm_cli.cache.deploy_store import process_umask
     from apm_cli.install.cache_pin import write_marker
     from apm_cli.install.source_helpers import locked_content_mismatch
+    from apm_cli.security.gate import is_vcs_metadata_name
 
     for dirpath, dirnames, filenames in os.walk(checkout):
-        dirnames[:] = [d for d in dirnames if d != ".git"]
+        dirnames[:] = [d for d in dirnames if not is_vcs_metadata_name(d)]
         for name in (*dirnames, *filenames):
             if os.path.islink(os.path.join(dirpath, name)):
                 raise Decline("symlink in a package")
     staging.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(checkout, staging, ignore=shutil.ignore_patterns(".git"))
+    shutil.copytree(
+        checkout, staging, ignore=lambda _d, ns: [n for n in ns if is_vcs_metadata_name(n)]
+    )
     # The cache keeps checkouts owner-only; a materialized copy gets a normal dir mode.
     os.chmod(staging, 0o777 & ~process_umask())
     write_marker(staging, sha)

@@ -48,6 +48,7 @@ from scripts.architecture_linter.checks.contracts_test_taxonomy import RULES as 
 from scripts.architecture_linter.checks.contracts_update_plan_ref import (
     RULES as UPDATE_PLAN_REF_RULES,
 )
+from scripts.architecture_linter.checks.contracts_vcs_metadata import RULES as VCS_METADATA_RULES
 from scripts.architecture_linter.checks.install_approve_command import (
     RULES as APPROVE_COMMAND_RULES,
 )
@@ -63,6 +64,7 @@ RULES = (
     *LIFECYCLE_SCRIPT_GATE_RULES,
     *LOCAL_PATH_ANCHOR_RULES,
     *UPDATE_PLAN_REF_RULES,
+    *VCS_METADATA_RULES,
     *REMEDIATION_RULES,
     *KEPT_NOTE_RULES,
     *CONFORMANCE_COVERAGE_RULES,

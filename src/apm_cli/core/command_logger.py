@@ -37,6 +37,18 @@ if TYPE_CHECKING:
     from apm_cli.policy.models import PolicyRemedy
 
 
+def _group_vcs_metadata(paths: Sequence[str]) -> list[str]:
+    """*paths* with every path inside a ``.git`` folder named once as that folder."""
+    from apm_cli.security.gate import is_vcs_metadata_name
+
+    shown: dict[str, None] = {}
+    for path in paths:
+        parts = path.split("/")
+        cut = next((i for i, part in enumerate(parts[:-1]) if is_vcs_metadata_name(part)), None)
+        shown["/".join(parts[: cut + 1]) + "/" if cut is not None else path] = None
+    return list(shown)
+
+
 def _dependency_label(dep_key: str) -> str:
     """Render a lockfile dependency key without a machine-specific path.
 
@@ -224,13 +236,18 @@ class CommandLogger:
 
     @staticmethod
     def _removed_paths(paths: Sequence[str], describe: Callable[[str], str]) -> int:
-        """Render one cleanup header whose count matches the paths listed under it."""
+        """Render one cleanup header whose count matches the paths listed under it.
+
+        Removed version-control metadata is named once per ``.git/`` folder
+        rather than file by file. Returns the number of removed paths.
+        """
         if not paths:
             return 0
-        noun = "path" if any(path.endswith("/") for path in paths) else "file"
-        noun += "" if len(paths) == 1 else "s"
-        _rich_info(f"Cleaned {len(paths)} {describe(noun)}:", symbol="info")
-        for path in paths:
+        shown = _group_vcs_metadata(paths)
+        noun = "path" if any(path.endswith("/") for path in shown) else "file"
+        noun += "" if len(shown) == 1 else "s"
+        _rich_info(f"Cleaned {len(shown)} {describe(noun)}:", symbol="info")
+        for path in shown:
             _rich_info(f"  - {path}", soft_wrap=True)
         return len(paths)
 

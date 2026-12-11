@@ -308,6 +308,18 @@ def ignore_symlinks(directory: str, contents: list[str]) -> list[str]:
     return [c for c in contents if (Path(directory) / c).is_symlink()]
 
 
+def is_vcs_metadata_name(name: str) -> bool:
+    """Whether a path component is version-control metadata (``.git``).
+
+    A ``.git`` directory, or a ``.git`` file (a worktree or submodule gitlink),
+    holds repository state such as remote URLs, never package content. Matches
+    every spelling Windows or macOS opens as ``.git``: any case, trailing dots
+    or spaces, and the 8.3 name ``git~1``.
+    """
+    lowered = name.lower()
+    return lowered.rstrip(". ") == ".git" or lowered == "git~1"
+
+
 def is_generated_python_artifact(path: Path) -> bool:
     """Exclude cache trees and loose .pyc/.pyo files from copy and inventory."""
     return "__pycache__" in path.parts or path.suffix in {".pyc", ".pyo"}
@@ -334,7 +346,8 @@ def _explicit_scan_candidate(root: Path, relative: str) -> Path:
 def ignore_non_content(directory: str, contents: list[str]) -> list[str]:
     """``shutil.copytree`` ignore callback that filters non-content artifacts.
 
-    Excludes symlinks (security), interpreter-generated Python bytecode, and
+    Excludes symlinks (security), version-control metadata (``.git``),
+    interpreter-generated Python bytecode, and
     the ``.apm-pin`` cache marker, which belongs exclusively in
     ``apm_modules/`` and must not leak into deploy targets when skills are
     copied out.
@@ -351,5 +364,6 @@ def ignore_non_content(directory: str, contents: list[str]) -> list[str]:
         for c in contents
         if (Path(directory) / c).is_symlink()
         or c == MARKER_FILENAME
+        or is_vcs_metadata_name(c)
         or is_generated_python_artifact(Path(c))
     ]

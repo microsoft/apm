@@ -1,0 +1,219 @@
+"""A local package copy never carries version-control metadata.
+
+PROMISE: P-INV-I5 -- each command writes only its declared write set (source:
+.agents/skills/apm-lifecycle-tests/SKILL.md, cross-cutting invariants). A local
+package's ``.git`` (a directory, a worktree or submodule gitlink file, at any
+depth, in any spelling Windows or macOS would treat as ``.git``) is the
+user's repository state, not package content: it must reach neither
+``apm_modules/_local`` nor any target skill folder, where it would be
+committed with the project.
+
+CELL: OP=install SRC=local(git checkout | worktree | nested submodule)
+PRIM=skill SCOPE=project TGT=claude,copilot LOCK=absent|pre-fix. Every git
+remote of the source carries a credential-shaped marker; after install no
+file outside the source holds it.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tests.lifecycle import driver
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.lifecycle_smoke,
+    pytest.mark.promise("P-INV-I2", "P-INV-I5"),
+]
+
+MARKER = "VCS-MARKER-7f3a"
+REMOTE = f"https://user:{MARKER}@github.com/acme/skills.git"
+TARGETS = ("claude", "copilot")
+
+
+def _git(*args: str, cwd: Path) -> str:
+    result = subprocess.run(
+        ["git", "-c", "user.name=APM Test", "-c", "user.email=apm@example.com", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip()
+
+
+def _skill(name: str) -> str:
+    return f"---\nname: {name}\ndescription: {name} skill\n---\n\n{name} body\n"
+
+
+def _repository(path: Path, files: dict[str, str]) -> Path:
+    for relative, body in files.items():
+        (path / relative).parent.mkdir(parents=True, exist_ok=True)
+        (path / relative).write_text(body, encoding="ascii")
+    _git("init", "-q", "-b", "main", str(path), cwd=path.parent)
+    _git("add", "-A", cwd=path)
+    _git("commit", "-qm", "init", cwd=path)
+    _git("remote", "add", "origin", REMOTE, cwd=path)
+    return path
+
+
+@dataclass
+class _World:
+    root: Path
+    project: Path
+    env: dict[str, str]
+
+    def run(self, argv: str):
+        return driver.run(self, argv)
+
+
+def _world(tmp_path: Path) -> _World:
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text("", encoding="ascii")
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("GIT_", "APM_", "GITHUB_", "GH_", "GITLAB_", "ADO_"))
+    }
+    env.update(
+        {
+            "HOME": str(home),
+            "APM_HOME": str(home / ".apm"),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": str(home / ".gitconfig"),
+            "GIT_TERMINAL_PROMPT": "0",
+        }
+    )
+    project = tmp_path / "project"
+    project.mkdir()
+    manifest = {"name": "consumer", "version": "1.0.0", "targets": list(TARGETS)}
+    (project / "apm.yml").write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+    return _World(tmp_path, project, env)
+
+
+def _checkout(root: Path) -> Path:
+    return _repository(root / "pkg", {"SKILL.md": _skill("pkg")})
+
+
+def _worktree(root: Path) -> Path:
+    main = _repository(root / "pkg-main", {"SKILL.md": _skill("pkg")})
+    _git("worktree", "add", "-q", str(root / "pkg"), "-b", "wt", cwd=main)
+    return root / "pkg"
+
+
+def _nested(root: Path) -> Path:
+    pkg = _repository(root / "pkg", {"SKILL.md": _skill("pkg"), "docs/guide.md": "guide\n"})
+    # A repository nested inside the skill folder (a submodule checkout or a
+    # vendored clone), plus spellings that are .git on Windows and macOS.
+    _repository(pkg / "docs" / "vendor", {"notes.md": "vendored\n"})
+    (pkg / "docs" / ".GIT").mkdir()
+    (pkg / "docs" / ".GIT" / "config").write_text(
+        f'[remote "origin"]\n\turl = {REMOTE}\n', encoding="ascii"
+    )
+    (pkg / "docs" / ".git.").write_text(f"gitdir: {MARKER}\n", encoding="ascii")
+    return pkg
+
+
+def _vcs_entries(root: Path) -> list[str]:
+    """Every path under *root* with a component Windows or macOS reads as ``.git``."""
+    found = []
+    for path in root.rglob("*"):
+        for part in path.relative_to(root).parts:
+            name = part.lower()
+            if name.rstrip(". ") == ".git" or name == "git~1":
+                found.append(path.relative_to(root).as_posix())
+                break
+    return sorted(found)
+
+
+def _marker_files(root: Path) -> list[str]:
+    return sorted(
+        path.relative_to(root).as_posix()
+        for path in root.rglob("*")
+        if path.is_file() and not path.is_symlink() and MARKER.encode() in path.read_bytes()
+    )
+
+
+@pytest.mark.parametrize("layout", [_checkout, _worktree, _nested], ids=lambda f: f.__name__)
+def test_local_install_copies_no_version_control_metadata(tmp_path: Path, layout) -> None:
+    world = _world(tmp_path)
+    source = layout(tmp_path)
+
+    result = world.run(f"apm install {source.as_posix()}")
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert any((world.project / ".claude" / "skills").rglob("SKILL.md")), output
+
+    assert _vcs_entries(world.project) == []
+    assert _marker_files(world.project) == []
+    assert _marker_files(tmp_path / "home") == []
+    lock = (world.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert "/.git" not in lock.lower()
+
+    # I2: a converged install changes nothing.
+    before = sorted(p.relative_to(world.project).as_posix() for p in world.project.rglob("*"))
+    again = world.run("apm install")
+    assert again.returncode == 0, again.stdout + again.stderr
+    after = sorted(p.relative_to(world.project).as_posix() for p in world.project.rglob("*"))
+    assert after == before
+
+
+_PRE_FIX_SHIM = (
+    "import apm_cli.security.gate as gate\ngate.is_vcs_metadata_name = lambda name: False\n"
+)
+
+
+def _install_as_before_the_fix(world: _World, source: Path) -> None:
+    """Install with the version-control exclusion reverted, as APM 0.40.1 behaved.
+
+    Every copy and plan reads the exclusion from one predicate, so reverting it
+    through a ``sitecustomize`` shim reproduces the earlier deployment, with its
+    real lock rows and deployment receipts. Only this setup step uses the shim.
+    """
+    shim = world.root / "pre-fix-shim"
+    shim.mkdir()
+    (shim / "sitecustomize.py").write_text(_PRE_FIX_SHIM, encoding="ascii")
+    env = {**world.env, "PYTHONPATH": os.pathsep.join(filter(None, [str(shim), *sys.path]))}
+    result = subprocess.run(
+        [sys.executable, "-m", "apm_cli.cli", "install", source.as_posix()],
+        cwd=world.project,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_next_install_removes_previously_deployed_metadata(tmp_path: Path) -> None:
+    """F2: an install after the fix removes the .git an earlier install deployed."""
+    world = _world(tmp_path)
+    source = _checkout(tmp_path)
+    _install_as_before_the_fix(world, source)
+    assert ".claude/skills/pkg/.git" in _vcs_entries(world.project)
+    assert "apm_modules/_local/pkg/.git" in _vcs_entries(world.project)
+
+    result = world.run("apm install")
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert _vcs_entries(world.project) == [], output
+    assert _marker_files(world.project) == []
+    assert "/.git" not in (world.project / "apm.lock.yaml").read_text(encoding="utf-8").lower()
+    assert (world.project / ".claude" / "skills" / "pkg" / "SKILL.md").read_text(
+        encoding="ascii"
+    ) == _skill("pkg")
+    # One info line names the removal; each target's .git folder is listed once.
+    lines = result.stdout.splitlines()
+    headers = [line for line in lines if line.startswith("[i] Cleaned ")]
+    assert headers == ["[i] Cleaned 2 stale deployed paths for _local/pkg:"], output
+    listed = {line.strip()[2:] for line in lines if line.startswith("  - ")}
+    assert listed == {".agents/skills/pkg/.git/", ".claude/skills/pkg/.git/"}, output
+    assert MARKER not in output

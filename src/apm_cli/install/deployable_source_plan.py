@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from apm_cli.core.remediation import AGENT_SOURCE_SYMLINKED
 from apm_cli.install.cache_pin import MARKER_FILENAME
 from apm_cli.models.dependency.subsets import skill_subset_filter_tokens
+from apm_cli.security.gate import is_vcs_metadata_name
 from apm_cli.utils.diagnostics import printable_ascii_text
 from apm_cli.utils.path_security import (
     PathTraversalError,
@@ -177,9 +178,7 @@ class DeployableSourcePlan:
             nonlocal discovery_complete
             if safe(path, on_symlink) and path.is_file():
                 relative = portable_relpath(path, source_root)
-                if native_plugin_root is not None and (
-                    relative == MARKER_FILENAME or ".git" in Path(relative).parts
-                ):
+                if _never_deployed(relative, native=native_plugin_root is not None):
                     return
                 paths.add(relative)
                 if skill_member:
@@ -262,7 +261,7 @@ class DeployableSourcePlan:
                             "a live loader cannot honor partial source exclusions."
                         )
                     add_file(path)
-                directories[:] = [name for name in directories if name != ".git"]
+                directories[:] = [name for name in directories if not is_vcs_metadata_name(name)]
 
         if canvas_approved and "canvas" in target_primitives:
             from apm_cli.integration.canvas_integrator import CanvasIntegrator
@@ -392,6 +391,13 @@ class DeployableSourcePlan:
                 continue
             ignored.append(name)
         return ignored
+
+
+def _never_deployed(relative: str, *, native: bool) -> bool:
+    """Version-control metadata at any depth, and a native plugin's cache pin marker."""
+    if any(is_vcs_metadata_name(part) for part in Path(relative).parts):
+        return True
+    return native and relative == MARKER_FILENAME
 
 
 def _unshadowed(candidates: list[Path], shadowed: frozenset[str]) -> list[Path]:
