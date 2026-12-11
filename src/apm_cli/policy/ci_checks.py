@@ -668,24 +668,29 @@ def _check_skill_subset_consistency(
 
 
 def _skill_paths_mismatch(locked_dep: Any) -> str | None:
-    """Whether a row's ``skill_paths`` disagrees with the skills it deployed (#5990).
+    """Whether a row deployed a skill its ``skill_paths`` does not record (#5990).
 
-    Every skill folder the row deployed must be recorded, and with no
-    ``skill_subset`` every recorded skill must be deployed when any skill was.
+    A deployed skill is the folder directly under a target's skills root (the
+    layout owner, ``skills_root_prefixes``), so a ``skills`` folder inside a
+    skill's own content is not another skill. A recorded skill may be absent
+    from the deployed set (a ``skills:``/``targets:`` projection or a project
+    skill that shadows it), so only unrecorded deployments are reported.
     """
+    from ..integration.targets import skills_root_prefixes
+
     recorded = locked_dep.skill_paths
     if not recorded:
         return None
-    deployed: set[str] = set()
-    for path in locked_dep.deployed_files:
-        parts = path.rstrip("/").split("/")
-        deployed.update(parts[i + 1] for i in range(len(parts) - 1) if parts[i] == "skills")
+    roots = tuple(f"{root.rstrip('/')}/" for root in skills_root_prefixes())
+    deployed = {
+        path[len(root) :].split("/", 1)[0]
+        for path in locked_dep.deployed_files
+        for root in roots
+        if path.startswith(root) and path[len(root) :].strip("/")
+    }
     unrecorded = sorted(deployed - set(recorded))
     if unrecorded:
         return f"deployed skill(s) {', '.join(unrecorded)} not in lockfile skill_paths"
-    undeployed = sorted(set(recorded) - deployed)
-    if deployed and not locked_dep.skill_subset and undeployed:
-        return f"lockfile skill_paths skill(s) {', '.join(undeployed)} were not deployed"
     return None
 
 

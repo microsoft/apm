@@ -28,7 +28,13 @@ def bind_locked_skill_set(ctx: Any, dep_key: str, dep_ref: Any, materialization:
 
 
 def _applicable_row(ctx: Any, dep_key: str, dep_ref: Any, info: Any) -> Any:
-    """The lock row that fixes this package's skills, or ``None`` when it was re-resolved."""
+    """The lock row that fixes this package's skills, or ``None`` when it is re-resolved.
+
+    Frozen install always replays the row. Otherwise the row applies at its
+    locked commit unless the source is local, ``update`` or ``--refresh``
+    asks for a new resolution, or the selection names a skill the recorded set lacks (a
+    printed ``--skill <path>`` hint picks a copy the first install skipped).
+    """
     lock = getattr(ctx, "existing_lockfile", None)
     locked = lock.get_dependency(dep_key) if lock is not None else None
     if locked is None:
@@ -37,11 +43,31 @@ def _applicable_row(ctx: Any, dep_key: str, dep_ref: Any, info: Any) -> Any:
 
     if InstallService.frozen_disposition(ctx).replay:
         return locked
-    if dep_ref.is_local:
-        return None  # an unpinned, user-owned tree: discovered on every install
+    if dep_ref.is_local or _re_resolves(ctx):
+        return None  # a user-owned tree, or an explicit request to find skills again
     resolved = info.resolved_reference
     commit = resolved.resolved_commit if resolved is not None else None
-    return locked if commit and commit == locked.resolved_commit else None
+    if not commit or commit != locked.resolved_commit:
+        return None
+    return locked if _selection_covered(ctx, dep_ref, locked, info.install_path) else None
+
+
+def _re_resolves(ctx: Any) -> bool:
+    """``apm update`` and ``apm install --refresh`` find every package's skills again."""
+    return bool(getattr(ctx, "update_refs", False) or getattr(ctx, "refresh", False))
+
+
+def _selection_covered(ctx: Any, dep_ref: Any, locked: Any, root: Any) -> bool:
+    """Whether every skill the selection names is in the row's recorded (or legacy) set."""
+    from apm_cli.integration.skill_discovery import legacy_subpaths
+    from apm_cli.models.dependency.subsets import skill_subset_filter_tokens
+
+    tokens = skill_subset_filter_tokens(_selection(ctx, dep_ref))
+    if not tokens:
+        return True
+    recorded = locked.skill_paths or (legacy_subpaths(root) if root is not None else {})
+    known = {*recorded, *recorded.values(), *(sub.rsplit("/", 1)[-1] for sub in recorded.values())}
+    return set(tokens) <= known
 
 
 def register_locked_roots(ctx: Any) -> None:
@@ -56,53 +82,49 @@ def register_locked_roots(ctx: Any) -> None:
     unregistered by :func:`bind_locked_skill_set`.
     """
     from apm_cli.install.service import InstallService
-    from apm_cli.integration.skill_discovery import lock_package_roots
 
     lock = getattr(ctx, "existing_lockfile", None)
     modules = getattr(ctx, "apm_modules_dir", None)
+    frozen = InstallService.frozen_disposition(ctx).replay
+    rows = []
+    # A CLI --skill overlay may name a copy the lock skipped: binding decides then.
+    if lock is not None and modules is not None and (frozen or not _re_resolves(ctx)):
+        if frozen or not getattr(ctx, "skill_subset", None):
+            applies = _rows_at_locked_commit(ctx, lock)
+            rows = [
+                row for row in lock.get_package_dependencies() if row.get_unique_key() in applies
+            ]
+    _register(rows, modules)
+
+
+def _register(rows: Any, modules: Any) -> None:
+    """Register each walked row's recorded set ({} for the legacy lookup's) by install path."""
+    from apm_cli.integration.skill_discovery import lock_package_roots
+
     entries: dict = {}
     dependencies: dict = {}
-    if (
-        lock is not None
-        and modules is not None
-        and (InstallService.frozen_disposition(ctx).replay or not ctx.update_refs)
-    ):
-        applies = _rows_at_locked_commit(ctx, lock)
-        for row in lock.get_package_dependencies():
-            if not row.skill_paths or row.get_unique_key() not in applies:
-                continue
-            try:
-                dep = row.to_dependency_ref()
-                root = dep.get_install_path(modules)
-            except (OSError, ValueError):
-                continue  # no install path: the package is found and checked as usual
-            entries[root] = row.skill_paths
-            dependencies[root] = dep.get_canonical_dependency_string()
+    for row in rows:
+        if not row.skill_paths and row.package_type != "skill_bundle":
+            continue  # only a skill bundle's skills come from the discovery owner
+        try:
+            dep = row.to_dependency_ref()
+            root = dep.get_install_path(modules)
+        except (OSError, ValueError):
+            continue  # no install path: the package is found and checked as usual
+        entries[root] = row.skill_paths
+        dependencies[root] = dep.get_canonical_dependency_string()
     lock_package_roots(entries, strict=True, dependencies=dependencies)
 
 
 def register_audited_roots(lockfile_path: Any, modules_root: Any) -> None:
-    """Let ``apm audit --ci`` replay every recorded skill set, strictly, as ``--frozen`` does."""
+    """Let ``apm audit --ci`` replay every locked skill set, strictly, as ``--frozen`` does."""
     from apm_cli.deps.lockfile import LockFile
-    from apm_cli.integration.skill_discovery import lock_package_roots
 
     try:
         lock = LockFile.read(lockfile_path)
     except Exception:
         return  # an unreadable lockfile is reported by the audit's own checks
-    entries: dict = {}
-    dependencies: dict = {}
-    for row in lock.get_package_dependencies() if lock is not None else ():
-        if not row.skill_paths:
-            continue
-        try:
-            dep = row.to_dependency_ref()
-            root = dep.get_install_path(modules_root)
-        except (OSError, ValueError):
-            continue
-        entries[root] = row.skill_paths
-        dependencies[root] = dep.get_canonical_dependency_string()
-    lock_package_roots(entries, strict=True, dependencies=dependencies)
+    _register(lock.get_package_dependencies() if lock is not None else (), modules_root)
 
 
 def _rows_at_locked_commit(ctx: Any, lock: Any) -> set[str]:
@@ -112,9 +134,7 @@ def _rows_at_locked_commit(ctx: Any, lock: Any) -> set[str]:
     rows = {row.get_unique_key(): row for row in lock.get_package_dependencies()}
     if InstallService.frozen_disposition(ctx).replay:
         return set(rows)
-    declared = {
-        dep.get_unique_key(): dep.reference for dep in getattr(ctx, "all_apm_deps", ()) or ()
-    }
+    declared = {dep.get_unique_key(): dep for dep in getattr(ctx, "all_apm_deps", ()) or ()}
     applies: set[str] = set()
     for key, row in rows.items():
         chain: list[str] = []
@@ -124,7 +144,10 @@ def _rows_at_locked_commit(ctx: Any, lock: Any) -> set[str]:
                 break  # an unpinned, user-owned tree is discovered on every install
             chain.append(key)
             if key in declared:
-                if declared[key] == row.resolved_ref:
+                # A semver range is recorded as ``constraint``; its tag as ``resolved_ref``.
+                if declared[key].reference in (row.resolved_ref, row.constraint) and (
+                    _selection_covered(ctx, declared[key], row, None)
+                ):
                     applies.update(chain)
                 break
             key = row.resolved_by
@@ -148,7 +171,7 @@ def collect_skill_paths(ctx: Any, materialized: Any) -> None:
     lock = getattr(ctx, "existing_lockfile", None)
     for _, materialization in materialized:
         info = getattr(materialization, "package_info", None)
-        recorded = _skill_paths_to_record(info) if info is not None else None
+        recorded = _skill_paths_to_record(ctx, info) if info is not None else None
         if not recorded:
             continue
         ctx.package_skill_paths[materialization.dep_key] = dict(recorded)
@@ -162,7 +185,7 @@ def collect_skill_paths(ctx: Any, materialized: Any) -> None:
                 )
 
 
-def _skill_paths_to_record(info: Any) -> dict[str, str] | None:
+def _skill_paths_to_record(ctx: Any, info: Any) -> dict[str, str] | None:
     """The lock's fixed set, else what this run's discovery deploys for the selection."""
     locked = getattr(info, "locked_skill_paths", None)
     if isinstance(locked, dict):
@@ -179,9 +202,17 @@ def _skill_paths_to_record(info: Any) -> dict[str, str] | None:
     if not walks_bundle(info):
         return None
     root = Path(info.install_path)
-    dependency = info.dependency_ref
-    tokens = skill_subset_filter_tokens(getattr(dependency, "skill_subset", None))
+    tokens = skill_subset_filter_tokens(_selection(ctx, info.dependency_ref))
     return skill_paths_to_record(root, package_skills(root, info), tokens)
+
+
+def _selection(ctx: Any, dep_ref: Any) -> Any:
+    from apm_cli.install.package_resolution import effective_dependency_selection
+
+    try:
+        return effective_dependency_selection(dep_ref, ctx).skill_subset
+    except Exception:
+        return getattr(dep_ref, "skill_subset", None)
 
 
 def _is_legacy_child(subpath: str) -> bool:

@@ -59,7 +59,7 @@ class _World:
         self.repo = self.repos.create("skills-repo")
         for rel in layout:
             _write_skill(self.repo.worktree, rel)
-        self.repos.commit(self.repo, message="seed")
+        self.seed = self.repos.commit(self.repo, message="seed")
         self.env = self.repos.url_rewrite_subprocess_env(self.repo, REMOTE)
         self.env.update(APM_PROGRESS="never", APM_DISABLE_UPDATE_CHECK="1", APM_E2E_TESTS="1")
         self.project = self.isolated.work_root / "consumer"
@@ -319,7 +319,7 @@ def test_a_recorded_folder_missing_at_the_locked_commit_is_refused(
     tmp_path: Path, apm_engine_command: tuple[str, ...], command: tuple[str, ...]
 ) -> None:
     """Needs the discovery owner. AUD K4 ruling: refuse without walking: the
-    diagnostic, the update remedy and no write (mutant: a non-strict replay -> RED)."""
+    diagnostic, the --refresh remedy and no write (mutant: a non-strict replay -> RED)."""
     from tests.fixtures.perf.counters import counted_env, read_spawn_log
 
     world = _World(tmp_path, _NESTED)
@@ -346,12 +346,13 @@ def test_a_recorded_folder_missing_at_the_locked_commit_is_refused(
     output = result.stdout + result.stderr
     assert result.returncode != 0, output
     assert "Recorded skill folder 'ark/gone/skills/regex' for 'regex'" in output, output
-    assert "Run 'apm update test/skills-repo' to record the skill folders" in output, output
+    assert "Nothing was written for test/skills-repo" in output, output
+    assert "Run 'apm install --refresh' to record the skill folders" in output, output
     assert world.snapshot() == before
     assert read_spawn_log(log)["calls"].get("discover_skills", 0) == 0
 
-    # The printed remedy (confirmed) re-resolves the package and records its folders again.
-    remedy = ("update", "test/skills-repo", "--yes")  # a non-interactive shell confirms
+    # The printed remedy re-resolves the package and records its folders again.
+    remedy = ("install", "--refresh")
     refreshed = runner.run(remedy, scenario_id="remedy", cwd=world.project, env=world.env)
     assert refreshed.returncode == 0, refreshed.stdout + refreshed.stderr
     # npx order: a skill in a known container means the nested fallback is not searched.
@@ -441,4 +442,163 @@ def test_audit_ci_replays_the_recorded_set_without_walking(
     calls = read_spawn_log(log)["calls"]
     assert calls.get("planned_skill_files", 0) > 0, calls  # the counter is live
     assert calls.get("discover_skills", 0) == 0, calls
+    assert world.snapshot() == before
+
+
+def _counted(world: _World, runner, tmp_path: Path, *args: str):
+    from tests.fixtures.perf.counters import counted_env, read_spawn_log
+
+    log = tmp_path / f"counts-{'-'.join(args)}.jsonl"
+    result = runner.run(
+        args,
+        scenario_id="-".join(args),
+        cwd=world.project,
+        env=counted_env(world.env, log, fs=False, calls=True),
+    )
+    return result, read_spawn_log(log)["calls"]
+
+
+@pytest.mark.parametrize("command", [("audit", "--ci"), ("install", "--frozen")])
+def test_a_name_valid_edit_to_a_missing_folder_fails_audit_and_frozen_alike(
+    tmp_path: Path, apm_engine_command: tuple[str, ...], command: tuple[str, ...]
+) -> None:
+    """Thread 1: audit --ci replays the recorded set, so it refuses what --frozen refuses."""
+    world = _World(tmp_path, _NESTED)
+    runner = ApmLifecycleRunner(apm_engine_command)
+    assert (
+        runner.run(("install",), scenario_id="i", cwd=world.project, env=world.env).returncode == 0
+    )
+    lock = load_yaml(world.lock_path)
+    lock["dependencies"][0]["skill_paths"]["regex"] = "ark/gone/skills/regex"
+    dump_yaml(lock, world.lock_path)
+    before = world.snapshot()
+
+    result, calls = _counted(world, runner, tmp_path, *command)
+
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "ark/gone/skills/regex" in output, output
+    assert calls.get("discover_skills", 0) == 0, calls
+    assert world.snapshot() == before
+
+
+def test_a_semver_range_dependency_replays_its_recorded_folders(
+    tmp_path: Path, apm_engine_command: tuple[str, ...]
+) -> None:
+    """Thread 2: a ``^1.0.0`` row (tag in resolved_ref, range in constraint) still applies."""
+    world = _World(tmp_path, _NESTED)
+    world.repos.tag(world.repo, "v1.0.0", world.seed)
+    manifest = load_yaml(world.project / "apm.yml")
+    manifest["dependencies"]["apm"] = [{"git": REMOTE, "ref": "^1.0.0"}]
+    dump_yaml(manifest, world.project / "apm.yml")
+    runner = ApmLifecycleRunner(apm_engine_command)
+    installed = runner.run(("install",), scenario_id="i", cwd=world.project, env=world.env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert world.row().get("constraint") == "^1.0.0"
+    locked = world.lock_path.read_bytes()
+    shutil.rmtree(world.project / "apm_modules")
+    shutil.rmtree(world.project / ".claude" / "skills")
+
+    result, calls = _counted(world, runner, tmp_path, "install")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls.get("discover_skills", 0) == 0, calls
+    assert world.deployed_skills() == {"arktype", "regex"}
+    assert world.lock_path.read_bytes() == locked
+
+
+def test_the_printed_conflict_hint_installs_that_skill_for_a_locked_package(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Thread 3: the ``--skill <path>`` hint works after the lock recorded the other skills."""
+    import re
+    import shlex
+
+    world = _World(
+        tmp_path,
+        (".claude/skills/fmt", ".claude/skills/group-a/review"),
+    )
+    other = world.repo.worktree / ".claude/skills/group-b/review"
+    other.mkdir(parents=True)
+    (other / "SKILL.md").write_text(
+        "---\nname: review\ndescription: other review skill.\n---\nother\n", encoding="ascii"
+    )
+    world.repos.commit(world.repo, message="a second review copy")
+    first = world.run(apm_binary_path, "install")
+    output = first.stdout + first.stderr
+    assert first.returncode == 0, output
+    assert world.row()["skill_paths"] == {"fmt": ".claude/skills/fmt"}
+    match = re.search(r"Run 'apm (install [^']+ --skill [^']+)' to install that one skill", output)
+    assert match, output
+
+    second = world.run(apm_binary_path, *shlex.split(match.group(1)))
+
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert "review" in world.deployed_skills()
+    body = (world.project / ".claude" / "skills" / "review" / "SKILL.md").read_text("ascii")
+    assert "other" not in body
+    assert world.row()["skill_paths"]["review"] == ".claude/skills/group-a/review"
+
+
+def test_the_printed_recovery_repairs_a_wrong_folder_at_the_same_commit(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Thread 4: with upstream unchanged, the printed ``apm install --refresh`` still converges."""
+    import re
+    import shlex
+
+    world = _World(tmp_path, _NESTED)
+    assert world.run(apm_binary_path, "install").returncode == 0
+    good = world.lock_path.read_bytes()
+    lock = load_yaml(world.lock_path)
+    lock["dependencies"][0]["skill_paths"]["regex"] = "ark/gone/skills/regex"
+    dump_yaml(lock, world.lock_path)
+    refused = world.run(apm_binary_path, "install")
+    output = refused.stdout + refused.stderr
+    assert refused.returncode != 0, output
+    match = re.search(r"Run '(apm [^']+)' to record the skill folders", output)
+    assert match, output
+
+    recovery = world.run(apm_binary_path, *shlex.split(match.group(1))[1:])
+
+    assert recovery.returncode == 0, recovery.stdout + recovery.stderr
+    assert world.row()["skill_paths"]["regex"] == "ark/regex/skills/regex"
+    assert world.deployed_skills() == {"arktype", "regex"}
+    assert world.run(apm_binary_path, "install").returncode == 0
+    assert world.lock_path.read_bytes() == good
+
+
+def test_a_deleted_deployed_skill_fails_audit_by_drift(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """K5 redundancy (1): a recorded skill whose deployed folder is gone fails audit --ci."""
+    world = _World(tmp_path, _NESTED)
+    assert world.run(apm_binary_path, "install").returncode == 0
+    shutil.rmtree(world.project / ".claude" / "skills" / "regex")
+
+    result = world.run(apm_binary_path, "audit", "--ci")
+
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert ".claude/skills/regex/SKILL.md" in output, output
+
+
+@pytest.mark.parametrize("command", [("audit", "--ci"), ("install", "--frozen")])
+def test_a_lock_widened_to_an_undeployed_skill_fails_audit_and_frozen(
+    tmp_path: Path, apm_binary_path: Path, command: tuple[str, ...]
+) -> None:
+    """K5 redundancy (2): a validly bound skill_paths entry that was never deployed fails."""
+    world = _World(tmp_path, (".agents/skills/alpha", "ark/type/skills/arktype"))
+    assert world.run(apm_binary_path, "install").returncode == 0
+    assert world.row()["skill_paths"] == {"alpha": ".agents/skills/alpha"}
+    lock = load_yaml(world.lock_path)
+    lock["dependencies"][0]["skill_paths"]["arktype"] = "ark/type/skills/arktype"
+    dump_yaml(lock, world.lock_path)
+    before = world.snapshot()
+
+    result = world.run(apm_binary_path, *command)
+
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "arktype" in output, output
     assert world.snapshot() == before

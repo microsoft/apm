@@ -180,7 +180,8 @@ def sources_scan_clean(project_root: Path, lock: Any) -> bool:
     verdict and output: any finding, of any severity, takes the full pipeline.
     A symlinked file or directory in a copy is a finding too: package hashes
     exclude symlinks and the source-plan owner skips them with a warning, so
-    only the full pipeline may judge that state.
+    only the full pipeline may judge that state. So is a recorded skill folder
+    (``skill_paths``, #5990) the copy no longer holds: the pipeline refuses it.
     """
     import os
 
@@ -192,7 +193,7 @@ def sources_scan_clean(project_root: Path, lock: Any) -> bool:
         if key == ".":
             continue
         root = dep.to_dependency_ref().get_install_path(modules)
-        if os.path.islink(root):
+        if os.path.islink(root) or not _recorded_skills_intact(root, dep):
             return False
         for directory, dirnames, filenames in os.walk(root):
             dirnames[:] = [d for d in dirnames if d != ".git"]
@@ -202,3 +203,30 @@ def sources_scan_clean(project_root: Path, lock: Any) -> bool:
                 if ContentScanner.scan_file(Path(directory) / name):
                     return False
     return True
+
+
+def _recorded_skills_intact(root: Path, dep: Any) -> bool:
+    """Whether the recorded skill folders replay from *root* and match what was deployed.
+
+    Lstat only, no walk. Any mismatch, even a legitimate one (a ``skills:``
+    projection or a shadowing project skill), only sends the install through
+    the full pipeline, which decides it.
+    """
+    recorded = dep.skill_paths
+    if not recorded:
+        return True
+    from apm_cli.integration.skill_discovery import SkillReplayError, replay_skills
+    from apm_cli.integration.targets import skills_root_prefixes
+
+    try:
+        replay_skills(root, recorded)
+    except SkillReplayError:
+        return False
+    roots = tuple(f"{prefix.rstrip('/')}/" for prefix in skills_root_prefixes())
+    deployed = {
+        path[len(prefix) :].split("/", 1)[0]
+        for path in dep.deployed_files
+        for prefix in roots
+        if path.startswith(prefix)
+    }
+    return set(recorded) == deployed

@@ -333,6 +333,11 @@ _STORE_LOCK = threading.Lock()
 _RUN_DEPTH = 0
 
 
+def _has_recorded() -> bool:
+    with _STORE_LOCK:
+        return any(entry.recorded is not None for entry in _STORE.values())
+
+
 def _root_key(root: Path) -> str:
     return os.path.normcase(os.path.realpath(root))
 
@@ -393,7 +398,7 @@ def lock_package_roots(
             if _STORE[key].walked is None:
                 del _STORE[key]
         for root, recorded in entries.items():
-            if recorded:
+            if recorded is not None:  # {} registers the legacy lookup's set
                 entry = _STORE.setdefault(_root_key(root), _RootEntry())
                 entry.recorded, entry.strict = dict(recorded), strict
                 entry.dependency = (dependencies or {}).get(root)
@@ -401,6 +406,8 @@ def lock_package_roots(
 
 def alias_package_root(staged: Path, root: Path) -> None:
     """Let a staged copy of a locked package read its recorded folders too."""
+    if not _has_recorded():
+        return  # nothing recorded: no path to resolve
     with _STORE_LOCK:
         source = _STORE.get(_root_key(root))
         if source is not None and source.recorded is not None:
@@ -433,8 +440,8 @@ def unlock_package_root(root: Path) -> None:
 
 def locked_package_root(root: Path) -> tuple[dict[str, str], bool] | None:
     """The recorded ``{name: subpath}`` map and strictness of a locked root, if any."""
-    if not _STORE:
-        return None  # nothing registered: no path to resolve
+    if not _has_recorded():
+        return None  # nothing recorded: no path to resolve
     with _STORE_LOCK:
         entry = _STORE.get(_root_key(root))
         if entry is None or entry.recorded is None:
@@ -615,41 +622,30 @@ def package_skills(root: Path, package_info: Any = None) -> SkillDiscovery:
     locked = getattr(package_info, "locked_skill_paths", None)
     if not isinstance(locked, Mapping):
         locked = None  # only a recorded map (or {} for the legacy set) fixes the skills
-    registered = locked_package_root(root)
-    if locked is None and registered is not None:
-        recorded, strict = registered
-        try:
-            replayed = replay_skills(root, recorded)
-        except SkillReplayError as exc:
-            if strict:
-                raise _with_update_remedy(exc, root) from exc
-            # A re-resolution changed the tree: find its skills again.
-        else:
-            if package_info is not None:
-                package_info.locked_skill_paths = dict(recorded)
-            return replayed
-    elif locked:
-        try:
+    registered = locked_package_root(root) if locked is None else None
+    if registered is not None:
+        locked = registered[0]
+        if package_info is not None:
+            package_info.locked_skill_paths = dict(locked)
+    if locked is None:
+        return discover_skills(root)
+    try:
+        if locked:
             return replay_skills(root, locked)
-        except SkillReplayError as exc:
-            raise _with_update_remedy(exc, root) from exc
-    if (
-        locked is not None and not locked
-    ):  # locked without skill_paths: the pre-#5990 set, never a link
-        base = Path(root)
-        return SkillDiscovery(
-            skills=tuple(
-                _replayed(base, name, subpath) for name, subpath in legacy_subpaths(root).items()
-            )
-        )
-    return discover_skills(root)
+        base = Path(root)  # {}: the pre-#5990 set, never through a link
+        legacy = legacy_subpaths(root).items()
+        return SkillDiscovery(skills=tuple(_replayed(base, name, sub) for name, sub in legacy))
+    except SkillReplayError as exc:
+        raise _with_update_remedy(exc, root) from exc
 
 
 def _with_update_remedy(exc: SkillReplayError, root: Path) -> SkillReplayError:
     from apm_cli.core.remediation import SKILL_PATHS_REFRESH
 
-    remedy = SKILL_PATHS_REFRESH.bind(package=_locked_dependency(root) or "<package>")
-    return SkillReplayError(f"{exc} Nothing was written. {remedy.sentence()}")
+    dependency = _locked_dependency(root) or "this package"
+    return SkillReplayError(
+        f"{exc} Nothing was written for {dependency}. {SKILL_PATHS_REFRESH.sentence()}"
+    )
 
 
 def walks_package(root: Path) -> bool:
@@ -670,8 +666,9 @@ def finds_skills(root: Path) -> bool:
 
     A package whose lock records its skill folders has skills without a walk.
     """
-    if locked_package_root(root) is not None:
-        return True
+    registered = locked_package_root(root)
+    if registered is not None:
+        return bool(registered[0] or legacy_subpaths(root))
     found = discover_skills(root)
     return bool(found.skills or found.conflicts or found.internal)
 

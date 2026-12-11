@@ -205,9 +205,13 @@ def test_a_recorded_set_is_replayed_not_rediscovered(tmp_path: Path) -> None:
     ("deployed", "subset", "problem"),
     [
         ([".claude/skills/arktype/SKILL.md", ".claude/skills/regex/SKILL.md"], [], None),
-        ([".claude/skills/arktype/SKILL.md"], [], "regex were not deployed"),
+        # A projection or a shadowing project skill leaves a recorded skill undeployed.
+        ([".claude/skills/arktype/SKILL.md"], [], None),
         ([".claude/skills/arktype/SKILL.md"], ["arktype"], None),
+        # A skills folder inside a skill's own content is not a deployed skill.
+        ([".claude/skills/arktype/examples/skills/python/SKILL.md"], [], None),
         ([".claude/skills/arktype/SKILL.md", ".claude/skills/smuggled/"], [], "smuggled not in"),
+        ([".agents/skills/smuggled/SKILL.md"], [], "smuggled not in"),
     ],
 )
 def test_audit_ci_binds_recorded_skills_to_deployed_ones(deployed, subset, problem) -> None:
