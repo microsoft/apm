@@ -45,7 +45,8 @@ _RAW_YAML = re.compile(
     r"\byaml\.(?:safe_|full_|unsafe_)?load(?:_all)?\("
     r"|\b(?:C?SafeLoader|C?FullLoader|C?UnsafeLoader|C?Loader|BaseLoader)\b"
     r"|^\s*from\s+(?:yaml|ruamel(?:\.yaml)?)\s+import\b"
-    r"|^\s*import\s+ruamel\b|\bYAML\("
+    r"|^\s*import\s+(?:yaml|ruamel)\b|\bYAML\("
+    r"""|\b(?:__import__|import_module)\(\s*["'](?:yaml|ruamel)"""
 )
 
 

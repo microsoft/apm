@@ -8971,6 +8971,14 @@ _LENS_YAML_OWNER = (
             "    from yaml import safe_load\n\n    return safe_load(text)\n",
             id="lens-yaml-imported-name",
         ),
+        pytest.param(
+            "    import yaml as y\n\n    return y.safe_load(text)\n",
+            id="lens-yaml-aliased-module",
+        ),
+        pytest.param(
+            '    import importlib\n\n    return importlib.import_module("yaml").safe_load(text)\n',
+            id="lens-yaml-dynamic-import",
+        ),
     ],
 )
 def test_lens_reads_yaml_only_through_the_shared_loader(new: str) -> None:
