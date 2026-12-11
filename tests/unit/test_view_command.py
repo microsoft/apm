@@ -809,6 +809,29 @@ class TestViewLockfileNameMatch(_InfoCmdBase):
         assert "Available versions" not in result.output
         mock_gh.return_value.list_remote_refs.assert_not_called()
 
+    @pytest.mark.parametrize(
+        ("args", "name"),
+        [(["view", "foo"], "foo"), (["view", "acme/foo", "versions"], "acme/foo")],
+        ids=["info", "versions"],
+    )
+    def test_ambiguity_error_prints_lock_keys_as_safe_ascii(self, args, name):
+        """Lock keys come from a file: control and non-ASCII characters never reach output."""
+        with self._chdir_tmp() as tmp:
+            (tmp / "apm.yml").write_text("name: proj\nversion: 1.0.0\n")
+            (tmp / "apm.lock.yaml").write_text(
+                "lockfile_version: '2'\ndependencies:\n"
+                f'- repo_url: "ev\\x1b[31mil\\u00e9/{name}"\n  resolved_ref: v1.0.0\n'
+                f"- repo_url: zeta/{name}\n  resolved_ref: v1.0.0\ndeployments: []\n"
+            )
+            self._make_package(tmp, "zeta", "foo")
+            with patch("apm_cli.commands.view.GitHubPackageDownloader") as mock_gh:
+                result = self.runner.invoke(cli, args)
+        assert result.exit_code == 1, result.output
+        assert "matches more than one dependency" in result.output
+        assert "\x1b" not in result.output
+        assert result.output.isascii(), result.output
+        mock_gh.return_value.list_remote_refs.assert_not_called()
+
 
 class TestInfoAlias(_InfoCmdBase):
     """Verify ``apm info`` still works as a hidden backward-compatible alias."""
