@@ -85,11 +85,11 @@ def register_locked_roots(ctx: Any) -> None:
 
     lock = getattr(ctx, "existing_lockfile", None)
     modules = getattr(ctx, "apm_modules_dir", None)
-    frozen = InstallService.frozen_disposition(ctx).replay
     rows = []
-    # A CLI --skill overlay may name a copy the lock skipped: binding decides then.
-    if lock is not None and modules is not None and (frozen or not _re_resolves(ctx)):
-        if frozen or not getattr(ctx, "skill_subset", None):
+    if lock is not None and modules is not None:
+        frozen = InstallService.frozen_disposition(ctx).replay
+        # A CLI --skill overlay may name a copy the lock skipped: binding decides then.
+        if frozen or not (_re_resolves(ctx) or getattr(ctx, "skill_subset", None)):
             applies = _rows_at_locked_commit(ctx, lock)
             rows = [
                 row for row in lock.get_package_dependencies() if row.get_unique_key() in applies

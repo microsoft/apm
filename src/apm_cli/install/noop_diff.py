@@ -212,7 +212,7 @@ def _recorded_skills_intact(root: Path, dep: Any) -> bool:
     projection or a shadowing project skill), only sends the install through
     the full pipeline, which decides it.
     """
-    recorded = dep.skill_paths
+    recorded = getattr(dep, "skill_paths", None)
     if not recorded:
         return True
     from apm_cli.integration.skill_discovery import SkillReplayError, replay_skills
@@ -225,7 +225,7 @@ def _recorded_skills_intact(root: Path, dep: Any) -> bool:
     roots = tuple(f"{prefix.rstrip('/')}/" for prefix in skills_root_prefixes())
     deployed = {
         path[len(prefix) :].split("/", 1)[0]
-        for path in dep.deployed_files
+        for path in getattr(dep, "deployed_files", ())
         for prefix in roots
         if path.startswith(prefix)
     }
