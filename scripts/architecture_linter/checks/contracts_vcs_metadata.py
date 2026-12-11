@@ -19,7 +19,7 @@ CONSUMERS = {
     "src/apm_cli/install/diff_apply.py": "is_vcs_metadata_name(part)",
     "src/apm_cli/core/command_logger.py": "group_vcs_metadata(paths)",
     "src/apm_cli/policy/ci_checks.py": "vcs_metadata_root(finding.path)",
-    "src/apm_cli/install/frozen_retirement.py": "group_vcs_metadata(recorded)]",
+    "src/apm_cli/install/frozen_retirement.py": "group_vcs_metadata(recorded)",
 }
 _RAW_VCS_NAME = re.compile(
     r"""(==|!=)\s*["']\.git["']|["']\.git["']\s*(==|!=|in\b)|["']git~1["']"""

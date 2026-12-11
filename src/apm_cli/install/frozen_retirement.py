@@ -222,6 +222,7 @@ def deployed_vcs_metadata_error(committed: LockFile) -> FrozenInstallError | Non
     """
     from apm_cli.install.errors import FrozenInstallError
     from apm_cli.security.gate import group_vcs_metadata, vcs_metadata_root
+    from apm_cli.utils.diagnostics import printable_ascii_text
 
     deployed = [path for dep in committed.dependencies.values() for path in dep.deployed_files]
     deployed += committed.local_deployed_files
@@ -231,7 +232,7 @@ def deployed_vcs_metadata_error(committed: LockFile) -> FrozenInstallError | Non
     return FrozenInstallError(
         "--frozen: apm.lock.yaml records version-control metadata (.git) in deployed "
         "skill folders, which this APM version no longer deploys.",
-        reasons=[f"  - {folder}" for folder in group_vcs_metadata(recorded)],
+        reasons=[printable_ascii_text(f"  - {folder}") for folder in group_vcs_metadata(recorded)],
         tip=remediation.RESYNC_DEPLOYED.sentence(),
     )
 
