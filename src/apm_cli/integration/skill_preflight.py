@@ -66,9 +66,7 @@ def selected_skill_sources(package_info: PackageInfo) -> SkillSourceSelection:
         return SkillSourceSelection("none", None, {})
     if (root / "SKILL.md").exists():
         return SkillSourceSelection("native", root, local_children())
-    children = SkillIntegrator.skill_source_paths(
-        root, package_info.package_type, package_info=package_info
-    )
+    children = SkillIntegrator.skill_source_paths(root, package_info.package_type, package_info)
     if package_info.package_type is PackageType.MARKETPLACE_PLUGIN or (
         children
         and (

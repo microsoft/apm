@@ -34,17 +34,17 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
         "block = read_frontmatter_prefix(skill_md, self.limits.max_frontmatter_bytes)",
     ),
     "src/apm_cli/models/format_detection.py": ("return finds_skills(report.package_path)",),
-    "src/apm_cli/models/validation.py": ("discovery = discover_skills(package_path)",),
+    "src/apm_cli/models/validation.py": ("discovery = package_skills(package_path)",),
     "src/apm_cli/integration/skill_integrator.py": (
-        "return resolved_skill_paths(package_path, None)",
-        "_source_paths = resolved_skill_paths(package_path, skill_subset)",
+        "return resolved_skill_paths(package_path, None, package_info)",
+        "_source_paths = resolved_skill_paths(package_path, skill_subset, package_info)",
     ),
     "src/apm_cli/integration/skill_preflight.py": (
         "walks_package(root)",
-        "children = resolved_skill_paths(Path(package_info.install_path), skill_subset)",
+        "Path(package_info.install_path), skill_subset, package_info",
     ),
     "src/apm_cli/install/deployable_source_plan.py": (
-        "discover_skills(source_root).resolve(selected)",
+        "package_skills(source_root, package_info).resolve(selected)",
     ),
     "src/apm_cli/install/template.py": ("if not report_skill_discovery(",),
     "src/apm_cli/install/resolution_staging.py": (

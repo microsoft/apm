@@ -464,7 +464,7 @@ def recorded_path_parts(subpath: object) -> tuple[str, ...] | None:
     if len(parts) > MAX_RECORDED_DEPTH:
         return None
     for part in parts:
-        if part in ("", ".", "..") or part != part.rstrip(" ."):
+        if part in ("", ".", "..") or part.endswith((" ", ".")):
             return None
         if part.split(".", 1)[0].lower() in _WINDOWS_RESERVED:
             return None
@@ -564,11 +564,10 @@ def package_skills(root: Path, package_info: Any = None) -> SkillDiscovery:
 
 
 def _with_update_remedy(exc: SkillReplayError, root: Path) -> SkillReplayError:
-    dependency = _locked_dependency(root)
-    target = f" {dependency}" if dependency else ""
-    return SkillReplayError(
-        f"{exc} Nothing was written. Run 'apm update{target}' to find its skills again."
-    )
+    from apm_cli.core.remediation import SKILL_PATHS_REFRESH
+
+    remedy = SKILL_PATHS_REFRESH.bind(package=_locked_dependency(root) or "<package>")
+    return SkillReplayError(f"{exc} Nothing was written. {remedy.sentence()}")
 
 
 def walks_package(root: Path) -> bool:

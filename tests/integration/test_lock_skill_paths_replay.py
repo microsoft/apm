@@ -346,9 +346,17 @@ def test_a_recorded_folder_missing_at_the_locked_commit_is_refused(
     output = result.stdout + result.stderr
     assert result.returncode != 0, output
     assert "Recorded skill folder 'ark/gone/skills/regex' for 'regex'" in output, output
-    assert "apm update test/skills-repo" in output, output
+    assert "Run 'apm update test/skills-repo' to record the skill folders" in output, output
     assert world.snapshot() == before
     assert read_spawn_log(log)["calls"].get("discover_skills", 0) == 0
+
+    # The printed remedy (confirmed) re-resolves the package and records its folders again.
+    remedy = ("update", "test/skills-repo", "--yes")  # a non-interactive shell confirms
+    refreshed = runner.run(remedy, scenario_id="remedy", cwd=world.project, env=world.env)
+    assert refreshed.returncode == 0, refreshed.stdout + refreshed.stderr
+    # npx order: a skill in a known container means the nested fallback is not searched.
+    assert world.row()["skill_paths"] == {"sibling": ".agents/skills/sibling"}
+    assert world.deployed_skills() == {"sibling"}
 
 
 def test_a_transitive_skill_package_at_its_locked_commit_never_widens(

@@ -773,26 +773,21 @@ class SkillIntegrator(BaseIntegrator):
 
     @staticmethod
     def skill_source_paths(
-        package_path: Path,
-        package_type: "PackageType | None" = None,
-        *,
-        package_info: Any = None,
+        package_path: Path, package_type: "PackageType | None" = None, package_info: Any = None
     ) -> dict[str, Path]:
         """Map every deployable skill name to the directory it is promoted from.
 
         Single source of truth for skill routing: deployment and ``--skill``
         enumeration both resolve through here, so the set a user may select
-        can never drift from the set that actually deploys (issue #2530).
+        can never drift from the set that actually deploys (issue #2530). A
+        walked bundle's *package_info* carries the set its lock fixes (#5990).
 
         For a ``MARKETPLACE_PLUGIN`` parser-owned normalized membership is
-        authoritative. The parser records each normalized name's validated
-        byte source, so this integrator never re-derives membership from the
-        raw root ``skills/`` tree. An empty resolution is a real answer:
-        ``"skills": []`` means no skills, and a missing or malformed receipt
-        fails closed rather than falling back to staged package content.
+        authoritative: this integrator never re-derives membership from the
+        raw root ``skills/`` tree. ``"skills": []`` means no skills, and a
+        missing or malformed receipt fails closed.
 
-        Callers must handle a root ``SKILL.md`` before asking: a native
-        single-skill package deploys the bundle itself, not children.
+        Callers handle a root ``SKILL.md`` first: a native skill deploys itself.
         """
         from apm_cli.models.validation import PackageType
 
@@ -817,7 +812,7 @@ class SkillIntegrator(BaseIntegrator):
             return None
 
         source_paths = SkillIntegrator.skill_source_paths(
-            package_path, package_info.package_type, package_info=package_info
+            package_path, package_info.package_type, package_info
         )
         from apm_cli.deps.plugin_parser import normalized_plugin_skill_sources
 

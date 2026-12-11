@@ -344,7 +344,7 @@ def _recorded_skill_paths(data: dict[str, Any]) -> dict[str, str]:
         raise LockfileFormatError(
             printable_ascii_text(
                 f"Invalid skill_paths for dependency {data.get('repo_url')!s}: {exc} "
-                "Restore apm.lock.yaml from version control, or run 'apm update' to re-resolve it."
+                "Restore apm.lock.yaml from version control or correct this entry's skill_paths."
             )
         ) from exc
 

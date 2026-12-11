@@ -62,7 +62,7 @@ def register_locked_roots(ctx: Any) -> None:
     entries: dict = {}
     dependencies: dict = {}
     if lock is not None and modules is not None and (frozen or not ctx.update_refs):
-        applies = _rows_at_locked_commit(ctx, lock, frozen)
+        applies = _rows_at_locked_commit(ctx, lock)
         for row in lock.get_package_dependencies():
             if not row.skill_paths or row.get_unique_key() not in applies:
                 continue
@@ -76,10 +76,12 @@ def register_locked_roots(ctx: Any) -> None:
     lock_package_roots(entries, strict=True, dependencies=dependencies)
 
 
-def _rows_at_locked_commit(ctx: Any, lock: Any, frozen: bool) -> set[str]:
+def _rows_at_locked_commit(ctx: Any, lock: Any) -> set[str]:
     """Keys of the lock rows this install resolves to their locked commit."""
+    from apm_cli.install.service import InstallService
+
     rows = {row.get_unique_key(): row for row in lock.get_package_dependencies()}
-    if frozen:
+    if InstallService.frozen_disposition(ctx).replay:
         return set(rows)
     declared = {
         dep.get_unique_key(): dep.reference for dep in getattr(ctx, "all_apm_deps", ()) or ()

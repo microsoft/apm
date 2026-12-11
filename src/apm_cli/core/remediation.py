@@ -450,6 +450,11 @@ SKILL_DISCOVERY_LIMIT = _entry(
     "apm install <package>/<path>",
     "install only the skills in that folder",
 )
+SKILL_PATHS_REFRESH = _entry(
+    "skill-paths-refresh",
+    "apm update {package}",
+    "record the skill folders it has now",
+)
 SKILL_CONFLICT_UNMANAGED = _entry(
     "skill-conflict-unmanaged",
     "apm install",
