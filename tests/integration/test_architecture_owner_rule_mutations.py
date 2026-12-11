@@ -4177,6 +4177,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Agent-plugin package projection loses its single projection owner.",
     ),
     MutationCase(
+        guard_id="marketplace-integrations-prerelease-eligibility",
+        rule_id="marketplace-integrations-prerelease-eligibility",
+        path="src/apm_cli/deps/git_semver_resolver.py",
+        old="            if not (self._include_prerelease or prerelease_allowed(version, constraint)):",
+        new="            if version.is_prerelease and not self._include_prerelease:",
+        intent="Git-tag selection re-derives pre-release eligibility outside the owner (#5982).",
+    ),
+    MutationCase(
         guard_id="marketplace-integrations-producer-admission",
         rule_id="marketplace-integrations-producer-admission",
         path="src/apm_cli/bundle/agent_plugin_exporter.py",

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -149,6 +151,75 @@ class TestPrereleaseHandling:
 
         assert result.resolved_version == "2.0.0-beta.1"
         assert result.resolved_tag == "v2.0.0-beta.1"
+
+
+class TestPrereleaseEligibility:
+    """OpenAPM section 7.3.1 on git tags, as for registry packages (#5982)."""
+
+    @pytest.mark.parametrize(
+        ("constraint", "expected_tag"),
+        [
+            ("4.0.1-b9ba1bf9fe7d0.1", "v4.0.1-b9ba1bf9fe7d0.1"),
+            ("=4.0.1-b9ba1bf9fe7d0.1", "v4.0.1-b9ba1bf9fe7d0.1"),
+            (">=4.0.1-a <4.0.2", "v4.0.1-b9ba1bf9fe7d0.1"),
+            (">=4.0.0", "v4.0.0"),
+            ("^4.0.0", "v4.0.0"),
+        ],
+    )
+    def test_a_prerelease_resolves_only_when_the_constraint_names_its_tuple(
+        self, constraint: str, expected_tag: str
+    ) -> None:
+        refs = _refs_from(
+            ("v4.0.0", "a" * 40),
+            ("v4.0.1-b9ba1bf9fe7d0.1", "b" * 40),
+            ("v4.1.0-rc.1", "c" * 40),
+        )
+        resolver = GitSemverResolver(_ref_resolver_returning(refs))
+
+        result = resolver.resolve(owner_repo="acme/foo", package_name="foo", constraint=constraint)
+
+        assert result.resolved_tag == expected_tag
+
+
+_ORACLE = json.loads(
+    (
+        Path(__file__).resolve().parents[2]
+        / "fixtures/spec-conformance/resolution/semver-dialect.json"
+    ).read_text(encoding="utf-8")
+)
+# Same selection as tests/spec_conformance registry oracle cells; grammar the
+# shared matcher does not parse yet (#3648) is left to those cells.
+_GRAMMAR_GAPS = frozenset({"tilde-0_x", "comma-and", "or-union"})
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(
+            case,
+            id=case["id"],
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="git tags do not apply the req-rs-014 build-metadata tie-break yet",
+            )
+            if case["id"] == "build-metadata-tiebreak-ascii-highest"
+            else (),
+        )
+        for case in _ORACLE["cases"]
+        if not case["prerelease_optin"] and case["id"] not in _GRAMMAR_GAPS
+    ],
+)
+def test_git_tag_selection_matches_the_registry_oracle(case: dict) -> None:
+    """Git tags and registry packages select alike under section 7.3.1 (#5982)."""
+    refs = _refs_from(*((f"v{tag}", "a" * 40) for tag in case["tags"]))
+    resolver = GitSemverResolver(_ref_resolver_returning(refs))
+    try:
+        picked = resolver.resolve(
+            owner_repo="acme/pkg", package_name="pkg", constraint=case["range"]
+        ).resolved_version
+    except NoMatchingTagError:
+        picked = None
+    assert picked == case["expected"]
 
 
 class TestNoMatch:
