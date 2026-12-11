@@ -22,36 +22,45 @@ from apm_cli.integration.skill_discovery import (
 
 @dataclass(frozen=True)
 class SkillSelectorIndex:
-    """Folder names and frontmatter names a package's skills answer to."""
+    """Folder names, paths and frontmatter names a package's skills answer to."""
 
     folders: frozenset[str]
+    subpaths: frozenset[str]
+    shared_folders: dict[str, tuple[str, ...]]
     by_frontmatter: dict[str, tuple[DiscoveredSkill, ...]]
-    by_subpath: dict[str, DiscoveredSkill]
 
     @property
     def names(self) -> frozenset[str]:
-        """Every selectable name: folders and unambiguous frontmatter names."""
+        """Every selectable name: folders, paths and unambiguous frontmatter names."""
         unique = {name for name, skills in self.by_frontmatter.items() if len(skills) == 1}
-        return self.folders | unique | frozenset(self.by_subpath)
+        return self.folders | self.subpaths | unique
 
     def ambiguous(self, selectors: Iterable[str]) -> dict[str, tuple[str, ...]]:
-        """Selectors that name more than one skill, with those skills' subpaths."""
-        return {
-            selector: tuple(skill.subpath for skill in self.by_frontmatter[selector])
-            for selector in selectors
-            if selector not in self.folders
-            and selector not in self.by_subpath
-            and len(self.by_frontmatter.get(selector, ())) > 1
-        }
+        """Selectors that name more than one skill, with those skills' subpaths.
+
+        A folder name a same-container conflict shares, or a frontmatter name
+        two skills share, picks no skill; only a path picks one.
+        """
+        found: dict[str, tuple[str, ...]] = {}
+        for selector in selectors:
+            if selector in self.subpaths:
+                continue
+            if selector in self.shared_folders:
+                found[selector] = self.shared_folders[selector]
+            elif selector not in self.folders and len(self.by_frontmatter.get(selector, ())) > 1:
+                found[selector] = tuple(skill.subpath for skill in self.by_frontmatter[selector])
+        return found
 
     def resolve(self, selector: str) -> str:
-        """The folder a selector names; unknown or ambiguous selectors pass through."""
-        if selector in self.folders:
+        """The token a selector deploys by: a frontmatter name becomes its skill's folder
+        (its path when the folder is shared); folders, paths and unknowns pass through."""
+        if selector in self.folders or selector in self.subpaths:
             return selector
-        if selector in self.by_subpath:
-            return self.by_subpath[selector].folder_name
         skills = self.by_frontmatter.get(selector, ())
-        return skills[0].folder_name if len(skills) == 1 else selector
+        if len(skills) != 1:
+            return selector
+        skill = skills[0]
+        return skill.subpath if skill.folder_name in self.shared_folders else skill.folder_name
 
 
 def selector_index(package_root: Path) -> SkillSelectorIndex | None:
@@ -60,22 +69,27 @@ def selector_index(package_root: Path) -> SkillSelectorIndex | None:
         found = discover_skills(Path(package_root))
     except (OSError, SkillDiscoveryError):
         return None
-    skills = (*found.skills, *found.internal, *(s for group in found.conflicts for s in group))
+    members = tuple(skill for group in found.conflicts for skill in group)
+    skills = (*found.skills, *found.internal, *members)
     by_frontmatter: dict[str, list[DiscoveredSkill]] = {}
     for skill in skills:
         if skill.frontmatter_name and skill.frontmatter_name != skill.folder_name:
             by_frontmatter.setdefault(skill.frontmatter_name, []).append(skill)
     return SkillSelectorIndex(
-        folders=frozenset(skill.folder_name for skill in skills),
+        folders=frozenset(skill.folder_name for skill in (*found.skills, *found.internal)),
+        subpaths=frozenset(skill.subpath for skill in skills if skill.subpath != "."),
+        shared_folders={
+            group[0].folder_name: tuple(skill.subpath for skill in group)
+            for group in found.conflicts
+        },
         by_frontmatter={name: tuple(group) for name, group in by_frontmatter.items()},
-        by_subpath={skill.subpath: skill for skill in skills if skill.subpath != "."},
     )
 
 
 def resolve_skill_selectors(
     package_root: Path | None, selectors: Iterable[str] | None
 ) -> tuple[str, ...] | None:
-    """Translate frontmatter-name selectors to folder names for one package."""
+    """Translate frontmatter-name selectors to the tokens deployment selects by."""
     if selectors is None:
         return None
     values = tuple(selectors)

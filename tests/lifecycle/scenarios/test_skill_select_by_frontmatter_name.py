@@ -165,3 +165,23 @@ def test_x4_an_internal_skill_installs_only_when_named(lifecycle_world: World) -
     (locked,) = _lock(world)["dependencies"]
     assert locked["skill_subset"] == ["hidden-helper"]
     assert any(p.startswith(f"{_SKILLS}/hidden/") for p in locked["deployed_files"])
+
+
+def test_a_folder_name_two_skills_share_is_refused_naming_both(lifecycle_world: World) -> None:
+    """AUD R3: skills/a/x and skills/b/x in one container: `--skill x` picks neither."""
+    world = lifecycle_world
+    _world(world, {"a/x": ("x-alpha", False), "b/x": ("x-beta", False)})
+    before = _snapshot(world)
+
+    result = driver.run(world, ("install", _SLUG, "--skill", "x"))
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "skills/a/x" in output and "skills/b/x" in output, output
+    assert not (world.project / "apm.lock.yaml").exists()
+    assert _snapshot(world) == before
+    # The hint: pick one by its path.
+    pick = driver.run(world, ("install", _SLUG, "--skill", "skills/b/x"))
+    assert pick.returncode == 0, (pick.stdout, pick.stderr)
+    assert _deployed(world) == ["x"]
+    skill = (world.project / _SKILLS / "x" / "SKILL.md").read_text(encoding="ascii")
+    assert "x-beta" in skill
