@@ -596,6 +596,10 @@ def _check_skill_subset_consistency(
         key = locked_dep.get_unique_key()
         lock_skills = sorted(locked_dep.skill_subset or ())
         lock_targets = sorted(locked_dep.target_subset or ())
+        recorded_mismatch = _skill_paths_mismatch(locked_dep)
+        if recorded_mismatch:
+            mismatches.append(f"{key}: {recorded_mismatch}")
+            continue
         missing = _missing_recorded_skill_subset_paths(
             modules_root,
             locked_dep.to_dependency_ref(),
@@ -661,6 +665,28 @@ def _check_skill_subset_consistency(
         ),
         details=mismatches,
     )
+
+
+def _skill_paths_mismatch(locked_dep: Any) -> str | None:
+    """Whether a row's ``skill_paths`` disagrees with the skills it deployed (#5990).
+
+    Every skill folder the row deployed must be recorded, and with no
+    ``skill_subset`` every recorded skill must be deployed when any skill was.
+    """
+    recorded = locked_dep.skill_paths
+    if not recorded:
+        return None
+    deployed: set[str] = set()
+    for path in locked_dep.deployed_files:
+        parts = path.rstrip("/").split("/")
+        deployed.update(parts[i + 1] for i in range(len(parts) - 1) if parts[i] == "skills")
+    unrecorded = sorted(deployed - set(recorded))
+    if unrecorded:
+        return f"deployed skill(s) {', '.join(unrecorded)} not in lockfile skill_paths"
+    undeployed = sorted(set(recorded) - deployed)
+    if deployed and not locked_dep.skill_subset and undeployed:
+        return f"lockfile skill_paths skill(s) {', '.join(undeployed)} were not deployed"
+    return None
 
 
 def _pairing_summary(pairing) -> str:

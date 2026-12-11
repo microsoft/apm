@@ -208,20 +208,25 @@ def replay_skills(root: Path, recorded: Mapping[str, str]) -> SkillDiscovery:
     directory is listed and no frontmatter is read.
     """
     base = Path(root)
-    skills: list[DiscoveredSkill] = []
-    for name, subpath in check_recorded_skill_paths(recorded).items():
-        parts = tuple(subpath.split("/"))
-        folder = base.joinpath(*parts)
-        if not all(_is_real_dir(base.joinpath(*parts[:i])) for i in range(1, len(parts) + 1)):
-            raise SkillReplayError(
-                f"Recorded skill folder {subpath!r} for {name!r} is missing or a link."
-            )
-        if not _is_regular_file(folder / SKILL_MD):
-            raise SkillReplayError(
-                f"Recorded skill folder {subpath!r} for {name!r} has no SKILL.md."
-            )
-        skills.append(DiscoveredSkill(name, parts[-1], None, subpath, "", "replay"))
-    return SkillDiscovery(skills=tuple(skills))
+    return SkillDiscovery(
+        skills=tuple(
+            _replayed(base, name, subpath)
+            for name, subpath in check_recorded_skill_paths(recorded).items()
+        )
+    )
+
+
+def _replayed(base: Path, name: str, subpath: str) -> DiscoveredSkill:
+    """One recorded skill, refused unless every segment is a real directory holding SKILL.md."""
+    parts = tuple(subpath.split("/"))
+    folder = base.joinpath(*parts)
+    if not all(_is_real_dir(base.joinpath(*parts[:i])) for i in range(1, len(parts) + 1)):
+        raise SkillReplayError(
+            f"Recorded skill folder {subpath!r} for {name!r} is missing or a link."
+        )
+    if not _is_regular_file(folder / SKILL_MD):
+        raise SkillReplayError(f"Recorded skill folder {subpath!r} for {name!r} has no SKILL.md.")
+    return DiscoveredSkill(name, parts[-1], None, subpath, "", "replay")
 
 
 def skill_paths_to_record(root: Path, discovery: SkillDiscovery) -> dict[str, str]:
@@ -340,11 +345,11 @@ def package_skills(root: Path, package_info: Any = None) -> SkillDiscovery:
     locked = getattr(package_info, "locked_skill_paths", None)
     if locked:
         return replay_skills(root, locked)
-    if locked is not None:  # locked without skill_paths: the pre-#5990 set, as before
+    if locked is not None:  # locked without skill_paths: the pre-#5990 set, never a link
+        base = Path(root)
         return SkillDiscovery(
             skills=tuple(
-                DiscoveredSkill(name, subpath.rsplit("/", 1)[-1], None, subpath, "", "replay")
-                for name, subpath in legacy_subpaths(root).items()
+                _replayed(base, name, subpath) for name, subpath in legacy_subpaths(root).items()
             )
         )
     discovery = discover_skills(root)

@@ -237,3 +237,51 @@ def test_an_earlier_apm_refuses_to_certify_a_nested_lock(
     assert "dependencies[].skill_paths" in output
     assert "apm self-update" in output
     assert world.lock_path.read_bytes() == locked
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation needs privileges on Windows")
+@pytest.mark.parametrize("command", [("install",), ("install", "--frozen")])
+def test_a_locked_local_package_whose_skill_now_links_outside_is_refused(
+    tmp_path: Path, apm_binary_path: Path, command: tuple[str, ...]
+) -> None:
+    """AUD: a row without skill_paths keeps main's link refusal: rc != 0, no write."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env={})
+    project = isolated.work_root / "consumer"
+    package = project / "vendor" / "pkg"
+    _write_skill(package, "skills/alpha")
+    dump_yaml({"name": "pkg", "version": "1.0.0"}, package / "apm.yml")
+    dump_yaml(
+        {
+            "name": "consumer",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": ["./vendor/pkg"]},
+        },
+        project / "apm.yml",
+    )
+    env = dict(isolated.subprocess_env())
+    env.update(APM_PROGRESS="never", APM_DISABLE_UPDATE_CHECK="1", APM_E2E_TESTS="1")
+    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    installed = runner.run(("install",), scenario_id="install", cwd=project, env=env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    rows = load_yaml(project / "apm.lock.yaml")["dependencies"]
+    assert all("skill_paths" not in row for row in rows)
+    outside = tmp_path / "outside"
+    _write_skill(outside, "alpha", body="outside bytes")
+    shutil.rmtree(package / "skills" / "alpha")
+    (package / "skills" / "alpha").symlink_to(outside / "alpha", target_is_directory=True)
+    before = {
+        p.relative_to(project).as_posix(): p.read_bytes()
+        for p in sorted(project.rglob("*"))
+        if p.is_file() and not p.is_symlink() and "vendor" not in p.relative_to(project).parts
+    }
+
+    result = runner.run(command, scenario_id="-".join(command), cwd=project, env=env)
+
+    assert result.returncode != 0, result.stdout + result.stderr
+    after = {
+        p.relative_to(project).as_posix(): p.read_bytes()
+        for p in sorted(project.rglob("*"))
+        if p.is_file() and not p.is_symlink() and "vendor" not in p.relative_to(project).parts
+    }
+    assert after == before

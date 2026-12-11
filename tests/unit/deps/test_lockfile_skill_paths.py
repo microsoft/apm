@@ -25,6 +25,7 @@ from apm_cli.deps.lockfile_fields import (
 from apm_cli.integration.skill_discovery import (
     SkillReplayError,
     check_recorded_skill_paths,
+    package_skills,
     replay_skills,
 )
 
@@ -166,3 +167,69 @@ def test_replay_applies_the_lock_grammar_before_any_lstat(tmp_path: Path) -> Non
     _skill(root, "skills/x:stream")
     with pytest.raises(SkillReplayError):
         replay_skills(root, {"x-stream": "skills/x:stream"})
+
+
+class _Info:
+    def __init__(self, locked=None) -> None:
+        self.locked_skill_paths = locked
+
+
+def test_an_unlocked_walk_records_only_a_set_the_legacy_lookup_misses(tmp_path: Path) -> None:
+    legacy, nested = tmp_path / "legacy", tmp_path / "nested"
+    _skill(legacy, "skills/alpha")
+    _skill(nested, "ark/type/skills/arktype")
+    for root, expected in ((legacy, {}), (nested, {"arktype": "ark/type/skills/arktype"})):
+        info = _Info()
+        package_skills(root, info)
+        assert info.locked_skill_paths == expected
+
+
+def test_a_lock_row_without_the_field_replays_the_legacy_set(tmp_path: Path) -> None:
+    """K4: a package an earlier APM locked never gains skills from the wider walk."""
+    root = tmp_path / "pkg"
+    _skill(root, "skills/alpha")
+    _skill(root, ".agents/skills/extra")
+    assert package_skills(root, _Info(locked={})).subpaths() == {"alpha": "skills/alpha"}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation needs privileges on Windows")
+def test_the_legacy_replay_refuses_a_linked_skill_folder(tmp_path: Path) -> None:
+    """The legacy branch checks links like replay does (mutant: skip the check -> RED)."""
+    root = tmp_path / "pkg"
+    (root / "skills").mkdir(parents=True)
+    _skill(tmp_path / "outside", "x")
+    (root / "skills" / "x").symlink_to(tmp_path / "outside" / "x", target_is_directory=True)
+    with pytest.raises(SkillReplayError, match=r"skills/x"):
+        package_skills(root, _Info(locked={}))
+
+
+def test_a_recorded_set_is_replayed_not_rediscovered(tmp_path: Path) -> None:
+    root = tmp_path / "pkg"
+    _skill(root, "ark/type/skills/arktype")
+    _skill(root, ".agents/skills/added-later")
+    recorded = {"arktype": "ark/type/skills/arktype"}
+    assert package_skills(root, _Info(locked=recorded)).subpaths() == recorded
+
+
+@pytest.mark.parametrize(
+    ("deployed", "subset", "problem"),
+    [
+        ([".claude/skills/arktype/SKILL.md", ".claude/skills/regex/SKILL.md"], [], None),
+        ([".claude/skills/arktype/SKILL.md"], [], "regex were not deployed"),
+        ([".claude/skills/arktype/SKILL.md"], ["arktype"], None),
+        ([".claude/skills/arktype/SKILL.md", ".claude/skills/smuggled/"], [], "smuggled not in"),
+    ],
+)
+def test_audit_ci_binds_recorded_skills_to_deployed_ones(deployed, subset, problem) -> None:
+    """K5: the recorded set and the deployed skill folders agree."""
+    from apm_cli.policy.ci_checks import _skill_paths_mismatch
+
+    dep = LockedDependency(
+        repo_url="owner/repo",
+        resolved_commit=_COMMIT,
+        deployed_files=deployed,
+        skill_subset=subset,
+        skill_paths={"arktype": "ark/type/skills/arktype", "regex": "ark/regex/skills/regex"},
+    )
+    found = _skill_paths_mismatch(dep)
+    assert (found is None) if problem is None else (problem in found)
