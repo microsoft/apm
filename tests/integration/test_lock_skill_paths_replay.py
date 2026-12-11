@@ -285,3 +285,30 @@ def test_a_locked_local_package_whose_skill_now_links_outside_is_refused(
         if p.is_file() and not p.is_symlink() and "vendor" not in p.relative_to(project).parts
     }
     assert after == before
+
+
+@pytest.mark.parametrize("command", [("install", "--frozen"), ("install",)])
+def test_a_locked_replay_walks_no_skill_folder(
+    tmp_path: Path, apm_engine_command: tuple[str, ...], command: tuple[str, ...]
+) -> None:
+    """Needs the discovery owner. Count row: a locked cold replay calls discover_skills 0 times."""
+    from tests.fixtures.perf.counters import counted_env, read_spawn_log
+
+    world = _World(tmp_path, _NESTED)
+    runner = ApmLifecycleRunner(apm_engine_command)
+    installed = runner.run(("install",), scenario_id="install", cwd=world.project, env=world.env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    locked = world.lock_path.read_bytes()
+    shutil.rmtree(world.project / "apm_modules")
+    shutil.rmtree(world.project / ".claude" / "skills")
+    log = tmp_path / "counts.jsonl"
+    env = counted_env(world.env, log, fs=False, calls=True)
+
+    result = runner.run(command, scenario_id="-".join(command), cwd=world.project, env=env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = read_spawn_log(log)["calls"]
+    assert calls.get("planned_skill_files", 0) > 0, calls  # the counter is live
+    assert calls.get("discover_skills", 0) == 0, calls
+    assert world.deployed_skills() == {"arktype", "regex"}
+    assert world.lock_path.read_bytes() == locked
