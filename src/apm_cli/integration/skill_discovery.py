@@ -343,22 +343,19 @@ def package_skills(root: Path, package_info: Any = None) -> SkillDiscovery:
     kept on *package_info*, so later calls in the same run do not walk again.
     """
     locked = getattr(package_info, "locked_skill_paths", None)
-    if locked is None:
-        registered = _LOCKED_ROOTS.get(_root_key(root))
-        if registered is not None:
-            recorded, strict = registered
-            try:
-                replayed = replay_skills(root, recorded)
-            except SkillReplayError:
-                if strict:
-                    raise
-                # A re-resolution changed the tree: find its skills again.
-            else:
-                if package_info is not None:
-                    package_info.locked_skill_paths = dict(recorded)
-                return replayed
+    registered = _LOCKED_ROOTS.get(_root_key(root))
+    if locked is None and registered is not None:
+        locked = dict(registered[0])
+        if package_info is not None:
+            package_info.locked_skill_paths = locked
     if locked:
-        return replay_skills(root, locked)
+        try:
+            return replay_skills(root, locked)
+        except SkillReplayError as exc:
+            target = f" {registered[1]}" if registered is not None else ""
+            raise SkillReplayError(
+                f"{exc} Nothing was written. Run 'apm update{target}' to find its skills again."
+            ) from exc
     if locked is not None:  # locked without skill_paths: the pre-#5990 set, never a link
         base = Path(root)
         return SkillDiscovery(
@@ -372,19 +369,19 @@ def package_skills(root: Path, package_info: Any = None) -> SkillDiscovery:
     return discovery
 
 
-#: ``{resolved package root: (recorded skill_paths, strict)}`` for the
-#: packages one install replays from its lockfile (#5990). Detection and
-#: validation read their recorded folders instead of walking; ``strict``
-#: (frozen install) refuses a recorded folder that is missing.
-_LOCKED_ROOTS: dict[str, tuple[dict[str, str], bool]] = {}
+#: ``{resolved package root: (recorded skill_paths, dependency)}`` for the
+#: packages one install replays from its lockfile (#5990). Detection,
+#: validation and routing read their recorded folders instead of walking, and
+#: refuse a recorded folder that is missing or a link.
+_LOCKED_ROOTS: dict[str, tuple[dict[str, str], str]] = {}
 
 
-def lock_package_roots(entries: Mapping[Path, Mapping[str, str]], *, strict: bool) -> None:
+def lock_package_roots(entries: Mapping[Path, tuple[Mapping[str, str], str]]) -> None:
     """Replace the packages whose skills this install replays from the lock."""
     _LOCKED_ROOTS.clear()
-    for root, recorded in entries.items():
+    for root, (recorded, dependency) in entries.items():
         if recorded:
-            _LOCKED_ROOTS[_root_key(root)] = (dict(recorded), strict)
+            _LOCKED_ROOTS[_root_key(root)] = (dict(recorded), dependency)
 
 
 def alias_package_root(staged: Path, root: Path) -> None:

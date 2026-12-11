@@ -169,26 +169,6 @@ def test_frozen_and_install_never_widen_a_recorded_nested_set(
         assert world.deployed_skills() == {"arktype", "regex"}, args
 
 
-def test_frozen_refuses_when_a_recorded_folder_is_gone_from_the_image(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
-    """Needs the discovery owner. A recorded folder missing at replay is named, nothing written."""
-    world = _World(tmp_path, _NESTED)
-    assert world.run(apm_binary_path, "install").returncode == 0
-    lock = load_yaml(world.lock_path)
-    lock["dependencies"][0]["skill_paths"]["regex"] = "ark/gone/skills/regex"
-    dump_yaml(lock, world.lock_path)
-    # A deployed copy is missing, so frozen must replay the package, not skip it.
-    shutil.rmtree(world.project / ".claude" / "skills" / "regex")
-    before = world.snapshot()
-
-    result = world.run(apm_binary_path, "install", "--frozen")
-
-    assert result.returncode != 0
-    assert "ark/gone/skills/regex" in result.stdout + result.stderr
-    assert world.snapshot() == before
-
-
 def test_update_names_each_skill_from_a_container_outside_the_legacy_lookup(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -312,3 +292,103 @@ def test_a_locked_replay_walks_no_skill_folder(
     assert calls.get("discover_skills", 0) == 0, calls
     assert world.deployed_skills() == {"arktype", "regex"}
     assert world.lock_path.read_bytes() == locked
+
+
+def test_a_plain_install_over_a_tampered_image_restores_the_locked_set(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Needs the discovery owner. K4: a removed recorded folder plus a new sibling skill
+    in the installed image is restored from the locked commit, never widened."""
+    world = _World(tmp_path, _NESTED)
+    assert world.run(apm_binary_path, "install").returncode == 0
+    locked = world.lock_path.read_bytes()
+    image = world.project / "apm_modules" / "test" / "skills-repo"
+    shutil.rmtree(image / "ark" / "regex")
+    _write_skill(image, ".agents/skills/sibling")
+    shutil.rmtree(world.project / ".claude" / "skills" / "regex")
+
+    result = world.run(apm_binary_path, "install")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert world.deployed_skills() == {"arktype", "regex"}
+    assert world.lock_path.read_bytes() == locked
+
+
+@pytest.mark.parametrize("command", [("install",), ("install", "--frozen")])
+def test_a_recorded_folder_missing_at_the_locked_commit_is_refused(
+    tmp_path: Path, apm_binary_path: Path, command: tuple[str, ...]
+) -> None:
+    """Needs the discovery owner. AUD K4 ruling: refuse, never walk: the diagnostic,
+    the update remedy and no write (mutant: a non-strict plain install -> RED)."""
+    world = _World(tmp_path, _NESTED)
+    assert world.run(apm_binary_path, "install").returncode == 0
+    _write_skill(world.repo.worktree, ".agents/skills/sibling")
+    world.repos.commit(world.repo, message="a new sibling skill upstream")
+    lock = load_yaml(world.lock_path)
+    lock["dependencies"][0]["skill_paths"]["regex"] = "ark/gone/skills/regex"
+    dump_yaml(lock, world.lock_path)
+    shutil.rmtree(world.project / "apm_modules")
+    shutil.rmtree(world.project / ".claude" / "skills")
+    before = world.snapshot()
+
+    result = world.run(apm_binary_path, *command)
+
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "Recorded skill folder 'ark/gone/skills/regex' for 'regex'" in output, output
+    assert "apm update test/skills-repo" in output, output
+    assert world.snapshot() == before
+
+
+def test_a_transitive_skill_package_at_its_locked_commit_never_widens(
+    tmp_path: Path, apm_engine_command: tuple[str, ...]
+) -> None:
+    """Needs the discovery owner. A transitive locked row applies like a direct one:
+    an upstream sibling skill is never deployed and its folders are never walked."""
+    from tests.fixtures.perf.counters import counted_env, read_spawn_log
+
+    world = _World(tmp_path, _NESTED)
+    parent_remote = "https://github.com/test/parent-pkg"
+    parent = world.repos.create("parent-pkg")
+    dump_yaml(
+        {
+            "name": "parent-pkg",
+            "version": "1.0.0",
+            "dependencies": {"apm": [{"git": REMOTE, "ref": "main"}]},
+        },
+        parent.worktree / "apm.yml",
+    )
+    world.repos.commit(parent, message="parent")
+    env = world.repos.url_rewrite_subprocess_env_many(
+        [(world.repo, REMOTE), (parent, parent_remote)]
+    )
+    env.update(APM_PROGRESS="never", APM_DISABLE_UPDATE_CHECK="1", APM_E2E_TESTS="1")
+    manifest = load_yaml(world.project / "apm.yml")
+    manifest["dependencies"]["apm"] = [{"git": parent_remote, "ref": "main"}]
+    dump_yaml(manifest, world.project / "apm.yml")
+    runner = ApmLifecycleRunner(apm_engine_command)
+    installed = runner.run(("install",), scenario_id="install", cwd=world.project, env=env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    rows = {row["repo_url"]: row for row in load_yaml(world.lock_path)["dependencies"]}
+    assert rows["test/skills-repo"]["skill_paths"] == {
+        "arktype": "ark/type/skills/arktype",
+        "regex": "ark/regex/skills/regex",
+    }
+    locked = world.lock_path.read_bytes()
+    _write_skill(world.repo.worktree, ".agents/skills/sibling")
+    world.repos.commit(world.repo, message="a new sibling skill upstream")
+    shutil.rmtree(world.project / "apm_modules")
+    shutil.rmtree(world.project / ".claude" / "skills")
+    log = tmp_path / "counts.jsonl"
+
+    result = runner.run(
+        ("install",),
+        scenario_id="install-cold",
+        cwd=world.project,
+        env=counted_env(env, log, fs=False, calls=True),
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert world.deployed_skills() == {"arktype", "regex"}
+    assert world.lock_path.read_bytes() == locked
+    assert read_spawn_log(log)["calls"].get("discover_skills", 0) == 0

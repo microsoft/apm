@@ -46,9 +46,12 @@ def _applicable_row(ctx: Any, dep_key: str, dep_ref: Any, info: Any) -> Any:
 def register_locked_roots(ctx: Any) -> None:
     """Let detection and validation read recorded skill folders instead of walking (#5990).
 
-    Every lock row with ``skill_paths`` is registered by its install path;
-    frozen install refuses a recorded folder that is missing, any other
-    install finds the skills again. A row whose resolution moves is
+    Every lock row with ``skill_paths`` whose resolution lands on its locked
+    commit is registered by its install path: all rows under frozen install;
+    otherwise a direct dependency the manifest still declares at the locked
+    ref, and a transitive one whose declaring parent is itself such a row;
+    none under ``update``. A registered package refuses a recorded folder
+    that is missing or a link; a row whose resolution moves anyway is
     unregistered by :func:`bind_locked_skill_set`.
     """
     from apm_cli.install.service import InstallService
@@ -57,15 +60,47 @@ def register_locked_roots(ctx: Any) -> None:
     lock, modules = ctx.existing_lockfile, ctx.apm_modules_dir
     frozen = InstallService.frozen_disposition(ctx).replay
     entries = {}
-    if lock is not None and modules is not None and not ctx.update_refs:
+    if lock is not None and modules is not None and (frozen or not ctx.update_refs):
+        applies = _rows_at_locked_commit(ctx, lock, frozen)
         for row in lock.get_package_dependencies():
-            if not row.skill_paths or (row.source == "local" and not frozen):
+            if not row.skill_paths or row.get_unique_key() not in applies:
                 continue
             try:
-                entries[row.to_dependency_ref().get_install_path(modules)] = row.skill_paths
+                dep = row.to_dependency_ref()
+                entries[dep.get_install_path(modules)] = (
+                    row.skill_paths,
+                    dep.get_canonical_dependency_string(),
+                )
             except (OSError, ValueError):
                 continue  # no install path: the package is found and checked as usual
-    lock_package_roots(entries, strict=frozen)
+    lock_package_roots(entries)
+
+
+def _rows_at_locked_commit(ctx: Any, lock: Any, frozen: bool) -> set[str]:
+    """Keys of the lock rows this install resolves to their locked commit."""
+    rows = {row.get_unique_key(): row for row in lock.get_package_dependencies()}
+    if frozen:
+        return set(rows)
+    declared = {
+        dep.get_unique_key(): dep.reference for dep in getattr(ctx, "all_apm_deps", ()) or ()
+    }
+    applies: set[str] = set()
+    for key, row in rows.items():
+        chain: list[str] = []
+        while key in rows and key not in applies and key not in chain:
+            row = rows[key]
+            if row.source == "local":
+                break  # an unpinned, user-owned tree is discovered on every install
+            chain.append(key)
+            if key in declared:
+                if declared[key] == row.resolved_ref:
+                    applies.update(chain)
+                break
+            key = row.resolved_by
+        else:
+            if key in applies:
+                applies.update(chain)
+    return applies
 
 
 def collect_skill_paths(ctx: Any, materialized: Any) -> None:
