@@ -837,10 +837,10 @@ def run(ctx: InstallContext) -> None:
         _fail_explicit_target_without_deploy(ctx)
         replays, planned = split_replays(ctx, materialized)  # verified local plugins (#5838)
         deployment_plans, local_plan = preflight_skill_materializations(ctx, planned)
-        collect_skill_paths(ctx, materialized)
         if ctx.skill_baseline_refused:
             _announce_held_headers(prepared_integrations)
             return
+        collect_skill_paths(ctx, materialized)
 
         from apm_cli.install.service import InstallService
 

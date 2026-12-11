@@ -58,11 +58,16 @@ def register_locked_roots(ctx: Any) -> None:
     from apm_cli.install.service import InstallService
     from apm_cli.integration.skill_discovery import lock_package_roots
 
-    lock, modules = ctx.existing_lockfile, ctx.apm_modules_dir
+    lock = getattr(ctx, "existing_lockfile", None)
+    modules = getattr(ctx, "apm_modules_dir", None)
     frozen = InstallService.frozen_disposition(ctx).replay
     entries: dict = {}
     dependencies: dict = {}
-    if lock is not None and modules is not None and (frozen or not ctx.update_refs):
+    if (
+        lock is not None
+        and modules is not None
+        and (frozen or not getattr(ctx, "update_refs", False))
+    ):
         applies = _rows_at_locked_commit(ctx, lock)
         for row in lock.get_package_dependencies():
             if not row.skill_paths or row.get_unique_key() not in applies:
@@ -119,7 +124,7 @@ def collect_skill_paths(ctx: Any, materialized: Any) -> None:
 
     lock = getattr(ctx, "existing_lockfile", None)
     for _, materialization in materialized:
-        info = materialization.package_info
+        info = getattr(materialization, "package_info", None)
         recorded = _skill_paths_to_record(info) if info is not None else None
         if not recorded:
             continue
