@@ -271,7 +271,7 @@ def test_a_locked_local_package_whose_skill_now_links_outside_is_refused(
 
 @pytest.mark.parametrize("selected", [None, "ark-type-checker"], ids=["all", "frontmatter-name"])
 @pytest.mark.parametrize(
-    "command", [("install", "--frozen"), ("install",)], ids=lambda c: "-".join(c)
+    "command", [("install", "--frozen"), ("install",), ("audit", "--ci")], ids=lambda c: "-".join(c)
 )
 def test_a_locked_replay_walks_no_skill_folder(
     tmp_path: Path,
@@ -307,7 +307,8 @@ def test_a_locked_replay_walks_no_skill_folder(
         assert world.row()["skill_subset"] == ["arktype"]
     locked = world.lock_path.read_bytes()
     shutil.rmtree(world.project / "apm_modules")
-    shutil.rmtree(world.project / ".claude" / "skills")
+    if command[0] == "install":  # audit is read-only: it checks the deployed skills
+        shutil.rmtree(world.project / ".claude" / "skills")
     log = tmp_path / "counts.jsonl"
     env = counted_env(world.env, log, fs=False, calls=True)
 
