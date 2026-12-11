@@ -373,3 +373,18 @@ def test_a_skill_deploys_under_its_source_folder_not_its_frontmatter_name(
     expected = "npx-layout" if relative == "." else "folder-a"
     assert _deployed(world) == [expected]
     assert not (world.project / _SKILLS / "alpha").exists()
+
+
+def test_a_git_skills_repo_with_no_valid_skill_names_each_skip(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    package = _package(world).parent / "kit"
+    _skill(package, ".agents/skills/broken", frontmatter="---\nname: broken\n---\nbody\n")
+    world.services.publish("acme/kit", package)
+    before = _snapshot(world)
+
+    result = driver.run(world, ("install", "acme/kit"))
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
+    assert ".agents/skills/broken/SKILL.md (missing frontmatter description)" in output, output
+    assert "No valid skills found" in output, output
+    assert _snapshot(world) == before
