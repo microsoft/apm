@@ -1,0 +1,569 @@
+"""The one owner of where a package's skills are found (#5990).
+
+``discover_skills`` walks a package root the way ``npx skills add`` v1.10.1
+does, so ``apm install owner/repo`` finds the same skills:
+
+1. **root** -- a valid root ``SKILL.md`` makes the package one skill; nothing
+   else is searched.
+2. **containers** -- the root (one level), ``skills/`` and its ``.curated``,
+   ``.experimental`` and ``.system`` folders, the agent skill folders in
+   ``AGENT_SKILL_CONTAINERS`` and the ``./`` paths a root ``skills.sh.json``
+   declares, each walked up to three levels; a skill found at a shallower
+   level shadows anything below it. Then the folders a local
+   ``.claude-plugin/marketplace.json`` or ``plugin.json`` declares, one level.
+3. **fallback** -- only when nothing was found: every folder up to five
+   levels, hidden ones included, except ``SKIP_DIRS``.
+
+The walk uses ``lstat`` only and never follows a directory link, stops below
+a skill root, visits entries in sorted order, and refuses rather than
+truncates when a limit is reached. It reads only ``SKILL.md`` frontmatter
+(bounded) and the two plugin manifests and ``skills.sh.json`` (size-capped);
+nothing else under a container is read, so a hook or settings file in an
+agent folder is never deployed from here.
+
+``replay_skills`` rebuilds the same record from a lockfile's ``{name:
+subpath}`` map without walking, so a locked install does no rediscovery.
+
+APM's own ``.apm/skills/`` layout is not part of this walk: an APM package's
+sub-skills keep their existing route.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+from typing import Literal
+
+SKILL_MD = "SKILL.md"
+
+#: Root-level containers searched before the agent folders, in npx order.
+SKILLS_CONTAINERS: tuple[str, ...] = (
+    "skills",
+    "skills/.curated",
+    "skills/.experimental",
+    "skills/.system",
+)
+
+#: ``AGENT_PROJECT_SKILL_DIRS`` of npx skills v1.10.1 (71e158fd,
+#: src/agents/definitions.ts:850-858), sorted, ``skills`` excluded.
+AGENT_SKILL_CONTAINERS: tuple[str, ...] = (
+    ".adal/skills",
+    ".agents/skills",
+    ".aider-desk/skills",
+    ".augment/skills",
+    ".autohand/skills",
+    ".bob/skills",
+    ".claude/skills",
+    ".cline/skills",
+    ".codeartsdoer/skills",
+    ".codebuddy/skills",
+    ".codemaker/skills",
+    ".codestudio/skills",
+    ".codex/skills",
+    ".commandcode/skills",
+    ".continue/skills",
+    ".cortex/skills",
+    ".crush/skills",
+    ".devin/skills",
+    ".factory/skills",
+    ".forge/skills",
+    ".github/skills",
+    ".goose/skills",
+    ".grok/skills",
+    ".hermes/skills",
+    ".iflow/skills",
+    ".inferencesh/skills",
+    ".jazz/skills",
+    ".junie/skills",
+    ".kilo/skills",
+    ".kilocode/skills",
+    ".kimchi/skills",
+    ".kiro/skills",
+    ".kode/skills",
+    ".lingma/skills",
+    ".mcpjam/skills",
+    ".minimax/skills",
+    ".moxby/skills",
+    ".mux/skills",
+    ".neovate/skills",
+    ".ona/skills",
+    ".opencode/skills",
+    ".openhands/skills",
+    ".pi/skills",
+    ".pochi/skills",
+    ".posit/assistant/skills",
+    ".qoder/skills",
+    ".qwen/skills",
+    ".reasonix/skills",
+    ".roo/skills",
+    ".rovodev/skills",
+    ".tabnine/agent/skills",
+    ".terramind/skills",
+    ".tinycloud/skills",
+    ".trae/skills",
+    ".vibe/skills",
+    ".windsurf/skills",
+    ".zcode/skills",
+    ".zencoder/skills",
+    "agent/skills",
+    "data/skills",
+)
+
+#: Never descended into (npx v1.10.1 ``SKIP_DIRS``); hidden folders are walked.
+SKIP_DIRS: frozenset[str] = frozenset({".git", "node_modules", "dist", "build", "__pycache__"})
+
+CONTAINER_DEPTH = 3
+FALLBACK_DEPTH = 5
+SKILLS_SH_CONFIG = "skills.sh.json"
+PLUGIN_MANIFESTS: tuple[str, ...] = (
+    ".claude-plugin/marketplace.json",
+    ".claude-plugin/plugin.json",
+)
+
+Tier = Literal["root", "container", "manifest", "fallback", "replay"]
+
+
+@dataclass(frozen=True)
+class DiscoveryLimits:
+    """Bounds of one walk; reaching one refuses the package by name."""
+
+    max_entries: int = 50_000
+    max_skills: int = 1_000
+    max_config_bytes: int = 64 * 1024
+    max_config_paths: int = 64
+    max_frontmatter_bytes: int = 64 * 1024
+
+
+DEFAULT_LIMITS = DiscoveryLimits()
+
+
+class SkillDiscoveryError(ValueError):
+    """The package cannot be discovered within the fixed limits."""
+
+
+class SkillReplayError(ValueError):
+    """A recorded skill path is missing, unsafe or no longer a skill."""
+
+
+@dataclass(frozen=True)
+class DiscoveredSkill:
+    """One skill a package provides, as found or as recorded.
+
+    ``name`` is the deployed folder name (``promoted_skill_name`` of
+    ``folder_name``); ``subpath`` is the skill folder relative to the package
+    root, POSIX, ``"."`` for a root skill; ``container`` is the walk root that
+    found it (``"."`` for the root, ``""`` for the fallback and replay).
+    ``frontmatter_name`` is ``None`` when not read (replay) or absent.
+    """
+
+    name: str
+    folder_name: str
+    frontmatter_name: str | None
+    subpath: str
+    container: str
+    tier: Tier
+
+
+@dataclass(frozen=True)
+class SkillDiscovery:
+    """Everything one walk found, in discovery order."""
+
+    skills: tuple[DiscoveredSkill, ...]
+    internal: tuple[DiscoveredSkill, ...] = ()
+    conflicts: tuple[tuple[DiscoveredSkill, ...], ...] = ()
+    warnings: tuple[str, ...] = ()
+
+    @property
+    def is_root_skill(self) -> bool:
+        return len(self.skills) == 1 and self.skills[0].tier == "root"
+
+    @property
+    def is_legacy_layout(self) -> bool:
+        """Whether the set is what the pre-#5990 lookup finds: a root skill or ``skills/<name>``."""
+        return all(skill.subpath == "." or _is_legacy_child(skill.subpath) for skill in self.skills)
+
+    def subpaths(self) -> dict[str, str]:
+        """``{deployed name: subpath}``, the map ``replay_skills`` accepts."""
+        return {skill.name: skill.subpath for skill in self.skills}
+
+    def by_name(self) -> dict[str, DiscoveredSkill]:
+        return {skill.name: skill for skill in self.skills}
+
+
+def discover_skills(root: Path, *, limits: DiscoveryLimits = DEFAULT_LIMITS) -> SkillDiscovery:
+    """Find the skills under *root* in the fixed npx v1.10.1 order."""
+    walk = _Walk(Path(root), limits)
+    return walk.run()
+
+
+def replay_skills(root: Path, recorded: Mapping[str, str]) -> SkillDiscovery:
+    """Rebuild a discovery from recorded ``{name: subpath}`` without walking.
+
+    Each entry costs one ``lstat`` per path component and one of
+    ``SKILL.md``; no directory is listed and no frontmatter is read.
+    """
+    from apm_cli.integration.skill_bundle_routes import promoted_skill_name
+
+    base = Path(root)
+    skills: list[DiscoveredSkill] = []
+    for name in sorted(recorded):
+        subpath = recorded[name]
+        parts = _safe_parts(subpath)
+        if parts is None:
+            raise SkillReplayError(
+                f"Recorded skill path {subpath!r} for {name!r} is not a safe relative path."
+            )
+        folder = base.joinpath(*parts)
+        if not all(_is_real_dir(base.joinpath(*parts[:i])) for i in range(1, len(parts) + 1)):
+            raise SkillReplayError(
+                f"Recorded skill folder {subpath!r} for {name!r} is missing or a link."
+            )
+        if not _is_regular_file(folder / SKILL_MD):
+            raise SkillReplayError(
+                f"Recorded skill folder {subpath!r} for {name!r} has no SKILL.md."
+            )
+        folder_name = parts[-1] if parts else base.name
+        if promoted_skill_name(folder_name) != name:
+            raise SkillReplayError(
+                f"Recorded skill {name!r} does not match its folder {subpath!r}."
+            )
+        skills.append(DiscoveredSkill(name, folder_name, None, subpath, "", "replay"))
+    return SkillDiscovery(skills=tuple(skills))
+
+
+def _is_legacy_child(subpath: str) -> bool:
+    parts = PurePosixPath(subpath).parts
+    return len(parts) == 2 and parts[0] == "skills"
+
+
+def _safe_parts(subpath: str) -> tuple[str, ...] | None:
+    if not isinstance(subpath, str) or "\\" in subpath or "\x00" in subpath:
+        return None
+    if subpath == ".":
+        return ()
+    path = PurePosixPath(subpath)
+    if path.is_absolute() or any(part in ("", ".", "..") for part in subpath.split("/")):
+        return None
+    return path.parts
+
+
+def _lstat(path: Path) -> os.stat_result | None:
+    try:
+        return path.lstat()
+    except OSError:
+        return None
+
+
+def _is_real_dir(path: Path) -> bool:
+    info = _lstat(path)
+    return info is not None and stat.S_ISDIR(info.st_mode)
+
+
+def _is_regular_file(path: Path) -> bool:
+    info = _lstat(path)
+    return info is not None and stat.S_ISREG(info.st_mode)
+
+
+def _is_internal(metadata: object) -> bool:
+    if not isinstance(metadata, dict):
+        return False
+    value = metadata.get("internal")
+    return value is True or value in ("true", "1")
+
+
+@dataclass
+class _Walk:
+    root: Path
+    limits: DiscoveryLimits
+    skills: list[DiscoveredSkill] = field(default_factory=list)
+    internal: list[DiscoveredSkill] = field(default_factory=list)
+    conflicts: list[tuple[DiscoveredSkill, ...]] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    entries: int = 0
+    _by_key: dict[str, DiscoveredSkill] = field(default_factory=dict)
+    _seen_dirs: set[str] = field(default_factory=set)
+    _manifests: tuple[str, ...] = ()
+
+    def run(self) -> SkillDiscovery:
+        if not _is_real_dir(self.root):
+            return SkillDiscovery(skills=())
+        if _is_regular_file(self.root / SKILL_MD) and self._add(
+            self.root, ".", "root", lenient=True
+        ):
+            return self._result()
+        deep = (*SKILLS_CONTAINERS, *AGENT_SKILL_CONTAINERS, *self._skills_sh_paths())
+        self._manifests = tuple(
+            container for container in self._manifest_containers() if container not in deep
+        )
+        self._walk_container(".", depth_limit=1)
+        for container in deep:
+            self._walk_container(container, depth_limit=CONTAINER_DEPTH)
+        for container in self._manifests:
+            self._walk_container(container, depth_limit=1)
+        if not self.skills and not self.internal and not self.conflicts:
+            self._walk_fallback()
+        return self._result()
+
+    def _result(self) -> SkillDiscovery:
+        conflicted = {id(skill) for group in self.conflicts for skill in group}
+        return SkillDiscovery(
+            skills=tuple(skill for skill in self.skills if id(skill) not in conflicted),
+            internal=tuple(self.internal),
+            conflicts=tuple(self.conflicts),
+            warnings=tuple(self.warnings),
+        )
+
+    def _relative(self, path: Path) -> str:
+        relative = path.relative_to(self.root).as_posix()
+        return relative or "."
+
+    def _children(self, directory: Path) -> Iterator[Path]:
+        try:
+            with os.scandir(directory) as scan:
+                names = sorted(entry.name for entry in scan if entry.is_dir(follow_symlinks=False))
+        except OSError:
+            return
+        for name in names:
+            self.entries += 1
+            if self.entries > self.limits.max_entries:
+                raise SkillDiscoveryError(
+                    f"Skill discovery visited more than {self.limits.max_entries} folders. "
+                    "Name the folder that holds the skills: apm install owner/repo/<path>."
+                )
+            yield directory / name
+
+    def _walk_container(self, container: str, *, depth_limit: int) -> None:
+        parts = _safe_parts(container)
+        if parts is None:
+            return
+        base = self.root.joinpath(*parts)
+        if not all(_is_real_dir(self.root.joinpath(*parts[:i])) for i in range(1, len(parts) + 1)):
+            return
+        self._descend(base, container, depth=1, depth_limit=depth_limit)
+
+    def _descend(self, directory: Path, container: str, *, depth: int, depth_limit: int) -> None:
+        for child in self._children(directory):
+            if child.name in SKIP_DIRS:
+                continue
+            if _is_regular_file(child / SKILL_MD):
+                lenient = container == "skills" and depth == 1
+                tier: Tier = "manifest" if container in self._manifests else "container"
+                self._add(child, container, tier, lenient=lenient)
+                continue
+            if depth < depth_limit:
+                self._descend(child, container, depth=depth + 1, depth_limit=depth_limit)
+
+    def _walk_fallback(self) -> None:
+        def visit(directory: Path, depth: int) -> None:
+            for child in self._children(directory):
+                if child.name in SKIP_DIRS:
+                    continue
+                if _is_regular_file(child / SKILL_MD):
+                    self._add(child, "", "fallback", lenient=False)
+                elif depth < FALLBACK_DEPTH:
+                    visit(child, depth + 1)
+
+        visit(self.root, 1)
+
+    def _add(self, folder: Path, container: str, tier: Tier, *, lenient: bool) -> bool:
+        from apm_cli.integration.skill_bundle_routes import promoted_skill_name
+
+        subpath = self._relative(folder)
+        if subpath in self._seen_dirs:
+            return True
+        self._seen_dirs.add(subpath)
+        metadata = self._frontmatter(folder / SKILL_MD, subpath, lenient=lenient)
+        if metadata is None:
+            return False
+        folder_name = folder.name if subpath != "." else self.root.name
+        raw_name = metadata.get("name")
+        skill = DiscoveredSkill(
+            name=promoted_skill_name(folder_name),
+            folder_name=folder_name,
+            frontmatter_name=raw_name if isinstance(raw_name, str) and raw_name else None,
+            subpath=subpath,
+            container=container,
+            tier=tier,
+        )
+        if _is_internal(metadata.get("metadata")):
+            self.internal.append(skill)
+            return True
+        if len(self.skills) >= self.limits.max_skills:
+            raise SkillDiscoveryError(
+                f"Package has more than {self.limits.max_skills} skills. "
+                "Name the folder that holds the skills: apm install owner/repo/<path>."
+            )
+        key = skill.name.lower()
+        first = self._by_key.get(key)
+        if first is None:
+            self._by_key[key] = skill
+            self.skills.append(skill)
+        elif first.container == container:
+            self._record_conflict(first, skill)
+        elif not _same_tree(self.root / first.subpath, folder):
+            self.warnings.append(
+                f"Skill '{skill.name}' at {subpath} differs from the one at {first.subpath}; "
+                f"installing {first.subpath}. Select one with --skill <path>."
+            )
+        return True
+
+    def _record_conflict(self, first: DiscoveredSkill, skill: DiscoveredSkill) -> None:
+        for index, group in enumerate(self.conflicts):
+            if first in group:
+                self.conflicts[index] = (*group, skill)
+                return
+        self.conflicts.append((first, skill))
+
+    def _frontmatter(self, skill_md: Path, subpath: str, *, lenient: bool) -> dict | None:
+        from apm_cli.utils.yaml_io import loads_frontmatter, read_frontmatter_block
+
+        try:
+            if skill_md.lstat().st_size > self.limits.max_frontmatter_bytes and lenient:
+                return {}
+            block = read_frontmatter_block(skill_md)
+            if (
+                len(block.encode("utf-8", errors="surrogateescape"))
+                > self.limits.max_frontmatter_bytes
+            ):
+                raise ValueError("frontmatter is larger than the limit")
+            metadata = loads_frontmatter(block).metadata if block else {}
+        except Exception as exc:  # any unreadable or malformed SKILL.md is skipped by name
+            if lenient:
+                return {}
+            self.warnings.append(f"Skipped {subpath}/SKILL.md: {exc}")
+            return None
+        if lenient:
+            return metadata
+        missing = [
+            key
+            for key in ("name", "description")
+            if not isinstance(metadata.get(key), str) or not metadata[key].strip()
+        ]
+        if missing:
+            self.warnings.append(
+                f"Skipped {subpath}/SKILL.md: missing frontmatter {', '.join(missing)}."
+            )
+            return None
+        return metadata
+
+    def _read_config(self, relative: str) -> object | None:
+        path = self.root.joinpath(*relative.split("/"))
+        parts = relative.split("/")
+        if not all(_is_real_dir(self.root.joinpath(*parts[:i])) for i in range(1, len(parts))):
+            return None
+        info = _lstat(path)
+        if info is None or not stat.S_ISREG(info.st_mode):
+            return None
+        if info.st_size > self.limits.max_config_bytes:
+            self.warnings.append(
+                f"Ignored {relative}: larger than {self.limits.max_config_bytes} bytes."
+            )
+            return None
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, ValueError) as exc:
+            self.warnings.append(f"Ignored {relative}: {exc}")
+            return None
+
+    def _skills_sh_paths(self) -> list[str]:
+        config = self._read_config(SKILLS_SH_CONFIG)
+        if not isinstance(config, dict) or not isinstance(config.get("paths"), list):
+            return []
+        result: list[str] = []
+        for entry in config["paths"]:
+            normalized = _relative_entry(entry)
+            if normalized is not None and normalized not in result:
+                result.append(normalized)
+            if len(result) >= self.limits.max_config_paths:
+                self.warnings.append(
+                    f"{SKILLS_SH_CONFIG} declares more than {self.limits.max_config_paths} paths; the rest are ignored."
+                )
+                break
+        return result
+
+    def _manifest_containers(self) -> list[str]:
+        result: list[str] = []
+
+        def plugin(base: str, manifest: object) -> None:
+            if not isinstance(manifest, dict):
+                return
+            skills = manifest.get("skills")
+            for skill_path in skills if isinstance(skills, list) else ():
+                joined = _relative_entry(skill_path, base=base)
+                if joined is None:
+                    continue
+                parent = str(PurePosixPath(joined).parent)
+                if parent not in result:
+                    result.append(parent)
+            conventional = _join(base, "skills")
+            if conventional not in result:
+                result.append(conventional)
+
+        marketplace = self._read_config(PLUGIN_MANIFESTS[0])
+        if isinstance(marketplace, dict):
+            metadata = marketplace.get("metadata")
+            plugin_root = metadata.get("pluginRoot") if isinstance(metadata, dict) else None
+            root_base = "." if plugin_root is None else _relative_entry(plugin_root)
+            plugins = marketplace.get("plugins")
+            for entry in plugins if root_base is not None and isinstance(plugins, list) else ():
+                if not isinstance(entry, dict):
+                    continue
+                source = entry.get("source")
+                if source is not None and not isinstance(source, str):
+                    self.warnings.append(
+                        f"Ignored remote plugin {entry.get('name', '?')!s} in {PLUGIN_MANIFESTS[0]}: "
+                        "only in-repository plugins are searched."
+                    )
+                    continue
+                base = root_base if source is None else _relative_entry(source, base=root_base)
+                if base is not None:
+                    plugin(base, entry)
+        single = self._read_config(PLUGIN_MANIFESTS[1])
+        if single is not None:
+            plugin(".", single)
+        return result
+
+
+def _join(base: str, relative: str) -> str:
+    return relative if base == "." else f"{base}/{relative}"
+
+
+def _relative_entry(entry: object, *, base: str = ".") -> str | None:
+    """Normalize a ``./``-relative manifest path inside the package, else ``None``."""
+    if not isinstance(entry, str) or not entry.startswith("./") or "\\" in entry or "\x00" in entry:
+        return None
+    parts: list[str] = [] if base == "." else base.split("/")
+    for part in entry[2:].split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not parts:
+                return None
+            parts.pop()
+            continue
+        parts.append(part)
+    return "/".join(parts) if parts else "."
+
+
+def _same_tree(first: Path, second: Path) -> bool:
+    """Whether two skill folders hold the same regular files with the same bytes."""
+
+    def files(base: Path) -> dict[str, Path] | None:
+        found: dict[str, Path] = {}
+        for parent, directories, names in os.walk(base):
+            directories[:] = sorted(d for d in directories if _is_real_dir(Path(parent) / d))
+            for name in names:
+                path = Path(parent) / name
+                if not _is_regular_file(path):
+                    return None
+                found[path.relative_to(base).as_posix()] = path
+        return found
+
+    left, right = files(first), files(second)
+    if left is None or right is None or left.keys() != right.keys():
+        return False
+    return all(left[key].read_bytes() == right[key].read_bytes() for key in left)
