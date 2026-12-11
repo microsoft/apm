@@ -158,7 +158,6 @@ def test_host_qualified_pattern_matches_effective_host_case_insensitively(
 @pytest.mark.parametrize(
     ("options", "require"),
     [
-        ({"host": "ghe.enterprise.test"}, "CONTOSO/WIDGET"),
         ({"host": "contoso.ghe.com"}, "contoso.ghe.com/CONTOSO/WIDGET"),
         (
             {"host": "artifacts.example.test", "source": "registry", "artifactory_prefix": "apm"},
@@ -170,7 +169,10 @@ def test_enterprise_and_registry_policy_subjects_are_host_blind(
     options: dict[str, str], require: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Allow/deny hostless patterns match any host; an exact require entry
-    names the dependency's written host, else the default host (#3993)."""
+    names the dependency's written host, else the default host (#3993).
+
+    A GitHub Enterprise Server host is no longer folded by GITHUB_HOST (#5965);
+    its policy rows live in test_ghes_policy_case.py."""
     monkeypatch.setenv("GITHUB_HOST", "ghe.enterprise.test")
     dependency = DependencyReference(repo_url="Contoso/Widget", **options)
     assert dependency.get_canonical_dependency_string() == "contoso/widget"
@@ -191,13 +193,13 @@ def test_enterprise_and_registry_policy_subjects_are_host_blind(
         "dev.azure.com/DevExpGbb/Factory/_git/Secure-Baseline",
     ],
 )
-def test_non_github_dependency_matching_remains_case_sensitive(dependency: str) -> None:
+def test_non_github_allow_is_exact_and_deny_matches_any_case(dependency: str) -> None:
     ref = DependencyReference.parse(dependency)
     allow = DependencyPolicy(allow=("devexpgbb/**",))
     deny = DependencyPolicy(deny=("devexpgbb/**",))
 
     assert not _check_dependency_allowlist([ref], allow).passed
-    assert _check_dependency_denylist([ref], deny).passed
+    assert not _check_dependency_denylist([ref], deny).passed
 
 
 def test_github_virtual_path_matching_preserves_repository_path_case() -> None:

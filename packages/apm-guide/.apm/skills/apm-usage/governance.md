@@ -499,7 +499,7 @@ Chain limit: 5 levels max. Cycles are detected and rejected.
 Deny is evaluated first. A `null` allow list permits all (except denied); an
 empty `[]` allow list permits nothing.
 
-Identity casing compares GitHub and registry owner/repository prefixes case-insensitively and keeps other identity boundaries case-sensitive. See [Identity casing](https://microsoft.github.io/apm/reference/policy-schema/#identity-casing) for recursive-glob behavior, upgrade risk, and workaround removal.
+Identity casing compares github.com, `*.ghe.com` and registry owner/repository prefixes case-insensitively and keeps other identity boundaries case-sensitive, whatever `GITHUB_HOST` says. On other hosts (GitHub Enterprise Server included) `deny` still matches owner/repository in any case; `allow` and `require` match exactly. See [Identity casing](https://microsoft.github.io/apm/reference/policy-schema/#identity-casing) for recursive-glob behavior, upgrade risk, and workaround removal.
 
 ## Baseline checks (always run with --ci)
 

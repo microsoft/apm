@@ -1973,7 +1973,15 @@ Local-path and marketplace dependencies, plus dependencies on every
 host not documented as case-insensitive under
 [Section 11.2](#112-how-to-claim-conformance), remain case-sensitive.
 The Governance implementation MUST NOT substitute a different case
-rule from the one disclosed for that host or registry source.
+rule from the one disclosed for that host or registry source, with one
+exception: for `dependencies.deny` only, it MAY compare the
+repository-coordinate segments of a git dependency on a case-sensitive
+host case-insensitively (local and marketplace dependencies keep the
+disclosed rule), so that a respelled dependency cannot avoid a deny.
+It MUST NOT widen `dependencies.allow` or `dependencies.require` this
+way; those keep the disclosed rule. An implementation that widens deny
+MUST disclose it under
+[Section 11.2 item 6](#conformance-statement-case-rule).
 
 (c) The dependency subject determines a repository-coordinate segment
 count N, before any virtual in-repository path. The same N bounds both
@@ -5174,7 +5182,9 @@ conformance statement identifying:
    case-insensitive under [req-rs-016](#req-rs-016) and
    [req-pl-018](#req-pl-018); the conformance statement records that
    fixed rule rather than choosing it. The declared host rule MUST
-   agree across repository identity and policy matching. In v0.1 this
+   agree across repository identity and policy matching, except for a
+   deny-only widening under [req-pl-018](#req-pl-018) clause (b), which
+   this section MUST then state. In v0.1 this
    information is a named prose section; a machine-readable carrier is
    reserved in [Section 12.6](#126-machine-readable-conformance-manifest-reserved-for-v02).
 
