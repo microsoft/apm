@@ -115,6 +115,50 @@ def test_no_valid_skill_fails_and_writes_nothing(lifecycle_world: World) -> None
     assert not (world.project / "apm.lock.yaml").exists()
     assert not (world.project / _SKILLS).exists()
     assert _snapshot(world) == before
+    output = " ".join((result.stdout + result.stderr).split())
+    assert ".claude/skills/broken/SKILL.md (missing frontmatter description)" in output
+    assert "No valid skills found in ../npx-layout." in output
+    assert "Add name and description frontmatter to each skipped SKILL.md" in output
+
+
+def test_an_apm_folder_without_a_manifest_says_so(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    package = _package(world)
+    _skill(package, ".apm/skills/d-skill")
+    _skill(package, ".claude/skills/review")
+    before = _snapshot(world)
+
+    result = driver.run(world, ("install", "../npx-layout"))
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
+    assert "../npx-layout has an .apm/ entry and no apm.yml" in output
+    assert "isn't searched npx-style" in output
+    assert _snapshot(world) == before
+
+    match = re.search(r"Run 'apm (install [^']+<path-to-skill-folder>)'", output)
+    assert match, output
+    hint = shlex.split(match.group(1).replace("<path-to-skill-folder>", ".claude/skills/review"))
+    second = driver.run(world, tuple(hint))
+    assert second.returncode == 0, (second.stdout, second.stderr)
+    assert _deployed(world) == ["review"]
+
+
+def test_two_folders_sharing_a_frontmatter_name_warn_once_and_both_install(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    package = _package(world)
+    for folder in ("skills/folder-a", "skills/folder-b"):
+        _skill(package, folder, frontmatter="---\nname: alpha\ndescription: a.\n---\na\n")
+
+    result = driver.run(world, ("install", "../npx-layout"))
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    lines = [line for line in output.splitlines() if "share the frontmatter" in line]
+    assert len(lines) == 1, output
+    assert "skills/folder-a" in lines[0] and "skills/folder-b" in lines[0]
+    assert "'alpha'" in lines[0]
+    assert _deployed(world) == ["folder-a", "folder-b"]
 
 
 def _conflicted(package) -> None:
@@ -306,3 +350,26 @@ def test_the_printed_shadow_hint_installs_the_differing_copy(lifecycle_world: Wo
     assert second.returncode == 0, (second.stdout, second.stderr)
     deployed = (world.project / _SKILLS / "review" / "SKILL.md").read_text(encoding="ascii")
     assert deployed.endswith("second\n")
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [".", "skills/folder-a"],
+    ids=["root-skill-md", "skills-folder"],
+)
+def test_a_skill_deploys_under_its_source_folder_not_its_frontmatter_name(
+    lifecycle_world: World, relative: str
+) -> None:
+    world = lifecycle_world
+    package = _package(world)
+    folder = package / relative
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "SKILL.md").write_text(
+        "---\nname: alpha\ndescription: a.\n---\na\n", encoding="ascii"
+    )
+
+    result = driver.run(world, ("install", "../npx-layout"))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    expected = "npx-layout" if relative == "." else "folder-a"
+    assert _deployed(world) == [expected]
+    assert not (world.project / _SKILLS / "alpha").exists()

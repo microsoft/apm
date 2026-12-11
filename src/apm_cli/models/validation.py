@@ -426,12 +426,15 @@ def validate_apm_package(
                     "or add skills/<name>/SKILL.md for a skill bundle."
                 )
         else:
+            from apm_cli.integration.skill_discovery import no_skills_reason
+
+            reason = no_skills_reason(package_path, package_path.name)
             result.add_error(
                 f"Not a valid APM package: no apm.yml, SKILL.md, hooks, or "
                 f"plugin structure found in {package_path.name}. "
                 "Ensure the package has SKILL.md (skill bundle), "
                 "apm.yml + .apm/ (APM package), or plugin.json (Claude plugin) "
-                "at its root."
+                "at its root." + (f" {reason}" if reason else "")
             )
         return result
 

@@ -40,7 +40,12 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
-from apm_cli.core.remediation import SKILL_DISCOVERY_LIMIT, SKILL_NAME_CONFLICT
+from apm_cli.core.remediation import (
+    APM_MANIFEST_MISSING,
+    SKILL_DISCOVERY_LIMIT,
+    SKILL_FRONTMATTER_MISSING,
+    SKILL_NAME_CONFLICT,
+)
 
 SKILL_MD = "SKILL.md"
 
@@ -197,6 +202,7 @@ class SkillDiscovery:
     conflicts: tuple[tuple[DiscoveredSkill, ...], ...] = ()
     warnings: tuple[str, ...] = ()
     shadowed: tuple[ShadowedSkill, ...] = ()
+    skipped: tuple[tuple[str, str], ...] = ()
 
     @property
     def is_root_skill(self) -> bool:
@@ -286,6 +292,25 @@ class SkillDiscovery:
             messages.append(
                 f"Skill '{group[0].name}' appears more than once in {group[0].container}: "
                 f"{paths}. None of them is installed. {hint}"
+            )
+        return messages
+
+    def shared_name_messages(self, install_spec: str | None = None) -> list[str]:
+        """One line per frontmatter ``name`` two installed skills share: both install by folder."""
+        grouped: dict[str, list[DiscoveredSkill]] = {}
+        for skill in self.skills:
+            if skill.frontmatter_name:
+                grouped.setdefault(skill.frontmatter_name.lower(), []).append(skill)
+        messages = []
+        for skills in grouped.values():
+            if len(skills) < 2:
+                continue
+            hint = SKILL_NAME_CONFLICT.bind(
+                package=install_spec or "<package>", path=skills[0].subpath
+            ).sentence()
+            messages.append(
+                f"Skills at {', '.join(skill.subpath for skill in skills)} share the frontmatter "
+                f"name '{skills[0].frontmatter_name}'; each installs under its folder name. {hint}"
             )
         return messages
 
@@ -585,6 +610,7 @@ def report_skill_discovery(
         *found.warnings,
         *found.conflict_messages(install_spec, tokens),
         *found.shadow_messages(install_spec, tokens),
+        *(found.shared_name_messages(install_spec) if tokens is None else ()),
     ):
         diagnostics.warn(message, package=package)
     refusal = _selection_refusal(found, tokens, install_spec)
@@ -613,6 +639,41 @@ def _selection_refusal(
         hint = SKILL_NAME_CONFLICT.bind(package=spec, path=found.internal[0].subpath).sentence()
         return f"No skill installed: every skill this package provides is internal. {hint}"
     return None
+
+
+def no_skills_reason(root: Path, package: str) -> str | None:
+    """Why a package without apm.yml yields no skill, naming what was skipped; else ``None``.
+
+    A package :func:`walks_package` refuses keeps APM's layout, so the
+    message says so and names the path install. Otherwise each SKILL.md the walk skipped is named with its
+    reason (the first ten, then a count), followed by the remedy.
+    """
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    base = Path(root)
+    label = printable_ascii_text(package)
+    if manifest_file(base).exists() or (base / SKILL_MD).exists():
+        return None
+    if not walks_package(base):
+        return (
+            f"{label} has an .apm/ entry and no apm.yml, so it keeps APM's layout "
+            "(skills/<name>/ and .apm/skills/) and isn't searched npx-style. "
+            + APM_MANIFEST_MISSING.bind(package=label).sentence()
+        )
+    found = discover_skills(base)
+    if found.skills or found.conflicts or found.internal or not found.skipped:
+        return None
+    named = [
+        f"{printable_ascii_text(subpath)}/SKILL.md ({printable_ascii_text(reason)})"
+        for subpath, reason in found.skipped[:10]
+    ]
+    if len(found.skipped) > 10:
+        named.append(f"and {len(found.skipped) - 10} more")
+    return (
+        f"Skipped {', '.join(named)}. No valid skills found in {label}. "
+        + SKILL_FRONTMATTER_MISSING.bind(package=label).sentence()
+    )
 
 
 def _is_legacy_child(subpath: str) -> bool:
@@ -663,6 +724,7 @@ class _Walk:
     internal: list[DiscoveredSkill] = field(default_factory=list)
     conflicts: list[tuple[DiscoveredSkill, ...]] = field(default_factory=list)
     shadowed: list[ShadowedSkill] = field(default_factory=list)
+    skipped: list[tuple[str, str]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     entries: int = 0
     _by_key: dict[str, DiscoveredSkill] = field(default_factory=dict)
@@ -696,6 +758,7 @@ class _Walk:
             internal=tuple(self.internal),
             conflicts=tuple(self.conflicts),
             shadowed=tuple(self.shadowed),
+            skipped=tuple(self.skipped),
             warnings=tuple(self.warnings),
         )
 
@@ -819,10 +882,10 @@ class _Walk:
             block = read_frontmatter_prefix(skill_md, self.limits.max_frontmatter_bytes)
             metadata = loads_frontmatter(block).metadata if block else {}
         except Exception as exc:  # any unreadable or malformed SKILL.md is skipped by name
-            self.warnings.append(f"Skipped {subpath}/SKILL.md: {exc}")
+            self._skip(subpath, str(exc))
             return None
         if not isinstance(metadata, dict):
-            self.warnings.append(f"Skipped {subpath}/SKILL.md: frontmatter is not a mapping.")
+            self._skip(subpath, "frontmatter is not a mapping")
             return None
         if lenient:
             return metadata
@@ -832,11 +895,13 @@ class _Walk:
             if not isinstance(metadata.get(key), str) or not metadata[key].strip()
         ]
         if missing:
-            self.warnings.append(
-                f"Skipped {subpath}/SKILL.md: missing frontmatter {', '.join(missing)}."
-            )
+            self._skip(subpath, f"missing frontmatter {', '.join(missing)}")
             return None
         return metadata
+
+    def _skip(self, subpath: str, reason: str) -> None:
+        self.skipped.append((subpath, reason))
+        self.warnings.append(f"Skipped {subpath}/SKILL.md: {reason}.")
 
     def _read_config(self, relative: str) -> object | None:
         path = self.root.joinpath(*relative.split("/"))

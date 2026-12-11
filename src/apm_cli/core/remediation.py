@@ -445,6 +445,17 @@ SKILL_NAME_CONFLICT = _entry(
     "apm install {package} --skill {path}",
     "install that one skill",
 )
+SKILL_FRONTMATTER_MISSING = _entry(
+    "skill-frontmatter-missing",
+    "apm install {package}",
+    "install the fixed skills",
+    before="add name and description frontmatter to each skipped SKILL.md",
+)
+APM_MANIFEST_MISSING = _entry(
+    "apm-manifest-missing",
+    "apm install {package}/<path-to-skill-folder>",
+    "install a skill from another folder",
+)
 SKILL_DISCOVERY_LIMIT = _entry(
     "skill-discovery-limit",
     "apm install <package>/<path>",
