@@ -53,11 +53,11 @@ def _coords(dep: DependencyReference) -> tuple:
         ),
         (
             "https://dev.azure.com/org/proj/_git/repo?path=/skills/x&version=GBmain",
-            ("dev.azure.com", "org/proj/repo", "main", "skills/x", True),
+            ("dev.azure.com", "org/proj/repo", "refs/heads/main", "skills/x", True),
         ),
         (
             "https://dev.azure.com/org/proj/_git/repo?version=GTv1.0",
-            ("dev.azure.com", "org/proj/repo", "v1.0", None, False),
+            ("dev.azure.com", "org/proj/repo", "refs/tags/v1.0", None, False),
         ),
         (
             f"https://dev.azure.com/org/proj/_git/repo?path=/skills/x&version=GC{SHA}",
@@ -101,6 +101,8 @@ def test_tree_url_with_unresolved_ref_boundary_is_refused_by_parse(url: str) -> 
         ("https://dev.azure.com/o/p/_git/r/skills/x?path=/skills/y", "path is given twice"),
         ("https://dev.azure.com/o/p/_git/r?path=/../etc", "traversal"),
         ("https://github.com/o/r/tree/main/%2E%2E/etc", "traversal"),
+        ("https://github.com/o/r/tree/main/skills/x?tab=readme", "takes no query parameters"),
+        ("https://github.com/o/r/tree/main?x=1", "takes no query parameters"),
         ("https://dev.azure.com/o/p/_git/r?version=GBmain#v2", "ref is given twice"),
         ("github:owner/repo", "'github:' source prefix is not supported. Use 'owner/repo'"),
         ("gitlab:group/repo", "'gitlab:' source prefix is not supported. Use 'gitlab.com/"),
@@ -140,38 +142,52 @@ def test_split_accepts_a_full_sha_and_refuses_an_unknown_ref() -> None:
     split = split_tree_tail(by_sha, {"main"})
     assert (split.ref, split.subpath) == (SHA, "skills/y")
 
+    for short_sha in ("aaaaaaa", "a" * 12, "a" * 39):
+        short = parse_web_source_url(f"https://github.com/o/r/tree/{short_sha}/skills/y")
+        assert short is not None
+        with pytest.raises(ValueError, match="No branch or tag on the remote matches"):
+            split_tree_tail(short, {"main"})
+
     unknown = parse_web_source_url("https://github.com/o/r/tree/nope/skills/y")
     assert unknown is not None
     with pytest.raises(ValueError, match="No branch or tag on the remote matches"):
         split_tree_tail(unknown, {"main", "nope/other"})
 
 
+LISTING = "apm_cli.deps.github_downloader.GitHubPackageDownloader.memoized_remote_refs"
+POLICY = "apm_cli.policy.install_preflight.identity_policy_refuses"
+
+
 def _ref(name: str) -> RemoteRef:
     return RemoteRef(name=name, ref_type=GitReferenceType.BRANCH, commit_sha=SHA)
 
 
-def test_install_resolves_the_split_with_one_listing_on_the_url_host(monkeypatch) -> None:
-    monkeypatch.setattr(
-        "apm_cli.policy.install_preflight.identity_policy_refuses", lambda _dep: False
-    )
-    listed: list[DependencyReference] = []
+def _recording_listing(monkeypatch, names: tuple[str, ...] = ("main",)) -> list:
+    listed: list = []
 
-    def list_remote_refs(repo_ref: DependencyReference) -> list[RemoteRef]:
-        listed.append(repo_ref)
-        return [_ref("main"), _ref("release/2")]
+    def listing(_self, repo_ref):
+        listed.append((repo_ref.host, repo_ref.repo_url, repo_ref.reference))
+        return [_ref(name) for name in names]
 
-    source = parse_web_source_url("https://gitlab.example.com/g/sub/r/-/tree/release/2/skills/x")
+    monkeypatch.setattr(LISTING, listing)
+    return listed
+
+
+def _split(url: str, **kwargs) -> WebSourceUrl:
+    source = parse_web_source_url(url)
     assert source is not None
-    split = package_resolution.resolve_tree_url_split(
-        source,
-        dependency_reference_cls=DependencyReference,
-        auth_resolver=None,
-        list_remote_refs=list_remote_refs,
+    return package_resolution.resolve_tree_url_split(
+        source, dependency_reference_cls=DependencyReference, auth_resolver=None, **kwargs
     )
 
-    assert [(dep.host, dep.repo_url, dep.reference) for dep in listed] == [
-        ("gitlab.example.com", "g/sub/r", None)
-    ]
+
+def test_install_resolves_the_split_with_one_listing_on_the_url_host(monkeypatch) -> None:
+    monkeypatch.setattr(POLICY, lambda _dep: False)
+    listed = _recording_listing(monkeypatch, ("main", "release/2"))
+
+    split = _split("https://gitlab.example.com/g/sub/r/-/tree/release/2/skills/x")
+
+    assert listed == [("gitlab.example.com", "g/sub/r", None)]
     assert _coords(DependencyReference.from_web_source(split)) == (
         "gitlab.example.com",
         "g/sub/r",
@@ -182,40 +198,72 @@ def test_install_resolves_the_split_with_one_listing_on_the_url_host(monkeypatch
 
 
 def test_policy_denied_tree_url_is_never_listed(monkeypatch) -> None:
-    monkeypatch.setattr(
-        "apm_cli.policy.install_preflight.identity_policy_refuses", lambda _dep: True
-    )
+    monkeypatch.setattr(POLICY, lambda _dep: True)
+    listed = _recording_listing(monkeypatch)
 
-    def list_remote_refs(_repo_ref):
-        raise AssertionError("a denied source must not be contacted")
+    split = _split("https://github.com/o/r/tree/main/skills/x")
 
-    source = parse_web_source_url("https://github.com/o/r/tree/main/skills/x")
-    assert source is not None
-    split = package_resolution.resolve_tree_url_split(
-        source,
-        dependency_reference_cls=DependencyReference,
-        auth_resolver=None,
-        list_remote_refs=list_remote_refs,
-    )
+    assert listed == []
     assert (split.ref, split.subpath) == ("main", "skills/x")
 
 
-def test_cli_tree_url_is_persisted_as_a_structured_entry(monkeypatch) -> None:
-    def fake_split(source: WebSourceUrl, **_kwargs) -> WebSourceUrl:
-        return split_tree_tail(source, {"main"})
+def test_insecure_tree_url_is_refused_before_any_listing(monkeypatch) -> None:
+    monkeypatch.setattr(POLICY, lambda _dep: False)
+    listed = _recording_listing(monkeypatch)
 
-    monkeypatch.setattr(package_resolution, "resolve_tree_url_split", fake_split)
-    dep, structured = package_resolution.resolve_parsed_dependency_reference(
-        "https://gitlab.com/g/sub/r/-/tree/main/skills/x",
+    with pytest.raises(ValueError, match="HTTP dependency"):
+        _split("http://gitlab.example.com/g/r/-/tree/main/skills/x")
+    assert listed == []
+
+    split = _split("http://gitlab.example.com/g/r/-/tree/main/skills/x", allow_insecure=True)
+    assert listed == [("gitlab.example.com", "g/r", None)]
+    assert (split.ref, split.subpath) == ("main", "skills/x")
+
+
+def test_registry_only_mode_refuses_the_split_without_listing(monkeypatch) -> None:
+    monkeypatch.setattr(POLICY, lambda _dep: False)
+    monkeypatch.setenv("PROXY_REGISTRY_ONLY", "1")
+    listed = _recording_listing(monkeypatch)
+
+    with pytest.raises(ValueError, match="registry-only mode"):
+        _split("https://github.com/o/r/tree/main/skills/x")
+    assert listed == []
+
+
+def _resolve_cli(url: str):
+    return package_resolution.resolve_parsed_dependency_reference(
+        url,
         None,
         dependency_reference_cls=DependencyReference,
         try_resolve_gitlab_direct_shorthand=lambda *_a, **_k: None,
         auth_resolver=None,
         verbose=False,
     )
+
+
+def test_cli_tree_url_is_persisted_as_a_structured_entry(monkeypatch) -> None:
+    monkeypatch.setattr(POLICY, lambda _dep: False)
+    _recording_listing(monkeypatch)
+
+    dep, structured = _resolve_cli("https://gitlab.com/g/sub/r/-/tree/main/skills/x")
     assert structured is True
     assert _coords(dep) == ("gitlab.com", "g/sub/r", "main", "skills/x", True)
+    dep.skill_subset = ["beta", "alpha"]
     entry = package_resolution.dependency_reference_to_yaml_entry(dep)
-    assert (entry["path"], entry["ref"]) == ("skills/x", "main")
+    assert (entry["path"], entry["ref"], entry["skills"]) == ("skills/x", "main", ["alpha", "beta"])
     reparsed = DependencyReference.parse_from_dict(entry)
     assert _coords(reparsed) == _coords(dep)
+    assert reparsed.skill_subset == ["alpha", "beta"]
+
+
+def test_cli_root_tree_url_keeps_the_repository_boundary() -> None:
+    dep, structured = _resolve_cli("https://gitlab.com/g/sub/collections/r/-/tree/main")
+    assert structured is True
+    entry = package_resolution.dependency_reference_to_yaml_entry(dep)
+    assert _coords(DependencyReference.parse_from_dict(entry)) == (
+        "gitlab.com",
+        "g/sub/collections/r",
+        "main",
+        None,
+        False,
+    )

@@ -226,6 +226,7 @@ def extract_artifactory_prefix(dependency_str, host):
 
 _GITHUB_PROVIDER_KINDS = frozenset({"github", "ghe_cloud", "ghes"})
 _ADO_VERSION_RE = re.compile(r"^(GB|GT|GC)(.+)$")
+_ADO_REF_NAMESPACES = {"GB": "refs/heads/", "GT": "refs/tags/"}
 _FULL_SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
 _ADO_QUERY_KEYS = frozenset({"path", "version", "_a"})
 _GITLAB_TREE_QUERY_KEYS = frozenset({"ref_type"})
@@ -342,9 +343,12 @@ def _ado_source(raw: str, parts: urllib.parse.SplitResult, base: str) -> WebSour
                 raw,
                 "Azure Repos 'version' must be GB<branch>, GT<tag> or GC<full commit SHA>.",
             )
-        ref = match.group(2)
-        if match.group(1) == "GC" and not _FULL_SHA_RE.match(ref):
+        kind, ref = match.group(1), match.group(2)
+        if kind == "GC" and not _FULL_SHA_RE.match(ref):
             raise _refuse(raw, "Azure Repos 'version=GC...' must carry a full commit SHA.")
+        # Keep the namespace: a branch and a tag may share a name.
+        if kind != "GC":
+            ref = f"{_ADO_REF_NAMESPACES[kind]}{ref}"
     if ref is not None and parts.fragment:
         raise _refuse(raw, "the ref is given twice (in 'version=' and after '#').")
     subpath = None
@@ -387,6 +391,10 @@ def parse_web_source_url(raw: str, *, host_type: str | None = None) -> WebSource
             return None
         return _ado_source(stripped, parts, base)
 
+    has_gitlab_marker = "-" in segments
+    has_github_marker = len(segments) >= 3 and segments[2] in ("tree", "blob")
+    if not (has_gitlab_marker or has_github_marker):
+        return None
     from ...core.host_providers import classify_host_provider
 
     kind = classify_host_provider(parts.hostname, host_type=host_type).kind

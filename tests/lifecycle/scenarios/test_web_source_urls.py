@@ -24,6 +24,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 import yaml
@@ -40,6 +41,8 @@ pytestmark = [
 
 GITHUB = "https://github.com/acme/skills-repo"
 GITLAB = "https://gitlab.com/acme/sub/skills-repo"
+INSECURE = "http://gitlab.example.test/acme/sub/skills-repo"
+SECRETS = ("SECRET-GITHUB-PAT", "SECRET-GITLAB-PAT", "SECRET-ADO-PAT")
 ADO = "https://dev.azure.com/acme/proj/_git/skills-repo"
 ALPHA = ".agents/skills/alpha/SKILL.md"
 BETA = ".agents/skills/beta/SKILL.md"
@@ -80,6 +83,24 @@ class _World:
     def run(self, argv: str):
         return driver.run(self, argv)
 
+    def remote_calls(self) -> list[str]:
+        """git argv that reach a remote, since the last read (local reads excluded)."""
+        return [
+            call
+            for call in self.git_calls()
+            if "://" in call or call.split(" ", 1)[0] in {"ls-remote", "clone", "fetch"}
+        ]
+
+    def git_calls(self) -> list[str]:
+        """Every git argv since the last read (the log is then cleared)."""
+        text = self.git_log.read_text(encoding="ascii") if self.git_log.exists() else ""
+        self.git_log.write_text("", encoding="ascii")
+        return text.splitlines()
+
+    def git_env(self) -> str:
+        path = Path(f"{self.git_log}.env")
+        return path.read_text(encoding="ascii") if path.exists() else ""
+
     def listings(self) -> int:
         """``git ls-remote`` calls since the last read (the log is then cleared)."""
         lines = (
@@ -112,13 +133,17 @@ def _world(tmp_path: Path) -> _World:
         _skill("alpha", "release"), encoding="ascii"
     )
     _git("commit", "-qam", "release", cwd=work)
+    # A branch and a tag share the name "stable": the branch has the release
+    # content, the tag the main content.
+    _git("branch", "stable", cwd=work)
     _git("checkout", "-q", "main", cwd=work)
+    _git("tag", "stable", cwd=work)
     origin = tmp_path / "skills-repo.git"
     _git("clone", "-q", "--bare", str(work), str(origin))
 
     config = [
         (f"url.{origin.as_uri()}.insteadOf", value)
-        for remote in (GITHUB, GITLAB, ADO)
+        for remote in (GITHUB, GITLAB, ADO, INSECURE)
         for value in (f"{remote}.git", remote)
     ]
     home = tmp_path / "home"
@@ -140,6 +165,10 @@ def _world(tmp_path: Path) -> _World:
             "HTTPS_PROXY": "http://127.0.0.1:9",
             "HTTP_PROXY": "http://127.0.0.1:9",
             "GIT_CONFIG_COUNT": str(len(config)),
+            # Credentials a listing must never present to the wrong host or over HTTP.
+            "GITHUB_APM_PAT": SECRETS[0],
+            "GITLAB_APM_PAT": SECRETS[1],
+            "ADO_APM_PAT": SECRETS[2],
         }
     )
     for index, (key, value) in enumerate(config):
@@ -153,7 +182,9 @@ def _world(tmp_path: Path) -> _World:
     shim.mkdir()
     git_log = tmp_path / "git.log"
     (shim / "git").write_text(
-        f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{git_log}"\nexec "{real_git}" "$@"\n',
+        f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{git_log}"\n'
+        f'env | grep -E "^GIT_(CONFIG_VALUE_|ASKPASS|HTTP_)" >> "{git_log}.env"\n'
+        f'exec "{real_git}" "$@"\n',
         encoding="ascii",
     )
     (shim / "git").chmod(0o755)
@@ -187,6 +218,13 @@ def _install(world: _World, source: str):
         ("SRC-2", f"{GITHUB}/tree/main/skills/alpha", "main"),
         ("SRC-3/MIS-1", f"{GITLAB}/-/tree/main/skills/alpha", "main"),
         ("SRC-4/MIS-2", f"'{ADO}?path=/skills/alpha&version=GBrelease/2'", "release"),
+        ("SRC-4-tag", f"'{ADO}?path=/skills/alpha&version=GTv1.0'", "main"),
+        (
+            "SRC-4-branch-named-like-a-tag",
+            f"'{ADO}?path=/skills/alpha&version=GBstable'",
+            "release",
+        ),
+        ("SRC-4-tag-named-like-a-branch", f"'{ADO}?path=/skills/alpha&version=GTstable'", "main"),
         ("SRC-7-branch-with-slash", f"{GITHUB}/tree/release/2/skills/alpha", "release"),
         ("SRC-7-tag", f"{GITHUB}/tree/v1.0/skills/alpha", "main"),
         ("SRC-7-sha", f"{GITHUB}/tree/{{sha}}/skills/alpha", "main"),
@@ -197,20 +235,20 @@ def test_web_url_installs_the_named_folder_at_the_named_ref(
     tmp_path: Path, cell: str, source: str, alpha: str
 ) -> None:
     world = _world(tmp_path)
-    _install(world, source.replace("{sha}", world.main_sha))
+    result = _install(world, source.replace("{sha}", world.main_sha))
 
-    assert world.deployed(ALPHA) == _skill("alpha", alpha), cell
+    assert result.returncode == 0, cell
+    assert (world.project / ALPHA).read_text(encoding="ascii") == _skill("alpha", alpha), cell
     # M-TREE: the folder in the URL is the install root, not the repository.
-    assert world.deployed(BETA) is None, cell
+    assert not (world.project / BETA).exists(), cell
 
 
 def test_shorthand_installs_the_whole_repository(tmp_path: Path) -> None:
     world = _world(tmp_path)
-    _install(world, "acme/skills-repo")
-    assert (world.deployed(ALPHA), world.deployed(BETA)) == (
-        _skill("alpha", "main"),
-        _skill("beta", "main"),
-    )
+    result = _install(world, "acme/skills-repo")
+    assert result.returncode == 0
+    assert (world.project / ALPHA).read_text(encoding="ascii") == _skill("alpha", "main")
+    assert (world.project / BETA).read_text(encoding="ascii") == _skill("beta", "main")
 
 
 @pytest.mark.parametrize(
@@ -220,6 +258,11 @@ def test_shorthand_installs_the_whole_repository(tmp_path: Path) -> None:
         ("MIS-unknown-ref", f"{GITHUB}/tree/nope/skills/alpha", "No branch or tag on the remote"),
         ("MIS-ado-version", f"'{ADO}?path=/skills/alpha&version=main'", "GB<branch>, GT<tag>"),
         ("MIS-blob", f"{GITHUB}/blob/main/skills/alpha/SKILL.md", "points at one file"),
+        (
+            "MIS-ado-wrong-namespace",
+            f"'{ADO}?path=/skills/alpha&version=GBv1.0'",
+            "failed validation",
+        ),
     ],
 )
 def test_unreadable_source_is_refused_with_zero_writes(
@@ -287,3 +330,99 @@ def test_url_credentials_are_never_echoed(tmp_path: Path, source: str) -> None:
     assert result.returncode != 0
     assert "SECRET-TOKEN" not in result.stdout, result.stdout
     assert "SECRET-TOKEN" not in result.stderr, result.stderr
+
+
+def _assert_refused_without_contact(world: _World, argv: str, message: str) -> None:
+    world.git_calls()
+    before = world.snapshot()
+    result = world.run(argv)
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode != 0, output
+    assert message in output, output
+    assert world.remote_calls() == [], "a refused source was contacted"
+    assert changed_paths(before, world.snapshot()) == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("cell", "argv", "env", "message"),
+    [
+        (
+            "Z2a-http-without-allow-insecure",
+            f"apm install {INSECURE}/-/tree/main/skills/alpha",
+            {},
+            "HTTP dependency",
+        ),
+        (
+            "Z2c-ghes-host-not-admitted",
+            "apm install https://ghes.example.test/acme/skills-repo/tree/main/skills/alpha",
+            {"GITHUB_HOST": "github.com"},
+            "subpath cannot be embedded",
+        ),
+        (
+            "Z2d-registry-only",
+            f"apm install {GITHUB}/tree/main/skills/alpha",
+            {"PROXY_REGISTRY_ONLY": "1", "PROXY_REGISTRY_URL": "https://127.0.0.1:9/registry"},
+            "",
+        ),
+        (
+            "traversal",
+            f"apm install {GITHUB}/tree/main/%2E%2E/skills/alpha",
+            {},
+            "traversal",
+        ),
+    ],
+)
+def test_pre_network_refusal_runs_before_the_split_listing(
+    tmp_path: Path, cell: str, argv: str, env: dict[str, str], message: str
+) -> None:
+    """AUD Z1/Z2: a refused tree URL runs no git command at all."""
+    world = _world(tmp_path)
+    world.env.update(env)
+    _assert_refused_without_contact(world, argv, message)
+
+
+def test_allow_insecure_lists_only_the_url_host_and_presents_no_token(tmp_path: Path) -> None:
+    """AUD Z3: the split listing over HTTP goes to the URL's host with no APM token."""
+    world = _world(tmp_path)
+    world.git_calls()
+    result = world.run(f"apm install --allow-insecure {INSECURE}/-/tree/main/skills/alpha")
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = world.git_calls()
+    remotes = [call for call in calls if " ls-remote " in f" {call} "]
+    assert remotes, calls
+    urls = {token for call in remotes for token in call.split() if "://" in token}
+    assert {(urlparse(u).scheme, urlparse(u).hostname) for u in urls} == {
+        ("http", "gitlab.example.test")
+    }, remotes
+    recorded = "\n".join(calls) + world.git_env()
+    assert not [secret for secret in SECRETS if secret in recorded]
+    assert world.deployed(ALPHA) == _skill("alpha", "main")
+    assert world.deployed(BETA) is None
+
+
+def test_root_tree_url_keeps_its_repository_and_replays_frozen(tmp_path: Path) -> None:
+    world = _world(tmp_path)
+    _install(world, f"{GITLAB}/-/tree/main")
+    data = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    assert data["dependencies"]["apm"] == [{"git": GITLAB, "ref": "main"}]
+    for relative in (".agents", "apm_modules"):
+        shutil.rmtree(world.project / relative)
+    frozen = world.run("apm install --frozen")
+    assert frozen.returncode == 0, frozen.stdout + frozen.stderr
+    assert (world.deployed(ALPHA), world.deployed(BETA)) == (
+        _skill("alpha", "main"),
+        _skill("beta", "main"),
+    )
+
+
+def test_skill_selection_on_a_folder_url_survives_a_fresh_install(tmp_path: Path) -> None:
+    world = _world(tmp_path)
+    _install(world, f"{GITHUB}/tree/main --skill alpha")
+    data = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    assert data["dependencies"]["apm"] == [{"git": GITHUB, "ref": "main", "skills": ["alpha"]}]
+    for relative in (".agents", "apm_modules", "apm.lock.yaml"):
+        target = world.project / relative
+        shutil.rmtree(target) if target.is_dir() else target.unlink()
+    fresh = world.run("apm install")
+    assert fresh.returncode == 0, fresh.stdout + fresh.stderr
+    assert (world.deployed(ALPHA), world.deployed(BETA)) == (_skill("alpha", "main"), None)

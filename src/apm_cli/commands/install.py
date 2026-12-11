@@ -355,6 +355,7 @@ def _resolve_package_references(
                 auth_resolver=auth_resolver,
                 verbose=bool(logger and logger.verbose),
                 logger=logger,
+                allow_insecure=allow_insecure,
             )
             canonical = dep_ref.to_canonical()
             identity = dep_ref.get_identity()

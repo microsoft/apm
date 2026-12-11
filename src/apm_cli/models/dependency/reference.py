@@ -1883,6 +1883,8 @@ class DependencyReference(ProviderCoordinateMixin):
             host = self.host or default_host()
             netloc = f"{host}:{self.port}" if self.port else host
             entry = {"git": f"http://{netloc}/{self.repo_url}"}
+            if self.virtual_path:
+                entry["path"] = self.virtual_path
             if self.reference:
                 entry["ref"] = self.reference
             if self.alias:

@@ -58,6 +58,12 @@ def dependency_reference_to_yaml_entry(dep_ref: Any) -> dict:
         entry["ref"] = dep_ref.reference
     if dep_ref.alias:
         entry["alias"] = dep_ref.alias
+    if getattr(dep_ref, "skill_subset", None):
+        entry["skills"] = sorted(dep_ref.skill_subset)
+    if getattr(dep_ref, "target_subset", None):
+        entry["targets"] = sorted(dep_ref.target_subset)
+    if getattr(dep_ref, "is_insecure", False):
+        entry["allow_insecure"] = bool(getattr(dep_ref, "allow_insecure", False))
     return entry
 
 
@@ -71,6 +77,7 @@ def resolve_parsed_dependency_reference(
     verbose: bool,
     resolve_artifactory_boundary: Callable[..., Any] | None = None,
     logger: Any = None,
+    allow_insecure: bool = False,
 ) -> tuple[Any, bool]:
     """Parse or probe *package* into a ``DependencyReference``.
 
@@ -96,17 +103,17 @@ def resolve_parsed_dependency_reference(
     """
     web_source = parse_web_source_url(package) if marketplace_dep_ref is None else None
     if web_source is not None:
-        # A forge web URL (tree page, Azure Repos query) is persisted as a
-        # structured git + path + ref entry: GitLab subgroup paths cannot
-        # round-trip through the canonical shorthand.
+        # A forge web URL (tree page, Azure Repos query) is always persisted
+        # as a structured git + path + ref entry: a GitLab subgroup boundary
+        # cannot round-trip through the canonical shorthand.
         if web_source.tree_tail:
             web_source = resolve_tree_url_split(
                 web_source,
                 dependency_reference_cls=dependency_reference_cls,
                 auth_resolver=auth_resolver,
+                allow_insecure=allow_insecure,
             )
-        dep_ref = dependency_reference_cls.from_web_source(web_source)
-        return dep_ref, bool(dep_ref.is_virtual and dep_ref.virtual_path)
+        return dependency_reference_cls.from_web_source(web_source), True
     dep_ref = (
         marketplace_dep_ref
         if marketplace_dep_ref is not None
@@ -143,34 +150,65 @@ def resolve_parsed_dependency_reference(
     return dep_ref, False
 
 
+POLICY_DENIED = "policy-denied"
+
+
+def origin_contact_refusal(dep_ref: Any, *, allow_insecure: bool) -> str | None:
+    """Why APM may not contact *dep_ref*'s git origin yet, or ``None``.
+
+    The pre-network refusals of a plain ``apm install <source>``, in its order:
+    plain HTTP without ``--allow-insecure``, a policy-denied identity, and
+    registry-only mode (no direct git egress). A caller that must contact the
+    origin before that path runs (the tree-URL ref split) asks here first.
+    """
+    from apm_cli.deps.egress_route import EgressSurface, is_refused
+    from apm_cli.install.insecure_policy import (
+        _format_insecure_dependency_requirements,
+        _get_insecure_dependency_url,
+    )
+    from apm_cli.policy.install_preflight import identity_policy_refuses
+
+    if dep_ref.is_insecure and not allow_insecure:
+        return _format_insecure_dependency_requirements(_get_insecure_dependency_url(dep_ref))
+    if identity_policy_refuses(dep_ref):
+        return POLICY_DENIED
+    if is_refused(EgressSurface.SOURCE_ENUMERATION):
+        return (
+            "registry-only mode (PROXY_REGISTRY_ONLY) allows no direct git listing to read "
+            "where the ref ends; use the object form 'git:' + 'ref:' + 'path:'"
+        )
+    return None
+
+
 def resolve_tree_url_split(
     source: WebSourceUrl,
     *,
     dependency_reference_cls: Any,
     auth_resolver: Any,
-    list_remote_refs: Callable[[Any], Iterable[Any]] | None = None,
+    allow_insecure: bool = False,
 ) -> WebSourceUrl:
     """Split ``tree/<ref>/<path>`` at the longest ref one remote listing advertises.
 
-    The listing goes to the URL's own host with that host's credentials, through
-    the run's listing memo, so resolving the chosen ref later in the same run
-    lists nothing again. A policy-denied source is never contacted: the
-    first-segment split is returned and the install policy gate refuses it by
-    identity. A failed listing is reported; the split is never guessed.
+    Every pre-network refusal (``origin_contact_refusal``) runs first, so a
+    refused source is never contacted. The listing goes to the URL's own host
+    with that host's credentials, through the run's listing memo, so resolving
+    the chosen ref later in the same run lists nothing again. A policy-denied
+    source keeps the first-segment split unlisted; the install policy gate then
+    refuses it by identity. A failed listing is reported, never guessed.
     """
-    from apm_cli.policy.install_preflight import identity_policy_refuses
+    from apm_cli.deps.github_downloader import GitHubPackageDownloader
 
     tail = source.tree_tail
     repo_ref = dependency_reference_cls.parse(source.repo_url)
-    if identity_policy_refuses(repo_ref):
+    repo_ref.allow_insecure = allow_insecure
+    refusal = origin_contact_refusal(repo_ref, allow_insecure=allow_insecure)
+    if refusal == POLICY_DENIED:
         return source.with_split(tail[0], "/".join(tail[1:]))
-    if list_remote_refs is None:
-        from apm_cli.deps.github_downloader import GitHubPackageDownloader
-
-        downloader = GitHubPackageDownloader(auth_resolver=auth_resolver)
-        list_remote_refs = downloader.memoized_remote_refs
+    if refusal is not None:
+        raise ValueError(refusal)
+    downloader = GitHubPackageDownloader(auth_resolver=auth_resolver)
     try:
-        remote_refs = list_remote_refs(repo_ref)
+        remote_refs = downloader.memoized_remote_refs(repo_ref)
     except Exception as exc:
         raise ValueError(
             f"Could not list the branches and tags of the repository to read where the "
