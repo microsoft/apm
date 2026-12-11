@@ -95,19 +95,32 @@ def resolve_package_path(
     sys.exit(1)
 
 
+class AmbiguousPackageName(Exception):
+    """A short package name matches more than one locked dependency."""
+
+    def __init__(self, package: str, keys: list[str]):
+        self.keys = sorted(keys)
+        super().__init__(
+            f"'{package}' matches more than one dependency: {', '.join(self.keys)}. "
+            f"Use the full name, for example 'apm view {self.keys[0]}'."
+        )
+
+
 def _find_locked_dependency(dependencies, package: str):
-    """Return the locked entry for *package*: its exact key, else a key ending in ``/<package>``.
+    """Return the locked entry for *package*: its exact key, else the key ending in ``/<package>``.
 
     The suffix must start at a path segment, so ``org/repo`` finds
     ``github.com/org/repo`` but ``foo`` never finds ``alpha/foo-utils``.
+    Raises :class:`AmbiguousPackageName` when more than one key ends in
+    ``/<package>``, instead of picking one.
     """
     dep = dependencies.get(package)
     if dep is not None:
         return dep
-    for key, candidate in dependencies.items():
-        if key.endswith(f"/{package}"):
-            return candidate
-    return None
+    matches = [key for key in dependencies if key.endswith(f"/{package}")]
+    if len(matches) > 1:
+        raise AmbiguousPackageName(package, matches)
+    return dependencies[matches[0]] if matches else None
 
 
 def _lookup_lockfile_ref(package: str, project_root: Path) -> tuple[str, str, str]:
@@ -124,7 +137,7 @@ def _lookup_lockfile_ref(package: str, project_root: Path) -> tuple[str, str, st
         dep = _find_locked_dependency(lockfile.dependencies, package)
         if dep is not None:
             return dep.resolved_ref or "", dep.resolved_commit or "", dep.source or ""
-    except LockfileNotRegularError:
+    except (LockfileNotRegularError, AmbiguousPackageName):
         raise  # a FIFO lockfile is refused by name, not read as absent (#5666)
     except Exception:
         pass
@@ -237,6 +250,9 @@ def display_package_info(
                 click.echo("Hooks:")
                 click.echo(f"  * {package_info['hooks']} hook file(s)")
 
+    except AmbiguousPackageName as exc:
+        logger.error(str(exc))
+        sys.exit(1)
     except Exception as e:
         logger.error(f"Error reading package information: {e}")
         sys.exit(1)
@@ -435,7 +451,7 @@ def _display_registry_versions(
                     idx = locked.resolved_url.find(sep)
                     if idx != -1:
                         registry_url = locked.resolved_url[:idx]
-        except LockfileNotRegularError:
+        except (LockfileNotRegularError, AmbiguousPackageName):
             raise
         except Exception:
             pass
@@ -774,12 +790,16 @@ def view(
             sys.exit(1)
 
         if field == "versions":
-            display_versions(
-                package,
-                logger,
-                project_root=None if global_ else Path("."),
-                registry=registry,
-            )
+            try:
+                display_versions(
+                    package,
+                    logger,
+                    project_root=None if global_ else Path("."),
+                    registry=registry,
+                )
+            except AmbiguousPackageName as exc:
+                logger.error(str(exc))
+                sys.exit(1)
             return
 
     # --- marketplace ref without explicit field -> show versions ---
