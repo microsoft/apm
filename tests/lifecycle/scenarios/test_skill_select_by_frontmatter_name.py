@@ -70,6 +70,10 @@ def _lock(world: World) -> dict:
     return yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
 
 
+def _lines(stdout: str) -> list[str]:
+    return [line.strip() for line in stdout.splitlines()]
+
+
 def test_sel1_no_skill_flag_installs_every_public_skill(lifecycle_world: World) -> None:
     world = lifecycle_world
     _world(world)
@@ -105,6 +109,10 @@ def test_skill_flag_selects_by_frontmatter_or_folder_name(
     result = driver.run(world, tuple(args))
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert _deployed(world) == expected
+    # One status marker on the mapping line, printed once, ASCII only (I6, I9).
+    assert result.stdout.isascii(), result.stdout
+    mapped = _lines(result.stdout).count("[i] --skill 'code-review' -> reviewer")
+    assert mapped == ("code-review" in selectors), result.stdout
     # The selection replays: a clean frozen install deploys the same set.
     installed = _snapshot(world)
     for path in (world.project / _SKILLS).iterdir():
@@ -166,7 +174,7 @@ def test_x4_an_internal_skill_installs_only_when_named(lifecycle_world: World) -
     assert entry["skills"] == ["hidden"]  # B-2: the resolved folder, still explicit
     (locked,) = _lock(world)["dependencies"]
     assert locked["skill_subset"] == ["hidden"]
-    assert "[i] --skill 'hidden-helper' -> hidden" in result.stdout
+    assert "[i] --skill 'hidden-helper' -> hidden" in _lines(result.stdout), result.stdout
     assert any(p.startswith(f"{_SKILLS}/hidden/") for p in locked["deployed_files"])
 
 
@@ -203,7 +211,7 @@ def test_b1_a_frontmatter_name_is_recorded_as_its_folder_once(lifecycle_world: W
 
     result = driver.run(world, ("install", _SLUG, "--skill", "code-review"))
     assert result.returncode == 0, (result.stdout, result.stderr)
-    assert result.stdout.count("[i] --skill 'code-review' -> reviewer") == 1, result.stdout
+    assert _lines(result.stdout).count("[i] --skill 'code-review' -> reviewer") == 1, result.stdout
     manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
     (entry,) = manifest["dependencies"]["apm"]
     assert entry["skills"] == ["reviewer"]
@@ -245,7 +253,7 @@ def test_b3_a_hand_written_name_is_refused_by_frozen_and_audit_until_installed(
     # The hint: a plain install resolves the name once and records the folder.
     hint = driver.run(world, ("install",))
     assert hint.returncode == 0, (hint.stdout, hint.stderr)
-    assert "[i] --skill 'code-review' -> reviewer" in hint.stdout
+    assert "[i] --skill 'code-review' -> reviewer" in _lines(hint.stdout), hint.stdout
     manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
     assert manifest["dependencies"]["apm"][0]["skills"] == ["reviewer"]
     frozen = driver.run(world, ("install", "--frozen"))
@@ -276,7 +284,7 @@ def test_an_apm_package_answers_to_the_frontmatter_names_of_the_skills_it_deploy
     result = driver.run(world, ("install", "acme/apm-kit", "--skill", "code-review"))
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert _deployed(world) == ["reviewer"]
-    assert "[i] --skill 'code-review' -> reviewer" in result.stdout
+    assert "[i] --skill 'code-review' -> reviewer" in _lines(result.stdout), result.stdout
 
 
 def _skill_text(name: str) -> bytes:
@@ -295,4 +303,4 @@ def test_a_unique_alias_for_one_copy_of_a_shared_folder_keeps_which_copy(
     assert _deployed(world) == ["review"]
     skill = (world.project / _SKILLS / "review" / "SKILL.md").read_text(encoding="ascii")
     assert "name: review-b" in skill
-    assert "[i] --skill 'review-b' -> skills/group-b/review" in result.stdout
+    assert "[i] --skill 'review-b' -> skills/group-b/review" in _lines(result.stdout), result.stdout

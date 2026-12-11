@@ -191,7 +191,7 @@ def _persist_selector_folders(ctx: InstallContext, dep_ref: Any, dep_key: str) -
         return
     for name in sorted(named):
         if ctx.logger:
-            ctx.logger.progress(f"[i] --skill '{name}' -> {mapping[name]}")
+            ctx.logger.progress(f"--skill '{name}' -> {mapping[name]}")
     if declared:
         dep_ref.skill_subset = sorted({mapping.get(t, t) for t in declared})
     from apm_cli.install.package_resolution import persist_skill_selector_folders
