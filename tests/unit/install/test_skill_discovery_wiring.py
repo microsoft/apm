@@ -15,7 +15,7 @@ from apm_cli.integration.skill_integrator import SkillIntegrator
 from apm_cli.models.validation import PackageType, detect_package_type
 
 pytestmark = [
-    pytest.mark.component,
+    pytest.mark.unit,
     pytest.mark.promise("P-OWN-authorized-deployable-source-paths"),
 ]
 

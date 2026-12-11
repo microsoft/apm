@@ -18,7 +18,7 @@ from apm_cli.integration.skill_discovery import (
 )
 
 pytestmark = [
-    pytest.mark.component,
+    pytest.mark.unit,
     pytest.mark.promise("P-OWN-authorized-deployable-source-paths"),
 ]
 
@@ -384,7 +384,37 @@ def test_one_store_holds_locked_roots_and_walks(tmp_path: Path) -> None:
             True,
         )
         assert discover_skills(tmp_path) is walked
-    assert skill_discovery.locked_package_root(tmp_path) is not None
-    assert discover_skills(tmp_path) is not walked
-    skill_discovery.unlock_package_root(tmp_path)
+    # The operation ended: neither its walks nor its recorded folders survive.
     assert skill_discovery.locked_package_root(tmp_path) is None
+    assert discover_skills(tmp_path) is not walked
+
+
+def test_unlock_forgets_a_locked_root(tmp_path: Path) -> None:
+    with skill_discovery.discovery_run():
+        skill_discovery.lock_package_roots({tmp_path: {"a": "skills/a"}}, strict=False)
+        skill_discovery.unlock_package_root(tmp_path)
+        assert skill_discovery.locked_package_root(tmp_path) is None
+
+
+def test_a_writer_forgets_the_walk_of_a_tree_changed_in_place(tmp_path: Path) -> None:
+    _skill(tmp_path, "skills/a")
+    with skill_discovery.discovery_run():
+        assert list(discover_skills(tmp_path).subpaths()) == ["a"]
+        _skill(tmp_path, "skills/b")
+        skill_discovery.forget_walk(tmp_path)
+        assert sorted(discover_skills(tmp_path).subpaths()) == ["a", "b"]
+
+
+def test_publishing_a_new_tree_at_the_same_path_is_walked_again(tmp_path: Path) -> None:
+    from apm_cli.install.resolution_staging import ResolutionStagingSession
+
+    modules = tmp_path / "apm_modules"
+    live = modules / "org" / "repo"
+    _skill(live, ".claude/skills/old")
+    with skill_discovery.discovery_run():
+        assert list(discover_skills(live).subpaths()) == ["old"]
+        session = ResolutionStagingSession(modules)
+        replacement = session.prepare_replacement(live)
+        _skill(replacement, ".claude/skills/new")
+        session.publish_replacement(replacement)
+        assert list(discover_skills(live).subpaths()) == ["new"]

@@ -46,8 +46,15 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
     "src/apm_cli/install/deployable_source_plan.py": (
         "discover_skills(source_root).resolve(selected)",
     ),
-    "src/apm_cli/install/phases/local_content.py": ("or finds_skills(local)",),
     "src/apm_cli/install/template.py": ("if not report_skill_discovery(",),
+    "src/apm_cli/install/resolution_staging.py": (
+        "forget_walk()  # no walk outlives a publish",
+        "forget_walk()  # restored trees are walked again",
+    ),
+    "src/apm_cli/install/phases/local_content.py": (
+        "or finds_skills(local)",
+        "forget_walk(install_path)",
+    ),
 }
 
 _SECOND_OWNER = (
