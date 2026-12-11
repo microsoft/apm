@@ -144,12 +144,14 @@ def test_sel6_a_name_two_skills_share_is_refused_naming_both(lifecycle_world: Wo
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
     assert "skills/first" in output and "skills/second" in output, output
+    assert "matched no declared skills" not in output, output  # one canonical error (I9)
     assert not (world.project / "apm.lock.yaml").exists()
     assert _snapshot(world) == before
-    # The hint: pick one by its path.
-    pick = driver.run(world, ("install", _SLUG, "--skill", "skills/second"))
+    # The printed hint, executed verbatim: pick one by its path.
+    assert "Select one by its path, for example: --skill skills/first" in output, output
+    pick = driver.run(world, ("install", _SLUG, "--skill", "skills/first"))
     assert pick.returncode == 0, (pick.stdout, pick.stderr)
-    assert _deployed(world) == ["second"]
+    assert _deployed(world) == ["first"]
 
 
 def test_x4_an_internal_skill_installs_only_when_named(lifecycle_world: World) -> None:
