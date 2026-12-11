@@ -231,6 +231,12 @@ def test_registry_only_installs_a_github_package_however_it_is_capitalised(
         rc, text = chain.run(env, *frozen, step="3-frozen")
         assert rc == 0, text
         assert (chain.project / "apm.lock.yaml").read_bytes() == lock_bytes
+
+        # The CI gate agrees with --frozen on the folded lock (I3).
+        rc, text = chain.run(env, "audit", "--ci", step="4-audit-ci")
+        assert rc == 0, text
+        assert "case-sensitive" not in text, text
+        assert (chain.project / "apm.lock.yaml").read_bytes() == lock_bytes
         chain.no_upstream(proxy)
 
 
