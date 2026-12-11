@@ -282,15 +282,12 @@ def begin_discovery_run() -> None:
 
 
 def end_discovery_run() -> None:
-    """End the run ``begin_discovery_run`` started; the last end drops every walk."""
+    """End the run ``begin_discovery_run`` started; the last end forgets every root."""
     global _RUN_DEPTH
     with _STORE_LOCK:
         _RUN_DEPTH = max(0, _RUN_DEPTH - 1)
         if _RUN_DEPTH == 0:
-            for key in [key for key, entry in _STORE.items() if entry.recorded is None]:
-                del _STORE[key]
-            for entry in _STORE.values():
-                entry.walked = None
+            _STORE.clear()  # walks and recorded folders never outlive the operation
 
 
 @contextmanager
@@ -334,6 +331,20 @@ def alias_package_root(staged: Path, root: Path) -> None:
             entry = _STORE.setdefault(_root_key(staged), _RootEntry())
             entry.recorded, entry.strict = source.recorded, source.strict
             entry.dependency = source.dependency
+
+
+def forget_walk(path: Path | None = None) -> None:
+    """Drop kept walks at or under *path* (every walk when ``None``).
+
+    Every writer into an install path calls this before the tree changes, so a
+    walk never outlives the bytes it read, whatever the write keeps of the
+    root's identity.
+    """
+    key = _root_key(path) if path is not None else None
+    with _STORE_LOCK:
+        for root, entry in _STORE.items():
+            if key is None or root == key or root.startswith(key.rstrip(os.sep) + os.sep):
+                entry.walked = None
 
 
 def unlock_package_root(root: Path) -> None:
