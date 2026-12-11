@@ -1,0 +1,224 @@
+"""A registry proxy's case-sensitive path never strands a case-insensitive identity (#5984).
+
+Drives ``ArtifactoryOrchestrator.download_package`` through the real
+``DownloadDelegate`` against a fake proxy that publishes one package under its
+lowercase path, as publishers commonly do, and records every request.
+"""
+
+from __future__ import annotations
+
+import io
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+from urllib.parse import urlparse
+
+import pytest
+import requests
+
+from apm_cli.deps.artifactory_orchestrator import ArtifactoryOrchestrator
+from apm_cli.deps.download_strategies import DownloadDelegate
+from apm_cli.models.dependency.reference import DependencyReference
+
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-artifactory-netrc-isolation")]
+
+PROXY = ("art.example.com", "artifactory/github", "https")
+PUBLISHED = "/artifactory/github/myorg/my-package/zip/refs/tags/"
+HEADERS = {"Authorization": "Bearer registry-token"}
+
+
+def _zip(root: str) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.mkdir(f"{root}/")
+        zf.writestr(f"{root}/apm.yml", "name: my-package\nversion: 1.0.0\n")
+        zf.writestr(f"{root}/.apm/instructions/style.instructions.md", "Be brief.\n")
+        zf.writestr(
+            f"{root}/skills/review/SKILL.md",
+            "---\nname: review\ndescription: Review a change.\n---\nReview it.\n",
+        )
+    return buf.getvalue()
+
+
+class _Proxy:
+    """A case-sensitive proxy that publishes ``myorg/my-package`` and logs requests."""
+
+    def __init__(self, refuse: dict[str, int | None] | None = None) -> None:
+        self.requests: list[tuple[str, str, dict]] = []
+        self._refuse = refuse or {}
+
+    def get(self, url: str, *, headers: dict, **_kwargs) -> MagicMock:
+        parsed = urlparse(url)
+        self.requests.append((parsed.hostname, parsed.path, dict(headers)))
+        resp = MagicMock()
+        for marker, status in self._refuse.items():
+            if marker in parsed.path:
+                if status is None:
+                    raise requests.ConnectionError("proxy unreachable")
+                resp.status_code = status
+                return resp
+        archive, _, member = parsed.path.partition("!/")
+        if archive.startswith(PUBLISHED):
+            ref = archive.rsplit("/", 1)[-1]
+            body = _zip(f"my-package-{ref}")
+            if member:
+                with zipfile.ZipFile(io.BytesIO(body)) as zf:
+                    if member not in zf.namelist():
+                        resp.status_code = 404
+                        return resp
+                    resp.content = zf.read(member)
+                resp.status_code = 200
+                return resp
+            resp.status_code = 200
+            resp.content = body
+            resp.headers = {"Content-Length": str(len(body))}
+            resp.iter_content.return_value = iter([body])
+            return resp
+        resp.status_code = 404
+        return resp
+
+    @property
+    def paths(self) -> list[str]:
+        return [path for _host, path, _headers in self.requests]
+
+
+def _install(proxy: _Proxy, tmp_path: Path, repo_url: str, ref: str, **dep) -> Path:
+    host = MagicMock()
+    host._resilient_get.side_effect = proxy.get
+    host.registry_config = SimpleNamespace(headers_for=lambda _scheme, _host: dict(HEADERS))
+    orchestrator = ArtifactoryOrchestrator(DownloadDelegate(host))
+    target = tmp_path / "pkg"
+    orchestrator.download_package(
+        DependencyReference(repo_url=repo_url, reference=ref, **dep), target, proxy_info=PROXY
+    )
+    return target
+
+
+@pytest.fixture(autouse=True)
+def _no_github_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GITHUB_HOST", raising=False)
+
+
+@pytest.mark.parametrize("host", [None, "github.com", "acme.ghe.com"])
+def test_a_differently_cased_github_dependency_installs_from_the_lowercase_path(
+    tmp_path: Path, host: str | None
+) -> None:
+    proxy = _Proxy()
+    ref = f"1.38.{len(host or '')}"
+    target = _install(proxy, tmp_path, "MyOrg/My-Package", ref, host=host)
+
+    assert (target / "apm.yml").read_text(encoding="utf-8").startswith("name: my-package")
+    literal = [path for path in proxy.paths if "/MyOrg/My-Package/" in path]
+    assert len(literal) == 5, "every literal layout is tried before the lowercase path"
+    assert proxy.paths[: len(literal)] == literal
+    assert proxy.paths[-1] == f"{PUBLISHED}{ref}"
+    # Same proxy host and the same credential on every attempt; only owner/repo change.
+    assert {(h, tuple(sorted(hd.items()))) for h, _p, hd in proxy.requests} == {
+        ("art.example.com", tuple(sorted(HEADERS.items())))
+    }
+
+
+@pytest.mark.parametrize("host", ["ghes.example.com", "gitlab.com"])
+def test_a_host_where_casing_matters_requests_only_the_path_as_written(
+    tmp_path: Path, host: str
+) -> None:
+    proxy = _Proxy()
+    with pytest.raises(RuntimeError) as failure:
+        _install(proxy, tmp_path, "MyOrg/My-Package", f"2.0.{len(host)}", host=host)
+
+    assert "case-sensitive" in str(failure.value)
+    assert "'MyOrg/My-Package'" in str(failure.value)
+    assert all("/MyOrg/My-Package/" in path for path in proxy.paths), proxy.paths
+
+
+def test_github_host_does_not_fold_its_own_dependencies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GITHUB_HOST", "ghes.example.com")
+    proxy = _Proxy()
+    with pytest.raises(RuntimeError, match="case-sensitive"):
+        _install(proxy, tmp_path, "MyOrg/My-Package", "3.0.0")
+
+    assert all("/MyOrg/My-Package/" in path for path in proxy.paths), proxy.paths
+
+
+def test_an_explicit_registry_path_is_never_refolded(tmp_path: Path) -> None:
+    proxy = _Proxy()
+    host = MagicMock()
+    host._resilient_get.side_effect = proxy.get
+    host.registry_config = SimpleNamespace(headers_for=lambda _scheme, _host: dict(HEADERS))
+    dep = DependencyReference(
+        repo_url="MyOrg/My-Package",
+        reference="4.0.0",
+        host="art.example.com",
+        artifactory_prefix="artifactory/github",
+    )
+    with pytest.raises(RuntimeError, match="case-sensitive"):
+        ArtifactoryOrchestrator(DownloadDelegate(host)).download_package(dep, tmp_path / "pkg")
+
+    assert all("/MyOrg/My-Package/" in path for path in proxy.paths), proxy.paths
+
+
+@pytest.mark.parametrize("status", [401, 403, 500, None], ids=["401", "403", "500", "network"])
+def test_a_literal_refusal_is_never_answered_from_the_lowercase_path(
+    tmp_path: Path, status: int | None
+) -> None:
+    proxy = _Proxy(refuse={"/MyOrg/My-Package/zip/refs/heads/": status})
+    with pytest.raises(RuntimeError) as failure:
+        _install(proxy, tmp_path, "MyOrg/My-Package", f"5.0.{status or 0}")
+
+    assert "case-sensitive" not in str(failure.value)
+    assert not (tmp_path / "pkg" / "apm.yml").exists()
+    assert all("/MyOrg/My-Package/" in path for path in proxy.paths), proxy.paths
+
+
+def test_a_lowercase_hit_is_tried_first_for_the_rest_of_the_run(tmp_path: Path) -> None:
+    first = _Proxy()
+    _install(first, tmp_path / "a", "MyOrg/My-Package", "6.0.0")
+    second = _Proxy()
+    target = _install(second, tmp_path / "b", "MyOrg/My-Package", "6.0.0")
+
+    assert (target / "apm.yml").exists()
+    assert len(first.paths) == 10
+    assert not any("/MyOrg/My-Package/" in path for path in second.paths), second.paths
+    assert second.paths[-1] == f"{PUBLISHED}6.0.0"
+
+
+def test_a_lowercase_declaration_costs_no_extra_request(tmp_path: Path) -> None:
+    proxy = _Proxy()
+    target = _install(proxy, tmp_path, "myorg/my-package", "7.0.0")
+
+    assert (target / "apm.yml").exists()
+    assert len(proxy.paths) == len(set(proxy.paths)) == 5
+
+
+def test_a_differently_cased_subdirectory_dependency_installs_from_the_lowercase_path(
+    tmp_path: Path,
+) -> None:
+    proxy = _Proxy()
+    host = MagicMock()
+    host._resilient_get.side_effect = proxy.get
+    host.registry_config = SimpleNamespace(headers_for=lambda _scheme, _host: dict(HEADERS))
+    dep = DependencyReference(
+        repo_url="MyOrg/My-Package", reference="8.0.0", virtual_path="skills/review"
+    )
+    target = tmp_path / "review"
+    ArtifactoryOrchestrator(DownloadDelegate(host)).download_subdirectory(dep, target, PROXY)
+
+    assert (target / "SKILL.md").read_text(encoding="utf-8").startswith("---")
+    assert proxy.paths[-1] == f"{PUBLISHED}8.0.0"
+
+
+def test_a_differently_cased_file_is_read_from_the_lowercase_path(tmp_path: Path) -> None:
+    proxy = _Proxy()
+    host = MagicMock()
+    host._resilient_get.side_effect = proxy.get
+    host.registry_config = None
+    body = DownloadDelegate(host).download_file_from_artifactory(
+        *PROXY[:2], "MyOrg", "My-Package", "apm.yml", "9.0.0", fold_case=True
+    )
+    (tmp_path / "apm.yml").write_bytes(body)
+
+    assert (tmp_path / "apm.yml").read_text(encoding="utf-8").startswith("name: my-package")
+    assert proxy.paths[-1] == f"{PUBLISHED}9.0.0"

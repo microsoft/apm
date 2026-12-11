@@ -51,6 +51,7 @@ from ..utils.github_host import (
     default_host,
     is_github_hostname,
 )
+from .artifactory_orchestrator import ArtifactoryRouter
 from .bare_cache import (
     bare_clone_with_fallback,
     clone_with_fallback,
@@ -526,6 +527,7 @@ class GitHubPackageDownloader:
         file_path: str,
         ref: str,
         scheme: str = "https",
+        fold_case: bool = False,
     ) -> bytes:
         """Backward-compat stub -- delegates to download strategies."""
         return self._strategies.download_file_from_artifactory(
@@ -536,6 +538,7 @@ class GitHubPackageDownloader:
             file_path,
             ref,
             scheme=scheme,
+            fold_case=fold_case,
         )
 
     @staticmethod
@@ -912,6 +915,7 @@ class GitHubPackageDownloader:
                 file_path,
                 ref,
                 scheme=art_proxy[2],
+                fold_case=ArtifactoryRouter.proxy_path_folds_case(dep_ref),
             )
 
         # Check if this is Azure DevOps

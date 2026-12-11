@@ -73,6 +73,8 @@ class ArtifactoryRegistryClient:
         file_path: str,
         ref: str = "main",
         resilient_get: Callable | None = None,
+        *,
+        fold_case: bool = False,
     ) -> bytes | None:
         """Fetch a single file via the Archive Entry Download API.
 
@@ -92,6 +94,7 @@ class ArtifactoryRegistryClient:
             scheme=self._config.scheme,
             headers=self._config.get_headers(),
             resilient_get=resilient_get,
+            fold_case=fold_case,
         )
 
 
@@ -110,6 +113,8 @@ def fetch_entry_from_archive(
     scheme: str = "https",
     headers: dict | None = None,
     resilient_get: Callable | None = None,
+    *,
+    fold_case: bool = False,
 ) -> bytes | None:
     """Fetch a single file from an Artifactory-proxied archive.
 
@@ -129,6 +134,7 @@ def fetch_entry_from_archive(
         scheme=scheme,
         headers=headers,
         resilient_get=resilient_get,
+        fold_case=fold_case,
     )
 
 
@@ -147,9 +153,9 @@ def _fetch_entry(
     scheme: str,
     headers: dict | None,
     resilient_get: Callable | None,
+    fold_case: bool = False,
 ) -> bytes | None:
     """Core entry-download logic shared by the class and standalone helper."""
-    from ..utils.github_host import build_artifactory_archive_url
     from ..utils.path_security import PathTraversalError, validate_path_segments
 
     # Guard: reject traversal sequences via the centralized path validator
@@ -163,13 +169,14 @@ def _fetch_entry(
         logger.debug("Refusing invalid file_path: %s", file_path)
         return None
 
-    archive_urls = build_artifactory_archive_url(
-        host,
-        prefix,
-        owner,
-        repo,
-        ref,
-        scheme=scheme,
+    from ..utils.github_host import ArchiveAttempts, build_artifactory_archive_url
+
+    attempts = ArchiveAttempts(
+        build_artifactory_archive_url(
+            host, prefix, owner, repo, ref, scheme=scheme, fold_case=fold_case
+        ),
+        owner=owner,
+        repo=repo,
     )
 
     # Root directory inside the archive is typically "{repo}-{ref}", but
@@ -183,7 +190,7 @@ def _fetch_entry(
 
     req_headers = headers or {}
 
-    for archive_url in archive_urls:
+    for archive_url in attempts:
         for root_prefix in root_prefixes:
             # URL-encode the entry path (spaces, special chars) but keep '/' as-is
             encoded_path = quote(f"{root_prefix}/{file_path}", safe="/")
@@ -198,6 +205,7 @@ def _fetch_entry(
                             headers=req_headers,
                             timeout=30,
                         )
+                attempts.observe(archive_url, resp.status_code)
                 if resp.status_code == 200:
                     logger.debug("Archive entry download OK: %s", entry_url)
                     return resp.content
@@ -207,6 +215,7 @@ def _fetch_entry(
                     entry_url,
                 )
             except _requests.RequestException:
+                attempts.observe(archive_url, None)
                 logger.debug(
                     "Archive entry download failed: %s",
                     entry_url,

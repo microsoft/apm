@@ -119,6 +119,21 @@ class ArtifactoryRouter:
         return is_github_hostname(host)
 
     @staticmethod
+    def proxy_path_folds_case(dep_ref: DependencyReference) -> bool:
+        """Whether the proxy may also try *dep_ref*'s lowercase owner/repo path (#5984).
+
+        Only a dependency routed through the transparent proxy whose declared
+        upstream folds repository case by the fixed identity rule (github.com,
+        ``*.ghe.com``). An explicit Artifactory path names its upstream path
+        exactly, and on any other host two casings can be two packages.
+        """
+        from ..models.dependency.identity import folds_repository_case
+
+        if dep_ref.is_artifactory():
+            return False
+        return folds_repository_case(dep_ref.host or default_host())
+
+    @staticmethod
     def parse_proxy_config() -> tuple[str, str, str] | None:
         """Return ``(host, prefix, scheme)`` from registry-proxy env, or None.
 
@@ -287,7 +302,14 @@ class ArtifactoryOrchestrator:
         self._progress(progress_obj, progress_task_id, completed=10)
         try:
             self._archive_downloader.download_artifactory_archive(
-                host, prefix, owner, repo, ref, target_path, scheme=scheme
+                host,
+                prefix,
+                owner,
+                repo,
+                ref,
+                target_path,
+                scheme=scheme,
+                fold_case=ArtifactoryRouter.proxy_path_folds_case(dep_ref),
             )
         except RuntimeError:
             if target_path.exists():
@@ -344,7 +366,14 @@ class ArtifactoryOrchestrator:
         with tempfile.TemporaryDirectory(dir=get_apm_temp_dir()) as temp_dir:
             temp_path = Path(temp_dir) / "full_pkg"
             self._archive_downloader.download_artifactory_archive(
-                host, prefix, owner, repo, ref, temp_path, scheme=scheme
+                host,
+                prefix,
+                owner,
+                repo,
+                ref,
+                temp_path,
+                scheme=scheme,
+                fold_case=ArtifactoryRouter.proxy_path_folds_case(dep_ref),
             )
             self._progress(progress_obj, progress_task_id, completed=60)
             source_subdir = temp_path / subdir_path

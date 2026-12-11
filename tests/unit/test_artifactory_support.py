@@ -289,7 +289,12 @@ class TestBuildArtifactoryArchiveUrl:
     def test_mixed_case_owner_repo_adds_lowercase_fallback(self):
         """A case-sensitive proxy path must not strand a case-insensitive identity."""
         urls = build_artifactory_archive_url(
-            "art.example.com", "artifactory/github", "MyOrg", "My-Package", ref="1.38.1"
+            "art.example.com",
+            "artifactory/github",
+            "MyOrg",
+            "My-Package",
+            ref="1.38.1",
+            fold_case=True,
         )
         paths = [urlparse(url).path for url in urls]
 
@@ -304,7 +309,12 @@ class TestBuildArtifactoryArchiveUrl:
     def test_lowercase_owner_repo_adds_no_duplicate_candidates(self):
         """An already-lowercase path gains no extra requests."""
         urls = build_artifactory_archive_url(
-            "art.example.com", "artifactory/github", "myorg", "my-package", ref="1.38.1"
+            "art.example.com",
+            "artifactory/github",
+            "myorg",
+            "my-package",
+            ref="1.38.1",
+            fold_case=True,
         )
 
         assert len(urls) == len(set(urls))
@@ -314,7 +324,7 @@ class TestBuildArtifactoryArchiveUrl:
         """The lowercase fallback must not reintroduce mutable refs for a commit."""
         sha = "a" * 40
         urls = build_artifactory_archive_url(
-            "art.example.com", "artifactory/github", "MyOrg", "My-Package", ref=sha
+            "art.example.com", "artifactory/github", "MyOrg", "My-Package", ref=sha, fold_case=True
         )
 
         assert [urlparse(url).path for url in urls] == [

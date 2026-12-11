@@ -34,6 +34,7 @@ from ..utils.archive import ArchiveError, read_zip_member, safe_extract_zip
 from ..utils.console import _rich_warning
 from ..utils.git_env import redact_git_diagnostic, validate_git_url_rewrite_safety
 from ..utils.github_host import (
+    ArchiveAttempts,
     build_ado_api_url,
     build_artifactory_archive_url,
     build_raw_content_url,
@@ -404,6 +405,8 @@ class DownloadDelegate:
         ref: str,
         target_path: Path,
         scheme: str = "https",
+        *,
+        fold_case: bool = False,
     ) -> None:
         """Download and extract a zip archive from Artifactory VCS proxy.
 
@@ -418,7 +421,13 @@ class DownloadDelegate:
 
         from ..config import get_apm_temp_dir
 
-        archive_urls = build_artifactory_archive_url(host, prefix, owner, repo, ref, scheme=scheme)
+        attempts = ArchiveAttempts(
+            build_artifactory_archive_url(
+                host, prefix, owner, repo, ref, scheme=scheme, fold_case=fold_case
+            ),
+            owner=owner,
+            repo=repo,
+        )
         headers = self.get_artifactory_headers(scheme=scheme, host=host)
 
         # Guard: reject unreasonably large archives (default 500 MB)
@@ -428,7 +437,7 @@ class DownloadDelegate:
         # A 200 archive that fails validation is a more useful cause than a
         # later 404 from a fallback URL, so report it unless a later URL succeeds.
         archive_error = None
-        for url in archive_urls:
+        for url in attempts:
             _debug(f"Trying Artifactory archive: {url}")
             resp = None
             try:
@@ -439,6 +448,7 @@ class DownloadDelegate:
                     stream=True,
                     allow_netrc=False,
                 )
+                attempts.observe(url, resp.status_code)
                 if resp.status_code == 200:
                     target_path.mkdir(parents=True, exist_ok=True)
                     with tempfile.TemporaryDirectory(dir=get_apm_temp_dir()) as temp_dir:
@@ -465,6 +475,7 @@ class DownloadDelegate:
                 archive_error = archive_error or last_error
                 _debug(last_error)
             except requests.RequestException as e:
+                attempts.observe(url, None)
                 last_error = str(e)
                 _debug(f"Request failed: {last_error}")
             finally:
@@ -474,7 +485,7 @@ class DownloadDelegate:
         detail = f"Archive error: {archive_error}" if archive_error else f"Last error: {last_error}"
         raise RuntimeError(
             f"Failed to download package {owner}/{repo}#{ref} from Artifactory "
-            f"({host}/{prefix}). {detail}"
+            f"({host}/{prefix}). {detail}{'' if archive_error else attempts.miss_hint()}"
         )
 
     def download_file_from_artifactory(
@@ -486,6 +497,8 @@ class DownloadDelegate:
         file_path: str,
         ref: str,
         scheme: str = "https",
+        *,
+        fold_case: bool = False,
     ) -> bytes:
         """Download a single file from Artifactory.
 
@@ -505,6 +518,7 @@ class DownloadDelegate:
                 file_path,
                 ref,
                 resilient_get=artifactory_get,
+                fold_case=fold_case,
             )
         else:
             # No RegistryConfig or host mismatch (explicit FQDN mode) --
@@ -521,6 +535,7 @@ class DownloadDelegate:
                 scheme=scheme,
                 headers=self.get_artifactory_headers(scheme=scheme, host=host),
                 resilient_get=artifactory_get,
+                fold_case=fold_case,
             )
         if content is not None:
             return content
@@ -529,10 +544,16 @@ class DownloadDelegate:
         import io
         import zipfile
 
-        archive_urls = build_artifactory_archive_url(host, prefix, owner, repo, ref, scheme=scheme)
+        attempts = ArchiveAttempts(
+            build_artifactory_archive_url(
+                host, prefix, owner, repo, ref, scheme=scheme, fold_case=fold_case
+            ),
+            owner=owner,
+            repo=repo,
+        )
         headers = self.get_artifactory_headers(scheme=scheme, host=host)
 
-        for url in archive_urls:
+        for url in attempts:
             try:
                 resp = self._host._resilient_get(
                     url,
@@ -540,6 +561,7 @@ class DownloadDelegate:
                     timeout=60,
                     allow_netrc=False,
                 )
+                attempts.observe(url, resp.status_code)
                 if resp.status_code != 200:
                     continue
                 with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
@@ -551,12 +573,15 @@ class DownloadDelegate:
                         except KeyError:
                             continue
                         return read_zip_member(zf, entry, error_type=ArchiveError)
-            except (zipfile.BadZipFile, requests.RequestException):
+            except requests.RequestException:
+                attempts.observe(url, None)
+                continue
+            except zipfile.BadZipFile:
                 continue
 
         raise RuntimeError(
             f"Failed to download file '{file_path}' from Artifactory "
-            f"({host}/{prefix}/{owner}/{repo}#{ref})"
+            f"({host}/{prefix}/{owner}/{repo}#{ref}).{attempts.miss_hint()}"
         )
 
     # ------------------------------------------------------------------
