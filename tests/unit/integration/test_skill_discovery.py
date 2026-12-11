@@ -475,3 +475,38 @@ def test_identical_small_pairs_are_still_proven_identical(tmp_path: Path) -> Non
     found = discover_skills(tmp_path)
     assert [shadow.differs for shadow in found.shadowed] == [False]
     assert found.shadow_messages() == []
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads mode 000 files"
+)
+def test_an_unreadable_file_in_a_colliding_pair_means_the_copies_differ(tmp_path: Path) -> None:
+    for relative in ("skills/review", ".claude/skills/review"):
+        folder = _skill(tmp_path, relative)
+        (folder / "notes.md").write_text("same\n", encoding="utf-8")
+    locked = tmp_path / ".claude/skills/review/notes.md"
+    locked.chmod(0)
+    try:
+        found = discover_skills(tmp_path)
+    finally:
+        locked.chmod(0o644)
+    assert found.subpaths() == {"review": "skills/review"}
+    assert [shadow.differs for shadow in found.shadowed] == [True]
+    assert len(found.shadow_messages("owner/repo")) == 1
+
+
+def test_a_file_that_grew_after_listing_is_not_the_same(tmp_path: Path) -> None:
+    first, second = tmp_path / "a", tmp_path / "b"
+    first.write_bytes(b"x" * 10)
+    second.write_bytes(b"x" * 10 + b"grown")
+    assert skill_discovery._same_bytes(first, second, 10) is False
+    second.write_bytes(b"x" * 10)
+    assert skill_discovery._same_bytes(first, second, 10) is True
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs FIFOs")
+def test_a_fifo_swapped_in_is_not_read(tmp_path: Path) -> None:
+    first, second = tmp_path / "a", tmp_path / "fifo"
+    first.write_bytes(b"x")
+    os.mkfifo(second)
+    assert skill_discovery._same_bytes(first, second, 1) is False
