@@ -663,6 +663,24 @@ class TestLookupLockfileRef(_InfoCmdBase):
         assert ref == "main"
         assert commit == "deadbeef"
 
+    def test_short_name_matches_only_a_whole_path_segment(self):
+        """`foo` finds `zeta/foo`, never `alpha/foo-utils` listed before it."""
+        from apm_cli.commands.view import _lookup_lockfile_ref
+
+        prefix_dep = MagicMock(resolved_ref="v9.9.9", resolved_commit="b" * 40, source="")
+        exact_dep = MagicMock(resolved_ref="v1.0.0", resolved_commit="a" * 40, source="")
+        mock_lockfile = MagicMock()
+        mock_lockfile.dependencies = {"alpha/foo-utils": prefix_dep, "zeta/foo": exact_dep}
+
+        with (
+            patch("apm_cli.deps.lockfile.LockFile") as mock_lf,
+            patch("apm_cli.deps.lockfile.get_lockfile_path"),
+            patch("apm_cli.deps.lockfile.migrate_lockfile_if_needed"),
+        ):  # patched to prevent real I/O
+            mock_lf.read.return_value = mock_lockfile
+            assert _lookup_lockfile_ref("foo", Path("/fake")) == ("v1.0.0", "a" * 40, "")
+            assert _lookup_lockfile_ref("alpha/foo", Path("/fake")) == ("", "", "")
+
     def test_no_matching_dep(self):
         """Returns ('', '') when no dependency matches."""
         from apm_cli.commands.view import _lookup_lockfile_ref
