@@ -96,13 +96,29 @@ def resolve_package_path(
 
 
 class AmbiguousPackageName(Exception):
-    """A short package name matches more than one locked dependency."""
+    """A short package name matches more than one locked dependency.
 
-    def __init__(self, package: str, keys: list[str]):
+    ``keys`` are the lockfile keys, which may name a host. ``names`` are the
+    host-blind names the packages are installed under in ``apm_modules/``.
+    """
+
+    def __init__(self, package: str, keys: list[str], names: list[str]):
+        self.package = package
         self.keys = sorted(keys)
-        super().__init__(
-            f"'{package}' matches more than one dependency: {', '.join(self.keys)}. "
-            f"Use the full name, for example 'apm view {self.keys[0]}'."
+        self.names = sorted(set(names))
+        super().__init__(self.message(versions=False))
+
+    def message(self, *, versions: bool) -> str:
+        """Name the candidates and suggest a command that resolves one of them.
+
+        ``apm view NAME`` reads the installed package, whose path has no host,
+        so it suggests a host-blind name. ``apm view NAME versions`` accepts
+        the lockfile key, host included.
+        """
+        example = f"apm view {self.keys[0]} versions" if versions else f"apm view {self.names[0]}"
+        return (
+            f"'{self.package}' matches more than one dependency: {', '.join(self.keys)}. "
+            f"Use the full name, for example '{example}'."
         )
 
 
@@ -119,7 +135,11 @@ def _find_locked_dependency(dependencies, package: str):
         return dep
     matches = [key for key in dependencies if key.endswith(f"/{package}")]
     if len(matches) > 1:
-        raise AmbiguousPackageName(package, matches)
+        raise AmbiguousPackageName(
+            package,
+            matches,
+            [dependencies[key].get_canonical_dependency_string() for key in matches],
+        )
     return dependencies[matches[0]] if matches else None
 
 
@@ -798,7 +818,7 @@ def view(
                     registry=registry,
                 )
             except AmbiguousPackageName as exc:
-                logger.error(str(exc))
+                logger.error(exc.message(versions=True))
                 sys.exit(1)
             return
 
