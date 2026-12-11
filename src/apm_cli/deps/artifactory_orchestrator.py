@@ -135,6 +135,40 @@ class ArtifactoryRouter:
         return folds_repository_case(dep_ref.host or default_host())
 
     @staticmethod
+    def download_file_via_proxy(downloader, dep_ref: DependencyReference, file_path, ref):
+        """Fetch one file over the Artifactory route *dep_ref* takes; ``None`` if it takes none.
+
+        *downloader* is the ``GitHubPackageDownloader`` whose stubs do the fetch.
+        """
+        # Check if this is Artifactory (Mode 1: explicit FQDN)
+        if dep_ref.is_artifactory():
+            repo_parts = repository_path_segments(dep_ref.repo_url)
+            return downloader._download_file_from_artifactory(
+                dep_ref.host,
+                dep_ref.artifactory_prefix,
+                repo_parts[0],
+                repo_parts[1] if len(repo_parts) > 1 else repo_parts[0],
+                file_path,
+                ref,
+            )
+
+        # Check if this should go through Artifactory proxy (Mode 2)
+        art_proxy = downloader._parse_artifactory_base_url()
+        if art_proxy and downloader._should_use_artifactory_proxy(dep_ref):
+            repo_parts = repository_path_segments(dep_ref.repo_url)
+            return downloader._download_file_from_artifactory(
+                art_proxy[0],
+                art_proxy[1],
+                repo_parts[0],
+                repo_parts[1] if len(repo_parts) > 1 else repo_parts[0],
+                file_path,
+                ref,
+                scheme=art_proxy[2],
+                fold_case=ArtifactoryRouter.proxy_path_folds_case(dep_ref),
+            )
+        return None
+
+    @staticmethod
     def parse_proxy_config() -> tuple[str, str, str] | None:
         """Return ``(host, prefix, scheme)`` from registry-proxy env, or None.
 
