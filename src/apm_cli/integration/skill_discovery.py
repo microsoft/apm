@@ -1129,27 +1129,40 @@ def _same_tree(first: Path, second: Path, limits: DiscoveryLimits) -> bool:
                     return None
         return found
 
-    left, right = listing(first), listing(second)
-    if left is None or right is None or left != right:
-        return False
-    if sum(left.values()) > limits.max_compare_bytes:
-        return False
-    return all(_same_bytes(first / name, second / name) for name in sorted(left))
-
-
-def _same_bytes(first: Path, second: Path) -> bool:
-    """Compare two regular files in 64 KiB chunks, never following a final link."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-    left, right = os.open(first, flags), None
     try:
-        right = os.open(second, flags)
-        while True:
-            a, b = os.read(left, 65536), os.read(right, 65536)
+        left, right = listing(first), listing(second)
+        if left is None or right is None or left != right:
+            return False
+        if sum(left.values()) > limits.max_compare_bytes:
+            return False
+        return all(_same_bytes(first / name, second / name, left[name]) for name in sorted(left))
+    except OSError:  # unreadable, or swapped since listing: not proven the same
+        return False
+
+
+def _same_bytes(first: Path, second: Path, size: int) -> bool:
+    """Compare two regular files of listed *size* in 64 KiB chunks, reading at most *size* + 1.
+
+    Opened without following a final link and without blocking; a file that is
+    no longer regular, or grew since it was listed, is not the same.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    descriptors: list[int] = []
+    try:
+        for path in (first, second):
+            descriptors.append(os.open(path, flags))
+            if not stat.S_ISREG(os.fstat(descriptors[-1]).st_mode):
+                return False
+        remaining = size + 1
+        while remaining > 0:
+            chunk = min(65536, remaining)
+            a, b = os.read(descriptors[0], chunk), os.read(descriptors[1], chunk)
             if a != b:
                 return False
             if not a:
                 return True
+            remaining -= len(a)
+        return False  # longer than listed
     finally:
-        os.close(left)
-        if right is not None:
-            os.close(right)
+        for descriptor in descriptors:
+            os.close(descriptor)
