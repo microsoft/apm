@@ -257,21 +257,30 @@ def _removes_required(
 ) -> bool:
     """Whether removing *roots* drops a package the policy requires.
 
-    Judged on each root's declared and ``replace:``-effective reference, as
-    the required-packages check sees it.
+    A required package counts wherever the resolved graph holds it (#5991):
+    removal drops it when the graph the remaining roots reach no longer does.
+    Each root is judged by its ``replace:``-effective reference.
     """
     policy = project.policy
     if not policy.effective_require:
         return False
     from ..models.dependency.selection import parse_dependency_entry
     from .matcher import DependencyPolicyIndex
+    from .required_graph import required_presence_graph
 
-    refs = [parse_dependency_entry(declared[key]) for key in roots]
-    refs += [project.effective[key] for key in roots if key in project.effective]
-    removed = DependencyPolicyIndex.from_dependencies(refs)
+    def graph(keys: Sequence[str]) -> DependencyPolicyIndex:
+        # The replace:-effective reference shares the declared key; judge it, as the
+        # required-packages check does.
+        refs = [project.effective.get(key) or parse_dependency_entry(declared[key]) for key in keys]
+        return DependencyPolicyIndex.from_dependencies(
+            required_presence_graph(refs, lock=project.lock)
+        )
+
+    before = graph(list(declared))
+    after = graph([key for key in declared if key not in set(roots)])
     return any(
-        removed.find_name(required.split("#", 1)[0]) is not None
-        for required in policy.effective_require
+        before.find_name(name) is not None and after.find_name(name) is None
+        for name in (required.split("#", 1)[0] for required in policy.effective_require)
     )
 
 
