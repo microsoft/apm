@@ -16,7 +16,7 @@ The coverage summary counts a class as tested only through behavioral tests. The
 
 ## Repository case rules
 
-Repository-coordinate segments are case-insensitive for `github.com`, GitHub Enterprise Cloud hosts ending in `.ghe.com`, the literal GitHub Enterprise Server host selected by `GITHUB_HOST`, and registry-sourced dependencies (including registry prefixes). Local paths, marketplace identities, and every other host remain case-sensitive. Policy matching and repository identity use the same rule (req-rs-016 clause 3; req-pl-018).
+Repository-coordinate segments are case-insensitive for `github.com`, GitHub Enterprise Cloud hosts ending in `.ghe.com`, and registry-sourced dependencies (including registry prefixes). The rule is a fixed function of the recorded host: `GITHUB_HOST` never changes it, so a GitHub Enterprise Server host keeps exact case. Local paths, marketplace identities, and every other host remain case-sensitive. A lockfile entry an earlier APM folded under `GITHUB_HOST` is read under its declared spelling and rewritten once. Policy `allow` and `require` matching use the same rule as repository identity (req-rs-016 clause 3; req-pl-018). Policy `deny` patterns compare repository-coordinate segments case-insensitively on every host, so a respelled dependency cannot avoid a deny (req-pl-018 clause (b) deny-only widening).
 
 ## Default host
 
@@ -168,7 +168,7 @@ APM implements the proposed staged-replacement recovery capability (req-lk-023).
 | [req-rs-013](docs/src/content/docs/specs/openapm-v0.1.md#req-rs-013) | MUST | 7.2 | consumer | active | 1 / 2 | - |
 | [req-rs-014](docs/src/content/docs/specs/openapm-v0.1.md#req-rs-014) | MUST | 7.3.1 | consumer | active | 10 / 11 | - |
 | [req-rs-015](docs/src/content/docs/specs/openapm-v0.1.md#req-rs-015) | MUST | 7.5 | consumer | partial | 8 / 9 | - |
-| [req-rs-016](docs/src/content/docs/specs/openapm-v0.1.md#req-rs-016) | MUST | 7.2 | consumer | active | 10 / 10 | - |
+| [req-rs-016](docs/src/content/docs/specs/openapm-v0.1.md#req-rs-016) | MUST | 7.2 | consumer | active | 18 / 18 | - |
 | [req-rs-017](docs/src/content/docs/specs/openapm-v0.1.md#req-rs-017) | MUST | 7.7 | consumer | active | 16 / 17 | - |
 | [req-rs-018](docs/src/content/docs/specs/openapm-v0.1.md#req-rs-018) | MUST | 7.4.1 | consumer | active | 15 / 21 | - |
 | [req-sc-001](docs/src/content/docs/specs/openapm-v0.1.md#req-sc-001) | MUST | 10.4 | consumer | active | 1 / 2 | - |

@@ -1454,7 +1454,8 @@ def _materialization_evidence_findings(provider: FactsProvider, rule_id: str) ->
             "or recorded[1] != current[1]",
             'return data["root_birth_time"] == self._root_birth_time()',
             "record.active_owner not in self._valid_owners",
-            "self._bindings.get(key) != [record.active_owner, self._claim_signature(value)]",
+            # A proven owner rename (#5965) may supply the record and its binding.
+            "binding != [record.active_owner, self._claim_signature(value)]",
             "value = deployed_path_entry(path, self.root, targets)",
             "deployed_path_entry(path, self.root, targets, candidate, roots(self.root)),",
             "self._written[key] = value",
@@ -1537,7 +1538,7 @@ def _materialization_evidence_findings(provider: FactsProvider, rule_id: str) ->
     # A re-anchored owner keeps its receipts' hash history: same bytes, same writer (#4889).
     requirements[_DEPLOYMENT_REANCHOR] = (
         "class _ReanchorSession(DeploymentMaterializationSession):",
-        "or self._bindings.get(claim.locator.key) != expected",
+        "or self._bindings.get(key) != expected",
         "self._bindings[key] = [renamed.active_owner, self._claim_signature(value)]",
     )
     for path, snippets in requirements.items():
