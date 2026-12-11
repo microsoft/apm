@@ -13,11 +13,12 @@ from __future__ import annotations
 import base64
 import json
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from apm_cli.utils.yaml_io import dump_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
@@ -768,3 +769,76 @@ def test_in_run_trust_never_reaches_disk(
     assert row["active_owner"] == f"{GHES}/org/repo"
     fresh = DeploymentMaterializationSession(root, InstallScope.PROJECT, lock)
     assert fresh.baseline(skill, targets) is None, "the trust ended with the run"
+
+
+def test_only_the_ghes_fold_is_trusted_in_the_upgrade_run(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """N1c: a #5418 local re-key in the same install borrows no in-run trust.
+
+    The GHES fold's proven receipts let its update overwrite; the local
+    package's re-keyed receipts are carried only after a commit, so its
+    changed file is refused and nothing is written (I5/I7). The printed hint
+    then converges.
+    """
+    isolated, env, project = _world(tmp_path, ["Org/Repo"])
+    root = isolated.work_root
+    packages = root / "packages"
+    local_skill = packages / "lib-b" / ".apm" / "skills" / "lib-b-skill" / "SKILL.md"
+    local_skill.parent.mkdir(parents=True)
+    local_skill.write_text("---\nname: lib-b-skill\ndescription: d\n---\nv1\n", encoding="ascii")
+    dump_yaml({"name": "lib-b", "version": "1.0.0"}, packages / "lib-b" / "apm.yml")
+    a_skill = packages / "lib-a" / ".apm" / "skills" / "lib-a-skill" / "SKILL.md"
+    a_skill.parent.mkdir(parents=True)
+    a_skill.write_text("---\nname: lib-a-skill\ndescription: d\n---\na\n", encoding="ascii")
+    dump_yaml(
+        {"name": "lib-a", "version": "1.0.0", "dependencies": {"apm": ["../lib-b"]}},
+        packages / "lib-a" / "apm.yml",
+    )
+    manifest = load_yaml(project / "apm.yml")
+    manifest["dependencies"]["apm"].append("../packages/lib-a")
+    dump_yaml(manifest, project / "apm.yml")
+    # Pre-#5418: with HOME at the workspace root the transitive local is absolute.
+    before_5418 = {**env, "HOME": str(root), "USERPROFILE": str(root)}
+    installed, _ = _run(apm_binary_path, project, before_5418, GHES, "install")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    lock_path = project / "apm.lock.yaml"
+    text = lock_path.read_text(encoding="utf-8")
+    (anchor,) = [
+        row["anchored_local_path"]
+        for row in load_yaml(lock_path)["dependencies"]
+        if row.get("name") == "lib-b"
+    ]
+    assert Path(anchor).is_absolute(), anchor
+    lock_path.write_text(_as_written_by_0_40_0(text), encoding="utf-8")
+    receipts = _fold_receipts(isolated)
+    subprocess.run(["git", "init", "-q", "--initial-branch=main", str(root)], check=True)
+    local_skill.write_text("---\nname: lib-b-skill\ndescription: d\n---\nv2\n", encoding="ascii")
+    _bump(isolated, project)
+    deployed = project / ".claude" / "skills"
+    before = (
+        lock_path.read_bytes(),
+        [path.read_bytes() for path in receipts],
+        {p: p.read_bytes() for p in sorted(deployed.rglob("*.md"))},
+    )
+
+    refused, _ = _run(apm_binary_path, project, env, None, "install")
+
+    output = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode == 1, output
+    assert "Skipped .claude/skills/lib-b-skill/SKILL.md: no trustworthy" in output, output
+    assert "case-skill" not in output, "the proven GHES fold is trusted in the same run"
+    assert output.count("[x] 1 package failed") == 1, output
+    after = (
+        lock_path.read_bytes(),
+        [path.read_bytes() for path in receipts],
+        {p: p.read_bytes() for p in sorted(deployed.rglob("*.md"))},
+    )
+    assert after == before
+
+    # The printed hint, executed.
+    (deployed / "lib-b-skill").rename(project / "lib-b-skill.aside")
+    converged, _ = _run(apm_binary_path, project, env, None, "install")
+    assert converged.returncode == 0, converged.stdout + converged.stderr
+    assert (deployed / "lib-b-skill" / "SKILL.md").read_text(encoding="ascii").endswith("v2\n")
+    assert (deployed / "case-skill" / "SKILL.md").read_text(encoding="ascii").endswith("body v2\n")
