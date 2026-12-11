@@ -19,7 +19,7 @@
     "tests/unit/deps/test_artifactory_orchestrator.py::TestProxyPathFoldsCase::test_github_host_never_turns_on_folding_for_its_own_dependencies",
     "tests/unit/deps/test_proxy_path_casing.py::test_a_literal_entry_refusal_blocks_the_lowercase_archive",
     "tests/unit/deps/test_proxy_path_casing.py::test_a_file_missing_from_the_literal_archive_never_comes_from_the_lowercase_one",
-    "tests/unit/deps/test_proxy_path_casing.py::test_the_lock_records_the_path_the_proxy_answered_under",
+    "tests/unit/deps/test_proxy_path_casing.py::test_the_lock_keeps_the_declared_spelling_whichever_path_answered",
     "tests/integration/test_registry_only_chain_lifecycle.py::test_registry_only_cold_replay_keeps_the_written_path_where_casing_matters"
   ]
 }
