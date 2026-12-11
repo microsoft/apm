@@ -206,12 +206,18 @@ def _with_frontmatter_names(available: frozenset[str], package_info: Any) -> fro
     index = selector_index(package_info.install_path)
     if index is None:
         return available
-    # Only aliases of skills the package's own routing offers: never widen the set.
-    return available | {
+    # Only aliases (frontmatter name, path) of skills the package's own routing
+    # offers: never widen the set.
+    aliases = {
         name
         for name, skills in index.by_frontmatter.items()
         if len(skills) == 1 and {skills[0].folder_name, skills[0].subpath} & available
     }
+    from apm_cli.models.validation import PackageType
+
+    if getattr(package_info, "package_type", None) is not PackageType.SKILL_BUNDLE:
+        return available | aliases  # a plugin's or APM package's own paths already count
+    return available | aliases | {p for p in index.subpaths if p.rsplit("/", 1)[-1] in available}
 
 
 def _cli_skill_selectors_unambiguous(
