@@ -40,7 +40,7 @@ APM looks in this order and stops at the first step that finds a skill:
    `.claude-plugin/` manifest names.
 3. Any other folder up to five levels deep, hidden ones included.
 
-A repository with an `apm.yml` keeps APM's own layout. From agent folders APM installs only
+A repository with an `apm.yml` or an `.apm/` folder keeps APM's own layout. From agent folders APM installs only
 skills, never their settings, hooks or agents. A skill marked `metadata.internal: true`
 installs only when you name it with `--skill`.
 
@@ -57,6 +57,7 @@ track releases on `apm update`, add a semver range such as `#^1.0.0` (a tag like
 |---|---|---|
 | A skill folder inside another skill, e.g. `pkg/outer/examples/inner/SKILL.md` | Installs both | Installs `outer` with `examples/inner/` inside it. Install the inner one on its own with `apm install owner/repo/pkg/outer/examples/inner` |
 | Two skills with the same name in one folder tree | Keeps the first | Installs neither and prints `apm install <package> --skill <path>` to pick one |
+| A repository with an `.apm/` folder but no `apm.yml` | Walks into `.apm/skills/` | Keeps APM's own layout and does not search it, because `.apm/` marks an APM package. Add an `apm.yml`, or install the skill by path: `apm install owner/repo/<path>` |
 | How skills land in agent folders | Symlinks by default | Copies, with per-file hashes in `apm.lock.yaml` |
 
 ## From Claude Code plugin marketplaces

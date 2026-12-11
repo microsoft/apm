@@ -112,3 +112,45 @@ def test_validation_reads_a_discovered_skill_through_the_bounded_reader(
     assert result.is_valid, result.errors
     assert max(read_bytes) <= 64 * 1024 + 1
     assert peak < 8 * 1024 * 1024
+
+
+def test_an_apm_package_without_its_manifest_is_not_a_skill_repository(tmp_path: Path) -> None:
+    """#4889 survivor: `.apm/skills/` without apm.yml stays an invalid APM package."""
+    _skill(tmp_path, ".apm/skills/d-skill")
+    package_type, _ = detect_package_type(tmp_path)
+    assert package_type is PackageType.INVALID
+
+
+def test_a_linked_apm_folder_keeps_apm_layout_and_is_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AL1: a symlinked `.apm` is APM layout (fail-closed): no walk, its target never read."""
+    import os
+
+    outside = tmp_path / "outside"
+    _skill(outside, "skills/leak")
+    package = tmp_path / "pkg"
+    _skill(package, ".claude/skills/review")
+    os.symlink(outside, package / ".apm")
+    opened: list[str] = []
+    real_scandir = os.scandir
+
+    def recording_scandir(path):
+        opened.append(os.path.realpath(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", recording_scandir)
+    package_type, _ = detect_package_type(package)
+    assert package_type is PackageType.INVALID
+    assert not [path for path in opened if path.startswith(os.path.realpath(outside))]
+
+
+def test_a_root_skill_and_an_npx_layout_are_unaffected_by_the_apm_rule(tmp_path: Path) -> None:
+    """AL3: no apm.yml and no `.apm/` discovers as before; a root SKILL.md stays a skill."""
+    _skill(tmp_path / "npx", ".claude/skills/review")
+    assert detect_package_type(tmp_path / "npx")[0] is PackageType.SKILL_BUNDLE
+    (tmp_path / "native").mkdir()
+    (tmp_path / "native" / "SKILL.md").write_text(
+        "---\nname: native\ndescription: d\n---\n", encoding="utf-8"
+    )
+    assert detect_package_type(tmp_path / "native")[0] is PackageType.CLAUDE_SKILL

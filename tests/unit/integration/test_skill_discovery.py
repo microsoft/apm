@@ -712,6 +712,10 @@ def test_opening_a_fifo_swapped_after_lstat_never_blocks(
     assert not worker.is_alive(), "opening a FIFO blocked"
 
 
+@pytest.mark.skipif(
+    not hasattr(os, "O_NOFOLLOW"),
+    reason="no O_NOFOLLOW: a link swapped in after lstat is indistinguishable",
+)
 def test_a_link_swapped_in_after_lstat_is_not_followed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
