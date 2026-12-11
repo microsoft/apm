@@ -31,8 +31,10 @@ agents, and [skills.sh](https://skills.sh) is a large public directory to find t
 skills into your agent folders.
 
 APM accepts the same gesture, `apm install owner/repo` or `apm install owner/repo --skill name`,
-and adds a manifest, a lockfile with per-file hashes, transitive dependencies, and the other agent
-capabilities: instructions, agents, hooks, MCP servers and plugins.
+for skills at the repository root or under `skills/`; for skills in another folder, add its path
+(`apm install owner/repo/<path>`). It adds a manifest, a lockfile with per-file hashes,
+transitive dependencies, and the other agent capabilities: instructions, agents, hooks, MCP
+servers and plugins.
 [Coming from npx skills](../../getting-started/coming-from/).
 
 ## gh skill

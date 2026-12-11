@@ -11,7 +11,7 @@ Copilot, Claude Code, Cursor and others). APM adds a manifest (`apm.yml`) and a 
 
 | You use today | Run instead |
 |---|---|
-| `npx skills add owner/repo` | `apm install owner/repo` |
+| `npx skills add owner/repo` | `apm install owner/repo`, or `apm install owner/repo/<path>` for skills in a subfolder |
 | Claude Code `/plugin marketplace add` and `/plugin install` | `apm marketplace add owner/repo`, then `apm install name@marketplace` |
 | `gh skill install owner/repo skill --pin v1.2.0` | `apm install owner/repo/skills/skill#v1.2.0` |
 | Skills copied into `.github/` or `.claude/` | `apm init --discover`, then `apm init --apply` |
@@ -22,12 +22,15 @@ Every command below assumes an `apm.yml` that names your harnesses. If you have 
 
 ## From npx skills
 
-Repositories you install with `npx skills add`, including a bare `skills/<name>/SKILL.md`
-layout without `apm.yml`, install with `apm install`:
+APM looks for skills only at the path you give it: a `SKILL.md` there, or a `skills/<name>/SKILL.md`
+layout (no `apm.yml` needed). It does not search other subfolders, so a repository that
+`npx skills add` accepts can fail with `Invalid APM package` at its root. Add the folder that
+holds the skills to the path:
 
 ```bash frame="terminal"
 apm install vercel-labs/agent-skills#<tag-or-sha>
 apm install vercel-labs/agent-skills --skill deploy-to-vercel
+apm install arktypeio/arktype/ark/type      # skills in ark/type/skills/<name>/
 ```
 
 `--skill` installs one skill from a collection; repeat it for more, or pass `--skill '*'` to
