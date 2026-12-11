@@ -146,6 +146,7 @@ apm audit --ci --policy ./vendor/apm-policy.yml
 | Symptom | Fix |
 |---|---|
 | `PROXY_REGISTRY_ONLY is set but no Artifactory proxy is configured` | Set `PROXY_REGISTRY_URL`, or the dependency is on a host the proxy does not carry |
+| HTTP 404 and `The registry proxy's paths are case-sensitive` | Proxy paths are case-sensitive. For a github.com or `*.ghe.com` dependency APM also tries the lowercase owner/repo once every path as written returns 404; on other hosts, write the spelling the registry published |
 | HTTP 401 or 403 from the proxy | Check `PROXY_REGISTRY_TOKEN` has read access to the upstream path |
 | `Invalid zip archive`, body starts with `<!DOCTYPE html>` | The upstream returned a sign-in page and the proxy cached it. Fix the remote's credentials and purge its cache |
 | `Archive error: Unsafe zip archive from <url>: Refusing to extract symlink: ...` | The proxy served an archive APM refuses (here a symlink member). The error names that archive even when later fallback URLs return HTTP 404; APM does not install the package |

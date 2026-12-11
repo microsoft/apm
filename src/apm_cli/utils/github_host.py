@@ -1205,8 +1205,8 @@ class ArchiveAttempts:
 
     def __iter__(self) -> Iterator[str]:
         if self.folded and self._key in _FOLDED_WINNERS:
+            # This run already proved the literal paths miss: no second sweep.
             yield from self.folded
-            yield from self.literal
             return
         yield from self.literal
         if self.folded and self.only_misses:

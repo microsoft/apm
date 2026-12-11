@@ -41,7 +41,9 @@ pytestmark = [
 class _RegistryOnlyChain:
     """One consumer installing ``acme/pkg`` through the recording proxy."""
 
-    def __init__(self, tmp_path: Path, apm_binary_path: Path, ref: str = "1.0.0") -> None:
+    def __init__(
+        self, tmp_path: Path, apm_binary_path: Path, ref: str = "1.0.0", package: str = _PACKAGE
+    ) -> None:
         self.isolated = IsolatedApmEnvironment.create(
             tmp_path / "scenario", base_env=dict(os.environ)
         )
@@ -49,7 +51,7 @@ class _RegistryOnlyChain:
         self.project.mkdir()
         self.manifest = self.project / "apm.yml"
         self.manifest.write_text(
-            f"name: consumer\nversion: 0.0.1\ndependencies:\n  apm:\n    - {_PACKAGE}#{ref}\n",
+            f"name: consumer\nversion: 0.0.1\ndependencies:\n  apm:\n    - {package}#{ref}\n",
             encoding="utf-8",
         )
         self.git_log = self.isolated.root / "git-network.log"
@@ -194,3 +196,55 @@ def test_registry_only_frozen_refuses_proxy_archive_that_changed(
         assert (chain.project / "apm.lock.yaml").read_bytes() == lock_bytes
         assert _deployed_bytes(chain.project) == deployed
         chain.no_upstream(proxy)
+
+
+_PUBLISHED = "/artifactory/github/acme/pkg/"
+
+
+def test_registry_only_installs_a_github_package_however_it_is_capitalised(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The proxy publishes ``acme/pkg``; the consumer writes ``AcMe/Pkg`` (#5984)."""
+    chain = _RegistryOnlyChain(tmp_path, apm_binary_path, package="AcMe/Pkg")
+    frozen = ("install", "--frozen", "--target", "copilot", "--no-policy")
+    with _recording_proxy() as proxy:
+        proxy.published = _PUBLISHED
+        env = chain.env(proxy)
+        rc, text = chain.run(env, *_INSTALL, step="1-install")
+        assert rc == 0, text
+        deployed = _deployed_bytes(chain.project)
+        assert any(b"Registry-only fixture." in body for body in deployed.values()), deployed
+        lock_bytes = (chain.project / "apm.lock.yaml").read_bytes()
+        assert LockFile.read(chain.project / "apm.lock.yaml").get_dependency(_PACKAGE)
+        archive_hits = [
+            target
+            for method, target in proxy.requests
+            if method == "GET" and "/pkg/" in target.lower()
+        ]
+        assert all(urlparse(target).hostname == _PROXY_HOST for target in archive_hits)
+
+        rc, text = chain.run(env, *_INSTALL, step="2-reinstall")
+        assert rc == 0, text
+        assert (chain.project / "apm.lock.yaml").read_bytes() == lock_bytes, "lock churn"
+        assert _deployed_bytes(chain.project) == deployed
+
+        rc, text = chain.run(env, *frozen, step="3-frozen")
+        assert rc == 0, text
+        assert (chain.project / "apm.lock.yaml").read_bytes() == lock_bytes
+        chain.no_upstream(proxy)
+
+
+def test_registry_only_keeps_the_written_path_where_casing_matters(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """On a GitHub Enterprise Server host two casings can be two packages (#5984)."""
+    chain = _RegistryOnlyChain(tmp_path, apm_binary_path, package="ghes.example.invalid/AcMe/Pkg")
+    with _recording_proxy() as proxy:
+        proxy.published = _PUBLISHED
+        env = chain.env(proxy)
+        lock = chain.project / "apm.lock.yaml"
+        rc, text = chain.run(env, *_INSTALL, step="1-install")
+        assert rc == 1, text
+        assert "case-sensitive" in text and "AcMe/Pkg" in text, text
+        assert not lock.exists() or "acme/pkg" not in lock.read_text(encoding="utf-8")
+        assert not any("/acme/pkg/" in urlparse(target).path for _m, target in proxy.requests)
