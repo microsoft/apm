@@ -245,3 +245,9 @@ def test_a_locked_root_has_skills_without_a_walk(tmp_path: Path) -> None:
     finally:
         lock_package_roots({}, strict=True)
     assert finds_skills(recorded) is False
+
+
+def test_replay_refuses_a_recorded_folder_without_skill_md(tmp_path: Path) -> None:
+    (tmp_path / "ark" / "regex" / "skills" / "regex").mkdir(parents=True)
+    with pytest.raises(SkillReplayError, match=r"has no SKILL\.md"):
+        replay_skills(tmp_path, {"regex": "ark/regex/skills/regex"})

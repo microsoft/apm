@@ -608,3 +608,45 @@ def test_a_lock_widened_to_an_undeployed_skill_fails_audit_and_frozen(
     assert result.returncode != 0, output
     assert "arktype" in output, output
     assert world.snapshot() == before
+
+
+def test_a_narrowed_lock_fails_audit_naming_the_unrecorded_skill(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """K5: a deployed skill the lock no longer records fails audit --ci by name."""
+    world = _World(tmp_path, _NESTED)
+    assert world.run(apm_binary_path, "install").returncode == 0
+    lock = load_yaml(world.lock_path)
+    del lock["dependencies"][0]["skill_paths"]["regex"]
+    dump_yaml(lock, world.lock_path)
+
+    result = world.run(apm_binary_path, "audit", "--ci")
+
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "regex not in lockfile skill_paths" in " ".join(output.split()), output
+
+
+def test_a_ref_bump_to_a_moved_folder_follows_on_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A new ref is a new resolution: the moved folder is recorded and deployed."""
+    world = _World(tmp_path, _NESTED, ref="v1")
+    world.repos.tag(world.repo, "v1", world.seed)
+    assert world.run(apm_binary_path, "install").returncode == 0
+    assert world.row()["skill_paths"]["regex"] == "ark/regex/skills/regex"
+    shutil.rmtree(world.repo.worktree / "ark" / "regex")
+    _write_skill(world.repo.worktree, "ark/re/skills/regex")
+    world.repos.tag(world.repo, "v2", world.repos.commit(world.repo, message="move regex"))
+    manifest = load_yaml(world.project / "apm.yml")
+    manifest["dependencies"]["apm"][0]["ref"] = "v2"
+    dump_yaml(manifest, world.project / "apm.yml")
+
+    result = world.run(apm_binary_path, "install")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert world.row()["skill_paths"] == {
+        "arktype": "ark/type/skills/arktype",
+        "regex": "ark/re/skills/regex",
+    }
+    assert world.deployed_skills() == {"arktype", "regex"}
