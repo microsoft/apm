@@ -172,7 +172,7 @@ _PRE_FIX_SHIM = (
 )
 
 
-def _install_as_before_the_fix(world: _World, source: Path, *flags: str) -> None:
+def _install_as_before_the_fix(world: _World, source: Path | None, *flags: str) -> None:
     """Install with the version-control exclusion reverted, as APM 0.40.1 behaved.
 
     Every copy and plan reads the exclusion from one predicate, so reverting it
@@ -184,7 +184,14 @@ def _install_as_before_the_fix(world: _World, source: Path, *flags: str) -> None
     (shim / "sitecustomize.py").write_text(_PRE_FIX_SHIM, encoding="ascii")
     env = {**world.env, "PYTHONPATH": os.pathsep.join(filter(None, [str(shim), *sys.path]))}
     result = subprocess.run(
-        [sys.executable, "-m", "apm_cli.cli", "install", *flags, source.as_posix()],
+        [
+            sys.executable,
+            "-m",
+            "apm_cli.cli",
+            "install",
+            *flags,
+            *([source.as_posix()] if source is not None else []),
+        ],
         cwd=world.project,
         env=env,
         capture_output=True,
@@ -293,3 +300,35 @@ def test_user_scope_upgrade_refuses_frozen_and_converges(tmp_path: Path) -> None
     assert _vcs_entries(home) == []
     refrozen = world.run("apm install -g --frozen")
     assert refrozen.returncode == 0, refrozen.stdout + refrozen.stderr
+
+
+def test_root_project_content_frozen_and_audit_agree_until_install(tmp_path: Path) -> None:
+    """The project's own .apm skill with a nested repository: same verdict, same remedy."""
+    world = _world(tmp_path)
+    skill = world.project / ".apm" / "skills" / "own"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(_skill("own"), encoding="ascii")
+    _repository(skill / "vendor", {"notes.md": "vendored\n"})
+    _install_as_before_the_fix(world, None)
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    assert any("/.git/" in path for path in lock.get("local_deployed_files", [])), lock
+    before = _tree(world.project)
+
+    frozen = world.run("apm install --frozen")
+    audit = world.run("apm audit --ci")
+    frozen_out, audit_out = frozen.stdout + frozen.stderr, audit.stdout + audit.stderr
+    assert (frozen.returncode, audit.returncode) == (1, 1), (frozen_out, audit_out)
+    assert _tree(world.project) == before, "a refused --frozen or audit wrote files"
+    for output in (frozen_out, audit_out):
+        assert REMEDY in output, output
+        assert MARKER not in output
+        assert INSIDE_VCS.search(output) is None, output
+    assert ".claude/skills/own/vendor/.git/" in frozen_out, frozen_out
+
+    fixed = world.run("apm install")
+    assert fixed.returncode == 0, fixed.stdout + fixed.stderr
+    deployed_vcs = [p for p in _vcs_entries(world.project) if not p.startswith(".apm/")]
+    assert deployed_vcs == []
+    for argv in ("apm install --frozen", "apm audit --ci"):
+        result = world.run(argv)
+        assert result.returncode == 0, (argv, result.stdout + result.stderr)
