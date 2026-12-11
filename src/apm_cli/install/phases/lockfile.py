@@ -183,6 +183,7 @@ class LockfileBuilder:
             # Attach deployed_files and package_type to each LockedDependency
             self._attach_deployed_files(lockfile)
             self._attach_package_types(lockfile)
+            self._attach_skill_paths(lockfile)
             # Attach #1873 executable trust state captured at the gate.
             self._attach_exec_status(lockfile)
             # Apply CLI --skill override to lockfile entries (skill_bundle only)
@@ -609,6 +610,12 @@ class LockfileBuilder:
         for dep_key, locked_dep in changed:
             commit = (locked_dep.resolved_commit or "no commit")[:12]
             logger.verbose_detail(f"  {dep_key}: {locked_dep.content_hash} ({commit})")
+
+    def _attach_skill_paths(self, lockfile: LockFile) -> None:
+        """Attach each package's recorded skill folders (#5990); none for the legacy set."""
+        for dep_key, recorded in self.ctx.package_skill_paths.items():
+            if dep_key in lockfile.dependencies:
+                lockfile.dependencies[dep_key].skill_paths = dict(recorded)
 
     def _attach_declared_licenses(self, lockfile: LockFile) -> None:
         """Attach DECLARED-license provenance captured at acquire time (U6).

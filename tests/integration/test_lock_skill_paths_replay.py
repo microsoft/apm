@@ -133,7 +133,11 @@ def test_a_tampered_name_to_folder_binding_is_refused_without_writes(
 
     assert result.returncode != 0, result.stdout + result.stderr
     output = result.stdout + result.stderr
-    assert "skill_paths" in output and "alpha" in output and "skills/beta" in output, output
+    refusal = [line for line in output.splitlines() if "skill_paths" in line]
+    assert refusal, output
+    # One message on every command (I3): the dependency, the name and the folder.
+    assert "Recorded skill 'alpha' does not match its folder 'skills/beta'" in refusal[0], output
+    assert "test/skills-repo" in refusal[0], output
     assert world.snapshot() == before
 
 

@@ -203,20 +203,14 @@ def discover_skills(root: Path, *, limits: DiscoveryLimits = DEFAULT_LIMITS) -> 
 def replay_skills(root: Path, recorded: Mapping[str, str]) -> SkillDiscovery:
     """Rebuild a discovery from recorded ``{name: subpath}`` without walking.
 
-    Each entry costs one ``lstat`` per path component and one of
-    ``SKILL.md``; no directory is listed and no frontmatter is read.
+    The map is checked by :func:`check_recorded_skill_paths` first. Each entry
+    then costs one ``lstat`` per path component and one of ``SKILL.md``; no
+    directory is listed and no frontmatter is read.
     """
-    from apm_cli.integration.skill_bundle_routes import promoted_skill_name
-
     base = Path(root)
     skills: list[DiscoveredSkill] = []
-    for name in sorted(recorded):
-        subpath = recorded[name]
-        parts = _safe_parts(subpath)
-        if parts is None:
-            raise SkillReplayError(
-                f"Recorded skill path {subpath!r} for {name!r} is not a safe relative path."
-            )
+    for name, subpath in check_recorded_skill_paths(recorded).items():
+        parts = tuple(subpath.split("/"))
         folder = base.joinpath(*parts)
         if not all(_is_real_dir(base.joinpath(*parts[:i])) for i in range(1, len(parts) + 1)):
             raise SkillReplayError(
@@ -226,13 +220,106 @@ def replay_skills(root: Path, recorded: Mapping[str, str]) -> SkillDiscovery:
             raise SkillReplayError(
                 f"Recorded skill folder {subpath!r} for {name!r} has no SKILL.md."
             )
-        folder_name = parts[-1] if parts else base.name
-        if promoted_skill_name(folder_name) != name:
+        skills.append(DiscoveredSkill(name, parts[-1], None, subpath, "", "replay"))
+    return SkillDiscovery(skills=tuple(skills))
+
+
+def legacy_skill_subpaths(root: Path) -> dict[str, str]:
+    """``{name: subpath}`` the pre-#5990 lookup selects: a root skill, else ``skills/<name>``.
+
+    A lock row without ``skill_paths`` replays this set, so a package locked
+    by an earlier APM never gains skills from the wider walk (#5990).
+    """
+    from apm_cli.integration.skill_bundle_routes import promoted_skill_name
+
+    base = Path(root)
+    if (base / SKILL_MD).is_file():
+        return {promoted_skill_name(base.name): "."}
+    container = base / "skills"
+    try:
+        names = sorted(
+            child.name
+            for child in container.iterdir()
+            if child.is_dir() and (child / SKILL_MD).is_file()
+        )
+    except OSError:
+        return {}
+    return {promoted_skill_name(name): f"skills/{name}" for name in names}
+
+
+def skill_paths_to_record(root: Path, discovery: SkillDiscovery) -> dict[str, str]:
+    """The ``skill_paths`` a lock row records for *discovery*: empty for the legacy set.
+
+    Recording only a set the legacy lookup would not reproduce keeps every
+    lock an earlier APM can install byte-identical.
+    """
+    found = discovery.subpaths()
+    return {} if found == legacy_skill_subpaths(root) else found
+
+
+#: Deepest recorded skill folder: a container up to the fallback depth plus
+#: the container walk below it.
+MAX_RECORDED_DEPTH = FALLBACK_DEPTH + CONTAINER_DEPTH
+
+_WINDOWS_RESERVED: frozenset[str] = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {f"com{i}" for i in range(1, 10)}
+    | {f"lpt{i}" for i in range(1, 10)}
+)
+
+
+def recorded_path_parts(subpath: object) -> tuple[str, ...] | None:
+    """The segments of a recorded skill folder, or ``None`` outside the grammar.
+
+    A recorded folder is a relative POSIX path of 1 to ``MAX_RECORDED_DEPTH``
+    printable-ASCII segments, none of them empty, ``.``, ``..``, ending in a
+    dot or space, or a Windows device name; no backslash and no ``:``.
+    """
+    if not isinstance(subpath, str) or not subpath:
+        return None
+    if "\\" in subpath or ":" in subpath or any(not " " <= ch <= "~" for ch in subpath):
+        return None
+    parts = tuple(subpath.split("/"))
+    if len(parts) > MAX_RECORDED_DEPTH:
+        return None
+    for part in parts:
+        if part in ("", ".", "..") or part != part.rstrip(" ."):
+            return None
+        if part.split(".", 1)[0].lower() in _WINDOWS_RESERVED:
+            return None
+    return parts
+
+
+def check_recorded_skill_paths(recorded: object) -> dict[str, str]:
+    """Validate a recorded ``{name: subpath}`` map without touching the disk.
+
+    Each subpath must fit :func:`recorded_path_parts`, and each name must be
+    the promoted name of its folder, so a lock edit cannot deploy one skill's
+    folder under another skill's name. Returns the map sorted by name.
+
+    Raises:
+        SkillReplayError: The map, a name or a subpath is invalid.
+    """
+    from apm_cli.integration.skill_bundle_routes import promoted_skill_name
+
+    if not isinstance(recorded, Mapping) or not recorded:
+        raise SkillReplayError("Recorded skill paths must map each skill name to its folder.")
+    if not all(isinstance(name, str) for name in recorded):
+        raise SkillReplayError("Recorded skill names must be strings.")
+    checked: dict[str, str] = {}
+    for name in sorted(recorded):
+        subpath = recorded[name]
+        parts = recorded_path_parts(subpath)
+        if parts is None:
+            raise SkillReplayError(
+                f"Recorded skill path {subpath!r} for {name!r} is not a safe relative path."
+            )
+        if promoted_skill_name(parts[-1]) != name:
             raise SkillReplayError(
                 f"Recorded skill {name!r} does not match its folder {subpath!r}."
             )
-        skills.append(DiscoveredSkill(name, folder_name, None, subpath, "", "replay"))
-    return SkillDiscovery(skills=tuple(skills))
+        checked[name] = subpath
+    return checked
 
 
 def _is_legacy_child(subpath: str) -> bool:
