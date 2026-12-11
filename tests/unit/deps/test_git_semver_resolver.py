@@ -188,25 +188,20 @@ _ORACLE = json.loads(
     ).read_text(encoding="utf-8")
 )
 # Same selection as tests/spec_conformance registry oracle cells; grammar the
-# shared matcher does not parse yet (#3648) is left to those cells.
-_GRAMMAR_GAPS = frozenset({"tilde-0_x", "comma-and", "or-union"})
+# shared matcher does not parse yet (#3648) is left to those cells. The
+# build-metadata tie-break (req-rs-014) is not part of pre-release eligibility
+# and git tags do not apply it yet, so it is not compared here.
+_NOT_COMPARED = frozenset(
+    {"tilde-0_x", "comma-and", "or-union", "build-metadata-tiebreak-ascii-highest"}
+)
 
 
 @pytest.mark.parametrize(
     "case",
     [
-        pytest.param(
-            case,
-            id=case["id"],
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="git tags do not apply the req-rs-014 build-metadata tie-break yet",
-            )
-            if case["id"] == "build-metadata-tiebreak-ascii-highest"
-            else (),
-        )
+        pytest.param(case, id=case["id"])
         for case in _ORACLE["cases"]
-        if not case["prerelease_optin"] and case["id"] not in _GRAMMAR_GAPS
+        if not case["prerelease_optin"] and case["id"] not in _NOT_COMPARED
     ],
 )
 def test_git_tag_selection_matches_the_registry_oracle(case: dict) -> None:
