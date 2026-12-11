@@ -14,7 +14,7 @@ from typing import Any
 def bind_locked_skill_set(ctx: Any, dep_key: str, dep_ref: Any, materialization: Any) -> None:
     """Set ``locked_skill_paths`` on *materialization*'s package when its lock row applies."""
     info = getattr(materialization, "package_info", None)
-    if info is None:
+    if info is None or not dep_key:
         return
     locked = _applicable_row(ctx, dep_key, dep_ref, info)
     if locked is None:

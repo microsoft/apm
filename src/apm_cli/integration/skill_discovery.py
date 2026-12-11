@@ -434,6 +434,8 @@ def forget_walk(path: Path | None = None) -> None:
 
 def unlock_package_root(root: Path) -> None:
     """Forget a package whose resolution moved: its skills are found again."""
+    if not _has_recorded():
+        return  # nothing recorded: no path to resolve
     with _STORE_LOCK:
         _STORE.pop(_root_key(root), None)
 

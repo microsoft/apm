@@ -138,7 +138,10 @@ def prepare_integration_materialization(
             materialization = source.acquire()
             if materialization is not None:
                 bind_locked_skill_set(
-                    source.ctx, materialization.dep_key, source.dep_ref, materialization
+                    getattr(source, "ctx", None),
+                    getattr(materialization, "dep_key", ""),
+                    getattr(source, "dep_ref", None),
+                    materialization,
                 )
             return materialization, None
         except DeclaredPluginComponentError as exc:
