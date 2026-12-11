@@ -162,9 +162,13 @@ def test_an_explicit_registry_path_is_never_refolded(tmp_path: Path) -> None:
         host="art.example.com",
         artifactory_prefix="artifactory/github",
     )
-    with pytest.raises(RuntimeError, match="case-sensitive"):
+    with pytest.raises(RuntimeError, match="case-sensitive") as failure:
         ArtifactoryOrchestrator(DownloadDelegate(host)).download_package(dep, tmp_path / "pkg")
 
+    # A lock row replays like this explicit path: the miss names the way out.
+    from apm_cli.core.remediation import RESYNC_DEPLOYED
+
+    assert RESYNC_DEPLOYED.clause() in str(failure.value)
     assert all("/MyOrg/My-Package/" in path for path in proxy.paths), proxy.paths
 
 
