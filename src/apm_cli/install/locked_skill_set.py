@@ -60,13 +60,12 @@ def register_locked_roots(ctx: Any) -> None:
 
     lock = getattr(ctx, "existing_lockfile", None)
     modules = getattr(ctx, "apm_modules_dir", None)
-    frozen = InstallService.frozen_disposition(ctx).replay
     entries: dict = {}
     dependencies: dict = {}
     if (
         lock is not None
         and modules is not None
-        and (frozen or not getattr(ctx, "update_refs", False))
+        and (InstallService.frozen_disposition(ctx).replay or not ctx.update_refs)
     ):
         applies = _rows_at_locked_commit(ctx, lock)
         for row in lock.get_package_dependencies():

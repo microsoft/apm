@@ -22,6 +22,7 @@ from apm_cli.agent_plugins.errors import (
     AgentPluginDeploymentBoundaryError,
     AgentPluginTargetExcludedError,
 )
+from apm_cli.install.locked_skill_set import bind_locked_skill_set, collect_skill_paths
 from apm_cli.install.outcome import package_install_count
 from apm_cli.install.package_resolution import (
     effective_dependency_selection,
@@ -134,7 +135,9 @@ def prepare_integration_materialization(
     with hold() if callable(hold) else nullcontext([]) as held:
         source._held_header_lines = held
         try:
-            return source.acquire(), None
+            materialization = source.acquire()
+            bind_locked_skill_set(source.ctx, source.dep_key, source.dep_ref, materialization)
+            return materialization, None
         except DeclaredPluginComponentError as exc:
             source.ctx.diagnostics.error(str(exc), package=source.dep_key)
             return None, {}
@@ -200,6 +203,7 @@ def preflight_skill_materializations(
     from apm_cli.integration.skill_preflight import format_skill_conflicts
 
     if not ctx.targets:
+        collect_skill_paths(ctx, prepared)
         return {}, None
     plans: dict[str, PackageDeploymentPlan] = {}
     conflicts = []
@@ -265,6 +269,8 @@ def preflight_skill_materializations(
         ctx.diagnostics.error(conflict.message(), package=conflict.package)
     # Receipt-less replacement is all-or-nothing: refuse before any package writes (#3625).
     ctx.skill_baseline_refused = bool(refused)
+    if not refused:
+        collect_skill_paths(ctx, prepared)  # the skill folders the lockfile records (#5990)
     return plans, local_plan
 
 

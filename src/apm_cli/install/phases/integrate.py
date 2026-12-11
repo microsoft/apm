@@ -26,7 +26,6 @@ from apm_cli.deps.egress_route import EgressSurface, is_proxy_only
 from apm_cli.deps.revision_pins import is_full_revision_pin
 from apm_cli.install.errors import DirectDependencyError
 from apm_cli.install.local_plugin_replay import gate_plans, record_replay, split_replays
-from apm_cli.install.locked_skill_set import bind_locked_skill_set, collect_skill_paths
 from apm_cli.install.outcome import integration_changed_files
 from apm_cli.install.phases._skip_logic import _compute_skip_download
 from apm_cli.install.phases.heal import run_heal_chain
@@ -817,7 +816,6 @@ def run(ctx: InstallContext) -> None:
             )
 
         materialization, terminal_deltas = prepare_integration_materialization(source)
-        bind_locked_skill_set(ctx, dep_key, dep_ref, materialization)
         prepared_integrations.append(
             (dep_key, install_path, source, materialization, terminal_deltas)
         )
@@ -840,7 +838,6 @@ def run(ctx: InstallContext) -> None:
         if ctx.skill_baseline_refused:
             _announce_held_headers(prepared_integrations)
             return
-        collect_skill_paths(ctx, materialized)
 
         from apm_cli.install.service import InstallService
 
