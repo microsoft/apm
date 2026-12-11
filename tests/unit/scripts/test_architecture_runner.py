@@ -784,6 +784,7 @@ marketplace-integrations-pack-plugin-manifests
 marketplace-integrations-package-construction
 marketplace-integrations-package-format-precedence
 marketplace-integrations-package-projection
+marketplace-integrations-prerelease-eligibility
 marketplace-integrations-producer-admission
 marketplace-integrations-project-map
 marketplace-integrations-projection-boundary
