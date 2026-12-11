@@ -13,6 +13,7 @@ does not count either.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -54,34 +55,50 @@ def required_presence_graph(
 
 
 def _reachable_rows(roots: Sequence[Any], lock: LockFile) -> list[LockedDependency]:
-    """The deployed lock rows a root reaches, walking ``resolved_by`` from the roots down."""
+    """The deployed lock rows a root reaches: one breadth-first walk down ``resolved_by``."""
+    from collections import defaultdict
+
     from ..deps.lockfile_lookup import locked_row_for
 
     rows = [row for row in lock.get_package_dependencies() if _deployed(row)]
-    parents: set[str] = set()
+    # A legacy ``resolved_by`` names its parent by repository path alone; that
+    # path identifies a parent only when no other host locks the same path.
+    paths = Counter(row.canonical_repo_url for row in rows)
+    children: dict[str, list[LockedDependency]] = defaultdict(list)
+    for row in rows:
+        if row.depth > 1 and row.resolved_by:
+            children[row.resolved_by].append(row)
     reached: list[LockedDependency] = []
+    visited: set[int] = set()
+    queue: list[Any] = []
     for root in roots:
-        parents.update(_identities(root))
+        queue.append(root)
         row = locked_row_for(lock, root)
-        if row is not None and _deployed(row) and row not in reached:
+        if row is not None and _deployed(row) and id(row) not in visited:
+            visited.add(id(row))
             reached.append(row)
-            parents.update(_identities(row))
-    pending = [row for row in rows if row not in reached and row.depth > 1]
-    while True:
-        found = [row for row in pending if row.resolved_by in parents]
-        if not found:
-            return reached
-        for row in found:
-            pending.remove(row)
-            reached.append(row)
-            parents.update(_identities(row))
+            queue.append(row)
+    while queue:
+        parent = queue.pop(0)
+        for key in _identities(parent, paths):
+            for child in children.pop(key, ()):
+                if id(child) not in visited:
+                    visited.add(id(child))
+                    reached.append(child)
+                    queue.append(child)
+    return reached
 
 
-def _identities(dep: Any) -> set[str]:
+def _identities(dep: Any, paths: Counter[str]) -> list[str]:
     """The keys a child's ``resolved_by`` may name this dependency by (``lockfile_parent_identity``)."""
-    return {dep.get_unique_key(), dep.canonical_repo_url}
+    keys = [dep.get_unique_key()]
+    if paths.get(dep.canonical_repo_url, 0) <= 1:
+        keys.append(dep.canonical_repo_url)
+    return keys
 
 
 def _deployed(row: LockedDependency) -> bool:
-    """A remote row is deployed once it records the commit it was fetched at."""
-    return bool(row.resolved_commit) or bool(row.local_path) or row.source == "registry"
+    """A row counts once it records what was deployed: a commit, a registry hash, or a local path."""
+    if row.source == "registry":
+        return bool(row.resolved_hash)
+    return bool(row.resolved_commit) or bool(row.local_path)

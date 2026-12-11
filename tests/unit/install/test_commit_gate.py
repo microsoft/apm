@@ -37,14 +37,15 @@ def _server(name: str, native: set[str] | None = None) -> SimpleNamespace:
     ("declared", "expected"),
     [
         ([], ["acme/named"]),
-        (["acme/required", "acme/named"], ["acme/named", "acme/required"]),
+        (["acme/required", "acme/named"], ["acme/required", "acme/named"]),
     ],
     ids=["nothing-declared", "declared-beyond-the-named-subtree"],
 )
 def test_require_judges_the_resolved_set_plus_every_declared_dependency(
     declared: list[str], expected: list[str]
 ) -> None:
-    """A named install resolves only its subtree; the declared rest still counts, once."""
+    """A named install resolves only its subtree; the declared rest still counts, once,
+    and declared roots come first (req-pl-018 evaluation order, #5991)."""
     manifest = SimpleNamespace(
         get_apm_dependencies=lambda: [DependencyReference.parse(d) for d in declared],
         get_dev_apm_dependencies=list,

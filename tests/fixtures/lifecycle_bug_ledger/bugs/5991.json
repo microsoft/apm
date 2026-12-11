@@ -12,6 +12,16 @@
     "tests/lifecycle/scenarios/test_policy_promises.py::test_a_transitive_required_package_satisfies_install_and_audit",
     "tests/lifecycle/scenarios/test_policy_promises.py::test_every_install_entry_accepts_a_transitive_required_package",
     "tests/lifecycle/scenarios/test_policy_promises.py::test_a_required_package_absent_from_the_whole_graph_still_fails",
-    "tests/lifecycle/scenarios/test_policy_promises.py::test_an_orphan_lock_row_does_not_satisfy_require"
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_an_orphan_lock_row_does_not_satisfy_require",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_a_denied_carrier_of_a_required_package_still_fails_the_deny_check",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_a_pinned_require_entry_judges_the_transitive_ref",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_a_required_package_reached_through_a_dev_root_counts_at_install",
+    "tests/unit/policy/test_required_graph.py::test_a_row_counts_only_when_a_declared_root_reaches_it",
+    "tests/unit/policy/test_required_graph.py::test_a_registry_row_without_a_resolved_hash_does_not_count",
+    "tests/unit/policy/test_required_graph.py::test_a_repo_path_parent_on_two_hosts_attaches_no_child",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_a_required_package_reached_through_a_replaced_source_counts",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_a_transitive_package_on_another_host_does_not_satisfy_require",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_a_required_transitive_that_fails_to_fetch_fails_the_install",
+    "tests/unit/policy/test_dependency_allowlist_next_step.py::test_removal_that_drops_a_transitive_required_package_falls_back_to_the_admin"
   ]
 }

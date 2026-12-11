@@ -1370,6 +1370,10 @@ def test_a_transitive_required_package_satisfies_install_and_audit(lifecycle_wor
     frozen = driver.run(lifecycle_world, ["install", "--frozen"])
     assert frozen.returncode == 0, _text(frozen)
     assert _UNDECLARED not in _text(frozen), _text(frozen)
+    converged = _project_files(lifecycle_world)
+    again = driver.run(lifecycle_world, ["install"])
+    assert again.returncode == 0, _text(again)
+    assert _project_files(lifecycle_world) == converged, _text(again)
 
 
 @pytest.mark.parametrize("entry", ["named", "mcp", "dry-run"])
@@ -1443,3 +1447,138 @@ def test_an_orphan_lock_row_does_not_satisfy_require(lifecycle_world) -> None:
     text = _text(result)
     assert result.returncode == 1, text
     assert f"Policy violation: {_REQUIRED} -- {_UNDECLARED}" in text, text
+
+
+def test_a_denied_carrier_of_a_required_package_still_fails_the_deny_check(
+    lifecycle_world,
+) -> None:
+    """Deny precedence is unchanged: D carries the required package, so require passes,
+    yet D is denied, audit --ci fails and no uninstall that drops require is advised."""
+    carrier = _carrier(lifecycle_world, "t-carrier", carries=True)
+    _declare_only(lifecycle_world, carrier)
+    seeded = driver.run(lifecycle_world, ["install"])
+    assert seeded.returncode == 0, _text(seeded)
+    _serve_policy(
+        lifecycle_world,
+        "policy-5991-uninstall",
+        {
+            "name": "u5991",
+            "version": "1.0",
+            "enforcement": "block",
+            "dependencies": {"deny": ["**/t-carrier"], "require": [_REQUIRED]},
+        },
+    )
+    audit = driver.run(lifecycle_world, ["audit", "--ci", "--no-fail-fast"])
+    text = _text(audit)
+    assert audit.returncode == 1, text
+    assert "dependency-denylist" in text and "t-carrier" in text, text
+    assert _MISSING not in text, text
+    assert "apm uninstall" not in text, text
+
+
+@pytest.mark.parametrize(("pin", "passes"), [("v1.0.0", True), ("v9.9.9", False)])
+def test_a_pinned_require_entry_judges_the_transitive_ref(lifecycle_world, pin, passes) -> None:
+    """``require: [R#ref]`` met only transitively is judged on the locked ref of that node,
+    under require_resolution exactly as a direct one (policy-wins blocks a mismatch)."""
+    _declare_only(lifecycle_world, _carrier(lifecycle_world, "t-carrier", carries=True))
+    seeded = driver.run(lifecycle_world, ["install"])
+    assert seeded.returncode == 0, _text(seeded)
+    _serve_policy(
+        lifecycle_world,
+        f"policy-5991-pin-{passes}",
+        {
+            "name": "p5991",
+            "version": "1.0",
+            "enforcement": "block",
+            "dependencies": {
+                "require": [f"{_REQUIRED}#{pin}"],
+                "require_resolution": "policy-wins",
+            },
+        },
+    )
+    audit = driver.run(lifecycle_world, ["audit", "--ci", "--no-fail-fast"])
+    text = _text(audit)
+    assert _MISSING not in text, text
+    if passes:
+        assert audit.returncode == 0, text
+    else:
+        assert audit.returncode == 1, text
+        assert f"expected ref '{pin}', got 'v1.0.0'" in text, text
+
+
+def test_a_required_package_reached_through_a_dev_root_counts_at_install(
+    lifecycle_world,
+) -> None:
+    """A dev root's transitive required package satisfies install, exactly as a directly
+    declared dev required package does (install judges production and dev roots)."""
+    _gate_off(lifecycle_world)
+    manifest = lifecycle_world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["devDependencies"] = {"apm": [_carrier(lifecycle_world, "t-dev", carries=True)]}
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    _require_policy(lifecycle_world, "5991-dev")
+    result = driver.run(lifecycle_world, ["install"])
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert _UNDECLARED not in text, text
+    assert _locked(lifecycle_world)[_REQUIRED]["depth"] == 2, text
+
+
+def test_a_required_package_reached_through_a_replaced_source_counts(lifecycle_world) -> None:
+    """Identity follows the ``replace:``-selected source: a declared package replaced by
+    a carrier of the required package satisfies require at install and audit."""
+    carrier = _carrier(lifecycle_world, "t-carrier", carries=True)
+    _declare_only(lifecycle_world, "lifecycle/p-lsp#v1.0.0")
+    manifest = lifecycle_world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["$schema"] = _REPLACE_SCHEMA
+    data["replace"] = [
+        {"for": {"git": "https://github.com/lifecycle/p-lsp.git"}, "with": {"path": carrier}}
+    ]
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    _require_policy(lifecycle_world, "5991-replace")
+    result = driver.run(lifecycle_world, ["install"])
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert _UNDECLARED not in text, text
+    assert any(lifecycle_world.project.rglob("skills/p-skill/SKILL.md")), text
+    audit = driver.run(lifecycle_world, ["audit", "--ci", "--no-fail-fast"])
+    assert _MISSING not in _text(audit), _text(audit)
+
+
+def test_a_transitive_package_on_another_host_does_not_satisfy_require(lifecycle_world) -> None:
+    """A require entry names one host: the same path brought in from github.com does not
+    satisfy an entry for another host, and the wrong-host fix is named."""
+    _declare_only(lifecycle_world, _carrier(lifecycle_world, "t-carrier", carries=True))
+    _serve_policy(
+        lifecycle_world,
+        "policy-5991-host",
+        {
+            "name": "h5991",
+            "version": "1.0",
+            "enforcement": "block",
+            "dependencies": {"require": ["gitlab.example.com/lifecycle/p-skill"]},
+        },
+    )
+    before = _project_files(lifecycle_world)
+    result = driver.run(lifecycle_world, ["install"])
+    text = _text(result)
+    assert result.returncode == 1, text
+    assert "gitlab.example.com/lifecycle/p-skill" in text, text
+    assert "not gitlab.example.com" in text, text
+    assert _project_files(lifecycle_world) == before, text
+
+
+def test_a_required_transitive_that_fails_to_fetch_fails_the_install(lifecycle_world) -> None:
+    """Present means materialized: a required transitive whose fetch fails never leaves an
+    install that exits 0."""
+    factory = LocalPackageFactory(lifecycle_world.root / "r5991-broken")
+    package = factory.create("t-broken", version="1.0.0", dependencies=[f"{_REQUIRED}#v9.9.9"])
+    _skill(factory, package, "t-broken")
+    _declare_only(lifecycle_world, str(package.root))
+    _require_policy(lifecycle_world, "5991-broken")
+    before = _project_files(lifecycle_world)
+    result = driver.run(lifecycle_world, ["install"])
+    text = _text(result)
+    assert result.returncode != 0, text
+    assert _project_files(lifecycle_world) == before, text
