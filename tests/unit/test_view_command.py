@@ -663,24 +663,6 @@ class TestLookupLockfileRef(_InfoCmdBase):
         assert ref == "main"
         assert commit == "deadbeef"
 
-    def test_short_name_matches_only_a_whole_path_segment(self):
-        """`foo` finds `zeta/foo`, never `alpha/foo-utils` listed before it."""
-        from apm_cli.commands.view import _lookup_lockfile_ref
-
-        prefix_dep = MagicMock(resolved_ref="v9.9.9", resolved_commit="b" * 40, source="")
-        exact_dep = MagicMock(resolved_ref="v1.0.0", resolved_commit="a" * 40, source="")
-        mock_lockfile = MagicMock()
-        mock_lockfile.dependencies = {"alpha/foo-utils": prefix_dep, "zeta/foo": exact_dep}
-
-        with (
-            patch("apm_cli.deps.lockfile.LockFile") as mock_lf,
-            patch("apm_cli.deps.lockfile.get_lockfile_path"),
-            patch("apm_cli.deps.lockfile.migrate_lockfile_if_needed"),
-        ):  # patched to prevent real I/O
-            mock_lf.read.return_value = mock_lockfile
-            assert _lookup_lockfile_ref("foo", Path("/fake")) == ("v1.0.0", "a" * 40, "")
-            assert _lookup_lockfile_ref("alpha/foo", Path("/fake")) == ("", "", "")
-
     def test_no_matching_dep(self):
         """Returns ('', '') when no dependency matches."""
         from apm_cli.commands.view import _lookup_lockfile_ref
@@ -730,21 +712,22 @@ class TestViewLockfileNameMatch(_InfoCmdBase):
 
     @staticmethod
     def _lock(root: Path, *deps: tuple[str, str | None, str | None]) -> None:
-        from apm_cli.deps.lockfile import LockedDependency, LockFile
-
+        # Written as text: importing the lockfile owner here would make every
+        # I/O patch of it in this module an owner patch (AQ004).
         (root / "apm.yml").write_text("name: proj\nversion: 1.0.0\n")
-        lockfile = LockFile()
+        rows = []
         for repo_url, host, source in deps:
-            lockfile.add_dependency(
-                LockedDependency(
-                    repo_url=repo_url,
-                    host=host,
-                    source=source,
-                    resolved_ref="v1.0.0",
-                    resolved_commit="a" * 40,
-                )
-            )
-        lockfile.write(root / "apm.lock.yaml")
+            rows.append(f"- repo_url: {repo_url}")
+            if host:
+                rows.append(f"  host: {host}")
+            rows.append(f"  resolved_commit: {'a' * 40}")
+            rows.append("  resolved_ref: v1.0.0")
+            if source:
+                rows.append(f"  source: {source}")
+        body = "\n".join(rows)
+        (root / "apm.lock.yaml").write_text(
+            f"lockfile_version: '2'\ndependencies:\n{body}\ndeployments: []\n"
+        )
 
     def test_versions_uses_the_matched_dependency_source(self):
         """`team/foo` routes by `gitlab.com/team/foo`, not the registry dep `dreamteam/foo-tools`."""
@@ -755,15 +738,37 @@ class TestViewLockfileNameMatch(_InfoCmdBase):
                 ("team/foo", "gitlab.com", None),
             )
             with (
-                patch("apm_cli.commands.view._effective_default_registry", return_value=None),
-                patch("apm_cli.commands.view._display_registry_versions") as mock_reg,
+                # No default registry: the lockfile source alone decides the route.
+                patch(
+                    "apm_cli.deps.registry.feature_gate.is_package_registry_enabled",
+                    return_value=False,
+                ),
                 patch("apm_cli.commands.view.GitHubPackageDownloader") as mock_gh,
                 patch("apm_cli.commands.view.AuthResolver"),
             ):
                 mock_gh.return_value.list_remote_refs.return_value = []
                 result = self.runner.invoke(cli, ["view", "team/foo", "versions"])
         assert result.exit_code == 0, result.output
-        mock_reg.assert_not_called()
+        # The git source of team/foo is listed, not dreamteam/foo-tools's registry.
+        mock_gh.return_value.list_remote_refs.assert_called_once()
+
+    def test_short_name_matches_only_a_whole_path_segment(self):
+        """`foo` shows `zeta/foo`'s ref, never `alpha/foo-utils` listed before it."""
+        with self._chdir_tmp() as tmp:
+            (tmp / "apm.yml").write_text("name: proj\nversion: 1.0.0\n")
+            (tmp / "apm.lock.yaml").write_text(
+                "lockfile_version: '2'\ndependencies:\n"
+                f"- repo_url: alpha/foo-utils\n  resolved_commit: {'b' * 40}\n"
+                "  resolved_ref: v9.9.9\n"
+                f"- repo_url: zeta/foo\n  resolved_commit: {'a' * 40}\n"
+                "  resolved_ref: v1.0.0\ndeployments: []\n"
+            )
+            self._make_package(tmp, "zeta", "foo")
+            result = self.runner.invoke(cli, ["view", "foo"])
+        assert result.exit_code == 0, result.output
+        assert "v1.0.0" in result.output
+        assert "a" * 12 in result.output
+        assert "v9.9.9" not in result.output
 
     def test_ambiguous_short_name_asks_for_the_full_name(self):
         """`foo` with `a/foo` and `b/foo` locked names both instead of picking one."""
@@ -796,15 +801,12 @@ class TestViewLockfileNameMatch(_InfoCmdBase):
         """`acme/foo` locked on two hosts stops before any remote lookup."""
         with self._chdir_tmp() as tmp:
             self._lock(tmp, ("acme/foo", "gitlab.com", None), ("acme/foo", "git.example.com", None))
-            with (
-                patch("apm_cli.commands.view._display_registry_versions") as mock_reg,
-                patch("apm_cli.commands.view.GitHubPackageDownloader") as mock_gh,
-            ):
+            with patch("apm_cli.commands.view.GitHubPackageDownloader") as mock_gh:
                 result = self.runner.invoke(cli, ["view", "acme/foo", "versions"])
         assert result.exit_code == 1
         assert "'acme/foo' matches more than one dependency" in result.output
         assert "apm view git.example.com/acme/foo versions" in result.output
-        mock_reg.assert_not_called()
+        assert "Available versions" not in result.output
         mock_gh.return_value.list_remote_refs.assert_not_called()
 
 
