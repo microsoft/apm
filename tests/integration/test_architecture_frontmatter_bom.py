@@ -103,6 +103,7 @@ def test_frontmatter_bom_guard_rejects_caller_owned_encoding(tmp_path: Path) -> 
         "reconcile-before-preflight",
         "native-reconcile-missing",
         "no-target-reconcile-escapes",
+        "lens-yaml-load-bypass",
     ],
 )
 def test_frontmatter_authority_guard_rejects_split_owners(
@@ -213,6 +214,20 @@ def test_frontmatter_authority_guard_rejects_split_owners(
                 "    if admits_native_plugin(package_info):\n"
                 "        _reconcile_excluded_targets()\n",
                 "    if admits_native_plugin(package_info):\n",
+                1,
+            ),
+            encoding="utf-8",
+        )
+    elif mutation == "lens-yaml-load-bypass":
+        sources = sandbox / "src/apm_cli/lens/readers/sources.py"
+        source = sources.read_text(encoding="utf-8")
+        assert source.count("return load_yaml_str(text)") == 1
+        sources.write_text(
+            source.replace(
+                "return load_yaml_str(text)",
+                """import yaml
+
+    return yaml.load(text, Loader=yaml.SafeLoader)""",
                 1,
             ),
             encoding="utf-8",

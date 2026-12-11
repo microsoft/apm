@@ -1110,6 +1110,7 @@ _FRONTMATTER_OWNER = "src/apm_cli/utils/yaml_io.py"
 _INSTRUCTION_INTEGRATOR = "src/apm_cli/integration/instruction_integrator.py"
 _CONTENT_SCANNER = "src/apm_cli/security/content_scanner.py"
 _INSTALL_SERVICES = "src/apm_cli/install/services.py"
+_LENS_SOURCES = "src/apm_cli/lens/readers/sources.py"
 _REVISION_PINS = "src/apm_cli/deps/revision_pins.py"
 _FRONTMATTER_METHODS = frozenset({"load", "loads", "parse"})
 
@@ -1400,6 +1401,22 @@ def check_frontmatter_yaml(provider: FactsProvider) -> tuple[Violation, ...]:
                         rule_id,
                         path,
                         "direct frontmatter parsing must route through utils/yaml_io.py",
+                        line=node.lineno,
+                        column=node.col_offset + 1,
+                    )
+                )
+            if (
+                path == _LENS_SOURCES
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "load"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "yaml"
+            ):
+                findings.append(
+                    violation(
+                        rule_id,
+                        path,
+                        "lens YAML parsing must route through utils/yaml_io.py",
                         line=node.lineno,
                         column=node.col_offset + 1,
                     )
