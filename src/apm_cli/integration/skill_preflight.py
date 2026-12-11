@@ -67,12 +67,11 @@ def selected_skill_sources(package_info: PackageInfo) -> SkillSourceSelection:
     if (root / "SKILL.md").exists():
         return SkillSourceSelection("native", root, local_children())
     children = SkillIntegrator.skill_source_paths(root, package_info.package_type, package_info)
-    if package_info.package_type is PackageType.MARKETPLACE_PLUGIN or (
-        children
-        and (
-            all(source.parent == root / "skills" for source in children.values())
-            or (package_info.package_type is PackageType.SKILL_BUNDLE and walks_package(root))
-        )
+    # A walked bundle stays a bundle with an empty implicit set: `--skill <path>` picks.
+    if (
+        package_info.package_type is PackageType.MARKETPLACE_PLUGIN
+        or (children and all(source.parent == root / "skills" for source in children.values()))
+        or (package_info.package_type is PackageType.SKILL_BUNDLE and walks_package(root))
     ):
         return SkillSourceSelection("bundle", None, children)
     return SkillSourceSelection("subskills", None, local_children())

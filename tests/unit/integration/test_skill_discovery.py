@@ -235,7 +235,15 @@ def test_different_copies_across_containers_first_wins_with_a_warning(tmp_path: 
     _skill(tmp_path, ".claude/skills/review", extra="license: other\n")
     found = discover_skills(tmp_path)
     assert found.subpaths() == {"review": "skills/review"}
-    assert len(found.warnings) == 1 and ".claude/skills/review" in found.warnings[0]
+    messages = found.shadow_messages("owner/repo")
+    assert len(messages) == 1
+    assert ".claude/skills/review" in messages[0] and "skills/review is installed" in messages[0]
+    assert "--skill .claude/skills/review" in messages[0]
+    # SEL-6: the differing copy is selectable by its exact path and wins over the name.
+    assert [s.subpath for s in found.resolve({".claude/skills/review", "review"})] == [
+        ".claude/skills/review"
+    ]
+    assert found.shadow_messages("owner/repo", {".claude/skills/review", "review"}) == []
 
 
 # --- W1: limits ---------------------------------------------------------------
@@ -418,3 +426,52 @@ def test_publishing_a_new_tree_at_the_same_path_is_walked_again(tmp_path: Path) 
         _skill(replacement, ".claude/skills/new")
         session.publish_replacement(replacement)
         assert list(discover_skills(live).subpaths()) == ["new"]
+
+
+def test_selecting_both_conflict_members_is_ambiguous(tmp_path: Path) -> None:
+    _skill(tmp_path, "skills/a/review")
+    _skill(tmp_path, "skills/b/review")
+    found = discover_skills(tmp_path)
+    both = {"skills/a/review", "skills/b/review", "review"}
+    assert found.selection_ambiguities(both) == [["skills/a/review", "skills/b/review"]]
+    assert found.selection_ambiguities({"skills/b/review", "review"}) == []
+    assert [s.subpath for s in found.resolve({"skills/b/review", "review"})] == ["skills/b/review"]
+
+
+def test_an_internal_only_package_is_found_and_selectable(tmp_path: Path) -> None:
+    _skill(tmp_path, ".agents/skills/wip", extra="metadata:\n  internal: true\n")
+    assert skill_discovery.finds_skills(tmp_path)
+    found = discover_skills(tmp_path)
+    assert found.resolve(None) == ()
+    assert {"wip", ".agents/skills/wip"} <= found.selectable_names()
+
+
+def test_a_huge_colliding_pair_is_compared_within_the_byte_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for relative in ("skills/review", ".claude/skills/review"):
+        folder = _skill(tmp_path, relative)
+        with (folder / "asset.bin").open("wb") as handle:
+            handle.truncate(50 * 1024 * 1024)
+    read_bytes: list[int] = []
+    real_read = os.read
+
+    def counting_read(descriptor: int, size: int) -> bytes:
+        data = real_read(descriptor, size)
+        read_bytes.append(len(data))
+        return data
+
+    monkeypatch.setattr(os, "read", counting_read)
+    found = discover_skills(tmp_path)
+    assert found.subpaths() == {"review": "skills/review"}
+    assert [shadow.differs for shadow in found.shadowed] == [True]
+    assert sum(read_bytes) <= 2 * (DiscoveryLimits().max_frontmatter_bytes + 1)
+
+
+def test_identical_small_pairs_are_still_proven_identical(tmp_path: Path) -> None:
+    for relative in ("skills/review", ".claude/skills/review"):
+        folder = _skill(tmp_path, relative)
+        (folder / "notes.md").write_text("same\n", encoding="utf-8")
+    found = discover_skills(tmp_path)
+    assert [shadow.differs for shadow in found.shadowed] == [False]
+    assert found.shadow_messages() == []

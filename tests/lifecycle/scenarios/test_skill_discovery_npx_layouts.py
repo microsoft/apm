@@ -180,3 +180,68 @@ def test_all_skills_in_conflict_installs_nothing_and_fails(lifecycle_world: Worl
     assert not (world.project / "apm.lock.yaml").exists()
     assert not (world.project / _SKILLS).exists()
     assert _snapshot(world) == before
+
+
+def test_the_hint_installs_a_copy_when_every_skill_is_in_conflict(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    package = _package(world)
+    _conflicted(package)
+
+    first = driver.run(world, ("install", "../npx-layout"))
+    output = first.stdout + first.stderr
+    assert first.returncode != 0, output
+    match = re.search(r"Run 'apm (install [^']+ --skill [^']+)' to install that one skill", output)
+    assert match, output
+
+    second = driver.run(world, tuple(shlex.split(match.group(1))))
+    assert second.returncode == 0, (second.stdout, second.stderr)
+    assert _deployed(world) == ["review"]
+
+
+def test_selecting_both_same_name_skills_fails_and_writes_nothing(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    package = _package(world)
+    _conflicted(package)
+    before = _snapshot(world)
+
+    result = driver.run(
+        world,
+        (
+            "install",
+            "../npx-layout",
+            "--skill",
+            ".claude/skills/group-a/review",
+            "--skill",
+            ".claude/skills/group-b/review",
+        ),
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "more than one skill that installs under one name" in output
+    assert not (world.project / "apm.lock.yaml").exists()
+    assert _snapshot(world) == before
+
+
+def test_an_internal_skill_installs_only_when_named(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    package = _package(world)
+    _skill(
+        package,
+        ".agents/skills/wip",
+        frontmatter="---\nname: wip\ndescription: wip.\nmetadata:\n  internal: true\n---\nwip\n",
+    )
+    before = _snapshot(world)
+
+    implicit = driver.run(world, ("install", "../npx-layout"))
+    output = implicit.stdout + implicit.stderr
+    assert implicit.returncode != 0, output
+    assert "--skill .agents/skills/wip" in output
+    assert _snapshot(world) == before
+
+    named = driver.run(world, ("install", "../npx-layout", "--skill", "wip"))
+    assert named.returncode == 0, (named.stdout, named.stderr)
+    assert _deployed(world) == ["wip"]
+    manifest = (world.project / "apm.yml").read_text(encoding="utf-8")
+    assert "wip" in manifest
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    assert any("wip" in (dep.get("skill_subset") or []) for dep in lock["dependencies"])

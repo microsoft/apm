@@ -79,3 +79,36 @@ def test_nested_skill_inside_a_fallback_skill_ships_as_its_content(tmp_path: Pat
     package_type, _ = detect_package_type(tmp_path)
     routes = SkillIntegrator.skill_source_paths(tmp_path, package_type)
     assert routes == {"outer": tmp_path / "pkg/outer"}
+
+
+def test_validation_reads_a_discovered_skill_through_the_bounded_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import tracemalloc
+
+    from apm_cli.models.validation import validate_apm_package
+
+    folder = tmp_path / ".claude/skills/big"
+    folder.mkdir(parents=True)
+    with (folder / "SKILL.md").open("wb") as handle:
+        handle.write(b"---\nname: big\ndescription: big skill\n---\n")
+        handle.truncate(50 * 1024 * 1024)
+    read_bytes: list[int] = []
+    real_read = os.read
+
+    def counting_read(descriptor: int, size: int) -> bytes:
+        data = real_read(descriptor, size)
+        read_bytes.append(len(data))
+        return data
+
+    monkeypatch.setattr(os, "read", counting_read)
+    tracemalloc.start()
+    try:
+        result = validate_apm_package(tmp_path)
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert result.is_valid, result.errors
+    assert max(read_bytes) <= 64 * 1024 + 1
+    assert peak < 8 * 1024 * 1024
