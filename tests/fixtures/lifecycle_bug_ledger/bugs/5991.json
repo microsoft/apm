@@ -1,0 +1,35 @@
+{
+  "issue": 5991,
+  "fixed_in": "Unreleased",
+  "summary": "A dependencies.require package that a declared root brings in transitively failed apm audit --ci (required-packages and required-packages-deployed) and install --mcp, while a plain install passed, so install and audit disagreed. require is now met anywhere in the resolved graph: one owner (policy/required_graph.required_presence_graph) builds the graph from the declared roots, the resolved set and the lock rows those roots reach, for install, the MCP gates and audit. An orphan lock row no root reaches never counts, and a package absent from the whole graph still blocks under block and warns once under warn. Cell h (uninstall advice withheld when the removed root is the only carrier of a required package) is owner-level, tests/unit/policy/test_dependency_allowlist_next_step.py; lifecycle unreachable: the audit advice proof withholds every uninstall in a hermetic local-path world before the require branch runs (positive control without require also withholds), so a lifecycle cell cannot observe it. Known test limit, cell k (user scope -g): owner-level only; lifecycle unreachable: user-scope org-policy discovery has no lifecycle-world hook (--policy is refused with -g and an APM_HOME git remote is not discovered); user scope routes through the same pipeline_require_deps owner.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_a_transitive_required_package_satisfies_install_and_audit",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_every_install_entry_accepts_a_transitive_required_package",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_a_required_package_absent_from_the_whole_graph_still_fails",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_an_orphan_lock_row_does_not_satisfy_require",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_a_denied_carrier_of_a_required_package_still_fails_the_deny_check",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_a_pinned_require_entry_judges_the_transitive_ref",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_a_required_package_reached_through_a_dev_root_counts_at_install",
+    "tests/unit/policy/test_required_graph.py::test_a_row_counts_only_when_a_declared_root_reaches_it",
+    "tests/unit/policy/test_required_graph.py::test_a_registry_row_without_a_resolved_hash_does_not_count",
+    "tests/unit/policy/test_required_graph.py::test_a_repo_path_parent_on_two_hosts_attaches_no_child",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_a_required_package_reached_through_a_replaced_source_counts",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_a_transitive_package_on_another_host_does_not_satisfy_require",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_a_required_transitive_that_fails_to_fetch_fails_the_install",
+    "tests/unit/policy/test_dependency_allowlist_next_step.py::test_removal_that_drops_a_transitive_required_package_falls_back_to_the_admin",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_a_carrier_that_drops_the_required_package_is_refused",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_a_selective_update_judges_the_whole_resolution",
+    "tests/unit/policy/test_required_graph.py::test_a_bare_default_host_parent_key_is_ambiguous_on_a_legacy_lock",
+    "tests/unit/policy/test_required_graph.py::test_a_root_without_its_own_row_borrows_no_other_hosts_children",
+    "tests/unit/policy/test_required_graph.py::test_a_proxy_archive_row_counts_by_its_content_hash",
+    "tests/unit/policy/test_required_graph.py::test_an_install_that_resolved_never_reads_the_lock",
+    "tests/unit/install/test_commit_gate.py::test_user_scope_judges_require_on_the_resolved_graph",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_uninstalling_the_only_carrier_matches_uninstalling_a_direct_required_package"
+  ]
+}

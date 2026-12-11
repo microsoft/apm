@@ -2757,6 +2757,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="An emitted drift kind loses its remediation row.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-required-graph-routing",
+        rule_id="contracts-tooling-required-graph-routing",
+        path="src/apm_cli/policy/policy_checks.py",
+        old="require_deps=required_presence_graph(apm_deps, lock=lock),",
+        new="require_deps=apm_deps,",
+        intent="Audit judges dependencies.require on direct dependencies, bypassing the graph owner.",
+    ),
+    MutationCase(
         guard_id="contracts-tooling-root-context-regular-read",
         rule_id="contracts-tooling-lockfile-regular-read",
         path="src/apm_cli/compilation/user_root_context.py",

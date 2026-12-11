@@ -282,7 +282,7 @@ def _check_required_packages(
     *,
     dep_names: set[str] | DependencyPolicyIndex | None = None,
 ) -> CheckResult:
-    """Check 3: every required package is in manifest deps."""
+    """Check 3: every required package is in the resolved graph (#5991)."""
     if not policy.effective_require:
         return CheckResult(
             name="required-packages",
@@ -301,12 +301,12 @@ def _check_required_packages(
         return CheckResult(
             name="required-packages",
             passed=True,
-            message="All required packages present in manifest",
+            message="All required packages present in the resolved graph",
         )
     return CheckResult(
         name="required-packages",
         passed=False,
-        message=f"{len(subjects)} required package(s) missing from manifest."
+        message=f"{len(subjects)} required package(s) missing from the resolved graph."
         + _wrong_host_hint(index, subjects),
         details=[subject.ref for subject in subjects],
         subjects=tuple(subjects),
@@ -439,7 +439,7 @@ def _check_required_packages_deployed(
         )
     if unresolved:
         messages.append(
-            f"{len(unresolved)} require entry(ies) match no declared package."
+            f"{len(unresolved)} require entry(ies) match no package in the resolved graph."
             + _wrong_host_hint(index, unresolved)
         )
     subjects = absent + unresolved
@@ -1970,10 +1970,13 @@ def run_policy_checks(
 
     # -- Delegate dependency + MCP checks to shared seam ---------------
     from ._constraint_pinning import collect_manifest_declarations
+    from .required_graph import required_presence_graph
 
     dep_result = run_dependency_policy_checks(
         apm_deps,
         lockfile=lock,
+        # require is met anywhere in the graph the declared roots reach (#5991).
+        require_deps=required_presence_graph(apm_deps, lock=lock),
         policy=policy,
         mcp_deps=mcp_deps,
         mcp_brought_in_by=mcp_brought_in_by,

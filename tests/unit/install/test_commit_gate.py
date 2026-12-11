@@ -37,14 +37,15 @@ def _server(name: str, native: set[str] | None = None) -> SimpleNamespace:
     ("declared", "expected"),
     [
         ([], ["acme/named"]),
-        (["acme/required", "acme/named"], ["acme/named", "acme/required"]),
+        (["acme/required", "acme/named"], ["acme/required", "acme/named"]),
     ],
     ids=["nothing-declared", "declared-beyond-the-named-subtree"],
 )
 def test_require_judges_the_resolved_set_plus_every_declared_dependency(
     declared: list[str], expected: list[str]
 ) -> None:
-    """A named install resolves only its subtree; the declared rest still counts, once."""
+    """A named install resolves only its subtree; the declared rest still counts, once,
+    and declared roots come first (req-pl-018 evaluation order, #5991)."""
     manifest = SimpleNamespace(
         get_apm_dependencies=lambda: [DependencyReference.parse(d) for d in declared],
         get_dev_apm_dependencies=list,
@@ -641,3 +642,43 @@ def test_a_manifest_without_scripts_never_looks_up_policy(
     monkeypatch.setattr("apm_cli.policy.outcome_routing.resolve_trust_policy", trust)
     check_before_resolve(_ctx(apm_package=SimpleNamespace(scripts=None)), None)
     trust.assert_not_called()
+
+
+def test_user_scope_judges_require_on_the_resolved_graph(tmp_path: Path) -> None:
+    """``apm install -g`` (#5991 cell k, owner level): the $APM_HOME manifest declares
+    only the carrier, and its transitive required package satisfies require, as in a
+    project install; without the carrier's edge it does not."""
+    from apm_cli.models.apm_package import APMPackage
+    from apm_cli.policy.policy_checks import run_dependency_policy_checks
+    from apm_cli.policy.schema import ApmPolicy, DependencyPolicy
+
+    apm_home = tmp_path / "apm-home"
+    apm_home.mkdir()
+    (apm_home / "apm.yml").write_text(
+        "name: user\nversion: 1.0.0\ndependencies:\n  apm:\n    - acme/carrier\n",
+        encoding="utf-8",
+    )
+    manifest = APMPackage.from_apm_yml(apm_home / "apm.yml")
+    policy = ApmPolicy(enforcement="block", dependencies=DependencyPolicy(require=["acme/base"]))
+
+    def verdict(nodes: list[tuple[str, int]]) -> bool:
+        tree = SimpleNamespace(
+            nodes={
+                name: SimpleNamespace(dependency_ref=DependencyReference.parse(name), depth=depth)
+                for name, depth in nodes
+            }
+        )
+        ctx = SimpleNamespace(
+            scope=InstallScope.USER,
+            apm_package=manifest,
+            dependency_graph=SimpleNamespace(dependency_tree=tree),
+            existing_lockfile=None,
+        )
+        judged = commit_gate.pipeline_require_deps(ctx)
+        result = run_dependency_policy_checks(
+            [], policy=policy, require_deps=judged, installing=True
+        )
+        return result.passed
+
+    assert verdict([("acme/carrier", 1), ("acme/base", 2)]) is True
+    assert verdict([("acme/carrier", 1)]) is False
