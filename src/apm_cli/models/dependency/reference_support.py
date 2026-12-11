@@ -169,6 +169,10 @@ def parse_ssh_url(dependency_str: str):
     first_segment = segments[0]
     if re.fullmatch(r"[0-9]+", first_segment):
         port_candidate = int(first_segment)
+        # The SSH user may be a pasted token: the input is echoed through the
+        # credential owner, and the suggestion names only the conventional user.
+        shown = source_preview(f"{user}@{host}:{repo_url}")
+        user = user if user == "git" else "<user>"
         if 1 <= port_candidate <= 65535:
             remaining_path = segments[1] if len(segments) > 1 else ""
             if remaining_path:
@@ -177,14 +181,14 @@ def parse_ssh_url(dependency_str: str):
                 alias_suffix = f"@{alias}" if alias else ""
                 suggested = f"ssh://{user}@{host}:{port_candidate}/{remaining_path}{git_suffix}{ref_suffix}{alias_suffix}"
                 raise ValueError(
-                    f"It looks like '{first_segment}' in '{user}@{host}:{repo_url}' "
+                    f"It looks like '{first_segment}' in '{shown}' "
                     f"is a port number, but SCP-style URLs (<user>@host:path) cannot "
                     f"carry a port. Use the ssh:// URL form instead:\n"
                     f"  {suggested}"
                 )
             else:
                 raise ValueError(
-                    f"It looks like '{first_segment}' in '{user}@{host}:{first_segment}' "
+                    f"It looks like '{first_segment}' in '{shown}' "
                     f"is a port number, but no repository path follows it. "
                     f"SCP-style URLs (<user>@host:path) cannot carry a port. "
                     f"Use the ssh:// URL form: ssh://{user}@{host}:{port_candidate}/<owner>/<repo>.git"

@@ -486,6 +486,8 @@ def _secret_files(root: Path) -> list[str]:
         ("string-web-url", "https://u:SECRET-TOKEN@github.com/acme/skills-repo/tree/main/skills/a"),
         ("string-too-short", "https://u:SECRET-TOKEN@github.com/acme"),
         ("string-schemeless", "u:SECRET-TOKEN@github.com/acme/skills-repo"),
+        ("string-schemeless-port", "SECRET-TOKEN@ghes.corp:8443/acme/skills-repo"),
+        ("string-schemeless-no-path", "user:SECRET-TOKEN@host"),
         ("object-web-url", {"git": "https://u:SECRET-TOKEN@github.com/acme/skills-repo/tree/main"}),
         ("object-schemeless", {"git": "SECRET-TOKEN@github.com/acme/skills-repo"}),
     ],

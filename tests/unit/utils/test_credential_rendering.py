@@ -168,6 +168,10 @@ def test_free_text_redaction_covers_colon_passwords_and_username_only_tokens(tex
         (f"{_SECRET}@github.com/o/r", False, "github.com/o/r"),
         ("git@github.com:o/r.git", False, "git@github.com:o/r.git"),
         ("owner/repo@alias", False, "owner/repo@alias"),
+        (f"tok{_SECRET}@ghes.corp:8443/o/r", False, "ghes.corp:8443/o/r"),
+        (f"user:{_SECRET}@host", False, "host"),
+        (f"{_SECRET}@github.com", False, "github.com"),
+        ("plugin@marketplace", False, "plugin@marketplace"),
     ],
 )
 def test_redact_url_userinfo(url: str, drop_query: bool, expected: str) -> None:
