@@ -71,6 +71,11 @@ if TYPE_CHECKING:
 from . import reference_support as _support
 
 _REF_VERSION_SUFFIX_RE = re.compile(r"^v?\d+(?:\.\d+)*(?:[-+][A-Za-z0-9][A-Za-z0-9._-]*)?$")
+_SOURCE_PREFIX_RE = re.compile(r"^(github|gitlab):", re.IGNORECASE)
+_SOURCE_PREFIX_FORMS = {
+    "github": "'owner/repo' or 'https://github.com/owner/repo'",
+    "gitlab": "'gitlab.com/group/repo' or 'https://gitlab.com/group/repo'",
+}
 
 
 @dataclass
@@ -1717,6 +1722,19 @@ class DependencyReference(ProviderCoordinateMixin):
                 unsupported_host_error("//...", context="Protocol-relative URLs are not supported")
             )
 
+        prefix = _SOURCE_PREFIX_RE.match(dependency_str.strip())
+        if prefix:
+            name = prefix.group(1).lower()
+            raise ValueError(
+                f"The '{name}:' source prefix is not supported. "
+                f"Use {_SOURCE_PREFIX_FORMS[name]} instead."
+            )
+        web_source = _support.parse_web_source_url(dependency_str, host_type=host_type)
+        if web_source is not None:
+            if web_source.tree_tail:
+                raise _support.AmbiguousTreeRefError(dependency_str.strip(), web_source)
+            return cls.from_web_source(web_source, host_type=host_type)
+
         cls._reject_shorthand_alias(dependency_str)
         reject_unsupported_ado_server_base_path(dependency_str)
         dependency_str = qualify_manifest_shorthand(dependency_str)  # req-mf-019
@@ -1794,6 +1812,25 @@ class DependencyReference(ProviderCoordinateMixin):
             is_insecure=urllib.parse.urlparse(dependency_str).scheme.lower() == "http",
             ssh_user=ssh_user,
         )
+
+    @classmethod
+    def from_web_source(
+        cls, source: "_support.WebSourceUrl", *, host_type: str | None = None
+    ) -> "DependencyReference":
+        """Build the reference a forge web URL names: repository + ref + subpath."""
+        dep = cls.parse(source.repo_url, host_type=host_type)
+        if source.subpath:
+            if dep.is_virtual:
+                raise ValueError(
+                    f"The path is given twice in '{source.raw}' (in the URL path and in "
+                    "'path='). Give it once."
+                )
+            validate_path_segments(source.subpath, context="path")
+            dep.virtual_path = source.subpath
+            dep.is_virtual = True
+        if source.ref is not None:
+            dep.reference = source.ref
+        return dep
 
     def to_apm_yml_entry(self):
         """Return the entry to store in apm.yml.

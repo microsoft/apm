@@ -15,6 +15,11 @@ from typing import Any, NamedTuple
 
 from apm_cli.install import registry_wiring
 from apm_cli.install.gitlab_resolver import _GITLAB_DIRECT_SHORTHAND_UNRESOLVED
+from apm_cli.models.dependency.reference_support import (
+    WebSourceUrl,
+    parse_web_source_url,
+    split_tree_tail,
+)
 from apm_cli.models.dependency.subsets import (
     SKILL_SELECT_ALL,
     SkillTargetSelection,
@@ -88,6 +93,19 @@ def resolve_parsed_dependency_reference(
     Raises:
         ValueError: When GitLab or Artifactory probing fails to resolve.
     """
+    web_source = parse_web_source_url(package) if marketplace_dep_ref is None else None
+    if web_source is not None:
+        # A forge web URL (tree page, Azure Repos query) is persisted as a
+        # structured git + path + ref entry: GitLab subgroup paths cannot
+        # round-trip through the canonical shorthand.
+        if web_source.tree_tail:
+            web_source = resolve_tree_url_split(
+                web_source,
+                dependency_reference_cls=dependency_reference_cls,
+                auth_resolver=auth_resolver,
+            )
+        dep_ref = dependency_reference_cls.from_web_source(web_source)
+        return dep_ref, bool(dep_ref.is_virtual and dep_ref.virtual_path)
     dep_ref = (
         marketplace_dep_ref
         if marketplace_dep_ref is not None
@@ -122,6 +140,39 @@ def resolve_parsed_dependency_reference(
         if resolved is not dep_ref:
             return resolved, True
     return dep_ref, False
+
+
+def resolve_tree_url_split(
+    source: WebSourceUrl,
+    *,
+    dependency_reference_cls: Any,
+    auth_resolver: Any,
+    list_remote_refs: Callable[[Any], Iterable[Any]] | None = None,
+) -> WebSourceUrl:
+    """Split ``tree/<ref>/<path>`` at the longest ref one remote listing advertises.
+
+    The listing goes to the URL's own host with that host's credentials. A
+    policy-denied source is never contacted: the first-segment split is
+    returned and the install policy gate refuses it by identity.
+    """
+    from apm_cli.policy.install_preflight import identity_policy_refuses
+
+    tail = source.tree_tail
+    repo_ref = dependency_reference_cls.parse(source.repo_url)
+    if identity_policy_refuses(repo_ref):
+        return source.with_split(tail[0], "/".join(tail[1:]))
+    if list_remote_refs is None:
+        from apm_cli.deps.github_downloader import GitHubPackageDownloader
+
+        list_remote_refs = GitHubPackageDownloader(auth_resolver=auth_resolver).list_remote_refs
+    try:
+        remote_refs = list_remote_refs(repo_ref)
+    except Exception as exc:
+        raise ValueError(
+            f"Could not list the branches and tags of {source.repo_url} to read where "
+            f"the ref ends in '{source.raw}': {exc}"
+        ) from exc
+    return split_tree_tail(source, {ref.name for ref in remote_refs})
 
 
 def user_scope_rejection_reason(dep_ref: Any, scope: Any) -> str | None:
