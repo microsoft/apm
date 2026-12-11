@@ -42,7 +42,7 @@ You can also edit the manifest and run a bare `apm install`:
 | Single file | `contoso/standards/prompts/review.prompt.md` | One primitive file |
 | Other host | `gitlab.com/acme/standards#v2.0`, `dev.azure.com/org/project/repo` | GitLab, GitHub Enterprise, Azure DevOps |
 | Git URL | `https://...git`, `git@host:org/repo.git` | An explicit transport |
-| Web URL (CLI) | `https://github.com/o/r/tree/main/skills/x`, `https://gitlab.com/g/sub/r/-/tree/v1/x`, `https://dev.azure.com/org/proj/_git/repo?path=/x&version=GBmain` | The folder and ref a browser shows; saved as `git:` + `path:` + `ref:` |
+| Web URL (CLI) | `https://github.com/o/r/tree/main/skills/x`, `https://gitlab.com/g/sub/r/-/tree/v1/x`, `https://dev.azure.com/org/proj/_git/repo?path=/x&version=GBmain` | The folder and ref a browser shows; saved as `git:` + `path:` + `ref:`. Not accepted as an `apm.yml` string |
 | Local path | `./packages/shared-skills`, `./ai/agents/reviewer.agent.md` | A folder, or one `.agent.md`, `.instructions.md` or `.prompt.md` |
 | Marketplace | `review-kit@contoso` (CLI) | A plugin listed in a [marketplace](../installing-from-marketplaces/) |
 

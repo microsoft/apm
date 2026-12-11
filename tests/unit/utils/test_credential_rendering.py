@@ -164,6 +164,10 @@ def test_free_text_redaction_covers_colon_passwords_and_username_only_tokens(tex
             "https://h.invalid/cb#access_token=********",
         ),
         ("https://u:p@:99999/x", False, "<redacted-url>"),
+        (f"u:{_SECRET}@github.com/o/r", False, "github.com/o/r"),
+        (f"{_SECRET}@github.com/o/r", False, "github.com/o/r"),
+        ("git@github.com:o/r.git", False, "git@github.com:o/r.git"),
+        ("owner/repo@alias", False, "owner/repo@alias"),
     ],
 )
 def test_redact_url_userinfo(url: str, drop_query: bool, expected: str) -> None:

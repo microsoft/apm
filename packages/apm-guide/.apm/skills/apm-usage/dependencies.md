@@ -48,10 +48,10 @@ dependencies:
 `https://gitlab.com/g/sub/r/-/tree/<ref>/<path>` and Azure Repos
 `https://dev.azure.com/org/proj/_git/repo?path=/<path>&version=GB<branch>`
 (`GT<tag>`, `GC<full SHA>`). It saves the result as `git:` + `path:` + `ref:`.
-A ref containing `/` is resolved with one listing of the remote's refs. In
-`apm.yml`, write the object form; a tree URL whose ref boundary is ambiguous
-is refused there. `github:`/`gitlab:` prefixes and `/blob/` file URLs are
-refused.
+A ref containing `/` is resolved with one listing of the remote's refs. Only
+`apm install <url>` reads these URLs: as a dependency string in `apm.yml`
+they are refused, so write the object form there. `github:`/`gitlab:`
+prefixes and `/blob/` file URLs are refused.
 
 Local paths written with backslashes (`.\pkg`, `..\pkg`, `~\pkg`) are
 normalised to `/` on read and behave exactly like `./pkg`, `../pkg` and

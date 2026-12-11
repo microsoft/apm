@@ -35,7 +35,7 @@ The URLs `npx skills add` accepts for one folder work the same way: a GitHub
 `.../tree/<ref>/<path>` page, a GitLab `.../-/tree/<ref>/<path>` page (any subgroup depth) and an
 Azure Repos `..._git/<repo>?path=/<path>&version=GB<branch>` page (`GT<tag>` and
 `GC<full SHA>` also work). APM installs that folder at that ref and writes it to `apm.yml` as
-`git:` + `path:` + `ref:`. When a branch name may contain `/`, APM lists the repository's
+`git:` + `path:` + `ref:` (write that form, not the URL, when editing `apm.yml` by hand). When a branch name may contain `/`, APM lists the repository's
 branches and tags once to find where the ref ends. The `github:` and `gitlab:` prefixes are
 not supported; use `owner/repo` or the URL.
 

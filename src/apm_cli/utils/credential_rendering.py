@@ -109,6 +109,9 @@ def _mask_parameters(text: str) -> str:
     )
 
 
+_SCHEMELESS_USERINFO_RE = re.compile(r"^[^/@\s]+@(?=[^/:@\s]+/)")
+
+
 def redact_url_userinfo(url: str, *, drop_query: bool = False) -> str:
     """Return *url* for display without credentials.
 
@@ -121,6 +124,10 @@ def redact_url_userinfo(url: str, *, drop_query: bool = False) -> str:
     """
     if not url:
         return url
+    if "://" not in url:
+        # Scheme-less ``user[:secret]@host/path`` has no netloc for urlsplit.
+        # SCP-style ``git@host:path`` (host followed by ':') is left as written.
+        return _SCHEMELESS_USERINFO_RE.sub("", url, count=1)
     try:
         parts = urlsplit(url)
         has_userinfo = "@" in (parts.netloc or "")

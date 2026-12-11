@@ -16,7 +16,7 @@ import pytest
 from apm_cli.install import package_resolution
 from apm_cli.models.dependency.reference import DependencyReference
 from apm_cli.models.dependency.reference_support import (
-    AmbiguousTreeRefError,
+    WebSourceInManifestError,
     WebSourceUrl,
     parse_web_source_url,
     split_tree_tail,
@@ -26,6 +26,14 @@ from apm_cli.models.dependency.types import GitReferenceType, RemoteRef
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-host-reference-coordinates")]
 
 SHA = "a" * 40
+
+
+def _read_cli_source(url: str) -> DependencyReference:
+    """Read *url* the way ``apm install <url>`` does, before any ref listing."""
+    source = parse_web_source_url(url)
+    if source is None:
+        return DependencyReference.parse(url)
+    return DependencyReference.from_web_source(source)
 
 
 def _coords(dep: DependencyReference) -> tuple:
@@ -69,22 +77,32 @@ def _coords(dep: DependencyReference) -> tuple:
         ),
     ],
 )
-def test_web_url_parses_to_repo_ref_and_subpath(url: str, expected: tuple) -> None:
-    assert _coords(DependencyReference.parse(url)) == expected
+def test_web_url_reads_as_repo_ref_and_subpath(url: str, expected: tuple) -> None:
+    source = parse_web_source_url(url)
+    assert source is not None
+    assert _coords(DependencyReference.from_web_source(source)) == expected
 
 
 @pytest.mark.parametrize(
     "url",
     [
+        "https://github.com/o/r/tree/main",
         "https://github.com/o/r/tree/main/skills/x",
         "github.com/o/r/tree/feature/x/skills/y",
+        "https://github.com/o/r/blob/main/skills/x/SKILL.md",
         "https://gitlab.com/g/r/-/tree/main/p",
         "https://gitlab.example.com/g/sub/r/-/tree/main/skills/x",
+        "https://dev.azure.com/org/proj/_git/repo?path=/skills/x&version=GBmain",
+        "https://dev.azure.com/org/proj/_git/repo?version=main",
     ],
 )
-def test_tree_url_with_unresolved_ref_boundary_is_refused_by_parse(url: str) -> None:
-    with pytest.raises(AmbiguousTreeRefError, match="branch or tag name may contain '/'"):
-        DependencyReference.parse(url)
+def test_web_url_as_a_dependency_string_is_refused_with_the_object_form(url: str) -> None:
+    for parse in (
+        lambda: DependencyReference.parse(url),
+        lambda: DependencyReference.parse_from_dict({"git": url}),
+    ):
+        with pytest.raises(WebSourceInManifestError, match=r"'git: <repo-url>' \+ 'path: <path>'"):
+            parse()
 
 
 @pytest.mark.parametrize(
@@ -110,7 +128,7 @@ def test_tree_url_with_unresolved_ref_boundary_is_refused_by_parse(url: str) -> 
 )
 def test_unreadable_web_source_is_refused_loudly(url: str, match: str) -> None:
     with pytest.raises(ValueError, match=match):
-        DependencyReference.parse(url)
+        _read_cli_source(url)
 
 
 def test_url_credentials_never_reach_an_error_message() -> None:

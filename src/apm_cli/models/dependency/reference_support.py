@@ -232,22 +232,22 @@ _ADO_QUERY_KEYS = frozenset({"path", "version", "_a"})
 _GITLAB_TREE_QUERY_KEYS = frozenset({"ref_type"})
 
 
-class AmbiguousTreeRefError(ValueError):
-    """A tree URL whose ref/subpath split needs one remote ref listing.
+class WebSourceInManifestError(ValueError):
+    """A forge web URL used as a dependency string outside ``apm install <url>``.
 
-    ``.../tree/feature/x/skills/y`` names ref ``feature`` with path
-    ``x/skills/y`` or ref ``feature/x`` with path ``skills/y``; only the
-    remote's ref list decides. ``source`` carries the parsed URL so the install
-    command can resolve the split with one listing (``split_tree_tail``).
+    Only the install command reads a browser URL (it may need one ref listing
+    to find where the ref ends) and saves the result as the object form. A
+    dependency string in ``apm.yml`` must be a clone URL or shorthand
+    (OpenAPM 4.3.1), so a web URL there is refused, never misread.
     """
 
-    def __init__(self, raw: str, source: WebSourceUrl) -> None:
-        self.source = source
+    def __init__(self, raw: str) -> None:
+        # Callers already name the entry, so the URL is not repeated here.
+        del raw
         super().__init__(
-            f"Cannot tell where the ref ends in '{_preview(raw)}': a branch or tag "
-            "name may contain '/'. 'apm install <url>' resolves the split with one "
-            "remote ref listing; in apm.yml use the object form "
-            "'git: <repo-url>' + 'ref: <ref>' + 'path: <path>'."
+            "A web page URL is not a dependency string. 'apm install <url>' reads it "
+            "and saves the object form; in apm.yml write 'git: <repo-url>' + "
+            "'path: <path>' + 'ref: <ref>' instead."
         )
 
 

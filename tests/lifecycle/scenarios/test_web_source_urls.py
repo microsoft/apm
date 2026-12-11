@@ -29,6 +29,7 @@ from urllib.parse import urlparse
 import pytest
 import yaml
 
+from apm_cli.models.dependency.reference_support import WebSourceInManifestError
 from tests.lifecycle import driver
 from tests.lifecycle.scenarios._kit import assert_changes, changed_paths
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
@@ -426,3 +427,87 @@ def test_skill_selection_on_a_folder_url_survives_a_fresh_install(tmp_path: Path
     fresh = world.run("apm install")
     assert fresh.returncode == 0, fresh.stdout + fresh.stderr
     assert (world.deployed(ALPHA), world.deployed(BETA)) == (_skill("alpha", "main"), None)
+
+
+@pytest.mark.parametrize(
+    ("cell", "url", "repo", "path"),
+    [
+        ("github-tree", f"{GITHUB}/tree/main/skills/alpha", GITHUB, "skills/alpha"),
+        ("github-blob", f"{GITHUB}/blob/main/skills/alpha/SKILL.md", GITHUB, "skills/alpha"),
+        ("gitlab-tree", f"{GITLAB}/-/tree/main/skills/alpha", GITLAB, "skills/alpha"),
+        ("ado-query", f"{ADO}?path=/skills/alpha&version=GBmain", ADO, "skills/alpha"),
+    ],
+)
+def test_web_url_string_in_apm_yml_is_refused_and_the_object_form_installs(
+    tmp_path: Path, cell: str, url: str, repo: str, path: str
+) -> None:
+    """AUD N2: every command refuses a web URL string with one message; the hint installs."""
+    world = _world(tmp_path)
+    raw = url.replace("https://", "https://u:SECRET-TOKEN@", 1)
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"] = {"apm": [raw]}
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    expected = " ".join(str(WebSourceInManifestError(raw)).split())
+    assert "SECRET-TOKEN" not in expected
+
+    world.git_calls()
+    before = world.snapshot()
+    for argv in ("apm install", "apm install --frozen", "apm audit --ci"):
+        result = world.run(argv)
+        # audit --ci wraps the message in a table: compare without its borders.
+        output = " ".join((result.stdout + result.stderr).replace("|", " ").split())
+        assert result.returncode != 0, (cell, argv, output)
+        assert expected in output, (cell, argv, output)
+        assert "SECRET-TOKEN" not in output, (cell, argv)
+    assert world.remote_calls() == [], cell
+    assert changed_paths(before, world.snapshot()) == frozenset(), cell
+
+    # The printed remedy: the object form installs the same folder.
+    data["dependencies"] = {"apm": [{"git": repo, "path": path, "ref": "main"}]}
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    fixed = world.run("apm install")
+    assert fixed.returncode == 0, fixed.stdout + fixed.stderr
+    assert (world.project / ALPHA).read_text(encoding="ascii") == _skill("alpha", "main")
+    assert not (world.project / BETA).exists()
+
+
+def _secret_files(root: Path) -> list[str]:
+    return sorted(
+        str(path)
+        for path in root.rglob("*")
+        if path.is_file() and b"SECRET-TOKEN" in path.read_bytes()
+    )
+
+
+@pytest.mark.parametrize(
+    ("cell", "entry"),
+    [
+        ("string-web-url", "https://u:SECRET-TOKEN@github.com/acme/skills-repo/tree/main/skills/a"),
+        ("string-too-short", "https://u:SECRET-TOKEN@github.com/acme"),
+        ("string-schemeless", "u:SECRET-TOKEN@github.com/acme/skills-repo"),
+        ("object-web-url", {"git": "https://u:SECRET-TOKEN@github.com/acme/skills-repo/tree/main"}),
+        ("object-schemeless", {"git": "SECRET-TOKEN@github.com/acme/skills-repo"}),
+    ],
+)
+def test_dependency_credentials_are_redacted_in_output_and_files(
+    tmp_path: Path, cell: str, entry: object
+) -> None:
+    """AUD N5: an unreadable dependency with credentials never echoes or stores them."""
+    world = _world(tmp_path)
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"] = {"apm": [entry]}
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    home = world.root / "home"
+    before = _secret_files(home)
+
+    for argv in ("apm install", "apm install --frozen", "apm audit --ci"):
+        result = world.run(argv)
+        assert result.returncode != 0, (cell, argv, result.stdout + result.stderr)
+        assert "SECRET-TOKEN" not in result.stdout, (cell, argv, result.stdout)
+        assert "SECRET-TOKEN" not in result.stderr, (cell, argv, result.stderr)
+    # Only the user's own apm.yml holds the value; no lock, log or cache file does.
+    assert _secret_files(world.project) == [str(manifest)], cell
+    assert _secret_files(home) == before, cell
+    assert world.remote_calls() == [], cell

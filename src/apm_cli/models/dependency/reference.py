@@ -599,9 +599,7 @@ class DependencyReference(ProviderCoordinateMixin):
             _, _, ref_suffix = ref_part.rpartition("@")
             if _REF_VERSION_SUFFIX_RE.fullmatch(ref_suffix):
                 return
-        preview = "".join(ch if 32 <= ord(ch) <= 126 else "?" for ch in stripped)
-        if len(preview) > 160:
-            preview = f"{preview[:157]}..."
+        preview = _support.source_preview(stripped)
         raise ValueError(
             f"Shorthand '@alias' is not supported in '{preview}'. "
             f"Use object form with 'git:', optional 'path:', and 'alias:' "
@@ -1729,11 +1727,14 @@ class DependencyReference(ProviderCoordinateMixin):
                 f"The '{name}:' source prefix is not supported. "
                 f"Use {_SOURCE_PREFIX_FORMS[name]} instead."
             )
-        web_source = _support.parse_web_source_url(dependency_str, host_type=host_type)
+        # A browser URL is read only by ``apm install <url>`` (from_web_source);
+        # as a dependency string it is refused, never misread.
+        try:
+            web_source = _support.parse_web_source_url(dependency_str, host_type=host_type)
+        except ValueError as exc:
+            raise _support.WebSourceInManifestError(dependency_str) from exc
         if web_source is not None:
-            if web_source.tree_tail:
-                raise _support.AmbiguousTreeRefError(dependency_str.strip(), web_source)
-            return cls.from_web_source(web_source, host_type=host_type)
+            raise _support.WebSourceInManifestError(dependency_str)
 
         cls._reject_shorthand_alias(dependency_str)
         reject_unsupported_ado_server_base_path(dependency_str)
