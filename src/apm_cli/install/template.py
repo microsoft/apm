@@ -204,7 +204,14 @@ def _with_frontmatter_names(available: frozenset[str], package_info: Any) -> fro
     from apm_cli.integration.skill_selection import selector_index
 
     index = selector_index(package_info.install_path)
-    return available | index.names if index is not None else available
+    if index is None:
+        return available
+    # Only aliases of skills the package's own routing offers: never widen the set.
+    return available | {
+        name
+        for name, skills in index.by_frontmatter.items()
+        if len(skills) == 1 and {skills[0].folder_name, skills[0].subpath} & available
+    }
 
 
 def _cli_skill_selectors_unambiguous(
