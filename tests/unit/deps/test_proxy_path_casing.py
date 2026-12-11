@@ -378,3 +378,31 @@ def test_an_unusable_lowercase_archive_is_never_the_recorded_winner(
     urls = build_artifactory_archive_url(*PROXY[:2], "MyOrg", "My-Package", ref, fold_case=True)
     # Not recorded as the winner: the next lookup still tries the literal path first.
     assert next(iter(ArchiveAttempts(urls, owner="MyOrg", repo="My-Package"))) == urls[0]
+
+
+@pytest.mark.parametrize("host", [None, "ghes.example.com"], ids=["github", "ghes"])
+def test_a_single_file_through_the_transparent_proxy_folds_only_for_github(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host: str | None
+) -> None:
+    """download_raw_file takes the same fold rule as package downloads (#5984)."""
+    from apm_cli.deps.github_downloader import GitHubPackageDownloader
+
+    monkeypatch.setenv("PROXY_REGISTRY_URL", "https://art.example.com/artifactory/github")
+    monkeypatch.setenv("PROXY_REGISTRY_ONLY", "1")
+    proxy = _Proxy()
+    downloader = GitHubPackageDownloader()
+    downloader._resilient_get = proxy.get
+    ref = "30.0.1" if host else "30.0.0"
+    dep = DependencyReference(repo_url="MyOrg/My-Package", reference=ref, host=host)
+
+    if host:
+        with pytest.raises(RuntimeError, match="case-sensitive"):
+            downloader.download_raw_file(dep, "apm.yml", ref)
+        assert not (tmp_path / "apm.yml").exists()
+        assert all("/MyOrg/My-Package/" in path for path in proxy.paths), proxy.paths
+        return
+    (tmp_path / "apm.yml").write_bytes(downloader.download_raw_file(dep, "apm.yml", ref))
+
+    assert (tmp_path / "apm.yml").read_text(encoding="utf-8").startswith("name: my-package")
+    assert "/MyOrg/My-Package/" in proxy.paths[0]
+    assert proxy.paths[-1] == f"{PUBLISHED}{ref}"
