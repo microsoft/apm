@@ -781,6 +781,25 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_skill_paths_reqs.py::test_a_key_not_bound_to_its_folder_is_invalid_lock_state",
+        "tests/spec_conformance/test_skill_paths_reqs.py::test_a_recorded_folder_behind_a_link_is_refused",
+        "tests/spec_conformance/test_skill_paths_reqs.py::test_the_field_is_written_only_outside_the_legacy_lookup"
+      ],
+      "conformance_class": "consumer",
+      "id": "req-lk-025",
+      "keyword": "MUST",
+      "section": "5.2",
+      "status": "active",
+      "test_count": 4,
+      "tests": [
+        "tests/spec_conformance/test_skill_paths_reqs.py::test_a_key_not_bound_to_its_folder_is_invalid_lock_state",
+        "tests/spec_conformance/test_skill_paths_reqs.py::test_a_recorded_folder_behind_a_link_is_refused",
+        "tests/spec_conformance/test_skill_paths_reqs.py::test_spec_states_the_recorded_set_is_replayed",
+        "tests/spec_conformance/test_skill_paths_reqs.py::test_the_field_is_written_only_outside_the_legacy_lookup"
+      ]
+    },
+    {
+      "behavioral_tests": [
         "tests/spec_conformance/test_acquired_manifest_reqs.py::test_acquired_nonmapping_manifest_is_rejected[- not-a-mapping\\n]",
         "tests/spec_conformance/test_acquired_manifest_reqs.py::test_acquired_nonmapping_manifest_is_rejected[null\\n]",
         "tests/spec_conformance/test_acquired_manifest_reqs.py::test_acquired_nonmapping_manifest_is_rejected[scalar\\n]"
@@ -3548,7 +3567,7 @@
   "spec_version": "v0.1.1",
   "summary_by_class": {
     "consumer": {
-      "active": 109,
+      "active": 110,
       "partial": 3,
       "skipped": 2,
       "text-only": 3,
@@ -3580,5 +3599,5 @@
       "xfail": 0
     }
   },
-  "total_requirements": 152
+  "total_requirements": 153
 }

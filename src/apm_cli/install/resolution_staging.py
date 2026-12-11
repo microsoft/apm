@@ -135,6 +135,9 @@ class ResolutionStagingSession:
             replacement.parent.mkdir(parents=True, exist_ok=True)
             self._replacement_by_destination[resolved] = replacement
             self._destination_by_replacement[replacement] = resolved
+        from apm_cli.integration.skill_discovery import alias_package_root
+
+        alias_package_root(replacement, resolved)  # its locked skills follow it (#5990)
         return replacement
 
     def publish_replacement(self, replacement: Path, *, clobber: bool = True) -> Path:

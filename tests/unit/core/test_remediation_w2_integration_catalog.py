@@ -77,6 +77,9 @@ COMPONENT_ONLY: dict[str, str] = {
     "rerun apm install, the project's entries are restored)",
     "skill-discovery-limit": "needs a package past the discovery limits (50,000 folders or "
     "1,000 skills); choosing the folder is the manual step",
+    "skill-paths-refresh": "executed as printed by "
+    "test_the_printed_recovery_repairs_a_wrong_folder_at_the_same_commit "
+    "(tests/integration/test_lock_skill_paths_replay.py)",
     "skill-name-conflict": "executed as printed by "
     "test_the_printed_skill_hint_installs_exactly_that_skill "
     "(tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py)",

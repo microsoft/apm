@@ -202,8 +202,11 @@
     {
       "id": "skill-discovery",
       "decision": "Where a package's skills are found: the npx skills add v1.10.1 container table and order, a depth-5 fallback only when nothing was found, stopping at a skill root, never following a directory link, same-name conflicts, and the recorded-subpath replay",
-      "owner": "integration/skill_discovery.py (discover_skills, replay_skills); format detection, SKILL_BUNDLE validation, skill routing, the deployable source plan, local admission and the install summary consume it",
-      "selectors": ["src/apm_cli/integration/skill_discovery.py"],
+      "owner": "integration/skill_discovery.py (discover_skills, replay_skills, package_skills, the recorded skill_paths grammar); format detection, SKILL_BUNDLE validation, skill routing, the deployable source plan, local admission and the install summary consume it; install/locked_skill_set.py binds each lock row's skill_paths to its package and collects what the lockfile records",
+      "selectors": [
+        "src/apm_cli/integration/skill_discovery.py",
+        "src/apm_cli/install/locked_skill_set.py"
+      ],
       "guards": ["install-deployment-skill-discovery"]
     },
     {

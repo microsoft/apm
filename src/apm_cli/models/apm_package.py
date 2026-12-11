@@ -1161,6 +1161,11 @@ class PackageInfo:
     # Verbatim licence copies APM added after materialization (#3556); see
     # apm_cli.deps.carried_license. Empty when nothing was carried.
     carried_licenses: tuple[Any, ...] = ()
+    # Skill set the lock fixes for this install (#5990): ``None`` when the
+    # package is not locked (skills are discovered), ``{}`` for a lock row
+    # without ``skill_paths`` (the legacy lookup), else the recorded
+    # ``{name: subpath}`` map replayed without walking.
+    locked_skill_paths: dict[str, str] | None = None
 
     def get_canonical_dependency_string(self) -> str:
         """Get the canonical dependency string for this package.

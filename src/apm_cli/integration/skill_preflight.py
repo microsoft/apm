@@ -66,7 +66,7 @@ def selected_skill_sources(package_info: PackageInfo) -> SkillSourceSelection:
         return SkillSourceSelection("none", None, {})
     if (root / "SKILL.md").exists():
         return SkillSourceSelection("native", root, local_children())
-    children = SkillIntegrator.skill_source_paths(root, package_info.package_type)
+    children = SkillIntegrator.skill_source_paths(root, package_info.package_type, package_info)
     # A walked bundle stays a bundle with an empty implicit set: `--skill <path>` picks.
     if (
         package_info.package_type is PackageType.MARKETPLACE_PLUGIN
@@ -257,7 +257,7 @@ def preflight_skill_selection(
     children = selection.children
     if skill_subset and walks_bundle(package_info):
         # A selection may name one member of a same-name conflict by its path (#5990).
-        children = resolved_skill_paths(Path(package_info.install_path), skill_subset)
+        children = resolved_skill_paths(Path(package_info.install_path), skill_subset, package_info)
     available = frozenset(children)
     dependency = package_info.dependency_ref
     package_key = (

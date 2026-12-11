@@ -230,6 +230,8 @@ class InstallContext:
     # Loose values a parked native replacement leaves installed (#5036).
     parked_native_kept_values: frozenset[str] = frozenset()
     package_types: dict[str, str] = field(default_factory=dict)
+    # dep_key -> ``skill_paths`` to record (#5990); absent or empty records none.
+    package_skill_paths: dict[str, dict[str, str]] = field(default_factory=dict)
     # A package's own ``targets:`` restriction, recorded for pack (#4850).
     package_targets: dict[str, list[str]] = field(default_factory=dict)
     # Package content hashes in the stream the existing lockfile records

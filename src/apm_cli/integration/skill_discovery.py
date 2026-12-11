@@ -38,7 +38,7 @@ from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import Any, Literal
 
 from apm_cli.core.remediation import (
     APM_MANIFEST_MISSING,
@@ -344,6 +344,7 @@ class _RootEntry:
 
     recorded: dict[str, str] | None = None
     strict: bool = False
+    dependency: str | None = None  # named in the remedy of a refused replay
     walked: tuple[tuple, SkillDiscovery] | None = None
 
 
@@ -355,6 +356,11 @@ class _RootEntry:
 _STORE: dict[str, _RootEntry] = {}
 _STORE_LOCK = threading.Lock()
 _RUN_DEPTH = 0
+
+
+def _has_recorded() -> bool:
+    with _STORE_LOCK:
+        return any(entry.recorded is not None for entry in _STORE.values())
 
 
 def _root_key(root: Path) -> str:
@@ -400,10 +406,16 @@ def discovery_run() -> Iterator[None]:
         end_discovery_run()
 
 
-def lock_package_roots(entries: Mapping[Path, Mapping[str, str]], *, strict: bool) -> None:
+def lock_package_roots(
+    entries: Mapping[Path, Mapping[str, str]],
+    *,
+    strict: bool,
+    dependencies: Mapping[Path, str] | None = None,
+) -> None:
     """Replace the packages whose skills this install replays from the lock.
 
-    ``strict`` (frozen install) refuses a recorded folder that is missing.
+    ``strict`` refuses a recorded folder that is missing; *dependencies*
+    names each root's dependency in that refusal's remedy.
     """
     with _STORE_LOCK:
         for key in list(_STORE):
@@ -411,18 +423,22 @@ def lock_package_roots(entries: Mapping[Path, Mapping[str, str]], *, strict: boo
             if _STORE[key].walked is None:
                 del _STORE[key]
         for root, recorded in entries.items():
-            if recorded:
+            if recorded is not None:  # {} registers the legacy lookup's set
                 entry = _STORE.setdefault(_root_key(root), _RootEntry())
                 entry.recorded, entry.strict = dict(recorded), strict
+                entry.dependency = (dependencies or {}).get(root)
 
 
 def alias_package_root(staged: Path, root: Path) -> None:
     """Let a staged copy of a locked package read its recorded folders too."""
+    if not _has_recorded():
+        return  # nothing recorded: no path to resolve
     with _STORE_LOCK:
         source = _STORE.get(_root_key(root))
         if source is not None and source.recorded is not None:
             entry = _STORE.setdefault(_root_key(staged), _RootEntry())
             entry.recorded, entry.strict = source.recorded, source.strict
+            entry.dependency = source.dependency
 
 
 def forget_walk(path: Path | None = None) -> None:
@@ -443,19 +459,27 @@ def forget_walk(path: Path | None = None) -> None:
 
 def unlock_package_root(root: Path) -> None:
     """Forget a package whose resolution moved: its skills are found again."""
+    if not _has_recorded():
+        return  # nothing recorded: no path to resolve
     with _STORE_LOCK:
         _STORE.pop(_root_key(root), None)
 
 
 def locked_package_root(root: Path) -> tuple[dict[str, str], bool] | None:
     """The recorded ``{name: subpath}`` map and strictness of a locked root, if any."""
-    if not _STORE:
-        return None  # nothing registered: no path to resolve
+    if not _has_recorded():
+        return None  # nothing recorded: no path to resolve
     with _STORE_LOCK:
         entry = _STORE.get(_root_key(root))
         if entry is None or entry.recorded is None:
             return None
         return dict(entry.recorded), entry.strict
+
+
+def _locked_dependency(root: Path) -> str | None:
+    with _STORE_LOCK:
+        entry = _STORE.get(_root_key(root))
+        return entry.dependency if entry is not None else None
 
 
 def discover_skills(root: Path, *, limits: DiscoveryLimits = DEFAULT_LIMITS) -> SkillDiscovery:
@@ -478,36 +502,119 @@ def discover_skills(root: Path, *, limits: DiscoveryLimits = DEFAULT_LIMITS) -> 
 def replay_skills(root: Path, recorded: Mapping[str, str]) -> SkillDiscovery:
     """Rebuild a discovery from recorded ``{name: subpath}`` without walking.
 
-    Each entry costs one ``lstat`` per path component and one of
-    ``SKILL.md``; no directory is listed and no frontmatter is read.
+    The map is checked by :func:`check_recorded_skill_paths` first. Each entry
+    then costs one ``lstat`` per path component and one of ``SKILL.md``; no
+    directory is listed and no frontmatter is read.
+    """
+    base = Path(root)
+    return SkillDiscovery(
+        skills=tuple(
+            _replayed(base, name, subpath)
+            for name, subpath in check_recorded_skill_paths(recorded).items()
+        )
+    )
+
+
+def _replayed(base: Path, name: str, subpath: str) -> DiscoveredSkill:
+    """One recorded skill, refused unless every segment is a real directory holding SKILL.md."""
+    parts = tuple(subpath.split("/"))
+    folder = base.joinpath(*parts)
+    if not all(_is_real_dir(base.joinpath(*parts[:i])) for i in range(1, len(parts) + 1)):
+        raise SkillReplayError(
+            f"Recorded skill folder {subpath!r} for {name!r} is missing or a link."
+        )
+    if not _is_regular_file(folder / SKILL_MD):
+        raise SkillReplayError(f"Recorded skill folder {subpath!r} for {name!r} has no SKILL.md.")
+    return DiscoveredSkill(name, parts[-1], None, subpath, "", "replay")
+
+
+def skill_paths_to_record(
+    root: Path, discovery: SkillDiscovery, tokens: Collection[str] | None = None
+) -> dict[str, str]:
+    """The ``skill_paths`` a lock row records for *discovery*: empty for the legacy set.
+
+    The record holds every unconflicted skill plus the conflict members and
+    internal skills a selection's *tokens* name, so a replay can deploy the
+    same selection. Recording only a set the legacy lookup would not
+    reproduce keeps every lock an earlier APM can install byte-identical.
+    """
+    found = discovery.subpaths()
+    if tokens:
+        found.update({skill.name: skill.subpath for skill in discovery.resolve(tokens)})
+    if found == legacy_subpaths(root):
+        return {}
+    try:
+        return check_recorded_skill_paths(found)
+    except SkillReplayError as exc:
+        raise SkillDiscoveryError(
+            f"{exc} A lockfile cannot record it; rename the folder or select "
+            "other skills with --skill."
+        ) from exc
+
+
+#: Deepest recorded skill folder: a container up to the fallback depth plus
+#: the container walk below it.
+MAX_RECORDED_DEPTH = FALLBACK_DEPTH + CONTAINER_DEPTH
+
+_WINDOWS_RESERVED: frozenset[str] = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {f"com{i}" for i in range(1, 10)}
+    | {f"lpt{i}" for i in range(1, 10)}
+)
+
+
+def recorded_path_parts(subpath: object) -> tuple[str, ...] | None:
+    """The segments of a recorded skill folder, or ``None`` outside the grammar.
+
+    A recorded folder is a relative POSIX path of 1 to ``MAX_RECORDED_DEPTH``
+    printable-ASCII segments, none of them empty, ``.``, ``..``, ending in a
+    dot or space, or a Windows device name; no backslash and no ``:``.
+    """
+    if not isinstance(subpath, str) or not subpath:
+        return None
+    if "\\" in subpath or ":" in subpath or any(not " " <= ch <= "~" for ch in subpath):
+        return None
+    parts = tuple(subpath.split("/"))
+    if len(parts) > MAX_RECORDED_DEPTH:
+        return None
+    for part in parts:
+        if part in ("", ".", "..") or part.endswith((" ", ".")):
+            return None
+        if part.split(".", 1)[0].lower() in _WINDOWS_RESERVED:
+            return None
+    return parts
+
+
+def check_recorded_skill_paths(recorded: object) -> dict[str, str]:
+    """Validate a recorded ``{name: subpath}`` map without touching the disk.
+
+    Each subpath must fit :func:`recorded_path_parts`, and each name must be
+    the promoted name of its folder, so a lock edit cannot deploy one skill's
+    folder under another skill's name. Returns the map sorted by name.
+
+    Raises:
+        SkillReplayError: The map, a name or a subpath is invalid.
     """
     from apm_cli.integration.skill_bundle_routes import promoted_skill_name
 
-    base = Path(root)
-    skills: list[DiscoveredSkill] = []
+    if not isinstance(recorded, Mapping) or not recorded:
+        raise SkillReplayError("Recorded skill paths must map each skill name to its folder.")
+    if not all(isinstance(name, str) for name in recorded):
+        raise SkillReplayError("Recorded skill names must be strings.")
+    checked: dict[str, str] = {}
     for name in sorted(recorded):
         subpath = recorded[name]
-        parts = _safe_parts(subpath)
+        parts = recorded_path_parts(subpath)
         if parts is None:
             raise SkillReplayError(
                 f"Recorded skill path {subpath!r} for {name!r} is not a safe relative path."
             )
-        folder = base.joinpath(*parts)
-        if not all(_is_real_dir(base.joinpath(*parts[:i])) for i in range(1, len(parts) + 1)):
-            raise SkillReplayError(
-                f"Recorded skill folder {subpath!r} for {name!r} is missing or a link."
-            )
-        if not _is_regular_file(folder / SKILL_MD):
-            raise SkillReplayError(
-                f"Recorded skill folder {subpath!r} for {name!r} has no SKILL.md."
-            )
-        folder_name = parts[-1] if parts else base.name
-        if promoted_skill_name(folder_name) != name:
+        if promoted_skill_name(parts[-1]) != name:
             raise SkillReplayError(
                 f"Recorded skill {name!r} does not match its folder {subpath!r}."
             )
-        skills.append(DiscoveredSkill(name, folder_name, None, subpath, "", "replay"))
-    return SkillDiscovery(skills=tuple(skills))
+        checked[name] = subpath
+    return checked
 
 
 def legacy_subpaths(root: Path) -> dict[str, str]:
@@ -530,6 +637,42 @@ def legacy_subpaths(root: Path) -> dict[str, str]:
         for child in sorted(skills.iterdir())
         if child.is_dir() and (child / SKILL_MD).is_file()
     }
+
+
+def package_skills(root: Path, package_info: Any = None) -> SkillDiscovery:
+    """The skills a walked package deploys in this run (#5990).
+
+    A lock row fixes the set: its recorded ``skill_paths`` are replayed, and
+    a row without them replays the legacy lookup, so a locked package never
+    widens. Otherwise the package is walked (once per discovery run).
+    """
+    locked = getattr(package_info, "locked_skill_paths", None)
+    if not isinstance(locked, Mapping):
+        locked = None  # only a recorded map (or {} for the legacy set) fixes the skills
+    registered = locked_package_root(root) if locked is None else None
+    if registered is not None:
+        locked = registered[0]
+        if package_info is not None:
+            package_info.locked_skill_paths = dict(locked)
+    if locked is None:
+        return discover_skills(root)
+    try:
+        if locked:
+            return replay_skills(root, locked)
+        base = Path(root)  # {}: the pre-#5990 set, never through a link
+        legacy = legacy_subpaths(root).items()
+        return SkillDiscovery(skills=tuple(_replayed(base, name, sub) for name, sub in legacy))
+    except SkillReplayError as exc:
+        raise _with_update_remedy(exc, root) from exc
+
+
+def _with_update_remedy(exc: SkillReplayError, root: Path) -> SkillReplayError:
+    from apm_cli.core.remediation import SKILL_PATHS_REFRESH
+
+    dependency = _locked_dependency(root) or "this package"
+    return SkillReplayError(
+        f"{exc} Nothing was written for {dependency}. {SKILL_PATHS_REFRESH.sentence()}"
+    )
 
 
 def walks_package(root: Path) -> bool:
@@ -555,8 +698,9 @@ def finds_skills(root: Path) -> bool:
 
     A package whose lock records its skill folders has skills without a walk.
     """
-    if locked_package_root(root) is not None:
-        return True
+    registered = locked_package_root(root)
+    if registered is not None:  # a locked root replays its recorded (or legacy) set
+        return bool(registered[0] or legacy_subpaths(root))
     if not walks_package(Path(root)):
         return False
     found = discover_skills(root)
@@ -575,14 +719,16 @@ def walks_bundle(package_info: object) -> bool:
     )
 
 
-def resolved_skill_paths(root: Path, skill_subset: Collection[str] | None) -> dict[str, Path]:
+def resolved_skill_paths(
+    root: Path, skill_subset: Collection[str] | None, package_info: Any = None
+) -> dict[str, Path]:
     """``{folder name: skill folder}`` a skill selection deploys from *root*."""
     from apm_cli.models.dependency.subsets import skill_subset_filter_tokens
 
     tokens = skill_subset_filter_tokens(skill_subset)
     return {
         skill.folder_name: Path(root) / skill.subpath
-        for skill in discover_skills(Path(root)).resolve(tokens)
+        for skill in package_skills(Path(root), package_info).resolve(tokens)
     }
 
 
@@ -604,7 +750,7 @@ def report_skill_discovery(
 
     if diagnostics is None or not walks_bundle(package_info):
         return True
-    found = discover_skills(Path(package_info.install_path))  # type: ignore[attr-defined]
+    found = package_skills(Path(package_info.install_path), package_info)  # type: ignore[attr-defined]
     tokens = skill_subset_filter_tokens(skill_subset)
     for message in (
         *found.warnings,

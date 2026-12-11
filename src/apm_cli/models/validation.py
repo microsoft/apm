@@ -683,7 +683,7 @@ def _validate_skill_bundle(
 
     from apm_cli.integration.skill_discovery import (
         DEFAULT_LIMITS,
-        discover_skills,
+        package_skills,
         read_frontmatter_prefix,
         walks_package,
     )
@@ -700,7 +700,7 @@ def _validate_skill_bundle(
     )
     labels: dict[Path, str] = {}
     if walks_package(package_path):
-        discovery = discover_skills(package_path)
+        discovery = package_skills(package_path)
         for warning in discovery.warnings:
             result.add_warning(warning)
         for message in discovery.conflict_messages():

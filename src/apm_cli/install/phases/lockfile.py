@@ -180,7 +180,6 @@ class LockfileBuilder:
             lockfile.set_content_hash_stream(
                 framed=records_framed_content_hashes(self.ctx.existing_lockfile)
             )
-            # Attach deployed_files and package_type to each LockedDependency
             self._attach_deployed_files(lockfile)
             self._attach_package_types(lockfile)
             # Attach #1873 executable trust state captured at the gate.
@@ -453,8 +452,9 @@ class LockfileBuilder:
 
     def _attach_package_types(self, lockfile: LockFile) -> None:
         for dep_key, pkg_type in self.ctx.package_types.items():
-            if dep_key in lockfile.dependencies:
-                lockfile.dependencies[dep_key].package_type = pkg_type
+            if dep := lockfile.dependencies.get(dep_key):
+                dep.package_type = pkg_type
+                dep.skill_paths = dict(self.ctx.package_skill_paths.get(dep_key, {}))  # #5990
         for dep_key, targets in self.ctx.package_targets.items():
             if dep_key in lockfile.dependencies:
                 lockfile.dependencies[dep_key].package_targets = list(targets)

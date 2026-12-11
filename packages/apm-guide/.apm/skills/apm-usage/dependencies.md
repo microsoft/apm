@@ -239,6 +239,12 @@ only for Claude and `gamma` only for Copilot, in any declaration order.
 `apm.lock.yaml` records this as `subset_pairings`, and `--frozen` fails if the
 pairing changed.
 
+When a repository's skills live outside a root `SKILL.md` and `skills/<name>/`
+(for example in `.agents/skills/`), `apm.lock.yaml` records each skill's folder
+as `skill_paths`. `apm install` and `--frozen` deploy exactly those folders,
+even if the repository adds skills later; `apm update` looks again and prints
+`[+] new skill <name> from <folder>` for each one it adds.
+
 `apm_modules/` paths do not include the host, so `acme/tool` and
 `gitlab.example.com/acme/tool` (or two dependencies with the same `alias:`)
 would share `apm_modules/acme/tool`. Install fails before fetching and names
