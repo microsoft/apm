@@ -92,44 +92,38 @@ def policy_subject_mcp_deps(
 
 def mcp_gate_apm_deps(
     *,
-    resolved: Sequence[Any] | None = None,
+    manifest: Any,
+    resolved: Sequence[Any] = (),
     lock: LockFile | None = None,
-    manifest: Any = None,
 ) -> list[Any]:
-    """The APM dependencies an install judges ``dependencies.require`` against (#5964).
+    """The APM dependencies an install judges ``dependencies.require`` against (#5991).
 
-    Each install path passes the set its package policy gate judges: the
-    *resolved* set when the install pipeline resolved one, the *lock* rows a
-    fast install deploys, else the dependencies *manifest* declares
-    (production and dev, through its ``replace:`` rules). Without a manifest
-    nothing is declared. With both *resolved* and *manifest*, the declared
-    dependencies the resolution left out are added: a named install resolves
-    only the named subtree, yet the project still declares the rest.
+    The project's resolved graph, as :func:`~apm_cli.policy.required_graph.required_presence_graph`
+    defines it: the roots *manifest* declares (production and dev, through its
+    ``replace:`` rules), the *resolved* set an install pipeline resolved, and
+    the *lock* rows those roots reach. Without a manifest nothing is declared.
     """
+    from apm_cli.policy.required_graph import required_presence_graph
+
     declared: list[Any] = []
     if manifest is not None:
         from apm_cli.models.dependency.replacement import project_manifest_dependencies
 
-        # The sources ``replace:`` selects, as the package gate and audit judge them.
         declared = project_manifest_dependencies(manifest)
-    if resolved is None:
-        if lock is not None:
-            return [dep.to_dependency_ref() for key, dep in lock.dependencies.items() if key != "."]
-        return declared
-    judged = list(resolved)
-    seen = {dep.get_unique_key() for dep in judged}
-    for dep in declared:
-        if dep.get_unique_key() not in seen:
-            seen.add(dep.get_unique_key())
-            judged.append(dep)
-    return judged
+    return required_presence_graph(declared, resolved=resolved, lock=lock)
 
 
 def pipeline_require_deps(ctx: InstallContext) -> list[Any]:
     """What the install pipeline's package and MCP gates judge ``dependencies.require``
-    against: the resolved set plus every dependency the root manifest declares."""
+    against. A full resolution is the whole graph; a named install resolves only
+    its subtree, and a fast install resolves nothing, so both add the locked rows
+    the declared roots reach."""
+    graph = getattr(ctx, "dependency_graph", None)
+    partial = graph is None or bool(getattr(ctx, "named_install", False))
     return mcp_gate_apm_deps(
-        resolved=ctx.deps_to_install, manifest=getattr(ctx, "apm_package", None)
+        manifest=getattr(ctx, "apm_package", None),
+        resolved=ctx.deps_to_install if graph is not None else (),
+        lock=ctx.existing_lockfile if partial else None,
     )
 
 

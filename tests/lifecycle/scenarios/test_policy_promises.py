@@ -1314,3 +1314,132 @@ def test_mcp_gates_leave_pinned_constraints_to_the_package_gate(lifecycle_world)
     assert _configured(lifecycle_world, "p-registry"), text
     assert _configured(lifecycle_world, "p-inline"), text
     assert any(lifecycle_world.project.rglob("skills/p-skill/SKILL.md")), text
+
+
+# -- dependencies.require is met anywhere in the resolved graph (#5991) ----------------
+# A required package a declared root brings in transitively satisfies require, on
+# install, install --mcp, --dry-run, --frozen and audit --ci alike. One absent from the
+# whole graph still blocks under block and warns once under warn; a lock row no
+# declared root reaches never counts.
+
+_MISSING = "missing from the resolved graph"
+
+
+def _carrier(world, name: str, *, carries: bool) -> str:
+    """A local package that depends on the required package when *carries*."""
+    factory = LocalPackageFactory(world.root / f"r5991-{name}")
+    package = factory.create(
+        name, version="1.0.0", dependencies=[f"{_REQUIRED}#v1.0.0"] if carries else []
+    )
+    _skill(factory, package, name)
+    return str(package.root)
+
+
+def _declare_only(world, *specs: str) -> None:
+    _gate_off(world)
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data.setdefault("dependencies", {})["apm"] = list(specs)
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+
+def _locked(world) -> dict[str, dict]:
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text("utf-8"))
+    return {str(row.get("repo_url")): row for row in lock.get("dependencies", [])}
+
+
+def test_a_transitive_required_package_satisfies_install_and_audit(lifecycle_world) -> None:
+    """apm.yml declares only D; D brings the required package. install, install
+    --frozen and audit --ci all pass and agree."""
+    _declare_only(lifecycle_world, _carrier(lifecycle_world, "t-carrier", carries=True))
+    _require_policy(lifecycle_world, "5991-transitive")
+    result = driver.run(lifecycle_world, ["install"])
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert _UNDECLARED not in text and _MISSING not in text, text
+    assert any(lifecycle_world.project.rglob("skills/p-skill/SKILL.md")), text
+    row = _locked(lifecycle_world)[_REQUIRED]
+    assert row["depth"] == 2 and row.get("resolved_by"), row
+    assert _REQUIRED not in (lifecycle_world.project / "apm.yml").read_text("utf-8")
+    for argv in (["audit", "--ci"], ["audit", "--ci", "--no-fail-fast"]):
+        audit = driver.run(lifecycle_world, argv)
+        audit_text = _text(audit)
+        assert audit.returncode == 0, audit_text
+        assert _MISSING not in audit_text, audit_text
+        assert "match no package" not in audit_text, audit_text
+    frozen = driver.run(lifecycle_world, ["install", "--frozen"])
+    assert frozen.returncode == 0, _text(frozen)
+    assert _UNDECLARED not in _text(frozen), _text(frozen)
+
+
+@pytest.mark.parametrize("entry", ["named", "mcp", "dry-run"])
+def test_every_install_entry_accepts_a_transitive_required_package(lifecycle_world, entry) -> None:
+    """A named install, ``install --mcp`` and ``--dry-run`` judge the same graph."""
+    carrier = _carrier(lifecycle_world, "t-carrier", carries=True)
+    if entry == "named":
+        _gate_off(lifecycle_world)
+        _require_policy(lifecycle_world, f"5991-{entry}")
+        argv = ["install", carrier]
+    else:
+        _declare_only(lifecycle_world, carrier)
+        seeded = driver.run(lifecycle_world, ["install"])
+        assert seeded.returncode == 0, _text(seeded)
+        _require_policy(lifecycle_world, f"5991-{entry}")
+        argv = list(_INLINE) if entry == "mcp" else ["install", "--dry-run"]
+    before = _project_files(lifecycle_world)
+    result = driver.run(lifecycle_world, argv)
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert _UNDECLARED not in text and "Would be blocked" not in text, text
+    if entry == "mcp":
+        assert _configured(lifecycle_world, "p-inline"), text
+    elif entry == "named":
+        assert _locked(lifecycle_world)[_REQUIRED]["depth"] == 2, text
+    else:
+        assert _project_files(lifecycle_world) == before, text
+
+
+@pytest.mark.parametrize("enforcement", ["block", "warn"])
+def test_a_required_package_absent_from_the_whole_graph_still_fails(
+    lifecycle_world, enforcement
+) -> None:
+    """No root reaches the required package: block refuses and writes nothing, warn
+    installs with exactly one warning, and audit --ci fails naming it."""
+    _declare_only(lifecycle_world, _carrier(lifecycle_world, "t-bare", carries=False))
+    _require_policy(lifecycle_world, f"5991-absent-{enforcement}", enforcement)
+    before = _project_files(lifecycle_world)
+    result = driver.run(lifecycle_world, ["install"])
+    text = _text(result)
+    lines = (result.stdout + result.stderr).splitlines()
+    assert sum(_UNDECLARED in line for line in lines) == 1, text
+    if enforcement == "block":
+        assert result.returncode == 1, text
+        assert f"Policy violation: {_REQUIRED} -- {_UNDECLARED}" in text, text
+        assert _project_files(lifecycle_world) == before, text
+        return
+    assert result.returncode == 0, text
+    assert any(lifecycle_world.project.rglob("skills/t-bare/SKILL.md")), text
+    audit = driver.run(lifecycle_world, ["audit", "--ci", "--no-fail-fast"])
+    audit_text = _text(audit)
+    assert _REQUIRED in audit_text and _MISSING in audit_text, audit_text
+
+
+def test_an_orphan_lock_row_does_not_satisfy_require(lifecycle_world) -> None:
+    """A lock row for the required package that no declared root reaches never counts:
+    audit --ci fails naming it, and install drops the orphan and refuses."""
+    carrier = _carrier(lifecycle_world, "t-carrier", carries=True)
+    bare = _carrier(lifecycle_world, "t-bare", carries=False)
+    _declare_only(lifecycle_world, carrier)
+    seeded = driver.run(lifecycle_world, ["install"])
+    assert seeded.returncode == 0, _text(seeded)
+    assert _REQUIRED in _locked(lifecycle_world), _locked(lifecycle_world)
+    _declare_only(lifecycle_world, bare)
+    _require_policy(lifecycle_world, "5991-orphan")
+    audit = driver.run(lifecycle_world, ["audit", "--ci", "--no-fail-fast"])
+    audit_text = _text(audit)
+    assert audit.returncode == 1, audit_text
+    assert _REQUIRED in audit_text and _MISSING in audit_text, audit_text
+    result = driver.run(lifecycle_world, ["install"])
+    text = _text(result)
+    assert result.returncode == 1, text
+    assert f"Policy violation: {_REQUIRED} -- {_UNDECLARED}" in text, text

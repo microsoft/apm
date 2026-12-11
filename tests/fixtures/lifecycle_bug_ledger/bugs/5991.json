@@ -1,0 +1,17 @@
+{
+  "issue": 5991,
+  "fixed_in": "Unreleased",
+  "summary": "A dependencies.require package that a declared root brings in transitively failed apm audit --ci (required-packages and required-packages-deployed) and install --mcp, while a plain install passed, so install and audit disagreed. require is now met anywhere in the resolved graph: one owner (policy/required_graph.required_presence_graph) builds the graph from the declared roots, the resolved set and the lock rows those roots reach, for install, the MCP gates and audit. An orphan lock row no root reaches never counts, and a package absent from the whole graph still blocks under block and warns once under warn.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_a_transitive_required_package_satisfies_install_and_audit",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_every_install_entry_accepts_a_transitive_required_package",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_a_required_package_absent_from_the_whole_graph_still_fails",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_an_orphan_lock_row_does_not_satisfy_require"
+  ]
+}
