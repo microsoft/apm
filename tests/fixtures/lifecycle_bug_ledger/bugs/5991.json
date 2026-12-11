@@ -29,6 +29,7 @@
     "tests/unit/policy/test_required_graph.py::test_a_root_without_its_own_row_borrows_no_other_hosts_children",
     "tests/unit/policy/test_required_graph.py::test_a_proxy_archive_row_counts_by_its_content_hash",
     "tests/unit/policy/test_required_graph.py::test_an_install_that_resolved_never_reads_the_lock",
-    "tests/unit/install/test_commit_gate.py::test_user_scope_judges_require_on_the_resolved_graph"
+    "tests/unit/install/test_commit_gate.py::test_user_scope_judges_require_on_the_resolved_graph",
+    "tests/lifecycle/scenarios/test_policy_promises.py::test_uninstalling_the_only_carrier_matches_uninstalling_a_direct_required_package"
   ]
 }

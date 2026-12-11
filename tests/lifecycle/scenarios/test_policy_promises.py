@@ -1628,3 +1628,32 @@ def test_a_selective_update_judges_the_whole_resolution(lifecycle_world) -> None
     assert result.returncode == 0, text
     assert _UNDECLARED not in text, text
     assert _locked(lifecycle_world)[_REQUIRED]["depth"] == 2, text
+
+
+@pytest.mark.parametrize("carrier", ["transitive", "direct"])
+def test_uninstalling_the_only_carrier_matches_uninstalling_a_direct_required_package(
+    lifecycle_world, carrier
+) -> None:
+    """AUD V2(b): removing the only carrier of the required package behaves exactly as
+    removing a directly declared one does today, and is never silent: the next
+    audit --ci fails naming the package until it is declared again."""
+    root = (
+        _carrier(lifecycle_world, "t-carrier", carries=True)
+        if carrier == "transitive"
+        else lifecycle_world.packages["p-skill:git"].spec
+    )
+    _declare_only(lifecycle_world, root)
+    _require_policy(lifecycle_world, f"5991-uninstall-{carrier}")
+    seeded = driver.run(lifecycle_world, ["install"])
+    assert seeded.returncode == 0, _text(seeded)
+    assert _REQUIRED in _locked(lifecycle_world), _text(seeded)
+    removed = driver.run(
+        lifecycle_world, ["uninstall", root if carrier == "transitive" else _REQUIRED]
+    )
+    assert removed.returncode == 0, _text(removed)
+    lock = lifecycle_world.project / "apm.lock.yaml"
+    assert not lock.exists() or _REQUIRED not in _locked(lifecycle_world), _text(removed)
+    audit = driver.run(lifecycle_world, ["audit", "--ci", "--no-fail-fast"])
+    audit_text = _text(audit)
+    assert audit.returncode == 1, audit_text
+    assert _REQUIRED in audit_text and _MISSING in audit_text, audit_text
