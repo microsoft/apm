@@ -420,3 +420,40 @@ def test_a_frontmatter_name_over_a_paired_dependency_records_its_folder_on_its_o
         rerun = driver.run(world, argv)
         assert rerun.returncode == 0, (argv, rerun.stdout, rerun.stderr)
         assert _snapshot(world) == installed, argv
+
+
+def _converged_bytes(world: World) -> dict[str, bytes]:
+    roots = ("apm.yml", "apm.lock.yaml", _SKILLS, ".agents/skills")
+    files = [p for r in roots for p in [world.project / r, *(world.project / r).rglob("*")]]
+    return {p.relative_to(world.project).as_posix(): p.read_bytes() for p in files if p.is_file()}
+
+
+def test_a_frontmatter_name_and_its_folder_converge_to_identical_bytes(
+    lifecycle_world: World,
+) -> None:
+    """AUD: `--skill code-review` and `--skill reviewer` over a paired dependency, each
+    from a fresh project on the same published commits, write byte-identical apm.yml,
+    lock (subset_pairings included) and deployed trees."""
+    import shutil
+
+    world = lifecycle_world
+    kit = {
+        "reviewer": ("code-review", False),
+        "linter": ("linter", False),
+        "other": ("other", False),
+    }
+    _world(world, kit)
+    _paired_parents(world)
+    pristine = world.project.parent / "pristine"
+    shutil.copytree(world.project, pristine, symlinks=True)
+
+    converged = {}
+    for selector in ("code-review", "reviewer"):
+        shutil.rmtree(world.project)
+        shutil.copytree(pristine, world.project, symlinks=True)
+        assert driver.run(world, ("install",)).returncode == 0
+        result = driver.run(world, ("install", _SLUG, "--skill", selector))
+        assert result.returncode == 0, (selector, result.stdout, result.stderr)
+        converged[selector] = _converged_bytes(world)
+    assert "apm.lock.yaml" in converged["reviewer"]
+    assert converged["code-review"] == converged["reviewer"]
