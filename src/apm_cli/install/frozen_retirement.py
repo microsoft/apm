@@ -224,8 +224,8 @@ def deployed_vcs_metadata_error(committed: LockFile) -> FrozenInstallError | Non
     from apm_cli.security.gate import group_vcs_metadata, vcs_metadata_root
     from apm_cli.utils.diagnostics import printable_ascii_text
 
+    # The read lock carries the project's own content as its "." self entry.
     deployed = [path for dep in committed.dependencies.values() for path in dep.deployed_files]
-    deployed += committed.local_deployed_files
     recorded = [path for path in deployed if vcs_metadata_root(path) is not None]
     if not recorded:
         return None

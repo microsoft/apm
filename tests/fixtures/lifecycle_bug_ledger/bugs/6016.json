@@ -14,6 +14,7 @@
     "tests/unit/test_ignore_non_content.py::test_skill_copy_drops_vcs_metadata_in_every_spelling",
     "tests/unit/install/test_security_scan_scope.py::test_skill_plan_never_includes_version_control_metadata",
     "tests/lifecycle/scenarios/test_local_copy_vcs_metadata.py::test_upgraded_project_frozen_and_audit_agree_until_install",
-    "tests/lifecycle/scenarios/test_local_copy_vcs_metadata.py::test_user_scope_upgrade_refuses_frozen_and_converges"
+    "tests/lifecycle/scenarios/test_local_copy_vcs_metadata.py::test_user_scope_upgrade_refuses_frozen_and_converges",
+    "tests/lifecycle/scenarios/test_local_copy_vcs_metadata.py::test_root_project_content_frozen_and_audit_agree_until_install"
   ]
 }
