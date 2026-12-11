@@ -343,6 +343,20 @@ def package_skills(root: Path, package_info: Any = None) -> SkillDiscovery:
     kept on *package_info*, so later calls in the same run do not walk again.
     """
     locked = getattr(package_info, "locked_skill_paths", None)
+    if locked is None:
+        registered = _LOCKED_ROOTS.get(_root_key(root))
+        if registered is not None:
+            recorded, strict = registered
+            try:
+                replayed = replay_skills(root, recorded)
+            except SkillReplayError:
+                if strict:
+                    raise
+                # A re-resolution changed the tree: find its skills again.
+            else:
+                if package_info is not None:
+                    package_info.locked_skill_paths = dict(recorded)
+                return replayed
     if locked:
         return replay_skills(root, locked)
     if locked is not None:  # locked without skill_paths: the pre-#5990 set, never a link
@@ -356,6 +370,37 @@ def package_skills(root: Path, package_info: Any = None) -> SkillDiscovery:
     if package_info is not None:
         package_info.locked_skill_paths = skill_paths_to_record(root, discovery)
     return discovery
+
+
+#: ``{resolved package root: (recorded skill_paths, strict)}`` for the
+#: packages one install replays from its lockfile (#5990). Detection and
+#: validation read their recorded folders instead of walking; ``strict``
+#: (frozen install) refuses a recorded folder that is missing.
+_LOCKED_ROOTS: dict[str, tuple[dict[str, str], bool]] = {}
+
+
+def lock_package_roots(entries: Mapping[Path, Mapping[str, str]], *, strict: bool) -> None:
+    """Replace the packages whose skills this install replays from the lock."""
+    _LOCKED_ROOTS.clear()
+    for root, recorded in entries.items():
+        if recorded:
+            _LOCKED_ROOTS[_root_key(root)] = (dict(recorded), strict)
+
+
+def alias_package_root(staged: Path, root: Path) -> None:
+    """Let a staged copy of a locked package read its recorded folders too."""
+    registered = _LOCKED_ROOTS.get(_root_key(root))
+    if registered is not None:
+        _LOCKED_ROOTS[_root_key(staged)] = registered
+
+
+def unlock_package_root(root: Path) -> None:
+    """Forget a package whose resolution moved: its skills are found again."""
+    _LOCKED_ROOTS.pop(_root_key(root), None)
+
+
+def _root_key(root: Path) -> str:
+    return os.path.normcase(os.path.realpath(root))
 
 
 def walks_package(root: Path) -> bool:
@@ -372,7 +417,12 @@ def walks_package(root: Path) -> bool:
 
 
 def finds_skills(root: Path) -> bool:
-    """Whether the walk finds at least one skill or a same-name conflict to report."""
+    """Whether the walk finds at least one skill or a same-name conflict to report.
+
+    A package whose lock records its skill folders has skills without a walk.
+    """
+    if _root_key(root) in _LOCKED_ROOTS:
+        return True
     found = discover_skills(root)
     return bool(found.skills or found.conflicts)
 

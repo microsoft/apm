@@ -22,6 +22,7 @@ from apm_cli.install.helpers.ref_reuse import (
     requires_remote_ref_resolution as _requires_remote_ref_resolution,
 )
 from apm_cli.install.helpers.ref_seed import seed_ref_resolver_from_lockfile
+from apm_cli.install.locked_skill_set import register_locked_roots
 from apm_cli.install.pipeline_entry import record_preview_resolution
 from apm_cli.install.presentation.resolution import report_resolved_dependencies
 from apm_cli.install.repository_access import not_found_next_step
@@ -984,6 +985,7 @@ def run(ctx: InstallContext) -> None:
             advice = REPLACEMENT_RULES_PARTIAL_INSTALL.sentence()
             raise RuntimeError(f"Replacement rules changed during a partial install. {advice}")
     _ensure_modules_dir(ctx)
+    register_locked_roots(ctx)
     staging_session = resolution_for_context(ctx)
     materialization_reader = _materialization.CachedMaterializationPathReader()
     _prepare_existing_materialization_paths(ctx, staging_session, materialization_reader)

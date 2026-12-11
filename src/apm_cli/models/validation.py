@@ -678,7 +678,7 @@ def _validate_skill_bundle(
 
     apm_yml_path = manifest_file(package_path)
 
-    from apm_cli.integration.skill_discovery import discover_skills, walks_package
+    from apm_cli.integration.skill_discovery import package_skills, walks_package
 
     # Enumerate nested skill dirs: the discovery owner for a package without
     # apm.yml (#5990), APM's own skills/<name>/ layout otherwise.
@@ -691,7 +691,7 @@ def _validate_skill_bundle(
     )
     labels: dict[Path, str] = {}
     if walks_package(package_path):
-        discovery = discover_skills(package_path)
+        discovery = package_skills(package_path)
         for warning in discovery.warnings:
             result.add_warning(warning)
         for group in discovery.conflicts:

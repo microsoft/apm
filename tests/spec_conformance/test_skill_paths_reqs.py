@@ -22,7 +22,14 @@ from apm_cli.integration.skill_discovery import (
 )
 from tests.spec_conformance._helpers import assert_spec_contains
 
-pytestmark = pytest.mark.component
+pytestmark = [
+    pytest.mark.component,
+    pytest.mark.promise(
+        "P-COMPAT-skill-paths-bind-name",
+        "P-COMPAT-skill-paths-only-when-needed",
+        "P-COMPAT-skill-paths-replay-real-folders",
+    ),
+]
 
 
 def _skill(root: Path, rel: str) -> None:
