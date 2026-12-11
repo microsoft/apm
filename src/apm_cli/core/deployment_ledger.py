@@ -202,6 +202,13 @@ def materialization_evidence_paths(project_root: Path, scope: InstallScope) -> t
     return state_path, root / LOCAL_STATE_DIR / "installation"
 
 
+def renamed_record(record: DeploymentRecord, renames: Mapping[str, str]) -> DeploymentRecord:
+    """*record* with its owners and active owner renamed: the one owner-rename step."""
+    owners = tuple(renames.get(owner, owner) for owner in record.owners)
+    active = renames.get(record.active_owner, record.active_owner)
+    return replace(record, owners=owners, active_owner=active)
+
+
 class DeploymentMaterializationSession:
     """Installation-local rendered-write evidence, subordinate to current ownership.
 
@@ -228,6 +235,9 @@ class DeploymentMaterializationSession:
         self._kept: set[str] = set()
         self._dirty = False
         self._claims: dict[str, list[DeploymentRecord]] = {}
+        # Receipts a proven owner rename carries, trusted for this run only.
+        self._aliases: dict[str, tuple[DeploymentRecord, list[str]]] = {}
+        self._proven_renames = dict(getattr(lockfile, "proven_identity_renames", None) or {})
         if lockfile is not None:
             for record in DeploymentLedgerCodec.from_lockfile(lockfile).records.values():
                 self._claims.setdefault(
@@ -531,7 +541,10 @@ class DeploymentMaterializationSession:
         if locator is None:
             return None
         key = self._physical_keys.get(resolve_path(path).as_posix())
-        record = self._records.get(key)
+        record, binding = self._aliases.get(key) or (
+            self._records.get(key),
+            self._bindings.get(key),
+        )
         if record is None:
             return None
         from apm_cli.integration.targets import KNOWN_TARGETS, scoped_profile_or_none
@@ -559,7 +572,7 @@ class DeploymentMaterializationSession:
         if (
             not self._claims.get(value)
             or record.active_owner not in self._valid_owners
-            or self._bindings.get(key) != [record.active_owner, self._claim_signature(value)]
+            or binding != [record.active_owner, self._claim_signature(value)]
         ):
             return None
         claimed = {claim.content_hash for claim in self._claims[value]} - {None}
@@ -651,6 +664,27 @@ class DeploymentMaterializationSession:
     def written_entries(self) -> list[str]:
         """Return the deployed entries this session wrote, sorted."""
         return sorted(set(self._written.values()))
+
+    def admit_proven_renames(self, renames: Mapping[str, str] | None = None) -> None:
+        """Trust, for this run only, receipts an owner rename the caller proved carries.
+
+        The install proves every renamed owner's receipts on the lock under its
+        old keys (``reanchor_receipt_problems``) and carries them after the lock
+        commits; until then each is read as renamed, never persisted so.
+        """
+        if self.verify_only:
+            return  # a frozen replay verifies; it never borrows trust
+        renames = self._proven_renames if renames is None else renames
+        new_owners = set(renames.values())
+        for key, record in self._records.items():
+            value = DeploymentLedgerCodec.legacy_value(record.locator)
+            if record.active_owner in renames and any(
+                owner in new_owners
+                for claim in self._claims.get(value, ())
+                for owner in claim.owners
+            ):
+                renamed = renamed_record(record, renames)
+                self._aliases[key] = (renamed, [renamed.active_owner, self._claim_signature(value)])
 
     def flush(self) -> None:
         """Publish successful writes once, including those preceding another package's failure."""

@@ -388,7 +388,9 @@ For every `allow:` field, the three states are distinct:
 
 ### Identity casing
 
-`allow`, `deny`, and exact `require` patterns match on each dependency's canonical identity casing, not the pattern's literal case. GitHub owner/repository identities, and registry-backed identities (already canonicalized that way), compare case-insensitively -- `Contoso/Repo` and `contoso/repo` are the same package. Non-GitHub git hosts, ADO, local paths, marketplace identities, virtual in-repository subpaths (the path segment after `owner/repo`), Git refs/version strings (after `#`), MCP server names, and registry *names* stay case-sensitive.
+`allow`, `deny`, and exact `require` patterns match on each dependency's canonical identity casing, not the pattern's literal case. Owner/repository identities on `github.com` and `*.ghe.com`, and registry-backed identities (already canonicalized that way), compare case-insensitively -- `Contoso/Repo` and `contoso/repo` are the same package. GitHub Enterprise Server hosts, other git hosts, ADO, local paths, marketplace identities, virtual in-repository subpaths (the path segment after `owner/repo`), Git refs/version strings (after `#`), MCP server names, and registry *names* stay case-sensitive; `GITHUB_HOST` never changes this.
+
+On those case-sensitive hosts, a `deny` pattern still matches the owner/repository segments in any case, so a respelled dependency cannot avoid it. `allow` and `require` match the case exactly there: spell them as `apm.yml` declares the package.
 
 A hostless `allow` or `deny` pattern such as `owner/repo` matches that package on any host (a hostless `require` entry names the default host only); a host-qualified pattern such as `github.com/owner/**` matches only dependencies whose effective host (written, or `GITHUB_HOST`/`github.com` by default) is that host. Hosts compare case-insensitively and exactly. Put the owner/repository segments before recursive `**`; when a leading or fused `**` makes their position ambiguous, later literal segments remain case-sensitive. `deny` takes precedence whenever a pattern matches.
 

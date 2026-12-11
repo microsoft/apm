@@ -29,6 +29,11 @@ class _DependencyPolicySubject(Protocol):
         ...
 
     @property
+    def deny_case_insensitive_identity_prefix_segments(self) -> int:
+        """Return the repository-prefix length a deny compares without case."""
+        ...
+
+    @property
     def policy_host(self) -> str | None:
         """Return the effective host for host-qualified patterns, or ``None``."""
         ...
@@ -220,6 +225,7 @@ def _resolve_allow_deny(
     allow: tuple[str, ...] | None,
     deny: tuple[str, ...],
     first_match: Callable[[tuple[str, ...] | None], str | None],
+    first_deny_match: Callable[[tuple[str, ...] | None], str | None] | None = None,
 ) -> tuple[bool, str]:
     """Shared allow/deny logic.
 
@@ -229,7 +235,7 @@ def _resolve_allow_deny(
     4. If ref matches any allow pattern -> allowed.
     5. Otherwise -> not in allowed sources.
     """
-    denied = first_match(deny)
+    denied = (first_deny_match or first_match)(deny)
     if denied is not None:
         return False, f"denied by pattern: {denied}"
 
@@ -245,29 +251,43 @@ def _resolve_allow_deny(
 def _first_matching_dependency_pattern(
     dependency: _DependencyPolicySubject,
     patterns: tuple[str, ...] | None,
+    *,
+    deny: bool = False,
 ) -> str | None:
     """Return the first pattern matching one dependency's identity semantics.
 
     A host-qualified pattern applies only when its host equals the
     dependency's effective host; its remaining path is matched like a hostless
     pattern. Hostless patterns match the dependency on any host.
+
+    A deny also matches repository coordinates in any case (#5965). It is
+    tried under the identity rule and under that wider prefix, so widening
+    can only add matches: a ``**`` pattern stops folding where the subject
+    does not, and must still match as it does under the identity rule.
     """
-    prefix_segments = dependency.case_insensitive_identity_prefix_segments
-    canonical_ref = normalize_package_policy_identity(
-        dependency.get_canonical_dependency_string(),
-        case_insensitive_prefix_segments=prefix_segments,
-    )
+    identity_prefix = dependency.case_insensitive_identity_prefix_segments
+    prefixes = [identity_prefix]
+    if deny and dependency.deny_case_insensitive_identity_prefix_segments != identity_prefix:
+        prefixes.append(dependency.deny_case_insensitive_identity_prefix_segments)
+    raw_ref = dependency.get_canonical_dependency_string()
+    canonical_refs = [
+        (
+            prefix,
+            normalize_package_policy_identity(raw_ref, case_insensitive_prefix_segments=prefix),
+        )
+        for prefix in prefixes
+    ]
     dependency_host = dependency.policy_host
     for pattern in patterns or ():
         pattern_host, path_pattern = split_policy_pattern_host(pattern)
         if pattern_host is not None and pattern_host != dependency_host:
             continue
-        normalized_pattern = normalize_package_policy_identity(
-            path_pattern,
-            case_insensitive_prefix_segments=prefix_segments,
-        )
-        if matches_pattern(canonical_ref, normalized_pattern):
-            return pattern
+        for prefix, canonical_ref in canonical_refs:
+            normalized_pattern = normalize_package_policy_identity(
+                path_pattern, case_insensitive_prefix_segments=prefix
+            )
+            if matches_pattern(canonical_ref, normalized_pattern):
+                return pattern
     return None
 
 
@@ -298,6 +318,7 @@ def check_dependency_allowed(
         policy.allow,
         policy.effective_deny,
         lambda patterns: _first_matching_dependency_pattern(dependency, patterns),
+        lambda patterns: _first_matching_dependency_pattern(dependency, patterns, deny=True),
     )
 
 
