@@ -135,6 +135,12 @@ A Git repo with `skills/<name>/SKILL.md` needs neither root `apm.yml` nor
 root `SKILL.md` for `skills: [name]`. An optional root `apm.yml` supplies
 metadata and dependencies; otherwise APM synthesizes minimal metadata.
 
+Without `apm.yml`, APM also finds skills where `npx skills add` does: in agent
+folders such as `.claude/skills/` and `.agents/skills/`, in `skills/<group>/`
+up to three levels, and, when none of those holds a skill, in any folder up to
+five levels deep. See [Coming from npx skills](../../getting-started/coming-from/#from-npx-skills)
+for the order and where APM differs.
+
 ```
 azure-skills/
 +-- skills/
