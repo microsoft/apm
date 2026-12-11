@@ -411,3 +411,34 @@ def test_a_transitive_skill_package_at_its_locked_commit_never_widens(
     assert world.deployed_skills() == {"arktype", "regex"}
     assert world.lock_path.read_bytes() == locked
     assert read_spawn_log(log)["calls"].get("discover_skills", 0) == 0
+
+
+@pytest.mark.parametrize("modules", ["warm", "cold"])
+def test_audit_ci_replays_the_recorded_set_without_walking(
+    tmp_path: Path, apm_engine_command: tuple[str, ...], modules: str
+) -> None:
+    """Needs the discovery owner. audit --ci, from live copies or a scratch replay,
+    reads the recorded folders: 0 discover_skills calls, and the audit passes."""
+    from tests.fixtures.perf.counters import counted_env, read_spawn_log
+
+    world = _World(tmp_path, _NESTED)
+    runner = ApmLifecycleRunner(apm_engine_command)
+    installed = runner.run(("install",), scenario_id="install", cwd=world.project, env=world.env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    if modules == "cold":
+        shutil.rmtree(world.project / "apm_modules")
+    before = world.snapshot()
+    log = tmp_path / "counts.jsonl"
+
+    result = runner.run(
+        ("audit", "--ci"),
+        scenario_id="audit-ci",
+        cwd=world.project,
+        env=counted_env(world.env, log, fs=False, calls=True),
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = read_spawn_log(log)["calls"]
+    assert calls.get("planned_skill_files", 0) > 0, calls  # the counter is live
+    assert calls.get("discover_skills", 0) == 0, calls
+    assert world.snapshot() == before

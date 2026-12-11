@@ -81,6 +81,30 @@ def register_locked_roots(ctx: Any) -> None:
     lock_package_roots(entries, strict=True, dependencies=dependencies)
 
 
+def register_audited_roots(lockfile_path: Any, modules_root: Any) -> None:
+    """Let ``apm audit --ci`` replay every recorded skill set, strictly, as ``--frozen`` does."""
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.integration.skill_discovery import lock_package_roots
+
+    try:
+        lock = LockFile.read(lockfile_path)
+    except Exception:
+        return  # an unreadable lockfile is reported by the audit's own checks
+    entries: dict = {}
+    dependencies: dict = {}
+    for row in lock.get_package_dependencies() if lock is not None else ():
+        if not row.skill_paths:
+            continue
+        try:
+            dep = row.to_dependency_ref()
+            root = dep.get_install_path(modules_root)
+        except (OSError, ValueError):
+            continue
+        entries[root] = row.skill_paths
+        dependencies[root] = dep.get_canonical_dependency_string()
+    lock_package_roots(entries, strict=True, dependencies=dependencies)
+
+
 def _rows_at_locked_commit(ctx: Any, lock: Any) -> set[str]:
     """Keys of the lock rows this install resolves to their locked commit."""
     from apm_cli.install.service import InstallService
