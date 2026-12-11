@@ -1605,7 +1605,7 @@ def _sync_integrations_after_uninstall(
             dep_key = dep_ref.get_unique_key()
             deployed_files = package_deployed_files.setdefault(dep_key, [])
             # Survivors redeploy exactly the selection install deployed (#3760).
-            selection = effective_dependency_selection(dep_ref)
+            selection = effective_dependency_selection(dep_ref, package_root=pkg_info.install_path)
 
             failures_before = reintegration_diagnostics.failed_package_count
             try:

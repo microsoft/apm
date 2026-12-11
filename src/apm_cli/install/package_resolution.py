@@ -328,6 +328,8 @@ def receives_cli_skill_overlay(dep_ref: Any, ctx: Any | None) -> bool:
 def effective_dependency_selection(
     dep_ref: Any | None,
     ctx: Any | None = None,
+    *,
+    package_root: Any | None = None,
 ) -> EffectiveDependencySelection:
     """Return the effective deploy selection for one dependency (#3760).
 
@@ -350,11 +352,20 @@ def effective_dependency_selection(
         cli_subset=getattr(ctx, "skill_subset", None),
         persisted_subset=getattr(dep_ref, "skill_subset", None),
     )
+    if package_root is not None and skill_subset:
+        # --skill may name a skill by its frontmatter name (#5990): select its folder.
+        from apm_cli.integration.skill_selection import resolve_skill_selectors
+
+        skill_subset = resolve_skill_selectors(package_root, skill_subset)
     target_subset = getattr(dep_ref, "target_subset", None)
     pairing = getattr(dep_ref, "subset_pairings", None)
     if not isinstance(pairing, SkillTargetSelection):
         pairing = None  # raw lock records are decoded via LockedDependency.selection()
     cli_subset = getattr(ctx, "skill_subset", None)
+    if package_root is not None and cli_subset:
+        from apm_cli.integration.skill_selection import resolve_skill_selectors
+
+        cli_subset = resolve_skill_selectors(package_root, cli_subset)
     if pairing is not None and getattr(ctx, "skill_subset_from_cli", False) and not cli_subset:
         pairing = None  # --skill '*': every skill on every selected target
     elif pairing is not None and cli_subset:

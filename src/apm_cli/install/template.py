@@ -16,7 +16,7 @@ from __future__ import annotations
 import shlex
 from contextlib import nullcontext
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from apm_cli.agent_plugins.errors import (
     AgentPluginDeploymentBoundaryError,
@@ -175,11 +175,39 @@ def preflight_agent_plugin_materializations(
             continue
 
 
+def _with_frontmatter_names(available: frozenset[str], package_info: Any) -> frozenset[str]:
+    """Add the frontmatter names --skill also accepts (#5990)."""
+    from apm_cli.integration.skill_selection import selector_index
+
+    index = selector_index(package_info.install_path)
+    return available | index.names if index is not None else available
+
+
+def _cli_skill_selectors_unambiguous(
+    diagnostics: Any, package_info: Any, ctx: InstallContext, dep_key: str
+) -> bool:
+    """Refuse a --skill name two skills share; name them and their paths (#5990)."""
+    from apm_cli.integration.skill_selection import selector_index
+
+    index = selector_index(package_info.install_path)
+    ambiguous = index.ambiguous(ctx.skill_subset or ()) if index is not None else {}
+    for selector, subpaths in ambiguous.items():
+        diagnostics.error(
+            f"--skill '{selector}' names more than one skill in '{dep_key}': "
+            f"{', '.join(subpaths)}. Select one by its path, for example: "
+            f"--skill {subpaths[0]}",
+            package=dep_key,
+        )
+    return not ambiguous
+
+
 def dependency_deployment_plan(
     ctx: InstallContext, source: DependencySource, materialization: Materialization
 ) -> PackageDeploymentPlan:
     """One dependency's authorized deployment plan for this run (preflight and replay)."""
-    selection = effective_dependency_selection(source.dep_ref, ctx)
+    selection = effective_dependency_selection(
+        source.dep_ref, ctx, package_root=materialization.package_info.install_path
+    )
     return prepare_package_deployment(
         materialization.package_info,
         ctx.project_root,
@@ -241,7 +269,9 @@ def preflight_skill_materializations(
             enforce_agent_plugin_deployment_boundary(materialization.package_info)
         except AgentPluginTargetExcludedError:
             continue
-        selection = effective_dependency_selection(source.dep_ref, ctx)
+        selection = effective_dependency_selection(
+            source.dep_ref, ctx, package_root=materialization.package_info.install_path
+        )
         plan = dependency_deployment_plan(ctx, source, materialization)
         plans[materialization.dep_key] = plan
         check(materialization.package_info, plan, selection.skill_pairing)
@@ -583,15 +613,18 @@ def _integrate_materialization(
         from apm_cli.integration.skill_integrator import SkillIntegrator
 
         available_skills = SkillIntegrator.available_skill_names(m.package_info)
-        if available_skills is not None and not require_requested_components(
-            diagnostics,
-            option="--skill",
-            component="skill",
-            requested=ctx.skill_subset,
-            available=available_skills,
-            package=dep_key,
-            install_spec=_reinstall_spec(dep_ref),
-            retry_args=_retry_scope_args(ctx),
+        if available_skills is not None and (
+            not _cli_skill_selectors_unambiguous(diagnostics, m.package_info, ctx, dep_key)
+            or not require_requested_components(
+                diagnostics,
+                option="--skill",
+                component="skill",
+                requested=ctx.skill_subset,
+                available=_with_frontmatter_names(available_skills, m.package_info),
+                package=dep_key,
+                install_spec=_reinstall_spec(dep_ref),
+                retry_args=_retry_scope_args(ctx),
+            )
         ):
             ctx.package_deployed_files[dep_key] = []
             return deltas
@@ -622,7 +655,9 @@ def _integrate_materialization(
         # #1786), so the owner unions the persisted apm.yml ``skills:``
         # with the current CLI ``--skill`` values. ``--skill '*'`` resets
         # to the full bundle (None).
-        selection = effective_dependency_selection(dep_ref, ctx)
+        selection = effective_dependency_selection(
+            dep_ref, ctx, package_root=m.package_info.install_path
+        )
         from apm_cli.integration.skill_discovery import report_skill_discovery
 
         if not report_skill_discovery(

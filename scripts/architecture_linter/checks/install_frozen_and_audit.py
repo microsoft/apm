@@ -48,6 +48,11 @@ _GUARD_UNINSTALL_REACHABILITY = "install-deployment-uninstall-reachability"
 
 
 _GUARD_AUDIT_REPLAY = "install-deployment-audit-replay"
+# The replay selects through the owner with the locked dependency's ref; the
+# owner may also take the package root that translates selectors (#5990).
+_AUDIT_REPLAY_SELECTION = re.compile(
+    r"effective_dependency_selection\(\s*package_info\.dependency_ref\s*[,)]"
+)
 _INSTALL_SERVICES = "src/apm_cli/install/services.py"
 _PROJECT_PACKAGE_OWNER = "src/apm_cli/install/project_package.py"
 _GUARD_LIFECYCLE_SERIALIZATION = "install-deployment-lifecycle-serialization"
@@ -1123,9 +1128,7 @@ def check_audit_replay(provider: FactsProvider) -> tuple[Violation, ...]:
     if not (
         _body_has(run_replay_body, "integrate_package_primitives(")
         and _body_has(run_replay_body, "skill_subset=")
-        and _body_has(
-            run_replay_body, "effective_dependency_selection(package_info.dependency_ref)"
-        )
+        and _AUDIT_REPLAY_SELECTION.search("\n".join(run_replay_body)) is not None
     ):
         findings.append(
             _summary(

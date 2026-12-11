@@ -701,9 +701,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                     if lock_dep.local_path == _SELF_KEY:
                         package_info = build_project_local_package_info(install_path)
                         package_info.root_local_project_root = self_source_root
-                        # The root package deploys from where install read it;
-                        # its links render in the live frame like any dependency
-                        # (#4832: a user-root context link from ~/.apm).
+                        # The root deploys from where install read it; links render live (#4832).
                         package_info.deployment_package_root = self_source_root
                     else:
                         package_info = _build_package_info(lock_dep, install_path)
@@ -714,8 +712,10 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                     package_info.replay_recorded_files = frozenset(lock_dep.deployed_files)
                     dep_key = lock_dep.get_unique_key()
 
-                    # Replay deploys the locked selection, as uninstall does (#3760).
-                    selection = effective_dependency_selection(package_info.dependency_ref)
+                    # Replay deploys the locked selection, as uninstall does (#3760, #5990).
+                    selection = effective_dependency_selection(
+                        package_info.dependency_ref, package_root=install_path
+                    )
                     if served.serve(lock_dep, install_path, package_info, selection):
                         continue
                     # Withhold what the install gate withheld (#3924) or would
