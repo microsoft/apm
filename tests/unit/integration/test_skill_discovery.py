@@ -581,3 +581,64 @@ def test_a_pair_past_the_compare_depth_differs(tmp_path: Path) -> None:
         (deep / "x.md").write_text("same\n", encoding="utf-8")
     found = discover_skills(tmp_path)
     assert [shadow.differs for shadow in found.shadowed] == [True]
+
+
+def _counting_scandir(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Record how many entries each os.scandir call yields (the I/O boundary)."""
+    consumed: list[int] = []
+    real_scandir = os.scandir
+
+    class Counted:
+        def __init__(self, path):
+            self._scan = real_scandir(path)
+            consumed.append(0)
+            self._index = len(consumed) - 1
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._scan.close()
+
+        def __iter__(self):
+            for entry in self._scan:
+                consumed[self._index] += 1
+                yield entry
+
+    monkeypatch.setattr(os, "scandir", Counted)
+    return consumed
+
+
+def test_empty_folders_count_toward_the_compare_cap(tmp_path: Path) -> None:
+    for relative in ("skills/review", ".claude/skills/review"):
+        folder = _skill(tmp_path, relative)
+        for index in range(10):
+            (folder / f"empty-{index}").mkdir()
+    found = discover_skills(tmp_path, limits=DiscoveryLimits(max_compare_entries=5))
+    assert [shadow.differs for shadow in found.shadowed] == [True]
+
+
+def test_a_huge_folder_in_a_colliding_pair_is_not_read_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for relative in ("skills/review", ".claude/skills/review"):
+        folder = _skill(tmp_path, relative)
+        for index in range(40):
+            (folder / f"f{index}.md").write_text("same\n", encoding="utf-8")
+    consumed = _counting_scandir(monkeypatch)
+    found = discover_skills(tmp_path, limits=DiscoveryLimits(max_compare_entries=10))
+    assert [shadow.differs for shadow in found.shadowed] == [True]
+    assert max(consumed) < 41
+
+
+def test_a_huge_folder_stops_the_walk_without_being_read_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    crowded = tmp_path / "crowded"
+    crowded.mkdir()
+    for index in range(40):
+        (crowded / f"f{index}.txt").write_text("x\n", encoding="utf-8")
+    consumed = _counting_scandir(monkeypatch)
+    with pytest.raises(SkillDiscoveryError, match="directory entries"):
+        discover_skills(tmp_path, limits=DiscoveryLimits(max_entries=10))
+    assert max(consumed) <= 11

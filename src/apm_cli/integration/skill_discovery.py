@@ -407,6 +407,8 @@ def forget_walk(path: Path | None = None) -> None:
     walk never outlives the bytes it read, whatever the write keeps of the
     root's identity.
     """
+    if not _STORE:
+        return  # nothing kept: no path to resolve
     key = _root_key(path) if path is not None else None
     with _STORE_LOCK:
         for root, entry in _STORE.items():
@@ -422,6 +424,8 @@ def unlock_package_root(root: Path) -> None:
 
 def locked_package_root(root: Path) -> tuple[dict[str, str], bool] | None:
     """The recorded ``{name: subpath}`` map and strictness of a locked root, if any."""
+    if not _STORE:
+        return None  # nothing registered: no path to resolve
     with _STORE_LOCK:
         entry = _STORE.get(_root_key(root))
         if entry is None or entry.recorded is None:
@@ -693,18 +697,26 @@ class _Walk:
         return relative or "."
 
     def _children(self, directory: Path) -> Iterator[Path]:
+        """Sub-folders of *directory* in sorted order; every entry read counts toward the cap.
+
+        Entries are counted as they are read, so a huge directory is refused
+        after at most ``max_entries`` entries instead of being buffered whole.
+        """
+        names: list[str] = []
         try:
             with os.scandir(directory) as scan:
-                names = sorted(entry.name for entry in scan if entry.is_dir(follow_symlinks=False))
+                for entry in scan:
+                    self.entries += 1
+                    if self.entries > self.limits.max_entries:
+                        raise SkillDiscoveryError(
+                            f"Skill discovery read more than {self.limits.max_entries} "
+                            "directory entries. " + SKILL_DISCOVERY_LIMIT.sentence()
+                        )
+                    if entry.is_dir(follow_symlinks=False):
+                        names.append(entry.name)
         except OSError:
             return
-        for name in names:
-            self.entries += 1
-            if self.entries > self.limits.max_entries:
-                raise SkillDiscoveryError(
-                    f"Skill discovery visited more than {self.limits.max_entries} folders. "
-                    + SKILL_DISCOVERY_LIMIT.sentence()
-                )
+        for name in sorted(names):
             yield directory / name
 
     def _walk_container(self, container: str, *, depth_limit: int) -> None:
@@ -966,37 +978,38 @@ def _same_tree(first: Path, second: Path, limits: DiscoveryLimits) -> bool:
     """
 
     def listing(base: Path) -> dict[str, int] | None:
+        # Every entry read, folders included, counts toward the cap as it is read.
         found: dict[str, int] = {}
+        read = 0
         pending = [(base, 0)]
         while pending:
             directory, depth = pending.pop()
-            try:
-                with os.scandir(directory) as scan:
-                    entries = list(scan)
-            except OSError:
-                return None
-            for entry in entries:
-                if len(found) >= limits.max_compare_entries:
-                    return None
-                info = entry.stat(follow_symlinks=False)
-                relative = Path(entry.path).relative_to(base).as_posix()
-                if stat.S_ISDIR(info.st_mode):
-                    if depth >= FALLBACK_DEPTH:
+            with os.scandir(directory) as scan:
+                for entry in scan:
+                    read += 1
+                    if read > limits.max_compare_entries:
                         return None
-                    pending.append((Path(entry.path), depth + 1))
-                elif stat.S_ISREG(info.st_mode):
-                    found[relative] = info.st_size
-                else:
-                    return None
+                    info = entry.stat(follow_symlinks=False)
+                    relative = Path(entry.path).relative_to(base).as_posix()
+                    if stat.S_ISDIR(info.st_mode):
+                        if depth >= FALLBACK_DEPTH:
+                            return None
+                        found[relative + "/"] = -1
+                        pending.append((Path(entry.path), depth + 1))
+                    elif stat.S_ISREG(info.st_mode):
+                        found[relative] = info.st_size
+                    else:
+                        return None
         return found
 
     try:
         left, right = listing(first), listing(second)
         if left is None or right is None or left != right:
             return False
-        if sum(left.values()) > limits.max_compare_bytes:
+        files = {name: size for name, size in left.items() if size >= 0}
+        if sum(files.values()) > limits.max_compare_bytes:
             return False
-        return all(_same_bytes(first / name, second / name, left[name]) for name in sorted(left))
+        return all(_same_bytes(first / name, second / name, files[name]) for name in sorted(files))
     except OSError:  # unreadable, or swapped since listing: not proven the same
         return False
 
@@ -1011,8 +1024,15 @@ def _same_bytes(first: Path, second: Path, size: int) -> bool:
     descriptors: list[int] = []
     try:
         for path in (first, second):
+            listed = os.lstat(path)
+            if not stat.S_ISREG(listed.st_mode):
+                return False  # a link or special file, where O_NOFOLLOW is missing too
             descriptors.append(os.open(path, flags))
-            if not stat.S_ISREG(os.fstat(descriptors[-1]).st_mode):
+            opened = os.fstat(descriptors[-1])
+            if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (
+                listed.st_dev,
+                listed.st_ino,
+            ):
                 return False
         remaining = size + 1
         while remaining > 0:
