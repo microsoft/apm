@@ -63,10 +63,51 @@ class SkillSelectorIndex:
         return skill.subpath if skill.folder_name in self.shared_folders else skill.folder_name
 
 
+def _apm_layout_skills(root: Path) -> tuple[DiscoveredSkill, ...]:
+    """The skills an APM-layout package deploys, from its own routes, with frontmatter names."""
+    from apm_cli.integration.skill_discovery import DEFAULT_LIMITS, read_frontmatter_prefix
+    from apm_cli.integration.skill_integrator import SkillIntegrator
+    from apm_cli.utils.paths import portable_relpath
+    from apm_cli.utils.yaml_io import loads_frontmatter
+
+    found = []
+    for name, folder in sorted(SkillIntegrator.skill_source_paths(root).items()):
+        try:
+            block = read_frontmatter_prefix(
+                folder / "SKILL.md", DEFAULT_LIMITS.max_frontmatter_bytes
+            )
+            metadata = loads_frontmatter(block).metadata if block else {}
+        except Exception:  # an unreadable SKILL.md answers only to its folder name
+            metadata = {}
+        title = metadata.get("name") if isinstance(metadata, dict) else None
+        found.append(
+            DiscoveredSkill(
+                name,
+                folder.name,
+                title if isinstance(title, str) else None,
+                portable_relpath(folder, root),
+                "",
+                "replay",
+            )
+        )
+    return tuple(found)
+
+
 def selector_index(package_root: Path) -> SkillSelectorIndex | None:
-    """Index *package_root*'s skills, or ``None`` when it cannot be read."""
+    """Index *package_root*'s skills, or ``None`` when it cannot be read.
+
+    A package with its own layout (``apm.yml``) answers through the routes its
+    deployment takes; a skills repository through the npx discovery walk.
+    """
+    from apm_cli.integration.skill_discovery import SkillDiscovery, walks_package
+
+    root = Path(package_root)
     try:
-        found = discover_skills(Path(package_root))
+        found = (
+            discover_skills(root)
+            if walks_package(root)
+            else SkillDiscovery(skills=_apm_layout_skills(root))
+        )
     except (OSError, SkillDiscoveryError):
         return None
     members = tuple(skill for group in found.conflicts for skill in group)

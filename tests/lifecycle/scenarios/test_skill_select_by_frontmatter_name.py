@@ -250,3 +250,47 @@ def test_b3_a_hand_written_name_is_refused_by_frozen_and_audit_until_installed(
     assert frozen.returncode == 0, (frozen.stdout, frozen.stderr)
     audit = driver.run(world, ("audit", "--ci"))
     assert audit.returncode == 0, (audit.stdout, audit.stderr)
+
+
+def test_an_apm_package_answers_to_the_frontmatter_names_of_the_skills_it_deploys(
+    lifecycle_world: World,
+) -> None:
+    """A package with apm.yml selects through its own layout, not the npx walk."""
+    world = lifecycle_world
+    package = world.project.parent / "apm-kit"
+    reviewer = package / ".apm" / "skills" / "reviewer"
+    reviewer.mkdir(parents=True)
+    (package / "apm.yml").write_text("name: apm-kit\nversion: 1.0.0\n", encoding="ascii")
+    (reviewer / "SKILL.md").write_bytes(_skill_text("code-review"))
+    committed = package / ".github" / "skills" / "other"
+    committed.mkdir(parents=True)
+    (committed / "SKILL.md").write_bytes(_skill_text("other"))
+    world.services.publish("acme/apm-kit", package)
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["targets"] = ["claude"]
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    use_policy(world, "allow")
+
+    result = driver.run(world, ("install", "acme/apm-kit", "--skill", "code-review"))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert _deployed(world) == ["reviewer"]
+    assert "[i] --skill 'code-review' -> reviewer" in result.stdout
+
+
+def _skill_text(name: str) -> bytes:
+    return f"---\nname: {name}\ndescription: The {name} skill.\n---\nbody\n".encode("ascii")
+
+
+def test_a_unique_alias_for_one_copy_of_a_shared_folder_keeps_which_copy(
+    lifecycle_world: World,
+) -> None:
+    """group-a/review and group-b/review conflict; `--skill review-b` deploys group-b's copy."""
+    world = lifecycle_world
+    _world(world, {"group-a/review": ("review-a", False), "group-b/review": ("review-b", False)})
+
+    result = driver.run(world, ("install", _SLUG, "--skill", "review-b"))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert _deployed(world) == ["review"]
+    skill = (world.project / _SKILLS / "review" / "SKILL.md").read_text(encoding="ascii")
+    assert "name: review-b" in skill
+    assert "[i] --skill 'review-b' -> skills/group-b/review" in result.stdout
