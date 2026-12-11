@@ -467,10 +467,12 @@ class DownloadDelegate:
                     last_error = f"HTTP {resp.status_code} from {url}"
                     _debug(last_error)
             except ArchiveError as e:
+                attempts.refuse(url)
                 last_error = f"Unsafe zip archive from {url}: {e}"
                 archive_error = archive_error or last_error
                 _debug(last_error)
             except zipfile.BadZipFile:
+                attempts.refuse(url)
                 last_error = f"Invalid zip archive from {url}"
                 archive_error = archive_error or last_error
                 _debug(last_error)
@@ -577,6 +579,7 @@ class DownloadDelegate:
                 attempts.observe(url, None)
                 continue
             except zipfile.BadZipFile:
+                attempts.refuse(url)
                 continue
 
         raise RuntimeError(

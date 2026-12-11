@@ -174,7 +174,7 @@ class LockfileBuilder:
 
             refuse_throttle_unresolved_rows(self.ctx)
             lockfile = _LF.from_installed_packages(
-                self.ctx.installed_packages, self.ctx.dependency_graph
+                self.ctx.installed_packages, self.ctx.dependency_graph, self.ctx.existing_lockfile
             )
             # Rows carry the stream this run records in until promotion settles it.
             lockfile.set_content_hash_stream(

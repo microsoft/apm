@@ -108,6 +108,9 @@ class DependencyReference(ProviderCoordinateMixin):
     fetch_commit: str | None = field(default=None, repr=False, compare=False)
 
     artifactory_prefix: str | None = None  # e.g., "artifactory/github" (repo key path)
+    # The owner/repo path a registry proxy answered under, when it was the
+    # lowercase fallback rather than the declared spelling (#5984).
+    proxy_spelling: str | None = field(default=None, repr=False, compare=False)
 
     # HTTP (insecure) dependency fields
     is_insecure: bool = False  # True when the dependency URL uses http://

@@ -237,7 +237,49 @@ def test_registry_only_installs_a_github_package_however_it_is_capitalised(
         assert rc == 0, text
         assert "case-sensitive" not in text, text
         assert (chain.project / "apm.lock.yaml").read_bytes() == lock_bytes
+
+        # The lock keeps the spelling the proxy answered under, so a lock replay
+        # requests that same archive; the identity stays the folded one.
+        locked = LockFile.read(chain.project / "apm.lock.yaml").get_dependency(_PACKAGE)
+        assert locked.to_dependency_ref().repo_url == "acme/pkg"
+
+        # A fresh CI runner: no materialized package, no cache, same lock.
+        _cold(chain, env)
+        proxy.requests.clear()
+        rc, text = chain.run(env, *frozen, step="5-frozen-cold")
+        assert rc == 0, text
+        assert _deployed_bytes(chain.project) == deployed
+        assert any(_PUBLISHED in urlparse(target).path for _m, target in proxy.requests)
+        assert (chain.project / "apm.lock.yaml").read_bytes() == lock_bytes
         chain.no_upstream(proxy)
+
+
+def _cold(chain: _RegistryOnlyChain, env: dict[str, str]) -> None:
+    rc, text = chain.run(env, "cache", "clean", "--yes", step="cache-clean")
+    assert rc == 0, text
+    shutil.rmtree(chain.project / "apm_modules")
+
+
+def test_registry_only_cold_replay_keeps_the_written_path_where_casing_matters(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A GHES lock replayed cold never reaches for the lowercase path (#5984)."""
+    chain = _RegistryOnlyChain(tmp_path, apm_binary_path, package="ghes.example.invalid/AcMe/Pkg")
+    frozen = ("install", "--frozen", "--target", "copilot", "--no-policy")
+    with _recording_proxy() as proxy:
+        proxy.published = "/artifactory/github/AcMe/Pkg/"
+        env = chain.env(proxy)
+        rc, text = chain.run(env, *_INSTALL, step="1-install")
+        assert rc == 0, text
+        lock_bytes = (chain.project / "apm.lock.yaml").read_bytes()
+
+        proxy.published = _PUBLISHED
+        _cold(chain, env)
+        proxy.requests.clear()
+        rc, text = chain.run(env, *frozen, step="2-frozen-cold")
+        assert rc == 1, text
+        assert (chain.project / "apm.lock.yaml").read_bytes() == lock_bytes
+        assert not any(_PUBLISHED in urlparse(target).path for _m, target in proxy.requests)
 
 
 def test_registry_only_keeps_the_written_path_where_casing_matters(

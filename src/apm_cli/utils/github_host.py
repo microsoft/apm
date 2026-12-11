@@ -1175,6 +1175,7 @@ def _archive_url_candidates(
 # Once the lowercase path answers for a package, later lookups in the run try it
 # first, so the resolver probe, the archive and its entries pay the misses once.
 _FOLDED_WINNERS: set[tuple[str, ...]] = set()
+_LITERAL_REFUSED: set[tuple[str, ...]] = set()
 
 
 def casing_hint(owner: str, repo: str) -> str:
@@ -1188,15 +1189,20 @@ def casing_hint(owner: str, repo: str) -> str:
 
 
 class ArchiveAttempts:
-    """The archive URLs one lookup tries, in order, gated as the module states.
+    """The archive URLs one lookup tries, in order, gated as the comment above states.
 
     *urls* is what ``build_artifactory_archive_url`` returned: its first
     ``literal_count`` URLs keep the declared casing (all of them for a plain
-    tuple), the rest are the lowercase-path fallback.
+    tuple), the rest are the lowercase-path fallback. State is per dependency
+    per run, keyed by its literal URLs, so the resolver probe, the entry fetch
+    and the full archive share it: a literal refusal in any phase blocks the
+    lowercase path in every later one. A *member* lookup (one file inside an
+    archive) proves nothing about the archive itself: it never falls back and
+    never records the lowercase path as the winner.
     """
 
-    def __init__(self, urls: tuple, *, owner: str, repo: str) -> None:
-        self.owner, self.repo = owner, repo
+    def __init__(self, urls: tuple, *, owner: str, repo: str, member: bool = False) -> None:
+        self.owner, self.repo, self._member = owner, repo, member
         count = getattr(urls, "literal_count", len(urls))
         self.literal, self.folded = tuple(urls[:count]), tuple(urls[count:])
         self._key = self.literal
@@ -1209,22 +1215,42 @@ class ArchiveAttempts:
             yield from self.folded
             return
         yield from self.literal
-        if self.folded and self.only_misses:
+        if self.folded and not self._member and self._clean_miss():
             yield from self.folded
+
+    def _clean_miss(self) -> bool:
+        return self.only_misses and self._key not in _LITERAL_REFUSED
 
     def observe(self, url: str, status: int | None) -> None:
         """Record one answer; ``None`` stands for a request that raised."""
         if url in self._literal_set:
-            if status != 404:
+            # A member 200 or 404 only says whether one file is in an archive.
+            harmless = (200, 404) if self._member else (404,)
+            if status not in harmless:
                 self.only_misses = False
+                if self.folded:
+                    _LITERAL_REFUSED.add(self._key)
         elif status is not None and 200 <= status < 400:
-            _FOLDED_WINNERS.add(self._key)
+            if not self._member:
+                _FOLDED_WINNERS.add(self._key)
         elif status != 404:
             self.only_misses = False
 
+    def refuse(self, url: str) -> None:
+        """An archive answered but could not be used (bad or unsafe zip)."""
+        if url not in self._literal_set:
+            _FOLDED_WINNERS.discard(self._key)
+        self.observe(url, None)
+
     def miss_hint(self) -> str:
         """The casing sentence for an all-404 failure, or ``""``."""
-        return casing_hint(self.owner, self.repo) if self.only_misses else ""
+        return casing_hint(self.owner, self.repo) if self._clean_miss() else ""
+
+
+def answered_lowercase(urls: tuple) -> bool:
+    """Whether this run found the package only under its lowercase proxy path."""
+    count = getattr(urls, "literal_count", len(urls))
+    return len(urls) > count and tuple(urls[:count]) in _FOLDED_WINNERS
 
 
 def is_full_commit_sha(ref: str | None) -> bool:

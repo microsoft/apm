@@ -25,10 +25,11 @@ pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-artifactory-netr
 
 PROXY = ("art.example.com", "artifactory/github", "https")
 PUBLISHED = "/artifactory/github/myorg/my-package/zip/refs/tags/"
+LITERAL = "/artifactory/github/MyOrg/My-Package/zip/refs/tags/"
 HEADERS = {"Authorization": "Bearer registry-token"}
 
 
-def _zip(root: str) -> bytes:
+def _zip(root: str, *, extra: bool = True) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.mkdir(f"{root}/")
@@ -38,15 +39,21 @@ def _zip(root: str) -> bytes:
             f"{root}/skills/review/SKILL.md",
             "---\nname: review\ndescription: Review a change.\n---\nReview it.\n",
         )
+        if extra:
+            zf.writestr(f"{root}/extra.md", "Only the lowercase archive has this.\n")
     return buf.getvalue()
 
 
 class _Proxy:
     """A case-sensitive proxy that publishes ``myorg/my-package`` and logs requests."""
 
-    def __init__(self, refuse: dict[str, int | None] | None = None) -> None:
+    def __init__(
+        self, refuse: dict[str, int | None] | None = None, literal: bytes | None = None
+    ) -> None:
         self.requests: list[tuple[str, str, dict]] = []
         self._refuse = refuse or {}
+        # When set, the literal path also exists and serves this archive.
+        self._literal = literal
 
     def get(self, url: str, *, headers: dict, **_kwargs) -> MagicMock:
         parsed = urlparse(url)
@@ -59,9 +66,10 @@ class _Proxy:
                 resp.status_code = status
                 return resp
         archive, _, member = parsed.path.partition("!/")
-        if archive.startswith(PUBLISHED):
+        literal = self._literal is not None and archive.startswith(LITERAL)
+        if archive.startswith(PUBLISHED) or literal:
             ref = archive.rsplit("/", 1)[-1]
-            body = _zip(f"my-package-{ref}")
+            body = self._literal if literal else _zip(f"my-package-{ref}")
             if member:
                 with zipfile.ZipFile(io.BytesIO(body)) as zf:
                     if member not in zf.namelist():
@@ -222,3 +230,64 @@ def test_a_differently_cased_file_is_read_from_the_lowercase_path(tmp_path: Path
 
     assert (tmp_path / "apm.yml").read_text(encoding="utf-8").startswith("name: my-package")
     assert proxy.paths[-1] == f"{PUBLISHED}9.0.0"
+
+
+def _file_delegate(proxy: _Proxy) -> DownloadDelegate:
+    host = MagicMock()
+    host._resilient_get.side_effect = proxy.get
+    host.registry_config = None
+    return DownloadDelegate(host)
+
+
+def test_a_literal_entry_refusal_blocks_the_lowercase_archive(tmp_path: Path) -> None:
+    """One refusal state per dependency: the entry 403 still binds the archive phase."""
+    proxy = _Proxy(refuse={"!/My-Package-": 403})
+    with pytest.raises(RuntimeError) as failure:
+        _file_delegate(proxy).download_file_from_artifactory(
+            *PROXY[:2], "MyOrg", "My-Package", "apm.yml", "10.0.0", fold_case=True
+        )
+
+    assert "case-sensitive" not in str(failure.value)
+    assert not (tmp_path / "apm.yml").exists()
+    assert all("/MyOrg/My-Package/" in path for path in proxy.paths), proxy.paths
+
+
+def test_a_file_missing_from_the_literal_archive_never_comes_from_the_lowercase_one(
+    tmp_path: Path,
+) -> None:
+    """A member miss is not an archive miss: no lowercase request, nothing cached (#5984)."""
+    proxy = _Proxy(literal=_zip("My-Package-11.0.0", extra=False))
+    delegate = _file_delegate(proxy)
+    with pytest.raises(RuntimeError, match=r"extra\.md"):
+        delegate.download_file_from_artifactory(
+            *PROXY[:2], "MyOrg", "My-Package", "extra.md", "11.0.0", fold_case=True
+        )
+    target = _install(proxy, tmp_path, "MyOrg/My-Package", "11.0.0")
+
+    assert (target / "apm.yml").exists()
+    assert not (target / "extra.md").exists(), "the literal archive was installed"
+    assert all("/MyOrg/My-Package/" in path for path in proxy.paths), proxy.paths
+
+
+@pytest.mark.parametrize("host", [None, "ghes.example.com"])
+def test_the_lock_records_the_path_the_proxy_answered_under(
+    tmp_path: Path, host: str | None
+) -> None:
+    """Provenance, not identity: a cold replay requests the archive the install used."""
+    from apm_cli.deps.lockfile import LockedDependency
+
+    proxy = _Proxy(literal=_zip("My-Package-12.0.0") if host else None)
+    dep = DependencyReference(repo_url="MyOrg/My-Package", reference="12.0.0", host=host)
+    host_mock = MagicMock()
+    host_mock._resilient_get.side_effect = proxy.get
+    host_mock.registry_config = SimpleNamespace(headers_for=lambda _s, _h: dict(HEADERS))
+    ArtifactoryOrchestrator(DownloadDelegate(host_mock)).download_package(
+        dep, tmp_path / "pkg", proxy_info=PROXY
+    )
+    locked = LockedDependency.from_dependency_ref(
+        dep, resolved_commit=None, depth=1, resolved_by=None
+    )
+    replay = locked.to_dependency_ref()
+
+    assert (tmp_path / "pkg" / "apm.yml").exists()
+    assert replay.repo_url == ("MyOrg/My-Package" if host else "myorg/my-package")

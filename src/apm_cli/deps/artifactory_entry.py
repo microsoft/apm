@@ -177,21 +177,24 @@ def _fetch_entry(
         ),
         owner=owner,
         repo=repo,
+        member=True,
     )
 
-    # Root directory inside the archive is typically "{repo}-{ref}", but
-    # hosting platforms may normalize refs (e.g. "feature/foo" -> "feature-foo").
-    root_prefixes: list[str] = [f"{repo}-{ref}"]
-    normalized_ref = ref.replace("/", "-")
-    if normalized_ref != ref:
-        normalized_root = f"{repo}-{normalized_ref}"
-        if normalized_root not in root_prefixes:
-            root_prefixes.append(normalized_root)
+    def _roots(name: str) -> list[str]:
+        # Root directory inside the archive is typically "{repo}-{ref}", but
+        # hosting platforms may normalize refs (e.g. "feature/foo" -> "feature-foo").
+        roots = [f"{name}-{ref}"]
+        normalized_ref = ref.replace("/", "-")
+        if normalized_ref != ref:
+            roots.append(f"{name}-{normalized_ref}")
+        return roots
 
+    # A lowercase-path archive is matched with that same casing's root (#5984).
+    root_prefixes, folded_roots = _roots(repo), _roots(repo.lower())
     req_headers = headers or {}
 
     for archive_url in attempts:
-        for root_prefix in root_prefixes:
+        for root_prefix in folded_roots if archive_url in attempts.folded else root_prefixes:
             # URL-encode the entry path (spaces, special chars) but keep '/' as-is
             encoded_path = quote(f"{root_prefix}/{file_path}", safe="/")
             entry_url = f"{archive_url}!/{encoded_path}"

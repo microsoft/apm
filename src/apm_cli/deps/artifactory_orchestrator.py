@@ -73,6 +73,7 @@ class _HasArchiveDownloader(Protocol):
         target_path: Path,
         *,
         scheme: str = "https",
+        fold_case: bool = False,
     ) -> None: ...
 
 
@@ -132,6 +133,23 @@ class ArtifactoryRouter:
         if dep_ref.is_artifactory():
             return False
         return folds_repository_case(dep_ref.host or default_host())
+
+    @staticmethod
+    def carry_proxy_spelling(dep_ref: DependencyReference, prior_row) -> None:
+        """Keep the proxy spelling a prior install recorded when this run reused it.
+
+        A run that reuses the materialized package downloads nothing, so it
+        learns no spelling; the prior row's lowercase path is still the archive
+        a cold replay must request. Only for a fold-eligible dependency, and only
+        when the prior spelling is the lowercase of the declared one (#5984).
+        """
+        if dep_ref.proxy_spelling or prior_row is None or not prior_row.registry_prefix:
+            return
+        if not ArtifactoryRouter.proxy_path_folds_case(dep_ref):
+            return
+        prior = prior_row.materialization_repo_url or prior_row.repo_url
+        if prior != dep_ref.repo_url and prior == dep_ref.repo_url.lower():
+            dep_ref.proxy_spelling = prior
 
     @staticmethod
     def parse_proxy_config() -> tuple[str, str, str] | None:
@@ -240,6 +258,31 @@ class ArtifactoryOrchestrator:
         raise RuntimeError("Artifactory download requires either FQDN or ARTIFACTORY_BASE_URL")
 
     @staticmethod
+    def _record_proxy_spelling(
+        dep_ref: DependencyReference,
+        host: str,
+        prefix: str,
+        owner: str,
+        repo: str,
+        ref: str,
+        scheme: str,
+    ) -> None:
+        """Keep the lowercase path the proxy answered under as lock provenance (#5984).
+
+        The identity stays the declared dependency's; only the spelling a cold
+        replay requests changes, so it reaches the same archive without folding.
+        """
+        from ..utils.github_host import answered_lowercase, build_artifactory_archive_url
+
+        if not ArtifactoryRouter.proxy_path_folds_case(dep_ref):
+            return
+        urls = build_artifactory_archive_url(
+            host, prefix, owner, repo, ref, scheme=scheme, fold_case=True
+        )
+        if answered_lowercase(urls):
+            dep_ref.proxy_spelling = f"{owner.lower()}/{repo.lower()}"
+
+    @staticmethod
     def _split_owner_repo(dep_ref: DependencyReference) -> tuple[str, str]:
         owner_repo = repository_owner_and_repo(dep_ref.repo_url)
         if owner_repo is None:
@@ -311,6 +354,7 @@ class ArtifactoryOrchestrator:
                 scheme=scheme,
                 fold_case=ArtifactoryRouter.proxy_path_folds_case(dep_ref),
             )
+            self._record_proxy_spelling(dep_ref, host, prefix, owner, repo, ref, scheme)
         except RuntimeError:
             if target_path.exists():
                 _rmtree(target_path)
@@ -375,6 +419,7 @@ class ArtifactoryOrchestrator:
                 scheme=scheme,
                 fold_case=ArtifactoryRouter.proxy_path_folds_case(dep_ref),
             )
+            self._record_proxy_spelling(dep_ref, host, prefix, owner, repo, ref, scheme)
             self._progress(progress_obj, progress_task_id, completed=60)
             source_subdir = temp_path / subdir_path
             if not source_subdir.exists() or not source_subdir.is_dir():

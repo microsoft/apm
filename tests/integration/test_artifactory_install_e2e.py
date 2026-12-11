@@ -229,6 +229,7 @@ class _LocalArchiveDownloader:
         target_path: Path,
         *,
         scheme: str = "https",
+        fold_case: bool = False,
     ) -> None:
         import urllib.error
         import urllib.request
