@@ -821,11 +821,7 @@ class SkillIntegrator(BaseIntegrator):
             source_paths = {**source_paths, **plugin_source_paths}
         available = set(source_paths)
         if walks_bundle(package_info):
-            found = discover_skills(package_path)
-            available.update(skill.subpath for group in found.conflicts for skill in group)
-            available.update(
-                name for skill in found.internal for name in (skill.folder_name, skill.subpath)
-            )
+            available.update(discover_skills(package_path).selectable_names())
         skills_root = package_path / "skills"
         for source_path in source_paths.values():
             if source_path.is_relative_to(skills_root):

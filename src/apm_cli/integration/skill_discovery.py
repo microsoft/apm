@@ -140,6 +140,8 @@ class DiscoveryLimits:
     max_config_bytes: int = 64 * 1024
     max_config_paths: int = 64
     max_frontmatter_bytes: int = 64 * 1024
+    max_compare_entries: int = 2_000
+    max_compare_bytes: int = 8 * 1024 * 1024
 
 
 DEFAULT_LIMITS = DiscoveryLimits()
@@ -173,6 +175,20 @@ class DiscoveredSkill:
 
 
 @dataclass(frozen=True)
+class ShadowedSkill:
+    """A later copy of a skill a shallower container already provides.
+
+    The first copy installs; this one installs only when selected by its
+    exact path. ``differs`` is ``False`` only when the two trees were proven
+    byte-identical within the compare budget.
+    """
+
+    kept: DiscoveredSkill
+    copy: DiscoveredSkill
+    differs: bool
+
+
+@dataclass(frozen=True)
 class SkillDiscovery:
     """Everything one walk found, in discovery order."""
 
@@ -180,6 +196,7 @@ class SkillDiscovery:
     internal: tuple[DiscoveredSkill, ...] = ()
     conflicts: tuple[tuple[DiscoveredSkill, ...], ...] = ()
     warnings: tuple[str, ...] = ()
+    shadowed: tuple[ShadowedSkill, ...] = ()
 
     @property
     def is_root_skill(self) -> bool:
@@ -197,23 +214,53 @@ class SkillDiscovery:
     def by_name(self) -> dict[str, DiscoveredSkill]:
         return {skill.name: skill for skill in self.skills}
 
+    def path_selectable(self) -> tuple[DiscoveredSkill, ...]:
+        """Every skill a selection may name by its exact path."""
+        return (
+            *self.skills,
+            *self.internal,
+            *(skill for group in self.conflicts for skill in group),
+            *(shadow.copy for shadow in self.shadowed),
+        )
+
     def resolve(self, tokens: Collection[str] | None) -> tuple[DiscoveredSkill, ...]:
         """The skills a selection deploys: all unconflicted ones when *tokens* is ``None``.
 
-        A skill, or a ``metadata.internal`` one, matches by folder name,
-        deployed name or subpath; a member of a same-name conflict only by its
-        exact subpath. Internal skills never join the implicit set.
+        An exact subpath selects any skill, including a conflict member, a
+        shadowed copy or an internal one, and wins over a name match; a folder
+        or deployed name selects an unconflicted or internal skill. At most
+        one skill per deployed name is returned; internal skills never join
+        the implicit set.
         """
         if tokens is None:
             return self.skills
-        chosen = [
-            s
-            for s in (*self.skills, *self.internal)
-            if {s.folder_name, s.name, s.subpath} & set(tokens)
-        ]
-        for group in self.conflicts:
-            chosen.extend(skill for skill in group if skill.subpath in tokens)
-        return tuple(chosen)
+        wanted = set(tokens)
+        chosen: dict[str, DiscoveredSkill] = {}
+        for skill in self.path_selectable():
+            if skill.subpath in wanted:
+                chosen.setdefault(skill.name.lower(), skill)
+        for skill in (*self.skills, *self.internal):
+            if {skill.folder_name, skill.name} & wanted:
+                chosen.setdefault(skill.name.lower(), skill)
+        return tuple(chosen.values())
+
+    def selection_ambiguities(self, tokens: Collection[str] | None) -> list[list[str]]:
+        """Groups of selected paths that would deploy under one name (refused before writing)."""
+        if tokens is None:
+            return []
+        by_name: dict[str, list[str]] = {}
+        for skill in self.path_selectable():
+            if skill.subpath in tokens:
+                paths = by_name.setdefault(skill.name.lower(), [])
+                if skill.subpath not in paths:
+                    paths.append(skill.subpath)
+        return [paths for paths in by_name.values() if len(paths) > 1]
+
+    def selectable_names(self) -> set[str]:
+        """Names ``--skill`` may use beyond the implicit set: paths and internal names."""
+        names = {skill.subpath for skill in self.path_selectable()}
+        names.update(skill.folder_name for skill in self.internal)
+        return names
 
     def conflict_messages(
         self, install_spec: str | None = None, tokens: Collection[str] | None = None
@@ -225,7 +272,7 @@ class SkillDiscovery:
         messages = []
         for group in self.conflicts:
             if tokens is not None and any(skill.subpath in tokens for skill in group):
-                continue
+                continue  # resolved by the selection, or refused as ambiguous
             paths = ", ".join(skill.subpath for skill in group)
             hint = SKILL_NAME_CONFLICT.bind(
                 package=install_spec or "<package>", path=group[0].subpath
@@ -233,6 +280,29 @@ class SkillDiscovery:
             messages.append(
                 f"Skill '{group[0].name}' appears more than once in {group[0].container}: "
                 f"{paths}. None of them is installed. {hint}"
+            )
+        return messages
+
+    def shadow_messages(
+        self, install_spec: str | None = None, tokens: Collection[str] | None = None
+    ) -> list[str]:
+        """One line per skill whose later copies differ: the first installs, the others are named."""
+        selected = set(tokens or ())
+        grouped: dict[str, list[ShadowedSkill]] = {}
+        for shadow in self.shadowed:
+            if shadow.differs:
+                grouped.setdefault(shadow.kept.subpath, []).append(shadow)
+        messages = []
+        for kept, shadows in grouped.items():
+            copies = [shadow.copy.subpath for shadow in shadows]
+            if selected & {kept, *copies}:
+                continue
+            hint = SKILL_NAME_CONFLICT.bind(
+                package=install_spec or "<package>", path=copies[0]
+            ).sentence()
+            messages.append(
+                f"Skill '{shadows[0].kept.name}' at {', '.join(copies)} differs from the one "
+                f"at {kept}; {kept} is installed. {hint}"
             )
         return messages
 
@@ -448,7 +518,7 @@ def finds_skills(root: Path) -> bool:
     if locked_package_root(root) is not None:
         return True
     found = discover_skills(root)
-    return bool(found.skills or found.conflicts)
+    return bool(found.skills or found.conflicts or found.internal)
 
 
 def walks_bundle(package_info: object) -> bool:
@@ -494,16 +564,38 @@ def report_skill_discovery(
         return True
     found = discover_skills(Path(package_info.install_path))  # type: ignore[attr-defined]
     tokens = skill_subset_filter_tokens(skill_subset)
-    for message in (*found.warnings, *found.conflict_messages(install_spec, tokens)):
+    for message in (
+        *found.warnings,
+        *found.conflict_messages(install_spec, tokens),
+        *found.shadow_messages(install_spec, tokens),
+    ):
         diagnostics.warn(message, package=package)
-    if found.conflicts and not found.resolve(tokens):
-        diagnostics.error(
-            "No skill installed: every skill this package provides shares its name with "
-            "another one. " + found.conflict_messages(install_spec)[0],
-            package=package,
-        )
+    refusal = _selection_refusal(found, tokens, install_spec)
+    if refusal is not None:
+        diagnostics.error(refusal, package=package)
         return False
     return True
+
+
+def _selection_refusal(
+    found: SkillDiscovery, tokens: Collection[str] | None, install_spec: str | None
+) -> str | None:
+    """Why the selection must not install, before any write; ``None`` when it may."""
+    spec = install_spec or "<package>"
+    for paths in found.selection_ambiguities(tokens):
+        hint = SKILL_NAME_CONFLICT.bind(package=spec, path=paths[0]).sentence()
+        return f"--skill selects more than one skill that installs under one name: {', '.join(paths)}. {hint}"
+    if found.resolve(tokens):
+        return None
+    if found.conflicts:
+        return (
+            "No skill installed: every skill this package provides shares its name with "
+            "another one. " + found.conflict_messages(install_spec)[0]
+        )
+    if found.internal:
+        hint = SKILL_NAME_CONFLICT.bind(package=spec, path=found.internal[0].subpath).sentence()
+        return f"No skill installed: every skill this package provides is internal. {hint}"
+    return None
 
 
 def _is_legacy_child(subpath: str) -> bool:
@@ -553,6 +645,7 @@ class _Walk:
     skills: list[DiscoveredSkill] = field(default_factory=list)
     internal: list[DiscoveredSkill] = field(default_factory=list)
     conflicts: list[tuple[DiscoveredSkill, ...]] = field(default_factory=list)
+    shadowed: list[ShadowedSkill] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     entries: int = 0
     _by_key: dict[str, DiscoveredSkill] = field(default_factory=dict)
@@ -585,6 +678,7 @@ class _Walk:
             skills=tuple(skill for skill in self.skills if id(skill) not in conflicted),
             internal=tuple(self.internal),
             conflicts=tuple(self.conflicts),
+            shadowed=tuple(self.shadowed),
             warnings=tuple(self.warnings),
         )
 
@@ -675,11 +769,9 @@ class _Walk:
             self.skills.append(skill)
         elif first.container == container:
             self._record_conflict(first, skill)
-        elif not _same_tree(self.root / first.subpath, folder):
-            self.warnings.append(
-                f"Skill '{skill.name}' at {subpath} differs from the one at {first.subpath}; "
-                f"installing {first.subpath}. Select one with --skill <path>."
-            )
+        else:
+            same = _same_tree(self.root / first.subpath, folder, self.limits)
+            self.shadowed.append(ShadowedSkill(first, skill, differs=not same))
         return True
 
     def _record_conflict(self, first: DiscoveredSkill, skill: DiscoveredSkill) -> None:
@@ -858,21 +950,61 @@ def _relative_entry(entry: object, *, base: str = ".") -> str | None:
     return "/".join(parts) if parts else "."
 
 
-def _same_tree(first: Path, second: Path) -> bool:
-    """Whether two skill folders hold the same regular files with the same bytes."""
+def _same_tree(first: Path, second: Path, limits: DiscoveryLimits) -> bool:
+    """Whether two skill folders hold the same regular files with the same bytes.
 
-    def files(base: Path) -> dict[str, Path] | None:
-        found: dict[str, Path] = {}
-        for parent, directories, names in os.walk(base):
-            directories[:] = sorted(d for d in directories if _is_real_dir(Path(parent) / d))
-            for name in names:
-                path = Path(parent) / name
-                if not _is_regular_file(path):
+    Bounded like the walk: at most ``max_compare_entries`` entries per tree,
+    ``FALLBACK_DEPTH`` levels and ``max_compare_bytes`` read in 64 KiB
+    chunks, links never followed. Anything past a bound is "not proven the
+    same", so the first copy installs and the later one is reported.
+    """
+
+    def listing(base: Path) -> dict[str, int] | None:
+        found: dict[str, int] = {}
+        pending = [(base, 0)]
+        while pending:
+            directory, depth = pending.pop()
+            try:
+                with os.scandir(directory) as scan:
+                    entries = list(scan)
+            except OSError:
+                return None
+            for entry in entries:
+                if len(found) >= limits.max_compare_entries:
                     return None
-                found[path.relative_to(base).as_posix()] = path
+                info = entry.stat(follow_symlinks=False)
+                relative = Path(entry.path).relative_to(base).as_posix()
+                if stat.S_ISDIR(info.st_mode):
+                    if depth >= FALLBACK_DEPTH:
+                        return None
+                    pending.append((Path(entry.path), depth + 1))
+                elif stat.S_ISREG(info.st_mode):
+                    found[relative] = info.st_size
+                else:
+                    return None
         return found
 
-    left, right = files(first), files(second)
-    if left is None or right is None or left.keys() != right.keys():
+    left, right = listing(first), listing(second)
+    if left is None or right is None or left != right:
         return False
-    return all(left[key].read_bytes() == right[key].read_bytes() for key in left)
+    if sum(left.values()) > limits.max_compare_bytes:
+        return False
+    return all(_same_bytes(first / name, second / name) for name in sorted(left))
+
+
+def _same_bytes(first: Path, second: Path) -> bool:
+    """Compare two regular files in 64 KiB chunks, never following a final link."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    left, right = os.open(first, flags), None
+    try:
+        right = os.open(second, flags)
+        while True:
+            a, b = os.read(left, 65536), os.read(right, 65536)
+            if a != b:
+                return False
+            if not a:
+                return True
+    finally:
+        os.close(left)
+        if right is not None:
+            os.close(right)

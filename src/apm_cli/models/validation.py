@@ -678,7 +678,13 @@ def _validate_skill_bundle(
 
     apm_yml_path = manifest_file(package_path)
 
-    from apm_cli.integration.skill_discovery import discover_skills, walks_package
+    from apm_cli.integration.skill_discovery import (
+        DEFAULT_LIMITS,
+        discover_skills,
+        read_frontmatter_prefix,
+        walks_package,
+    )
+    from apm_cli.utils.yaml_io import loads_frontmatter
 
     # Enumerate nested skill dirs: the discovery owner for a package without
     # apm.yml (#5990), APM's own skills/<name>/ layout otherwise.
@@ -696,9 +702,8 @@ def _validate_skill_bundle(
             result.add_warning(warning)
         for message in discovery.conflict_messages():
             result.add_warning(message)
-        # Conflicted skills are valid content: install selects one by path or refuses.
-        conflicted = [skill for group in discovery.conflicts for skill in group]
-        for skill in (*discovery.skills, *conflicted):
+        # Every skill a selection may name is package content; install picks or refuses.
+        for skill in discovery.path_selectable():
             if PurePosixPath(skill.subpath).parent.as_posix() != "skills":
                 nested_dirs.append(package_path / skill.subpath)
                 labels[package_path / skill.subpath] = skill.subpath
@@ -739,10 +744,14 @@ def _validate_skill_bundle(
             result.add_error(str(e))
             continue
 
-        # Validate frontmatter
+        # Validate frontmatter: a discovered skill through the owner's bounded reader.
         try:
-            with open(skill_md_path, encoding="utf-8") as f:
-                post = load_frontmatter(f)
+            if skill_dir in labels:
+                block = read_frontmatter_prefix(skill_md_path, DEFAULT_LIMITS.max_frontmatter_bytes)
+                post = loads_frontmatter(block)
+            else:
+                with open(skill_md_path, encoding="utf-8") as f:
+                    post = load_frontmatter(f)
         except Exception as e:
             result.add_error(f"{label}/SKILL.md: failed to parse frontmatter: {e}")
             continue
