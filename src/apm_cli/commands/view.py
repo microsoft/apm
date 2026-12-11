@@ -95,6 +95,21 @@ def resolve_package_path(
     sys.exit(1)
 
 
+def _find_locked_dependency(dependencies, package: str):
+    """Return the locked entry for *package*: its exact key, else a key ending in ``/<package>``.
+
+    The suffix must start at a path segment, so ``org/repo`` finds
+    ``github.com/org/repo`` but ``foo`` never finds ``alpha/foo-utils``.
+    """
+    dep = dependencies.get(package)
+    if dep is not None:
+        return dep
+    for key, candidate in dependencies.items():
+        if key.endswith(f"/{package}"):
+            return candidate
+    return None
+
+
 def _lookup_lockfile_ref(package: str, project_root: Path) -> tuple[str, str, str]:
     """Return (ref, commit, source) from the lockfile for *package*, or ("", "", "")."""
     try:
@@ -106,14 +121,7 @@ def _lookup_lockfile_ref(package: str, project_root: Path) -> tuple[str, str, st
         if lockfile is None:
             return "", "", ""
 
-        # Try exact key first, then substring match
-        dep = lockfile.dependencies.get(package)
-        if dep is None:
-            for key, d in lockfile.dependencies.items():
-                if package in key or key.endswith(f"/{package}"):
-                    dep = d
-                    break
-
+        dep = _find_locked_dependency(lockfile.dependencies, package)
         if dep is not None:
             return dep.resolved_ref or "", dep.resolved_commit or "", dep.source or ""
     except LockfileNotRegularError:
@@ -421,12 +429,7 @@ def _display_registry_versions(
             lf_path = get_lockfile_path(Path("."))
             lf = LockFile.read(lf_path)
             if lf:
-                locked = lf.dependencies.get(package)
-                if locked is None:
-                    for key, d in lf.dependencies.items():
-                        if package in key or key.endswith(f"/{package}"):
-                            locked = d
-                            break
+                locked = _find_locked_dependency(lf.dependencies, package)
                 if locked and locked.resolved_url:
                     sep = "/v1/packages/"
                     idx = locked.resolved_url.find(sep)
