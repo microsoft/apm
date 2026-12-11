@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, TypeVar
 
-from apm_cli.core.remediation import GITHUB_GITLAB_HOST_CONFLICT, RESYNC_DEPLOYED
+from apm_cli.core.remediation import GITHUB_GITLAB_HOST_CONFLICT
 
 _ADO_SERVER_BASE_PATH_ERROR = (
     "Azure DevOps Server URLs mounted below '/tfs/' are not currently "
@@ -1244,12 +1244,7 @@ class ArchiveAttempts:
 
     def miss_hint(self) -> str:
         """The casing sentence for an all-404 failure, or ``""``."""
-        hint = casing_hint(self.owner, self.repo) if self._clean_miss() else ""
-        if hint and not self.folded:
-            # No lowercase path was eligible here, as when a lock row replays on
-            # its own; the manifest-driven install can still reach it (#5984).
-            hint += f" If this replays a lock, {RESYNC_DEPLOYED.clause()}."
-        return hint
+        return casing_hint(self.owner, self.repo) if self._clean_miss() else ""
 
 
 def is_full_commit_sha(ref: str | None) -> bool:
