@@ -826,8 +826,6 @@ class SkillIntegrator(BaseIntegrator):
         for source_path in source_paths.values():
             if source_path.is_relative_to(skills_root):
                 available.add(source_path.relative_to(skills_root).as_posix())
-            elif source_path.is_relative_to(package_path):
-                available.add(source_path.relative_to(package_path).as_posix())
         return frozenset(available)
 
     @staticmethod

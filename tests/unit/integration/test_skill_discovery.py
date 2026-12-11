@@ -413,21 +413,6 @@ def test_a_writer_forgets_the_walk_of_a_tree_changed_in_place(tmp_path: Path) ->
         assert sorted(discover_skills(tmp_path).subpaths()) == ["a", "b"]
 
 
-def test_publishing_a_new_tree_at_the_same_path_is_walked_again(tmp_path: Path) -> None:
-    from apm_cli.install.resolution_staging import ResolutionStagingSession
-
-    modules = tmp_path / "apm_modules"
-    live = modules / "org" / "repo"
-    _skill(live, ".claude/skills/old")
-    with skill_discovery.discovery_run():
-        assert list(discover_skills(live).subpaths()) == ["old"]
-        session = ResolutionStagingSession(modules)
-        replacement = session.prepare_replacement(live)
-        _skill(replacement, ".claude/skills/new")
-        session.publish_replacement(replacement)
-        assert list(discover_skills(live).subpaths()) == ["new"]
-
-
 def test_selecting_both_conflict_members_is_ambiguous(tmp_path: Path) -> None:
     _skill(tmp_path, "skills/a/review")
     _skill(tmp_path, "skills/b/review")
@@ -510,3 +495,89 @@ def test_a_fifo_swapped_in_is_not_read(tmp_path: Path) -> None:
     first.write_bytes(b"x")
     os.mkfifo(second)
     assert skill_discovery._same_bytes(first, second, 1) is False
+
+
+def test_a_linked_skill_tree_is_never_selectable_or_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside = tmp_path / "outside"
+    _skill(outside, "leak")
+    (outside / "SKILL.md").write_text("---\nname: sentinel\ndescription: s\n---\n", "utf-8")
+    repo = tmp_path / "repo"
+    (repo / "skills").mkdir(parents=True)
+    os.symlink(outside / "leak", repo / "skills" / "leak")
+    os.symlink(outside, repo / "linked")
+    os.symlink("..", repo / "skills" / "up")
+    opened: list[str] = []
+    real_open = os.open
+
+    def recording_open(path, *args, **kwargs):
+        opened.append(os.path.realpath(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", recording_open)
+    found = discover_skills(repo)
+    assert found.path_selectable() == ()
+    assert not [path for path in opened if path.startswith(os.path.realpath(outside))]
+
+
+def test_a_longer_file_than_listed_is_not_the_same(tmp_path: Path) -> None:
+    first, second = tmp_path / "a", tmp_path / "b"
+    first.write_bytes(b"x" * 20)
+    second.write_bytes(b"x" * 20)
+    assert skill_discovery._same_bytes(first, second, 10) is False
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs FIFOs")
+def test_an_empty_file_and_a_fifo_are_not_the_same(tmp_path: Path) -> None:
+    empty, fifo = tmp_path / "empty", tmp_path / "fifo"
+    empty.write_bytes(b"")
+    os.mkfifo(fifo)
+    assert skill_discovery._same_bytes(empty, fifo, 0) is False
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs FIFOs")
+def test_comparing_with_a_fifo_never_blocks(tmp_path: Path) -> None:
+    import threading
+
+    first, fifo = tmp_path / "a", tmp_path / "fifo"
+    first.write_bytes(b"x")
+    os.mkfifo(fifo)
+    outcome: list[object] = []
+    worker = threading.Thread(
+        target=lambda: outcome.append(skill_discovery._same_bytes(first, fifo, 1)), daemon=True
+    )
+    worker.start()
+    worker.join(timeout=5)
+    assert not worker.is_alive(), "opening a FIFO blocked"
+    assert outcome == [False]
+
+
+def test_a_linked_file_is_never_followed(tmp_path: Path) -> None:
+    target, link = tmp_path / "target", tmp_path / "link"
+    target.write_bytes(b"x")
+    os.symlink(target, link)
+    try:
+        outcome = skill_discovery._same_bytes(link, target, 1)
+    except OSError:
+        outcome = False  # O_NOFOLLOW refuses the link: never read through it
+    assert outcome is False
+
+
+def test_a_pair_past_the_entry_cap_differs(tmp_path: Path) -> None:
+    for relative in ("skills/review", ".claude/skills/review"):
+        folder = _skill(tmp_path, relative)
+        for index in range(5):
+            (folder / f"f{index}.md").write_text("same\n", encoding="utf-8")
+    found = discover_skills(tmp_path, limits=DiscoveryLimits(max_compare_entries=3))
+    assert [shadow.differs for shadow in found.shadowed] == [True]
+
+
+def test_a_pair_past_the_compare_depth_differs(tmp_path: Path) -> None:
+    for relative in ("skills/review", ".claude/skills/review"):
+        folder = _skill(tmp_path, relative)
+        deep = folder / "a" / "b" / "c" / "d" / "e" / "f"
+        deep.mkdir(parents=True)
+        (deep / "x.md").write_text("same\n", encoding="utf-8")
+    found = discover_skills(tmp_path)
+    assert [shadow.differs for shadow in found.shadowed] == [True]

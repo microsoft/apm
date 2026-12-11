@@ -257,9 +257,15 @@ class SkillDiscovery:
         return [paths for paths in by_name.values() if len(paths) > 1]
 
     def selectable_names(self) -> set[str]:
-        """Names ``--skill`` may use beyond the implicit set: paths and internal names."""
-        names = {skill.subpath for skill in self.path_selectable()}
-        names.update(skill.folder_name for skill in self.internal)
+        """What ``--skill`` may name beyond the implicit set's folder names.
+
+        Only skills a selection alone can install: same-name conflict members
+        and shadowed copies by exact path, internal skills by folder name or
+        path. Implicit skills keep their folder names only.
+        """
+        names = {skill.subpath for group in self.conflicts for skill in group}
+        names.update(shadow.copy.subpath for shadow in self.shadowed)
+        names.update(name for skill in self.internal for name in (skill.folder_name, skill.subpath))
         return names
 
     def conflict_messages(

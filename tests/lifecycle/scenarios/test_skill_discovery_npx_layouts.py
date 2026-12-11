@@ -245,3 +245,41 @@ def test_an_internal_skill_installs_only_when_named(lifecycle_world: World) -> N
     assert "wip" in manifest
     lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
     assert any("wip" in (dep.get("skill_subset") or []) for dep in lock["dependencies"])
+
+
+def test_a_differing_copy_warns_once_and_the_first_copy_installs(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    package = _package(world)
+    _skill(package, "skills/review")
+    _skill(
+        package,
+        ".claude/skills/review",
+        frontmatter="---\nname: review\ndescription: other copy.\n---\nother\n",
+    )
+
+    result = driver.run(world, ("install", "../npx-layout"))
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert len([line for line in output.splitlines() if "differs from the one" in line]) == 1
+    deployed = (world.project / _SKILLS / "review" / "SKILL.md").read_text(encoding="ascii")
+    assert deployed.endswith("review\n") and "other" not in deployed
+
+
+@pytest.mark.parametrize("flag", [None, "1"], ids=["unset", "install-internal-set"])
+def test_install_internal_skills_has_no_effect(lifecycle_world: World, flag: str | None) -> None:
+    world = lifecycle_world
+    package = _package(world)
+    _skill(
+        package,
+        ".agents/skills/wip",
+        frontmatter="---\nname: wip\ndescription: wip.\nmetadata:\n  internal: true\n---\nwip\n",
+    )
+    if flag is not None:
+        world.env["INSTALL_INTERNAL_SKILLS"] = flag
+    before = _snapshot(world)
+
+    result = driver.run(world, ("install", "../npx-layout"))
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "--skill .agents/skills/wip" in output
+    assert _snapshot(world) == before
