@@ -500,6 +500,24 @@ def test_dependency_unique_key_cannot_drop_the_port(
     assert any(item.rule_id == rule for item in report.violations)
 
 
+def test_identity_case_cannot_consult_github_host() -> None:
+    """#5965: package identity folds by a fixed host rule, never GITHUB_HOST."""
+    path = "src/apm_cli/models/dependency/identity.py"
+    original = "    if folds_repository_case(host or default_host()):\n"
+    replacement = (
+        "    from ...utils.github_host import is_github_hostname\n\n"
+        "    if is_github_hostname(host or default_host()):\n"
+    )
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "contracts-tooling-dependency-identity"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
+    )
+    assert report.failures == ()
+    assert any(item.rule_id == rule for item in report.violations)
+
+
 def test_lock_commit_backstop_catches_a_lockfile_build_without_the_backstop() -> None:
     """R63: the deletion mutant the single MutationCase no longer targets stays caught."""
     path = "src/apm_cli/install/phases/lockfile.py"

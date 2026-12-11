@@ -754,6 +754,8 @@ def try_apply(
         lock = LockFile.read(lock_path)
         if lock is None:
             raise Decline("no lockfile")
+        if lock.needs_identity_rewrite:
+            raise Decline("lockfile keyed by a GITHUB_HOST fold")  # rewrite it once (#5965)
         if lock.apm_version != installed_apm_version():
             raise Decline("lockfile from another apm version")
         if lock.lsp_servers or lock.local_deployed_files:
