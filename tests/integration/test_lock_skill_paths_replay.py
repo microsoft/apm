@@ -269,17 +269,42 @@ def test_a_locked_local_package_whose_skill_now_links_outside_is_refused(
     assert after == before
 
 
-@pytest.mark.parametrize("command", [("install", "--frozen"), ("install",)])
+@pytest.mark.parametrize("selected", [None, "ark-type-checker"], ids=["all", "frontmatter-name"])
+@pytest.mark.parametrize(
+    "command", [("install", "--frozen"), ("install",)], ids=lambda c: "-".join(c)
+)
 def test_a_locked_replay_walks_no_skill_folder(
-    tmp_path: Path, apm_engine_command: tuple[str, ...], command: tuple[str, ...]
+    tmp_path: Path,
+    apm_engine_command: tuple[str, ...],
+    command: tuple[str, ...],
+    selected: str | None,
 ) -> None:
-    """Needs the discovery owner. Count row: a locked cold replay calls discover_skills 0 times."""
+    """Needs the discovery owner. Count row: a locked cold replay calls discover_skills 0 times.
+
+    A selection by frontmatter name is resolved once by the first install and
+    recorded as its folder, so the replay never translates it (#5990, AUD R2).
+    """
     from tests.fixtures.perf.counters import counted_env, read_spawn_log
 
     world = _World(tmp_path, _NESTED)
+    expected = {"arktype", "regex"}
+    if selected is not None:
+        (world.repo.worktree / _NESTED[0] / "SKILL.md").write_text(
+            f"---\nname: {selected}\ndescription: d\n---\nbody\n", encoding="ascii"
+        )
+        world.repos.commit(world.repo, message="name the skill in its frontmatter")
+        manifest = load_yaml(world.project / "apm.yml")
+        manifest["dependencies"]["apm"][0]["skills"] = [selected]
+        dump_yaml(manifest, world.project / "apm.yml")
+        expected = {"arktype"}
     runner = ApmLifecycleRunner(apm_engine_command)
     installed = runner.run(("install",), scenario_id="install", cwd=world.project, env=world.env)
     assert installed.returncode == 0, installed.stdout + installed.stderr
+    if selected is not None:
+        assert load_yaml(world.project / "apm.yml")["dependencies"]["apm"][0]["skills"] == [
+            "arktype"
+        ]
+        assert world.row()["skill_subset"] == ["arktype"]
     locked = world.lock_path.read_bytes()
     shutil.rmtree(world.project / "apm_modules")
     shutil.rmtree(world.project / ".claude" / "skills")
@@ -292,7 +317,7 @@ def test_a_locked_replay_walks_no_skill_folder(
     calls = read_spawn_log(log)["calls"]
     assert calls.get("planned_skill_files", 0) > 0, calls  # the counter is live
     assert calls.get("discover_skills", 0) == 0, calls
-    assert world.deployed_skills() == {"arktype", "regex"}
+    assert world.deployed_skills() == expected
     assert world.lock_path.read_bytes() == locked
 
 

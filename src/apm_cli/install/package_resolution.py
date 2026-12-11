@@ -325,6 +325,16 @@ def receives_cli_skill_overlay(dep_ref: Any, ctx: Any | None) -> bool:
         return False
 
 
+def _unrecorded(ctx: Any, key: Any, tokens: Any) -> bool:
+    """Whether any selector is neither a path nor a folder the lock row records."""
+    lock = getattr(ctx, "existing_lockfile", None)
+    row = lock.get_dependency(key) if lock is not None and key is not None else None
+    recorded = set(getattr(row, "skill_subset", None) or ()) | set(
+        getattr(row, "skill_paths", None) or ()
+    )
+    return any("/" not in str(t) and str(t) not in recorded for t in tokens)
+
+
 def _folder_selectors(dep_ref: Any, ctx: Any, package_root: Any, tokens: Any) -> Any:
     """Map frontmatter-name selectors to folders (#5990): once per run, never on replay.
 
@@ -340,7 +350,7 @@ def _folder_selectors(dep_ref: Any, ctx: Any, package_root: Any, tokens: Any) ->
     except (AttributeError, TypeError):
         key = None
     mapping = memo.get(key) if memo is not None and key is not None else None
-    if mapping is None and package_root is not None:
+    if mapping is None and package_root is not None and _unrecorded(ctx, key, tokens):
         from apm_cli.integration.skill_selection import selector_folders
 
         mapping = selector_folders(package_root)
