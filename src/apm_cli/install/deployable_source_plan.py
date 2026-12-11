@@ -413,7 +413,7 @@ def _bundle_skill_candidates(
     A skill bundle without ``apm.yml`` uses the skill discovery owner (#5990);
     otherwise APM's ``skills/<name>/`` and ``.apm/skills/<name>/`` layout.
     """
-    from apm_cli.integration.skill_discovery import discover_skills, walks_package
+    from apm_cli.integration.skill_discovery import package_skills, walks_package
     from apm_cli.models.apm_package import PackageType
 
     if getattr(package_info, "package_type", None) is PackageType.SKILL_BUNDLE and (
@@ -424,7 +424,7 @@ def _bundle_skill_candidates(
         )  # a linked or non-directory skills/ stays a witness
         return [
             source_root / skill.subpath
-            for skill in discover_skills(source_root).skills
+            for skill in package_skills(source_root, package_info).skills
             if selected is None or {skill.folder_name, skill.subpath} & selected
         ]
     candidates: list[Path] = []

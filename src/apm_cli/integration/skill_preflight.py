@@ -64,17 +64,11 @@ def selected_skill_sources(package_info: PackageInfo) -> SkillSourceSelection:
     dependency = package_info.dependency_ref
     if dependency and dependency.is_virtual and not dependency.is_virtual_subdirectory():
         return SkillSourceSelection("none", None, {})
-    recorded = package_info.locked_skill_paths
-    if recorded:  # the lock fixes these folders: replay them, never walk (#5990)
-        from apm_cli.integration.skill_discovery import replay_skills
-
-        replayed = replay_skills(root, recorded)
-        return SkillSourceSelection(
-            "bundle", None, {skill.name: root / skill.subpath for skill in replayed.skills}
-        )
     if (root / "SKILL.md").exists():
         return SkillSourceSelection("native", root, local_children())
-    children = SkillIntegrator.skill_source_paths(root, package_info.package_type)
+    children = SkillIntegrator.skill_source_paths(
+        root, package_info.package_type, package_info=package_info
+    )
     if package_info.package_type is PackageType.MARKETPLACE_PLUGIN or (
         children
         and (

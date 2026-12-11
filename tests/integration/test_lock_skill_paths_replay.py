@@ -178,6 +178,8 @@ def test_frozen_refuses_when_a_recorded_folder_is_gone_from_the_image(
     lock = load_yaml(world.lock_path)
     lock["dependencies"][0]["skill_paths"]["regex"] = "ark/gone/skills/regex"
     dump_yaml(lock, world.lock_path)
+    # A deployed copy is missing, so frozen must replay the package, not skip it.
+    shutil.rmtree(world.project / ".claude" / "skills" / "regex")
     before = world.snapshot()
 
     result = world.run(apm_binary_path, "install", "--frozen")

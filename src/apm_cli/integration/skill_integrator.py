@@ -10,7 +10,7 @@ from copy import copy
 from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from apm_cli.core import remediation as _remediation
 from apm_cli.install.deployed_paths import deployed_path_entry
@@ -767,7 +767,10 @@ class SkillIntegrator(BaseIntegrator):
 
     @staticmethod
     def skill_source_paths(
-        package_path: Path, package_type: "PackageType | None" = None
+        package_path: Path,
+        package_type: "PackageType | None" = None,
+        *,
+        package_info: Any = None,
     ) -> dict[str, Path]:
         """Map every deployable skill name to the directory it is promoted from.
 
@@ -794,12 +797,12 @@ class SkillIntegrator(BaseIntegrator):
             return resolved
 
         if package_type is PackageType.SKILL_BUNDLE:
-            from apm_cli.integration.skill_discovery import discover_skills, walks_package
+            from apm_cli.integration.skill_discovery import package_skills, walks_package
 
             if walks_package(package_path):
                 return {
                     skill.folder_name: package_path / skill.subpath
-                    for skill in discover_skills(package_path).skills
+                    for skill in package_skills(package_path, package_info).skills
                 }
         source = SkillIntegrator._skill_source_dir(package_path)
         return {name: source / name for name in SkillIntegrator._skill_names_in_directory(source)}
@@ -813,7 +816,9 @@ class SkillIntegrator(BaseIntegrator):
         if (package_path / "SKILL.md").is_file():
             return None
 
-        source_paths = SkillIntegrator.skill_source_paths(package_path, package_info.package_type)
+        source_paths = SkillIntegrator.skill_source_paths(
+            package_path, package_info.package_type, package_info=package_info
+        )
         from apm_cli.deps.plugin_parser import normalized_plugin_skill_sources
 
         plugin_source_paths, declared = normalized_plugin_skill_sources(package_path)

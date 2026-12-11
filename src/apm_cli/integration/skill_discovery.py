@@ -36,7 +36,7 @@ import stat
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import Any, Literal
 
 SKILL_MD = "SKILL.md"
 
@@ -224,29 +224,6 @@ def replay_skills(root: Path, recorded: Mapping[str, str]) -> SkillDiscovery:
     return SkillDiscovery(skills=tuple(skills))
 
 
-def legacy_skill_subpaths(root: Path) -> dict[str, str]:
-    """``{name: subpath}`` the pre-#5990 lookup selects: a root skill, else ``skills/<name>``.
-
-    A lock row without ``skill_paths`` replays this set, so a package locked
-    by an earlier APM never gains skills from the wider walk (#5990).
-    """
-    from apm_cli.integration.skill_bundle_routes import promoted_skill_name
-
-    base = Path(root)
-    if (base / SKILL_MD).is_file():
-        return {promoted_skill_name(base.name): "."}
-    container = base / "skills"
-    try:
-        names = sorted(
-            child.name
-            for child in container.iterdir()
-            if child.is_dir() and (child / SKILL_MD).is_file()
-        )
-    except OSError:
-        return {}
-    return {promoted_skill_name(name): f"skills/{name}" for name in names}
-
-
 def skill_paths_to_record(root: Path, discovery: SkillDiscovery) -> dict[str, str]:
     """The ``skill_paths`` a lock row records for *discovery*: empty for the legacy set.
 
@@ -254,7 +231,15 @@ def skill_paths_to_record(root: Path, discovery: SkillDiscovery) -> dict[str, st
     lock an earlier APM can install byte-identical.
     """
     found = discovery.subpaths()
-    return {} if found == legacy_skill_subpaths(root) else found
+    if found == legacy_subpaths(root):
+        return {}
+    try:
+        return check_recorded_skill_paths(found)
+    except SkillReplayError as exc:
+        raise SkillDiscoveryError(
+            f"{exc} A lockfile cannot record it; rename the folder or select "
+            "other skills with --skill."
+        ) from exc
 
 
 #: Deepest recorded skill folder: a container up to the fallback depth plus
@@ -342,6 +327,30 @@ def legacy_subpaths(root: Path) -> dict[str, str]:
         for child in sorted(skills.iterdir())
         if child.is_dir() and (child / SKILL_MD).is_file()
     }
+
+
+def package_skills(root: Path, package_info: Any = None) -> SkillDiscovery:
+    """The skills a walked package deploys in this run (#5990).
+
+    A lock row fixes the set: its recorded ``skill_paths`` are replayed, and
+    a row without them replays the legacy lookup, so a locked package never
+    widens. Otherwise the package is walked once and the map to record is
+    kept on *package_info*, so later calls in the same run do not walk again.
+    """
+    locked = getattr(package_info, "locked_skill_paths", None)
+    if locked:
+        return replay_skills(root, locked)
+    if locked is not None:  # locked without skill_paths: the pre-#5990 set, as before
+        return SkillDiscovery(
+            skills=tuple(
+                DiscoveredSkill(name, subpath.rsplit("/", 1)[-1], None, subpath, "", "replay")
+                for name, subpath in legacy_subpaths(root).items()
+            )
+        )
+    discovery = discover_skills(root)
+    if package_info is not None:
+        package_info.locked_skill_paths = skill_paths_to_record(root, discovery)
+    return discovery
 
 
 def walks_package(root: Path) -> bool:

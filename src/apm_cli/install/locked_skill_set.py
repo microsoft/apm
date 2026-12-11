@@ -34,9 +34,29 @@ def collect_skill_paths(ctx: Any, materialized: Any) -> None:
     """Record each package's fixed skill folders for the lockfile (#5990).
 
     Skill routing fixes ``locked_skill_paths`` on first use; an empty map is
-    the legacy set, which the lock does not record.
+    the legacy set, which the lock does not record. A skill a locked package
+    gains from a container the legacy lookup never searched is named, so an
+    ``update`` that widens the set says so.
     """
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    lock = ctx.existing_lockfile
     for _, materialization in materialized:
         info = materialization.package_info
-        if info is not None and info.locked_skill_paths:
-            ctx.package_skill_paths[materialization.dep_key] = dict(info.locked_skill_paths)
+        recorded = info.locked_skill_paths if info is not None else None
+        if not recorded:
+            continue
+        ctx.package_skill_paths[materialization.dep_key] = dict(recorded)
+        row = lock.get_dependency(materialization.dep_key) if lock is not None else None
+        if row is None or ctx.logger is None:
+            continue
+        for name, subpath in recorded.items():
+            if name not in row.skill_paths and not _is_legacy_child(subpath):
+                ctx.logger.success(
+                    printable_ascii_text(f"new skill {name} from {subpath}"), symbol="check"
+                )
+
+
+def _is_legacy_child(subpath: str) -> bool:
+    parts = subpath.split("/")
+    return len(parts) == 2 and parts[0] == "skills"
