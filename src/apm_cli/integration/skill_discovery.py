@@ -33,10 +33,14 @@ from __future__ import annotations
 import json
 import os
 import stat
-from collections.abc import Iterator, Mapping
+import threading
+from collections.abc import Collection, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Literal
+
+from apm_cli.core.remediation import SKILL_DISCOVERY_LIMIT, SKILL_NAME_CONFLICT
 
 SKILL_MD = "SKILL.md"
 
@@ -193,11 +197,166 @@ class SkillDiscovery:
     def by_name(self) -> dict[str, DiscoveredSkill]:
         return {skill.name: skill for skill in self.skills}
 
+    def resolve(self, tokens: Collection[str] | None) -> tuple[DiscoveredSkill, ...]:
+        """The skills a selection deploys: all unconflicted ones when *tokens* is ``None``.
+
+        A skill, or a ``metadata.internal`` one, matches by folder name,
+        deployed name or subpath; a member of a same-name conflict only by its
+        exact subpath. Internal skills never join the implicit set.
+        """
+        if tokens is None:
+            return self.skills
+        chosen = [
+            s
+            for s in (*self.skills, *self.internal)
+            if {s.folder_name, s.name, s.subpath} & set(tokens)
+        ]
+        for group in self.conflicts:
+            chosen.extend(skill for skill in group if skill.subpath in tokens)
+        return tuple(chosen)
+
+    def conflict_messages(
+        self, install_spec: str | None = None, tokens: Collection[str] | None = None
+    ) -> list[str]:
+        """One line per unresolved same-name conflict, naming every path and a runnable selection.
+
+        A group whose member *tokens* select by path is resolved and not reported.
+        """
+        messages = []
+        for group in self.conflicts:
+            if tokens is not None and any(skill.subpath in tokens for skill in group):
+                continue
+            paths = ", ".join(skill.subpath for skill in group)
+            hint = SKILL_NAME_CONFLICT.bind(
+                package=install_spec or "<package>", path=group[0].subpath
+            ).sentence()
+            messages.append(
+                f"Skill '{group[0].name}' appears more than once in {group[0].container}: "
+                f"{paths}. None of them is installed. {hint}"
+            )
+        return messages
+
+
+@dataclass
+class _RootEntry:
+    """What one install knows about a package root: its recorded and walked skills."""
+
+    recorded: dict[str, str] | None = None
+    strict: bool = False
+    walked: tuple[tuple, SkillDiscovery] | None = None
+
+
+#: The one per-install store of package roots (#5990), keyed by
+#: :func:`_root_key`. The lockfile phase registers the skill folders a lock
+#: records (``lock_package_roots``) so detection and validation read them
+#: instead of walking; inside a discovery run each walk is kept, against the
+#: root's identity, so a package is walked at most once.
+_STORE: dict[str, _RootEntry] = {}
+_STORE_LOCK = threading.Lock()
+_RUN_DEPTH = 0
+
+
+def _root_key(root: Path) -> str:
+    return os.path.normcase(os.path.realpath(root))
+
+
+def _identity(root: Path) -> tuple | None:
+    """The root's identity: a package swapped in at the same path is a new walk."""
+    try:
+        info = os.stat(root)
+    except OSError:
+        return None
+    return (info.st_dev, info.st_ino, info.st_mtime_ns)
+
+
+def begin_discovery_run() -> None:
+    """Start keeping walks: each package root is walked once until the run ends.
+
+    The install lifecycle lock opens a run for as long as it is held, so
+    detection, validation, routing and the deploy plan share one walk.
+    """
+    global _RUN_DEPTH
+    with _STORE_LOCK:
+        _RUN_DEPTH += 1
+
+
+def end_discovery_run() -> None:
+    """End the run ``begin_discovery_run`` started; the last end drops every walk."""
+    global _RUN_DEPTH
+    with _STORE_LOCK:
+        _RUN_DEPTH = max(0, _RUN_DEPTH - 1)
+        if _RUN_DEPTH == 0:
+            for key in [key for key, entry in _STORE.items() if entry.recorded is None]:
+                del _STORE[key]
+            for entry in _STORE.values():
+                entry.walked = None
+
+
+@contextmanager
+def discovery_run() -> Iterator[None]:
+    """Walk each package root at most once while the block runs."""
+    begin_discovery_run()
+    try:
+        yield
+    finally:
+        end_discovery_run()
+
+
+def lock_package_roots(entries: Mapping[Path, Mapping[str, str]], *, strict: bool) -> None:
+    """Replace the packages whose skills this install replays from the lock.
+
+    ``strict`` (frozen install) refuses a recorded folder that is missing.
+    """
+    with _STORE_LOCK:
+        for key in list(_STORE):
+            _STORE[key].recorded = None
+            if _STORE[key].walked is None:
+                del _STORE[key]
+        for root, recorded in entries.items():
+            if recorded:
+                entry = _STORE.setdefault(_root_key(root), _RootEntry())
+                entry.recorded, entry.strict = dict(recorded), strict
+
+
+def alias_package_root(staged: Path, root: Path) -> None:
+    """Let a staged copy of a locked package read its recorded folders too."""
+    with _STORE_LOCK:
+        source = _STORE.get(_root_key(root))
+        if source is not None and source.recorded is not None:
+            entry = _STORE.setdefault(_root_key(staged), _RootEntry())
+            entry.recorded, entry.strict = source.recorded, source.strict
+
+
+def unlock_package_root(root: Path) -> None:
+    """Forget a package whose resolution moved: its skills are found again."""
+    with _STORE_LOCK:
+        _STORE.pop(_root_key(root), None)
+
+
+def locked_package_root(root: Path) -> tuple[dict[str, str], bool] | None:
+    """The recorded ``{name: subpath}`` map and strictness of a locked root, if any."""
+    with _STORE_LOCK:
+        entry = _STORE.get(_root_key(root))
+        if entry is None or entry.recorded is None:
+            return None
+        return dict(entry.recorded), entry.strict
+
 
 def discover_skills(root: Path, *, limits: DiscoveryLimits = DEFAULT_LIMITS) -> SkillDiscovery:
     """Find the skills under *root* in the fixed npx v1.10.1 order."""
-    walk = _Walk(Path(root), limits)
-    return walk.run()
+    keep = limits == DEFAULT_LIMITS
+    identity = _identity(Path(root)) if keep else None
+    with _STORE_LOCK:
+        entry = _STORE.get(_root_key(root)) if identity is not None else None
+        if entry is not None and entry.walked is not None and entry.walked[0] == identity:
+            return entry.walked[1]
+        keep = keep and identity is not None and _RUN_DEPTH > 0
+    found = _Walk(Path(root), limits).run()
+    if keep:
+        with _STORE_LOCK:
+            if _RUN_DEPTH > 0:
+                _STORE.setdefault(_root_key(root), _RootEntry()).walked = (identity, found)
+    return found
 
 
 def replay_skills(root: Path, recorded: Mapping[str, str]) -> SkillDiscovery:
@@ -271,9 +430,69 @@ def walks_package(root: Path) -> bool:
 
 
 def finds_skills(root: Path) -> bool:
-    """Whether the walk finds at least one skill or a same-name conflict to report."""
+    """Whether the walk finds at least one skill or a same-name conflict to report.
+
+    A package whose lock records its skill folders has skills without a walk.
+    """
+    if locked_package_root(root) is not None:
+        return True
     found = discover_skills(root)
     return bool(found.skills or found.conflicts)
+
+
+def walks_bundle(package_info: object) -> bool:
+    """Whether a materialized package is a skill bundle this owner decides."""
+    from apm_cli.models.apm_package import PackageType
+
+    path = getattr(package_info, "install_path", None)
+    return (
+        path is not None
+        and getattr(package_info, "package_type", None) is PackageType.SKILL_BUNDLE
+        and walks_package(Path(path))
+    )
+
+
+def resolved_skill_paths(root: Path, skill_subset: Collection[str] | None) -> dict[str, Path]:
+    """``{folder name: skill folder}`` a skill selection deploys from *root*."""
+    from apm_cli.models.dependency.subsets import skill_subset_filter_tokens
+
+    tokens = skill_subset_filter_tokens(skill_subset)
+    return {
+        skill.folder_name: Path(root) / skill.subpath
+        for skill in discover_skills(Path(root)).resolve(tokens)
+    }
+
+
+def report_skill_discovery(
+    package_info: object,
+    skill_subset: Collection[str] | None,
+    diagnostics: object,
+    *,
+    package: str,
+    install_spec: str | None = None,
+) -> bool:
+    """Put discovery warnings in the install summary; refuse when conflicts leave nothing.
+
+    Returns ``False`` after recording an error when same-name conflicts are
+    the reason the selection deploys no skill, so the install fails before
+    writing anything.
+    """
+    from apm_cli.models.dependency.subsets import skill_subset_filter_tokens
+
+    if diagnostics is None or not walks_bundle(package_info):
+        return True
+    found = discover_skills(Path(package_info.install_path))  # type: ignore[attr-defined]
+    tokens = skill_subset_filter_tokens(skill_subset)
+    for message in (*found.warnings, *found.conflict_messages(install_spec, tokens)):
+        diagnostics.warn(message, package=package)
+    if found.conflicts and not found.resolve(tokens):
+        diagnostics.error(
+            "No skill installed: every skill this package provides shares its name with "
+            "another one. " + found.conflict_messages(install_spec)[0],
+            package=package,
+        )
+        return False
+    return True
 
 
 def _is_legacy_child(subpath: str) -> bool:
@@ -373,7 +592,7 @@ class _Walk:
             if self.entries > self.limits.max_entries:
                 raise SkillDiscoveryError(
                     f"Skill discovery visited more than {self.limits.max_entries} folders. "
-                    "Name the folder that holds the skills: apm install owner/repo/<path>."
+                    + SKILL_DISCOVERY_LIMIT.sentence()
                 )
             yield directory / name
 
@@ -436,7 +655,7 @@ class _Walk:
         if len(self.skills) >= self.limits.max_skills:
             raise SkillDiscoveryError(
                 f"Package has more than {self.limits.max_skills} skills. "
-                "Name the folder that holds the skills: apm install owner/repo/<path>."
+                + SKILL_DISCOVERY_LIMIT.sentence()
             )
         key = skill.name.lower()
         first = self._by_key.get(key)

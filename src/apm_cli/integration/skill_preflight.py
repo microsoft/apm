@@ -244,6 +244,7 @@ def preflight_skill_selection(
     Uses the same route and availability that skill deployment consumes, so a
     selection refused here is exactly one deployment would also refuse (#3373).
     """
+    from apm_cli.integration.skill_discovery import resolved_skill_paths, walks_bundle
     from apm_cli.integration.skill_integrator import SkillIntegrator
 
     selection = selected_skill_sources(package_info)
@@ -254,7 +255,11 @@ def preflight_skill_selection(
         if source_plan is not None
         else skill_subset_filter_tokens(skill_subset)
     )
-    available = frozenset(selection.children)
+    children = selection.children
+    if skill_subset and walks_bundle(package_info):
+        # A selection may name one member of a same-name conflict by its path (#5990).
+        children = resolved_skill_paths(Path(package_info.install_path), skill_subset)
+    available = frozenset(children)
     dependency = package_info.dependency_ref
     package_key = (
         dependency.get_unique_key() if dependency is not None else package_info.install_path.name

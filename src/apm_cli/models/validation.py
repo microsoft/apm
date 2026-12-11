@@ -694,13 +694,11 @@ def _validate_skill_bundle(
         discovery = discover_skills(package_path)
         for warning in discovery.warnings:
             result.add_warning(warning)
-        for group in discovery.conflicts:
-            result.add_warning(
-                f"Skill '{group[0].name}' appears more than once in {group[0].container}: "
-                f"{', '.join(skill.subpath for skill in group)}. None of them is installed; "
-                "select one with --skill <path>."
-            )
-        for skill in discovery.skills:
+        for message in discovery.conflict_messages():
+            result.add_warning(message)
+        # Conflicted skills are valid content: install selects one by path or refuses.
+        conflicted = [skill for group in discovery.conflicts for skill in group]
+        for skill in (*discovery.skills, *conflicted):
             if PurePosixPath(skill.subpath).parent.as_posix() != "skills":
                 nested_dirs.append(package_path / skill.subpath)
                 labels[package_path / skill.subpath] = skill.subpath

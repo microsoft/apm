@@ -423,9 +423,7 @@ def _bundle_skill_candidates(
             source_root / "skills"
         )  # a linked or non-directory skills/ stays a witness
         return [
-            source_root / skill.subpath
-            for skill in discover_skills(source_root).skills
-            if selected is None or {skill.folder_name, skill.subpath} & selected
+            source_root / skill.subpath for skill in discover_skills(source_root).resolve(selected)
         ]
     candidates: list[Path] = []
     for skills_root in (source_root / "skills", source_root / ".apm" / "skills"):

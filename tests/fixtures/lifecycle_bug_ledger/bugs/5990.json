@@ -1,0 +1,21 @@
+{
+  "issue": 5990,
+  "fixed_in": "Unreleased",
+  "summary": "apm install owner/repo looked for skills only in a root SKILL.md or skills/<name>/, so repositories that npx skills add accepts (skills in .claude/skills, .agents/skills, skills/<category>/ or a nested folder) failed with Invalid APM package. One discovery owner now finds them in the npx skills v1.10.1 order, installs nothing else from agent folders, refuses a package whose only skills share a name, and fails when no skill is valid.",
+  "failure_modes": [
+    "outcome",
+    "transaction"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py::test_agent_folder_skills_install_and_nothing_else_from_the_folder",
+    "tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py::test_nested_layout_installs_through_the_fallback",
+    "tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py::test_no_valid_skill_fails_and_writes_nothing",
+    "tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py::test_same_name_skills_are_reported_in_the_summary_and_skipped",
+    "tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py::test_the_printed_skill_hint_installs_exactly_that_skill",
+    "tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py::test_all_skills_in_conflict_installs_nothing_and_fails"
+  ]
+}

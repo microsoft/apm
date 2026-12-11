@@ -244,7 +244,7 @@ def test_different_copies_across_containers_first_wins_with_a_warning(tmp_path: 
 def test_entry_limit_refuses_by_name(tmp_path: Path) -> None:
     for index in range(20):
         (tmp_path / f"d{index}").mkdir()
-    with pytest.raises(SkillDiscoveryError, match="apm install owner/repo/<path>"):
+    with pytest.raises(SkillDiscoveryError, match="apm install <package>/<path>"):
         discover_skills(tmp_path, limits=DiscoveryLimits(max_entries=10))
 
 
@@ -340,3 +340,51 @@ def test_legacy_subpaths_is_the_pre_5990_lookup(tmp_path: Path) -> None:
         "beta": "skills/beta",
     }
     assert discover_skills(tmp_path).subpaths() != skill_discovery.legacy_subpaths(tmp_path)
+
+
+def test_one_walk_per_package_inside_an_install_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _skill(tmp_path, ".claude/skills/review")
+    calls: list[str] = []
+    real_scandir = os.scandir
+
+    def counting_scandir(path):
+        calls.append(str(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", counting_scandir)
+    with skill_discovery.discovery_run():
+        first = discover_skills(tmp_path)
+        walked = len(calls)
+        assert discover_skills(tmp_path) is first
+        assert len(calls) == walked
+    discover_skills(tmp_path)
+    assert len(calls) == 2 * walked
+
+
+def test_an_internal_skill_resolves_only_when_named(tmp_path: Path) -> None:
+    _skill(tmp_path, ".agents/skills/wip", extra="metadata:\n  internal: true\n")
+    _skill(tmp_path, ".agents/skills/ready")
+    found = discover_skills(tmp_path)
+    assert [s.name for s in found.resolve(None)] == ["ready"]
+    assert [s.name for s in found.resolve({"wip"})] == ["wip"]
+    assert [s.name for s in found.resolve({".agents/skills/wip"})] == ["wip"]
+
+
+def test_one_store_holds_locked_roots_and_walks(tmp_path: Path) -> None:
+    _skill(tmp_path, ".claude/skills/review")
+    with skill_discovery.discovery_run():
+        walked = discover_skills(tmp_path)
+        skill_discovery.lock_package_roots(
+            {tmp_path: {"review": ".claude/skills/review"}}, strict=True
+        )
+        assert skill_discovery.locked_package_root(tmp_path) == (
+            {"review": ".claude/skills/review"},
+            True,
+        )
+        assert discover_skills(tmp_path) is walked
+    assert skill_discovery.locked_package_root(tmp_path) is not None
+    assert discover_skills(tmp_path) is not walked
+    skill_discovery.unlock_package_root(tmp_path)
+    assert skill_discovery.locked_package_root(tmp_path) is None
