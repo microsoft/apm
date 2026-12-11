@@ -657,7 +657,7 @@ def no_skills_reason(root: Path, package: str) -> str | None:
         return None
     if not walks_package(base):
         return (
-            f"{label} has an .apm/ entry and no apm.yml, so it keeps APM's layout "
+            label + " has an .apm/ entry and no apm.yml, so it keeps APM's layout "
             "(skills/<name>/ and .apm/skills/) and isn't searched npx-style. "
             + APM_MANIFEST_MISSING.bind(package=label).sentence()
         )
