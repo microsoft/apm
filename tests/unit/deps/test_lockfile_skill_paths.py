@@ -174,16 +174,6 @@ class _Info:
         self.locked_skill_paths = locked
 
 
-def test_an_unlocked_walk_records_only_a_set_the_legacy_lookup_misses(tmp_path: Path) -> None:
-    legacy, nested = tmp_path / "legacy", tmp_path / "nested"
-    _skill(legacy, "skills/alpha")
-    _skill(nested, "ark/type/skills/arktype")
-    for root, expected in ((legacy, {}), (nested, {"arktype": "ark/type/skills/arktype"})):
-        info = _Info()
-        package_skills(root, info)
-        assert info.locked_skill_paths == expected
-
-
 def test_a_lock_row_without_the_field_replays_the_legacy_set(tmp_path: Path) -> None:
     """K4: a package an earlier APM locked never gains skills from the wider walk."""
     root = tmp_path / "pkg"

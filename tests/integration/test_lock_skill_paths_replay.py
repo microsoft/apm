@@ -316,12 +316,16 @@ def test_a_plain_install_over_a_tampered_image_restores_the_locked_set(
 
 @pytest.mark.parametrize("command", [("install",), ("install", "--frozen")])
 def test_a_recorded_folder_missing_at_the_locked_commit_is_refused(
-    tmp_path: Path, apm_binary_path: Path, command: tuple[str, ...]
+    tmp_path: Path, apm_engine_command: tuple[str, ...], command: tuple[str, ...]
 ) -> None:
-    """Needs the discovery owner. AUD K4 ruling: refuse, never walk: the diagnostic,
-    the update remedy and no write (mutant: a non-strict plain install -> RED)."""
+    """Needs the discovery owner. AUD K4 ruling: refuse without walking: the
+    diagnostic, the update remedy and no write (mutant: a non-strict replay -> RED)."""
+    from tests.fixtures.perf.counters import counted_env, read_spawn_log
+
     world = _World(tmp_path, _NESTED)
-    assert world.run(apm_binary_path, "install").returncode == 0
+    runner = ApmLifecycleRunner(apm_engine_command)
+    installed = runner.run(("install",), scenario_id="install", cwd=world.project, env=world.env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
     _write_skill(world.repo.worktree, ".agents/skills/sibling")
     world.repos.commit(world.repo, message="a new sibling skill upstream")
     lock = load_yaml(world.lock_path)
@@ -330,14 +334,21 @@ def test_a_recorded_folder_missing_at_the_locked_commit_is_refused(
     shutil.rmtree(world.project / "apm_modules")
     shutil.rmtree(world.project / ".claude" / "skills")
     before = world.snapshot()
+    log = tmp_path / "counts.jsonl"
 
-    result = world.run(apm_binary_path, *command)
+    result = runner.run(
+        command,
+        scenario_id="-".join(command),
+        cwd=world.project,
+        env=counted_env(world.env, log, fs=False, calls=True),
+    )
 
     output = result.stdout + result.stderr
     assert result.returncode != 0, output
     assert "Recorded skill folder 'ark/gone/skills/regex' for 'regex'" in output, output
     assert "apm update test/skills-repo" in output, output
     assert world.snapshot() == before
+    assert read_spawn_log(log)["calls"].get("discover_skills", 0) == 0
 
 
 def test_a_transitive_skill_package_at_its_locked_commit_never_widens(

@@ -106,8 +106,9 @@ def _rows_at_locked_commit(ctx: Any, lock: Any, frozen: bool) -> set[str]:
 def collect_skill_paths(ctx: Any, materialized: Any) -> None:
     """Record each package's fixed skill folders for the lockfile (#5990).
 
-    Skill routing fixes ``locked_skill_paths`` on first use; an empty map is
-    the legacy set, which the lock does not record. A skill a locked package
+    A locked package keeps its recorded set; a walked one records what this
+    run's discovery deploys. An empty map is the legacy set, which the lock
+    does not record. A skill a locked package
     gains from a container the legacy lookup never searched is named, so an
     ``update`` that widens the set says so.
     """
@@ -116,7 +117,7 @@ def collect_skill_paths(ctx: Any, materialized: Any) -> None:
     lock = ctx.existing_lockfile
     for _, materialization in materialized:
         info = materialization.package_info
-        recorded = info.locked_skill_paths if info is not None else None
+        recorded = _skill_paths_to_record(info) if info is not None else None
         if not recorded:
             continue
         ctx.package_skill_paths[materialization.dep_key] = dict(recorded)
@@ -128,6 +129,27 @@ def collect_skill_paths(ctx: Any, materialized: Any) -> None:
                 ctx.logger.success(
                     printable_ascii_text(f"new skill {name} from {subpath}"), symbol="check"
                 )
+
+
+def _skill_paths_to_record(info: Any) -> dict[str, str] | None:
+    """The lock's fixed set, else what this run's discovery deploys for the selection."""
+    if info.locked_skill_paths is not None:
+        return info.locked_skill_paths
+    from pathlib import Path
+
+    from apm_cli.integration.skill_discovery import (
+        package_skills,
+        skill_paths_to_record,
+        walks_bundle,
+    )
+    from apm_cli.models.dependency.subsets import skill_subset_filter_tokens
+
+    if not walks_bundle(info):
+        return None
+    root = Path(info.install_path)
+    dependency = info.dependency_ref
+    tokens = skill_subset_filter_tokens(getattr(dependency, "skill_subset", None))
+    return skill_paths_to_record(root, package_skills(root, info), tokens)
 
 
 def _is_legacy_child(subpath: str) -> bool:

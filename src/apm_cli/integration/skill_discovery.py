@@ -403,13 +403,19 @@ def _replayed(base: Path, name: str, subpath: str) -> DiscoveredSkill:
     return DiscoveredSkill(name, parts[-1], None, subpath, "", "replay")
 
 
-def skill_paths_to_record(root: Path, discovery: SkillDiscovery) -> dict[str, str]:
+def skill_paths_to_record(
+    root: Path, discovery: SkillDiscovery, tokens: Collection[str] | None = None
+) -> dict[str, str]:
     """The ``skill_paths`` a lock row records for *discovery*: empty for the legacy set.
 
-    Recording only a set the legacy lookup would not reproduce keeps every
-    lock an earlier APM can install byte-identical.
+    The record holds every unconflicted skill plus the conflict members and
+    internal skills a selection's *tokens* name, so a replay can deploy the
+    same selection. Recording only a set the legacy lookup would not
+    reproduce keeps every lock an earlier APM can install byte-identical.
     """
     found = discovery.subpaths()
+    if tokens:
+        found.update({skill.name: skill.subpath for skill in discovery.resolve(tokens)})
     if found == legacy_subpaths(root):
         return {}
     try:
@@ -513,8 +519,7 @@ def package_skills(root: Path, package_info: Any = None) -> SkillDiscovery:
 
     A lock row fixes the set: its recorded ``skill_paths`` are replayed, and
     a row without them replays the legacy lookup, so a locked package never
-    widens. Otherwise the package is walked once and the map to record is
-    kept on *package_info*, so later calls in the same run do not walk again.
+    widens. Otherwise the package is walked (once per discovery run).
     """
     locked = getattr(package_info, "locked_skill_paths", None)
     registered = locked_package_root(root)
@@ -544,10 +549,7 @@ def package_skills(root: Path, package_info: Any = None) -> SkillDiscovery:
                 _replayed(base, name, subpath) for name, subpath in legacy_subpaths(root).items()
             )
         )
-    discovery = discover_skills(root)
-    if package_info is not None:
-        package_info.locked_skill_paths = skill_paths_to_record(root, discovery)
-    return discovery
+    return discover_skills(root)
 
 
 def _with_update_remedy(exc: SkillReplayError, root: Path) -> SkillReplayError:
