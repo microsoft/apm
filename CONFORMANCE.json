@@ -2312,6 +2312,12 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_resolution_reqs.py::test_git_semver_selection_honours_declared_prerelease_opt_in",
+        "tests/spec_conformance/test_resolution_reqs.py::test_git_semver_selection_honours_prerelease_opt_in[exact-prerelease-pin-opts-in-to-its-own-tuple]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_git_semver_selection_honours_prerelease_opt_in[opt-in-does-not-reach-another-tuple]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_git_semver_selection_honours_prerelease_opt_in[same-tuple-permits-prerelease]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_git_semver_selection_honours_prerelease_opt_in[same-tuple-still-prefers-the-release]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_git_semver_selection_honours_prerelease_opt_in[stable-range-discards-prereleases]",
         "tests/spec_conformance/test_resolution_reqs.py::test_peeled_tag_identity_survives_shared_parser[False]",
         "tests/spec_conformance/test_resolution_reqs.py::test_peeled_tag_identity_survives_shared_parser[True]"
       ],
@@ -2320,8 +2326,14 @@
       "keyword": "MUST",
       "section": "7.3",
       "status": "active",
-      "test_count": 3,
+      "test_count": 9,
       "tests": [
+        "tests/spec_conformance/test_resolution_reqs.py::test_git_semver_selection_honours_declared_prerelease_opt_in",
+        "tests/spec_conformance/test_resolution_reqs.py::test_git_semver_selection_honours_prerelease_opt_in[exact-prerelease-pin-opts-in-to-its-own-tuple]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_git_semver_selection_honours_prerelease_opt_in[opt-in-does-not-reach-another-tuple]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_git_semver_selection_honours_prerelease_opt_in[same-tuple-permits-prerelease]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_git_semver_selection_honours_prerelease_opt_in[same-tuple-still-prefers-the-release]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_git_semver_selection_honours_prerelease_opt_in[stable-range-discards-prereleases]",
         "tests/spec_conformance/test_resolution_reqs.py::test_peeled_tag_identity_survives_shared_parser[False]",
         "tests/spec_conformance/test_resolution_reqs.py::test_peeled_tag_identity_survives_shared_parser[True]",
         "tests/spec_conformance/test_resolution_reqs.py::test_resolver_emits_lockfile_after_successful_resolution"
@@ -2415,6 +2427,11 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_resolution_reqs.py::test_git_semver_selection_honours_prerelease_opt_in[exact-prerelease-pin-opts-in-to-its-own-tuple]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_git_semver_selection_honours_prerelease_opt_in[opt-in-does-not-reach-another-tuple]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_git_semver_selection_honours_prerelease_opt_in[same-tuple-permits-prerelease]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_git_semver_selection_honours_prerelease_opt_in[same-tuple-still-prefers-the-release]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_git_semver_selection_honours_prerelease_opt_in[stable-range-discards-prereleases]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[build-metadata-ignored]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[build-metadata-tiebreak-ascii-highest]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[caret-0_0]",
@@ -2431,8 +2448,13 @@
       "keyword": "MUST",
       "section": "7.3",
       "status": "active",
-      "test_count": 11,
+      "test_count": 16,
       "tests": [
+        "tests/spec_conformance/test_resolution_reqs.py::test_git_semver_selection_honours_prerelease_opt_in[exact-prerelease-pin-opts-in-to-its-own-tuple]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_git_semver_selection_honours_prerelease_opt_in[opt-in-does-not-reach-another-tuple]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_git_semver_selection_honours_prerelease_opt_in[same-tuple-permits-prerelease]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_git_semver_selection_honours_prerelease_opt_in[same-tuple-still-prefers-the-release]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_git_semver_selection_honours_prerelease_opt_in[stable-range-discards-prereleases]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[build-metadata-ignored]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[build-metadata-tiebreak-ascii-highest]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[caret-0_0]",

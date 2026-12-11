@@ -24,6 +24,7 @@ from dataclasses import dataclass
 __all__ = [
     "SemVer",
     "parse_semver",
+    "prerelease_opt_in_tuples",
     "satisfies_range",
 ]
 
@@ -141,6 +142,32 @@ def parse_semver(text: str) -> SemVer | None:
         prerelease=m.group(4) or "",
         build_meta=m.group(5) or "",
     )
+
+
+# ---------------------------------------------------------------------------
+# Pre-release opt-in
+# ---------------------------------------------------------------------------
+
+
+def prerelease_opt_in_tuples(range_spec: str) -> set[tuple[int, int, int]]:
+    """Return the ``[major, minor, patch]`` tuples *range_spec* opts in to.
+
+    OpenAPM v0.1 Section 7.3.1 ("Pre-release opt-in", normative) makes a
+    pre-release candidate eligible when the range expression itself contains a
+    pre-release identifier on the same ``[major, minor, patch]`` tuple. So
+    ``>=1.2.0-alpha <1.3.0`` opts in to ``1.2.0`` and permits ``1.2.0-beta``,
+    but says nothing about ``1.3.0-alpha``.
+
+    Every resolver that filters candidates by a range shares this rule, so it
+    lives next to the parser rather than in any one resolver.
+    """
+    tuples: set[tuple[int, int, int]] = set()
+    for component in range_spec.split():
+        operand = component.lstrip("<>=^~")
+        v = parse_semver(operand)
+        if v is not None and v.is_prerelease:
+            tuples.add((v.major, v.minor, v.patch))
+    return tuples
 
 
 # ---------------------------------------------------------------------------

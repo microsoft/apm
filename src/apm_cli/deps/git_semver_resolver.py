@@ -13,7 +13,9 @@ Resolution algorithm
 2. Filter tag refs through each tag pattern in order
    (``DEFAULT_TAG_PATTERNS``: ``v{version}`` then ``{name}--v{version}``,
    followed by a bare ``{version}`` fallback).
-3. Discard pre-release versions unless ``include_prerelease=True``.
+3. Discard pre-release versions unless ``include_prerelease=True`` or the
+   constraint opts in to that ``[major, minor, patch]`` tuple per OpenAPM
+   v0.1 Section 7.3.1 (an exact pre-release pin always does).
 4. Of all remaining candidates across all patterns, pick the highest
    :class:`~apm_cli.marketplace.semver.SemVer` that satisfies the
    constraint.
@@ -30,7 +32,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from ..marketplace.ref_resolver import RefResolver, RemoteRef
-from ..marketplace.semver import SemVer, parse_semver, satisfies_range
+from ..marketplace.semver import (
+    SemVer,
+    parse_semver,
+    prerelease_opt_in_tuples,
+    satisfies_range,
+)
 from ..marketplace.tag_pattern import build_tag_regex
 
 __all__ = [
@@ -347,10 +354,18 @@ class GitSemverResolver:
         candidates = iter_semver_tags(refs, package_name=package_name, patterns=patterns)
         if not candidates:
             return None
+        # OpenAPM v0.1 Section 7.3.1: a pre-release is also eligible when the
+        # constraint itself names a pre-release on the same
+        # [major, minor, patch] tuple, which an exact pre-release pin always
+        # does. Without this, no exact pre-release pin could ever resolve.
+        opt_in_tuples = prerelease_opt_in_tuples(constraint)
         filtered: list[tuple[SemVer, str, str, str]] = []
         for cand in candidates:
             version = cand[0]
-            if version.is_prerelease and not self._include_prerelease:
+            if version.is_prerelease and not (
+                self._include_prerelease
+                or (version.major, version.minor, version.patch) in opt_in_tuples
+            ):
                 continue
             if not satisfies_range(version, constraint):
                 continue

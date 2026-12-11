@@ -10,7 +10,12 @@ from __future__ import annotations
 
 import re
 
-from apm_cli.marketplace.semver import SemVer, parse_semver, satisfies_range
+from apm_cli.marketplace.semver import (
+    SemVer,
+    parse_semver,
+    prerelease_opt_in_tuples,
+    satisfies_range,
+)
 
 _RANGE_OPERATORS = (">=", "<=", ">", "<", "^", "~", "=")
 _WILDCARD_RE = re.compile(r"^\d+\.\d+\.[xX*]$")
@@ -49,14 +54,13 @@ def match_version(spec: str, version: str) -> bool:
 
 
 def _prerelease_tuples(spec: str) -> set[tuple[int, int, int]]:
-    """Return the ``[major, minor, patch]`` tuples that carry a pre-release in *spec*."""
-    tuples: set[tuple[int, int, int]] = set()
-    for component in spec.split():
-        operand = component.lstrip("<>=^~")
-        v = parse_semver(operand)
-        if v is not None and v.is_prerelease:
-            tuples.add((v.major, v.minor, v.patch))
-    return tuples
+    """Return the ``[major, minor, patch]`` tuples that carry a pre-release in *spec*.
+
+    Thin alias: the rule is shared with the git-semver resolver and lives in
+    ``apm_cli.marketplace.semver``, which this module already delegates all
+    version arithmetic to.
+    """
+    return prerelease_opt_in_tuples(spec)
 
 
 def pick_best(spec: str, versions: list[str]) -> str | None:
