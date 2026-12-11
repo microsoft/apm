@@ -11,6 +11,8 @@ SELECT={none, frontmatter, folder, repeated, unknown, ambiguous, internal}.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 import yaml
 
@@ -137,9 +139,14 @@ def test_sel5_unknown_name_fails_names_the_skills_and_writes_nothing(
     assert result.returncode == 1, output
     assert "nope" in output
     assert "code-review" in output, output
+    # Path aliases match but are never listed as available (Z-ALIAS-LISTED).
+    assert "reviewer" in output and "skills/reviewer" not in output, output
     assert (world.project / "apm.yml").read_bytes() == manifest
     assert not (world.project / "apm.lock.yaml").exists()
     assert _snapshot(world) == before
+    by_path = driver.run(world, ("install", _SLUG, "--skill", "skills/linter"))
+    assert by_path.returncode == 0, (by_path.stdout, by_path.stderr)
+    assert _deployed(world) == ["linter"]
 
 
 def test_sel6_a_name_two_skills_share_is_refused_naming_both(lifecycle_world: World) -> None:
@@ -151,6 +158,7 @@ def test_sel6_a_name_two_skills_share_is_refused_naming_both(lifecycle_world: Wo
     result = driver.run(world, ("install", _SLUG, "--skill", "dup"))
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
+    assert "--skill 'dup' names more than one skill" in output, output
     assert "skills/first" in output and "skills/second" in output, output
     assert "matched no declared skills" not in output, output  # one canonical error (I9)
     assert not (world.project / "apm.lock.yaml").exists()
@@ -187,7 +195,9 @@ def test_a_folder_name_two_skills_share_is_refused_naming_both(lifecycle_world: 
     result = driver.run(world, ("install", _SLUG, "--skill", "x"))
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
+    assert "--skill 'x' names more than one skill" in output, output
     assert "skills/a/x" in output and "skills/b/x" in output, output
+    assert "matched no declared skills" not in output, output  # one canonical error (I9)
     assert not (world.project / "apm.lock.yaml").exists()
     assert _snapshot(world) == before
     # The hint: pick one by its path.
@@ -304,3 +314,109 @@ def test_a_unique_alias_for_one_copy_of_a_shared_folder_keeps_which_copy(
     skill = (world.project / _SKILLS / "review" / "SKILL.md").read_text(encoding="ascii")
     assert "name: review-b" in skill
     assert "[i] --skill 'review-b' -> skills/group-b/review" in _lines(result.stdout), result.stdout
+
+
+def test_an_undeclared_plugin_skill_is_never_selectable_or_suggested_by_its_alias(
+    lifecycle_world: World,
+) -> None:
+    """Z-ALIAS-WIDEN: aliases come only from skills the plugin declares."""
+    world = lifecycle_world
+    package = world.project.parent / "plugin"
+    (package / ".claude-plugin").mkdir(parents=True)
+    (package / ".claude-plugin/plugin.json").write_text(
+        json.dumps({"name": "plugin", "skills": ["./skills/declared"]}), encoding="ascii"
+    )
+    _skill(package, "declared", "declared-alias")
+    _skill(package, "undeclared", "secret-alias")
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["targets"] = ["claude"]
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    use_policy(world, "allow")
+    before = _snapshot(world)
+
+    refused = driver.run(world, ("install", "../plugin", "--skill", "secret-alias"))
+    assert refused.returncode == 1, (refused.stdout, refused.stderr)
+    assert _snapshot(world) == before
+    unknown = driver.run(world, ("install", "../plugin", "--skill", "nope"))
+    output = unknown.stdout + unknown.stderr
+    assert unknown.returncode == 1, output
+    assert "declared" in output and "secret-alias" not in output, output
+    assert _snapshot(world) == before
+
+
+def test_a_frontmatter_name_widens_a_declared_selection_by_its_folder(
+    lifecycle_world: World,
+) -> None:
+    """A second `--skill <frontmatter name>` adds that skill's folder to the declared subset."""
+    world = lifecycle_world
+    _world(world)
+    first = driver.run(world, ("install", _SLUG, "--skill", "linter"))
+    assert first.returncode == 0, (first.stdout, first.stderr)
+    second = driver.run(world, ("install", _SLUG, "--skill", "code-review"))
+    assert second.returncode == 0, (second.stdout, second.stderr)
+    assert _deployed(world) == ["linter", "reviewer"]
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    (entry,) = manifest["dependencies"]["apm"]
+    assert sorted(entry["skills"]) == ["linter", "reviewer"]
+
+
+def _paired_parents(world: World) -> None:
+    """pkg-a pins kit's linter to claude and pkg-b its other to copilot: a pairing."""
+    for slug, skill, target in (
+        ("acme/pkg-a", "linter", "claude"),
+        ("acme/pkg-b", "other", "copilot"),
+    ):
+        root = world.project.parent / slug.split("/")[1]
+        root.mkdir()
+        edge = {"git": _SLUG, "skills": [skill], "targets": [target]}
+        manifest = {"name": root.name, "version": "1.0.0", "dependencies": {"apm": [edge]}}
+        (root / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+        world.services.publish(slug, root)
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["targets"] = ["claude", "copilot"]
+    manifest.setdefault("dependencies", {})["apm"] = ["acme/pkg-a", "acme/pkg-b"]
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+
+
+def test_a_frontmatter_name_over_a_paired_dependency_records_its_folder_on_its_own_edge(
+    lifecycle_world: World,
+) -> None:
+    """Z-CLI-NOXLATE: the CLI edge, per-edge checks and the lock pairing use the folder."""
+    world = lifecycle_world
+    kit = {
+        "reviewer": ("code-review", False),
+        "linter": ("linter", False),
+        "other": ("other", False),
+    }
+    _world(world, kit)
+    _paired_parents(world)
+    assert driver.run(world, ("install",)).returncode == 0
+
+    result = driver.run(world, ("install", _SLUG, "--skill", "code-review"))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert _lines(result.stdout).count("[i] --skill 'code-review' -> reviewer") == 1, result.stdout
+    claude, agents = world.project / _SKILLS, world.project / ".agents/skills"
+    assert sorted(p.name for p in claude.iterdir()) == ["linter", "reviewer"]
+    assert sorted(p.name for p in agents.iterdir()) == ["other", "reviewer"]
+    (entry,) = [d for d in _lock(world)["dependencies"] if d["repo_url"] == _SLUG]
+    assert entry["skill_subset"] == ["linter", "other", "reviewer"]
+    # Exact (AUD Z2): code-review becomes its folder on its own edge only;
+    # linter stays on claude and other on copilot; no projection widens.
+    assert entry["subset_pairings"] == [
+        {"skills": ["reviewer"]},
+        {"skills": ["linter", "reviewer"], "targets": ["claude"]},
+        {"skills": ["other", "reviewer"], "targets": ["copilot"]},
+    ], entry["subset_pairings"]
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    assert {"git": _SLUG, "skills": ["reviewer"]} in [
+        {k: v for k, v in d.items() if k in ("git", "skills")}
+        for d in manifest["dependencies"]["apm"]
+        if isinstance(d, dict)
+    ], manifest
+
+    # Converged (I2): a bare install, --frozen and audit --ci change no bytes.
+    installed = _snapshot(world)
+    for argv in (("install",), ("install", "--frozen"), ("audit", "--ci")):
+        rerun = driver.run(world, argv)
+        assert rerun.returncode == 0, (argv, rerun.stdout, rerun.stderr)
+        assert _snapshot(world) == installed, argv

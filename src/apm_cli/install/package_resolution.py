@@ -358,7 +358,37 @@ def _folder_selectors(dep_ref: Any, ctx: Any, package_root: Any, tokens: Any) ->
             memo[key] = mapping
     if not mapping:
         return tokens
+    _translate_root_edges(dep_ref, mapping)
     return builtins.tuple(dict.fromkeys(mapping.get(str(t), str(t)) for t in tokens))
+
+
+def cli_skill_edge(dep_ref: Any, ctx: Any) -> Any:
+    """The CLI ``--skill`` overlay as one pairing edge, by folder (#5990)."""
+    return _folder_selectors(dep_ref, ctx, None, getattr(ctx, "skill_subset", None))
+
+
+def _translate_root_edges(dep_ref: Any, mapping: dict[str, str]) -> None:
+    """Record the project's own edges by folder too: per-edge checks and pairings (#5990)."""
+    from dataclasses import replace
+
+    from apm_cli.models.dependency.subsets import merge_edge_selections
+
+    edges = builtins.tuple(getattr(dep_ref, "selection_contributors", ()) or ())
+    fixed = builtins.tuple(
+        replace(edge, skill_subset=_folders(edge.skill_subset, mapping))
+        if not edge.parent_chain and edge.skill_subset
+        else edge
+        for edge in edges
+    )
+    if fixed == edges:
+        return
+    node = merge_edge_selections(fixed)
+    dep_ref.selection_contributors = node.contributors
+    dep_ref.subset_pairings = node.subset_pairings
+
+
+def _folders(names: Any, mapping: dict[str, str]) -> builtins.tuple[str, ...]:
+    return builtins.tuple(sorted(dict.fromkeys(mapping.get(str(n), str(n)) for n in names)))
 
 
 def effective_dependency_selection(
@@ -393,8 +423,7 @@ def effective_dependency_selection(
     pairing = getattr(dep_ref, "subset_pairings", None)
     if not isinstance(pairing, SkillTargetSelection):
         pairing = None  # raw lock records are decoded via LockedDependency.selection()
-    cli_subset = getattr(ctx, "skill_subset", None)
-    cli_subset = _folder_selectors(dep_ref, ctx, package_root, cli_subset)
+    cli_subset = cli_skill_edge(dep_ref, ctx)
     if pairing is not None and getattr(ctx, "skill_subset_from_cli", False) and not cli_subset:
         pairing = None  # --skill '*': every skill on every selected target
     elif pairing is not None and cli_subset:
