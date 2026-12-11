@@ -1,0 +1,139 @@
+"""Resolve ``--skill`` selectors the way ``npx skills add`` matches them (#5990).
+
+A selector names a skill by its folder name, its path in the package, or the
+``name`` in its SKILL.md frontmatter. Deployment and the lockfile select by
+folder name, so a frontmatter name is translated to its folder here, once,
+against the package's discovered skills (``skill_discovery``). Internal
+skills (``metadata.internal``) are selectable only by naming them.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from pathlib import Path
+
+from apm_cli.integration.skill_discovery import (
+    DiscoveredSkill,
+    SkillDiscoveryError,
+    discover_skills,
+)
+
+
+@dataclass(frozen=True)
+class SkillSelectorIndex:
+    """Folder names, paths and frontmatter names a package's skills answer to."""
+
+    folders: frozenset[str]
+    subpaths: frozenset[str]
+    shared_folders: dict[str, tuple[str, ...]]
+    by_frontmatter: dict[str, tuple[DiscoveredSkill, ...]]
+
+    @property
+    def names(self) -> frozenset[str]:
+        """Every selectable name: folders, paths and unambiguous frontmatter names."""
+        unique = {name for name, skills in self.by_frontmatter.items() if len(skills) == 1}
+        return self.folders | self.subpaths | unique
+
+    def ambiguous(self, selectors: Iterable[str]) -> dict[str, tuple[str, ...]]:
+        """Selectors that name more than one skill, with those skills' subpaths.
+
+        A folder name a same-container conflict shares, or a frontmatter name
+        two skills share, picks no skill; only a path picks one.
+        """
+        found: dict[str, tuple[str, ...]] = {}
+        for selector in selectors:
+            if selector in self.subpaths:
+                continue
+            if selector in self.shared_folders:
+                found[selector] = self.shared_folders[selector]
+            elif selector not in self.folders and len(self.by_frontmatter.get(selector, ())) > 1:
+                found[selector] = tuple(skill.subpath for skill in self.by_frontmatter[selector])
+        return found
+
+    def resolve(self, selector: str) -> str:
+        """The token a selector deploys by: a frontmatter name becomes its skill's folder
+        (its path when the folder is shared); folders, paths and unknowns pass through."""
+        if selector in self.folders or selector in self.subpaths:
+            return selector
+        skills = self.by_frontmatter.get(selector, ())
+        if len(skills) != 1:
+            return selector
+        skill = skills[0]
+        return skill.subpath if skill.folder_name in self.shared_folders else skill.folder_name
+
+
+def _apm_layout_skills(root: Path) -> tuple[DiscoveredSkill, ...]:
+    """The skills an APM-layout package deploys, from its own routes, with frontmatter names."""
+    from apm_cli.integration.skill_discovery import DEFAULT_LIMITS, read_frontmatter_prefix
+    from apm_cli.integration.skill_integrator import SkillIntegrator
+    from apm_cli.utils.paths import portable_relpath
+    from apm_cli.utils.yaml_io import loads_frontmatter
+
+    found = []
+    for name, folder in sorted(SkillIntegrator.skill_source_paths(root).items()):
+        try:
+            block = read_frontmatter_prefix(
+                folder / "SKILL.md", DEFAULT_LIMITS.max_frontmatter_bytes
+            )
+            metadata = loads_frontmatter(block).metadata if block else {}
+        except Exception:  # an unreadable SKILL.md answers only to its folder name
+            metadata = {}
+        title = metadata.get("name") if isinstance(metadata, dict) else None
+        found.append(
+            DiscoveredSkill(
+                name,
+                folder.name,
+                title if isinstance(title, str) else None,
+                portable_relpath(folder, root),
+                "",
+                "replay",
+            )
+        )
+    return tuple(found)
+
+
+def selector_index(package_root: Path) -> SkillSelectorIndex | None:
+    """Index *package_root*'s skills, or ``None`` when it cannot be read.
+
+    A package with its own layout (``apm.yml``) answers through the routes its
+    deployment takes; a skills repository through the npx discovery walk.
+    """
+    from apm_cli.integration.skill_discovery import SkillDiscovery, walks_package
+
+    root = Path(package_root)
+    try:
+        found = (
+            discover_skills(root)
+            if walks_package(root)
+            else SkillDiscovery(skills=_apm_layout_skills(root))
+        )
+    except (OSError, SkillDiscoveryError):
+        return None
+    members = tuple(skill for group in found.conflicts for skill in group)
+    skills = (*found.skills, *found.internal, *members)
+    by_frontmatter: dict[str, list[DiscoveredSkill]] = {}
+    for skill in skills:
+        if skill.frontmatter_name and skill.frontmatter_name != skill.folder_name:
+            by_frontmatter.setdefault(skill.frontmatter_name, []).append(skill)
+    return SkillSelectorIndex(
+        folders=frozenset(skill.folder_name for skill in (*found.skills, *found.internal)),
+        subpaths=frozenset(skill.subpath for skill in skills if skill.subpath != "."),
+        shared_folders={
+            group[0].folder_name: tuple(skill.subpath for skill in group)
+            for group in found.conflicts
+        },
+        by_frontmatter={name: tuple(group) for name, group in by_frontmatter.items()},
+    )
+
+
+def selector_folders(package_root: Path) -> dict[str, str]:
+    """``{frontmatter name: folder or path}`` for every name that picks exactly one skill."""
+    index = selector_index(package_root)
+    if index is None:
+        return {}
+    return {
+        name: index.resolve(name)
+        for name, skills in index.by_frontmatter.items()
+        if len(skills) == 1 and name not in index.folders and name not in index.subpaths
+    }

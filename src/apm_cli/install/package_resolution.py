@@ -418,9 +418,77 @@ def receives_cli_skill_overlay(dep_ref: Any, ctx: Any | None) -> bool:
         return False
 
 
+def _unrecorded(ctx: Any, key: Any, tokens: Any) -> bool:
+    """Whether any selector is neither a path nor a folder the lock row records."""
+    lock = getattr(ctx, "existing_lockfile", None)
+    row = lock.get_dependency(key) if lock is not None and key is not None else None
+    recorded = set(getattr(row, "skill_subset", None) or ()) | set(
+        getattr(row, "skill_paths", None) or ()
+    )
+    return any("/" not in str(t) and str(t) not in recorded for t in tokens)
+
+
+def _folder_selectors(dep_ref: Any, ctx: Any, package_root: Any, tokens: Any) -> Any:
+    """Map frontmatter-name selectors to folders (#5990): once per run, never on replay.
+
+    A fresh resolution passes *package_root*; its map is memoized on *ctx*
+    per dependency, so later calls (the lockfile, a second plan) reuse it.
+    Without a root and a memo, tokens pass through: a replay never walks.
+    """
+    if not tokens:
+        return tokens
+    memo = getattr(ctx, "skill_selector_folders", None)
+    try:
+        key = dep_ref.get_unique_key()
+    except (AttributeError, TypeError):
+        key = None
+    mapping = memo.get(key) if memo is not None and key is not None else None
+    if mapping is None and package_root is not None and _unrecorded(ctx, key, tokens):
+        from apm_cli.integration.skill_selection import selector_folders
+
+        mapping = selector_folders(package_root)
+        if memo is not None and key is not None:
+            memo[key] = mapping
+    if not mapping:
+        return tokens
+    _translate_root_edges(dep_ref, mapping)
+    return builtins.tuple(dict.fromkeys(mapping.get(str(t), str(t)) for t in tokens))
+
+
+def cli_skill_edge(dep_ref: Any, ctx: Any) -> Any:
+    """The CLI ``--skill`` overlay as one pairing edge, by folder (#5990)."""
+    return _folder_selectors(dep_ref, ctx, None, getattr(ctx, "skill_subset", None))
+
+
+def _translate_root_edges(dep_ref: Any, mapping: dict[str, str]) -> None:
+    """Record the project's own edges by folder too: per-edge checks and pairings (#5990)."""
+    from dataclasses import replace
+
+    from apm_cli.models.dependency.subsets import merge_edge_selections
+
+    edges = builtins.tuple(getattr(dep_ref, "selection_contributors", ()) or ())
+    fixed = builtins.tuple(
+        replace(edge, skill_subset=_folders(edge.skill_subset, mapping))
+        if not edge.parent_chain and edge.skill_subset
+        else edge
+        for edge in edges
+    )
+    if fixed == edges:
+        return
+    node = merge_edge_selections(fixed)
+    dep_ref.selection_contributors = node.contributors
+    dep_ref.subset_pairings = node.subset_pairings
+
+
+def _folders(names: Any, mapping: dict[str, str]) -> builtins.tuple[str, ...]:
+    return builtins.tuple(sorted(dict.fromkeys(mapping.get(str(n), str(n)) for n in names)))
+
+
 def effective_dependency_selection(
     dep_ref: Any | None,
     ctx: Any | None = None,
+    *,
+    package_root: Any | None = None,
 ) -> EffectiveDependencySelection:
     """Return the effective deploy selection for one dependency (#3760).
 
@@ -443,11 +511,12 @@ def effective_dependency_selection(
         cli_subset=getattr(ctx, "skill_subset", None),
         persisted_subset=getattr(dep_ref, "skill_subset", None),
     )
+    skill_subset = _folder_selectors(dep_ref, ctx, package_root, skill_subset)
     target_subset = getattr(dep_ref, "target_subset", None)
     pairing = getattr(dep_ref, "subset_pairings", None)
     if not isinstance(pairing, SkillTargetSelection):
         pairing = None  # raw lock records are decoded via LockedDependency.selection()
-    cli_subset = getattr(ctx, "skill_subset", None)
+    cli_subset = cli_skill_edge(dep_ref, ctx)
     if pairing is not None and getattr(ctx, "skill_subset_from_cli", False) and not cli_subset:
         pairing = None  # --skill '*': every skill on every selected target
     elif pairing is not None and cli_subset:
@@ -853,3 +922,37 @@ def settle_cross_section_declarations(
     for identity in declarations.moved if logger else ():
         logger.progress(f"{action} {identity} from dependencies to devDependencies")
     return changed
+
+
+def persist_skill_selector_folders(ctx: Any, dep_key: str, mapping: dict[str, str]) -> None:
+    """Rewrite *dep_key*'s apm.yml ``skills:`` from frontmatter names to their folders.
+
+    Only that entry's selectors change; the manifest round-trips through the
+    journaled writer, so the rest of apm.yml keeps its bytes (#5990).
+    """
+    from apm_cli.core.scope import InstallScope, get_manifest_path
+    from apm_cli.install.manifest_journal import publish_journaled_manifest
+    from apm_cli.models.dependency.reference import DependencyReference
+    from apm_cli.models.manifest_io import load_manifest_roundtrip
+    from apm_cli.utils.yaml_io import dump_yaml_roundtrip
+
+    manifest = get_manifest_path(getattr(ctx, "scope", None) or InstallScope.PROJECT)
+    if not manifest.is_file():
+        return
+    data = load_manifest_roundtrip(manifest)
+    for entry in (data.get("dependencies") or {}).get("apm") or ():
+        if not isinstance(entry, dict) or not entry.get("skills"):
+            continue
+        try:
+            key = DependencyReference.parse_from_dict(dict(entry)).get_unique_key()
+        except (ValueError, TypeError, AttributeError):
+            continue
+        if key != dep_key:
+            continue
+        skills = [mapping.get(str(name), str(name)) for name in entry["skills"]]
+        if skills == list(entry["skills"]):
+            return
+        entry["skills"] = sorted(dict.fromkeys(skills))
+        if not publish_journaled_manifest(manifest, data):
+            dump_yaml_roundtrip(data, manifest)
+        return
