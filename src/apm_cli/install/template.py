@@ -199,25 +199,26 @@ def _persist_selector_folders(ctx: InstallContext, dep_ref: Any, dep_key: str) -
     persist_skill_selector_folders(ctx, dep_key, mapping)
 
 
-def _with_frontmatter_names(available: frozenset[str], package_info: Any) -> frozenset[str]:
-    """Add the frontmatter names --skill also accepts (#5990)."""
+def _selector_aliases(
+    available: frozenset[str], package_info: Any
+) -> tuple[frozenset[str], frozenset[str]]:
+    """The frontmatter names (listed) and bundle paths (unlisted) --skill accepts (#5990)."""
     from apm_cli.integration.skill_selection import selector_index
 
     index = selector_index(package_info.install_path)
     if index is None:
-        return available
-    # Only aliases (frontmatter name, path) of skills the package's own routing
-    # offers: never widen the set.
-    aliases = {
+        return frozenset(), frozenset()
+    # Only aliases of skills the package's own routing offers: never widen the set.
+    names = frozenset(
         name
         for name, skills in index.by_frontmatter.items()
         if len(skills) == 1 and {skills[0].folder_name, skills[0].subpath} & available
-    }
+    )
     from apm_cli.models.validation import PackageType
 
     if getattr(package_info, "package_type", None) is not PackageType.SKILL_BUNDLE:
-        return available | aliases  # a plugin's or APM package's own paths already count
-    return available | aliases | {p for p in index.subpaths if p.rsplit("/", 1)[-1] in available}
+        return names, frozenset()  # a plugin's or APM package's own paths already count
+    return names, frozenset(p for p in index.subpaths if p.rsplit("/", 1)[-1] in available)
 
 
 def _cli_skill_selectors_unambiguous(
@@ -650,6 +651,11 @@ def _integrate_materialization(
         from apm_cli.integration.skill_integrator import SkillIntegrator
 
         available_skills = SkillIntegrator.available_skill_names(m.package_info)
+        names, paths = (
+            _selector_aliases(available_skills, m.package_info)
+            if available_skills is not None
+            else (frozenset(), frozenset())
+        )
         if available_skills is not None and (
             not _cli_skill_selectors_unambiguous(diagnostics, m.package_info, ctx, dep_key)
             or not require_requested_components(
@@ -657,7 +663,8 @@ def _integrate_materialization(
                 option="--skill",
                 component="skill",
                 requested=ctx.skill_subset,
-                available=_with_frontmatter_names(available_skills, m.package_info),
+                available=available_skills | names,
+                aliases=paths,
                 package=dep_key,
                 install_spec=_reinstall_spec(dep_ref),
                 retry_args=_retry_scope_args(ctx),
