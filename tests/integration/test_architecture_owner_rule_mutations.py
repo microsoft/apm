@@ -8951,3 +8951,39 @@ def test_helper_guard_ignores_calls_that_launch_nothing(new: str) -> None:
     ast.parse(mutated, filename=path)
     report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: mutated})
     _assert_no_diagnostics(report)
+
+
+_LENS_YAML = "src/apm_cli/lens/readers/sources.py"
+_LENS_YAML_OWNER = (
+    "    from apm_cli.utils.yaml_io import load_machine_yaml_str\n\n"
+    "    return load_machine_yaml_str(text)\n"
+)
+
+
+@pytest.mark.parametrize(
+    "new",
+    [
+        pytest.param(
+            "    import yaml\n\n    return yaml.safe_load(text)\n",
+            id="lens-yaml-module-call",
+        ),
+        pytest.param(
+            "    from yaml import safe_load\n\n    return safe_load(text)\n",
+            id="lens-yaml-imported-name",
+        ),
+    ],
+)
+def test_lens_reads_yaml_only_through_the_shared_loader(new: str) -> None:
+    """Lens YAML goes through ``utils/yaml_io``; a parser built in lens/ is refused (#5994)."""
+    rule_id = "registry_delegation.lens_observation"
+    source = (ROOT / _LENS_YAML).read_text(encoding="utf-8")
+    assert source.count(_LENS_YAML_OWNER) == 1
+    mutated = source.replace(_LENS_YAML_OWNER, new)
+    ast.parse(mutated, filename=_LENS_YAML)
+
+    report = run_selected_rules(ROOT, (rule_id,), source_overrides={_LENS_YAML: mutated})
+
+    assert report.failures == ()
+    assert {(violation.rule_id, violation.path) for violation in report.violations} == {
+        (rule_id, _LENS_YAML)
+    }
