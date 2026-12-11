@@ -3740,6 +3740,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Install stops pruning bytecode caches, so a refreshed skill keeps __pycache__.",
     ),
     MutationCase(
+        guard_id="install-deployment-skill-discovery",
+        rule_id="install-deployment-skill-discovery",
+        path="src/apm_cli/integration/skill_discovery.py",
+        old="                elif depth < FALLBACK_DEPTH:",
+        new="                if depth < FALLBACK_DEPTH:",
+        intent="The fallback walk descends below a skill root and finds nested skills.",
+    ),
+    MutationCase(
         guard_id="install-deployment-skill-layout",
         rule_id="install-deployment-skill-layout",
         path="src/apm_cli/commands/uninstall/engine.py",

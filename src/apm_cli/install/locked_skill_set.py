@@ -59,7 +59,8 @@ def register_locked_roots(ctx: Any) -> None:
 
     lock, modules = ctx.existing_lockfile, ctx.apm_modules_dir
     frozen = InstallService.frozen_disposition(ctx).replay
-    entries = {}
+    entries: dict = {}
+    dependencies: dict = {}
     if lock is not None and modules is not None and (frozen or not ctx.update_refs):
         applies = _rows_at_locked_commit(ctx, lock, frozen)
         for row in lock.get_package_dependencies():
@@ -67,13 +68,12 @@ def register_locked_roots(ctx: Any) -> None:
                 continue
             try:
                 dep = row.to_dependency_ref()
-                entries[dep.get_install_path(modules)] = (
-                    row.skill_paths,
-                    dep.get_canonical_dependency_string(),
-                )
+                root = dep.get_install_path(modules)
             except (OSError, ValueError):
                 continue  # no install path: the package is found and checked as usual
-    lock_package_roots(entries)
+            entries[root] = row.skill_paths
+            dependencies[root] = dep.get_canonical_dependency_string()
+    lock_package_roots(entries, strict=True, dependencies=dependencies)
 
 
 def _rows_at_locked_commit(ctx: Any, lock: Any, frozen: bool) -> set[str]:

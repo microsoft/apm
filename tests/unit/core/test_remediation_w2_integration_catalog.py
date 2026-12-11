@@ -75,6 +75,11 @@ COMPONENT_ONLY: dict[str, str] = {
     "project-hook-file-unreadable": "executed as printed by "
     "test_an_unreadable_root_hook_file_falls_back_to_the_wipe_and_says_so (fix the file, "
     "rerun apm install, the project's entries are restored)",
+    "skill-discovery-limit": "needs a package past the discovery limits (50,000 folders or "
+    "1,000 skills); choosing the folder is the manual step",
+    "skill-name-conflict": "executed as printed by "
+    "test_the_printed_skill_hint_installs_exactly_that_skill "
+    "(tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py)",
     "skill-conflict-unmanaged": "needs an unmanaged skill that differs from the package copy; "
     "the rename is the manual step",
     "skill-selection-declared-unmatched": "needs a transitive package whose own apm.yml "

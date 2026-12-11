@@ -238,6 +238,7 @@ def read_local_package_source(dep_ref: DependencyReference, base_dir: Path) -> L
         PrimitiveKind,
         classify_agent_source_file,
     )
+    from apm_cli.integration.skill_discovery import finds_skills
     from apm_cli.utils.helpers import find_plugin_json
 
     selected = Path(dep_ref.local_path).expanduser()
@@ -251,6 +252,7 @@ def read_local_package_source(dep_ref: DependencyReference, base_dir: Path) -> L
                 or (local / "SKILL.md").exists()
                 or find_plugin_json(local, include_codex=True) is not None
                 or has_marketplace_deployable_manifest(dep_ref)
+                or finds_skills(local)
             ):
                 return LocalPackageSource(local)
             raise LocalPackageError(

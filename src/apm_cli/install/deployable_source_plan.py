@@ -424,8 +424,7 @@ def _bundle_skill_candidates(
         )  # a linked or non-directory skills/ stays a witness
         return [
             source_root / skill.subpath
-            for skill in package_skills(source_root, package_info).skills
-            if selected is None or {skill.folder_name, skill.subpath} & selected
+            for skill in package_skills(source_root, package_info).resolve(selected)
         ]
     candidates: list[Path] = []
     for skills_root in (source_root / "skills", source_root / ".apm" / "skills"):

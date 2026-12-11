@@ -440,6 +440,16 @@ SKILL_SELECTION_UNMATCHED = _entry(
     "apply the updated skill selection",
     before="edit 'skills:' in apm.yml to use an available name or remove the filter",
 )
+SKILL_NAME_CONFLICT = _entry(
+    "skill-name-conflict",
+    "apm install {package} --skill {path}",
+    "install that one skill",
+)
+SKILL_DISCOVERY_LIMIT = _entry(
+    "skill-discovery-limit",
+    "apm install <package>/<path>",
+    "install only the skills in that folder",
+)
 SKILL_CONFLICT_UNMANAGED = _entry(
     "skill-conflict-unmanaged",
     "apm install",

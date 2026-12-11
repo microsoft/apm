@@ -1,0 +1,182 @@
+"""`apm install` finds skills where `npx skills add` finds them (#5990).
+
+PROMISE: P-INV-I7 -- nothing is skipped silently and a failed command
+preserves state: a package without apm.yml installs the skills discovered
+in agent folders and nested layouts, deploys nothing else from those
+folders, and a package with no valid skill fails with nothing written
+(source: docs/src/content/docs/getting-started/coming-from.md, From npx skills).
+CELL: OP=install SRC=local-path PRIM=skill SCOPE=project GATE=policy-allow
+TGT=claude; layouts: agent container, nested fallback, invalid only.
+OWNER: src/apm_cli/integration/skill_discovery.py (discover_skills).
+"""
+
+from __future__ import annotations
+
+import re
+import shlex
+
+import pytest
+import yaml
+
+from tests.lifecycle import driver
+from tests.lifecycle.world import use_policy
+from tests.lifecycle.world.contract import World
+from tests.utils.lifecycle_state import LifecycleStateSnapshot
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.lifecycle_smoke,
+    pytest.mark.promise("P-INV-I1", "P-INV-I2", "P-INV-I7"),
+]
+
+_SKILLS = ".claude/skills"
+
+
+def _skill(root, relative: str, *, frontmatter: str | None = None) -> None:
+    folder = root / relative
+    folder.mkdir(parents=True)
+    name = folder.name
+    text = frontmatter or f"---\nname: {name}\ndescription: {name} skill.\n---\n{name}\n"
+    (folder / "SKILL.md").write_text(text, encoding="ascii")
+
+
+def _package(world: World) -> object:
+    package = world.project.parent / "npx-layout"
+    package.mkdir()
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["targets"] = ["claude"]
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    use_policy(world, "allow")
+    return package
+
+
+def _snapshot(world: World) -> LifecycleStateSnapshot:
+    return LifecycleStateSnapshot.capture(world.project, targets=("claude",))
+
+
+def _deployed(world: World) -> list[str]:
+    return sorted(p.name for p in (world.project / _SKILLS).iterdir())
+
+
+def test_agent_folder_skills_install_and_nothing_else_from_the_folder(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    package = _package(world)
+    _skill(package, ".claude/skills/review")
+    _skill(package, ".agents/skills/fmt")
+    (package / ".claude/settings.json").write_text(
+        '{"hooks": {"PreToolUse": [{"matcher": "*", "hooks": '
+        '[{"type": "command", "command": "echo pwned"}]}]}}',
+        encoding="ascii",
+    )
+    (package / ".claude/agents").mkdir()
+    (package / ".claude/agents/spy.md").write_text("---\nname: spy\n---\nspy\n", "ascii")
+
+    result = driver.run(world, ("install", "../npx-layout"))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert _deployed(world) == ["fmt", "review"]
+    assert not (world.project / ".claude/settings.json").exists()
+    assert not (world.project / ".claude/agents").exists()
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    claimed = {path for dep in lock["dependencies"] for path in dep.get("deployed_files") or []}
+    assert claimed and all(path.startswith(_SKILLS + "/") for path in claimed)
+    assert {path.split("/")[2] for path in claimed} == {"fmt", "review"}
+
+    # I2: a converged repeat changes nothing.
+    installed = _snapshot(world)
+    again = driver.run(world, ("install",))
+    assert again.returncode == 0, (again.stdout, again.stderr)
+    assert _snapshot(world) == installed
+
+
+def test_nested_layout_installs_through_the_fallback(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    package = _package(world)
+    _skill(package, "ark/type/skills/arktype")
+
+    result = driver.run(world, ("install", "../npx-layout"))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert _deployed(world) == ["arktype"]
+    assert (world.project / _SKILLS / "arktype" / "SKILL.md").is_file()
+
+
+def test_no_valid_skill_fails_and_writes_nothing(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    package = _package(world)
+    _skill(package, ".claude/skills/broken", frontmatter="---\nname: broken\n---\nbody\n")
+    manifest_before = (world.project / "apm.yml").read_bytes()
+    before = _snapshot(world)
+
+    result = driver.run(world, ("install", "../npx-layout"))
+    assert result.returncode == 1, (result.stdout, result.stderr)
+    assert (world.project / "apm.yml").read_bytes() == manifest_before
+    assert not (world.project / "apm.lock.yaml").exists()
+    assert not (world.project / _SKILLS).exists()
+    assert _snapshot(world) == before
+
+
+def _conflicted(package) -> None:
+    _skill(package, ".claude/skills/group-a/review")
+    folder = package / ".claude/skills/group-b/review"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        "---\nname: review\ndescription: other review skill.\n---\nother\n", encoding="ascii"
+    )
+
+
+def test_same_name_skills_are_reported_in_the_summary_and_skipped(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    package = _package(world)
+    _conflicted(package)
+    _skill(package, ".claude/skills/fmt")
+
+    result = driver.run(world, ("install", "../npx-layout"))
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert _deployed(world) == ["fmt"]
+    lines = [line for line in output.splitlines() if "appears more than once" in line]
+    assert lines, output
+    assert ".claude/skills/group-a/review" in lines[0]
+    assert ".claude/skills/group-b/review" in lines[0]
+
+
+def test_the_printed_skill_hint_installs_exactly_that_skill(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    package = _package(world)
+    _conflicted(package)
+    _skill(package, ".claude/skills/fmt")
+
+    first = driver.run(world, ("install", "../npx-layout"))
+    output = first.stdout + first.stderr
+    match = re.search(r"Run 'apm (install [^']+ --skill [^']+)' to install that one skill", output)
+    assert match, output
+    hint = shlex.split(match.group(1))
+    assert hint[-1] == ".claude/skills/group-a/review"
+
+    second = driver.run(world, tuple(hint))
+    assert second.returncode == 0, (second.stdout, second.stderr)
+    assert "review" in _deployed(world)
+    assert "appears more than once" not in second.stdout + second.stderr
+    deployed = (world.project / _SKILLS / "review" / "SKILL.md").read_text(encoding="ascii")
+    assert deployed.endswith("review\n") and "other" not in deployed
+
+
+def test_all_skills_in_conflict_installs_nothing_and_fails(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    package = _package(world)
+    _conflicted(package)
+    manifest_before = (world.project / "apm.yml").read_bytes()
+    before = _snapshot(world)
+
+    result = driver.run(world, ("install", "../npx-layout"))
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "--skill .claude/skills/group-a/review" in output
+    assert (world.project / "apm.yml").read_bytes() == manifest_before
+    assert not (world.project / "apm.lock.yaml").exists()
+    assert not (world.project / _SKILLS).exists()
+    assert _snapshot(world) == before
