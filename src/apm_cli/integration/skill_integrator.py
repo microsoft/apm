@@ -28,6 +28,12 @@ from apm_cli.integration.skill_adoption import (
     tree_equals_install_output,
 )
 from apm_cli.integration.skill_bundle_routes import promoted_skill_name
+from apm_cli.integration.skill_discovery import (
+    discover_skills,
+    resolved_skill_paths,
+    walks_bundle,
+    walks_package,
+)
 from apm_cli.integration.skill_package_routing import get_effective_type
 from apm_cli.integration.skill_package_routing import (
     should_compile_instructions as _should_compile_instructions,
@@ -793,6 +799,8 @@ class SkillIntegrator(BaseIntegrator):
             resolved, _ = normalized_plugin_skill_sources(package_path)
             return resolved
 
+        if package_type is PackageType.SKILL_BUNDLE and walks_package(package_path):
+            return resolved_skill_paths(package_path, None)
         source = SkillIntegrator._skill_source_dir(package_path)
         return {name: source / name for name in SkillIntegrator._skill_names_in_directory(source)}
 
@@ -812,6 +820,8 @@ class SkillIntegrator(BaseIntegrator):
         if declared:
             source_paths = {**source_paths, **plugin_source_paths}
         available = set(source_paths)
+        if walks_bundle(package_info):
+            available.update(discover_skills(package_path).selectable_names())
         skills_root = package_path / "skills"
         for source_path in source_paths.values():
             if source_path.is_relative_to(skills_root):
@@ -1760,6 +1770,8 @@ class SkillIntegrator(BaseIntegrator):
         # empty declarations, rather than re-discovering a raw skills tree.
         root_skills_dir = package_path / "skills"
         _source_paths = selection.children
+        if skill_subset and walks_bundle(package_info):
+            _source_paths = resolved_skill_paths(package_path, skill_subset)
         _is_plugin = package_info.package_type == _PackageType.MARKETPLACE_PLUGIN
         if _is_plugin and not _source_paths and not has_skill_selection(skill_subset):
             self._note_plugin_declaration_deploys_no_skills(

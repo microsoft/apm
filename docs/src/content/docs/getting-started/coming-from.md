@@ -23,12 +23,13 @@ Every command below assumes an `apm.yml` that names your harnesses. If you have 
 
 ## From npx skills
 
-Repositories you install with `npx skills add`, including a bare `skills/<name>/SKILL.md`
-layout without `apm.yml`, install with `apm install`:
+`apm install` finds skills where `npx skills add` finds them, so the same repository installs
+with either:
 
 ```bash frame="terminal"
 apm install vercel-labs/agent-skills#<tag-or-sha>
 apm install vercel-labs/agent-skills --skill deploy-to-vercel
+apm install arktypeio/arktype
 ```
 
 The URLs `npx skills add` accepts for one folder work the same way: a GitHub
@@ -45,6 +46,31 @@ another machine installs the same subset. Without a `#` ref, APM tracks the defa
 warns `1 dependency unpinned`. The lockfile still pins the resolved commit; to
 track releases on `apm update`, add a semver range such as `#^1.0.0` (a tag like `#v1.0.0` stays put). Skill lookup on
 [skills.sh](https://skills.sh) keeps working: find there, install with APM.
+
+APM looks in this order and stops at the first step that finds a skill:
+
+1. A `SKILL.md` at the repository root: the repository is one skill.
+2. The repository's top-level folders; then `skills/` (and its `.curated`, `.experimental`
+   and `.system` folders), agent folders such as `.claude/skills/` and `.agents/skills/`, and
+   the folders a root `skills.sh.json` names, up to three levels deep; then the folders a
+   `.claude-plugin/` manifest names.
+3. Any other folder up to five levels deep, hidden ones included.
+
+A repository with an `apm.yml` or an `.apm/` entry keeps APM's own layout. From agent folders APM installs only
+skills, never their settings, hooks or agents. A skill marked `metadata.internal: true`
+installs only when you name it with `--skill`.
+
+### Where APM differs from npx skills
+
+| Case | npx skills | APM |
+|---|---|---|
+| A skill folder inside another skill, e.g. `pkg/outer/examples/inner/SKILL.md` | Installs both | Installs `outer` with `examples/inner/` inside it. Install the inner one on its own with `apm install owner/repo/pkg/outer/examples/inner` |
+| Two skills with the same name in one folder tree | Keeps the first | Installs neither and prints `apm install <package> --skill <path>` to pick one |
+| Two skill folders whose `SKILL.md` files share a frontmatter `name` | Keeps the first | Installs both, each under its folder name, and warns once naming both folders |
+| A root `SKILL.md`, or one in `skills/<name>/`, without a `description` | Skips it | Installs it, as APM always has. Skills found in other folders need both `name` and `description`; APM names each skipped `SKILL.md` and its missing field |
+| A repository with an `.apm/` entry and no `apm.yml` | Walks into `.apm/skills/` | Keeps APM's layout (`skills/<name>/` and `.apm/skills/`) and isn't searched npx-style. To install a skill from another folder, name its path: `apm install owner/repo/<path-to-skill-folder>` |
+| The folder a skill deploys to | Its frontmatter `name` | Its source folder name, which stays stable and keys the lockfile. A `SKILL.md` with `name: alpha` in `folder-a/` deploys to `.claude/skills/folder-a/`. `--skill` takes the folder name or path |
+| How skills land in agent folders | Symlinks by default | Copies, with per-file hashes in `apm.lock.yaml` |
 
 ## From Claude Code plugin marketplaces
 

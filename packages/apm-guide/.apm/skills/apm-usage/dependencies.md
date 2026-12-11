@@ -258,6 +258,10 @@ copies; `apm audit` flags missing or edited ones.
 
 Git [skill collections](https://microsoft.github.io/apm/reference/package-types/)
 with `skills/<name>/SKILL.md` support `skills: [name]` without root `apm.yml` or `SKILL.md`.
+A package without `apm.yml` is searched where `npx skills add` searches: top-level
+folders, `skills/` and agent folders such as `.claude/skills/` up to three levels, then any
+folder up to five levels. Same-name skills in one folder tree install only when picked with
+`--skill <path>`; `metadata.internal: true` skills only when named.
 
 `skills: ["*"]` installs every skill the package ships, including skills added
 in later releases. `"*"` is a whole-list token: `["*", "name"]` is refused, and

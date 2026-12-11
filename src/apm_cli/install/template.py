@@ -611,6 +611,17 @@ def _integrate_materialization(
         # with the current CLI ``--skill`` values. ``--skill '*'`` resets
         # to the full bundle (None).
         selection = effective_dependency_selection(dep_ref, ctx)
+        from apm_cli.integration.skill_discovery import report_skill_discovery
+
+        if not report_skill_discovery(
+            m.package_info,
+            selection.skill_subset,
+            diagnostics,
+            package=dep_key,
+            install_spec=_reinstall_spec(dep_ref),
+        ):
+            ctx.package_deployed_files[dep_key] = []
+            return deltas
         # When the additive union deploys more skills than the user named on
         # this invocation, name the retained pins so the deployed set is not
         # a silent surprise (verbose only -- the count already renders).
