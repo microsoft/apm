@@ -165,7 +165,7 @@ def collect_skill_paths(ctx: Any, materialized: Any) -> None:
 def _skill_paths_to_record(info: Any) -> dict[str, str] | None:
     """The lock's fixed set, else what this run's discovery deploys for the selection."""
     locked = getattr(info, "locked_skill_paths", None)
-    if locked is not None:
+    if isinstance(locked, dict):
         return locked
     from pathlib import Path
 

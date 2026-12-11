@@ -609,6 +609,8 @@ def package_skills(root: Path, package_info: Any = None) -> SkillDiscovery:
     widens. Otherwise the package is walked (once per discovery run).
     """
     locked = getattr(package_info, "locked_skill_paths", None)
+    if not isinstance(locked, Mapping):
+        locked = None  # only a recorded map (or {} for the legacy set) fixes the skills
     registered = locked_package_root(root)
     if locked is None and registered is not None:
         recorded, strict = registered
