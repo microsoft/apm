@@ -725,6 +725,75 @@ class TestLookupLockfileRef(_InfoCmdBase):
         assert commit == ""
 
 
+class TestViewLockfileNameMatch(_InfoCmdBase):
+    """`apm view` matches a lockfile key exactly or on a whole path segment (#5996)."""
+
+    @staticmethod
+    def _lock(root: Path, *deps: tuple[str, str | None, str | None]) -> None:
+        from apm_cli.deps.lockfile import LockedDependency, LockFile
+
+        (root / "apm.yml").write_text("name: proj\nversion: 1.0.0\n")
+        lockfile = LockFile()
+        for repo_url, host, source in deps:
+            lockfile.add_dependency(
+                LockedDependency(
+                    repo_url=repo_url,
+                    host=host,
+                    source=source,
+                    resolved_ref="v1.0.0",
+                    resolved_commit="a" * 40,
+                )
+            )
+        lockfile.write(root / "apm.lock.yaml")
+
+    def test_versions_uses_the_matched_dependency_source(self):
+        """`team/foo` routes by `gitlab.com/team/foo`, not the registry dep `dreamteam/foo-tools`."""
+        with self._chdir_tmp() as tmp:
+            self._lock(
+                tmp,
+                ("dreamteam/foo-tools", None, "registry"),
+                ("team/foo", "gitlab.com", None),
+            )
+            with (
+                patch("apm_cli.commands.view._effective_default_registry", return_value=None),
+                patch("apm_cli.commands.view._display_registry_versions") as mock_reg,
+                patch("apm_cli.commands.view.GitHubPackageDownloader") as mock_gh,
+                patch("apm_cli.commands.view.AuthResolver"),
+            ):
+                mock_gh.return_value.list_remote_refs.return_value = []
+                result = self.runner.invoke(cli, ["view", "team/foo", "versions"])
+        assert result.exit_code == 0, result.output
+        mock_reg.assert_not_called()
+
+    def test_ambiguous_short_name_asks_for_the_full_name(self):
+        """`foo` with `a/foo` and `b/foo` locked names both instead of picking one."""
+        with self._chdir_tmp() as tmp:
+            self._lock(tmp, ("a/foo", None, None), ("b/foo", None, None))
+            self._make_package(tmp, "a", "foo")
+            self._make_package(tmp, "b", "foo")
+            result = self.runner.invoke(cli, ["view", "foo"])
+            full = self.runner.invoke(cli, ["view", "b/foo"])
+        assert result.exit_code == 1
+        assert "'foo' matches more than one dependency: a/foo, b/foo" in result.output
+        assert "apm view a/foo" in result.output
+        assert "Ref:" not in result.output
+        assert full.exit_code == 0
+
+    def test_ambiguous_name_for_versions_asks_for_the_full_name(self):
+        """`acme/foo` locked on two hosts stops before any remote lookup."""
+        with self._chdir_tmp() as tmp:
+            self._lock(tmp, ("acme/foo", "gitlab.com", None), ("acme/foo", "git.example.com", None))
+            with (
+                patch("apm_cli.commands.view._display_registry_versions") as mock_reg,
+                patch("apm_cli.commands.view.GitHubPackageDownloader") as mock_gh,
+            ):
+                result = self.runner.invoke(cli, ["view", "acme/foo", "versions"])
+        assert result.exit_code == 1
+        assert "'acme/foo' matches more than one dependency" in result.output
+        mock_reg.assert_not_called()
+        mock_gh.return_value.list_remote_refs.assert_not_called()
+
+
 class TestInfoAlias(_InfoCmdBase):
     """Verify ``apm info`` still works as a hidden backward-compatible alias."""
 
