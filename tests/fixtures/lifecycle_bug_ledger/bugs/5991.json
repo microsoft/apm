@@ -1,7 +1,7 @@
 {
   "issue": 5991,
   "fixed_in": "Unreleased",
-  "summary": "A dependencies.require package that a declared root brings in transitively failed apm audit --ci (required-packages and required-packages-deployed) and install --mcp, while a plain install passed, so install and audit disagreed. require is now met anywhere in the resolved graph: one owner (policy/required_graph.required_presence_graph) builds the graph from the declared roots, the resolved set and the lock rows those roots reach, for install, the MCP gates and audit. An orphan lock row no root reaches never counts, and a package absent from the whole graph still blocks under block and warns once under warn.",
+  "summary": "A dependencies.require package that a declared root brings in transitively failed apm audit --ci (required-packages and required-packages-deployed) and install --mcp, while a plain install passed, so install and audit disagreed. require is now met anywhere in the resolved graph: one owner (policy/required_graph.required_presence_graph) builds the graph from the declared roots, the resolved set and the lock rows those roots reach, for install, the MCP gates and audit. An orphan lock row no root reaches never counts, and a package absent from the whole graph still blocks under block and warns once under warn. Cell h (uninstall advice withheld when the removed root is the only carrier of a required package) is owner-level, tests/unit/policy/test_dependency_allowlist_next_step.py; lifecycle unreachable: the audit advice proof withholds every uninstall in a hermetic local-path world before the require branch runs (positive control without require also withholds), so a lifecycle cell cannot observe it.",
   "failure_modes": [
     "outcome"
   ],
