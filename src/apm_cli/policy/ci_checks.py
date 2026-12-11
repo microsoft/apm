@@ -1338,6 +1338,19 @@ def _check_includes_consent(
 DRIFT_SKIP_PREFIX = "drift skipped"
 
 
+def _group_vcs_findings(findings: list) -> list:
+    """One finding per ``.git/`` folder and kind, so audit names each folder once (#6016)."""
+    from ..security.gate import vcs_metadata_root
+
+    grouped: dict = {}
+    for finding in findings:
+        root = vcs_metadata_root(finding.path) or finding.path
+        key = (root, finding.kind)
+        if key not in grouped:
+            grouped[key] = replace(finding, path=root) if root != finding.path else finding
+    return list(grouped.values())
+
+
 def _check_drift(
     project_root: Path,
     lockfile: LockFile,
@@ -1505,7 +1518,7 @@ def _check_drift(
             replace(finding, path=str(live_root / finding.path)) for finding in external_findings
         )
 
-    findings = _without_pre037_renders(findings, lockfile, deployment_root)
+    findings = _group_vcs_findings(_without_pre037_renders(findings, lockfile, deployment_root))
     if not findings:
         logger.clean()
         return (

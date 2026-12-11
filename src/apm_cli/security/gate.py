@@ -320,6 +320,23 @@ def is_vcs_metadata_name(name: str) -> bool:
     return lowered.rstrip(". ") == ".git" or lowered == "git~1"
 
 
+def vcs_metadata_root(path: str) -> str | None:
+    """The ``.git/`` folder a ``/``-separated *path* lies in, or ``None``.
+
+    A gitlink file (``.git`` as the last component) is returned as written.
+    """
+    parts = path.split("/")
+    for index, part in enumerate(parts):
+        if is_vcs_metadata_name(part):
+            return path if index == len(parts) - 1 else "/".join(parts[: index + 1]) + "/"
+    return None
+
+
+def group_vcs_metadata(paths: Collection[str]) -> list[str]:
+    """*paths* with every path inside a ``.git`` folder named once as that folder."""
+    return list(dict.fromkeys(vcs_metadata_root(path) or path for path in paths))
+
+
 def is_generated_python_artifact(path: Path) -> bool:
     """Exclude cache trees and loose .pyc/.pyo files from copy and inventory."""
     return "__pycache__" in path.parts or path.suffix in {".pyc", ".pyo"}

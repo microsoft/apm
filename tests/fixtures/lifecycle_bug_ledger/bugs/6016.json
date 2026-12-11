@@ -1,7 +1,7 @@
 {
   "issue": 6016,
   "fixed_in": "Unreleased",
-  "summary": "Installing a local package that is a git checkout copied its .git directory (or gitlink file) into apm_modules/_local and into every target skill folder, and the lockfile recorded those files as deployed. Local package copies, skill deploy copies and source plans now exclude version-control metadata in every spelling at any depth, and the next install removes metadata an earlier install deployed.",
+  "summary": "Installing a local package that is a git checkout copied its .git directory (or gitlink file) into apm_modules/_local and into every target skill folder, and the lockfile recorded those files as deployed. Local package copies, skill deploy copies and source plans now exclude version-control metadata in every spelling at any depth, and the next install removes metadata an earlier install deployed. After an upgrade, install --frozen and audit --ci both refuse a lock that records deployed .git metadata, naming each folder once, until a plain install removes it.",
   "failure_modes": [
     "auth"
   ],
@@ -12,6 +12,8 @@
     "tests/lifecycle/scenarios/test_local_copy_vcs_metadata.py::test_local_install_copies_no_version_control_metadata",
     "tests/lifecycle/scenarios/test_local_copy_vcs_metadata.py::test_next_install_removes_previously_deployed_metadata",
     "tests/unit/test_ignore_non_content.py::test_skill_copy_drops_vcs_metadata_in_every_spelling",
-    "tests/unit/install/test_security_scan_scope.py::test_skill_plan_never_includes_version_control_metadata"
+    "tests/unit/install/test_security_scan_scope.py::test_skill_plan_never_includes_version_control_metadata",
+    "tests/lifecycle/scenarios/test_local_copy_vcs_metadata.py::test_upgraded_project_frozen_and_audit_agree_until_install",
+    "tests/lifecycle/scenarios/test_local_copy_vcs_metadata.py::test_user_scope_upgrade_refuses_frozen_and_converges"
   ]
 }

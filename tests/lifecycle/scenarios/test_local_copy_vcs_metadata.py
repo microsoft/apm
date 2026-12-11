@@ -17,6 +17,7 @@ file outside the source holds it.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -171,7 +172,7 @@ _PRE_FIX_SHIM = (
 )
 
 
-def _install_as_before_the_fix(world: _World, source: Path) -> None:
+def _install_as_before_the_fix(world: _World, source: Path, *flags: str) -> None:
     """Install with the version-control exclusion reverted, as APM 0.40.1 behaved.
 
     Every copy and plan reads the exclusion from one predicate, so reverting it
@@ -179,11 +180,11 @@ def _install_as_before_the_fix(world: _World, source: Path) -> None:
     real lock rows and deployment receipts. Only this setup step uses the shim.
     """
     shim = world.root / "pre-fix-shim"
-    shim.mkdir()
+    shim.mkdir(exist_ok=True)
     (shim / "sitecustomize.py").write_text(_PRE_FIX_SHIM, encoding="ascii")
     env = {**world.env, "PYTHONPATH": os.pathsep.join(filter(None, [str(shim), *sys.path]))}
     result = subprocess.run(
-        [sys.executable, "-m", "apm_cli.cli", "install", source.as_posix()],
+        [sys.executable, "-m", "apm_cli.cli", "install", *flags, source.as_posix()],
         cwd=world.project,
         env=env,
         capture_output=True,
@@ -217,3 +218,78 @@ def test_next_install_removes_previously_deployed_metadata(tmp_path: Path) -> No
     listed = {line.strip()[2:] for line in lines if line.startswith("  - ")}
     assert listed == {".agents/skills/pkg/.git/", ".claude/skills/pkg/.git/"}, output
     assert MARKER not in output
+
+
+REMEDY = "Run 'apm install' to re-sync deployed files with the lockfile."
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }
+
+
+# A path inside a .git folder (I9: output names the folder, never its files).
+INSIDE_VCS = re.compile(r"\.git/[A-Za-z0-9_]")
+
+
+def test_upgraded_project_frozen_and_audit_agree_until_install(tmp_path: Path) -> None:
+    """AUD S1/S2, QL I3: after an upgrade, --frozen and audit --ci both refuse, then converge."""
+    world = _world(tmp_path)
+    _install_as_before_the_fix(world, _checkout(tmp_path))
+    folders = [".agents/skills/pkg/.git/", ".claude/skills/pkg/.git/"]
+    before = _tree(world.project)
+
+    frozen = world.run("apm install --frozen")
+    audit = world.run("apm audit --ci")
+    frozen_out, audit_out = frozen.stdout + frozen.stderr, audit.stdout + audit.stderr
+    assert (frozen.returncode, audit.returncode) == (1, 1), (frozen_out, audit_out)
+    assert _tree(world.project) == before, "a refused --frozen or audit wrote files"
+    for output in (frozen_out, audit_out):
+        assert REMEDY in output, output
+        assert MARKER not in output
+        assert INSIDE_VCS.search(output) is None, output
+    assert [line.strip() for line in frozen_out.splitlines() if ".git/" in line] == [
+        f"- {folder}" for folder in folders
+    ], frozen_out
+    for folder in folders:
+        assert folder in audit_out, audit_out
+
+    # The printed remedy converges: install removes the metadata, then both pass.
+    fixed = world.run("apm install")
+    assert fixed.returncode == 0, fixed.stdout + fixed.stderr
+    assert _vcs_entries(world.project) == []
+    for argv in ("apm install --frozen", "apm audit --ci"):
+        result = world.run(argv)
+        assert result.returncode == 0, (argv, result.stdout + result.stderr)
+    settled = _tree(world.project)
+    again = world.run("apm install")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert _tree(world.project) == settled
+
+
+def test_user_scope_upgrade_refuses_frozen_and_converges(tmp_path: Path) -> None:
+    """AUD S4: the same verdict for -g (user-scope roots under HOME)."""
+    world = _world(tmp_path)
+    home = tmp_path / "home"
+    source = _checkout(tmp_path)
+    _install_as_before_the_fix(world, source, "-g")
+    assert _vcs_entries(home) != []
+    before = _tree(home)
+
+    frozen = world.run("apm install -g --frozen")
+    output = frozen.stdout + frozen.stderr
+    assert frozen.returncode == 1, output
+    assert "Run 'apm install" in output and MARKER not in output, output
+    assert _tree(home) == before, "a refused --frozen wrote files"
+    listed = [line.strip() for line in output.splitlines() if ".git/" in line]
+    assert listed and all(line.startswith("- ") and line.endswith(".git/") for line in listed)
+    assert INSIDE_VCS.search(output) is None, output
+
+    fixed = world.run("apm install -g")
+    assert fixed.returncode == 0, fixed.stdout + fixed.stderr
+    assert _vcs_entries(home) == []
+    refrozen = world.run("apm install -g --frozen")
+    assert refrozen.returncode == 0, refrozen.stdout + refrozen.stderr
