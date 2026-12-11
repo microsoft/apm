@@ -44,19 +44,12 @@ def _plant(root: Path, name: str, extra: str = "") -> None:
     (root / name / "SKILL.md").write_text(_skill_md(name, extra), encoding="utf-8")
 
 
-def _items(world: World, *args: str) -> list[dict]:
-    result = driver.run(world, ["list", "-t", "claude", "-f", "json", *args])
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "Traceback" not in result.stderr, result.stderr
-    return json.loads(result.stdout)["items"]
+def _list(world: World, *args: str):
+    return driver.run(world, ["list", "-t", "claude", "-f", "json", *args])
 
 
-def _descriptions(world: World, *args: str) -> dict[str, str | None]:
-    return {item["name"]: item.get("description") for item in _items(world, *args)}
-
-
-def _states(world: World) -> dict[str, str]:
-    return {item["name"]: item["state"] for item in _items(world)}
+def _by_name(stdout: str, field: str) -> dict[str, object]:
+    return {item["name"]: item.get(field) for item in json.loads(stdout)["items"]}
 
 
 @pytest.mark.parametrize("where", ["project", "user"])
@@ -67,7 +60,10 @@ def test_list_reports_a_skill_over_the_yaml_limits_without_metadata(
     skills = base / ".claude" / "skills"
     _plant(skills, f"{where}-plain")
     _plant(skills, f"{where}-wide", _wide_yaml())
-    found = _descriptions(lifecycle_world, *(["-g"] if where == "user" else []))
+    result = _list(lifecycle_world, *(["-g"] if where == "user" else []))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Traceback" not in result.stderr, result.stderr
+    found = _by_name(result.stdout, "description")
     assert found[f"{where}-plain"] == f"{where}-plain skill", found
     assert found[f"{where}-wide"] is None, found
 
@@ -92,5 +88,8 @@ def test_a_package_skill_over_the_yaml_limits_is_refused_at_install_and_listed_m
     assert result.returncode == 0, result.stdout + result.stderr
     deployed = skills / "pkg-edited" / "SKILL.md"
     deployed.write_text(_skill_md("pkg-edited", _wide_yaml()), encoding="utf-8")
-    states = _states(lifecycle_world)
+    result = _list(lifecycle_world)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Traceback" not in result.stderr, result.stderr
+    states = _by_name(result.stdout, "state")
     assert states == {"pkg-plain": "ok", "pkg-edited": "modified"}, states
