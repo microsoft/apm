@@ -51,7 +51,9 @@ def _write_skill(root: Path, rel: str, body: str = "body") -> None:
 
 
 class _World:
-    def __init__(self, tmp_path: Path, layout: tuple[str, ...], *, ref: str = "main") -> None:
+    def __init__(
+        self, tmp_path: Path, layout: tuple[str, ...], *, ref: str = "main", remote: str = REMOTE
+    ) -> None:
         self.isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env={})
         self.repos = LocalGitRepositoryFactory(
             self.isolated.repository_root, env=self.isolated.subprocess_env()
@@ -60,7 +62,7 @@ class _World:
         for rel in layout:
             _write_skill(self.repo.worktree, rel)
         self.seed = self.repos.commit(self.repo, message="seed")
-        self.env = self.repos.url_rewrite_subprocess_env(self.repo, REMOTE)
+        self.env = self.repos.url_rewrite_subprocess_env(self.repo, remote)
         self.env.update(APM_PROGRESS="never", APM_DISABLE_UPDATE_CHECK="1", APM_E2E_TESTS="1")
         self.project = self.isolated.work_root / "consumer"
         self.project.mkdir()
@@ -69,7 +71,7 @@ class _World:
                 "name": "consumer",
                 "version": "1.0.0",
                 "targets": ["claude"],
-                "dependencies": {"apm": [{"git": REMOTE, "ref": ref}]},
+                "dependencies": {"apm": [{"git": remote, "ref": ref}]},
             },
             self.project / "apm.yml",
         )
@@ -514,10 +516,14 @@ def test_the_printed_conflict_hint_installs_that_skill_for_a_locked_package(
     import re
     import shlex
 
+    # A generic git host validates the printed package with git (rewritten to the
+    # local origin), never with a GitHub API probe, so the hint runs hermetically.
     world = _World(
         tmp_path,
         (".claude/skills/fmt", ".claude/skills/group-a/review"),
+        remote="https://git.example.test/test/skills-repo.git",
     )
+    world.env.update(HTTPS_PROXY="http://127.0.0.1:9", https_proxy="http://127.0.0.1:9")
     other = world.repo.worktree / ".claude/skills/group-b/review"
     other.mkdir(parents=True)
     (other / "SKILL.md").write_text(
