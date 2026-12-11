@@ -83,6 +83,13 @@ COMPONENT_ONLY: dict[str, str] = {
     "skill-name-conflict": "executed as printed by "
     "test_the_printed_skill_hint_installs_exactly_that_skill "
     "(tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py)",
+    "skill-frontmatter-missing": "printed by test_no_valid_skill_fails_and_writes_nothing "
+    "(tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py); fixing the SKILL.md "
+    "frontmatter is the manual step",
+    "apm-manifest-missing": "executed with a real folder path by "
+    "test_an_apm_folder_without_a_manifest_says_so "
+    "(tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py); the placeholder path is "
+    "the manual step",
     "skill-conflict-unmanaged": "needs an unmanaged skill that differs from the package copy; "
     "the rename is the manual step",
     "skill-selection-declared-unmatched": "needs a transitive package whose own apm.yml "

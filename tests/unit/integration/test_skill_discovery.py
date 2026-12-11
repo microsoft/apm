@@ -728,3 +728,70 @@ def test_a_link_swapped_in_after_lstat_is_not_followed(
     except OSError:
         outcome = False
     assert outcome is False
+
+
+def test_shared_frontmatter_name_is_one_warning_naming_both_folders(tmp_path: Path) -> None:
+    _skill(tmp_path, "skills/folder-a", name="alpha")
+    _skill(tmp_path, "skills/folder-b", name="alpha")
+    _skill(tmp_path, "skills/other")
+
+    found = discover_skills(tmp_path)
+    assert sorted(skill.name for skill in found.skills) == ["folder-a", "folder-b", "other"]
+    messages = found.shared_name_messages("pkg")
+    assert len(messages) == 1
+    assert "skills/folder-a, skills/folder-b" in messages[0]
+    assert "'alpha'" in messages[0]
+    assert "apm install pkg --skill skills/folder-a" in messages[0]
+
+
+def test_no_skills_reason_names_each_skip_capped_at_ten(tmp_path: Path) -> None:
+    for index in range(12):
+        folder = tmp_path / ".agents/skills" / f"s{index:02d}"
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text("---\nname: x\n---\nbody\n", encoding="utf-8")
+
+    reason = skill_discovery.no_skills_reason(tmp_path, "pkg\x1b")
+    assert reason is not None
+    assert reason.count("(missing frontmatter description)") == 10
+    assert ".agents/skills/s00/SKILL.md" in reason
+    assert "s10" not in reason and "and 2 more." in reason
+    assert "No valid skills found in pkg?." in reason
+    assert reason.isascii() and "\x1b" not in reason
+
+
+def test_no_skills_reason_names_an_apm_folder_without_a_manifest(tmp_path: Path) -> None:
+    _skill(tmp_path, ".apm/skills/d-skill")
+    reason = skill_discovery.no_skills_reason(tmp_path, "pkg")
+    assert reason is not None and reason.startswith("pkg has an .apm/ entry and no apm.yml")
+    assert "'apm install pkg/<path-to-skill-folder>'" in reason
+
+
+def test_no_skills_reason_is_none_when_a_skill_is_found(tmp_path: Path) -> None:
+    _skill(tmp_path, ".agents/skills/ok")
+    assert skill_discovery.no_skills_reason(tmp_path, "pkg") is None
+
+
+@pytest.mark.parametrize("kind", ["file", "dangling-link"])
+def test_any_apm_entry_keeps_apm_layout(tmp_path: Path, kind: str) -> None:
+    from apm_cli.models.validation import PackageType, detect_package_type
+
+    _skill(tmp_path, ".claude/skills/review")
+    if kind == "file":
+        (tmp_path / ".apm").write_text("not a folder\n", encoding="utf-8")
+    else:
+        os.symlink(tmp_path / "missing", tmp_path / ".apm")
+    package_type, _ = detect_package_type(tmp_path)
+    assert package_type is PackageType.INVALID
+
+
+def test_a_bundle_with_an_apm_folder_routes_by_apm_layout(tmp_path: Path) -> None:
+    from apm_cli.integration.skill_integrator import SkillIntegrator
+    from apm_cli.models.validation import PackageType, detect_package_type
+
+    _skill(tmp_path, "skills/a")
+    _skill(tmp_path, ".claude/skills/c")
+    (tmp_path / ".apm").mkdir()
+    package_type, _ = detect_package_type(tmp_path)
+    assert package_type is PackageType.SKILL_BUNDLE
+    routes = SkillIntegrator.skill_source_paths(tmp_path, package_type)
+    assert routes == {"a": tmp_path / "skills/a"}

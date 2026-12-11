@@ -238,7 +238,7 @@ def read_local_package_source(dep_ref: DependencyReference, base_dir: Path) -> L
         PrimitiveKind,
         classify_agent_source_file,
     )
-    from apm_cli.integration.skill_discovery import finds_skills
+    from apm_cli.integration.skill_discovery import finds_skills, no_skills_reason
     from apm_cli.utils.helpers import find_plugin_json
 
     selected = Path(dep_ref.local_path).expanduser()
@@ -255,10 +255,11 @@ def read_local_package_source(dep_ref: DependencyReference, base_dir: Path) -> L
                 or finds_skills(local)
             ):
                 return LocalPackageSource(local)
+            reason = no_skills_reason(local, str(dep_ref.local_path))
             raise LocalPackageError(
                 "Local package is not a valid APM package "
                 f"(no apm.yml, SKILL.md, or plugin.json): {dep_ref.local_path}. "
-                "Select a package directory or a supported single-file primitive."
+                + (reason or "Select a package directory or a supported single-file primitive.")
             )
         if not local.is_file():
             raise LocalPackageError(
