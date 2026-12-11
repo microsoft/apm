@@ -244,6 +244,18 @@ def test_github_host_env_reads_cannot_bypass_the_owner(
             '        not match.group(2).startswith("http")\n',
             id="records-link-rule-without-owner",
         ),
+        pytest.param(
+            "src/apm_cli/install/drift.py",
+            "package_info.dependency_ref, package_root=install_path\n",
+            "package_info.dependency_ref, ctx\n",
+            id="replay-selection-takes-the-cli-overlay",
+        ),
+        pytest.param(
+            "src/apm_cli/install/drift.py",
+            "package_info.dependency_ref, package_root=install_path\n",
+            "package_info, package_root=install_path\n",
+            id="replay-selection-without-the-locked-ref",
+        ),
     ],
 )
 def test_audit_replay_scope_projection_cannot_bypass_owner(

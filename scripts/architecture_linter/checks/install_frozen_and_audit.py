@@ -48,10 +48,12 @@ _GUARD_UNINSTALL_REACHABILITY = "install-deployment-uninstall-reachability"
 
 
 _GUARD_AUDIT_REPLAY = "install-deployment-audit-replay"
-# The replay selects through the owner with the locked dependency's ref; the
-# owner may also take the package root that translates selectors (#5990).
+# The replay selects through the owner with the locked dependency's ref only,
+# never the install ctx (its CLI --skill overlay, #3760); the package root that
+# translates selectors is the one extra argument allowed (#5990).
 _AUDIT_REPLAY_SELECTION = re.compile(
-    r"effective_dependency_selection\(\s*package_info\.dependency_ref\s*[,)]"
+    r"effective_dependency_selection\(\s*package_info\.dependency_ref\s*"
+    r"(?:,\s*package_root\s*=\s*install_path\s*)?\)"
 )
 _INSTALL_SERVICES = "src/apm_cli/install/services.py"
 _PROJECT_PACKAGE_OWNER = "src/apm_cli/install/project_package.py"
