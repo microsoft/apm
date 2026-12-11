@@ -779,6 +779,19 @@ class TestViewLockfileNameMatch(_InfoCmdBase):
         assert "Ref:" not in result.output
         assert full.exit_code == 0
 
+    def test_ambiguous_name_across_hosts_suggests_an_installed_name(self):
+        """The suggested command opens the package: install paths carry no host."""
+        with self._chdir_tmp() as tmp:
+            self._lock(tmp, ("a/foo", "gitlab.com", None), ("b/foo", "git.example.com", None))
+            self._make_package(tmp, "a", "foo")
+            self._make_package(tmp, "b", "foo")
+            result = self.runner.invoke(cli, ["view", "foo"])
+            suggested = self.runner.invoke(cli, ["view", "a/foo"])
+        assert result.exit_code == 1
+        assert "git.example.com/b/foo, gitlab.com/a/foo" in result.output
+        assert "for example 'apm view a/foo'" in result.output
+        assert suggested.exit_code == 0, suggested.output
+
     def test_ambiguous_name_for_versions_asks_for_the_full_name(self):
         """`acme/foo` locked on two hosts stops before any remote lookup."""
         with self._chdir_tmp() as tmp:
@@ -790,6 +803,7 @@ class TestViewLockfileNameMatch(_InfoCmdBase):
                 result = self.runner.invoke(cli, ["view", "acme/foo", "versions"])
         assert result.exit_code == 1
         assert "'acme/foo' matches more than one dependency" in result.output
+        assert "apm view git.example.com/acme/foo versions" in result.output
         mock_reg.assert_not_called()
         mock_gh.return_value.list_remote_refs.assert_not_called()
 
