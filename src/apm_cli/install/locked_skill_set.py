@@ -20,7 +20,8 @@ def bind_locked_skill_set(ctx: Any, dep_key: str, dep_ref: Any, materialization:
     if locked is None:
         from apm_cli.integration.skill_discovery import unlock_package_root
 
-        unlock_package_root(info.install_path)  # a new resolution finds its skills again
+        if getattr(info, "install_path", None) is not None:
+            unlock_package_root(info.install_path)  # a new resolution finds its skills again
         info.locked_skill_paths = None
         return
     info.locked_skill_paths = dict(locked.skill_paths)
@@ -28,7 +29,7 @@ def bind_locked_skill_set(ctx: Any, dep_key: str, dep_ref: Any, materialization:
 
 def _applicable_row(ctx: Any, dep_key: str, dep_ref: Any, info: Any) -> Any:
     """The lock row that fixes this package's skills, or ``None`` when it was re-resolved."""
-    lock = ctx.existing_lockfile
+    lock = getattr(ctx, "existing_lockfile", None)
     locked = lock.get_dependency(dep_key) if lock is not None else None
     if locked is None:
         return None
@@ -116,7 +117,7 @@ def collect_skill_paths(ctx: Any, materialized: Any) -> None:
     """
     from apm_cli.utils.diagnostics import printable_ascii_text
 
-    lock = ctx.existing_lockfile
+    lock = getattr(ctx, "existing_lockfile", None)
     for _, materialization in materialized:
         info = materialization.package_info
         recorded = _skill_paths_to_record(info) if info is not None else None
@@ -135,8 +136,9 @@ def collect_skill_paths(ctx: Any, materialized: Any) -> None:
 
 def _skill_paths_to_record(info: Any) -> dict[str, str] | None:
     """The lock's fixed set, else what this run's discovery deploys for the selection."""
-    if info.locked_skill_paths is not None:
-        return info.locked_skill_paths
+    locked = getattr(info, "locked_skill_paths", None)
+    if locked is not None:
+        return locked
     from pathlib import Path
 
     from apm_cli.integration.skill_discovery import (

@@ -23,7 +23,7 @@ from apm_cli.integration.skill_discovery import (
 from tests.spec_conformance._helpers import assert_spec_contains
 
 pytestmark = [
-    pytest.mark.component,
+    pytest.mark.unit,
     pytest.mark.promise(
         "P-COMPAT-skill-paths-bind-name",
         "P-COMPAT-skill-paths-only-when-needed",
