@@ -360,3 +360,13 @@ def test_opencode_user_config_ignores_an_undocumented_xdg_override(tmp_path: Pat
         "~/.config/opencode/opencode.json",
         "~/.config/opencode/opencode.jsonc",
     ]
+
+
+def test_parse_document_rejects_yaml_alias_expansion_bomb() -> None:
+    lines = ["l0: &l0 [" + ", ".join(['"lol"'] * 9) + "]"]
+    for level in range(1, 8):
+        refs = ", ".join([f"*l{level - 1}"] * 9)
+        lines.append(f"l{level}: &l{level} [{refs}]")
+    bomb = ("\n".join(lines) + "\n").encode()
+    with pytest.raises(ValueError):
+        parse_document(bomb, "yaml")

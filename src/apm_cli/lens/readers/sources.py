@@ -258,10 +258,10 @@ def _strip_jsonc(text: str) -> str:
 
 
 def _yaml_load(text: str) -> Any:
-    """Safe YAML load, through libyaml when it is available."""
-    import yaml
+    """YAML load through the bounded loader, failing closed on expansion bombs."""
+    from apm_cli.utils.yaml_io import load_yaml_str
 
-    return yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))  # noqa: S506
+    return load_yaml_str(text)
 
 
 def parse_document(data: bytes, fmt: str) -> Any:
