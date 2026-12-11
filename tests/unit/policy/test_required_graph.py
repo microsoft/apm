@@ -82,3 +82,54 @@ def test_a_thousand_row_chain_is_walked_once() -> None:
     elapsed = time.perf_counter() - start
     assert len(graph) == 1000
     assert elapsed < 1.0, elapsed
+
+
+def test_a_bare_default_host_parent_key_is_ambiguous_on_a_legacy_lock() -> None:
+    """github.com's unique key is the bare path; with a GHES row for the same path, a
+    legacy bare ``resolved_by`` proves no parent, so the child does not count."""
+    root = DependencyReference.parse("acme/tier")
+    child = _row("acme/base", parent="acme/tier", depth=2)
+    lock = _lock(_row("acme/tier"), _row("acme/tier", host="ghe.example.com"), child)
+    assert "acme/base" not in _names(required_presence_graph([root], lock=lock))
+
+
+def test_a_root_without_its_own_row_borrows_no_other_hosts_children() -> None:
+    """A declared GHES root with no row of its own never inherits github.com's children."""
+    ghes = DependencyReference.parse("ghe.example.com/acme/tier")
+    lock = _lock(_row("acme/tier"), _row("acme/base", parent="acme/tier", depth=2))
+    assert "acme/base" not in _names(required_presence_graph([ghes], lock=lock))
+
+
+def test_a_proxy_archive_row_counts_by_its_content_hash() -> None:
+    """A registry-proxy row is anchored by ``registry_prefix`` and ``content_hash``."""
+    lock = _lock(
+        _row("acme/tier"),
+        _row(
+            "acme/base",
+            parent="acme/tier",
+            depth=2,
+            resolved_commit=None,
+            registry_prefix="artifactory/github",
+            content_hash="sha256:" + "c" * 64,
+        ),
+        _row(
+            "acme/bare",
+            parent="acme/tier",
+            depth=2,
+            resolved_commit=None,
+            registry_prefix="artifactory/github",
+        ),
+    )
+    graph = required_presence_graph([DependencyReference.parse("acme/tier")], lock=lock)
+    assert _names(graph) == ["acme/tier", "acme/base"]
+
+
+def test_an_install_that_resolved_never_reads_the_lock() -> None:
+    """The lock still records acme/base under acme/tier, but this run's resolution
+    of acme/tier no longer brings it: only the resolution counts."""
+    tier = DependencyReference.parse("acme/tier")
+    lock = _lock(_row("acme/tier"), _row("acme/base", parent="acme/tier", depth=2))
+    graph = required_presence_graph([tier], resolved=[tier], lock=lock)
+    assert _names(graph) == ["acme/tier"]
+    replay = required_presence_graph([tier], lock=lock)
+    assert _names(replay) == ["acme/tier", "acme/base"]

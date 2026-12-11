@@ -637,6 +637,7 @@ contracts-tooling-project-yaml-write-delegation
 contracts-tooling-python-artifact-membership
 contracts-tooling-remediation-advice
 contracts-tooling-remediation-drift-kinds
+contracts-tooling-required-graph-routing
 contracts-tooling-source-replacements
 contracts-tooling-strip-charset
 contracts-tooling-update-plan-recorded-ref

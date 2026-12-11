@@ -2050,12 +2050,19 @@ can name that host. A `require` entry is evaluated against the
 consumer's resolved dependency graph: the dependencies the consumer
 manifest declares (after source replacement), followed by every
 dependency they bring in transitively. During an install that graph is
-the install's resolution result. For `--frozen` and audit it is the lock
+the install's whole resolution result, even when the install writes only
+a selected subtree, and lock entries do not contribute to it. For
+`--frozen`, audit, and an install that resolves nothing it is the lock
 entries reachable from a declared dependency through `resolved_by`
 (Section 5.2) that record a `resolved_commit`, a `resolved_hash`
-(registry) or a local path; a lock entry no declared dependency reaches,
-a declared dependency without a lock entry, or a remote entry recording
-neither value does not satisfy an entry. When an entry identifies more
+(registry), a local path, or a `content_hash` for a registry-proxy
+archive or a replacement source; a lock entry no declared dependency
+reaches, a declared dependency without a lock entry, or a remote entry
+recording none of these does not satisfy an entry. A bare repository
+path in `resolved_by` names a parent only when no other host's entry has
+that path. A replaced dependency is present under the identity its
+replacement selects, once; the original it replaces is not a second
+presence. When an entry identifies more
 than one evaluated dependency (for example the same path on one host
 with different ports), the first in evaluation order is the one
 identified: declared dependencies first, in declaration order, then

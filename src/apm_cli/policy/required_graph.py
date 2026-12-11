@@ -17,8 +17,10 @@ from collections import Counter
 from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
+from ..deps.lockfile import LockedDependency
+
 if TYPE_CHECKING:
-    from ..deps.lockfile import LockedDependency, LockFile
+    from ..deps.lockfile import LockFile
 
 
 def required_presence_graph(
@@ -31,9 +33,9 @@ def required_presence_graph(
 
     *declared* are the project's own roots (after ``replace:``), kept first and
     in declaration order so an entry that identifies two dependencies resolves
-    to the declared one (req-pl-018). *resolved* is what this install resolved.
-    *lock* adds the locked rows a declared or resolved dependency reaches
-    through its ``resolved_by`` chain.
+    to the declared one (req-pl-018). *resolved* is this install's whole
+    resolution, breadth-first. *lock* adds the locked rows a declared dependency
+    reaches through its ``resolved_by`` chain, only when *resolved* is empty.
     """
     graph: list[Any] = []
     seen: set[str] = set()
@@ -46,9 +48,13 @@ def required_presence_graph(
 
     for dep in declared:
         add(dep)
-    for dep in resolved:
+    resolution = list(resolved)
+    for dep in resolution:
         add(dep)
-    if lock is not None:
+    # An install that resolved judges only its resolution: its lock rows may be for
+    # packages it re-resolves or drops. The lock is the graph only when nothing was
+    # resolved (frozen, audit and lock replay).
+    if lock is not None and not resolution:
         for row in _reachable_rows(list(graph), lock):
             add(row.to_dependency_ref())
     return graph
@@ -63,7 +69,8 @@ def _reachable_rows(roots: Sequence[Any], lock: LockFile) -> list[LockedDependen
     rows = [row for row in lock.get_package_dependencies() if _deployed(row)]
     # A legacy ``resolved_by`` names its parent by repository path alone; that
     # path identifies a parent only when no other host locks the same path.
-    paths = Counter(row.canonical_repo_url for row in rows)
+    paths = Counter(row.canonical_repo_url for row in lock.get_package_dependencies())
+    exact_keys = any(row.replacement is not None for row in lock.get_package_dependencies())
     children: dict[str, list[LockedDependency]] = defaultdict(list)
     for row in rows:
         if row.depth > 1 and row.resolved_by:
@@ -80,7 +87,7 @@ def _reachable_rows(roots: Sequence[Any], lock: LockFile) -> list[LockedDependen
             queue.append(row)
     while queue:
         parent = queue.pop(0)
-        for key in _identities(parent, paths):
+        for key in _identities(parent, paths, exact_keys=exact_keys):
             for child in children.pop(key, ()):
                 if id(child) not in visited:
                     visited.add(id(child))
@@ -89,16 +96,28 @@ def _reachable_rows(roots: Sequence[Any], lock: LockFile) -> list[LockedDependen
     return reached
 
 
-def _identities(dep: Any, paths: Counter[str]) -> list[str]:
-    """The keys a child's ``resolved_by`` may name this dependency by (``lockfile_parent_identity``)."""
-    keys = [dep.get_unique_key()]
-    if paths.get(dep.canonical_repo_url, 0) <= 1:
-        keys.append(dep.canonical_repo_url)
+def _identities(dep: Any, paths: Counter[str], *, exact_keys: bool) -> list[str]:
+    """The keys a child's ``resolved_by`` may name *dep* by (``lockfile_parent_identity``).
+
+    A bare repository path names a parent only when no other host locks that
+    path, unless the lock records exact parent keys (replacement-enabled).
+    """
+    key, path = dep.get_unique_key(), dep.canonical_repo_url
+    ambiguous = paths.get(path, 0) > 1 and not exact_keys
+    keys = [] if ambiguous and key == path else [key]
+    # Only a locked row, matched by its full identity, lends its bare path: a declared
+    # reference on another host must never borrow that path's children.
+    if not ambiguous and path != key and isinstance(dep, LockedDependency):
+        keys.append(path)
     return keys
 
 
 def _deployed(row: LockedDependency) -> bool:
-    """A row counts once it records what was deployed: a commit, a registry hash, or a local path."""
+    """A row counts once it records what was deployed: a commit, a registry hash, a local
+    path, or the content hash of a proxy archive or a replacement source."""
     if row.source == "registry":
         return bool(row.resolved_hash)
-    return bool(row.resolved_commit) or bool(row.local_path)
+    if row.resolved_commit or row.local_path:
+        return True
+    anchored = bool(row.registry_prefix) or row.replacement is not None
+    return anchored and bool(row.content_hash)

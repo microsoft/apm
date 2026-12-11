@@ -1582,3 +1582,49 @@ def test_a_required_transitive_that_fails_to_fetch_fails_the_install(lifecycle_w
     text = _text(result)
     assert result.returncode != 0, text
     assert _project_files(lifecycle_world) == before, text
+
+
+@pytest.mark.parametrize("argv", ["named", "plain", "update"])
+def test_a_carrier_that_drops_the_required_package_is_refused(lifecycle_world, argv) -> None:
+    """Carrier v1 brought the required package; v2 drops it. The install judges this
+    run's resolution, not the lock rows v1 left: it refuses and writes nothing, and
+    --frozen and audit --ci on that lock also refuse."""
+    carrier = _carrier(lifecycle_world, "t-carrier", carries=True)
+    _declare_only(lifecycle_world, carrier)
+    _require_policy(lifecycle_world, f"5991-drop-{argv}")
+    seeded = driver.run(lifecycle_world, ["install"])
+    assert seeded.returncode == 0, _text(seeded)
+    assert _locked(lifecycle_world)[_REQUIRED]["depth"] == 2, _text(seeded)
+    manifest = Path(carrier) / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["version"] = "2.0.0"
+    data.pop("dependencies", None)
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    before = _project_files(lifecycle_world)
+    command = {"named": ["install", carrier], "plain": ["install"], "update": ["update", "--yes"]}[
+        argv
+    ]
+    result = driver.run(lifecycle_world, command)
+    text = _text(result)
+    assert result.returncode == 1, text
+    assert f"Policy violation: {_REQUIRED} -- {_UNDECLARED}" in text, text
+    assert _project_files(lifecycle_world) == before, text
+    for replay in (["install", "--frozen"], ["audit", "--ci"]):
+        replayed = driver.run(lifecycle_world, replay)
+        assert replayed.returncode != 0, _text(replayed)
+        assert _project_files(lifecycle_world) == before, _text(replayed)
+
+
+def test_a_selective_update_judges_the_whole_resolution(lifecycle_world) -> None:
+    """``apm update <other>`` resolves only other's subtree for writing, yet require is
+    met by the carrier's transitive package elsewhere in the graph."""
+    carrier = _carrier(lifecycle_world, "t-carrier", carries=True)
+    _declare_only(lifecycle_world, carrier, lifecycle_world.packages["p-lsp:git"].spec)
+    seeded = driver.run(lifecycle_world, ["install"])
+    assert seeded.returncode == 0, _text(seeded)
+    _require_policy(lifecycle_world, "5991-update")
+    result = driver.run(lifecycle_world, ["update", "lifecycle/p-lsp"])
+    text = _text(result)
+    assert result.returncode == 0, text
+    assert _UNDECLARED not in text, text
+    assert _locked(lifecycle_world)[_REQUIRED]["depth"] == 2, text

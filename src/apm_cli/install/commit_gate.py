@@ -115,15 +115,17 @@ def mcp_gate_apm_deps(
 
 def pipeline_require_deps(ctx: InstallContext) -> list[Any]:
     """What the install pipeline's package and MCP gates judge ``dependencies.require``
-    against. A full resolution is the whole graph; a named install resolves only
-    its subtree, and a fast install resolves nothing, so both add the locked rows
-    the declared roots reach."""
+    against: this run's whole resolution, every root's subtree in breadth-first
+    order, even when a named install or selective update installs one subtree.
+    The owner reads the lock only when nothing was resolved (the fast path replays it)."""
+    manifest = getattr(ctx, "apm_package", None)
     graph = getattr(ctx, "dependency_graph", None)
-    partial = graph is None or bool(getattr(ctx, "named_install", False))
+    tree = getattr(graph, "dependency_tree", None)
+    nodes = sorted(tree.nodes.values(), key=lambda node: node.depth) if tree is not None else []
     return mcp_gate_apm_deps(
-        manifest=getattr(ctx, "apm_package", None),
-        resolved=ctx.deps_to_install if graph is not None else (),
-        lock=ctx.existing_lockfile if partial else None,
+        manifest=manifest,
+        resolved=[node.dependency_ref for node in nodes],
+        lock=ctx.existing_lockfile,
     )
 
 
