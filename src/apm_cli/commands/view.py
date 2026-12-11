@@ -100,12 +100,15 @@ class AmbiguousPackageName(Exception):
 
     ``keys`` are the lockfile keys, which may name a host. ``names`` are the
     host-blind names the packages are installed under in ``apm_modules/``.
+    Both come from a file, so they are kept as safe ASCII for diagnostics.
     """
 
     def __init__(self, package: str, keys: list[str], names: list[str]):
-        self.package = package
-        self.keys = sorted(keys)
-        self.names = sorted(set(names))
+        from apm_cli.utils.diagnostics import printable_ascii_text
+
+        self.package = printable_ascii_text(package)
+        self.keys = sorted(printable_ascii_text(key) for key in keys)
+        self.names = sorted({printable_ascii_text(name) for name in names})
         super().__init__(self.message(versions=False))
 
     def message(self, *, versions: bool) -> str:
