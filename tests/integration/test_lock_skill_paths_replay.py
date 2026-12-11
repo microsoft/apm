@@ -1,0 +1,233 @@
+"""The lock records each skill's subpath and replays exactly that set (#5990).
+
+Scope record: https://github.com/microsoft/apm/issues/5990#issuecomment-7622853736
+(item 5). ``skill_paths`` is written only when the selected skill set differs
+from the legacy two-place lookup (root ``SKILL.md``, ``skills/<name>/``), so a
+lock an earlier APM can install stays byte-identical (PGM ruling (a)). Plain
+``install`` and ``install --frozen`` never widen a locked set; ``update``
+re-resolves and names each skill from a new container (AUD K4). A tampered
+name-to-folder binding is refused the same way by install, frozen and audit
+(AUD K1).
+
+Cells marked "needs the discovery owner" install a nested layout that only the
+D1 discovery owner finds; on main they fail at install.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
+from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.local_git_repository import LocalGitRepositoryFactory
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.promise(
+        "P-COMPAT-skill-paths-bind-name",
+        "P-COMPAT-skill-paths-only-when-needed",
+        "P-COMPAT-skill-paths-replay-real-folders",
+    ),
+]
+
+REMOTE = "https://github.com/test/skills-repo"
+PREVIOUS_APM = os.environ.get("APM_PREVIOUS_BINARY_PATH")
+
+
+def _write_skill(root: Path, rel: str, body: str = "body") -> None:
+    folder = root / rel
+    folder.mkdir(parents=True, exist_ok=True)
+    name = Path(rel).name
+    (folder / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: d\n---\n{body}\n", encoding="ascii"
+    )
+
+
+class _World:
+    def __init__(self, tmp_path: Path, layout: tuple[str, ...], *, ref: str = "main") -> None:
+        self.isolated = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env={})
+        self.repos = LocalGitRepositoryFactory(
+            self.isolated.repository_root, env=self.isolated.subprocess_env()
+        )
+        self.repo = self.repos.create("skills-repo")
+        for rel in layout:
+            _write_skill(self.repo.worktree, rel)
+        self.repos.commit(self.repo, message="seed")
+        self.env = self.repos.url_rewrite_subprocess_env(self.repo, REMOTE)
+        self.env.update(APM_PROGRESS="never", APM_DISABLE_UPDATE_CHECK="1", APM_E2E_TESTS="1")
+        self.project = self.isolated.work_root / "consumer"
+        self.project.mkdir()
+        dump_yaml(
+            {
+                "name": "consumer",
+                "version": "1.0.0",
+                "targets": ["claude"],
+                "dependencies": {"apm": [{"git": REMOTE, "ref": ref}]},
+            },
+            self.project / "apm.yml",
+        )
+
+    @property
+    def lock_path(self) -> Path:
+        return self.project / "apm.lock.yaml"
+
+    def run(self, apm: Path, *args: str):
+        return ApmLifecycleRunner((str(apm),)).run(
+            args, scenario_id="-".join(args), cwd=self.project, env=self.env
+        )
+
+    def row(self) -> dict:
+        rows = load_yaml(self.lock_path)["dependencies"]
+        assert len(rows) == 1, rows
+        return rows[0]
+
+    def deployed_skills(self) -> set[str]:
+        root = self.project / ".claude" / "skills"
+        return {p.name for p in root.iterdir()} if root.is_dir() else set()
+
+    def snapshot(self) -> dict[str, bytes]:
+        return {
+            p.relative_to(self.project).as_posix(): p.read_bytes()
+            for p in sorted(self.project.rglob("*"))
+            if p.is_file() and "apm_modules" not in p.relative_to(self.project).parts
+        }
+
+
+_LEGACY = ("skills/alpha", "skills/beta")
+_NESTED = ("ark/type/skills/arktype", "ark/regex/skills/regex")
+
+
+def test_a_lock_an_earlier_apm_can_install_is_byte_identical(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """PGM (a): legacy layouts never gain the field; a rerun changes no byte."""
+    world = _World(tmp_path, _LEGACY)
+    assert world.run(apm_binary_path, "install").returncode == 0
+    assert "skill_paths" not in world.row()
+    first = world.lock_path.read_bytes()
+    assert world.run(apm_binary_path, "install").returncode == 0
+    assert world.lock_path.read_bytes() == first
+    assert world.deployed_skills() == {"alpha", "beta"}
+
+
+@pytest.mark.parametrize("command", [("install",), ("install", "--frozen"), ("audit", "--ci")])
+def test_a_tampered_name_to_folder_binding_is_refused_without_writes(
+    tmp_path: Path, apm_binary_path: Path, command: tuple[str, ...]
+) -> None:
+    """K1: ``alpha -> skills/beta`` would deploy beta's bytes under alpha's name."""
+    world = _World(tmp_path, _LEGACY)
+    assert world.run(apm_binary_path, "install").returncode == 0
+    lock = load_yaml(world.lock_path)
+    lock["dependencies"][0]["skill_paths"] = {"alpha": "skills/beta"}
+    dump_yaml(lock, world.lock_path)
+    before = world.snapshot()
+
+    result = world.run(apm_binary_path, *command)
+
+    assert result.returncode != 0, result.stdout + result.stderr
+    output = result.stdout + result.stderr
+    assert "skill_paths" in output and "alpha" in output and "skills/beta" in output, output
+    assert world.snapshot() == before
+
+
+def test_frozen_and_install_never_widen_a_recorded_nested_set(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Needs the discovery owner. The locked set survives a source that grows (K4).
+
+    A branch-tracking source gains a skill in a new container after the lock is
+    written. ``install --frozen`` replays the recorded folders; so does a plain
+    ``install`` at the locked commit.
+    """
+    world = _World(tmp_path, _NESTED)
+    installed = world.run(apm_binary_path, "install")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert world.row()["skill_paths"] == {
+        "arktype": "ark/type/skills/arktype",
+        "regex": "ark/regex/skills/regex",
+    }
+    assert world.deployed_skills() == {"arktype", "regex"}
+    locked = world.lock_path.read_bytes()
+    _write_skill(world.repo.worktree, ".agents/skills/added-later")
+    world.repos.commit(world.repo, message="add a skill in a new container")
+
+    for args in (("install", "--frozen"), ("install",), ("audit", "--ci")):
+        result = world.run(apm_binary_path, *args)
+        assert result.returncode == 0, f"{args}: {result.stdout}{result.stderr}"
+        assert world.lock_path.read_bytes() == locked, args
+        assert world.deployed_skills() == {"arktype", "regex"}, args
+
+
+def test_frozen_refuses_when_a_recorded_folder_is_gone_from_the_image(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Needs the discovery owner. A recorded folder missing at replay is named, nothing written."""
+    world = _World(tmp_path, _NESTED)
+    assert world.run(apm_binary_path, "install").returncode == 0
+    lock = load_yaml(world.lock_path)
+    lock["dependencies"][0]["skill_paths"]["regex"] = "ark/gone/skills/regex"
+    dump_yaml(lock, world.lock_path)
+    before = world.snapshot()
+
+    result = world.run(apm_binary_path, "install", "--frozen")
+
+    assert result.returncode != 0
+    assert "ark/gone/skills/regex" in result.stdout + result.stderr
+    assert world.snapshot() == before
+
+
+def test_update_names_each_skill_from_a_container_outside_the_legacy_lookup(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Needs the discovery owner. K4 / cell 9: install keeps the legacy set, update widens loudly."""
+    world = _World(tmp_path, ("skills/alpha", ".agents/skills/extra"))
+    assert world.run(apm_binary_path, "install").returncode == 0
+    lock_before = load_yaml(world.lock_path)
+    # A lock an earlier APM wrote for this repo: the legacy set, no field.
+    row = lock_before["dependencies"][0]
+    row.pop("skill_paths", None)
+    row["deployed_files"] = [f for f in row.get("deployed_files", []) if "/extra" not in f]
+    row["deployed_file_hashes"] = {
+        k: v for k, v in (row.get("deployed_file_hashes") or {}).items() if "/extra" not in k
+    }
+    dump_yaml(lock_before, world.lock_path)
+    shutil.rmtree(world.project / ".claude" / "skills" / "extra", ignore_errors=True)
+
+    plain = world.run(apm_binary_path, "install")
+    assert plain.returncode == 0, plain.stdout + plain.stderr
+    assert world.deployed_skills() == {"alpha"}, "plain install must not widen (K4)"
+    assert "skill_paths" not in world.row()
+
+    (world.repo.worktree / "README.md").write_text("v2\n", encoding="ascii")
+    world.repos.commit(world.repo, message="v2")
+    updated = world.run(apm_binary_path, "update", "--yes")
+
+    assert updated.returncode == 0, updated.stdout + updated.stderr
+    assert "new skill extra from .agents/skills/extra" in updated.stdout
+    assert world.deployed_skills() == {"alpha", "extra"}
+    assert world.row()["skill_paths"] == {"alpha": "skills/alpha", "extra": ".agents/skills/extra"}
+
+
+@pytest.mark.skipif(not PREVIOUS_APM, reason="set APM_PREVIOUS_BINARY_PATH to apm 0.40.1")
+def test_an_earlier_apm_refuses_to_certify_a_nested_lock(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Needs the discovery owner. E-style downgrade: 0.40.1 audit --ci names the field."""
+    world = _World(tmp_path, _NESTED)
+    assert world.run(apm_binary_path, "install").returncode == 0
+    locked = world.lock_path.read_bytes()
+
+    result = world.run(Path(PREVIOUS_APM), "audit", "--ci")
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    output = result.stdout + result.stderr
+    assert "dependencies[].skill_paths" in output
+    assert "apm self-update" in output
+    assert world.lock_path.read_bytes() == locked
