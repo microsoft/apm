@@ -12,6 +12,7 @@ Copilot, Claude Code, Cursor and others). APM adds a manifest (`apm.yml`) and a 
 | You use today | Run instead |
 |---|---|
 | `npx skills add owner/repo` | `apm install owner/repo` |
+| `npx skills add https://github.com/o/r/tree/main/skills/x` | `apm install https://github.com/o/r/tree/main/skills/x` |
 | Claude Code `/plugin marketplace add` and `/plugin install` | `apm marketplace add owner/repo`, then `apm install name@marketplace` |
 | `gh skill install owner/repo skill --pin v1.2.0` | `apm install owner/repo/skills/skill#v1.2.0` |
 | Skills copied into `.github/` or `.claude/` | `apm init --discover`, then `apm init --apply` |
@@ -29,6 +30,14 @@ layout without `apm.yml`, install with `apm install`:
 apm install vercel-labs/agent-skills#<tag-or-sha>
 apm install vercel-labs/agent-skills --skill deploy-to-vercel
 ```
+
+The URLs `npx skills add` accepts for one folder work the same way: a GitHub
+`.../tree/<ref>/<path>` page, a GitLab `.../-/tree/<ref>/<path>` page (any subgroup depth) and an
+Azure Repos `..._git/<repo>?path=/<path>&version=GB<branch>` page (`GT<tag>` and
+`GC<full SHA>` also work). APM installs that folder at that ref and writes it to `apm.yml` as
+`git:` + `path:` + `ref:`. When a branch name may contain `/`, APM lists the repository's
+branches and tags once to find where the ref ends. The `github:` and `gitlab:` prefixes are
+not supported; use `owner/repo` or the URL.
 
 `--skill` installs one skill from a collection; repeat it for more, or pass `--skill '*'` to
 return to all of them. APM writes the selection to `apm.yml`, so a bare `apm install` on

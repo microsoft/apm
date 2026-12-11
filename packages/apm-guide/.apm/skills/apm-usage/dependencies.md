@@ -43,6 +43,16 @@ dependencies:
     - ../sibling-repo/my-package
 ```
 
+`apm install` also takes the web URL of a folder: GitHub
+`https://github.com/o/r/tree/<ref>/<path>`, GitLab
+`https://gitlab.com/g/sub/r/-/tree/<ref>/<path>` and Azure Repos
+`https://dev.azure.com/org/proj/_git/repo?path=/<path>&version=GB<branch>`
+(`GT<tag>`, `GC<full SHA>`). It saves the result as `git:` + `path:` + `ref:`.
+A ref containing `/` is resolved with one listing of the remote's refs. In
+`apm.yml`, write the object form; a tree URL whose ref boundary is ambiguous
+is refused there. `github:`/`gitlab:` prefixes and `/blob/` file URLs are
+refused.
+
 Local paths written with backslashes (`.\pkg`, `..\pkg`, `~\pkg`) are
 normalised to `/` on read and behave exactly like `./pkg`, `../pkg` and
 `~/pkg`. Windows drive-letter and UNC paths are not normalised.

@@ -1,0 +1,17 @@
+{
+  "issue": 6010,
+  "fixed_in": "Unreleased",
+  "summary": "Source URLs pasted from a browser were misread without an error: a GitLab /-/tree/<ref>/<path> URL became repository g/r/-/tree/<ref>/<path>, an Azure Repos ?path=&version= query was dropped so the whole repository installed at its default branch, a GitHub /tree/<ref> URL kept tree/<ref> in the repository name, and github:owner/repo failed with an invalid-port error. They now install the named folder at the named ref or are refused with a clear error and no writes (#5990).",
+  "failure_modes": [
+    "reference"
+  ],
+  "properties": [
+    "source.ref_cache_coherent"
+  ],
+  "regression_tests": [
+    "tests/unit/models/test_dependency_reference_web_urls.py::test_web_url_parses_to_repo_ref_and_subpath",
+    "tests/unit/models/test_dependency_reference_web_urls.py::test_unreadable_web_source_is_refused_loudly",
+    "tests/lifecycle/scenarios/test_web_source_urls.py::test_web_url_installs_the_named_folder_at_the_named_ref",
+    "tests/lifecycle/scenarios/test_web_source_urls.py::test_unreadable_source_is_refused_with_zero_writes"
+  ]
+}
