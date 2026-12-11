@@ -291,3 +291,89 @@ def test_the_lock_records_the_path_the_proxy_answered_under(
 
     assert (tmp_path / "pkg" / "apm.yml").exists()
     assert replay.repo_url == ("MyOrg/My-Package" if host else "myorg/my-package")
+
+
+def test_a_file_read_after_a_lowercase_win_uses_the_lowercase_root(tmp_path: Path) -> None:
+    """A lowercase archive is matched with its own lowercase member root."""
+    proxy = _Proxy()
+    _install(proxy, tmp_path, "MyOrg/My-Package", "20.0.0")
+    proxy.requests.clear()
+    body = _file_delegate(proxy).download_file_from_artifactory(
+        *PROXY[:2], "MyOrg", "My-Package", "extra.md", "20.0.0", fold_case=True
+    )
+    (tmp_path / "extra.md").write_bytes(body)
+
+    assert (tmp_path / "extra.md").read_text(encoding="utf-8").startswith("Only the lowercase")
+    assert all("!/my-package-20.0.0/" in path for path in proxy.paths), proxy.paths
+
+
+def test_a_literal_hit_on_a_folding_host_keeps_the_declared_spelling(tmp_path: Path) -> None:
+    """Only a lowercase answer is recorded; a literal one leaves the lock as declared."""
+    from apm_cli.deps.lockfile import LockedDependency
+
+    proxy = _Proxy(literal=_zip("My-Package-21.0.0"))
+    dep = DependencyReference(repo_url="MyOrg/My-Package", reference="21.0.0", host="github.com")
+    host = MagicMock()
+    host._resilient_get.side_effect = proxy.get
+    host.registry_config = SimpleNamespace(headers_for=lambda _s, _h: dict(HEADERS))
+    ArtifactoryOrchestrator(DownloadDelegate(host)).download_package(
+        dep, tmp_path / "pkg", proxy_info=PROXY
+    )
+    locked = LockedDependency.from_dependency_ref(
+        dep, resolved_commit=None, depth=1, resolved_by=None
+    )
+
+    assert (tmp_path / "pkg" / "apm.yml").exists()
+    assert locked.to_dependency_ref().repo_url == "MyOrg/My-Package"
+
+
+class _UnusableLowercase(_Proxy):
+    """Serves a corrupt or unsafe archive under the lowercase path."""
+
+    def __init__(self, body: bytes) -> None:
+        super().__init__()
+        self._body = body
+
+    def get(self, url: str, *, headers: dict, **kwargs) -> MagicMock:
+        resp = super().get(url, headers=headers, **kwargs)
+        if PUBLISHED in url and "!/" not in url and resp.status_code == 200:
+            resp.content = self._body
+            resp.iter_content.return_value = iter([self._body])
+            resp.headers = {"Content-Length": str(len(self._body))}
+        return resp
+
+
+def _unsafe_zip(ref: str) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(f"my-package-{ref}/apm.yml", "name: x\n")
+        zf.writestr(f"my-package-{ref}/../../evil.txt", "x")
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    "body,ref,read_file",
+    [
+        (b"not a zip", "22.0.0", False),
+        (b"not a zip", "23.0.0", True),
+        (None, "24.0.0", False),
+    ],
+    ids=["corrupt-archive", "corrupt-file-read", "unsafe-archive"],
+)
+def test_an_unusable_lowercase_archive_is_never_the_recorded_winner(
+    tmp_path: Path, body: bytes | None, ref: str, read_file: bool
+) -> None:
+    from apm_cli.utils.github_host import answered_lowercase, build_artifactory_archive_url
+
+    proxy = _UnusableLowercase(body if body is not None else _unsafe_zip(ref))
+    with pytest.raises(RuntimeError):
+        if read_file:
+            _file_delegate(proxy).download_file_from_artifactory(
+                *PROXY[:2], "MyOrg", "My-Package", "apm.yml", ref, fold_case=True
+            )
+        else:
+            _install(proxy, tmp_path, "MyOrg/My-Package", ref)
+
+    assert not (tmp_path / "pkg" / "apm.yml").exists()
+    urls = build_artifactory_archive_url(*PROXY[:2], "MyOrg", "My-Package", ref, fold_case=True)
+    assert not answered_lowercase(urls)
