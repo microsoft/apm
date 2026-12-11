@@ -322,6 +322,47 @@ def check_recorded_skill_paths(recorded: object) -> dict[str, str]:
     return checked
 
 
+def legacy_subpaths(root: Path) -> dict[str, str]:
+    """``{deployed name: subpath}`` the pre-#5990 lookup deploys.
+
+    A root ``SKILL.md`` is the one skill; otherwise every
+    ``skills/<name>/SKILL.md``, whatever its frontmatter. A lockfile records
+    discovered subpaths only when they differ from this map.
+    """
+    from apm_cli.integration.skill_bundle_routes import promoted_skill_name
+
+    base = Path(root)
+    if (base / SKILL_MD).is_file():
+        return {promoted_skill_name(base.name): "."}
+    skills = base / "skills"
+    if not skills.is_dir():
+        return {}
+    return {
+        promoted_skill_name(child.name): f"skills/{child.name}"
+        for child in sorted(skills.iterdir())
+        if child.is_dir() and (child / SKILL_MD).is_file()
+    }
+
+
+def walks_package(root: Path) -> bool:
+    """Whether this walk, not APM's own layout, decides a skill bundle's skills.
+
+    A package with an ``apm.yml`` keeps APM's layout (``skills/<name>/`` and
+    ``.apm/skills/``), so committed copies under ``.github/skills/`` or
+    ``.agents/skills/`` never become package content; a root ``SKILL.md`` is
+    one native skill.
+    """
+    from apm_cli.core.scope import manifest_file
+
+    return not manifest_file(root).exists() and not (root / SKILL_MD).exists()
+
+
+def finds_skills(root: Path) -> bool:
+    """Whether the walk finds at least one skill or a same-name conflict to report."""
+    found = discover_skills(root)
+    return bool(found.skills or found.conflicts)
+
+
 def _is_legacy_child(subpath: str) -> bool:
     parts = PurePosixPath(subpath).parts
     return len(parts) == 2 and parts[0] == "skills"
@@ -506,22 +547,22 @@ class _Walk:
         self.conflicts.append((first, skill))
 
     def _frontmatter(self, skill_md: Path, subpath: str, *, lenient: bool) -> dict | None:
-        from apm_cli.utils.yaml_io import loads_frontmatter, read_frontmatter_block
+        """Parse one SKILL.md's frontmatter; *lenient* relaxes only the required keys.
+
+        Parse safety is the same on every tier: at most ``max_frontmatter_bytes``
+        are read, through the bounded loader, and an unreadable, oversized or
+        malformed block skips the skill with a warning.
+        """
+        from apm_cli.utils.yaml_io import loads_frontmatter
 
         try:
-            if skill_md.lstat().st_size > self.limits.max_frontmatter_bytes and lenient:
-                return {}
-            block = read_frontmatter_block(skill_md)
-            if (
-                len(block.encode("utf-8", errors="surrogateescape"))
-                > self.limits.max_frontmatter_bytes
-            ):
-                raise ValueError("frontmatter is larger than the limit")
+            block = read_frontmatter_prefix(skill_md, self.limits.max_frontmatter_bytes)
             metadata = loads_frontmatter(block).metadata if block else {}
         except Exception as exc:  # any unreadable or malformed SKILL.md is skipped by name
-            if lenient:
-                return {}
             self.warnings.append(f"Skipped {subpath}/SKILL.md: {exc}")
+            return None
+        if not isinstance(metadata, dict):
+            self.warnings.append(f"Skipped {subpath}/SKILL.md: frontmatter is not a mapping.")
             return None
         if lenient:
             return metadata
@@ -613,6 +654,44 @@ class _Walk:
         if single is not None:
             plugin(".", single)
         return result
+
+
+def read_frontmatter_prefix(path: Path, limit: int) -> str:
+    """Return *path*'s frontmatter block, reading at most *limit* bytes.
+
+    The file must be a regular file reached without following a final link.
+    A file without frontmatter yields ``""``. A block still open after
+    *limit* bytes, or open at the end of the file, raises ``ValueError``.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    descriptor = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise ValueError("SKILL.md is not a regular file")
+        chunks: list[bytes] = []
+        remaining = limit + 1
+        while remaining > 0:
+            chunk = os.read(descriptor, min(remaining, 65536))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+    finally:
+        os.close(descriptor)
+    data = b"".join(chunks)
+    truncated = len(data) > limit
+    text = data[:limit].decode("utf-8", errors="replace").removeprefix("\ufeff")
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].rstrip() != "---":
+        return ""
+    consumed = len(lines[0])
+    for line in lines[1:]:
+        consumed += len(line)
+        if line.rstrip() == "---":
+            return text[:consumed]
+    if truncated:
+        raise ValueError(f"frontmatter is larger than {limit} bytes")
+    raise ValueError("frontmatter is not closed")
 
 
 def _join(base: str, relative: str) -> str:

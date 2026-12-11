@@ -291,3 +291,52 @@ def test_module_reads_no_network() -> None:
     source = Path(skill_discovery.__file__).read_text(encoding="utf-8")
     for module in ("urllib", "requests", "http.client", "socket", "subprocess"):
         assert f"import {module}" not in source
+
+
+# --- AUD rulings on #6005 (1a, 1b, 1c, 2) ------------------------------------
+
+
+def test_oversized_open_frontmatter_is_skipped_with_a_bounded_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / ".claude/skills/huge"
+    folder.mkdir(parents=True)
+    with (folder / "SKILL.md").open("wb") as handle:
+        handle.write(b"---\nname: huge\ndescription: d\n")
+        handle.truncate(50 * 1024 * 1024)
+    _skill(tmp_path, ".claude/skills/fine")
+    read_bytes: list[int] = []
+    real_read = os.read
+
+    def counting_read(descriptor: int, size: int) -> bytes:
+        data = real_read(descriptor, size)
+        read_bytes.append(len(data))
+        return data
+
+    monkeypatch.setattr(os, "read", counting_read)
+    found = discover_skills(tmp_path)
+    assert found.subpaths() == {"fine": ".claude/skills/fine"}
+    assert any("huge/SKILL.md" in w and "larger than" in w for w in found.warnings)
+    assert max(read_bytes) <= DiscoveryLimits().max_frontmatter_bytes + 1
+
+
+@pytest.mark.parametrize("relative", ["skills/legacy", ".claude/skills/modern"])
+def test_parse_safety_is_the_same_on_every_tier(tmp_path: Path, relative: str) -> None:
+    folder = tmp_path / relative
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text("---\nname: [unclosed\n---\n", encoding="utf-8")
+    found = discover_skills(tmp_path)
+    assert found.skills == ()
+    assert any(relative in warning for warning in found.warnings)
+
+
+def test_legacy_subpaths_is_the_pre_5990_lookup(tmp_path: Path) -> None:
+    _skill(tmp_path, "skills/alpha")
+    (tmp_path / "skills/beta").mkdir()
+    (tmp_path / "skills/beta/SKILL.md").write_text("---\nname: [bad\n---\n", "utf-8")
+    _skill(tmp_path, ".claude/skills/gamma")
+    assert skill_discovery.legacy_subpaths(tmp_path) == {
+        "alpha": "skills/alpha",
+        "beta": "skills/beta",
+    }
+    assert discover_skills(tmp_path).subpaths() != skill_discovery.legacy_subpaths(tmp_path)

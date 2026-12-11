@@ -793,6 +793,14 @@ class SkillIntegrator(BaseIntegrator):
             resolved, _ = normalized_plugin_skill_sources(package_path)
             return resolved
 
+        if package_type is PackageType.SKILL_BUNDLE:
+            from apm_cli.integration.skill_discovery import discover_skills, walks_package
+
+            if walks_package(package_path):
+                return {
+                    skill.folder_name: package_path / skill.subpath
+                    for skill in discover_skills(package_path).skills
+                }
         source = SkillIntegrator._skill_source_dir(package_path)
         return {name: source / name for name in SkillIntegrator._skill_names_in_directory(source)}
 
@@ -816,6 +824,8 @@ class SkillIntegrator(BaseIntegrator):
         for source_path in source_paths.values():
             if source_path.is_relative_to(skills_root):
                 available.add(source_path.relative_to(skills_root).as_posix())
+            elif source_path.is_relative_to(package_path):
+                available.add(source_path.relative_to(package_path).as_posix())
         return frozenset(available)
 
     @staticmethod
