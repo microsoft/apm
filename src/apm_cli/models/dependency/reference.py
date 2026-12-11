@@ -707,7 +707,7 @@ class DependencyReference(ProviderCoordinateMixin):
         """Raise the canonical recovery error for an embedded primitive path."""
         raise ValueError(
             "A subpath cannot be embedded in a git URL. "
-            f"Got: `{raw}`. "
+            f"Got: `{_support.source_preview(raw)}`. "
             "Use the `path:` key instead: "
             "`git: <repo-url>` + `path: <primitive>/<name>` "
             "(or the shorthand `org/repo/<primitive>/<name>`). "
@@ -1822,7 +1822,8 @@ class DependencyReference(ProviderCoordinateMixin):
         if source.subpath:
             if dep.is_virtual:
                 raise ValueError(
-                    f"The path is given twice in '{source.raw}' (in the URL path and in "
+                    f"The path is given twice in '{_support.source_preview(source.raw)}' "
+                    "(in the URL path and in "
                     "'path='). Give it once."
                 )
             validate_path_segments(source.subpath, context="path")

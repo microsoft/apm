@@ -1,13 +1,15 @@
 """Leaf helpers shared by install package-reference resolution."""
 
 from ..deps.lockfile import LockFile
+from ..utils.credential_rendering import redact_url_userinfo
 
 
 def _reject(invalid_outcomes, logger, package, reason) -> None:
     """Record *package* as invalid for *reason* and report it."""
     invalid_outcomes.append((package, reason))
     if logger:
-        logger.validation_fail(package, reason)
+        # A pasted URL may carry ``user:token@``; never echo it.
+        logger.validation_fail(redact_url_userinfo(package), reason)
 
 
 def _scoped_lockfile(scope):

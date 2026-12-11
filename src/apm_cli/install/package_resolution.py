@@ -18,6 +18,7 @@ from apm_cli.install.gitlab_resolver import _GITLAB_DIRECT_SHORTHAND_UNRESOLVED
 from apm_cli.models.dependency.reference_support import (
     WebSourceUrl,
     parse_web_source_url,
+    source_preview,
     split_tree_tail,
 )
 from apm_cli.models.dependency.subsets import (
@@ -151,9 +152,11 @@ def resolve_tree_url_split(
 ) -> WebSourceUrl:
     """Split ``tree/<ref>/<path>`` at the longest ref one remote listing advertises.
 
-    The listing goes to the URL's own host with that host's credentials. A
-    policy-denied source is never contacted: the first-segment split is
-    returned and the install policy gate refuses it by identity.
+    The listing goes to the URL's own host with that host's credentials, through
+    the run's listing memo, so resolving the chosen ref later in the same run
+    lists nothing again. A policy-denied source is never contacted: the
+    first-segment split is returned and the install policy gate refuses it by
+    identity. A failed listing is reported; the split is never guessed.
     """
     from apm_cli.policy.install_preflight import identity_policy_refuses
 
@@ -164,13 +167,14 @@ def resolve_tree_url_split(
     if list_remote_refs is None:
         from apm_cli.deps.github_downloader import GitHubPackageDownloader
 
-        list_remote_refs = GitHubPackageDownloader(auth_resolver=auth_resolver).list_remote_refs
+        downloader = GitHubPackageDownloader(auth_resolver=auth_resolver)
+        list_remote_refs = downloader.memoized_remote_refs
     try:
         remote_refs = list_remote_refs(repo_ref)
     except Exception as exc:
         raise ValueError(
-            f"Could not list the branches and tags of {source.repo_url} to read where "
-            f"the ref ends in '{source.raw}': {exc}"
+            f"Could not list the branches and tags of the repository to read where the "
+            f"ref ends in '{source_preview(source.raw)}': {exc}"
         ) from exc
     return split_tree_tail(source, {ref.name for ref in remote_refs})
 

@@ -100,6 +100,7 @@ def test_tree_url_with_unresolved_ref_boundary_is_refused_by_parse(url: str) -> 
         ("https://dev.azure.com/o/p/_git/r?path=/a&path=/b", "more than once"),
         ("https://dev.azure.com/o/p/_git/r/skills/x?path=/skills/y", "path is given twice"),
         ("https://dev.azure.com/o/p/_git/r?path=/../etc", "traversal"),
+        ("https://github.com/o/r/tree/main/%2E%2E/etc", "traversal"),
         ("https://dev.azure.com/o/p/_git/r?version=GBmain#v2", "ref is given twice"),
         ("github:owner/repo", "'github:' source prefix is not supported. Use 'owner/repo'"),
         ("gitlab:group/repo", "'gitlab:' source prefix is not supported. Use 'gitlab.com/"),
@@ -108,6 +109,17 @@ def test_tree_url_with_unresolved_ref_boundary_is_refused_by_parse(url: str) -> 
 def test_unreadable_web_source_is_refused_loudly(url: str, match: str) -> None:
     with pytest.raises(ValueError, match=match):
         DependencyReference.parse(url)
+
+
+def test_url_credentials_never_reach_an_error_message() -> None:
+    for url in (
+        "https://u:SECRET@github.com/o/r/tree/main/skills/x",
+        "https://u:SECRET@github.com/o/r/blob/main/SKILL.md",
+        "https://u:SECRET@ghe.example.com/o/r/tree/main/skills/x",
+    ):
+        with pytest.raises(ValueError) as caught:
+            DependencyReference.parse(url)
+        assert "SECRET" not in str(caught.value)
 
 
 def test_split_takes_the_longest_advertised_ref() -> None:

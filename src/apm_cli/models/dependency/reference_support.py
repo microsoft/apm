@@ -274,9 +274,19 @@ class WebSourceUrl:
         return WebSourceUrl(self.raw, self.repo_url, ref, subpath)
 
 
-def _preview(raw: str) -> str:
-    text = "".join(ch if 32 <= ord(ch) <= 126 else "?" for ch in raw)
+def source_preview(raw: str) -> str:
+    """Printable, bounded echo of a source string with URL credentials removed.
+
+    A pasted URL may carry ``user:token@``; no error message may repeat it.
+    """
+    from ...utils.credential_rendering import redact_url_userinfo
+
+    text = redact_url_userinfo(raw.strip())
+    text = "".join(ch if 32 <= ord(ch) <= 126 else "?" for ch in text)
     return text if len(text) <= 160 else f"{text[:157]}..."
+
+
+_preview = source_preview
 
 
 def _refuse(raw: str, reason: str) -> ValueError:
@@ -309,6 +319,8 @@ def _tree_source(raw: str, repo_url: str, tail_raw: list[str], fragment: str) ->
     if fragment:
         raise _refuse(raw, "the ref is given twice (in the tree path and after '#').")
     tail = [_decode_segment(raw, segment) for segment in tail_raw]
+    # Refuse a traversal before any ref listing is spent on the URL.
+    validate_path_segments("/".join(tail), context="path")
     if len(tail) == 1:
         return WebSourceUrl(raw, repo_url, ref=tail[0])
     # A percent-encoded '/' (%2F) in the ref segment marks the ref boundary.

@@ -1,0 +1,289 @@
+"""Forge web URLs install the named folder at the named ref (npx skills parity S1, #5990).
+
+PROMISE: P-LAW-source.ref_cache_coherent -- materialized content, resolved
+references and cache identity describe the same source revision (source:
+tests/fixtures/lifecycle_bug_ledger/property_catalog/source.ref_cache_coherent.json).
+``npx skills add`` accepts the URL a browser shows for a skill folder; ``apm
+install <url>`` must install that folder at that ref, never the whole
+repository at its default branch, and refuse loudly what it cannot read
+(parity oracle SRC-1..7, MIS-1..3).
+
+CELL: OP=install SRC=git(github.com | gitlab.com subgroup | dev.azure.com
+shapes, via a CLI web URL) PRIM=skill SCOPE=project LOCK=absent. One local bare
+repository is served under each host's URL through git ``insteadOf``; every
+HTTP request goes to a dead proxy, so the only egress is git to that bare
+repository. It holds ``skills/alpha`` and ``skills/beta`` on ``main``, a branch
+``release/2`` whose ``alpha`` differs, and a tag ``release`` on ``main`` (so
+``tree/release/2/...`` has two candidate ref splits).
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tests.lifecycle import driver
+from tests.lifecycle.scenarios._kit import assert_changes, changed_paths
+from tests.utils.artifact_snapshot import ArtifactSnapshotSet
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.lifecycle_smoke,
+    pytest.mark.promise("P-INV-I2", "P-INV-I7", "P-LAW-source.ref_cache_coherent"),
+]
+
+GITHUB = "https://github.com/acme/skills-repo"
+GITLAB = "https://gitlab.com/acme/sub/skills-repo"
+ADO = "https://dev.azure.com/acme/proj/_git/skills-repo"
+ALPHA = ".agents/skills/alpha/SKILL.md"
+BETA = ".agents/skills/beta/SKILL.md"
+INSTALL_WRITES = (
+    "project:apm.yml",
+    "project:apm.lock.yaml",
+    "project:.gitignore",
+    "project:.apm-local*",
+    "project:apm_modules*",
+    "project:.github*",
+    "project:.agents*",
+)
+
+
+def _git(*args: str, cwd: Path | None = None) -> str:
+    result = subprocess.run(
+        ["git", "-c", "user.name=APM Test", "-c", "user.email=apm@example.com", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip()
+
+
+def _skill(name: str, label: str) -> str:
+    return f"---\nname: {name}\ndescription: {name} skill\n---\n\n{name} {label}\n"
+
+
+@dataclass
+class _World:
+    root: Path
+    project: Path
+    env: dict[str, str]
+    main_sha: str
+    git_log: Path
+
+    def run(self, argv: str):
+        return driver.run(self, argv)
+
+    def listings(self) -> int:
+        """``git ls-remote`` calls since the last read (the log is then cleared)."""
+        lines = (
+            self.git_log.read_text(encoding="ascii").splitlines() if self.git_log.exists() else []
+        )
+        self.git_log.write_text("", encoding="ascii")
+        return sum(1 for line in lines if " ls-remote " in f" {line} ")
+
+    def snapshot(self) -> ArtifactSnapshotSet:
+        return ArtifactSnapshotSet.capture({"project": self.project})
+
+    def deployed(self, relative: str) -> str | None:
+        path = self.project / relative
+        return path.read_text(encoding="ascii") if path.is_file() else None
+
+
+def _world(tmp_path: Path) -> _World:
+    work = tmp_path / "skills-src"
+    for name in ("alpha", "beta"):
+        (work / "skills" / name).mkdir(parents=True)
+        (work / "skills" / name / "SKILL.md").write_text(_skill(name, "main"), encoding="ascii")
+    _git("init", "-q", "-b", "main", str(work))
+    _git("add", "-A", cwd=work)
+    _git("commit", "-qm", "main", cwd=work)
+    main_sha = _git("rev-parse", "HEAD", cwd=work)
+    _git("tag", "release", cwd=work)
+    _git("tag", "v1.0", cwd=work)
+    _git("checkout", "-q", "-b", "release/2", cwd=work)
+    (work / "skills" / "alpha" / "SKILL.md").write_text(
+        _skill("alpha", "release"), encoding="ascii"
+    )
+    _git("commit", "-qam", "release", cwd=work)
+    _git("checkout", "-q", "main", cwd=work)
+    origin = tmp_path / "skills-repo.git"
+    _git("clone", "-q", "--bare", str(work), str(origin))
+
+    config = [
+        (f"url.{origin.as_uri()}.insteadOf", value)
+        for remote in (GITHUB, GITLAB, ADO)
+        for value in (f"{remote}.git", remote)
+    ]
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text("", encoding="ascii")
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("GIT_", "APM_", "GITHUB_", "GH_", "GITLAB_", "ADO_"))
+        and key.upper() not in {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}
+    }
+    env.update(
+        {
+            "HOME": str(home),
+            "APM_HOME": str(home / ".apm"),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": str(home / ".gitconfig"),
+            "GIT_TERMINAL_PROMPT": "0",
+            "HTTPS_PROXY": "http://127.0.0.1:9",
+            "HTTP_PROXY": "http://127.0.0.1:9",
+            "GIT_CONFIG_COUNT": str(len(config)),
+        }
+    )
+    for index, (key, value) in enumerate(config):
+        env[f"GIT_CONFIG_KEY_{index}"] = key
+        env[f"GIT_CONFIG_VALUE_{index}"] = value
+
+    # Count git invocations: a wrapper on PATH logs argv, then runs real git.
+    real_git = shutil.which("git")
+    assert real_git
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    git_log = tmp_path / "git.log"
+    (shim / "git").write_text(
+        f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{git_log}"\nexec "{real_git}" "$@"\n',
+        encoding="ascii",
+    )
+    (shim / "git").chmod(0o755)
+    env["PATH"] = f"{shim}{os.pathsep}{env.get('PATH', '')}"
+
+    project = tmp_path / "project"
+    project.mkdir()
+    manifest = {"name": "consumer", "version": "1.0.0", "targets": ["copilot"]}
+    (project / "apm.yml").write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+    return _World(tmp_path, project, env, main_sha, git_log)
+
+
+def _install(world: _World, source: str):
+    before = world.snapshot()
+    result = world.run(f"apm install {source}")
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert output.isascii(), output
+    assert_changes(changed_paths(before, world.snapshot()), INSTALL_WRITES, label=source)
+    # I2: the converged install writes nothing.
+    settled = world.snapshot()
+    again = world.run("apm install")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert changed_paths(settled, world.snapshot()) == frozenset()
+    return result
+
+
+@pytest.mark.parametrize(
+    ("cell", "source", "alpha"),
+    [
+        ("SRC-2", f"{GITHUB}/tree/main/skills/alpha", "main"),
+        ("SRC-3/MIS-1", f"{GITLAB}/-/tree/main/skills/alpha", "main"),
+        ("SRC-4/MIS-2", f"'{ADO}?path=/skills/alpha&version=GBrelease/2'", "release"),
+        ("SRC-7-branch-with-slash", f"{GITHUB}/tree/release/2/skills/alpha", "release"),
+        ("SRC-7-tag", f"{GITHUB}/tree/v1.0/skills/alpha", "main"),
+        ("SRC-7-sha", f"{GITHUB}/tree/{{sha}}/skills/alpha", "main"),
+        ("SRC-6", "acme/skills-repo/skills/alpha#release/2", "release"),
+    ],
+)
+def test_web_url_installs_the_named_folder_at_the_named_ref(
+    tmp_path: Path, cell: str, source: str, alpha: str
+) -> None:
+    world = _world(tmp_path)
+    _install(world, source.replace("{sha}", world.main_sha))
+
+    assert world.deployed(ALPHA) == _skill("alpha", alpha), cell
+    # M-TREE: the folder in the URL is the install root, not the repository.
+    assert world.deployed(BETA) is None, cell
+
+
+def test_shorthand_installs_the_whole_repository(tmp_path: Path) -> None:
+    world = _world(tmp_path)
+    _install(world, "acme/skills-repo")
+    assert (world.deployed(ALPHA), world.deployed(BETA)) == (
+        _skill("alpha", "main"),
+        _skill("beta", "main"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("cell", "source", "message"),
+    [
+        ("SRC-5/MIS-3", "github:acme/skills-repo", "'github:' source prefix is not supported"),
+        ("MIS-unknown-ref", f"{GITHUB}/tree/nope/skills/alpha", "No branch or tag on the remote"),
+        ("MIS-ado-version", f"'{ADO}?path=/skills/alpha&version=main'", "GB<branch>, GT<tag>"),
+        ("MIS-blob", f"{GITHUB}/blob/main/skills/alpha/SKILL.md", "points at one file"),
+    ],
+)
+def test_unreadable_source_is_refused_with_zero_writes(
+    tmp_path: Path, cell: str, source: str, message: str
+) -> None:
+    world = _world(tmp_path)
+    before = world.snapshot()
+    result = world.run(f"apm install {source}")
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, (cell, output)
+    assert message in " ".join(output.split()), (cell, output)
+    assert output.isascii(), output
+    assert changed_paths(before, world.snapshot()) == frozenset(), cell
+
+
+def test_split_listing_is_shared_with_ref_resolution_and_absent_on_replay(tmp_path: Path) -> None:
+    """AUD T1/T2: one listing per repository per run; none on a locked replay."""
+    tree = _world(tmp_path / "tree")
+    tree.listings()
+    _install(tree, f"{GITHUB}/tree/release/2/skills/alpha")
+    tree_fresh = tree.listings()
+
+    shorthand = _world(tmp_path / "shorthand")
+    shorthand.listings()
+    _install(shorthand, "acme/skills-repo/skills/alpha#release/2")
+    shorthand_fresh = shorthand.listings()
+
+    # The split listing is the one the ref resolution reads: no extra call.
+    assert tree_fresh == shorthand_fresh, (tree_fresh, shorthand_fresh)
+    entry = yaml.safe_load((tree.project / "apm.yml").read_text(encoding="utf-8"))
+    assert entry["dependencies"]["apm"] == [
+        {"git": GITHUB, "path": "skills/alpha", "ref": "release/2"}
+    ]
+
+    for world in (tree, shorthand):
+        for argv in ("apm install --frozen", "apm audit --ci", "apm install"):
+            result = world.run(argv)
+            assert result.returncode == 0, (argv, result.stdout + result.stderr)
+    assert tree.listings() == shorthand.listings()
+    assert tree.deployed(ALPHA) == _skill("alpha", "release")
+
+
+def test_listing_failure_is_reported_and_never_guessed(tmp_path: Path) -> None:
+    """AUD T4: an unreachable repository fails with the listing error, zero writes."""
+    world = _world(tmp_path)
+    before = world.snapshot()
+    result = world.run("apm install https://github.com/acme/unrouted/tree/main/skills/alpha")
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode != 0, output
+    assert "Could not list the branches and tags of the repository" in output, output
+    assert changed_paths(before, world.snapshot()) == frozenset()
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "https://u:SECRET-TOKEN@github.com/acme/unrouted/tree/main/skills/alpha",
+        "https://u:SECRET-TOKEN@github.com/acme/skills-repo/blob/main/skills/alpha/SKILL.md",
+        "https://u:SECRET-TOKEN@gitlab.com/acme/sub/skills-repo/-/blob/main/x",
+    ],
+)
+def test_url_credentials_are_never_echoed(tmp_path: Path, source: str) -> None:
+    world = _world(tmp_path)
+    result = world.run(f"apm install {source}")
+    assert result.returncode != 0
+    assert "SECRET-TOKEN" not in result.stdout, result.stdout
+    assert "SECRET-TOKEN" not in result.stderr, result.stderr
