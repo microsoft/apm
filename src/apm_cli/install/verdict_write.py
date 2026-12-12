@@ -232,7 +232,14 @@ def _write(
             if stamps != 1 or vr._CLOCK_RE.search(stdout_text) or vr._CLOCK_RE.search(stderr_text):
                 vr._trace("no record (clock-dependent output)")
                 return  # O1: only the elapsed seconds may depend on the clock
-        if verdict_policy._discovery_unproven(root, vr._policy_identity(root)):
+        from apm_cli.policy._remote import GitRemoteUnreadableError
+
+        try:
+            identity = vr._policy_identity(root)
+        except GitRemoteUnreadableError:
+            vr._trace("no record (the git remote could not be read)")
+            return
+        if verdict_policy._discovery_unproven(root, identity):
             vr._trace("no record (discovery would fetch a policy candidate)")
             return
         from apm_cli.install import verdict_inputs

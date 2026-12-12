@@ -12,6 +12,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import shlex
+import shutil
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -20,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
+from tests.utils.artifact_snapshot import ArtifactSnapshot, assert_unchanged
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_github_https_fixture import openssl_executable
 from tests.utils.local_gitlab_policy_https_fixture import (
@@ -49,6 +53,11 @@ _FOUND_FETCH_BLOCK = _FOUND + "fetch_failure: block\n"
 
 def _pin(text: str) -> str:
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+# git's own switch: treat every repository as owned by another user.
+_DUBIOUS_OWNER = {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}
+_REMEDY_RE = re.compile(r"'(git config --global --add safe\.directory [^']+)'")
 
 
 @dataclass(frozen=True)
@@ -92,6 +101,12 @@ _OUTCOMES: dict[str, _Outcome] = {
     ),
     "disabled": _Outcome(
         {}, blocks=False, fetch_failure_default="block", env={"APM_POLICY_DISABLE": "1"}
+    ),
+    # git refuses the repository (dubious ownership): the org policy exists but
+    # discovery cannot read the remote. Never reported as no_git_remote.
+    "remote_unreadable": _Outcome({_COMPANY: _FOUND}, blocks=False, env=_DUBIOUS_OWNER),
+    "remote_unreadable-block": _Outcome(
+        {_COMPANY: _FOUND}, blocks=True, fetch_failure_default="block", env=_DUBIOUS_OWNER
     ),
 }
 
@@ -286,3 +301,78 @@ def test_wrongly_typed_policy_field_routes_as_malformed(
     assert json.loads(status.stdout)["outcome"] == "malformed", status.stdout
     assert _blocked(install) is spec.blocks, install.stdout + install.stderr
     assert _blocked(audit) is spec.blocks, audit.stdout + audit.stderr
+
+
+def test_an_unreadable_remote_warns_with_the_git_error_and_its_remedy_restores_policy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Default knob: discovery reports the git error, not "no remote"; the remedy works."""
+    spec = _Outcome({_COMPANY: _FOUND}, blocks=False, env=_DUBIOUS_OWNER)
+    project = _Project(tmp_path, apm_binary_path, "unreadable-warn", spec)
+    with local_gitlab_policy_fixture(tmp_path / "certs") as fixture:
+        fixture.publish(spec.projects)
+        install = project.run(fixture, "install", "--target", "copilot", scenario="install")
+        audit = project.run(fixture, "audit", "--ci", "--no-drift", scenario="audit")
+        explicit = project.run(
+            fixture, "audit", "--ci", "--no-drift", "--policy", "org", scenario="explicit"
+        )
+        remedy = _REMEDY_RE.search(install.stdout + install.stderr)
+        assert remedy is not None, install.stdout + install.stderr
+        env = fixture.child_environment(project.isolated.subprocess_env())
+        env.update(project.extra_env)
+        fixed = subprocess.run(
+            shlex.split(remedy.group(1)), env=env, capture_output=True, text=True, check=False
+        )
+        status = project.run(fixture, "policy", "status", "--json", scenario="status")
+        after = project.run(fixture, "audit", "--ci", "--no-drift", scenario="audit-after")
+
+    install_output = install.stdout + install.stderr
+    assert install.returncode == 0, install_output
+    assert "Could not read the project's git remote" in install_output
+    assert "detected dubious ownership" in install_output
+    audit_output = audit.stdout + audit.stderr
+    assert audit.returncode == 0, audit_output
+    assert "Could not read the project's git remote" in audit_output
+    assert "Could not determine org from git remote" not in audit_output
+    # --policy org honours fetch_failure_default for a resolution failure, as
+    # for cache_miss_fetch_fail: it warns visibly here and blocks under block.
+    assert explicit.returncode == 0, explicit.stdout + explicit.stderr
+    assert "Could not read the project's git remote" in explicit.stdout + explicit.stderr
+    assert fixed.returncode == 0, fixed.stderr
+    assert json.loads(status.stdout)["outcome"] == "found", status.stdout
+    assert after.returncode == 0, after.stdout + after.stderr
+    assert "git remote" not in after.stdout + after.stderr
+
+
+def test_a_git_timeout_during_discovery_refuses_under_fetch_failure_default_block(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A git that never answers is a discovery error: install and audit refuse, writing nothing."""
+    spec = _Outcome({_COMPANY: _FOUND}, blocks=True, fetch_failure_default="block")
+    project = _Project(tmp_path, apm_binary_path, "unreadable-timeout", spec)
+    shim = tmp_path / "slow-git"
+    shim.mkdir()
+    real_git = shutil.which("git")
+    (shim / "git").write_text(
+        '#!/bin/sh\nfor a in "$@"; do [ "$a" = remote ] && sleep 30; done\n'
+        f'exec "{real_git}" "$@"\n',
+        encoding="utf-8",
+    )
+    (shim / "git").chmod(0o755)
+    with local_gitlab_policy_fixture(tmp_path / "certs") as fixture:
+        fixture.publish(spec.projects)
+        project.ensure_lockfile(fixture)
+        project.extra_env["PATH"] = os.pathsep.join(
+            (str(shim), project.isolated.subprocess_env().get("PATH", ""))
+        )
+        before = ArtifactSnapshot.capture(project.project)
+        install = project.run(fixture, "install", "--target", "copilot", scenario="install")
+        audit = project.run(fixture, "audit", "--ci", "--no-drift", scenario="audit")
+        after = ArtifactSnapshot.capture(project.project)
+
+    for result in (install, audit):
+        output = result.stdout + result.stderr
+        assert result.returncode == 1, output
+        assert "Could not read the project's git remote" in output, output
+        assert "'git remote get-url origin' did not finish within 15s" in output, output
+    assert_unchanged(before, after)

@@ -43,6 +43,7 @@ from ._github_family import _is_github_host
 from ._policy_http import policy_get
 from ._remote import (  # noqa: F401  -- re-exported for callers/tests
     AmbiguousGitRemoteError,
+    GitRemoteUnreadableError,
     _extract_org_from_git_remote,
     _extract_org_host_port_from_git_remote,
     _git_remote_origin_url,
@@ -877,6 +878,11 @@ def _auto_discover(
         from .outcome_routing import AMBIGUOUS_GIT_REMOTE_OUTCOME
 
         return PolicyFetchResult(error=str(exc), outcome=AMBIGUOUS_GIT_REMOTE_OUTCOME)
+    except GitRemoteUnreadableError as exc:
+        # Git could not say whether there is a remote: never "no remote".
+        from .outcome_routing import REMOTE_UNREADABLE_OUTCOME
+
+        return PolicyFetchResult(error=str(exc), outcome=REMOTE_UNREADABLE_OUTCOME)
     identity = _extract_org_host_port_from_git_remote(project_root, remote_url=remote_url)
     if identity is None:
         return PolicyFetchResult(
