@@ -65,13 +65,13 @@ installs only when you name it with `--skill`.
 | Case | npx skills | APM |
 |---|---|---|
 | A skill folder inside another skill, e.g. `pkg/outer/examples/inner/SKILL.md` | Installs both | Installs `outer` with `examples/inner/` inside it. Install the inner one on its own with `apm install owner/repo/pkg/outer/examples/inner` |
+| A ref with `=` in its name, e.g. `#release=2` | Installs it | Installs it. A ref is a git name, written as given to `apm.yml` and `apm.lock.yaml`; console output masks the value of a secret-shaped `key=value` ref. A ref git cannot name (for example one with `?`, `:` or a leading `-`) is refused before any network call |
 | Two skills with the same name in one folder tree | Keeps the first | Installs neither and prints `apm install <package> --skill <path>` to pick one |
 | Two skill folders whose `SKILL.md` files share a frontmatter `name` | Keeps the first | Installs both, each under its folder name, and warns once naming both folders |
 | A root `SKILL.md`, or one in `skills/<name>/`, without a `description` | Skips it | Installs it, as APM always has. Skills found in other folders need both `name` and `description`; APM names each skipped `SKILL.md` and its missing field |
 | A repository with an `.apm/` entry and no `apm.yml` | Walks into `.apm/skills/` | Keeps APM's layout (`skills/<name>/` and `.apm/skills/`) and isn't searched npx-style. To install a skill from another folder, name its path: `apm install owner/repo/<path-to-skill-folder>` |
 | The folder a skill deploys to | Its frontmatter `name` | Its source folder name, which stays stable and keys the lockfile. A `SKILL.md` with `name: alpha` in `folder-a/` deploys to `.claude/skills/folder-a/`. `--skill` takes the folder name, path, or frontmatter name |
 | How skills land in agent folders | Symlinks by default | Copies, with per-file hashes in `apm.lock.yaml` |
-| A ref with `=` in its name, e.g. `#release=2` | Installs it | Installs it. A ref is a git name, written as given to `apm.yml` and `apm.lock.yaml`; console output masks the value of a secret-shaped `key=value` ref. A ref git cannot name (for example one with `?` or a leading `-`) is refused before any network call |
 
 ## From Claude Code plugin marketplaces
 

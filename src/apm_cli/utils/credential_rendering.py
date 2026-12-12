@@ -298,8 +298,8 @@ def redact_source_echo(text: str, source: str) -> str:
 
 
 # Credential components of the sources and ``key=value`` refs declared in this
-# run. Process output masks them wherever they occur (the one funnel every
-# echo passes); files keep the declared ref. Git allows ``=`` in a ref, so such
+# run. Process output masks them as a backstop; the primary guarantee is
+# ``redact_source_echo`` at each echo site. Files keep the declared ref. Git allows ``=`` in a ref, so such
 # a ref installs.
 _PARAMETER_REF_RE = re.compile(r"^([A-Za-z_][\w.-]*)=(.+)$")
 _declared_components: set[tuple[str, str]] = set()
@@ -349,7 +349,7 @@ def note_declared_ref(ref: str | None) -> None:
 
 
 def mask_declared_values(text: str) -> str:
-    """*text* with every recorded credential component masked (output funnel)."""
+    """*text* with every recorded credential component masked (output backstop)."""
     if not (_declared_pairs or _declared_hostile) or not isinstance(text, str) or not text:
         return text
     for source in sorted(_declared_hostile, key=len, reverse=True):
@@ -383,9 +383,11 @@ class _MaskingStream:
 def mask_process_output() -> None:
     """Route ``sys.stdout`` and ``sys.stderr`` through the declared-value masker.
 
-    Called once at CLI start, so every echo (Rich, click, print, a logging
-    handler) passes one funnel; it costs one check per write while nothing
-    is recorded.
+    A backstop behind ``redact_source_echo`` at each echo site. It cannot see
+    a value split across writes (for example by line wrapping), the output of
+    a child process such as git, or a stream a library rebuilds around the
+    underlying buffer (an ASCII stream encoding, the Windows console). Costs
+    one check per write while nothing is recorded.
     """
     for name in ("stdout", "stderr"):
         stream = getattr(sys, name, None)

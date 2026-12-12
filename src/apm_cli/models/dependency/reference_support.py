@@ -299,21 +299,27 @@ _preview = source_preview
 
 # Shapes ``git check-ref-format`` never accepts that no APM ref grammar uses
 # either (version ranges such as ``*``, ``^1.0`` or ``name@^1.2.0`` keep
-# their meaning): a backslash, ``@{``, a leading ``-`` (it would read as an
-# option) and a trailing ``.lock``. ``?`` is refused separately below.
+# their meaning): a backslash, ``@{``, ``:`` and a leading ``+`` (either
+# would read as a refspec where a ref is fetched), a leading ``-`` (it would
+# read as an option) and a trailing ``.lock``. ``?`` is refused separately.
 _GIT_INVALID_REF = re.compile(r"\\|@\{")
 
 
 def _git_cannot_name(ref: str) -> bool:
     """Whether *ref* is a name git can never hold and APM never reads as a range."""
-    return bool(_GIT_INVALID_REF.search(ref) or ref.startswith("-") or ref.endswith(".lock"))
+    return bool(
+        _GIT_INVALID_REF.search(ref)
+        or ":" in ref
+        or ref.startswith(("-", "+"))
+        or ref.endswith(".lock")
+    )
 
 
 def screen_ref(ref: str | None, raw: str) -> None:
     """Refuse a ref git cannot name; record a ``key=value`` ref for masking.
 
     A ref git cannot hold and APM never reads as a version range (``?``, a
-    backslash, ``@{``, a leading ``-``, a trailing ``.lock``) is refused
+    backslash, ``@{``, ``:``, a leading ``+`` or ``-``, a trailing ``.lock``) is refused
     before any network call, redacted. ``=`` is valid in a git ref, so a
     ``key=value`` ref installs and is persisted as written; output masks a
     secret-shaped value.

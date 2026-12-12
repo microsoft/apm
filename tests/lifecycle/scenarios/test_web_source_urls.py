@@ -772,3 +772,47 @@ def test_structural_query_values_stay_readable_in_verbose_output(
     assert "********" not in result.stderr, result.stderr
     assert "skills/alpha" in result.stdout, result.stdout
     assert world.deployed(ALPHA) == _skill("alpha", "release")
+
+
+REFSPECS = ("main:refs/heads/evil", "+main")
+
+
+@pytest.mark.parametrize("ref", REFSPECS)
+@pytest.mark.parametrize("form", ["cli", "ref-field", "transitive"])
+def test_refspec_shaped_refs_are_refused_before_any_fetch(
+    tmp_path: Path, ref: str, form: str
+) -> None:
+    """A ref that would read as a refspec (``src:dst``, ``+ref``) never reaches git."""
+    world = _world(tmp_path)
+    manifest = world.project / "apm.yml"
+    if form == "transitive":
+        work = tmp_path / "skills-src"
+        _git("checkout", "-q", "-b", "trans", "main", cwd=work)
+        package = {
+            "name": "trans",
+            "version": "1.0.0",
+            "dependencies": {"apm": [f"acme/skills-repo#{ref}"]},
+        }
+        (work / "apm.yml").write_text(yaml.safe_dump(package, sort_keys=False), encoding="utf-8")
+        _git("add", "-A", cwd=work)
+        _git("commit", "-qm", "trans", cwd=work)
+        _git("push", "-q", str(tmp_path / "skills-repo.git"), "trans", cwd=work)
+        argv = ["apm", "install", "github.com/acme/skills-repo#trans"]
+    elif form == "cli":
+        argv = ["apm", "install", f"github.com/acme/skills-repo#{ref}"]
+    else:
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        data["dependencies"] = {"apm": [{"git": GITHUB, "ref": ref}]}
+        manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+        argv = ["apm", "install"]
+    before = manifest.read_text(encoding="utf-8")
+    world.git_calls()
+    result = world.run(argv)
+    assert result.returncode != 0, (form, ref, result.stdout + result.stderr)
+    assert "not a valid git branch, tag or commit name" in result.stdout + result.stderr, (
+        form,
+        result.stdout + result.stderr,
+    )
+    assert not [call for call in world.git_calls() if ref in call], (form, ref)
+    assert manifest.read_text(encoding="utf-8") == before, form
+    assert not (world.project / "apm.lock.yaml").exists(), form
