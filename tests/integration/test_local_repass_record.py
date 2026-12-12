@@ -1,0 +1,223 @@
+"""RESEARCH (#5838 L3): the local re-pass record replays only an unchanged re-pass.
+
+S93: one input-mutation cell per input the full path reads. Each mutates a world
+holding a fresh record, asserts the next run falls through (a miss), and that its
+output and resulting state are byte-identical to the full path's on a twin world
+with the same mutation and the fast path killed.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import random
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from tests.benchmarks.journeys import tree_digest
+from tests.fixtures.perf.offline import isolated_environment
+from tests.fixtures.perf.plugins import _plugin
+
+pytestmark = [pytest.mark.integration, pytest.mark.promise("P-PERF-count-budgets")]
+
+_TRACE = "[i] verdict record: "
+_ELAPSED = re.compile(r"in \d+\.\ds\.")
+
+
+def _apm() -> list[str]:
+    explicit = os.environ.get("APM_BINARY_PATH")
+    if explicit:
+        return [explicit]
+    found = shutil.which("apm")
+    if not found:
+        pytest.skip("no apm CLI")
+    return [found]
+
+
+class _World:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.isolated, env = isolated_environment(root / "env")
+        self.env = {**env, "APM_GITHUB_AUTH_FIRST": "0", "APM_INSTALL_FAST_PATH": "verdict"}
+        self.home = self.isolated.home
+        rng = random.Random(5838)  # noqa: S311 - a deterministic fixture
+        self.plugins = []
+        for index in range(2):
+            plugin = root / "src" / f"np{index:02d}"
+            _plugin(plugin, f"np{index:02d}", [1, 2], rng)
+            self.plugins.append(plugin)
+        (self.home / ".config" / "opencode").mkdir(parents=True)
+
+    @property
+    def skills(self) -> Path:
+        return self.home / ".config" / "opencode" / "skills"
+
+    def install(self, *, kill: bool = False) -> subprocess.CompletedProcess:
+        env = {**self.env, "APM_INSTALL_FAST_PATH": "0"} if kill else self.env
+        argv = ["install", "-g", "--target", "opencode", *map(str, self.plugins)]
+        return subprocess.run(
+            [*_apm(), *argv],
+            cwd=self.home,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=600,
+            check=False,
+        )
+
+    def state(self) -> tuple[str, str, str]:
+        """Deployed tree, lockfile and APM home package images, root-normalized."""
+        lock = (self.isolated.config_root / "apm.lock.yaml").read_text(encoding="utf-8")
+        lock = lock.replace(str(self.root), "<root>").replace(self.root.as_posix(), "<root>")
+        modules = self.isolated.config_root / "apm_modules"
+        return (
+            tree_digest(self.skills)[0],
+            hashlib.sha256(lock.encode()).hexdigest()[:16],
+            tree_digest(modules)[0] if modules.is_dir() else "-",
+        )
+
+
+def _trace(result: subprocess.CompletedProcess) -> list[str]:
+    return [line[len(_TRACE) :] for line in result.stderr.splitlines() if line.startswith(_TRACE)]
+
+
+def _out(result: subprocess.CompletedProcess, world: _World) -> str:
+    text = result.stdout.replace(str(world.root), "<root>").replace(world.root.as_posix(), "<root>")
+    return _ELAPSED.sub("in Xs.", text)
+
+
+def _recorded(root: Path) -> _World:
+    world = _World(root)
+    for expected in (None, "recorded"):
+        result = world.install()
+        assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
+        if expected:
+            assert expected in _trace(result), result.stderr[-2000:]
+    return world
+
+
+def test_an_unchanged_re_pass_replays_the_recorded_output_and_writes_nothing(tmp_path) -> None:
+    world = _recorded(tmp_path / "w")
+    recorded = world.install(kill=True)
+    before = world.state()
+    files = {p: p.stat().st_mtime_ns for p in world.home.rglob("*") if p.is_file()}
+
+    hit = world.install()
+
+    assert hit.returncode == 0
+    assert _trace(hit) == ["hit"]
+    assert _out(hit, world) == _out(recorded, world)
+    assert world.state() == before
+    assert {p: p.stat().st_mtime_ns for p in world.home.rglob("*") if p.is_file()} == files
+
+
+def _edit_source(w: _World) -> None:
+    path = w.plugins[0] / "skills" / "np00-s0" / "SKILL.md"
+    path.write_text(path.read_text(encoding="utf-8") + "\nmore\n", encoding="utf-8")
+
+
+def _add_source(w: _World) -> None:
+    (w.plugins[1] / "skills" / "np01-s1" / "references" / "extra.md").write_text("x\n")
+
+
+def _drop_source(w: _World) -> None:
+    (w.plugins[1] / "skills" / "np01-s1" / "references" / "ref0.md").unlink()
+
+
+def _edit_deployed(w: _World) -> None:
+    (w.skills / "np00-s0" / "SKILL.md").write_text("user edit\n", encoding="utf-8")
+
+
+def _drop_deployed(w: _World) -> None:
+    (w.skills / "np01-s0" / "SKILL.md").unlink()
+
+
+def _foreign_file(w: _World) -> None:
+    (w.skills / "np00-s0" / "foreign.md").write_text("foreign\n", encoding="utf-8")
+
+
+def _foreign_skill(w: _World) -> None:
+    (w.skills / "mine").mkdir()
+    (w.skills / "mine" / "SKILL.md").write_text("---\nname: mine\n---\n", encoding="utf-8")
+
+
+def _edit_image(w: _World) -> None:
+    image = next((w.isolated.config_root / "apm_modules").rglob("SKILL.md"))
+    image.write_text("tampered\n", encoding="utf-8")
+
+
+def _edit_lock(w: _World) -> None:
+    lock = w.isolated.config_root / "apm.lock.yaml"
+    lock.write_text(lock.read_text(encoding="utf-8").replace("1.0.0", "1.0.1", 1), encoding="utf-8")
+
+
+def _edit_manifest(w: _World) -> None:
+    manifest = w.isolated.config_root / "apm.yml"
+    manifest.write_text(manifest.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+
+
+def _edit_config(w: _World) -> None:
+    (w.isolated.config_root / "config.json").write_text(json.dumps({"auto_integrate": True}))
+
+
+def _new_target_root(w: _World) -> None:
+    (w.home / ".claude").mkdir()
+
+
+def _env_change(w: _World) -> None:
+    w.env["APM_VERBOSE"] = "1"
+
+
+def _policy_cache(w: _World) -> None:
+    cache = Path(w.env["APM_CACHE_DIR"]) if "APM_CACHE_DIR" in w.env else w.isolated.cache_root
+    (cache / "policy_v1").mkdir(parents=True, exist_ok=True)
+    (cache / "policy_v1" / "x.json").write_text("{}")
+
+
+def _plugin_manifest(w: _World) -> None:
+    path = w.plugins[0] / ".claude-plugin" / "plugin.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**data, "version": "1.0.1"}), encoding="utf-8")
+
+
+MUTATIONS = {
+    f.__name__.lstrip("_"): f
+    for f in (
+        _add_source,
+        _drop_deployed,
+        _drop_source,
+        _edit_config,
+        _edit_deployed,
+        _edit_image,
+        _edit_lock,
+        _edit_manifest,
+        _edit_source,
+        _env_change,
+        _foreign_file,
+        _foreign_skill,
+        _new_target_root,
+        _plugin_manifest,
+        _policy_cache,
+    )
+}
+
+
+@pytest.mark.parametrize("mutation", sorted(MUTATIONS))
+def test_every_input_mutation_falls_through_to_the_full_path(tmp_path, mutation) -> None:
+    world, twin = _recorded(tmp_path / "w"), _recorded(tmp_path / "t")
+    MUTATIONS[mutation](world)
+    MUTATIONS[mutation](twin)
+
+    fell = world.install()
+    full = twin.install(kill=True)
+
+    assert not any(line == "hit" for line in _trace(fell)), fell.stderr[-2000:]
+    assert fell.returncode == full.returncode
+    assert _out(fell, world) == _out(full, twin)
+    if full.returncode == 0:
+        assert world.state() == twin.state()
