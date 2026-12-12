@@ -1069,6 +1069,79 @@ def test_mcp_install_still_flags_a_required_registry_that_is_absent(
         assert not _configured(lifecycle_world, "p-inline"), text
 
 
+@pytest.mark.parametrize("configured", [False, True], ids=["absent", "configured"])
+@pytest.mark.parametrize("entry", ["install-mcp", "install"])
+def test_a_registry_mcp_server_is_judged_before_the_mcp_registry_is_contacted(
+    lifecycle_world, entry, configured
+) -> None:
+    """Block mode judges registry_source before any MCP registry request (#5779).
+
+    With the required registry absent, an MCP-only install of a registry server exits
+    1 before the MCP registry is contacted and writes nothing; configured, it installs.
+    """
+    from tests.lifecycle.world.services import REGISTRY_HOST
+
+    _require_registry(lifecycle_world, "block", configured=configured)
+    manifest = lifecycle_world.project / "apm.yml"
+    if entry == "install":
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        data.setdefault("dependencies", {})["mcp"] = [REGISTRY_SERVER]
+        manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    manifest_before = manifest.read_bytes()
+    seen = len(lifecycle_world.services.egress_log())
+
+    argv = ["install"] if entry == "install" else ["install", "--mcp", REGISTRY_SERVER]
+    result = driver.run(lifecycle_world, argv)
+
+    text = _text(result)
+    egress = lifecycle_world.services.egress_log()[seen:]
+    reached = [e for e in egress if e["host"] == REGISTRY_HOST]
+    if configured:
+        assert result.returncode == 0, text
+        assert _MISSING_REGISTRY not in text, text
+        assert reached, text
+        assert _configured(lifecycle_world, "p-registry"), text
+        return
+    assert result.returncode == 1, text
+    assert _MISSING_REGISTRY in text, text
+    assert reached == [], reached
+    assert not _configured(lifecycle_world, "p-registry"), text
+    assert manifest.read_bytes() == manifest_before
+    assert not (lifecycle_world.project / "apm.lock.yaml").exists(), text
+
+
+def test_no_policy_installs_an_mcp_server_a_registry_policy_would_block(lifecycle_world) -> None:
+    """``--no-policy`` is the bypass: the MCP-only install proceeds with no violation."""
+    _require_registry(lifecycle_world, "block", configured=False)
+    args = list(_INLINE)
+    args.insert(args.index("--"), "--no-policy")
+
+    result = driver.run(lifecycle_world, args)
+
+    assert result.returncode == 0, _text(result)
+    assert _MISSING_REGISTRY not in _text(result), _text(result)
+    assert _configured(lifecycle_world, "p-inline"), _text(result)
+
+
+def test_the_printed_registry_remedy_clears_the_mcp_violation(lifecycle_world) -> None:
+    """Running the printed ``apm config set registry.<name>.url`` hint clears the warning."""
+    _require_registry(lifecycle_world, "warn", configured=False)
+    first = _mcp_only_install(lifecycle_world, "install-mcp")
+    hint = f"apm config set registry.{_CONFIG_ONLY_REGISTRY}.url <url>"
+    assert hint in _text(first), _text(first)
+
+    for args in (
+        ["experimental", "enable", "registries"],
+        ["config", "set", f"registry.{_CONFIG_ONLY_REGISTRY}.url", registry.URL],
+    ):
+        step = driver.run(lifecycle_world, args)
+        assert step.returncode == 0, _text(step)
+    again = _mcp_only_install(lifecycle_world, "install-mcp")
+
+    assert again.returncode == 0, _text(again)
+    assert _MISSING_REGISTRY not in _text(again), _text(again)
+
+
 # -- mcp.self_defined: warn reports at install (#5070) -------------------------------
 
 
