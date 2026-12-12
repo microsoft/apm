@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli.deps.lockfile import LockFile
+from apm_cli.security.gate import is_vcs_metadata_name
 from tests.integration._containment_kit import build_containment_kit, output
 from tests.integration.test_registry_only_chain_lifecycle import _RegistryOnlyChain
 from tests.integration.test_registry_only_enumeration_contract import (
@@ -40,13 +41,9 @@ SKILL = "---\nname: check\ndescription: Fixture skill\n---\nCheck body.\n"
 _AGENT_ROOTS = (".claude", ".agents", ".github")
 
 
-def _is_vcs(component: str) -> bool:
-    lowered = component.lower()
-    return lowered.rstrip(". ") == ".git" or lowered == "git~1"
-
-
 def _vcs_paths(paths) -> list[str]:
-    return sorted(p for p in paths if any(_is_vcs(part) for part in Path(p).parts))
+    # The oracle is the owner predicate itself, so it covers every spelling it covers.
+    return sorted(p for p in paths if any(is_vcs_metadata_name(part) for part in Path(p).parts))
 
 
 def _deployed(project: Path) -> list[str]:
