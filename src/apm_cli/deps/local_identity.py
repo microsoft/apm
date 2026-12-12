@@ -211,13 +211,6 @@ def legacy_local_renames(locked: Mapping[str, Any], root: Path) -> dict[str, str
     return renames
 
 
-def _canonical_root_local_dir(local_path: str, consumer_root: Path) -> Path:
-    """Resolve *local_path* relative to *consumer_root* and fold volume spelling."""
-    raw = Path(local_path).expanduser()
-    anchored = raw.resolve() if raw.is_absolute() else (consumer_root / raw).resolve()
-    return stored_directory(anchored, consumer_root)
-
-
 def root_local_dirs(
     root_refs: Iterable[DependencyReference], consumer_root: Path
 ) -> dict[Path, DependencyReference]:
@@ -225,7 +218,9 @@ def root_local_dirs(
     dirs: dict[Path, DependencyReference] = {}
     for ref in root_refs:
         if ref.is_local and ref.local_path and ref.replacement is None:
-            dirs.setdefault(_canonical_root_local_dir(ref.local_path, consumer_root), ref)
+            raw = Path(ref.local_path).expanduser()
+            anchored = raw.resolve() if raw.is_absolute() else (consumer_root / raw).resolve()
+            dirs.setdefault(stored_directory(anchored, consumer_root), ref)
     return dirs
 
 
@@ -241,27 +236,20 @@ def _lexical_local_spelling(local_path: str) -> str:
 
 
 def find_duplicate_local_declarations(
-    root_refs: Iterable[DependencyReference], consumer_root: Path
+    root_refs: Iterable[DependencyReference],
 ) -> list[tuple[str, str]]:
     """Pairs of different local_path spellings of one directory (#5455).
 
-    Spellings collide when they name one directory: the resolved path (links
-    followed, ``.``/``..`` and trailing separators folded) in the spelling the
-    volume stores, so two case spellings collide on a case-folding volume and
-    stay distinct on a case-sensitive one. One spelling declared in two
-    sections is not a duplicate. Cost: one ``resolve`` plus the
-    :func:`stored_directory` listing per local root dependency.
+    Only a trailing separator or a ``.`` segment tells the spellings apart, so
+    the check is lexical and reads nothing from disk. One spelling declared in
+    two sections is not a duplicate.
     """
-    seen: dict[Path | str, str] = {}
+    seen: dict[str, str] = {}
     duplicates: list[tuple[str, str]] = []
     for ref in root_refs:
         if not (ref.is_local and ref.local_path and ref.replacement is None):
             continue
-        try:
-            key: Path | str = _canonical_root_local_dir(ref.local_path, consumer_root)
-        except (OSError, RuntimeError):
-            key = _lexical_local_spelling(ref.local_path)
-        first = seen.setdefault(key, ref.local_path)
+        first = seen.setdefault(_lexical_local_spelling(ref.local_path), ref.local_path)
         if first != ref.local_path:
             duplicates.append((first, ref.local_path))
     return duplicates

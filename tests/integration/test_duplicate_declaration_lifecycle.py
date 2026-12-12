@@ -219,31 +219,20 @@ def _refusal(first: str, second: str) -> str:
     )
 
 
-def _folds_case(root: Path) -> bool:
-    probe = root / "case-probe"
-    probe.mkdir()
-    try:
-        return (root / "CASE-PROBE").exists()
-    finally:
-        probe.rmdir()
-
-
 @pytest.mark.parametrize(
     "second_spelling",
-    ["./vendor/x/../a", "./vendor/link"],
-    ids=["dot-dot", "symlink"],
+    ["./vendor//a", "././vendor/a", "./vendor/a//"],
+    ids=["double-separator", "leading-dot-segments", "trailing-double-separator"],
 )
-def test_spellings_that_resolve_to_one_directory_are_refused_and_the_remedy_installs(
+def test_trivially_equivalent_spellings_are_refused_and_the_remedy_installs(
     tmp_path: Path, apm_binary_path: Path, second_spelling: str
 ) -> None:
-    """#5455 D1/D2: any spelling resolving to the same directory is refused before any write.
+    """#5455: empty and '.' segments fold lexically; the refusal comes before any write.
 
     Following the printed remedy (remove the duplicate entry, re-run) installs one package.
     """
     world = World.create(tmp_path, apm_binary_path)
     _local_skill_package(world)
-    (world.project / "vendor" / "x").mkdir()
-    (world.project / "vendor" / "link").symlink_to("a", target_is_directory=True)
     world.manifest(["./vendor/a", second_spelling])
     before = _project_files(world)
 
@@ -257,6 +246,36 @@ def test_spellings_that_resolve_to_one_directory_are_refused_and_the_remedy_inst
     world.apm("install", NO_POLICY)
     rows = load_yaml(world.project / "apm.lock.yaml").get("dependencies") or []
     assert [row.get("local_path") for row in rows] == ["./vendor/a"]
+
+
+@pytest.mark.parametrize("shape", ["dot-dot", "symlink", "case", "absolute"])
+def test_spellings_that_differ_beyond_empty_and_dot_segments_install_as_before(
+    tmp_path: Path, apm_binary_path: Path, shape: str
+) -> None:
+    """#5455 parity with v0.40.2: the check is lexical, so these manifests still install.
+
+    ``..`` is not resolved, links are not followed, case is not folded and an
+    absolute path is not compared with a relative one.
+    """
+    world = World.create(tmp_path, apm_binary_path)
+    _local_skill_package(world)
+    (world.project / "vendor" / "b").mkdir()
+    (world.project / "vendor" / "link").symlink_to("a", target_is_directory=True)
+    second = {
+        "dot-dot": "./vendor/b/../a",
+        "symlink": "./vendor/link",
+        "case": "./Vendor/A",
+        "absolute": (world.project / "vendor" / "a").as_posix(),
+    }[shape]
+    if shape == "case" and not (world.project / "Vendor" / "A").is_dir():
+        pytest.skip("case-sensitive volume: ./Vendor/A is not a directory")
+    world.manifest(["./vendor/a", second])
+
+    result = world.apm("install", NO_POLICY)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "declares the same local dependency directory twice" not in result.stderr
+    assert (world.project / "apm.lock.yaml").is_file()
 
 
 def test_a_spelling_in_dev_dependencies_collides_with_one_in_dependencies(
@@ -300,33 +319,30 @@ def test_a_dry_run_that_adds_a_second_spelling_is_refused(
     assert _project_files(world) == before
 
 
-def test_two_case_spellings_collide_only_on_a_case_folding_volume(
+def test_a_manifest_without_version_fails_as_v0_40_2_did(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """#5455 D3: ``vendor/A`` and ``vendor/a`` are one directory only where the volume folds case.
+    """#5455: the duplicate check never pre-empts the manifest error the normal flow owns.
 
-    A case-folding volume (default macOS, Windows) refuses the pair; a
-    case-sensitive one (Linux) holds two directories and installs both.
+    A manifest missing ``version`` (with a duplicate entry too) exits 1 with
+    v0.40.2's single parse error, written nowhere else.
     """
     world = World.create(tmp_path, apm_binary_path)
     _local_skill_package(world)
-    folds = _folds_case(world.project)
-    if not folds:
-        skill = world.project / "vendor" / "A" / ".apm" / "skills" / "b-skill"
-        skill.mkdir(parents=True)
-        (skill / "SKILL.md").write_text("---\nname: b-skill\ndescription: b\n---\nb\n", "ascii")
-        (world.project / "vendor" / "A" / "apm.yml").write_text(
-            "name: b\nversion: 1.0.0\n", encoding="ascii"
-        )
-    world.manifest(["./vendor/a", "./vendor/A"])
+    dump_yaml(
+        {
+            "name": "proj",
+            "targets": ["copilot"],
+            "dependencies": {"apm": ["./vendor/a", "./vendor/a/"]},
+        },
+        world.project / "apm.yml",
+    )
     before = _project_files(world)
 
-    result = world.apm("install", NO_POLICY, expect=1 if folds else 0)
+    result = world.apm("install", NO_POLICY, expect=1)
 
-    refused = _refusal("./vendor/a", "./vendor/A") in result.stderr.splitlines()
-    assert refused is folds, result.stdout + result.stderr
-    if folds:
-        assert _project_files(world) == before
-    else:
-        rows = load_yaml(world.project / "apm.lock.yaml").get("dependencies") or []
-        assert sorted(row.get("local_path") for row in rows) == ["./vendor/A", "./vendor/a"]
+    lines = (result.stdout + result.stderr).replace("\r\n", "\n").splitlines()
+    error = "[x] Failed to parse apm.yml: Missing required field 'version' in apm.yml"
+    assert lines.count(error) == 1, lines
+    assert not [line for line in lines if "declares the same local dependency" in line]
+    assert _project_files(world) == before
