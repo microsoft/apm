@@ -8,7 +8,7 @@ import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from copy import copy
 from dataclasses import dataclass, field, replace
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePath, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.compilation.link_resolver import UnifiedLinkResolver
@@ -399,7 +399,8 @@ class BaseIntegrator:
         if force:
             return False
         rel_parts = PurePosixPath(rel_key).parts
-        anchor = PurePosixPath(rel_key).anchor
+        # Native flavour: "/" on POSIX, "C:\\" for a "C:/..." key on Windows.
+        anchor = rel_key[: len(PurePath(rel_key).anchor)]
         if anchor:
             # An absolute key (a user root outside HOME, #5928) is probed from the
             # filesystem root; inventory keys keep their anchor.
