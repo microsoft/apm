@@ -876,8 +876,10 @@ def run_mcp_integration(  # noqa: PLR0913
         def _record_refusal(removed, planned) -> None:
             # A preserved (edited) entry stopped retirement after this run's
             # writes: record what reached disk, keep every claim not removed (#4792).
+            from apm_cli.install.mcp.write_receipts import mark_unowned_mcp_writes
+
             _keep_unhealed(healed)
-            record_refused_retirement(
+            dropped = record_refused_retirement(
                 lock_path,
                 logger,
                 managed_target_servers=managed_target_servers,
@@ -890,6 +892,9 @@ def run_mcp_integration(  # noqa: PLR0913
                 provenance=(new_mcp_provenance, old_mcp_provenance),
                 native_hashes=(native_hashes, old_native_hashes),
                 stamp_version=translated,
+            )
+            mark_unowned_mcp_writes(
+                project_root, user_scope=user_scope, dropped=dropped, logger=logger
             )
 
         retire_mcp_claims(
@@ -970,7 +975,16 @@ def run_mcp_integration(  # noqa: PLR0913
 
         # No prior lockfile names APM's servers: this installation's write
         # evidence retires the entries APM wrote and no longer deploys (#4737).
-        # Otherwise the entries it kept are announced again.
+        # Otherwise the entries it kept are announced again, and a complete
+        # install retires an entry no lock row claims on that evidence (#4864).
+        claimed = None
+        if pre_install_lock is not None and not frozen and runtime is None:
+            written = LockFile.read(lock_path) if lockfile_exists(lock_path) else None
+            if written is not None:
+                claimed = {
+                    target: builtins.set(names)
+                    for target, names in written.mcp_target_servers.items()
+                }
         retire_undeclared_mcp_writes(
             new_mcp_servers | builtins.set(deferred),
             declared_configs={**new_mcp_configs, **deferred},
@@ -983,6 +997,7 @@ def run_mcp_integration(  # noqa: PLR0913
             dependencies=mcp_deps,
             runtime=runtime,
             target_decision=target_decision,
+            claimed=claimed,
         )
 
     if prepared.omission_view is not None and lockfile_exists(lock_path):

@@ -28,6 +28,14 @@ never removed: it is kept and reported the same way until it is removed or a
 targeted runtime deploys there again (#4784).
 Only the selected config is ever examined: a record of another profile's
 config waits until that profile is selected.
+
+With ``apm.lock.yaml`` present, a refused deselection can leave an entry on a
+runtime no lock row claims (#4864). A later complete install retires such an
+entry only when its record proves it is still exactly what APM last wrote to
+that runtime, config and native key, and no claimed server deploys to that
+destination (:meth:`McpWriteReceipts.retire_unclaimed`). A masked fingerprint
+cannot prove that, so the entry is kept and reported, as is any entry that
+differs; ``apm audit --ci`` reports both kinds (:func:`unclaimed_mcp_writes`).
 """
 
 from __future__ import annotations
@@ -84,6 +92,8 @@ class McpWrite:
     kept: bool = False
     # Kept because its server is still declared but no targeted runtime deploys there.
     untargeted: bool = False
+    # Left unowned by a refused deselection: the lockfile dropped its claim (#4864).
+    unowned: bool = False
 
     @property
     def usable(self) -> bool:
@@ -106,6 +116,8 @@ class McpWrite:
         }
         if self.untargeted:
             row["untargeted"] = True
+        if self.unowned:
+            row["unowned"] = True
         return row
 
     @classmethod
@@ -130,6 +142,7 @@ class McpWrite:
             text("hash"),
             row.get("kept") is True,
             row.get("untargeted") is True,
+            row.get("unowned") is True,
         )
 
 
@@ -476,9 +489,6 @@ class McpWriteReceipts:
 
         Returns the names of the servers whose entries were removed.
         """
-        from apm_cli.install.errors import RequiredIntegrationError
-        from apm_cli.integration.mcp_integrator_install import _remove_native_entry
-
         included = self.included_runtimes(exclude)
         removed: set[str] = set()
         active = None if admitted is None else self.active(admitted, declared_configs or {})
@@ -503,21 +513,101 @@ class McpWriteReceipts:
             if presence is False:
                 self.forget(write)
                 continue
-            if presence and self.proven(write):
-                try:
-                    _remove_native_entry(self._client(write.runtime), write.key, logger)
-                except RequiredIntegrationError:
-                    # A config the exact-key remover cannot rewrite keeps the entry.
-                    _log.debug("Could not remove MCP entry %s", write.key, exc_info=True)
-                self._entries.clear()
-                if self._presence(write) is False:
-                    self.forget(write)
-                    removed.add(write.name)
-                    continue
+            if presence and self.proven(write) and self._remove_entry(write, logger):
+                removed.add(write.name)
+                continue
             self.mark_kept(write)
             self.warn_kept(write, logger)
         self.save()
         return removed
+
+    def _remove_entry(self, write: McpWrite, logger: Any) -> bool:
+        """Remove *write*'s native entry by its exact key; whether it is gone (record dropped)."""
+        from apm_cli.install.errors import RequiredIntegrationError
+        from apm_cli.integration.mcp_integrator_install import _remove_native_entry
+
+        try:
+            _remove_native_entry(self._client(write.runtime), write.key, logger)
+        except RequiredIntegrationError:
+            # A config the exact-key remover cannot rewrite keeps the entry.
+            _log.debug("Could not remove MCP entry %s", write.key, exc_info=True)
+        self._entries.clear()
+        if self._presence(write) is False:
+            self.forget(write)
+            return True
+        return False
+
+    def unclaimed(self, claimed: dict[str, set[str]], configs: dict[str, Any]) -> list[McpWrite]:
+        """Present records a refused deselection left unowned that no lock row claims (#4864).
+
+        *claimed* maps each runtime to the servers the lockfile claims on it. Only
+        a record :meth:`mark_unowned` marked qualifies, and only while its
+        runtime's claim omits its server and no claimed server, on any runtime,
+        deploys to its (config, native key).
+        """
+        active = self.active(claimed, configs)
+        return [
+            write
+            for _, write in sorted(self.writes.items())
+            if write.unowned
+            and write.key is not None
+            and self._selected(write)
+            and write.name not in claimed.get(write.runtime, ())
+            and (write.config or "", write.key) not in active
+            and self._presence(write)
+        ]
+
+    def mark_unowned(self, dropped: dict[str, set[str]]) -> None:
+        """Mark the records of each (runtime, server) whose claim a refused deselection dropped."""
+        for ident, write in list(self.writes.items()):
+            if write.name in dropped.get(write.runtime, ()) and not write.unowned:
+                self.writes[ident] = replace(write, unowned=True)
+                self._dirty = True
+        self.save()
+
+    def retirable(self, write: McpWrite) -> bool:
+        """Whether *write*'s record proves its entry, through a fingerprint that hides nothing."""
+        from apm_cli.install.mcp.fingerprint import is_masked_fingerprint
+
+        return not is_masked_fingerprint(write.content_hash) and self.proven(write)
+
+    def retire_unclaimed(
+        self,
+        claimed: dict[str, set[str]],
+        configs: dict[str, Any],
+        *,
+        exclude: str | None,
+        logger: Any,
+    ) -> set[str]:
+        """Remove each unclaimed entry its record proves; keep and report the rest (#4864).
+
+        Returns the names of the servers whose entries were removed.
+        """
+        included = self.included_runtimes(exclude)
+        removed: set[str] = set()
+        for write in self.unclaimed(claimed, configs):
+            if write.runtime not in included:
+                continue
+            if self.retirable(write) and self._remove_entry(write, logger):
+                removed.add(write.name)
+                continue
+            self.warn_unclaimed(write, logger)
+        self.save()
+        return removed
+
+    def warn_unclaimed(self, write: McpWrite, logger: Any) -> None:
+        from apm_cli.install.mcp.fingerprint import is_masked_fingerprint
+
+        reason = (
+            f"{write.runtime}'s config can hold values APM resolved at install, so APM "
+            "cannot confirm the entry is the one it wrote"
+            if is_masked_fingerprint(write.content_hash)
+            else f"the entry is not the one APM last wrote for {write.runtime}"
+        )
+        logger.warning(
+            f"Kept MCP server '{write.name}' in {self.display(write)}: APM no longer deploys "
+            f"it there and {reason}. Remove the entry if you no longer use it."
+        )
 
     def _untargeted(self, write: McpWrite, active: set[tuple[str, str]] | None) -> bool:
         """Whether *write* is a present, located entry no targeted runtime deploys to."""
@@ -607,6 +697,7 @@ def retire_undeclared_mcp_writes(
     dependencies: Iterable[Any] = (),
     runtime: str | None = None,
     target_decision: Any = None,
+    claimed: dict[str, set[str]] | None = None,
 ) -> None:
     """Without a lockfile, retire the entries APM wrote for servers it no longer deploys.
 
@@ -616,8 +707,10 @@ def retire_undeclared_mcp_writes(
     user's own, even when identical to a declaration) is never considered.
     Unusable evidence met here is noted for audit (:func:`unusable_mcp_evidence`).
 
-    With ``retire=False`` (a lockfile governs cleanup) nothing is removed:
-    kept entries and noted unusable evidence are announced again.
+    With ``retire=False`` (a lockfile governs cleanup) kept entries and noted
+    unusable evidence are announced again; with *claimed* (the lockfile's
+    per-runtime claims after a complete install) an unclaimed entry its record
+    proves is retired, and any other is kept and reported (#4864).
 
     *admitted* maps each runtime the manifest's ``targets:`` select to the
     declared servers it receives; a declared server's entry no admitted
@@ -657,6 +750,12 @@ def retire_undeclared_mcp_writes(
         for write, _ in store.kept(set(declared), declared_configs):
             if write.runtime in included:
                 store.warn_kept(write, logger)
+        if claimed is not None:
+            removed = store.retire_unclaimed(
+                claimed, declared_configs or {}, exclude=exclude, logger=logger
+            )
+            if removed:
+                logger.record_mcp_removed(removed)
         return
     removed = store.retire_undeclared(
         set(declared),
@@ -952,6 +1051,47 @@ def _parses(config: str | None) -> bool:
     except Exception:
         return False
     return True
+
+
+def mark_unowned_mcp_writes(
+    project_root: Path, *, user_scope: bool, dropped: dict[str, set[str]], logger: Any
+) -> None:
+    """Note on this machine's evidence the entries a refused deselection left unowned (#4864).
+
+    Without usable evidence nothing is noted: those entries are only ever kept.
+    """
+    if not any(dropped.values()):
+        return
+    try:
+        store = McpWriteReceipts.open_for_install(
+            project_root, user_scope=user_scope, logger=logger
+        )
+    except (OSError, ValueError):
+        _log.debug("No usable MCP write evidence to mark unowned entries", exc_info=True)
+        return
+    store.mark_unowned(dropped)
+
+
+def unclaimed_mcp_writes(
+    project_root: Path,
+    *,
+    user_scope: bool,
+    claimed: dict[str, set[str]],
+    configs: dict[str, Any] | None = None,
+) -> list[tuple[McpWrite, str, bool]]:
+    """Read-only: ``(record, config, retirable)`` of each entry no lock row claims (#4864).
+
+    *retirable* is whether the next complete install removes it; otherwise it keeps
+    and reports it, as this does.
+    """
+    try:
+        store = McpWriteReceipts.open(project_root, user_scope=user_scope)
+    except (OSError, ValueError):
+        return []
+    return [
+        (write, store.display(write), store.retirable(write))
+        for write in store.unclaimed(claimed, configs or {})
+    ]
 
 
 def kept_mcp_writes(

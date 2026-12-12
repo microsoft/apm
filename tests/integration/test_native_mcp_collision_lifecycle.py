@@ -149,14 +149,14 @@ class _Scenario:
             scenario_id="native-mcp-collision-lifecycle",
         )
 
-    def audit(self) -> CommandResult:
+    def audit(self, *flags: str) -> CommandResult:
         """Run the CI audit at this scope's root (audit has no --global flag)."""
         environment = self.isolated.subprocess_env(
             overrides={"CLAUDE_CONFIG_DIR": "", "CODEX_HOME": str(self.isolated.home / ".codex")}
         )
         environment.update(self.environment_overrides)
         return self.runner.run(
-            ("audit", "--ci", "--no-policy"),
+            ("audit", "--ci", "--no-policy", *flags),
             cwd=self.root,
             env=environment,
             scenario_id="native-mcp-collision-lifecycle",
@@ -1243,10 +1243,10 @@ def test_a_refused_deselection_retires_the_entry_once_apm_s_render_is_restored(
     scenario.edit("claude", "notes", original)
     codex_before = scenario.path("codex").read_bytes()
 
-    audit = scenario.audit()
+    audit = scenario.audit("--no-fail-fast")
     reported = " ".join((audit.stdout + audit.stderr).split())
     assert audit.returncode != 0, reported
-    assert "MCP server 'notes' target 'claude'" in reported, reported
+    assert "the next install removes it" in reported, reported
 
     retired = scenario.install()
 
@@ -1283,7 +1283,8 @@ def test_a_refused_deselection_keeps_and_reports_an_entry_apm_did_not_write_last
     assert scenario.servers("claude")["notes"] == kept
     assert scenario.path("codex").read_bytes() == codex_before
     assert "Kept MCP server 'notes'" in output, output
-    audit = scenario.audit()
+    audit = scenario.audit("--no-fail-fast")
     reported = " ".join((audit.stdout + audit.stderr).split())
     assert audit.returncode != 0, reported
-    assert "MCP server 'notes' target 'claude'" in reported, reported
+    assert "cannot confirm it is the entry APM wrote" in reported, reported
+    assert "(claude)" in reported, reported
