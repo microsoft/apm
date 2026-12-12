@@ -124,12 +124,7 @@ profile. Files written to another profile, such as `~/.copilot` before you set
 `COPILOT_HOME` or `~/.config/opencode` before you set `XDG_CONFIG_HOME`, stay
 in place. Run `apm install -g` again to deploy into the newly selected root.
 
-After `XDG_CONFIG_HOME` changes, `apm uninstall -g` never removes the earlier
-root's files, and the package stays in your user `apm.yml`.
-To fully remove a package after `XDG_CONFIG_HOME` changed: for each
-`XDG_CONFIG_HOME` value you installed under, earlier value first and then the
-current one (unset for the default `~/.config/opencode`), set it, run
-`apm install -g`, then `apm uninstall -g <pkg>`.
+After XDG_CONFIG_HOME changes, `apm uninstall -g` never removes the earlier root's files and the package stays in apm.yml. To clean up: run `apm uninstall -g <pkg>` under each value you installed with (`apm install -g` first under that value). If uninstall stops and names files under the other root, delete those files by hand, as the message says.
 
 ### `APM_HOME` path contract
 
