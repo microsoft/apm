@@ -752,3 +752,23 @@ def test_missing_secret_shaped_ref_is_refused_masked_with_nothing_written(
     assert not [
         token for call in carried for token in call.split() if "://" in token and RED_VALUE in token
     ], carried
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        f"{ADO}?path=/skills/alpha&version=GBrelease/2",
+        f"{GITLAB}/-/tree/stable/skills/alpha?ref_type=heads",
+    ],
+)
+def test_structural_query_values_stay_readable_in_verbose_output(
+    tmp_path: Path, source: str
+) -> None:
+    """Folder and ref keys of a source form are not credentials: nothing is masked."""
+    world = _world(tmp_path)
+    result = world.run(["apm", "install", source, "--verbose"])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "********" not in result.stdout, result.stdout
+    assert "********" not in result.stderr, result.stderr
+    assert "skills/alpha" in result.stdout, result.stdout
+    assert world.deployed(ALPHA) == _skill("alpha", "release")

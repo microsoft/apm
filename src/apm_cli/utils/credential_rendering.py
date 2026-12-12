@@ -233,23 +233,23 @@ def _credential_components(source: str) -> list[tuple[str, str]]:
     return found
 
 
-def _mask_components(text: str, source: str) -> str:
-    """*text* with every credential-bearing component of *source* masked.
-
-    Each ``key=`` prefix spelling is paired with each value spelling, at any
-    value length; a value of ``_MIN_BARE_VALUE`` characters or more is also
-    masked bare. A hostile (too deeply encoded) source is masked whole.
-    """
-    source = source.strip()
-    if is_hostile_encoding(source):
-        for form in sorted(set(_decodings(source)), key=len, reverse=True):
-            text = text.replace(form, CREDENTIAL_MASK)
-        return text
+def _spelled_pairs(components: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Every ``(prefix spelling, value spelling)`` pair, longest first."""
     pairs: set[tuple[str, str]] = set()
-    for prefix, value in _credential_components(source):
+    for prefix, value in components:
         prefixes = _encodings(prefix) if prefix else {""}
         pairs.update((spelled, form) for spelled in prefixes for form in _encodings(value))
-    for prefix, form in sorted(pairs, key=lambda item: -len(item[0]) - len(item[1])):
+    return sorted(pairs, key=lambda item: -len(item[0]) - len(item[1]))
+
+
+def _mask_pairs(text: str, pairs: list[tuple[str, str]]) -> str:
+    """*text* with each spelled component masked.
+
+    A ``key=`` prefix spelling followed by a value spelling is masked at any
+    value length; a value of ``_MIN_BARE_VALUE`` characters or more is also
+    masked bare.
+    """
+    for prefix, form in pairs:
         if prefix:
             text = re.sub(
                 re.escape(prefix) + re.escape(form),
@@ -263,6 +263,23 @@ def _mask_components(text: str, source: str) -> str:
         if len(form) >= _MIN_BARE_VALUE:
             text = text.replace(form, CREDENTIAL_MASK)
     return text
+
+
+def _mask_hostile(text: str, source: str) -> str:
+    for form in sorted(set(_decodings(source)), key=len, reverse=True):
+        text = text.replace(form, CREDENTIAL_MASK)
+    return text
+
+
+def _mask_components(text: str, source: str) -> str:
+    """*text* with every credential-bearing component of *source* masked.
+
+    A hostile (too deeply encoded) source is masked whole.
+    """
+    source = source.strip()
+    if is_hostile_encoding(source):
+        return _mask_hostile(text, source)
+    return _mask_pairs(text, _spelled_pairs(_credential_components(source)))
 
 
 def redact_source_echo(text: str, source: str) -> str:
@@ -280,31 +297,45 @@ def redact_source_echo(text: str, source: str) -> str:
     return redact_secrets(_mask_components(text, source))
 
 
-# Sources and ``key=value`` refs declared in this run that carry a value which
-# may be a credential. Console output masks them wherever they occur (the one
-# funnel every echo passes); files keep the declared ref. Git allows ``=`` in a
-# ref, so such a ref installs.
+# Credential components of the sources and ``key=value`` refs declared in this
+# run. Process output masks them wherever they occur (the one funnel every
+# echo passes); files keep the declared ref. Git allows ``=`` in a ref, so such
+# a ref installs.
 _PARAMETER_REF_RE = re.compile(r"^([A-Za-z_][\w.-]*)=(.+)$")
-_declared_sources: set[str] = set()
+_declared_components: set[tuple[str, str]] = set()
+_declared_hostile: set[str] = set()
+_declared_pairs: list[tuple[str, str]] = []
 
 
-def note_declared_source(source: str | None) -> None:
-    """Record *source* when it carries a credential-bearing component.
+def _declare(components: Iterable[tuple[str, str]]) -> None:
+    before = len(_declared_components)
+    _declared_components.update(components)
+    if len(_declared_components) != before:
+        _declared_pairs[:] = _spelled_pairs(_declared_components)
 
-    The ``#`` fragment is the ref, recorded by ``note_declared_ref`` only when
-    it is secret-shaped: a resolved ref prints as written.
+
+def note_declared_source(source: str | None, *, structural: frozenset[str] = frozenset()) -> None:
+    """Record the credential components of *source* for output masking.
+
+    Userinfo and every query value are recorded, except the values of the
+    *structural* keys the source form defines (Azure Repos ``path``,
+    ``version``; GitLab ``ref_type``), which name a folder or ref and stay
+    readable. The ``#`` fragment is the ref, recorded by ``note_declared_ref``
+    only when it is secret-shaped: a resolved ref prints as written.
     """
     source = (source or "").strip()
     if source and is_hostile_encoding(source):
-        _declared_sources.add(source)
+        _declared_hostile.add(source)
         return
-    head = source.partition("#")[0]
-    if head and _credential_components(head):
-        _declared_sources.add(head)
+    _declare(
+        (prefix, value)
+        for prefix, value in _credential_components(source.partition("#")[0])
+        if prefix[:-1].lower() not in structural
+    )
 
 
 def note_declared_ref(ref: str | None) -> None:
-    """Record a ``key=value`` *ref* whose value must not reach the console.
+    """Record a ``key=value`` *ref* whose value must not reach the output.
 
     The value is masked when its key names a credential or it is at least
     ``_MIN_BARE_VALUE`` characters long; ``release=2`` prints as written.
@@ -314,21 +345,23 @@ def note_declared_ref(ref: str | None) -> None:
         return
     key, value = match.groups()
     if len(value) >= _MIN_BARE_VALUE or redact_secrets(f"{key}={value}") != f"{key}={value}":
-        _declared_sources.add(f"#{key}={value}")
+        _declare([(f"{key}=", value)])
 
 
 def mask_declared_values(text: str) -> str:
-    """*text* with every recorded credential component masked (console funnel)."""
-    if not _declared_sources or not isinstance(text, str) or not text:
+    """*text* with every recorded credential component masked (output funnel)."""
+    if not (_declared_pairs or _declared_hostile) or not isinstance(text, str) or not text:
         return text
-    for source in sorted(_declared_sources, key=len, reverse=True):
-        text = _mask_components(text, source)
-    return text
+    for source in sorted(_declared_hostile, key=len, reverse=True):
+        text = _mask_hostile(text, source)
+    return _mask_pairs(text, _declared_pairs)
 
 
 def forget_declared_values() -> None:
-    """Clear the recorded sources and refs (one CLI run is one process)."""
-    _declared_sources.clear()
+    """Clear the recorded components (one CLI run is one process)."""
+    _declared_components.clear()
+    _declared_hostile.clear()
+    _declared_pairs.clear()
 
 
 class _MaskingStream:

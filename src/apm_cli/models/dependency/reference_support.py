@@ -343,7 +343,7 @@ def screen_source(raw: str) -> None:
     """Record *raw*'s credential components for console masking; refuse it if hostile."""
     from ...utils.credential_rendering import note_declared_source
 
-    note_declared_source(raw)
+    note_declared_source(raw, structural=_ADO_QUERY_KEYS | _GITLAB_TREE_QUERY_KEYS)
     reject_hostile_encoding(raw)
 
 
