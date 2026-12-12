@@ -1147,7 +1147,7 @@ class GitReferenceResolver:
         if not _throttle_recovery_host(dep_ref, throttle):
             raise unresolved("no git ls-remote fallback is attempted for this host")
         try:
-            listed = self._memoized_listing(dep_ref, attempt)
+            listed = self._origin_listing(dep_ref, attempt)
             return _listed_commit(dep_ref, ref, listed)
         except Exception as exc:
             raise unresolved(_diagnostic_reason(exc)) from exc
@@ -1163,7 +1163,7 @@ class GitReferenceResolver:
         backstop refuses a row without its commit, and ``None`` is returned.
         """
         try:
-            listed = self._memoized_listing(dep_ref, None)
+            listed = self._origin_listing(dep_ref, None)
             return _listed_commit(dep_ref, ref, listed)
         except Exception as exc:
             from ..utils.git_credential_origin import GitCredentialOriginError
@@ -1191,7 +1191,7 @@ class GitReferenceResolver:
         branches and tags here, so a package and the files of its repository
         share one listing per run (#5552).
         """
-        return self._memoized_listing(dep_ref, None)
+        return self._origin_listing(dep_ref, None)
 
     def _credential_identity(
         self,
@@ -1568,16 +1568,11 @@ class GitReferenceResolver:
         """
         from ..utils.git_credential_origin import GitCredentialOriginError
 
-        listed = None
-        for attempt in self._default_branch_listing_order(dep_ref):
-            try:
-                listed = self._memoized_listing(dep_ref, attempt)
-                break
-            except (GitCredentialOriginError, NotAGitEndpointError):
-                raise
-            except Exception:  # noqa: S112 -- the next credential state, else the clone path
-                continue
-        if listed is None:
+        try:
+            listed = self._origin_listing(dep_ref, None)
+        except (GitCredentialOriginError, NotAGitEndpointError):
+            raise
+        except Exception:
             return None
         commit = getattr(listed, "default_branch_commit", None)
         name = getattr(listed, "default_branch_name", None)
@@ -1585,30 +1580,44 @@ class GitReferenceResolver:
             return None
         return name, commit
 
-    def _default_branch_listing_order(self, dep_ref: DependencyReference) -> tuple:
-        """The credential states a default-branch listing tries, first one first (#6014).
+    def _origin_listing(
+        self,
+        dep_ref: DependencyReference,
+        attempt: tuple[str | None, object] | None,
+    ) -> list[RemoteRef]:
+        """The run's one listing of *dep_ref*'s origin, in the host's first credential state.
 
-        The run's listing memo is keyed per origin by the credential presented,
-        and a credentialed lookup may read a credential-free listing, never the
-        reverse (R86b). A file of the same repository lists credential-free
-        when its commits API is throttled, so on a host whose repositories may
-        be public and whose chain does not already start anonymously (GitLab,
-        a generic host) the default branch is listed credential-free first: the
-        file's later lookup, credential-free or not, then reads that one
-        listing. The dependency's own credential follows only if that fails.
-        Public github.com already starts anonymously (its chain escalates only
-        on an auth challenge), and GHES, GHE Cloud and Azure DevOps are
-        credential-first: each lists once, as the dependency's chain does.
+        Every listing lookup (a default branch, a file's commits-API throttle
+        fallback, a host without a commits API, commit admission) goes through
+        here, so whichever reaches an origin first lists it in the same state.
+        The memo is keyed per origin by the credential presented, and only a
+        credentialed lookup may read a credential-free listing (R86b). On a
+        host whose repositories may be public and whose chain does not already
+        start anonymously (GitLab, a generic host) the first state is
+        credential-free; the lookup's own credential follows only when that
+        listing fails. Public github.com already starts anonymously, and GHES,
+        GHE Cloud, Azure DevOps and SSH keep the lookup's own first state.
+        A typed refusal (a cross-host move, a non-git endpoint) is raised as is.
         """
+        from ..utils.git_credential_origin import GitCredentialOriginError
+
+        if attempt == (None, None) or not self._lists_credential_free_first(dep_ref):
+            return self._memoized_listing(dep_ref, attempt)
+        try:
+            return self._memoized_listing(dep_ref, (None, None))
+        except (GitCredentialOriginError, NotAGitEndpointError):
+            raise
+        except Exception:
+            return self._memoized_listing(dep_ref, attempt)
+
+    def _lists_credential_free_first(self, dep_ref: DependencyReference) -> bool:
         host = self._host
         if initial_transport_scheme(dep_ref, host._protocol_pref) == "ssh":
-            return (None,)
+            return False
         kind = host.auth_resolver.classify_host(
             dep_ref.host or default_host(), port=dep_ref.port, host_type=dep_ref.host_type
         ).kind
-        if kind in ("gitlab", "generic"):
-            return ((None, None), None)
-        return (None,)
+        return kind in ("gitlab", "generic")
 
     def _resolve_shallow(self, dep_ref, ref, temp_dir):
         """Resolve a short name (or the default branch) with a shallow ``clone --branch``."""
