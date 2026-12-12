@@ -109,13 +109,29 @@ def pipeline_preview(run_pipeline: Any, logger: Any) -> PipelinePreview | None:
     return preview if isinstance(preview, PipelinePreview) else None
 
 
+def declared_policy_subjects(project_root: Any, apm_deps: list) -> Any:
+    """The declared dependencies, with the graph ``require`` is judged against.
+
+    No pipeline ran, so nothing was resolved: the lock the declared roots reach is
+    the graph (#5991).
+    """
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.policy.install_preflight import RequiredGraphSubjects
+    from apm_cli.policy.required_graph import required_presence_graph
+
+    lock_path = get_lockfile_path(project_root)
+    lock = LockFile.read(lock_path) if apm_deps and lock_path.is_file() else None
+    graph = required_presence_graph(apm_deps, lock=lock)
+    return RequiredGraphSubjects(tuple(apm_deps), tuple(graph))
+
+
 def preview_declared_policy(ctx: Any, plan: Any, logger: Any) -> None:
     """Preview org policy on the declared dependencies when no pipeline ran."""
     from apm_cli.policy.install_preflight import run_policy_preflight
 
     run_policy_preflight(
         project_root=ctx.project_root,
-        apm_deps=list(plan.selected_apm_dependencies),
+        apm_deps=declared_policy_subjects(ctx.project_root, list(plan.selected_apm_dependencies)),
         mcp_deps=list(plan.selected_mcp_dependencies) or None,
         no_policy=ctx.no_policy,
         logger=logger,
@@ -131,7 +147,7 @@ def enforce_declared_policy(
 
     run_policy_preflight(
         project_root=project_root,
-        apm_deps=apm_deps,
+        apm_deps=declared_policy_subjects(project_root, apm_deps),
         mcp_deps=mcp_deps,
         logger=logger,
         dry_run=dry_run,

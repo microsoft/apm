@@ -182,6 +182,67 @@ def _check_version_precedence(provider: FactsProvider) -> tuple[Violation, ...]:
     return tuple(findings)
 
 
+_RID_PRERELEASE = "marketplace-integrations-prerelease-eligibility"
+
+
+_PRERELEASE_OWNER = "src/apm_cli/marketplace/semver.py"
+
+
+# Every constraint-driven version selection asks the owner (#5982).
+_PRERELEASE_CONSUMERS: tuple[str, ...] = (
+    "src/apm_cli/deps/git_semver_resolver.py",
+    "src/apm_cli/deps/registry/semver.py",
+    "src/apm_cli/marketplace/version_resolver.py",
+)
+
+
+# Paths that read is_prerelease outside a constraint: SHA-pin auto-update and
+# marketplace publishing (an explicit include_prerelease opt-in).
+_PRERELEASE_READERS: tuple[str, ...] = (
+    _PRERELEASE_OWNER,
+    "src/apm_cli/deps/revision_pins.py",
+    "src/apm_cli/marketplace/builder.py",
+    "src/apm_cli/commands/marketplace/__init__.py",
+)
+
+
+def _check_prerelease_eligibility(provider: FactsProvider) -> tuple[Violation, ...]:
+    inv = frozenset(provider.inventory)
+    findings: list[Violation] = list(
+        _require_subs(
+            provider,
+            inv,
+            _RID_PRERELEASE,
+            _PRERELEASE_OWNER,
+            ("def prerelease_allowed(",),
+            "Pre-release eligibility (OpenAPM 7.3.1) must be owned by marketplace/semver.py",
+        )
+    )
+    for path in _PRERELEASE_CONSUMERS:
+        findings.extend(
+            _require_subs(
+                provider,
+                inv,
+                _RID_PRERELEASE,
+                path,
+                ("prerelease_allowed(",),
+                "Version selection must ask marketplace/semver.py prerelease_allowed",
+            )
+        )
+    findings.extend(
+        _forbid_scan(
+            provider,
+            inv,
+            _RID_PRERELEASE,
+            _src_python(provider, exclude=_PRERELEASE_READERS),
+            re.compile(r"\.is_prerelease\b"),
+            "Pre-release eligibility is decided by marketplace/semver.py prerelease_allowed",
+            exempt=False,
+        )
+    )
+    return tuple(findings)
+
+
 _RID_OUTPUT = "marketplace-integrations-output-path"
 
 
@@ -432,6 +493,16 @@ RULES: tuple[Rule, ...] = (
         guard_ids=(_RID_VERSION,),
         description="Local package-version precedence stays owned by marketplace/version_check.py.",
         check=_check_version_precedence,
+    ),
+    Rule(
+        id=_RID_PRERELEASE,
+        group=GROUP,
+        guard_ids=(_RID_PRERELEASE,),
+        description=(
+            "Pre-release eligibility for every version constraint stays owned by "
+            "marketplace/semver.py (OpenAPM 7.3.1)."
+        ),
+        check=_check_prerelease_eligibility,
     ),
     Rule(
         id=_RID_OUTPUT,

@@ -15,6 +15,12 @@ from typing import Any, NamedTuple
 
 from apm_cli.install import registry_wiring
 from apm_cli.install.gitlab_resolver import _GITLAB_DIRECT_SHORTHAND_UNRESOLVED
+from apm_cli.models.dependency.reference_support import (
+    WebSourceUrl,
+    parse_web_source_url,
+    source_preview,
+    split_tree_tail,
+)
 from apm_cli.models.dependency.subsets import (
     SKILL_SELECT_ALL,
     SkillTargetSelection,
@@ -52,6 +58,12 @@ def dependency_reference_to_yaml_entry(dep_ref: Any) -> dict:
         entry["ref"] = dep_ref.reference
     if dep_ref.alias:
         entry["alias"] = dep_ref.alias
+    if getattr(dep_ref, "skill_subset", None):
+        entry["skills"] = sorted(dep_ref.skill_subset)
+    if getattr(dep_ref, "target_subset", None):
+        entry["targets"] = sorted(dep_ref.target_subset)
+    if getattr(dep_ref, "is_insecure", False):
+        entry["allow_insecure"] = bool(getattr(dep_ref, "allow_insecure", False))
     return entry
 
 
@@ -65,6 +77,7 @@ def resolve_parsed_dependency_reference(
     verbose: bool,
     resolve_artifactory_boundary: Callable[..., Any] | None = None,
     logger: Any = None,
+    allow_insecure: bool = False,
 ) -> tuple[Any, bool]:
     """Parse or probe *package* into a ``DependencyReference``.
 
@@ -88,6 +101,19 @@ def resolve_parsed_dependency_reference(
     Raises:
         ValueError: When GitLab or Artifactory probing fails to resolve.
     """
+    web_source = parse_web_source_url(package) if marketplace_dep_ref is None else None
+    if web_source is not None:
+        # A forge web URL (tree page, Azure Repos query) is always persisted
+        # as a structured git + path + ref entry: a GitLab subgroup boundary
+        # cannot round-trip through the canonical shorthand.
+        if web_source.tree_tail:
+            web_source = resolve_tree_url_split(
+                web_source,
+                dependency_reference_cls=dependency_reference_cls,
+                auth_resolver=auth_resolver,
+                allow_insecure=allow_insecure,
+            )
+        return dependency_reference_cls.from_web_source(web_source), True
     dep_ref = (
         marketplace_dep_ref
         if marketplace_dep_ref is not None
@@ -122,6 +148,73 @@ def resolve_parsed_dependency_reference(
         if resolved is not dep_ref:
             return resolved, True
     return dep_ref, False
+
+
+POLICY_DENIED = "policy-denied"
+
+
+def origin_contact_refusal(dep_ref: Any, *, allow_insecure: bool) -> str | None:
+    """Why APM may not contact *dep_ref*'s git origin yet, or ``None``.
+
+    The pre-network refusals of a plain ``apm install <source>``, in its order:
+    plain HTTP without ``--allow-insecure``, a policy-denied identity, and
+    registry-only mode (no direct git egress). A caller that must contact the
+    origin before that path runs (the tree-URL ref split) asks here first.
+    """
+    from apm_cli.deps.egress_route import EgressSurface, is_refused
+    from apm_cli.install.insecure_policy import (
+        _format_insecure_dependency_requirements,
+        _get_insecure_dependency_url,
+    )
+    from apm_cli.policy.install_preflight import identity_policy_refuses
+
+    if dep_ref.is_insecure and not allow_insecure:
+        return _format_insecure_dependency_requirements(_get_insecure_dependency_url(dep_ref))
+    if identity_policy_refuses(dep_ref):
+        return POLICY_DENIED
+    if is_refused(EgressSurface.SOURCE_ENUMERATION):
+        return (
+            "registry-only mode (PROXY_REGISTRY_ONLY) allows no direct git listing to read "
+            "where the ref ends; use the object form 'git:' + 'ref:' + 'path:'"
+        )
+    return None
+
+
+def resolve_tree_url_split(
+    source: WebSourceUrl,
+    *,
+    dependency_reference_cls: Any,
+    auth_resolver: Any,
+    allow_insecure: bool = False,
+) -> WebSourceUrl:
+    """Split ``tree/<ref>/<path>`` at the longest ref one remote listing advertises.
+
+    Every pre-network refusal (``origin_contact_refusal``) runs first, so a
+    refused source is never contacted. The listing goes to the URL's own host
+    with that host's credentials, through the run's listing memo, so resolving
+    the chosen ref later in the same run lists nothing again. A policy-denied
+    source keeps the first-segment split unlisted; the install policy gate then
+    refuses it by identity. A failed listing is reported, never guessed.
+    """
+    from apm_cli.deps.github_downloader import GitHubPackageDownloader
+
+    tail = source.tree_tail
+    repo_ref = dependency_reference_cls.parse(source.repo_url)
+    repo_ref.allow_insecure = allow_insecure
+    refusal = origin_contact_refusal(repo_ref, allow_insecure=allow_insecure)
+    if refusal == POLICY_DENIED:
+        return source.with_split(tail[0], "/".join(tail[1:]))
+    if refusal is not None:
+        raise ValueError(refusal)
+    downloader = GitHubPackageDownloader(auth_resolver=auth_resolver)
+    try:
+        remote_refs = downloader.memoized_remote_refs(repo_ref)
+    except Exception as exc:
+        raise ValueError(
+            f"Could not list the branches and tags of the repository to read where the "
+            f"ref ends in '{source_preview(source.raw)}': {exc}"
+        ) from exc
+    return split_tree_tail(source, {ref.name for ref in remote_refs})
 
 
 def user_scope_rejection_reason(dep_ref: Any, scope: Any) -> str | None:
@@ -325,9 +418,77 @@ def receives_cli_skill_overlay(dep_ref: Any, ctx: Any | None) -> bool:
         return False
 
 
+def _unrecorded(ctx: Any, key: Any, tokens: Any) -> bool:
+    """Whether any selector is neither a path nor a folder the lock row records."""
+    lock = getattr(ctx, "existing_lockfile", None)
+    row = lock.get_dependency(key) if lock is not None and key is not None else None
+    recorded = set(getattr(row, "skill_subset", None) or ()) | set(
+        getattr(row, "skill_paths", None) or ()
+    )
+    return any("/" not in str(t) and str(t) not in recorded for t in tokens)
+
+
+def _folder_selectors(dep_ref: Any, ctx: Any, package_root: Any, tokens: Any) -> Any:
+    """Map frontmatter-name selectors to folders (#5990): once per run, never on replay.
+
+    A fresh resolution passes *package_root*; its map is memoized on *ctx*
+    per dependency, so later calls (the lockfile, a second plan) reuse it.
+    Without a root and a memo, tokens pass through: a replay never walks.
+    """
+    if not tokens:
+        return tokens
+    memo = getattr(ctx, "skill_selector_folders", None)
+    try:
+        key = dep_ref.get_unique_key()
+    except (AttributeError, TypeError):
+        key = None
+    mapping = memo.get(key) if memo is not None and key is not None else None
+    if mapping is None and package_root is not None and _unrecorded(ctx, key, tokens):
+        from apm_cli.integration.skill_selection import selector_folders
+
+        mapping = selector_folders(package_root)
+        if memo is not None and key is not None:
+            memo[key] = mapping
+    if not mapping:
+        return tokens
+    _translate_root_edges(dep_ref, mapping)
+    return builtins.tuple(dict.fromkeys(mapping.get(str(t), str(t)) for t in tokens))
+
+
+def cli_skill_edge(dep_ref: Any, ctx: Any) -> Any:
+    """The CLI ``--skill`` overlay as one pairing edge, by folder (#5990)."""
+    return _folder_selectors(dep_ref, ctx, None, getattr(ctx, "skill_subset", None))
+
+
+def _translate_root_edges(dep_ref: Any, mapping: dict[str, str]) -> None:
+    """Record the project's own edges by folder too: per-edge checks and pairings (#5990)."""
+    from dataclasses import replace
+
+    from apm_cli.models.dependency.subsets import merge_edge_selections
+
+    edges = builtins.tuple(getattr(dep_ref, "selection_contributors", ()) or ())
+    fixed = builtins.tuple(
+        replace(edge, skill_subset=_folders(edge.skill_subset, mapping))
+        if not edge.parent_chain and edge.skill_subset
+        else edge
+        for edge in edges
+    )
+    if fixed == edges:
+        return
+    node = merge_edge_selections(fixed)
+    dep_ref.selection_contributors = node.contributors
+    dep_ref.subset_pairings = node.subset_pairings
+
+
+def _folders(names: Any, mapping: dict[str, str]) -> builtins.tuple[str, ...]:
+    return builtins.tuple(sorted(dict.fromkeys(mapping.get(str(n), str(n)) for n in names)))
+
+
 def effective_dependency_selection(
     dep_ref: Any | None,
     ctx: Any | None = None,
+    *,
+    package_root: Any | None = None,
 ) -> EffectiveDependencySelection:
     """Return the effective deploy selection for one dependency (#3760).
 
@@ -350,11 +511,12 @@ def effective_dependency_selection(
         cli_subset=getattr(ctx, "skill_subset", None),
         persisted_subset=getattr(dep_ref, "skill_subset", None),
     )
+    skill_subset = _folder_selectors(dep_ref, ctx, package_root, skill_subset)
     target_subset = getattr(dep_ref, "target_subset", None)
     pairing = getattr(dep_ref, "subset_pairings", None)
     if not isinstance(pairing, SkillTargetSelection):
         pairing = None  # raw lock records are decoded via LockedDependency.selection()
-    cli_subset = getattr(ctx, "skill_subset", None)
+    cli_subset = cli_skill_edge(dep_ref, ctx)
     if pairing is not None and getattr(ctx, "skill_subset_from_cli", False) and not cli_subset:
         pairing = None  # --skill '*': every skill on every selected target
     elif pairing is not None and cli_subset:
@@ -760,3 +922,37 @@ def settle_cross_section_declarations(
     for identity in declarations.moved if logger else ():
         logger.progress(f"{action} {identity} from dependencies to devDependencies")
     return changed
+
+
+def persist_skill_selector_folders(ctx: Any, dep_key: str, mapping: dict[str, str]) -> None:
+    """Rewrite *dep_key*'s apm.yml ``skills:`` from frontmatter names to their folders.
+
+    Only that entry's selectors change; the manifest round-trips through the
+    journaled writer, so the rest of apm.yml keeps its bytes (#5990).
+    """
+    from apm_cli.core.scope import InstallScope, get_manifest_path
+    from apm_cli.install.manifest_journal import publish_journaled_manifest
+    from apm_cli.models.dependency.reference import DependencyReference
+    from apm_cli.models.manifest_io import load_manifest_roundtrip
+    from apm_cli.utils.yaml_io import dump_yaml_roundtrip
+
+    manifest = get_manifest_path(getattr(ctx, "scope", None) or InstallScope.PROJECT)
+    if not manifest.is_file():
+        return
+    data = load_manifest_roundtrip(manifest)
+    for entry in (data.get("dependencies") or {}).get("apm") or ():
+        if not isinstance(entry, dict) or not entry.get("skills"):
+            continue
+        try:
+            key = DependencyReference.parse_from_dict(dict(entry)).get_unique_key()
+        except (ValueError, TypeError, AttributeError):
+            continue
+        if key != dep_key:
+            continue
+        skills = [mapping.get(str(name), str(name)) for name in entry["skills"]]
+        if skills == list(entry["skills"]):
+            return
+        entry["skills"] = sorted(dict.fromkeys(skills))
+        if not publish_journaled_manifest(manifest, data):
+            dump_yaml_roundtrip(data, manifest)
+        return

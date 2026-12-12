@@ -71,6 +71,11 @@ if TYPE_CHECKING:
 from . import reference_support as _support
 
 _REF_VERSION_SUFFIX_RE = re.compile(r"^v?\d+(?:\.\d+)*(?:[-+][A-Za-z0-9][A-Za-z0-9._-]*)?$")
+_SOURCE_PREFIX_RE = re.compile(r"^(github|gitlab):", re.IGNORECASE)
+_SOURCE_PREFIX_FORMS = {
+    "github": "'owner/repo' or 'https://github.com/owner/repo'",
+    "gitlab": "'gitlab.com/group/repo' or 'https://gitlab.com/group/repo'",
+}
 
 
 @dataclass
@@ -594,9 +599,7 @@ class DependencyReference(ProviderCoordinateMixin):
             _, _, ref_suffix = ref_part.rpartition("@")
             if _REF_VERSION_SUFFIX_RE.fullmatch(ref_suffix):
                 return
-        preview = "".join(ch if 32 <= ord(ch) <= 126 else "?" for ch in stripped)
-        if len(preview) > 160:
-            preview = f"{preview[:157]}..."
+        preview = _support.source_preview(stripped)
         raise ValueError(
             f"Shorthand '@alias' is not supported in '{preview}'. "
             f"Use object form with 'git:', optional 'path:', and 'alias:' "
@@ -702,7 +705,7 @@ class DependencyReference(ProviderCoordinateMixin):
         """Raise the canonical recovery error for an embedded primitive path."""
         raise ValueError(
             "A subpath cannot be embedded in a git URL. "
-            f"Got: `{raw}`. "
+            f"Got: `{_support.source_preview(raw)}`. "
             "Use the `path:` key instead: "
             "`git: <repo-url>` + `path: <primitive>/<name>` "
             "(or the shorthand `org/repo/<primitive>/<name>`). "
@@ -1717,6 +1720,22 @@ class DependencyReference(ProviderCoordinateMixin):
                 unsupported_host_error("//...", context="Protocol-relative URLs are not supported")
             )
 
+        prefix = _SOURCE_PREFIX_RE.match(dependency_str.strip())
+        if prefix:
+            name = prefix.group(1).lower()
+            raise ValueError(
+                f"The '{name}:' source prefix is not supported. "
+                f"Use {_SOURCE_PREFIX_FORMS[name]} instead."
+            )
+        # A browser URL is read only by ``apm install <url>`` (from_web_source);
+        # as a dependency string it is refused, never misread.
+        try:
+            web_source = _support.parse_web_source_url(dependency_str, host_type=host_type)
+        except ValueError as exc:
+            raise _support.WebSourceInManifestError(dependency_str) from exc
+        if web_source is not None:
+            raise _support.WebSourceInManifestError(dependency_str)
+
         cls._reject_shorthand_alias(dependency_str)
         reject_unsupported_ado_server_base_path(dependency_str)
         dependency_str = qualify_manifest_shorthand(dependency_str)  # req-mf-019
@@ -1795,6 +1814,26 @@ class DependencyReference(ProviderCoordinateMixin):
             ssh_user=ssh_user,
         )
 
+    @classmethod
+    def from_web_source(
+        cls, source: "_support.WebSourceUrl", *, host_type: str | None = None
+    ) -> "DependencyReference":
+        """Build the reference a forge web URL names: repository + ref + subpath."""
+        dep = cls.parse(source.repo_url, host_type=host_type)
+        if source.subpath:
+            if dep.is_virtual:
+                raise ValueError(
+                    f"The path is given twice in '{_support.source_preview(source.raw)}' "
+                    "(in the URL path and in "
+                    "'path='). Give it once."
+                )
+            validate_path_segments(source.subpath, context="path")
+            dep.virtual_path = source.subpath
+            dep.is_virtual = True
+        if source.ref is not None:
+            dep.reference = source.ref
+        return dep
+
     def to_apm_yml_entry(self):
         """Return the entry to store in apm.yml.
 
@@ -1845,6 +1884,8 @@ class DependencyReference(ProviderCoordinateMixin):
             host = self.host or default_host()
             netloc = f"{host}:{self.port}" if self.port else host
             entry = {"git": f"http://{netloc}/{self.repo_url}"}
+            if self.virtual_path:
+                entry["path"] = self.virtual_path
             if self.reference:
                 entry["ref"] = self.reference
             if self.alias:

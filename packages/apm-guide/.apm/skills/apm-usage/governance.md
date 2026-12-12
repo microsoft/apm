@@ -45,7 +45,7 @@ cache:
 dependencies:
   allow: null                           # allowed patterns (null = no opinion; [] = allow nothing)
   deny: []                              # denied patterns (takes precedence)
-  require: []                           # required packages
+  require: []                           # required packages; met anywhere in the resolved graph (direct or transitive)
   require_resolution: project-wins      # project-wins | policy-wins | block
   max_depth: 50                         # transitive depth limit
   require_pinned_constraint: false      # when true, direct deps must declare a bounded ref (bans NO_REF, '*', bare branch, '>=X' without upper bound)

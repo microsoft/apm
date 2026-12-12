@@ -318,22 +318,9 @@ class DeployableSourcePlan:
                     and promoted_skill_name(plugin_sources[name].name) not in shadowed_skills
                 ]
             else:
-                candidates = []
-                for skills_root in (
-                    source_root / "skills",
-                    source_root / ".apm" / "skills",
-                ):
-                    if not source_directory(skills_root) or (
-                        has_root_skill
-                        and selected is None
-                        and skills_root == source_root / "skills"
-                    ):
-                        continue
-                    candidates.extend(
-                        [skills_root / name for name in sorted(selected)]
-                        if selected is not None
-                        else skills_root.iterdir()
-                    )
+                candidates = _bundle_skill_candidates(
+                    package_info, source_root, selected, has_root_skill, source_directory
+                )
 
             for skill_dir in _unshadowed(candidates, shadowed_skills):
                 if not (
@@ -351,7 +338,7 @@ class DeployableSourcePlan:
                         continue
                     add_file(path, skill_member=True)
             if selected is not None and not set(selected).issubset(
-                Path(root).name for root in skill_source_roots
+                {Path(root).name for root in skill_source_roots} | skill_source_roots
             ):
                 discovery_complete = False
 
@@ -412,3 +399,42 @@ def _unshadowed(candidates: list[Path], shadowed: frozenset[str]) -> list[Path]:
     from apm_cli.integration.skill_bundle_routes import promoted_skill_name
 
     return [path for path in candidates if promoted_skill_name(path.name) not in shadowed]
+
+
+def _bundle_skill_candidates(
+    package_info: Any,
+    source_root: Path,
+    selected: set[str] | None,
+    has_root_skill: bool,
+    source_directory: Callable[[Path], bool],
+) -> list[Path]:
+    """Skill folders a non-plugin package may deploy, before shadowing and safety checks.
+
+    A skill bundle without ``apm.yml`` uses the skill discovery owner (#5990);
+    otherwise APM's ``skills/<name>/`` and ``.apm/skills/<name>/`` layout.
+    """
+    from apm_cli.integration.skill_discovery import package_skills, walks_package
+    from apm_cli.models.apm_package import PackageType
+
+    if getattr(package_info, "package_type", None) is PackageType.SKILL_BUNDLE and (
+        walks_package(source_root)
+    ):
+        source_directory(
+            source_root / "skills"
+        )  # a linked or non-directory skills/ stays a witness
+        return [
+            source_root / skill.subpath
+            for skill in package_skills(source_root, package_info).resolve(selected)
+        ]
+    candidates: list[Path] = []
+    for skills_root in (source_root / "skills", source_root / ".apm" / "skills"):
+        if not source_directory(skills_root) or (
+            has_root_skill and selected is None and skills_root == source_root / "skills"
+        ):
+            continue
+        candidates.extend(
+            [skills_root / name for name in sorted(selected)]
+            if selected is not None
+            else skills_root.iterdir()
+        )
+    return candidates

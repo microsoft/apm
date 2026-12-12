@@ -54,6 +54,15 @@ class RequireOnlySubjects:
     deps: tuple[Any, ...]
 
 
+@dataclass(frozen=True)
+class RequiredGraphSubjects:
+    """Declared APM dependencies every check judges, plus the resolved graph that
+    ``dependencies.require`` alone is judged against (#5991)."""
+
+    deps: tuple[Any, ...]
+    graph: tuple[Any, ...]
+
+
 def emit_check_violations(logger, check, *, severity: str, source: str | None) -> None:
     """Report one ``policy_violation`` per subject of *check*.
 
@@ -118,7 +127,7 @@ def render_dry_run_verdicts(logger, audit_result, enforcement: str) -> None:
 def run_policy_preflight(
     *,
     project_root: Path,
-    apm_deps: Iterable | RequireOnlySubjects,
+    apm_deps: Iterable | RequireOnlySubjects | RequiredGraphSubjects,
     mcp_deps=None,
     mcp_brought_in_by: Mapping[str, str] | None = None,
     no_policy: bool = False,
@@ -229,6 +238,8 @@ def run_policy_preflight(
     require_deps = None
     if isinstance(apm_deps, RequireOnlySubjects):
         apm_deps_list, require_deps = [], list(apm_deps.deps)
+    elif isinstance(apm_deps, RequiredGraphSubjects):
+        apm_deps_list, require_deps = list(apm_deps.deps), list(apm_deps.graph)
     else:
         apm_deps_list = list(apm_deps)
     if isinstance(bundled_deps, DenyOnlySubjects):

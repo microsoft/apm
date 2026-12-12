@@ -125,7 +125,9 @@ def _plan(ctx: Any, source: Any, materialization: Any) -> Any:
         return None
     if admits_native_plugin(package_info):
         return None
-    selection = effective_dependency_selection(source.dep_ref, ctx)
+    selection = effective_dependency_selection(
+        source.dep_ref, ctx, package_root=package_info.install_path
+    )
     if selection.skill_subset or selection.skill_pairing or selection.target_subset:
         return None
     plan = dependency_deployment_plan(ctx, source, materialization)

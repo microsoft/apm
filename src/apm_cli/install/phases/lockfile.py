@@ -180,7 +180,6 @@ class LockfileBuilder:
             lockfile.set_content_hash_stream(
                 framed=records_framed_content_hashes(self.ctx.existing_lockfile)
             )
-            # Attach deployed_files and package_type to each LockedDependency
             self._attach_deployed_files(lockfile)
             self._attach_package_types(lockfile)
             # Attach #1873 executable trust state captured at the gate.
@@ -453,8 +452,9 @@ class LockfileBuilder:
 
     def _attach_package_types(self, lockfile: LockFile) -> None:
         for dep_key, pkg_type in self.ctx.package_types.items():
-            if dep_key in lockfile.dependencies:
-                lockfile.dependencies[dep_key].package_type = pkg_type
+            if dep := lockfile.dependencies.get(dep_key):
+                dep.package_type = pkg_type
+                dep.skill_paths = dict(self.ctx.package_skill_paths.get(dep_key, {}))  # #5990
         for dep_key, targets in self.ctx.package_targets.items():
             if dep_key in lockfile.dependencies:
                 lockfile.dependencies[dep_key].package_targets = list(targets)
@@ -551,7 +551,7 @@ class LockfileBuilder:
         """
         if not self.ctx.skill_subset:
             return  # bare install or --skill '*'; manifest value already flows through
-        from apm_cli.install.package_resolution import receives_cli_skill_overlay
+        from apm_cli.install.package_resolution import cli_skill_edge, receives_cli_skill_overlay
 
         for dep_key, locked_dep in lockfile.dependencies.items():  # noqa: B007
             if locked_dep.package_type == "skill_bundle" and receives_cli_skill_overlay(
@@ -567,9 +567,9 @@ class LockfileBuilder:
                 # (empty ctx.skill_subset), so a named subset survives the union.
                 locked_dep.skill_subset = list(merged) if merged else []
                 if pairing is not None and not pairing.is_product:
-                    # The CLI overlay is one more edge over the entry's targets
-                    # (req-rs-018), as effective_dependency_selection deploys it.
-                    pairing = pairing.with_edge(self.ctx.skill_subset, locked_dep.target_subset)
+                    # The CLI overlay is one more edge (req-rs-018), by folder, as deployed.
+                    edge = cli_skill_edge(locked_dep, self.ctx)
+                    pairing = pairing.with_edge(edge, locked_dep.target_subset)
                     locked_dep.subset_pairings = pairing.to_lock_records()
                 else:
                     locked_dep.subset_pairings = None  # the widened flat product is exact

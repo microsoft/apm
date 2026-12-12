@@ -73,6 +73,8 @@ class ArtifactoryRegistryClient:
         file_path: str,
         ref: str = "main",
         resilient_get: Callable | None = None,
+        *,
+        fold_case: bool = False,
     ) -> bytes | None:
         """Fetch a single file via the Archive Entry Download API.
 
@@ -92,6 +94,7 @@ class ArtifactoryRegistryClient:
             scheme=self._config.scheme,
             headers=self._config.get_headers(),
             resilient_get=resilient_get,
+            fold_case=fold_case,
         )
 
 
@@ -110,6 +113,8 @@ def fetch_entry_from_archive(
     scheme: str = "https",
     headers: dict | None = None,
     resilient_get: Callable | None = None,
+    *,
+    fold_case: bool = False,
 ) -> bytes | None:
     """Fetch a single file from an Artifactory-proxied archive.
 
@@ -129,6 +134,7 @@ def fetch_entry_from_archive(
         scheme=scheme,
         headers=headers,
         resilient_get=resilient_get,
+        fold_case=fold_case,
     )
 
 
@@ -147,9 +153,9 @@ def _fetch_entry(
     scheme: str,
     headers: dict | None,
     resilient_get: Callable | None,
+    fold_case: bool = False,
 ) -> bytes | None:
     """Core entry-download logic shared by the class and standalone helper."""
-    from ..utils.github_host import build_artifactory_archive_url
     from ..utils.path_security import PathTraversalError, validate_path_segments
 
     # Guard: reject traversal sequences via the centralized path validator
@@ -163,28 +169,32 @@ def _fetch_entry(
         logger.debug("Refusing invalid file_path: %s", file_path)
         return None
 
-    archive_urls = build_artifactory_archive_url(
-        host,
-        prefix,
-        owner,
-        repo,
-        ref,
-        scheme=scheme,
+    from ..utils.github_host import ArchiveAttempts, build_artifactory_archive_url
+
+    attempts = ArchiveAttempts(
+        build_artifactory_archive_url(
+            host, prefix, owner, repo, ref, scheme=scheme, fold_case=fold_case
+        ),
+        owner=owner,
+        repo=repo,
+        member=True,
     )
 
-    # Root directory inside the archive is typically "{repo}-{ref}", but
-    # hosting platforms may normalize refs (e.g. "feature/foo" -> "feature-foo").
-    root_prefixes: list[str] = [f"{repo}-{ref}"]
-    normalized_ref = ref.replace("/", "-")
-    if normalized_ref != ref:
-        normalized_root = f"{repo}-{normalized_ref}"
-        if normalized_root not in root_prefixes:
-            root_prefixes.append(normalized_root)
+    def _roots(name: str) -> list[str]:
+        # Root directory inside the archive is typically "{repo}-{ref}", but
+        # hosting platforms may normalize refs (e.g. "feature/foo" -> "feature-foo").
+        roots = [f"{name}-{ref}"]
+        normalized_ref = ref.replace("/", "-")
+        if normalized_ref != ref:
+            roots.append(f"{name}-{normalized_ref}")
+        return roots
 
+    # A lowercase-path archive is matched with that same casing's root (#5984).
+    root_prefixes, folded_roots = _roots(repo), _roots(repo.lower())
     req_headers = headers or {}
 
-    for archive_url in archive_urls:
-        for root_prefix in root_prefixes:
+    for archive_url in attempts:
+        for root_prefix in folded_roots if archive_url in attempts.folded else root_prefixes:
             # URL-encode the entry path (spaces, special chars) but keep '/' as-is
             encoded_path = quote(f"{root_prefix}/{file_path}", safe="/")
             entry_url = f"{archive_url}!/{encoded_path}"
@@ -198,6 +208,7 @@ def _fetch_entry(
                             headers=req_headers,
                             timeout=30,
                         )
+                attempts.observe(archive_url, resp.status_code)
                 if resp.status_code == 200:
                     logger.debug("Archive entry download OK: %s", entry_url)
                     return resp.content
@@ -207,6 +218,7 @@ def _fetch_entry(
                     entry_url,
                 )
             except _requests.RequestException:
+                attempts.observe(archive_url, None)
                 logger.debug(
                     "Archive entry download failed: %s",
                     entry_url,

@@ -238,6 +238,7 @@ def read_local_package_source(dep_ref: DependencyReference, base_dir: Path) -> L
         PrimitiveKind,
         classify_agent_source_file,
     )
+    from apm_cli.integration.skill_discovery import finds_skills, no_skills_reason
     from apm_cli.utils.helpers import find_plugin_json
 
     selected = Path(dep_ref.local_path).expanduser()
@@ -251,12 +252,14 @@ def read_local_package_source(dep_ref: DependencyReference, base_dir: Path) -> L
                 or (local / "SKILL.md").exists()
                 or find_plugin_json(local, include_codex=True) is not None
                 or has_marketplace_deployable_manifest(dep_ref)
+                or finds_skills(local)
             ):
                 return LocalPackageSource(local)
+            reason = no_skills_reason(local, str(dep_ref.local_path))
             raise LocalPackageError(
                 "Local package is not a valid APM package "
                 f"(no apm.yml, SKILL.md, or plugin.json): {dep_ref.local_path}. "
-                "Select a package directory or a supported single-file primitive."
+                + (reason or "Select a package directory or a supported single-file primitive.")
             )
         if not local.is_file():
             raise LocalPackageError(
@@ -313,12 +316,14 @@ def materialize_local_package(
             *install_path* is removed so no partial copy remains.
     """
     from apm_cli.install.local_plugin_image import forget_normalized_image
+    from apm_cli.integration.skill_discovery import forget_walk
     from apm_cli.utils.sealed_files import unseal_image
 
     source = read_local_package_source(dep_ref, base_dir)
     install_path.parent.mkdir(parents=True, exist_ok=True)
     unseal_image(install_path)  # this image is rewritten from source (#5838)
     forget_normalized_image(install_path)
+    forget_walk(install_path)
     if install_path.exists():
         # install_path is already validated by get_install_path() (Layer 2),
         # but use safe_rmtree for defense-in-depth.

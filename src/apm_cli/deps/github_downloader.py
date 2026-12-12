@@ -51,6 +51,7 @@ from ..utils.github_host import (
     default_host,
     is_github_hostname,
 )
+from .artifactory_orchestrator import ArtifactoryRouter
 from .bare_cache import (
     bare_clone_with_fallback,
     clone_with_fallback,
@@ -526,6 +527,7 @@ class GitHubPackageDownloader:
         file_path: str,
         ref: str,
         scheme: str = "https",
+        fold_case: bool = False,
     ) -> bytes:
         """Backward-compat stub -- delegates to download strategies."""
         return self._strategies.download_file_from_artifactory(
@@ -536,6 +538,7 @@ class GitHubPackageDownloader:
             file_path,
             ref,
             scheme=scheme,
+            fold_case=fold_case,
         )
 
     @staticmethod
@@ -833,6 +836,10 @@ class GitHubPackageDownloader:
         """
         return self._refs.list_remote_refs(dep_ref)
 
+    def memoized_remote_refs(self, dep_ref: DependencyReference) -> list[RemoteRef]:
+        """Branches and tags through the run's listing memo (one ls-remote per origin)."""
+        return self._refs.memoized_remote_refs(dep_ref)
+
     def list_remote_tag_refs(self, dep_ref: DependencyReference) -> list[RemoteRef]:
         """Enumerate remote tags only without cloning."""
         return self._refs.list_remote_tag_refs(dep_ref)
@@ -888,31 +895,9 @@ class GitHubPackageDownloader:
         """
         _ = dep_ref.host or default_host()
 
-        # Check if this is Artifactory (Mode 1: explicit FQDN)
-        if dep_ref.is_artifactory():
-            repo_parts = repository_path_segments(dep_ref.repo_url)
-            return self._download_file_from_artifactory(
-                dep_ref.host,
-                dep_ref.artifactory_prefix,
-                repo_parts[0],
-                repo_parts[1] if len(repo_parts) > 1 else repo_parts[0],
-                file_path,
-                ref,
-            )
-
-        # Check if this should go through Artifactory proxy (Mode 2)
-        art_proxy = self._parse_artifactory_base_url()
-        if art_proxy and self._should_use_artifactory_proxy(dep_ref):
-            repo_parts = repository_path_segments(dep_ref.repo_url)
-            return self._download_file_from_artifactory(
-                art_proxy[0],
-                art_proxy[1],
-                repo_parts[0],
-                repo_parts[1] if len(repo_parts) > 1 else repo_parts[0],
-                file_path,
-                ref,
-                scheme=art_proxy[2],
-            )
+        proxied = ArtifactoryRouter.download_file_via_proxy(self, dep_ref, file_path, ref)
+        if proxied is not None:
+            return proxied
 
         # Check if this is Azure DevOps
         if dep_ref.is_azure_devops():

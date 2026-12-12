@@ -46,6 +46,7 @@ class SkillSourceSelection:
 
 def selected_skill_sources(package_info: PackageInfo) -> SkillSourceSelection:
     """Resolve the one source route consumed by deployment and preflight."""
+    from apm_cli.integration.skill_discovery import walks_package
     from apm_cli.integration.skill_integrator import SkillIntegrator, should_install_skill
     from apm_cli.models.apm_package import PackageType
     from apm_cli.utils.realpath import resolve_path
@@ -65,9 +66,12 @@ def selected_skill_sources(package_info: PackageInfo) -> SkillSourceSelection:
         return SkillSourceSelection("none", None, {})
     if (root / "SKILL.md").exists():
         return SkillSourceSelection("native", root, local_children())
-    children = SkillIntegrator.skill_source_paths(root, package_info.package_type)
-    if package_info.package_type is PackageType.MARKETPLACE_PLUGIN or (
-        children and all(source.parent == root / "skills" for source in children.values())
+    children = SkillIntegrator.skill_source_paths(root, package_info.package_type, package_info)
+    # A walked bundle stays a bundle with an empty implicit set: `--skill <path>` picks.
+    if (
+        package_info.package_type is PackageType.MARKETPLACE_PLUGIN
+        or (children and all(source.parent == root / "skills" for source in children.values()))
+        or (package_info.package_type is PackageType.SKILL_BUNDLE and walks_package(root))
     ):
         return SkillSourceSelection("bundle", None, children)
     return SkillSourceSelection("subskills", None, local_children())
@@ -239,6 +243,7 @@ def preflight_skill_selection(
     Uses the same route and availability that skill deployment consumes, so a
     selection refused here is exactly one deployment would also refuse (#3373).
     """
+    from apm_cli.integration.skill_discovery import resolved_skill_paths, walks_bundle
     from apm_cli.integration.skill_integrator import SkillIntegrator
 
     selection = selected_skill_sources(package_info)
@@ -249,7 +254,11 @@ def preflight_skill_selection(
         if source_plan is not None
         else skill_subset_filter_tokens(skill_subset)
     )
-    available = frozenset(selection.children)
+    children = selection.children
+    if skill_subset and walks_bundle(package_info):
+        # A selection may name one member of a same-name conflict by its path (#5990).
+        children = resolved_skill_paths(Path(package_info.install_path), skill_subset, package_info)
+    available = frozenset(children)
     dependency = package_info.dependency_ref
     package_key = (
         dependency.get_unique_key() if dependency is not None else package_info.install_path.name
