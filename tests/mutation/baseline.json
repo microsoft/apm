@@ -110,11 +110,10 @@
       ]
     },
     "lockfile-normalization": {
-      "accepted_survivors": [
-        "apm_cli.deps.lockfile._normalize_exec_status__mutmut_12",
-        "apm_cli.deps.lockfile._normalize_lockfile_host_type__mutmut_13"
-      ],
-      "equivalent_survivors": {},
+      "accepted_survivors": [],
+      "equivalent_survivors": {
+        "apm_cli.deps.lockfile._normalize_lockfile_host_type__mutmut_18": "Swaps the ', ' separator in the Supported values list for 'XX, XX'; _ALLOWED_HOST_TYPES holds the single value 'gitlab' (accepted_host_types()), and a one-element join emits no separator, so the message is unchanged."
+      },
       "functions": [
         "_normalize_lockfile_host_type",
         "_normalize_exec_status"
