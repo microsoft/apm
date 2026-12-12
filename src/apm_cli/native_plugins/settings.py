@@ -209,14 +209,25 @@ def restore_settings(path: Path, snapshot: bytes | None) -> None:
     atomic_write_text(target, snapshot.decode("utf-8"), normalize_line_endings=False)
 
 
+def render_settings(document: dict[str, Any]) -> str:
+    """The settings file text for *document*: UTF-8 readable where UTF-8 can hold it.
+
+    A lone surrogate (an escaped ``\\ud83d`` from a cut emoji) has no UTF-8 form,
+    so such a document keeps ASCII escapes, the bytes v0.40.2 wrote.
+    """
+    text = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return json.dumps(document, indent=2) + "\n"
+    return text
+
+
 def write_settings_document(path: Path, document: dict[str, Any]) -> None:
     """Write a whole settings document APM already changed in memory."""
     target = settings_target(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(
-        target,
-        json.dumps(document, indent=2, ensure_ascii=False) + "\n",
-    )
+    atomic_write_text(target, render_settings(document))
 
 
 def write_declaration(path: Path, declaration: SettingsDeclaration) -> SettingsChange:
@@ -226,8 +237,5 @@ def write_declaration(path: Path, declaration: SettingsDeclaration) -> SettingsC
     change = apply_declaration(document, declaration, target)
     if change.changed:
         target.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(
-            target,
-            json.dumps(document, indent=2, ensure_ascii=False) + "\n",
-        )
+        atomic_write_text(target, render_settings(document))
     return change

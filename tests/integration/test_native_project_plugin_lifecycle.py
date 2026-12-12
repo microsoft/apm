@@ -608,3 +608,60 @@ def test_secret_shaped_settings_values_round_trip_as_v0_40_2_wrote_them(
         for path in project.rglob("*")
         if path.is_file() and inlined.encode() in path.read_bytes()
     ]
+
+
+def test_a_lone_surrogate_in_user_settings_keeps_its_escape_and_installs(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A cut emoji (escaped lone surrogate) has no UTF-8 form: the file keeps v0.40.2's escapes.
+
+    Install, approve and every later install exit 0, the plugin is enabled, and a
+    repeat install changes no byte.
+    """
+    seed = '{"hooks": {"Stop": [{"statusMessage": "cut \\ud83d"}]}}\n'
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    env = isolated.subprocess_env()
+    env["APM_NON_INTERACTIVE"] = "1"
+    factory = LocalGitRepositoryFactory(isolated.repository_root, env=env)
+    repository = factory.create("sp-like")
+    for relative, content in _FILES.items():
+        path = repository.worktree / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="ascii")
+    (repository.worktree / "hooks/session-start").chmod(0o755)
+    revision = factory.commit(repository, message="Lone surrogate settings fixture").sha
+    env = factory.url_rewrite_subprocess_env(repository, f"https://github.com/{_DEPENDENCY}.git")
+    project = isolated.work_root / "consumer"
+    project.mkdir()
+    (project / "apm.yml").write_text(
+        json.dumps(
+            {
+                "name": "consumer",
+                "version": "1.0.0",
+                "targets": ["claude", "copilot"],
+                "dependencies": {"apm": [{"git": _DEPENDENCY, "ref": revision}]},
+                "executables": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    for settings in _SETTINGS:
+        path = project / settings
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(seed, encoding="ascii")
+
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
+    snapshots = []
+    for args in (("install",), ("approve", _DEPENDENCY), ("install",), ("install",)):
+        result = runner.run(args, cwd=project, env=env)
+        _assert_output_oracles(result)
+        assert result.returncode == 0, _evidence(result)
+        snapshots.append({s: (project / s).read_bytes() for s in _SETTINGS})
+
+    for settings in _SETTINGS:
+        raw = snapshots[-1][settings]
+        document = json.loads(raw)
+        assert "enabledPlugins" in document, settings
+        assert document["hooks"]["Stop"][0]["statusMessage"] == "cut \ud83d", settings
+        assert raw == (json.dumps(document, indent=2) + "\n").encode("ascii"), settings
+    assert snapshots[-1] == snapshots[-2]
