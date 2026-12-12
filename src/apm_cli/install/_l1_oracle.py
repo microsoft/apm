@@ -45,10 +45,16 @@ class _Writer:
         os.mkdir(directory)
         self.made.add(directory)
 
-    def put(self, root: str, rel: str, data: bytes) -> None:
+    def put(self, root: str, rel: str, data: bytes, *, atomic: bool = False) -> None:
         path = os.path.join(root, *rel.split("/"))
         self.ensure(os.path.dirname(path), root)
-        _write_new(path, data)
+        if not atomic:
+            _write_new(path, data)
+            return
+        # Deployed files keep base's temp-file-then-rename write (crash atomicity).
+        temp = os.path.join(os.path.dirname(path), "." + os.path.basename(path) + ".apm-tmp")
+        _write_new(temp, data)
+        os.replace(temp, path)
 
 
 def _local_sources(apm_package: Any, only_packages: list[str] | None) -> list[Path] | None:
@@ -181,7 +187,7 @@ def _install(sources: list[Path], apm_home: Path, target: Any) -> Any:
         dirs: set[str] = set()
         for rel, dest in sorted(deployed.items()):
             data = scan.kept[rel]
-            writer.put(skills_root, dest[len(skills_rel) + 1 :], data)
+            writer.put(skills_root, dest[len(skills_rel) + 1 :], data, atomic=True)
             canon = canonical_digest(data)
             hashes[dest] = "sha256:" + canon
             files[dest] = [canon, scan.file_digests[rel]]
