@@ -505,3 +505,101 @@ def test_targeted_update_keeps_an_unselected_virtual_package_and_its_children(
     )
     assert _pack_rows(lock_path) == pack_rows
     assert not (project.root / ".agents/skills/three").exists()
+
+
+def _sha_pinned_world(tmp_path: Path, apm_binary_path: Path):
+    """A whole-repository package at two commits; the project pins the first by full SHA."""
+    isolated = IsolatedApmEnvironment.create(tmp_path / "pinned", base_env=dict(os.environ))
+    repositories = LocalGitRepositoryFactory(
+        isolated.repository_root, env=isolated.subprocess_env()
+    )
+    tree = tmp_path / "solo-tree"
+    (tree / "skills" / "solo").mkdir(parents=True)
+    (tree / "apm.yml").write_text("name: solo\nversion: 1.0.0\n", encoding="utf-8")
+    skill = tree / "skills" / "solo" / "SKILL.md"
+    skill.write_text(_skill("solo", "solo at the first pin"), encoding="utf-8")
+    solo = repositories.create("solo", source_tree=tree)
+    first = repositories.commit(solo, message="solo one")
+    (solo.worktree / "skills" / "solo" / "SKILL.md").write_text(
+        _skill("solo", "solo at the second pin"), encoding="utf-8"
+    )
+    second = repositories.commit(solo, message="solo two")
+    env = repositories.url_rewrite_subprocess_env_many(((solo, _SOLO_URL),))
+    project = LocalPackageFactory(isolated.work_root).create(
+        "project",
+        dependencies=({"git": _SOLO_URL, "type": "gitlab", "ref": first.sha},),
+        targets=("copilot",),
+    )
+    runner = _runner(apm_binary_path)
+    installed = runner.run(_INSTALL, scenario_id="pinned-first", cwd=project.root, env=env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert _locked_keys(project.root / "apm.lock.yaml")["acme/solo"]["resolved_commit"] == first.sha
+    manifest = load_yaml(project.manifest_path)
+    manifest["dependencies"]["apm"][0]["ref"] = second.sha
+    dump_yaml(manifest, project.manifest_path)
+    return project, env, runner, second
+
+
+def test_update_moves_a_full_sha_pin_to_the_commit_apm_yml_now_names(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5895 contract: a full-SHA pin that differs from its lock row is re-read on update."""
+    project, env, runner, second = _sha_pinned_world(tmp_path, apm_binary_path)
+
+    updated = runner.run(_UPDATE, scenario_id="pinned-update", cwd=project.root, env=env)
+    assert updated.returncode == 0, updated.stdout + updated.stderr
+    assert (
+        _locked_keys(project.root / "apm.lock.yaml")["acme/solo"]["resolved_commit"] == second.sha
+    )
+    deployed = project.root / ".agents/skills/solo/SKILL.md"
+    assert "solo at the second pin" in deployed.read_text(encoding="utf-8")
+    for step, returncode, changed, output in _converged_runs(runner, project, env, "pinned"):
+        assert (step, returncode, changed) == (step, 0, False), output
+
+
+@pytest.mark.parametrize(
+    ("remedy", "argv"),
+    [
+        pytest.param(
+            "frozen",
+            ("install", "--no-frozen", "--target", "copilot", "--no-policy"),
+            id="frozen-remedy",
+        ),
+        pytest.param("audit", _UPDATE, id="audit-remedy"),
+    ],
+)
+def test_frozen_and_audit_refuse_a_full_sha_pin_that_moved_past_its_lock_row(
+    tmp_path: Path, apm_binary_path: Path, remedy: str, argv: tuple[str, ...]
+) -> None:
+    """#5895 contract, I3: before the update, --frozen and audit --ci both refuse.
+
+    Neither re-resolves silently, and the remedy each one prints converges the
+    project on the new pin.
+    """
+    project, env, runner, second = _sha_pinned_world(tmp_path, apm_binary_path)
+    before = ArtifactSnapshot.capture(project.root)
+
+    frozen = runner.run(
+        ("install", "--frozen", "--target", "copilot", "--no-policy"),
+        scenario_id="pinned-frozen",
+        cwd=project.root,
+        env=env,
+    )
+    audit = runner.run(("audit", "--ci"), scenario_id="pinned-audit", cwd=project.root, env=env)
+
+    assert frozen.returncode == 1, frozen.stdout + frozen.stderr
+    assert "apm.lock.yaml is out of sync with apm.yml" in frozen.stdout + frozen.stderr
+    assert "Run 'apm install --no-frozen'" in frozen.stdout + frozen.stderr
+    assert audit.returncode == 1, audit.stdout + audit.stderr
+    assert "1 ref mismatch -- run 'apm update' to update lockfile" in audit.stdout
+    assert_unchanged(before, ArtifactSnapshot.capture(project.root))
+
+    fixed = runner.run(argv, scenario_id=f"pinned-{remedy}-remedy", cwd=project.root, env=env)
+    assert fixed.returncode == 0, fixed.stdout + fixed.stderr
+    assert (
+        _locked_keys(project.root / "apm.lock.yaml")["acme/solo"]["resolved_commit"] == second.sha
+    )
+    deployed = project.root / ".agents/skills/solo/SKILL.md"
+    assert "solo at the second pin" in deployed.read_text(encoding="utf-8")
+    for step, returncode, changed, output in _converged_runs(runner, project, env, remedy):
+        assert (step, returncode, changed) == (step, 0, False), output
