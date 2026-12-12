@@ -641,3 +641,27 @@ def test_every_declaration_of_a_dependency_records_its_folders(lifecycle_world: 
     assert [e["skills"] for e in _entries(world, "dependencies")] == [["reviewer"]]
     assert [e["skills"] for e in _entries(world, "devDependencies")] == [["linter", "reviewer"]]
     _converges(world)
+
+
+def test_a_manifest_folder_selector_stays_folder_first_across_reinstalls(
+    lifecycle_world: World,
+) -> None:
+    """AUD: apm.yml `skills: [review]` names the review folder, even though another
+    skill's frontmatter name is Review. A manifest selector never reaches the CLI
+    refusal, so it is folder-first, deploys review and leaves apm.yml bytes alone."""
+    import shutil
+
+    world = lifecycle_world
+    _world(world, {"review": ("alpha", False), "x": ("Review", False)})
+    _declare(world, ["review"])
+    manifest = (world.project / "apm.yml").read_bytes()
+
+    for attempt in ("fresh", "relocked"):
+        result = driver.run(world, ("install",))
+        assert result.returncode == 0, (attempt, result.stdout, result.stderr)
+        assert _deployed(world) == ["review"], attempt
+        skill = (world.project / _SKILLS / "review" / "SKILL.md").read_text(encoding="ascii")
+        assert "name: alpha" in skill, attempt
+        assert (world.project / "apm.yml").read_bytes() == manifest, attempt
+        (world.project / "apm.lock.yaml").unlink()
+        shutil.rmtree(world.project / _SKILLS)

@@ -30,6 +30,7 @@
     "tests/lifecycle/scenarios/test_skill_select_by_frontmatter_name.py::test_a_non_ascii_name_or_a_folder_or_path_matches_only_exactly",
     "tests/lifecycle/scenarios/test_skill_select_by_frontmatter_name.py::test_a_folder_that_case_folds_to_another_skills_name_is_refused_naming_both",
     "tests/lifecycle/scenarios/test_skill_select_by_frontmatter_name.py::test_a_dev_dependency_records_the_folder_a_case_variant_names",
-    "tests/lifecycle/scenarios/test_skill_select_by_frontmatter_name.py::test_every_declaration_of_a_dependency_records_its_folders"
+    "tests/lifecycle/scenarios/test_skill_select_by_frontmatter_name.py::test_every_declaration_of_a_dependency_records_its_folders",
+    "tests/lifecycle/scenarios/test_skill_select_by_frontmatter_name.py::test_a_manifest_folder_selector_stays_folder_first_across_reinstalls"
   ]
 }
