@@ -110,8 +110,7 @@ _GIT_CHILD_TOKEN_ENV_PREFIXES = (
     "GITHUB_APM_PAT_",
 )
 _MANAGED_GIT_AUTH_INTENT_ENV = "APM_GIT_MANAGED_AUTH_INTENT"
-# Every HTTP(S) network git stays on its origin, with or without a credential (#6024 D1).
-_NO_REDIRECTS = ("http.followRedirects", "false")
+_NO_REDIRECTS = ("http.followRedirects", "false")  # every HTTP(S) git stays on its origin
 _AUTH_HEADER_RE = re.compile(r"(?im)(authorization:\s*)[^\r\n]+")
 _DIAGNOSTIC_GIT_URL_RE = re.compile(r"(?i)\b(?:https?|ssh|git)://[^\s'\"<>]+")
 _URL_USERINFO_RE = re.compile(r"(https?://)[^/@\s]+@")
@@ -1351,13 +1350,7 @@ def _materialize_git_config_snapshot(
     auth_fence: _GitAuthFence | None,
     http_url: str | None = None,
 ) -> None:
-    """Freeze non-local Git config into process entries for execution.
-
-    For an HTTP(S) *http_url* no redirect is followed, credential or not: no
-    inherited ``followRedirects`` survives and ``false`` is pinned globally and
-    at the URL's own scope. A move is read and judged by
-    ``git_credential_origin`` (same origin: once more; another: refused).
-    """
+    """Freeze non-local Git config into process entries; an HTTP(S) *http_url* never redirects."""
     env.pop("GIT_CONFIG_PARAMETERS", None)
     env.pop("GIT_CONFIG_COUNT", None)
     for key in tuple(env):
@@ -1366,8 +1359,7 @@ def _materialize_git_config_snapshot(
 
     scope = _http_config_scope(auth_fence.remote_url) if auth_fence is not None else None
     header_key = f"http.{scope}.extraheader" if scope is not None else None
-    redirect_url = auth_fence.remote_url if auth_fence is not None else http_url
-    redirect_scope = _http_config_scope(redirect_url) if redirect_url is not None else None
+    redirect_scope = _http_config_scope(http_url) if http_url is not None else None
     pinned = (git_symlink_pin_entry(), *git_line_ending_pin_entries())
     pinned_keys = {key for key, _value in pinned}
     retained: list[tuple[str, str]] = []
@@ -1386,11 +1378,7 @@ def _materialize_git_config_snapshot(
             not retain_auth or not _is_valid_http_extraheader_value(entry.value)
         ):
             continue
-        if (
-            redirect_scope is not None
-            and normalized.startswith("http.")
-            and normalized.endswith("followredirects")
-        ):
+        if redirect_scope and normalized.endswith(".followredirects"):  # any http.<url> scope
             continue
         if auth_fence is not None:
             if header_key is not None and normalized == header_key.lower():
