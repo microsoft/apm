@@ -213,12 +213,16 @@ def refuse_withdrawn_bundle_lsp(
         raise _stale_decisions_error(withdrawn)
 
 
-def deployed_vcs_metadata_error(committed: LockFile) -> FrozenInstallError | None:
+def deployed_vcs_metadata_error(
+    committed: LockFile, scope: Any = None
+) -> FrozenInstallError | None:
     """The ``--frozen`` refusal while the lock records deployed ``.git`` metadata, or ``None``.
 
     An earlier APM copied a local source's ``.git`` into deployed skill folders.
-    Only a plain install may remove those files and rewrite apm.lock.yaml, so
-    ``--frozen`` fails with audit's verdict and remedy, naming each folder once.
+    Only a non-frozen install may remove those files and rewrite apm.lock.yaml,
+    so ``--frozen`` fails with audit's verdict, naming each folder once. Its
+    remedy names ``--no-frozen`` (with CI set, plain ``apm install`` is frozen
+    again) and repeats this command's ``--global`` or ``--root DIR``.
     """
     from apm_cli.install.errors import FrozenInstallError
     from apm_cli.security.gate import group_vcs_metadata, vcs_metadata_root
@@ -233,8 +237,23 @@ def deployed_vcs_metadata_error(committed: LockFile) -> FrozenInstallError | Non
         "--frozen: apm.lock.yaml records version-control metadata (.git) in deployed "
         "skill folders, which this APM version no longer deploys.",
         reasons=[printable_ascii_text(f"  - {folder}") for folder in group_vcs_metadata(recorded)],
-        tip=remediation.RESYNC_DEPLOYED.sentence(),
+        tip=_vcs_metadata_remedy(scope).sentence(),
     )
+
+
+def _vcs_metadata_remedy(scope: Any) -> remediation.Remediation:
+    """The executable ``apm install --no-frozen`` for this command's scope."""
+    from apm_cli.core.scope import get_source_root_override, is_user_scope
+    from apm_cli.install.manifest_journal import shell_words
+
+    remedy = remediation.FROZEN_VCS_METADATA_DEPLOYED
+    if is_user_scope(scope):
+        return remedy.with_command("apm install --global --no-frozen")
+    if get_source_root_override() is not None:
+        # Under --root the command runs in DIR; name it absolutely so it runs from anywhere.
+        root = shell_words([str(Path.cwd())])
+        return remedy.with_command(f"apm install --root {root} --no-frozen")
+    return remedy
 
 
 def refuse_frozen_retirements(
@@ -242,7 +261,7 @@ def refuse_frozen_retirements(
 ) -> None:
     """Every ``--frozen`` refusal of a retirement only a plain install may perform."""
     refuse_withdrawn_bundle_lsp(request, committed, lockfile_dir)
-    if (error := deployed_vcs_metadata_error(committed)) is not None:
+    if (error := deployed_vcs_metadata_error(committed, request.scope)) is not None:
         raise error
 
 

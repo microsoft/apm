@@ -242,6 +242,11 @@ def test_next_install_removes_previously_deployed_metadata(tmp_path: Path) -> No
 
 
 REMEDY = "Run 'apm install' to re-sync deployed files with the lockfile."
+# --frozen names --no-frozen: with CI set, plain `apm install` is frozen again (#6016).
+FROZEN_REMEDY = (
+    "Run 'apm install --no-frozen' to remove the deployed .git metadata and update "
+    "apm.lock.yaml, then commit apm.lock.yaml."
+)
 
 
 def _tree(root: Path) -> dict[str, bytes]:
@@ -268,8 +273,9 @@ def test_upgraded_project_frozen_and_audit_agree_until_install(tmp_path: Path) -
     frozen_out, audit_out = frozen.stdout + frozen.stderr, audit.stdout + audit.stderr
     assert (frozen.returncode, audit.returncode) == (1, 1), (frozen_out, audit_out)
     assert _tree(world.project) == before, "a refused --frozen or audit wrote files"
+    assert FROZEN_REMEDY in frozen_out, frozen_out
+    assert REMEDY in audit_out, audit_out
     for output in (frozen_out, audit_out):
-        assert REMEDY in output, output
         assert MARKER not in output
         assert INSIDE_VCS.search(output) is None, output
     assert [line.strip() for line in frozen_out.splitlines() if ".git/" in line] == [
@@ -333,8 +339,9 @@ def test_root_project_content_frozen_and_audit_agree_until_install(tmp_path: Pat
     frozen_out, audit_out = frozen.stdout + frozen.stderr, audit.stdout + audit.stderr
     assert (frozen.returncode, audit.returncode) == (1, 1), (frozen_out, audit_out)
     assert _tree(world.project) == before, "a refused --frozen or audit wrote files"
+    assert FROZEN_REMEDY in frozen_out, frozen_out
+    assert REMEDY in audit_out, audit_out
     for output in (frozen_out, audit_out):
-        assert REMEDY in output, output
         assert MARKER not in output
         assert INSIDE_VCS.search(output) is None, output
     assert ".claude/skills/own/vendor/.git/" in frozen_out, frozen_out
@@ -382,3 +389,37 @@ def test_native_plugin_copy_and_scan_leave_out_every_git_spelling(tmp_path: Path
     assert MARKER not in output
     assert "git~1" not in yaml.safe_dump(lock).lower()
 
+
+_PRINTED_REMEDY = re.compile(r"Run '(apm install[^']*)'")
+
+
+@pytest.mark.parametrize("scope", ["project", "global", "root"])
+def test_the_printed_frozen_remedy_runs_under_ci(tmp_path: Path, scope: str) -> None:
+    """With CI set, plain install is frozen again: the refusal's remedy must not loop.
+
+    The printed command names --no-frozen and keeps --global or --root, and
+    executing it verbatim (CI still set) converges the same installation.
+    """
+    world = _world(tmp_path)
+    source = _checkout(tmp_path)
+    deploy = tmp_path / "deploy"
+    flags = {"project": (), "global": ("-g",), "root": ("--root", deploy.as_posix())}[scope]
+    base = {"project": world.project, "global": tmp_path / "home", "root": deploy}[scope]
+    _install_as_before_the_fix(world, source, *flags)
+    assert _vcs_entries(base) != []
+    ci = _World(world.root, world.project, {**world.env, "CI": "1"})
+
+    refused = ci.run(["apm", "install", *flags])
+    output = refused.stdout + refused.stderr
+    assert refused.returncode == 1, output
+    assert "installing as --frozen" in output, output
+    (printed,) = _PRINTED_REMEDY.findall(output)
+    assert "--no-frozen" in printed, output
+
+    fixed = ci.run(printed)
+    assert fixed.returncode == 0, (printed, fixed.stdout + fixed.stderr)
+    assert _vcs_entries(base) == [], printed
+    # The pre-fix run's per-machine deploy cache (never deployed or committed) is out of scope.
+    assert [path for path in _marker_files(base) if "deploy_v1/" not in path] == []
+    again = ci.run(["apm", "install", *flags])
+    assert again.returncode == 0, again.stdout + again.stderr

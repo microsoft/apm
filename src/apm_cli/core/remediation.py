@@ -1450,6 +1450,12 @@ FROZEN_TARGET_DROPPED = _entry(
     f"retire the dropped target and update apm.lock.yaml ({_KEEP_SCOPE})",
     then="commit apm.lock.yaml",
 )
+FROZEN_VCS_METADATA_DEPLOYED = _entry(
+    "frozen-vcs-metadata-deployed",
+    "apm install --no-frozen",
+    "remove the deployed .git metadata and update apm.lock.yaml",
+    then="commit apm.lock.yaml",
+)
 FROZEN_LOCKFILE_WITHHELD = _entry(
     "frozen-lockfile-withheld",
     "apm install --no-frozen",
