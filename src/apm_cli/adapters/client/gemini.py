@@ -32,10 +32,26 @@ from pathlib import Path
 from ...core.command_logger import library_logger
 from ...mcp_transport import canonical_remote_transport
 from ._remote_shapes import active_remote_shape, remote_shape_row, skip_unsupported_remote
-from .base import warn_unreadable_config_once
+from .base import _MCPLauncherArgumentGroup, warn_unreadable_config_once
 from .copilot import CopilotClientAdapter
 
 logger = logging.getLogger(__name__)
+
+
+def _optional_secret_left_empty(entry, runtime_vars) -> bool:
+    """An optional argument whose secret variables have no supplied value."""
+    if not isinstance(entry, dict):
+        return False
+    required = entry.get("isRequired", entry.get("is_required", entry.get("required")))
+    variables = entry.get("variables")
+    if required is not False or not isinstance(variables, dict):
+        return False
+    secrets = [
+        name
+        for name, info in variables.items()
+        if isinstance(info, dict) and info.get("isSecret", info.get("is_secret")) is True
+    ]
+    return bool(secrets) and all(not runtime_vars.get(name) for name in secrets)
 
 
 class GeminiClientAdapter(CopilotClientAdapter):
@@ -142,13 +158,38 @@ class GeminiClientAdapter(CopilotClientAdapter):
         )
 
     def _npm_argument_groups(self, arguments, resolved_env, runtime_vars, package_name):
-        """Typed launcher argument groups; a secret variable renders as a reference."""
-        return self._parse_non_container_argument_groups(
-            arguments,
-            resolved_env=resolved_env,
-            runtime_vars=runtime_vars,
-            package_name=package_name,
-        )
+        """Typed launcher argument groups; a secret variable renders as a reference.
+
+        An optional argument whose secret variables were left unset or empty is
+        rendered as v0.40.2 rendered it (for example ``--opt ""``), not as a
+        reference (#5938).
+        """
+        groups = []
+        for entry in arguments or ():
+            if _optional_secret_left_empty(entry, runtime_vars or {}):
+                groups.extend(self._rendered_argument_groups([entry], resolved_env, runtime_vars))
+                continue
+            groups.extend(
+                self._parse_non_container_argument_groups(
+                    [entry],
+                    resolved_env=resolved_env,
+                    runtime_vars=runtime_vars,
+                    package_name=package_name,
+                )
+            )
+        return groups
+
+    def _rendered_argument_groups(self, arguments, resolved_env, runtime_vars):
+        """Each registry argument rendered by the registry argument processor, as one group."""
+        groups = []
+        for entry in arguments or ():
+            values = tuple(self._process_arguments([entry], resolved_env, runtime_vars))
+            if not values:
+                continue
+            kind = entry.get("type", "") if isinstance(entry, dict) else ""
+            kind = kind if kind in ("named", "positional") else "legacy"
+            groups.append(_MCPLauncherArgumentGroup(kind, values))
+        return groups
 
     def _format_server_config(self, server_info, env_overrides=None, runtime_vars=None):
         """Format server info into Gemini CLI MCP configuration.
