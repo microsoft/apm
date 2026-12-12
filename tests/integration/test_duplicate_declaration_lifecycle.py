@@ -202,3 +202,114 @@ def test_one_directory_spelled_once_installs_one_package(
     skills = [p for p in _deployed_skills(world) if p.endswith("/a-skill/SKILL.md")]
     assert skills, _deployed_skills(world)
     assert (world.project / skills[0]).read_text(encoding="ascii").endswith("body\n")
+
+
+def _project_files(world: World) -> dict[str, bytes]:
+    return {
+        p.relative_to(world.project).as_posix(): p.read_bytes()
+        for p in world.project.rglob("*")
+        if p.is_file()
+    }
+
+
+def _refusal(first: str, second: str) -> str:
+    return (
+        "[x] apm.yml declares the same local dependency directory twice: "
+        f"'{first}' and '{second}'. Remove the duplicate entry and re-run."
+    )
+
+
+def _folds_case(root: Path) -> bool:
+    probe = root / "case-probe"
+    probe.mkdir()
+    try:
+        return (root / "CASE-PROBE").exists()
+    finally:
+        probe.rmdir()
+
+
+@pytest.mark.parametrize(
+    "second_spelling",
+    ["./vendor/x/../a", "./vendor/link"],
+    ids=["dot-dot", "symlink"],
+)
+def test_spellings_that_resolve_to_one_directory_are_refused_and_the_remedy_installs(
+    tmp_path: Path, apm_binary_path: Path, second_spelling: str
+) -> None:
+    """#5455 D1/D2: any spelling resolving to the same directory is refused before any write.
+
+    Following the printed remedy (remove the duplicate entry, re-run) installs one package.
+    """
+    world = World.create(tmp_path, apm_binary_path)
+    _local_skill_package(world)
+    (world.project / "vendor" / "x").mkdir()
+    (world.project / "vendor" / "link").symlink_to("a", target_is_directory=True)
+    world.manifest(["./vendor/a", second_spelling])
+    before = _project_files(world)
+
+    for args in (("install", NO_POLICY), ("install", "--dry-run", NO_POLICY)):
+        result = world.apm(*args, expect=1)
+        lines = result.stderr.replace("\r\n", "\n").splitlines()
+        assert _refusal("./vendor/a", second_spelling) in lines, (args, result.stderr)
+        assert _project_files(world) == before, args
+
+    world.manifest(["./vendor/a"])
+    world.apm("install", NO_POLICY)
+    rows = load_yaml(world.project / "apm.lock.yaml").get("dependencies") or []
+    assert [row.get("local_path") for row in rows] == ["./vendor/a"]
+
+
+def test_a_spelling_in_dev_dependencies_collides_with_one_in_dependencies(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5455 E10: the check spans dependencies and devDependencies."""
+    world = World.create(tmp_path, apm_binary_path)
+    _local_skill_package(world)
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": ["copilot"],
+            "dependencies": {"apm": ["./vendor/a"]},
+            "devDependencies": {"apm": ["./vendor/a/"]},
+        },
+        world.project / "apm.yml",
+    )
+    before = _project_files(world)
+
+    result = world.apm("install", NO_POLICY, expect=1)
+
+    assert _refusal("./vendor/a", "./vendor/a/") in result.stderr.replace("\r\n", "\n").splitlines()
+    assert _project_files(world) == before
+
+
+def test_two_case_spellings_collide_only_on_a_case_folding_volume(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5455 D3: ``vendor/A`` and ``vendor/a`` are one directory only where the volume folds case.
+
+    A case-folding volume (default macOS, Windows) refuses the pair; a
+    case-sensitive one (Linux) holds two directories and installs both.
+    """
+    world = World.create(tmp_path, apm_binary_path)
+    _local_skill_package(world)
+    folds = _folds_case(world.project)
+    if not folds:
+        skill = world.project / "vendor" / "A" / ".apm" / "skills" / "b-skill"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\nname: b-skill\ndescription: b\n---\nb\n", "ascii")
+        (world.project / "vendor" / "A" / "apm.yml").write_text(
+            "name: b\nversion: 1.0.0\n", encoding="ascii"
+        )
+    world.manifest(["./vendor/a", "./vendor/A"])
+    before = _project_files(world)
+
+    result = world.apm("install", NO_POLICY, expect=1 if folds else 0)
+
+    refused = _refusal("./vendor/a", "./vendor/A") in result.stderr.splitlines()
+    assert refused is folds, result.stdout + result.stderr
+    if folds:
+        assert _project_files(world) == before
+    else:
+        rows = load_yaml(world.project / "apm.lock.yaml").get("dependencies") or []
+        assert sorted(row.get("local_path") for row in rows) == ["./vendor/A", "./vendor/a"]

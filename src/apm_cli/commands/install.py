@@ -55,6 +55,8 @@ from apm_cli.install.errors import (
     install_failure_message,
     log_authentication_error,
     log_frozen_install_error,
+    reject_manifest_before_write,
+    reject_manifest_file_before_write,
     render_apm_dependency_failure,
 )
 from apm_cli.install.finalization import close_install_contexts
@@ -1475,6 +1477,7 @@ def install(  # noqa: PLR0913
         from ..core.scope import (
             ensure_user_dirs,
             get_apm_dir,
+            get_deploy_root,
             get_manifest_path,
             get_modules_dir,
         )
@@ -1497,9 +1500,6 @@ def install(  # noqa: PLR0913
             dry_run=dry_run,
             has_packages=bool(packages),
         )
-
-        # Project root for integration (used by both dep and local integration)
-        from ..core.scope import get_deploy_root
 
         project_root = get_deploy_root(scope)
 
@@ -1560,6 +1560,7 @@ def install(  # noqa: PLR0913
                 )
             sys.exit(1)
 
+        reject_manifest_file_before_write(manifest_path, scope)  # before marketplaces (#5455)
         reconcile_user_marketplaces_or_exit(manifest_path, scope, logger=logger, dry_run=dry_run)
         outcome = None
         if packages:
@@ -1914,9 +1915,7 @@ def _install_apm_packages(ctx, outcome):
     enforce_explicit_policy_without_deps(ctx.project_root, apm_package, logger)
     apm_count = 0
 
-    from apm_cli.install.errors import reject_manifest_before_write
-
-    reject_manifest_before_write(apm_package, logger)  # before hooks, scripts or the lock
+    reject_manifest_before_write(apm_package, logger, ctx.scope)  # before hooks, scripts, lock
     from apm_cli.install.local_bundle_hook_trust import reconcile_scope_bundle_hooks
 
     reconcile_scope_bundle_hooks(

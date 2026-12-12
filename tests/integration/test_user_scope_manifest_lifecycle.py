@@ -288,11 +288,17 @@ def test_update_refuses_duplicate_local_spellings_before_pre_install(
     """
     world, _pkg, _home, apm_home, runner = _user_world(tmp_path, apm_binary_path)
     marker = tmp_path / "pre-install.log"
+    update_marker = tmp_path / "pre-update.log"
     hook = {"type": "command", "bash": f"echo ran >> '{marker.as_posix()}'"}
+    update_hook = {"type": "command", "bash": f"echo ran >> '{update_marker.as_posix()}'"}
     local = tmp_path / "local-pkg"
     skill_package_tree(local, "local-pkg")
     spellings = [local.as_posix(), f"{local.as_posix()}/"] if duplicated else [local.as_posix()]
-    _manifest(apm_home, lifecycle={"pre-install": [hook]}, dependencies={"apm": spellings})
+    _manifest(
+        apm_home,
+        lifecycle={"pre-install": [hook], "pre-update": [update_hook]},
+        dependencies={"apm": spellings},
+    )
     manifest_before = (apm_home / "apm.yml").read_bytes()
     env = {**world.isolated.subprocess_env(), "APM_HOME": str(apm_home), "COLUMNS": "400"}
     env.pop("CLAUDE_CONFIG_DIR", None)
@@ -308,6 +314,7 @@ def test_update_refuses_duplicate_local_spellings_before_pre_install(
 
     if not duplicated:
         assert marker.read_text(encoding="utf-8") == "ran\n", output(result)
+        assert update_marker.read_text(encoding="utf-8") == "ran\n", output(result)
         return
     expected = (
         "[x] apm.yml declares the same local dependency "
@@ -316,5 +323,46 @@ def test_update_refuses_duplicate_local_spellings_before_pre_install(
     )
     assert expected in result.stderr.replace("\r\n", "\n").splitlines(), output(result)
     assert not marker.exists(), output(result)
+    assert not update_marker.exists(), output(result)
     assert (apm_home / "apm.yml").read_bytes() == manifest_before
+    assert not (apm_home / "apm.lock.yaml").exists()
+
+
+def test_install_g_refuses_duplicate_local_spellings_before_marketplace_reconcile(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5455: a refused `apm install -g` leaves the user marketplace registry byte-unchanged.
+
+    The manifest drops a marketplace it registered, which a completed install
+    would unregister; the duplicate local spelling is refused first.
+    """
+    world, _pkg, _home, apm_home, runner = _user_world(tmp_path, apm_binary_path)
+    market = tmp_path / "acme"
+    market.mkdir()
+    (market / "marketplace.json").write_text(
+        '{"name": "acme", "plugins": [{"name": "a", "description": "d", "source": "./p"}]}',
+        encoding="utf-8",
+    )
+    env = {**world.isolated.subprocess_env(), "APM_HOME": str(apm_home), "COLUMNS": "400"}
+    env.pop("CLAUDE_CONFIG_DIR", None)
+    cwd = world.isolated.work_root
+    _manifest(apm_home, marketplaces=[{"name": "acme", "source": market.as_posix()}])
+    _step(runner, ("install", "-g"), cwd=cwd, env=env, step="register")
+    registry = apm_home / "marketplaces.json"
+    registered = registry.read_bytes()
+    assert b'"acme"' in registered
+    local = tmp_path / "local-pkg"
+    skill_package_tree(local, "local-pkg")
+    spellings = [local.as_posix(), f"{local.as_posix()}/"]
+    _manifest(apm_home, dependencies={"apm": spellings})
+
+    result = _step(runner, ("install", "-g"), cwd=cwd, env=env, step="refused", expected=1)
+
+    expected = (
+        "[x] apm.yml declares the same local dependency "
+        f"directory twice: '{spellings[0]}' and '{spellings[1]}'. Remove the duplicate entry "
+        "and re-run."
+    )
+    assert expected in result.stderr.replace("\r\n", "\n").splitlines(), output(result)
+    assert registry.read_bytes() == registered
     assert not (apm_home / "apm.lock.yaml").exists()

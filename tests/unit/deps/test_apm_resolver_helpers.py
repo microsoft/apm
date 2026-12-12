@@ -584,7 +584,9 @@ class TestOneAnchoredDirectoryIsOneDependency:
             DependencyReference.parse(second_spelling),
         ]
 
-        assert find_duplicate_local_declarations(refs) == [("./vendor/a", second_spelling)]
+        assert find_duplicate_local_declarations(refs, tmp_path) == [
+            ("./vendor/a", second_spelling)
+        ]
 
     def test_find_duplicate_local_declarations_allows_distinct_or_single(
         self, tmp_path: Path
@@ -599,11 +601,12 @@ class TestOneAnchoredDirectoryIsOneDependency:
             DependencyReference.parse("./vendor/b"),
         ]
 
-        assert find_duplicate_local_declarations(refs) == []
-        assert find_duplicate_local_declarations([DependencyReference.parse("./vendor/a")]) == []
+        assert find_duplicate_local_declarations(refs, tmp_path) == []
+        single = [DependencyReference.parse("./vendor/a")]
+        assert find_duplicate_local_declarations(single, tmp_path) == []
 
     @pytest.mark.skipif(os.name == "nt", reason="a backslash is a separator on Windows")
-    def test_a_posix_backslash_is_part_of_a_name(self) -> None:
+    def test_a_posix_backslash_is_part_of_a_name(self, tmp_path: Path) -> None:
         """#5455: on POSIX './vendor/a\\b' and './vendor/a/b' name two directories."""
         from apm_cli.deps.local_identity import find_duplicate_local_declarations
 
@@ -613,27 +616,30 @@ class TestOneAnchoredDirectoryIsOneDependency:
         ]
 
         assert [ref.local_path for ref in refs] == ["./vendor/a\\b", "./vendor/a/b"]
-        assert find_duplicate_local_declarations(refs) == []
+        assert find_duplicate_local_declarations(refs, tmp_path) == []
 
     @pytest.mark.parametrize(
         ("first", "second", "expected"),
         [
             ("./vendor/a", "./vendor/a", []),
-            ("./vendor/a", "./vendor/x/../a", []),
-            ("./vendor/a", ".\\vendor\\a\\", [("./vendor/a", "./vendor/a/")]),
+            ("./vendor/a", "./vendor/x/../a", [("./vendor/a", "./vendor/x/../a")]),
+            ("./vendor/a", "./vendor/link", [("./vendor/a", "./vendor/link")]),
         ],
-        ids=["same-spelling-twice", "dot-dot-not-folded", "backslash-trailing"],
+        ids=["same-spelling-twice", "dot-dot", "symlink"],
     )
-    def test_find_duplicate_local_declarations_is_lexical(
-        self, first: str, second: str, expected: list[tuple[str, str]]
+    def test_find_duplicate_local_declarations_compares_resolved_directories(
+        self, tmp_path: Path, first: str, second: str, expected: list[tuple[str, str]]
     ) -> None:
-        """#5455: only a trailing separator or a '.' segment makes two spellings one;
-        the same spelling twice is left to the existing dedupe and '..' is not folded."""
+        """#5455: spellings that resolve to one directory are a pair; the same
+        spelling twice is left to the existing dedupe."""
         from apm_cli.deps.local_identity import find_duplicate_local_declarations
 
+        (tmp_path / "vendor" / "a").mkdir(parents=True)
+        (tmp_path / "vendor" / "x").mkdir()
+        (tmp_path / "vendor" / "link").symlink_to("a", target_is_directory=True)
         refs = [DependencyReference.parse(first), DependencyReference.parse(second)]
 
-        assert find_duplicate_local_declarations(refs) == expected
+        assert find_duplicate_local_declarations(refs, tmp_path) == expected
 
     @staticmethod
     def _lockfile(*rows: tuple[str, str, str | None]) -> LockFile:

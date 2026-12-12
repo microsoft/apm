@@ -241,20 +241,27 @@ def _lexical_local_spelling(local_path: str) -> str:
 
 
 def find_duplicate_local_declarations(
-    root_refs: Iterable[DependencyReference],
+    root_refs: Iterable[DependencyReference], consumer_root: Path
 ) -> list[tuple[str, str]]:
     """Pairs of different local_path spellings of one directory (#5455).
 
-    Only a trailing separator or a ``.`` segment tells the spellings apart, so
-    the check is lexical and reads nothing from disk. One spelling declared in
-    two sections is not a duplicate.
+    Spellings collide when they name one directory: the resolved path (links
+    followed, ``.``/``..`` and trailing separators folded) in the spelling the
+    volume stores, so two case spellings collide on a case-folding volume and
+    stay distinct on a case-sensitive one. One spelling declared in two
+    sections is not a duplicate. Cost: one ``resolve`` plus the
+    :func:`stored_directory` listing per local root dependency.
     """
-    seen: dict[str, str] = {}
+    seen: dict[Path | str, str] = {}
     duplicates: list[tuple[str, str]] = []
     for ref in root_refs:
         if not (ref.is_local and ref.local_path and ref.replacement is None):
             continue
-        first = seen.setdefault(_lexical_local_spelling(ref.local_path), ref.local_path)
+        try:
+            key: Path | str = _canonical_root_local_dir(ref.local_path, consumer_root)
+        except (OSError, RuntimeError):
+            key = _lexical_local_spelling(ref.local_path)
+        first = seen.setdefault(key, ref.local_path)
         if first != ref.local_path:
             duplicates.append((first, ref.local_path))
     return duplicates

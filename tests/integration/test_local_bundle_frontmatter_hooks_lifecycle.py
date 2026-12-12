@@ -321,7 +321,14 @@ def test_withdrawn_approval_retires_deployed_markdown_with_frontmatter_hooks(
     assert tree_bytes(consumer / ".claude") == after
 
 
-def test_a_refused_manifest_retires_no_bundle_hooks(tmp_path: Path, apm_binary_path: Path) -> None:
+@pytest.mark.parametrize(
+    "command",
+    [("install", "--no-policy"), ("update", "--yes")],
+    ids=["install", "update"],
+)
+def test_a_refused_manifest_retires_no_bundle_hooks(
+    tmp_path: Path, apm_binary_path: Path, command: tuple[str, ...]
+) -> None:
     """#5455: a manifest refused for a duplicate local spelling retires nothing.
 
     The approval is withdrawn, so a completed install would retire the hooked
@@ -342,7 +349,7 @@ def test_a_refused_manifest_retires_no_bundle_hooks(tmp_path: Path, apm_binary_p
     before = tree_bytes(consumer / ".claude")
     lock_before = (consumer / "apm.lock.yaml").read_bytes()
 
-    result = world.apm(consumer, "install", "--no-policy", expect=1)
+    result = world.apm(consumer, *command, expect=1)
 
     assert "declares the same local dependency directory twice" in output(result)
     assert (consumer / _DEPLOYED["command"]).is_file()

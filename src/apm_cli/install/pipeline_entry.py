@@ -81,6 +81,7 @@ def pipeline_preview(run_pipeline: Any, logger: Any) -> PipelinePreview | None:
     from apm_cli.config import config_creation_suppressed
     from apm_cli.install.errors import (
         AuthenticationError,
+        DirectDependencyError,
         FrozenInstallError,
         InstallFailureAlreadyRendered,
         PolicyViolationError,
@@ -92,6 +93,7 @@ def pipeline_preview(run_pipeline: Any, logger: Any) -> PipelinePreview | None:
             result = run_pipeline()
     except (
         AuthenticationError,
+        DirectDependencyError,
         FrozenInstallError,
         InsecureDependencyPolicyError,
         InstallFailureAlreadyRendered,
