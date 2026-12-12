@@ -16,6 +16,7 @@ both as given and resolved.
 from __future__ import annotations
 
 import os
+import stat
 import threading
 from pathlib import Path
 
@@ -27,6 +28,11 @@ _ROOTS: dict[str, str] = {}
 _SEALS: dict[str, tuple[str, object]] = {}
 # Root -> its members' keys and digests, so a lookup touches one image only.
 _ROOT_MEMBERS: dict[str, dict[str, str]] = {}
+# Directory -> the member keys below it, built once per seal: a listing touches
+# only its own members, so listing S skills of one image costs O(M), not O(S*M).
+_DIR_MEMBERS: dict[str, set[str]] = {}
+# Root -> the directory keys it indexed, so unsealing drops exactly those.
+_ROOT_DIRS: dict[str, set[str]] = {}
 
 
 class SealedImageChangedError(RuntimeError):
@@ -69,6 +75,8 @@ def reset() -> None:
         _ROOTS.clear()
         _SEALS.clear()
         _ROOT_MEMBERS.clear()
+        _DIR_MEMBERS.clear()
+        _ROOT_DIRS.clear()
 
 
 def seal_image(
@@ -96,7 +104,21 @@ def seal_image(
             }
             _MEMBERS.update(bound)
             _ROOT_MEMBERS.setdefault(base, {}).update(bound)
+            _index_directories(base, bound)
     return token
+
+
+def _index_directories(base: str, keys) -> None:
+    """File each member key under every directory from its parent up to *base*."""
+    indexed = _ROOT_DIRS.setdefault(base, set())
+    for key in keys:
+        directory = os.path.dirname(key)
+        while True:
+            _DIR_MEMBERS.setdefault(directory, set()).add(key)
+            indexed.add(directory)
+            if directory == base or len(directory) <= len(base):
+                break
+            directory = os.path.dirname(directory)
 
 
 def unseal_image(root: str | Path) -> None:
@@ -107,6 +129,8 @@ def unseal_image(root: str | Path) -> None:
             _SEALS.pop(base, None)
             for key in _ROOT_MEMBERS.pop(base, {}):
                 _MEMBERS.pop(key, None)
+            for directory in _ROOT_DIRS.pop(base, ()):
+                _DIR_MEMBERS.pop(directory, None)
             prefix = base + os.sep
             for key in [key for key in _FILES if key.startswith(prefix)]:
                 del _FILES[key]
@@ -167,9 +191,7 @@ def members_under(directory: str | Path) -> frozenset[str] | None:
         if root is None:
             return None
         return frozenset(
-            key[len(base) :].replace(os.sep, "/")
-            for key in _ROOT_MEMBERS.get(root, {})
-            if key.startswith(base)
+            key[len(base) :].replace(os.sep, "/") for key in _DIR_MEMBERS.get(directory_key, ())
         )
 
 
@@ -203,9 +225,32 @@ def read_sealed(path: str | Path) -> bytes | None:
     if not digest:  # under a sealed image, but no member was verified there
         raise changed_error(path)
     try:
-        data = Path(path).read_bytes()
+        data = _read_regular_file(path)
     except OSError as exc:
         raise changed_error(path) from exc
     if hashlib.sha256(data).hexdigest() != digest:
         raise changed_error(path)
     return data
+
+
+def _read_regular_file(path: str | Path) -> bytes:
+    """*path*'s bytes in one read, never through a final link and never blocking.
+
+    A link swapped in for a member is refused at open (``O_NOFOLLOW``; an
+    ``lstat`` where the platform lacks it); a FIFO or device opens without
+    blocking (``O_NONBLOCK``) and is refused before any read.
+    """
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    if not nofollow and not stat.S_ISREG(os.lstat(path).st_mode):
+        raise OSError(f"not a regular file: {path}")
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"not a regular file: {path}")
+        chunks = []
+        while chunk := os.read(fd, 1 << 20):
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return b"".join(chunks)

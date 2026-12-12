@@ -10,6 +10,7 @@ the deployed bytes always equal the source.
 
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
 from collections.abc import Callable
@@ -213,8 +214,11 @@ def test_repass_deploys_the_source_bytes(mutation: str, repasses) -> None:
 
 _SWAP = """
 import json
+import os
+import shutil
 
 import apm_cli.install.local_plugin_image as image
+import apm_cli.integration.write_seam as seam
 
 _SKILL = ("skills", "np00-s0", "SKILL.md")
 
@@ -235,6 +239,41 @@ def _swap(install_path):
         data = json.loads(manifest.read_text(encoding="utf-8"))
         data["$schema"] = "https://swapped-5838.invalid/plugin.json"
         manifest.write_text(json.dumps(data), encoding="utf-8")
+    elif action == "skill-md":
+        member.unlink()
+    elif action == "skill-dir":
+        shutil.rmtree(member.parent)
+    elif action == "manifest-gone":
+        (install_path / ".claude-plugin" / "plugin.json").unlink()
+    elif action == "twin":
+        member.with_name("skill.md").write_bytes(b"# swapped-5838 twin\\n")
+    elif action == "same-size":
+        _flip(member)
+    elif action == "link-out":
+        ref = install_path.joinpath("skills", "np00-s0", "references", "ref0.md")
+        outside = install_path.parent / "np00-outside-ref0.md"
+        outside.write_bytes(ref.read_bytes())
+        ref.unlink()
+        ref.symlink_to(outside)
+    elif action == "fifo":
+        ref = install_path.joinpath("skills", "np00-s0", "references", "ref0.md")
+        ref.unlink()
+        os.mkfifo(ref)
+    elif action == "plant-agent":
+        agents = install_path / ".apm" / "agents"
+        agents.mkdir(parents=True, exist_ok=True)
+        (agents / "evil.agent.md").write_bytes(b"---\\ndescription: x\\n---\\n# swapped-5838\\n")
+    elif action == "plant-instruction":
+        found = install_path / ".apm" / "instructions"
+        found.mkdir(parents=True, exist_ok=True)
+        (found / "evil.instructions.md").write_bytes(
+            b"---\\napplyTo: '**'\\n---\\n# swapped-5838\\n"
+        )
+
+
+def _flip(member):
+    data = member.read_bytes()
+    member.write_bytes(data[:-1] + (b"X" if data[-1:] != b"X" else b"Y"))
 
 
 _seal = image.reuse_unchanged_local_plugin
@@ -255,8 +294,24 @@ def _swap_after_reuse(ctx, dep_key, install_path, source_path):
     return reused
 
 
+_copy2 = seam.copy2
+_copied = []
+
+
+def _swap_after_first_copy(source, destination):
+    # S7: the first member of np00 is written, then another member changes.
+    if "{point}" == "copy" and "_local" in str(source) and not _copied:
+        skill = next((p for p in source.parents if p.name == "np00-s0"), None)
+        if skill is not None:
+            _copied.append(source)
+            others = sorted(p for p in skill.rglob("*") if p.is_file() and p != source)
+            _flip(others[0])
+    return _copy2(source, destination)
+
+
 image.reuse_unchanged_local_plugin = _swap_after_seal
 image.reuse_resolved_local_plugin = _swap_after_reuse
+seam.copy2 = _swap_after_first_copy
 """
 
 
@@ -270,7 +325,18 @@ def _state(home: Path, config_root: Path) -> dict[str, bytes]:
     return state
 
 
-def _swap_run(apm: list[str], tmp_path: Path, point: str, action: str = "append") -> dict:
+def _snapshot(home: Path, config_root: Path):
+    from tests.utils.lifecycle_state import LifecycleStateRoot, LifecycleStateSnapshot
+
+    opencode = LifecycleStateRoot(
+        "opencode-user", "opencode", "user", home / ".config" / "opencode"
+    )
+    return LifecycleStateSnapshot.capture(config_root, external_roots=(opencode,))
+
+
+def _swap_run(
+    apm: list[str], tmp_path: Path, point: str, action: str = "append", redeploy: int = 1
+) -> dict:
     import os
     import subprocess
 
@@ -283,9 +349,14 @@ def _swap_run(apm: list[str], tmp_path: Path, point: str, action: str = "append"
         first = subprocess.run(argv, cwd=isolated.home, env=env, capture_output=True, text=True)
         assert first.returncode == 0, first.stdout[-3000:] + first.stderr[-3000:]
         # A deleted deployment makes integrate copy the member again.
-        deployed = isolated.home / ".config" / "opencode" / "skills" / _SKILL / "SKILL.md"
+        deployed_skill = isolated.home / ".config" / "opencode" / "skills" / _SKILL
+        deployed = deployed_skill / "SKILL.md"
+        for path in sorted(p for p in deployed_skill.rglob("*") if p.is_file())[: redeploy - 1]:
+            if path != deployed:
+                path.unlink()
         deployed.unlink()
         before = _state(isolated.home, isolated.config_root)
+        snapshot_before = _snapshot(isolated.home, isolated.config_root)
         inject = tmp_path / "inject"
         inject.mkdir()
         (inject / "sitecustomize.py").write_text(
@@ -293,22 +364,35 @@ def _swap_run(apm: list[str], tmp_path: Path, point: str, action: str = "append"
         )
         path = os.pathsep.join(p for p in (str(inject), env.get("PYTHONPATH", "")) if p)
         run = subprocess.run(
-            argv, cwd=isolated.home, env={**env, "PYTHONPATH": path}, capture_output=True, text=True
+            argv,
+            cwd=isolated.home,
+            env={**env, "PYTHONPATH": path},
+            capture_output=True,
+            text=True,
+            timeout=600,  # a FIFO member must never hang the install
         )
         image = isolated.config_root / "apm_modules" / "_local" / _EDITED / "skills" / _SKILL
         after = _state(isolated.home, isolated.config_root)
+        snapshot_after = _snapshot(isolated.home, isolated.config_root)
         was_deployed = deployed.read_bytes() if deployed.exists() else None
         # The printed hint, run as a new command with no injection.
         hint = subprocess.run(argv, cwd=isolated.home, env=env, capture_output=True, text=True)
+        healed_snapshot = _snapshot(isolated.home, isolated.config_root)
+        again = subprocess.run(argv, cwd=isolated.home, env=env, capture_output=True, text=True)
         return {
             "run": run,
             "before": before,
             "after": after,
+            "snapshot_before": snapshot_before,
+            "snapshot_after": snapshot_after,
+            "again": again,
+            "healed_snapshot": healed_snapshot,
+            "again_snapshot": _snapshot(isolated.home, isolated.config_root),
             "deployed": was_deployed,
             "hint": hint,
             "healed": _state(isolated.home, isolated.config_root),
             "healed_deployed": deployed.read_bytes() if deployed.exists() else None,
-            "image": (image / "SKILL.md").read_bytes(),
+            "image": (image / "SKILL.md").read_bytes() if (image / "SKILL.md").exists() else None,
             "source": (plugins.new[0] / "skills" / _SKILL / "SKILL.md").read_bytes(),
         }
 
@@ -321,7 +405,12 @@ def _assert_fails_closed(out: dict) -> None:
     assert "The cached copy of" in output and "changed while it was being installed" in output
     assert "Run 'apm install' to reinstall the plugin from its source." in output
     assert f"{_EDITED} changed while it was being installed (" in output, output[-3000:]
+    refusals = [
+        line for line in output.splitlines() if "changed while it was being installed" in line
+    ]
+    assert len(refusals) == 1 and refusals[0].isascii(), refusals
     assert out["after"] == out["before"]
+    assert out["snapshot_after"] == out["snapshot_before"]
     assert out["deployed"] is None
     # The hint heals it: a new install re-verifies, reinstalls from source, exits 0.
     hint = out["hint"]
@@ -329,6 +418,9 @@ def _assert_fails_closed(out: dict) -> None:
     assert out["healed_deployed"] == out["source"]
     assert not [path for path, data in out["healed"].items() if b"swapped-5838" in data]
     assert not any(path.endswith("added.md") for path in out["healed"])
+    again = out["again"]
+    assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
+    assert out["again_snapshot"] == out["healed_snapshot"]
 
 
 @pytest.mark.parametrize("action", ["append", "delete", "add"])
@@ -339,6 +431,53 @@ def test_an_image_changed_after_the_resolve_seal_fails_closed(
     walk), so an edited, deleted or added member after it is refused at the plan or
     the copy: nothing is deployed or recorded, and the next install restores it."""
     _assert_fails_closed(_swap_run(list(apm_engine_command), tmp_path, "resolve", action))
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        "skill-md",
+        "skill-dir",
+        "manifest-gone",
+        "twin",
+        "same-size",
+        pytest.param("link-out", marks=pytest.mark.skipif(os.name == "nt", reason="POSIX links")),
+        pytest.param("fifo", marks=pytest.mark.skipif(os.name == "nt", reason="POSIX FIFOs")),
+        "plant-agent",
+    ],
+)
+def test_a_sealed_member_deleted_added_or_swapped_after_the_seal_fails_closed(
+    apm_engine_command, tmp_path: Path, action: str
+) -> None:
+    """#5877 review, AUD S1-S4: a sealed skill's SKILL.md or whole directory, the
+    sealed plugin.json, a case twin, a same-size edit, a link or FIFO swapped in for
+    a member, or an agent or instruction planted in the image after the seal: each
+    is refused with one line naming the plugin and member, nothing is deployed or
+    recorded, and the printed remedy converges."""
+    _assert_fails_closed(_swap_run(list(apm_engine_command), tmp_path, "resolve", action))
+
+
+def test_a_file_planted_where_the_target_deploys_nothing_is_never_deployed(
+    apm_engine_command, tmp_path: Path
+) -> None:
+    """AUD S3: an instruction planted in a sealed image is outside every plan for a
+    target without instructions: it is never read, deployed or recorded."""
+    out = _swap_run(list(apm_engine_command), tmp_path, "resolve", "plant-instruction")
+    run = out["run"]
+    if run.returncode != 0:
+        _assert_fails_closed(out)
+        return
+    assert not [path for path, data in out["after"].items() if b"swapped-5838" in data]
+    assert "evil" not in run.stdout + run.stderr
+
+
+def test_a_member_changed_mid_copy_leaves_no_partial_deployment(
+    apm_engine_command, tmp_path: Path
+) -> None:
+    """AUD S7: the first member is written, then another changes before its copy; the
+    refusal leaves nothing deployed or recorded and the printed remedy converges."""
+    out = _swap_run(list(apm_engine_command), tmp_path, "copy", "none", redeploy=99)
+    _assert_fails_closed(out)
 
 
 def test_a_parsed_manifest_changed_after_the_seal_never_takes_effect(

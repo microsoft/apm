@@ -119,16 +119,14 @@ def warn_unrecognized_plugin_schema(diagnostics, package_key: str, install_path:
         return
 
     from apm_cli.agent_plugins.io import decode_json_document, read_json_document
-    from apm_cli.utils.helpers import find_plugin_json
-
-    plugin_json_path = find_plugin_json(install_path)
-    if plugin_json_path is None or not plugin_json_path.is_file():
-        return
     from apm_cli.utils.sealed_probe import loaded_sealed_files
 
     registry = loaded_sealed_files()  # loaded only by install
-    # A sealed image's manifest is judged in its verified bytes (#5838).
-    verified = None if registry is None else registry.read_sealed(plugin_json_path)
+    plugin_json_path = _plugin_json(install_path, registry)
+    # A sealed image's manifest is judged in its verified bytes, even once deleted (#5838).
+    verified = None if plugin_json_path is None else _sealed_bytes(registry, plugin_json_path)
+    if verified is None and (plugin_json_path is None or not plugin_json_path.is_file()):
+        return
     try:
         document = (
             read_json_document(plugin_json_path)
@@ -142,6 +140,26 @@ def warn_unrecognized_plugin_schema(diagnostics, package_key: str, install_path:
     warning = plugin_manifest_schema_warning(document)
     if warning:
         diagnostics.warn(warning, package=package_key)
+
+
+def _plugin_json(install_path: Path, registry) -> Path | None:
+    """The manifest :func:`find_plugin_json` finds, or a sealed one that was deleted (#5838)."""
+    from apm_cli.utils.helpers import find_plugin_json, plugin_json_candidates
+
+    if registry is None:
+        return find_plugin_json(install_path)
+    return next(
+        (
+            path
+            for path in plugin_json_candidates(install_path)
+            if registry.member_digest(path) or path.exists()
+        ),
+        None,
+    )
+
+
+def _sealed_bytes(registry, path: Path) -> bytes | None:
+    return None if registry is None else registry.read_sealed(path)
 
 
 def classify_agent_source_file(source: Path, source_root: Path) -> AgentSourceClassification:

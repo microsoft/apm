@@ -184,6 +184,7 @@ class DeployableSourcePlan:
                 if skill_member:
                     skill_source_files.add(relative)
             else:
+                _refuse_sealed_member(path)  # a sealed member is never skipped (#5838)
                 discovery_complete = False
 
         def source_directory(root: Path, on_symlink: Callable[[Path], None] | None = None) -> bool:
@@ -308,6 +309,7 @@ class DeployableSourcePlan:
                 from apm_cli.deps.plugin_parser import normalized_plugin_skill_sources
 
                 plugin_sources, _declared = normalized_plugin_skill_sources(source_root)
+                _require_sealed_skills(source_root, plugin_sources, selected)
                 candidates = [
                     plugin_sources[name]
                     for name in (
@@ -395,6 +397,49 @@ class DeployableSourcePlan:
         return ignored
 
 
+def _refuse_sealed_member(path: Path) -> None:
+    """Refuse *path* when it is a sealed member the plan cannot admit (a link, a FIFO)."""
+    from apm_cli.utils.sealed_probe import loaded_sealed_files
+
+    registry = loaded_sealed_files()
+    if registry is not None and registry.member_digest(path) is not None:
+        raise registry.changed_error(path)
+
+
+def _require_sealed_skills(
+    source_root: Path, present: dict[str, Path], selected: set[str] | None
+) -> None:
+    """Refuse a sealed plugin whose sealed skill lost its directory or entrypoint (#5838).
+
+    *present* is the skills that still exist; membership comes from the seal, so a
+    skill deleted after its seal is refused here instead of silently not deployed.
+    """
+    from apm_cli.utils.sealed_probe import loaded_sealed_files
+
+    registry = loaded_sealed_files()
+    members = None if registry is None else registry.members_under(source_root)
+    if not members:
+        return
+    entrypoint = registry.member_name("SKILL.md")
+    if entrypoint in members:  # a root skill whose SKILL.md is gone takes this branch
+        raise registry.changed_error(source_root / entrypoint)
+    mirrors = registry.member_name(".apm/skills/")
+    suffix = "/" + entrypoint
+    kept = {registry.member_name(name) for name in present}
+    wanted = None if selected is None else {registry.member_name(name) for name in selected}
+    for member in sorted(members):
+        name = member[len(mirrors) : -len(suffix)]
+        if (
+            member.startswith(mirrors)
+            and member.endswith(suffix)
+            and name
+            and "/" not in name
+            and name not in kept
+            and (wanted is None or name in wanted)
+        ):
+            raise registry.changed_error(source_root / member)
+
+
 def _require_sealed_members(skill_dir: Path, files: list[Path]) -> None:
     """Refuse a sealed skill directory whose files are not exactly its verified members (#5838).
 
@@ -409,7 +454,8 @@ def _require_sealed_members(skill_dir: Path, files: list[Path]) -> None:
     if expected is None:
         return
     walked: set[str] = set()
-    for relative in portable_relpaths(files, skill_dir):
+    for path in files:  # named as walked: a link swapped in is refused by name, never followed
+        relative = path.relative_to(skill_dir).as_posix()
         folded = registry.member_name(relative)
         if folded in walked:  # two files that fold to one name: one was added after the seal
             raise registry.changed_error(skill_dir / relative)
