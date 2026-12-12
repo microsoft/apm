@@ -1147,7 +1147,7 @@ class GitReferenceResolver:
         if not _throttle_recovery_host(dep_ref, throttle):
             raise unresolved("no git ls-remote fallback is attempted for this host")
         try:
-            listed = self._origin_listing(dep_ref, attempt)
+            listed = self._memoized_listing(dep_ref, attempt)
             return _listed_commit(dep_ref, ref, listed)
         except Exception as exc:
             raise unresolved(_diagnostic_reason(exc)) from exc
@@ -1163,7 +1163,7 @@ class GitReferenceResolver:
         backstop refuses a row without its commit, and ``None`` is returned.
         """
         try:
-            listed = self._origin_listing(dep_ref, None)
+            listed = self._memoized_listing(dep_ref, None)
             return _listed_commit(dep_ref, ref, listed)
         except Exception as exc:
             from ..utils.git_credential_origin import GitCredentialOriginError
@@ -1191,7 +1191,7 @@ class GitReferenceResolver:
         branches and tags here, so a package and the files of its repository
         share one listing per run (#5552).
         """
-        return self._origin_listing(dep_ref, None)
+        return self._memoized_listing(dep_ref, None)
 
     def _credential_identity(
         self,
@@ -1278,7 +1278,9 @@ class GitReferenceResolver:
         self,
         dep_ref: DependencyReference,
         attempt: tuple[str | None, object] | None,
-    ) -> list[RemoteRef]:
+        *,
+        peek: bool = False,
+    ) -> list[RemoteRef] | None:
         """One listing per (repository, endpoint, credential presented) per run; successes only.
 
         The memo is the command's invocation memo, shared by every downloader of
@@ -1348,6 +1350,9 @@ class GitReferenceResolver:
             # agree on one lock per key.
             key_lock = listings.setdefault(("lock", key), threading.Lock())
             free_lock = listings.setdefault(("lock", free_key), threading.Lock())
+            # One listing of an origin at a time, in any credential state, so a
+            # lookup that only reads (``peek``) sees one in flight once it ends.
+            origin_lock = listings.setdefault(("origin-lock", *origin), threading.RLock())
         cached = cached_answer()
         if cached is not None:
             return cached
@@ -1359,7 +1364,13 @@ class GitReferenceResolver:
                 cached = listings.get(free_key)
             if cached is not None:
                 return cached
-        with key_lock:
+        if peek:
+            with origin_lock:
+                cached = cached_answer()
+                if cached is None and key != free_key:
+                    cached = listings.get(free_key)
+            return cached
+        with origin_lock, key_lock:
             cached = cached_answer()
             if cached is not None:
                 return cached
@@ -1585,22 +1596,25 @@ class GitReferenceResolver:
         dep_ref: DependencyReference,
         attempt: tuple[str | None, object] | None,
     ) -> list[RemoteRef]:
-        """The run's one listing of *dep_ref*'s origin, in the host's first credential state.
+        """The run's listing of *dep_ref*'s origin for its default branch (#6014).
 
-        Every listing lookup (a default branch, a file's commits-API throttle
-        fallback, a host without a commits API, commit admission) goes through
-        here, so whichever reaches an origin first lists it in the same state.
-        The memo is keyed per origin by the credential presented, and only a
-        credentialed lookup may read a credential-free listing (R86b). On a
+        First a read only: a listing this lookup may read in its own
+        credential state (or a credential-free one, R86b) that another lookup
+        of the origin made or is making (the memo's per-origin lock) is
+        reused, so a file listed first is never listed again. Otherwise, on a
         host whose repositories may be public and whose chain does not already
-        start anonymously (GitLab, a generic host) the first state is
-        credential-free; the lookup's own credential follows only when that
-        listing fails. Public github.com already starts anonymously, and GHES,
-        GHE Cloud, Azure DevOps and SSH keep the lookup's own first state.
-        A typed refusal (a cross-host move, a non-git endpoint) is raised as is.
+        start anonymously (GitLab, a generic host), the origin is listed
+        credential-free, which every later lookup of it may read; the lookup's
+        own credential follows only when that listing fails. Public
+        github.com already starts anonymously, and GHES, GHE Cloud, Azure
+        DevOps and SSH list in their own state. A typed refusal (a cross-host
+        move, a non-git endpoint) is raised as is.
         """
         from ..utils.git_credential_origin import GitCredentialOriginError
 
+        cached = self._memoized_listing(dep_ref, attempt, peek=True)
+        if cached is not None:
+            return cached
         if attempt == (None, None) or not self._lists_credential_free_first(dep_ref):
             return self._memoized_listing(dep_ref, attempt)
         try:
