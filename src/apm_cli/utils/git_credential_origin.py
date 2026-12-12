@@ -1,14 +1,16 @@
 """Git credentials stay on the dependency's own host.
 
-A git process that carries an APM-managed credential runs with
-``http.followRedirects=false``, also at the remote URL's own scope; no
-inherited ``followRedirects`` survives (``git_env._materialize_git_config_snapshot``).
-When such a request answers with a redirect, git itself reads the target once
-(the same transport, proxy, CA and URL handling as the failed command):
+Every HTTP(S) network git process runs with ``http.followRedirects=false``,
+also at the remote URL's own scope, with or without a credential; no inherited
+``followRedirects`` survives (``git_env._materialize_git_config_snapshot``). A
+credential-free request is fenced too (#6024 D1): a listing that followed a
+move to another host would vouch for a commit that host serves. When a request
+answers with a redirect, git itself reads the target once (the same transport,
+proxy, CA and URL handling as the failed command):
 
 - the same origin (scheme, host and port), for example a renamed repository:
   the command is retried once at the new location, in the dependency's own URL
-  form, with the same credential;
+  form, with the same credential (or none);
 - any other origin: the command fails naming both hosts; git never contacts
   the other host.
 
@@ -207,16 +209,18 @@ def _dependency_label(remote_url: str) -> str:
     return f"{_host_label(remote_url)}/{path}" if path else _host_label(remote_url)
 
 
-def _refusal(remote_url: str, target: str) -> str:
+def _refusal(remote_url: str, target: str, *, credentialed: bool) -> str:
+    following = "not following with credentials" if credentialed else "not following"
     return (
         f"[x] {_dependency_label(remote_url)}: {_host_label(remote_url)} redirected to "
-        f"{_host_label(target)}; not following with credentials. Pin the final URL."
+        f"{_host_label(target)}; {following}. Pin the final URL."
     )
 
 
 _REFUSAL_RE = re.compile(
     # Never a server-echoed ``remote:`` line: only APM's own refusal is typed.
-    r"(?<!remote: )\[x\] \S+: \S+ redirected to \S+; not following with credentials\. Pin the final URL\."
+    r"(?<!remote: )\[x\] \S+: \S+ redirected to \S+; "
+    r"not following(?: with credentials)?\. Pin the final URL\."
 )
 
 
@@ -233,10 +237,11 @@ def moved_on_credential_origin(
     *,
     timeout: float = 30,
 ) -> str | None:
-    """The same-origin URL a credentialed git request was moved to, else ``None``.
+    """The same-origin URL a git request was moved to, else ``None``.
 
     *stderr* is the failed git command's error text; *child_env(url)* returns
-    the materialized git env for *url* (read for the managed credential only).
+    the materialized git env for *url* (no redirect is followed, credential or
+    not; the managed credential only words the refusal).
 
     Raises:
         GitCredentialOriginError: The move names another origin.
@@ -244,8 +249,6 @@ def moved_on_credential_origin(
     if not _REDIRECT_ERROR_RE.search(str(stderr or "")):
         return None
     env = child_env(remote_url)
-    if managed_authorization(env) is None:
-        return None
     try:
         move = _git_redirect_target(remote_url, env, timeout)
     except Exception:
@@ -254,7 +257,8 @@ def moved_on_credential_origin(
         return None
     contacted, target = move
     if _origin(target) != _origin(contacted) or urlsplit(target).username is not None:
-        raise GitCredentialOriginError(_refusal(remote_url, target))
+        credentialed = managed_authorization(env) is not None
+        raise GitCredentialOriginError(_refusal(remote_url, target, credentialed=credentialed))
     # The dependency's own URL form when the move maps onto it (git's own URL
     # rewrite takes it to the target); otherwise the same-origin URL git was moved to.
     physical = _physical_move(target)
