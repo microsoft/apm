@@ -1128,6 +1128,27 @@ _TEXT_THROTTLE = (
 )
 
 
+def _text_throttle_after_first_listing(world) -> None:
+    """The first listing is served; every later info/refs on the origin answers 403
+    with a plain-text throttle body, which git prints as a ``remote:`` line."""
+    seen = {"listings": 0}
+
+    def later(request) -> bool:
+        if "/info/refs" not in request.path:
+            return False
+        seen["listings"] += 1
+        return seen["listings"] > 1
+
+    world.services.script(
+        GITHUB_HOST,
+        "/throttle5552/",
+        403,
+        {"Content-Type": "text/plain; charset=utf-8"},
+        body=_TEXT_THROTTLE,
+        when=later,
+    )
+
+
 def _text_throttle_every_listing(world) -> None:
     """Every info/refs on the origin answers 403 with a plain-text throttle body."""
     world.services.script(
@@ -1174,6 +1195,45 @@ def test_a_text_throttle_while_verifying_a_commit_fails_naming_the_remedy(lifecy
     ), out
     assert "is reachable (HTTP 403 rate limit)" in out, out
     assert out.count("APM_GITHUB_AUTH_FIRST") == 1, out
+    assert _authorized(world) == []
+
+
+def test_a_default_branch_update_needs_one_listing_under_a_later_throttle(lifecycle_world) -> None:
+    """#6014: an update of a default-branch dependency reads its new commit from one listing."""
+    world = lifecycle_world
+    _second_package(world)
+    _project(world)
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"] = [SECOND]
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    assert _install(world).returncode == 0
+    repo = world.services.served_repository(SECOND)
+    tree = world.root / "throttle-update"
+    subprocess.run(["git", "clone", "-q", str(repo), str(tree)], check=True, env=world.env)
+    (tree / ".apm" / "instructions" / "go.instructions.md").write_text(
+        RULE.format("go v2"), encoding="ascii"
+    )
+    ident = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run(["git", "-C", str(tree), "add", "."], check=True, env=world.env)
+    subprocess.run(
+        ["git", "-C", str(tree), *ident, "commit", "-q", "-m", "v2"], check=True, env=world.env
+    )
+    subprocess.run(["git", "-C", str(tree), "push", "-q"], check=True, env=world.env)
+    v2 = subprocess.run(
+        ["git", "-C", str(tree), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=world.env,
+    ).stdout.strip()
+    _text_throttle_after_first_listing(world)
+
+    result = _refresh_lock(world)
+
+    out = _out(result)
+    assert result.returncode == 0, out
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    assert {row.get("resolved_commit") for row in lock["dependencies"]} == {v2}, lock
     assert _authorized(world) == []
 
 
