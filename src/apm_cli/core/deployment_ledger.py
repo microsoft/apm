@@ -644,9 +644,11 @@ class DeploymentMaterializationSession:
             )
         for record, physical, value in prepared:
             key = record.locator.key
-            held = self._destinations.get(key)
-            if held is not None and held != physical and key in self._records:
-                self._make_root_explicit(key, held)
+            if self._destinations.get(key, physical) != physical:
+                # Another user root holds *key*: move its receipt to its absolute key.
+                from .deployment_reanchor import move_to_root_explicit_key
+
+                move_to_root_explicit_key(self, key)
             previous = self._physical_keys.get(physical)
             binding = [record.active_owner, self._claim_signature(value)]
             replaced = self._records.pop(previous, None) if previous else None
@@ -663,27 +665,6 @@ class DeploymentMaterializationSession:
             if not evidence_only:
                 self._written[key] = value
         self._dirty = True
-
-    def _make_root_explicit(self, key: str, physical: str) -> None:
-        """Move another user root's receipt off a shared target-relative *key*.
-
-        A target-relative key names no root, so two user roots of one target
-        (profiles) write the same key. The earlier root's receipt keeps its
-        evidence under its absolute form instead of being overwritten.
-        """
-        record = self._records.pop(key)
-        if record.locator.kind != LocatorKind.TARGET_RELATIVE:
-            self._records[key] = record
-            return
-        locator = replace(record.locator, kind=LocatorKind.PROJECT_RELATIVE, value=physical)
-        explicit = locator.key
-        self._records[explicit] = replace(record, locator=locator)
-        self._destinations[explicit] = self._destinations.pop(key)
-        self._bindings[explicit] = self._bindings.pop(key)
-        self._physical_keys[physical] = explicit
-        self._history.rekey(key, explicit)
-        if key in self._written:
-            self._written[explicit] = self._written.pop(key)
 
     def written_entries(self) -> list[str]:
         """Return the deployed entries this session wrote, sorted."""
@@ -1959,30 +1940,18 @@ class DeploymentLedgerCodec(RowProjection):
     def _resolve_target_relative(ledger: DeploymentLedger, absolute: set[str]) -> dict[str, str]:
         """Map each user target-relative row key to its absolute compatibility value.
 
-        A path another row already records absolutely belongs to that row, so
-        it is never a candidate: two user roots of one target (profiles) then
-        resolve the same way whatever the order of their paths. Per target: the
-        unclaimed path under the target's resolved user root wins, then the one
-        unclaimed candidate, then the root path.
-        """
+        Per target: its user-root path, then the one candidate, then the root path;
+        a path another row records absolutely is never a candidate (#5928)."""
         pending = {
             key: record.locator
             for key, record in ledger.records.items()
             if record.locator.scope == "user" and record.locator.kind == LocatorKind.TARGET_RELATIVE
         }
-        claimed = {
-            record.locator.value
-            for record in ledger.records.values()
-            if record.locator.kind == LocatorKind.PROJECT_RELATIVE
-        }
+        kind = LocatorKind.PROJECT_RELATIVE
+        claimed = {r.locator.value for r in ledger.records.values() if r.locator.kind == kind}
         roots = {key: DeploymentLedgerCodec._user_root(loc.target) for key, loc in pending.items()}
-        resolved = {
-            key: f"{roots[key]}/{loc.value}"
-            for key, loc in pending.items()
-            if roots[key]
-            and f"{roots[key]}/{loc.value}" in absolute
-            and f"{roots[key]}/{loc.value}" not in claimed
-        }
+        preferred = {k: f"{roots[k]}/{loc.value}" for k, loc in pending.items() if roots[k]}
+        resolved = {k: v for k, v in preferred.items() if v in absolute and v not in claimed}
         for key, loc in sorted(pending.items()):
             if key in resolved:
                 continue

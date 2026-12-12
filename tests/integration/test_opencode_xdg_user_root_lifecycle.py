@@ -232,89 +232,105 @@ def test_an_alias_of_the_default_keeps_the_foreign_link_refusal(scene: HarnessSc
     assert config.is_symlink() and os.readlink(config) == str(destination)
 
 
-@pytest.mark.parametrize("shape", ["full", "skill-named-opencode"])
-@pytest.mark.parametrize("uninstall_under", ["first", "second"])
-def test_an_uninstall_after_xdg_config_home_moved_fails_closed(
-    scene: HarnessScene, uninstall_under: str, shape: str
-) -> None:
-    """AUD X3 (a3): after XDG_CONFIG_HOME moved between installs, uninstall under
-    either value stops, writes nothing, names both roots and offers no repair
-    that does not converge.
-
-    Named limit (S2, shared with CODEX_HOME on v0.40.2): files deployed under
-    the earlier root are not migrated and APM cannot repair this automatically yet.
-    """
-    first, second = scene.isolated.root / "xdg-first", scene.isolated.root / "xdg-second"
-    package = str(scene.isolated.work_root / "packages" / "demo")
-    if shape == "skill-named-opencode":
-        # No MCP or LSP config, and a recorded path with a nested "opencode" directory.
-        packages = LocalPackageFactory(scene.isolated.work_root / "plain-packages")
-        plain = packages.create("plain", targets=("opencode",))
-        packages.add_agent(plain, "helper", "---\ndescription: Helper\n---\nHelp.\n")
-        packages.add_skill(plain, "opencode", "---\nname: opencode\ndescription: O\n---\nO.\n")
-        dump_yaml(
-            {"name": "user", "version": "1.0.0", "dependencies": {"apm": [str(plain.root)]}},
-            scene.isolated.config_root / "apm.yml",
-        )
-        package = str(plain.root)
-    _run(scene, _env(scene, str(first)), "install", "--target", "opencode", "--no-policy")
-    _run(scene, _env(scene, str(second)), "install", "--target", "opencode", "--no-policy")
-    current, recorded = (first, second) if uninstall_under == "first" else (second, first)
-    manifest = scene.isolated.config_root / "apm.yml"
-    lock = scene.isolated.config_root / "apm.lock.yaml"
-    before = {
-        path: path.read_bytes()
-        for root in (first, second, scene.isolated.config_root)
-        for path in root.rglob("*")
-        if path.is_file()
-    }
-
-    result = scene.run("uninstall", package, "--global", env=_env(scene, str(current)))
-
-    output = " ".join((result.stdout + result.stderr).split())
-    assert result.returncode == 1, describe(result)
-    assert output.isascii(), output
-    honest = (
-        f"Files deployed under {(recorded / 'opencode').as_posix()} are no longer managed: "
-        f"XDG_CONFIG_HOME now selects {(current / 'opencode').as_posix()} for OpenCode. "
-        "APM cannot repair this automatically yet"
-    )
-    assert output.count(honest) == 1, output
-    assert output.count("Files deployed under ") == 1, output  # one earlier root, named once
-    assert "apm install" not in output, output
-    after = {
-        path: path.read_bytes()
-        for root in (first, second, scene.isolated.config_root)
-        for path in root.rglob("*")
-        if path.is_file()
-    }
-    assert after == before
-    assert manifest.read_bytes() == before[manifest]
-    assert lock.read_bytes() == before[lock]
-
-
-def test_the_earlier_root_lists_at_most_five_files(scene: HarnessScene) -> None:
-    """AUD X3 (a3, P5): the honest refusal lists five recorded files, then counts the rest."""
+def _many_agents(scene: HarnessScene) -> Path:
+    """A package with eight agents and a skill named "opencode", declared alone."""
     packages = LocalPackageFactory(scene.isolated.work_root / "many-packages")
     many = packages.create("many", targets=("opencode",))
     for index in range(8):
         packages.add_agent(many, f"agent{index}", f"---\ndescription: A{index}\n---\nA.\n")
+    packages.add_skill(many, "opencode", "---\nname: opencode\ndescription: O\n---\nO.\n")
     dump_yaml(
         {"name": "user", "version": "1.0.0", "dependencies": {"apm": [str(many.root)]}},
         scene.isolated.config_root / "apm.yml",
     )
+    return many.root
+
+
+def _snapshot(*roots: Path) -> dict[Path, bytes]:
+    return {path: path.read_bytes() for root in roots for path in root.rglob("*") if path.is_file()}
+
+
+def test_rows_no_ledger_record_covers_are_named_not_repaired(scene: HarnessScene) -> None:
+    """0.40.x shape (follow-up (c)): lockfile rows under an earlier XDG root that no
+    deployment record covers stop uninstall under the new value. The honest line
+    names both roots, lists five files then counts the rest, and offers no repair.
+    """
+    package = _many_agents(scene)
     first, second = scene.isolated.root / "xdg-first", scene.isolated.root / "xdg-second"
     _run(scene, _env(scene, str(first)), "install", "--target", "opencode", "--no-policy")
-    _run(scene, _env(scene, str(second)), "install", "--target", "opencode", "--no-policy")
+    lock = scene.isolated.config_root / "apm.lock.yaml"
+    data = yaml.safe_load(lock.read_text(encoding="utf-8"))
+    data["deployments"] = [row for row in data["deployments"] if row["kind"] == "uri"]
+    dump_yaml(data, lock)
+    before = _snapshot(first, scene.isolated.config_root)
 
-    result = scene.run("uninstall", str(many.root), "--global", env=_env(scene, str(second)))
+    result = scene.run("uninstall", str(package), "--global", env=_env(scene, str(second)))
 
-    assert result.returncode == 1, describe(result)
     lines = (result.stdout + result.stderr).splitlines()
-    earlier = f"{(first / 'opencode').as_posix()}/"
-    listed = [line for line in lines if f"- {earlier}" in line]
+    output = " ".join(" ".join(lines).split())
+    assert result.returncode == 1, describe(result)
+    assert output.isascii(), output
+    honest = (
+        f"Files deployed under {(first / 'opencode').as_posix()} are no longer managed: "
+        f"XDG_CONFIG_HOME now selects {(second / 'opencode').as_posix()} for OpenCode. "
+        "APM cannot repair this automatically yet"
+    )
+    assert output.count(honest) == 1, output
+    assert output.count("Files deployed under ") == 1, output
+    assert "apm install" not in output, output
+    listed = [line for line in lines if f"- {(first / 'opencode').as_posix()}/" in line]
     assert len(listed) == 5, lines
-    assert [line.strip() for line in lines if "... and " in line] == ["[x]   ... and 3 more"], lines
+    assert [line.strip() for line in lines if "... and " in line] == ["[x]   ... and 5 more"], lines
+    assert _snapshot(first, scene.isolated.config_root) == before
+
+
+def test_an_earlier_root_without_receipts_converges_by_the_printed_remedy(
+    scene: HarnessScene,
+) -> None:
+    """Upgrade from 0.40.x (follow-up (c)): an install under a second XDG root there
+    overwrote the earlier root's receipts. Uninstall under the earlier value refuses
+    for lack of evidence; the printed remedy (install -g, then uninstall -g, under
+    that value) converges, and the second root uninstalls on its own.
+    """
+    package = _many_agents(scene)
+    first, second = scene.isolated.root / "xdg-first", scene.isolated.root / "xdg-second"
+    first_env, second_env = _env(scene, str(first)), _env(scene, str(second))
+    _run(scene, first_env, "install", "--target", "opencode", "--no-policy")
+    _run(scene, second_env, "install", "--target", "opencode", "--no-policy")
+    earlier = f"{first.resolve().as_posix()}/"
+    for receipt in (scene.isolated.config_root / "deployment-receipts").glob("*.json"):
+        data = json.loads(receipt.read_text(encoding="utf-8"))
+        gone = {key for key, path in data["destinations"].items() if path.startswith(earlier)}
+        data["records"] = [row for row in data["records"] if _receipt_key(row) not in gone]
+        for field in ("destinations", "bindings", "history"):
+            data[field] = {k: v for k, v in data.get(field, {}).items() if k not in gone}
+        receipt.write_text(json.dumps(data, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    before = _snapshot(first, second, scene.isolated.config_root)
+
+    refused = scene.run("uninstall", str(package), "--global", env=first_env)
+
+    output = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode == 1, describe(refused)
+    assert "needs deployment evidence" in output, output
+    assert "no longer managed" not in output, output
+    assert "then run 'apm install -g' to re-establish deployment evidence" in output, output
+    assert _snapshot(first, second, scene.isolated.config_root) == before
+
+    _run(scene, first_env, "install", "--no-policy")
+    _run(scene, first_env, "uninstall", str(package))
+    assert not list((first / "opencode" / "agents").glob("agent*.md"))
+    assert len(list((second / "opencode" / "agents").glob("agent*.md"))) == 8
+    _run(scene, second_env, "uninstall", str(package))
+    assert not list((second / "opencode" / "agents").glob("agent*.md"))
+    assert str(package) not in (scene.isolated.config_root / "apm.yml").read_text(encoding="utf-8")
+
+
+def _receipt_key(row: dict) -> str:
+    """A receipt record's key, as DeploymentLocator.key spells it."""
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+
+    ledger = DeploymentLedgerCodec.from_rows([row])
+    return next(iter(ledger.records))
 
 
 @pytest.mark.parametrize("inside_home", [False, True])

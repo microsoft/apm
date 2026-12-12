@@ -371,3 +371,25 @@ def modules_path(path: Path, modules_dir: Path) -> str:
         return f"apm_modules/{path.relative_to(modules_dir).as_posix()}"
     except ValueError:
         return str(path)
+
+
+def move_to_root_explicit_key(session: DeploymentMaterializationSession, key: str) -> None:
+    """Move another user root's receipt off the shared target-relative *key* (#5928).
+
+    A target-relative key names no root, so two user roots of one target
+    (profiles) write the same key. The earlier root's receipt keeps its evidence
+    and history under its absolute form instead of being overwritten.
+    """
+    record = session._records.get(key)
+    if record is None or record.locator.kind != LocatorKind.TARGET_RELATIVE:
+        return
+    physical = session._destinations.pop(key)
+    locator = replace(record.locator, kind=LocatorKind.PROJECT_RELATIVE, value=physical)
+    explicit = locator.key
+    session._records[explicit] = replace(session._records.pop(key), locator=locator)
+    session._destinations[explicit] = physical
+    session._bindings[explicit] = session._bindings.pop(key)
+    session._physical_keys[physical] = explicit
+    session._history.rekey(key, explicit)
+    if key in session._written:
+        session._written[explicit] = session._written.pop(key)
