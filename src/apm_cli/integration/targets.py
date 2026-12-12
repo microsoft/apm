@@ -529,9 +529,6 @@ class TargetProfile:
     lockfile_uri_schemes: tuple[str, ...] = ()
     """URI prefixes governed by this target during reconciliation."""
 
-    warn_unsupported_primitives: bool = False
-    """Warn when a package contains primitives omitted by this profile."""
-
     native_plugin_settings: str | None = None
     """Project settings file that natively activates plugins (OpenAPM 8.5.11 A1-A5)."""
 
@@ -1070,7 +1067,6 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
             locator, deploy_root
         ),
         lockfile_uri_schemes=("cowork://",),
-        warn_unsupported_primitives=True,
     ),
     # Cursor -- at user scope, ~/.cursor/ supports instructions, skills,
     # agents, commands, hooks, and MCP.  Rules are file-backed at user
@@ -1360,7 +1356,6 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
             allowed_keys=("command", "args", "env", "cwd", "type", "url", "headers"),
             name_equivalent=("-", "_"),
         ),
-        warn_unsupported_primitives=True,
     ),
     # Windsurf/Cascade (now Devin Desktop) -- .windsurf/ is the workspace
     # config directory.
@@ -1465,15 +1460,6 @@ def target_lockfile_uri_schemes(target: object) -> tuple[str, ...]:
     name = getattr(target, "name", None)
     profile = KNOWN_TARGETS.get(name) if isinstance(name, str) else None
     return profile.lockfile_uri_schemes if profile is not None else ()
-
-
-def target_warns_unsupported_primitives(target: object) -> bool:
-    """Return the unsupported-primitive warning capability."""
-    if isinstance(target, TargetProfile):
-        return target.warn_unsupported_primitives
-    name = getattr(target, "name", None)
-    profile = KNOWN_TARGETS.get(name) if isinstance(name, str) else None
-    return bool(profile and profile.warn_unsupported_primitives)
 
 
 def default_governance_dirs() -> tuple[str, ...]:
