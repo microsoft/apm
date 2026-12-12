@@ -297,20 +297,69 @@ def source_preview(raw: str) -> str:
 _preview = source_preview
 
 
-_PARAMETER_LIKE_REF = re.compile(r"^[A-Za-z_][\w.-]*=")
+# Characters and sequences ``git check-ref-format`` never accepts in a ref name.
+_GIT_INVALID_REF = re.compile(r"[?*\[\\ ~^:\x00-\x1f\x7f]|\.\.|@\{")
 
 
-def reject_unreadable_ref(ref: str | None, raw: str) -> None:
-    """Refuse a ref that is a URL parameter or that git cannot name.
+def _git_cannot_name(ref: str) -> bool:
+    """Whether *ref* is neither a name git can hold nor an APM version range."""
+    from ...deps.registry.semver import is_semver_range
 
-    ``#key=value`` is a URL fragment parameter, not a branch or tag, and a ref
-    containing ``?`` is not a valid git ref name; either could carry a
-    credential into every later message, so the source is refused, redacted.
+    if is_semver_range(ref):
+        return False
+    return bool(
+        _GIT_INVALID_REF.search(ref) or ref.startswith("-") or ref.endswith((".lock", "/", "."))
+    )
+
+
+def screen_ref(ref: str | None, raw: str) -> None:
+    """Refuse a ref git cannot name; record a ``key=value`` ref for masking.
+
+    A ref git cannot hold (``check-ref-format``: ``?``, ``*``, ``[``, ``\\``,
+    space, control characters, ``~``, ``^``, ``:``, ``..``, ``@{``, a leading
+    ``-``, a trailing ``.lock``, ``/`` or ``.``) is refused before any
+    network call, redacted; an APM version range (``^1.2.0``) is not refused.
+    ``=`` is valid in a git ref, so a ``key=value`` ref installs and is
+    persisted as written; console output masks a secret-shaped value.
     """
-    if ref and ("?" in ref or _PARAMETER_LIKE_REF.match(ref)):
+    from ...utils.credential_rendering import note_declared_ref
+
+    if not ref:
+        return
+    note_declared_ref(ref)
+    reject_hostile_encoding(raw)
+    if "?" in ref:
         raise ValueError(
             f"'{_preview(raw)}' names a ref that looks like a URL parameter; a '#' "
             "or 'ref:' value must be a branch, tag or commit."
+        )
+    if _git_cannot_name(ref):
+        raise ValueError(
+            f"'{_preview(raw)}' names a ref that is not a valid git branch, tag or commit name."
+        )
+
+
+def screen_source(raw: str) -> None:
+    """Record *raw*'s credential components for console masking; refuse it if hostile."""
+    from ...utils.credential_rendering import note_declared_source
+
+    note_declared_source(raw)
+    reject_hostile_encoding(raw)
+
+
+def reject_hostile_encoding(raw: str) -> None:
+    """Refuse *raw* when it is percent-encoded deeper than detection reads.
+
+    Credential detection decodes a bounded number of times; text that still
+    changes after that could hide a credential, so it fails closed and the
+    message never shows any part of it.
+    """
+    from ...utils.credential_rendering import is_hostile_encoding
+
+    if is_hostile_encoding(raw.strip()):
+        raise ValueError(
+            "A dependency source is percent-encoded too many times to read safely; "
+            "decode it and try again."
         )
 
 
@@ -417,6 +466,7 @@ def parse_web_source_url(raw: str, *, host_type: str | None = None) -> WebSource
     ``/-/tree/``, an unknown query key or Azure ``version`` prefix).
     """
     stripped = raw.strip()
+    screen_source(stripped)
     parts = _split_web_url(stripped)
     if parts is None or not parts.hostname:
         return None

@@ -24,7 +24,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import pytest
 import yaml
@@ -536,8 +536,16 @@ def _pct(text: str) -> str:
     return "".join(f"%{ord(ch):02X}" for ch in text)
 
 
-RED_FORMS = (RED_VALUE, _pct(RED_VALUE), _pct(RED_VALUE).replace("%", "%25"))
-_V, _P, _D = RED_FORMS
+def _layers(text: str, count: int) -> str:
+    for _ in range(count):
+        text = quote(text, safe="")
+    return text
+
+
+_V, _P = RED_VALUE, _pct(RED_VALUE)
+_D = _P.replace("%", "%25")
+# The value raw and percent-encoded at every depth up to seven.
+RED_FORMS = (_V, *(_P.replace("%", "%" + "25" * depth) for depth in range(7)))
 _UNROUTED = "gitlab.com/acme/unrouted/-/tree/main/skills/alpha"
 
 
@@ -572,6 +580,14 @@ _UNROUTED = "gitlab.com/acme/unrouted/-/tree/main/skills/alpha"
         ("yml-dict-fragment", "yml", {"git": f"{GITHUB}#k={_V}"}),
         ("parse-alias", "cli", f"acme/skills-repo@alias?token={_V}"),
         ("parse-port", "cli", f"git.example.com:99999/acme/skills-repo?token={_V}"),
+        ("cli-encoded-4-layers", "cli", f"github.com/acme/skills-repo{_layers('?token=' + _V, 4)}"),
+        ("cli-encoded-5-layers", "cli", f"github.com/acme/skills-repo{_layers('#k=' + _P, 5)}"),
+        ("cli-tree-4-layers", "cli", f"{GITHUB}/tree/main{_layers('?sig=' + _V, 4)}"),
+        ("yml-string-4-layers", "yml", f"github.com/acme/skills-repo{_layers('?sig=' + _V, 4)}"),
+        ("yml-string-5-layers", "yml", f"github.com/acme/skills-repo{_layers('?x=' + _P, 5)}"),
+        ("yml-dict-ref-4-layers", "yml", {"git": GITHUB, "ref": _layers(f"token={_V}", 4)}),
+        ("cli-backslash-key", "cli", f"github.com/acme/skills-repo?x%5Cq={_V}"),
+        ("yml-string-backslash-key", "yml", f"github.com/acme/skills-repo?x\\1={_V}"),
     ],
 )
 def test_red_team_source_credentials_never_reach_output(
@@ -592,9 +608,147 @@ def test_red_team_source_credentials_never_reach_output(
         for stream, text in (("stdout", result.stdout), ("stderr", result.stderr)):
             assert not [form for form in RED_FORMS if form in text], (cell, argv, stream, text)
             assert RED_VALUE.lower() not in text.lower(), (cell, argv, stream, text)
+            assert "Traceback" not in text and "bad escape" not in text, (cell, stream, text)
+    # The CLI never writes the value into the manifest; no path writes it to the lock.
+    for name in ("apm.yml", "apm.lock.yaml") if path == "cli" else ("apm.lock.yaml",):
+        written = world.project / name
+        content = written.read_text(encoding="utf-8") if written.exists() else ""
+        assert not [form for form in RED_FORMS if form in content], (cell, name, content)
+
+
+EXISTING_REF = "token=EXISTINGREF0SECRET"
+
+
+@pytest.mark.parametrize("path", ["cli", "yml"])
+def test_existing_key_value_ref_installs_with_its_value_masked_in_output(
+    tmp_path: Path, path: str
+) -> None:
+    """``=`` is valid in a git ref: a real ``token=...`` branch installs.
+
+    The lock and apm.yml keep the declared ref; console lines mask its value.
+    """
+    world = _world(tmp_path)
+    origin = tmp_path / "skills-repo.git"
+    _git("--git-dir", str(origin), "branch", EXISTING_REF, "release/2")
+    marker = EXISTING_REF.split("=", 1)[1]
     if path == "cli":
-        # The CLI never writes the value into the manifest or the lock either.
-        for name in ("apm.yml", "apm.lock.yaml"):
-            written = world.project / name
-            content = written.read_text(encoding="utf-8") if written.exists() else ""
-            assert not [form for form in RED_FORMS if form in content], (cell, name, content)
+        argvs = [["apm", "install", f"github.com/acme/skills-repo#{EXISTING_REF}"]]
+    else:
+        manifest = world.project / "apm.yml"
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        data["dependencies"] = {"apm": [{"git": GITHUB, "ref": EXISTING_REF}]}
+        manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+        argvs = [["apm", "install"]]
+    argvs += [["apm", "install", "--frozen"], ["apm", "audit", "--ci"]]
+    for argv in argvs:
+        result = world.run(argv)
+        assert result.returncode == 0, (argv, result.stdout + result.stderr)
+        assert marker not in result.stdout, (argv, result.stdout)
+        assert marker not in result.stderr, (argv, result.stderr)
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    refs = [dep.get("resolved_ref") for dep in lock["dependencies"] if dep.get("resolved_ref")]
+    assert refs == [EXISTING_REF], lock
+    assert EXISTING_REF in (world.project / "apm.yml").read_text(encoding="utf-8")
+    assert world.deployed(ALPHA) == _skill("alpha", "release")
+
+
+SHORT_VALUE = "ZQ9K7"
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        f"github.com/acme/skills-repo%3Fx%3D{SHORT_VALUE}",
+        f"github.com/acme/skills-repo%3fx%3d{SHORT_VALUE}",
+        f"github.com/acme/skills-repo?x%3D{SHORT_VALUE}",
+        f"github.com/acme/skills-repo%253Fx%253D{SHORT_VALUE}",
+        f"github.com/acme/skills-repo?x={SHORT_VALUE}",
+    ],
+)
+def test_short_source_values_are_masked_in_every_prefix_spelling(
+    tmp_path: Path, entry: str
+) -> None:
+    """A value too short to mask bare is masked after each spelling of its key."""
+    world = _world(tmp_path)
+    result = world.run(["apm", "install", entry, "--verbose"])
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert SHORT_VALUE not in result.stdout, result.stdout
+    assert SHORT_VALUE not in result.stderr, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("cell", "ref", "form"),
+    [
+        ("branch-hash", "release=2", "hash"),
+        ("branch-ref-field", "release=2", "ref"),
+        ("tag-hash", "v=1", "hash"),
+        ("tag-ref-field", "v=1", "ref"),
+    ],
+)
+def test_key_value_refs_install_and_are_recorded_verbatim(
+    tmp_path: Path, cell: str, ref: str, form: str
+) -> None:
+    """``=`` is valid in a git ref (D-REF-EQ): the exact name installs and is recorded."""
+    world = _world(tmp_path)
+    origin = tmp_path / "skills-repo.git"
+    _git("--git-dir", str(origin), "branch", "release=2", "release/2")
+    _git("--git-dir", str(origin), "tag", "v=1", "release/2")
+    if form == "hash":
+        argv = ["apm", "install", f"github.com/acme/skills-repo#{ref}"]
+    else:
+        manifest = world.project / "apm.yml"
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        data["dependencies"] = {"apm": [{"git": GITHUB, "ref": ref}]}
+        manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+        argv = ["apm", "install"]
+    result = world.run(argv)
+    assert result.returncode == 0, (cell, result.stdout + result.stderr)
+    assert ref in result.stdout, (cell, result.stdout)
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    refs = [dep.get("resolved_ref") for dep in lock["dependencies"] if dep.get("resolved_ref")]
+    assert refs == [ref], (cell, lock)
+    assert ref in (world.project / "apm.yml").read_text(encoding="utf-8"), cell
+    assert world.deployed(ALPHA) == _skill("alpha", "release"), cell
+
+
+@pytest.mark.parametrize("ref", ["x?y", "-oops", "a..b", "main.lock", "a b", "top@{1}"])
+def test_refs_git_cannot_name_are_refused_before_any_network_call(tmp_path: Path, ref: str) -> None:
+    """A ref ``git check-ref-format`` rejects is refused at parse: rc 1, zero egress."""
+    world = _world(tmp_path)
+    before = world.snapshot()
+    world.remote_calls()
+    result = world.run(["apm", "install", f"github.com/acme/skills-repo#{ref}"])
+    assert result.returncode == 1, (ref, result.stdout + result.stderr)
+    assert "ref" in result.stderr, (ref, result.stderr)
+    assert world.remote_calls() == [], ref
+    assert changed_paths(before, world.snapshot()) == frozenset()
+
+
+def test_missing_secret_shaped_ref_is_refused_masked_with_nothing_written(
+    tmp_path: Path,
+) -> None:
+    """A pasted ``#token=...`` that names no ref: masked refusal, zero writes.
+
+    The ref never travels inside a URL: only ``ls-remote`` may carry it, as a
+    local filter argument.
+    """
+    world = _world(tmp_path)
+    home = tmp_path / "home"
+    before = world.snapshot()
+    world.git_calls()
+    result = world.run(["apm", "install", f"acme/skills-repo#token={RED_VALUE}", "--verbose"])
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert RED_VALUE not in result.stdout, result.stdout
+    assert RED_VALUE not in result.stderr, result.stderr
+    assert changed_paths(before, world.snapshot()) == frozenset()
+    assert not (world.project / "apm_modules").exists()
+    assert not (world.project / "apm.lock.yaml").exists()
+    assert not [
+        str(path)
+        for path in home.rglob("*")
+        if path.is_file() and RED_VALUE.encode() in path.read_bytes()
+    ]
+    carried = [call for call in world.git_calls() if RED_VALUE in call]
+    assert not [
+        token for call in carried for token in call.split() if "://" in token and RED_VALUE in token
+    ], carried

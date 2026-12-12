@@ -22,7 +22,9 @@ form is.
 from __future__ import annotations
 
 import re
+import sys
 from collections.abc import Iterable
+from typing import Any
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 CREDENTIAL_MASK = "********"
@@ -177,6 +179,16 @@ def _decodings(text: str) -> list[str]:
     return forms
 
 
+def is_hostile_encoding(text: str) -> bool:
+    """Whether *text* still changes after ``_MAX_DECODE_PASSES`` percent-decodings.
+
+    Detection stops at the bound, so a deeper encoding could hide a
+    credential from it; such text is treated as hostile (fail closed).
+    """
+    last = _decodings(text)[-1]
+    return unquote(last) != last
+
+
 def _encodings(value: str) -> set[str]:
     """Every spelling of *value* a message may carry: decoded and re-encoded forms."""
     forms = set(_decodings(value))
@@ -221,6 +233,38 @@ def _credential_components(source: str) -> list[tuple[str, str]]:
     return found
 
 
+def _mask_components(text: str, source: str) -> str:
+    """*text* with every credential-bearing component of *source* masked.
+
+    Each ``key=`` prefix spelling is paired with each value spelling, at any
+    value length; a value of ``_MIN_BARE_VALUE`` characters or more is also
+    masked bare. A hostile (too deeply encoded) source is masked whole.
+    """
+    source = source.strip()
+    if is_hostile_encoding(source):
+        for form in sorted(set(_decodings(source)), key=len, reverse=True):
+            text = text.replace(form, CREDENTIAL_MASK)
+        return text
+    pairs: set[tuple[str, str]] = set()
+    for prefix, value in _credential_components(source):
+        prefixes = _encodings(prefix) if prefix else {""}
+        pairs.update((spelled, form) for spelled in prefixes for form in _encodings(value))
+    for prefix, form in sorted(pairs, key=lambda item: -len(item[0]) - len(item[1])):
+        if prefix:
+            text = re.sub(
+                re.escape(prefix) + re.escape(form),
+                lambda match, size=len(prefix): f"{match.group(0)[:size]}{CREDENTIAL_MASK}",  # noqa: B008
+                text,
+                flags=re.I,
+            )
+        elif len(form) < _MIN_BARE_VALUE:
+            text = text.replace(f"{form}@", "")
+    for form in sorted({form for _, form in pairs}, key=len, reverse=True):
+        if len(form) >= _MIN_BARE_VALUE:
+            text = text.replace(form, CREDENTIAL_MASK)
+    return text
+
+
 def redact_source_echo(text: str, source: str) -> str:
     """*text* (a message about dependency *source*) with no credential of *source* in it.
 
@@ -231,26 +275,89 @@ def redact_source_echo(text: str, source: str) -> str:
     """
     if not text or not source:
         return redact_secrets(text) if text else text
-    if source in text:
+    if source in text and not is_hostile_encoding(source.strip()):
         text = text.replace(source, redact_url_userinfo(source))
-    components = sorted(
-        {
-            (prefix, form)
-            for prefix, value in _credential_components(source)
-            for form in _encodings(value)
-        },
-        key=lambda item: -len(item[1]),
-    )
-    for prefix, form in components:
-        if prefix:
-            text = re.sub(
-                re.escape(prefix) + re.escape(form), f"{prefix}{CREDENTIAL_MASK}", text, flags=re.I
-            )
-        if len(form) >= _MIN_BARE_VALUE:
-            text = text.replace(form, CREDENTIAL_MASK)
-        else:
-            text = re.sub(re.escape(form) + r"@", "", text)
-    return redact_secrets(text)
+    return redact_secrets(_mask_components(text, source))
+
+
+# Sources and ``key=value`` refs declared in this run that carry a value which
+# may be a credential. Console output masks them wherever they occur (the one
+# funnel every echo passes); files keep the declared ref. Git allows ``=`` in a
+# ref, so such a ref installs.
+_PARAMETER_REF_RE = re.compile(r"^([A-Za-z_][\w.-]*)=(.+)$")
+_declared_sources: set[str] = set()
+
+
+def note_declared_source(source: str | None) -> None:
+    """Record *source* when it carries a credential-bearing component.
+
+    The ``#`` fragment is the ref, recorded by ``note_declared_ref`` only when
+    it is secret-shaped: a resolved ref prints as written.
+    """
+    source = (source or "").strip()
+    if source and is_hostile_encoding(source):
+        _declared_sources.add(source)
+        return
+    head = source.partition("#")[0]
+    if head and _credential_components(head):
+        _declared_sources.add(head)
+
+
+def note_declared_ref(ref: str | None) -> None:
+    """Record a ``key=value`` *ref* whose value must not reach the console.
+
+    The value is masked when its key names a credential or it is at least
+    ``_MIN_BARE_VALUE`` characters long; ``release=2`` prints as written.
+    """
+    match = _PARAMETER_REF_RE.match(ref or "")
+    if not match:
+        return
+    key, value = match.groups()
+    if len(value) >= _MIN_BARE_VALUE or redact_secrets(f"{key}={value}") != f"{key}={value}":
+        _declared_sources.add(f"#{key}={value}")
+
+
+def mask_declared_values(text: str) -> str:
+    """*text* with every recorded credential component masked (console funnel)."""
+    if not _declared_sources or not isinstance(text, str) or not text:
+        return text
+    for source in sorted(_declared_sources, key=len, reverse=True):
+        text = _mask_components(text, source)
+    return text
+
+
+def forget_declared_values() -> None:
+    """Clear the recorded sources and refs (one CLI run is one process)."""
+    _declared_sources.clear()
+
+
+class _MaskingStream:
+    """A text stream that masks recorded credential components on write."""
+
+    def __init__(self, stream: Any) -> None:
+        self._stream = stream
+
+    def write(self, text: Any) -> Any:
+        return self._stream.write(mask_declared_values(text))
+
+    def writelines(self, lines: Iterable[Any]) -> None:
+        self._stream.writelines(mask_declared_values(line) for line in lines)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._stream, name)
+
+
+def mask_process_output() -> None:
+    """Route ``sys.stdout`` and ``sys.stderr`` through the declared-value masker.
+
+    Called once at CLI start, so every echo (Rich, click, print, a logging
+    handler) passes one funnel; it costs one check per write while nothing
+    is recorded.
+    """
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        if stream is not None and not isinstance(stream, _MaskingStream):
+            setattr(sys, name, _MaskingStream(stream))
 
 
 def is_credential_key(key: str) -> bool:

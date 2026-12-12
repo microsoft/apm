@@ -252,3 +252,34 @@ def test_registry_error_messages_drop_url_userinfo() -> None:
         RegistryPackageResolver._raise_for_http(None, exc, dep_ref, _URL)
     assert _SECRET not in str(raised.value)
     assert "https://reg.example.invalid/apm/v1/acme/pkg" in str(raised.value)
+
+
+def test_no_output_path_bypasses_the_process_masker() -> None:
+    """Closed world: every write goes through ``sys.stdout``/``sys.stderr``.
+
+    ``mask_process_output`` wraps those two streams; the original streams,
+    their binary buffers or raw file descriptors would skip the masker.
+    """
+    import re
+    from pathlib import Path
+
+    import apm_cli
+
+    bypass = re.compile(r"sys\.__std(?:out|err)__|\.buffer\.write\(|os\.write\(\s*[12]\b")
+    root = Path(apm_cli.__file__).parent
+    hits = [
+        f"{path.relative_to(root).as_posix()}:{number}"
+        for path in sorted(root.rglob("*.py"))
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if bypass.search(line)
+    ]
+    assert hits == []
+
+
+def test_source_echo_masks_every_key_spelling_and_survives_backslash_keys() -> None:
+    from apm_cli.utils.credential_rendering import redact_source_echo
+
+    source = "github.com/acme/repo%3Fx%3Dabc12"
+    assert "abc12" not in redact_source_echo(f"bad '{source}' near repo?x=abc12", source)
+    source = "github.com/acme/repo?x%5Cq=abcdef"
+    assert "abcdef" not in redact_source_echo(f"bad '{source}' x\\q=abcdef", source)
