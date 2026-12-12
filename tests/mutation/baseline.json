@@ -157,8 +157,7 @@
     "policy-outcome-routing": {
       "accepted_survivors": [],
       "equivalent_survivors": {
-        "apm_cli.policy.outcome_routing._report_miss_neutrally__mutmut_6": "getattr default None vs False: bool() of both is False.",
-        "apm_cli.policy.outcome_routing.classify_discovery_outcome__mutmut_15": "getattr default None vs '': both are falsy, so 'or \"unknown\"' yields the same source."
+        "apm_cli.policy.outcome_routing._report_miss_neutrally__mutmut_6": "getattr default None vs False: bool() of both is False."
       },
       "functions": [
         "classify_discovery_outcome",
