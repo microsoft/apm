@@ -277,9 +277,26 @@ def test_a_spelling_in_dev_dependencies_collides_with_one_in_dependencies(
     )
     before = _project_files(world)
 
-    result = world.apm("install", NO_POLICY, expect=1)
+    for args in (("install", NO_POLICY), ("install", "--dry-run", NO_POLICY)):
+        result = world.apm(*args, expect=1)
+        lines = result.stderr.replace("\r\n", "\n").splitlines()
+        assert _refusal("./vendor/a", "./vendor/a/") in lines, (args, result.stderr)
+        assert _project_files(world) == before, args
 
-    assert _refusal("./vendor/a", "./vendor/a/") in result.stderr.replace("\r\n", "\n").splitlines()
+
+def test_a_dry_run_that_adds_a_second_spelling_is_refused(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5455: `install --dry-run ./vendor/a/` over a manifest naming ./vendor/a refuses, rc 1."""
+    world = World.create(tmp_path, apm_binary_path)
+    _local_skill_package(world)
+    world.manifest(["./vendor/a"])
+    before = _project_files(world)
+
+    result = world.apm("install", "--dry-run", "./vendor/a/", NO_POLICY, expect=1)
+
+    lines = result.stderr.replace("\r\n", "\n").splitlines()
+    assert _refusal("./vendor/a", "./vendor/a/") in lines, result.stdout + result.stderr
     assert _project_files(world) == before
 
 

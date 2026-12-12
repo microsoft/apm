@@ -366,3 +366,43 @@ def test_install_g_refuses_duplicate_local_spellings_before_marketplace_reconcil
     assert expected in result.stderr.replace("\r\n", "\n").splitlines(), output(result)
     assert registry.read_bytes() == registered
     assert not (apm_home / "apm.lock.yaml").exists()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [("install", "-g", "--dry-run"), ("update", "-g", "--dry-run")],
+    ids=["install", "update"],
+)
+def test_user_scope_dry_runs_refuse_duplicate_local_spellings(
+    tmp_path: Path, apm_binary_path: Path, args: tuple[str, ...]
+) -> None:
+    """#5455: a user-scope dry run refuses one local directory spelled twice, rc 1.
+
+    The refusal comes before the user tier's pre-install and pre-update scripts.
+    """
+    world, _pkg, _home, apm_home, runner = _user_world(tmp_path, apm_binary_path)
+    markers = [tmp_path / "pre-install.log", tmp_path / "pre-update.log"]
+    hooks = [{"type": "command", "bash": f"echo ran >> '{m.as_posix()}'"} for m in markers]
+    local = tmp_path / "local-pkg"
+    skill_package_tree(local, "local-pkg")
+    spellings = [local.as_posix(), f"{local.as_posix()}/"]
+    _manifest(
+        apm_home,
+        lifecycle={"pre-install": [hooks[0]], "pre-update": [hooks[1]]},
+        dependencies={"apm": spellings},
+    )
+    manifest_before = (apm_home / "apm.yml").read_bytes()
+    env = {**world.isolated.subprocess_env(), "APM_HOME": str(apm_home), "COLUMNS": "400"}
+    env.pop("CLAUDE_CONFIG_DIR", None)
+
+    result = _step(runner, args, cwd=world.isolated.work_root, env=env, step="dry-run", expected=1)
+
+    expected = (
+        "[x] apm.yml declares the same local dependency "
+        f"directory twice: '{spellings[0]}' and '{spellings[1]}'. Remove the duplicate entry "
+        "and re-run."
+    )
+    assert expected in result.stderr.replace("\r\n", "\n").splitlines(), output(result)
+    assert [m.name for m in markers if m.exists()] == [], output(result)
+    assert (apm_home / "apm.yml").read_bytes() == manifest_before
+    assert not (apm_home / "apm.lock.yaml").exists()
