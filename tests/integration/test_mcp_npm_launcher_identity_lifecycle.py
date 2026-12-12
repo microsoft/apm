@@ -246,7 +246,7 @@ def test_an_unset_optional_secret_argument_is_written_as_before(
         assert next(iter(servers.values()))["args"] == expected, servers
 
 
-# -- Optional and required variables left unset under CI=true (#5938 review, s8/s10/s11)
+# -- Optional and required variables left unset under CI=true (#5938 review, s8/s10/s11/s12)
 
 _P_SECRET = "PSECRET-5938-not-for-config"
 _UNSET_SHAPES = {
@@ -287,6 +287,18 @@ _UNSET_SHAPES = {
         ],
         {},
     ),
+    # s12: a required plain variable left unset is written as v0.40.2 did, not refused.
+    "s12": (
+        [
+            {
+                "type": "named",
+                "name": "--opt",
+                "value": "{plain12}",
+                "variables": {"plain12": {"isRequired": True}},
+            }
+        ],
+        {},
+    ),
 }
 _UNSET_EXPECTED = {
     ("s8", "gemini"): ["-y", _PACKAGE, "--opt", ""],
@@ -294,6 +306,8 @@ _UNSET_EXPECTED = {
     ("s8", "copilot"): ["-y", _PACKAGE],
     ("s10", "gemini"): ["-y", _PACKAGE, "--auth", "${u}:${p}"],
     ("s11", "gemini"): ["-y", _PACKAGE, "${api_key}"],
+    ("s12", "gemini"): ["-y", _PACKAGE, "--opt", ""],
+    ("s12", "antigravity"): ["-y", _PACKAGE, "--opt", ""],
 }
 
 
@@ -306,6 +320,8 @@ _UNSET_EXPECTED = {
         ("s8", "copilot"),
         ("s10", "gemini"),
         ("s11", "gemini"),
+        ("s12", "gemini"),
+        ("s12", "antigravity"),
     ],
 )
 def test_an_unset_launcher_variable_is_written_as_ruled(
@@ -317,7 +333,7 @@ def test_an_unset_launcher_variable_is_written_as_ruled(
     document["packages"][0]["packageArguments"] = arguments
     scene.env["API_TOKEN"] = _CANARY
     scene.env["CI"] = "true"
-    for name in ("plain8", "u", "p", "api_key"):
+    for name in ("plain8", "u", "p", "api_key", "plain12"):
         scene.env.pop(name, None)
     scene.env.update(env)
     scene.env["MCP_REGISTRY_URL"] = scene.start_registry(document)

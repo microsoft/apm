@@ -38,19 +38,28 @@ from .copilot import CopilotClientAdapter
 logger = logging.getLogger(__name__)
 
 
-def _optional_variables_left_empty(entry, runtime_vars) -> bool:
-    """An optional argument none of whose variables has a supplied value.
+def _variables_left_empty(entry, runtime_vars) -> bool:
+    """An argument none of whose variables has a supplied value, rendered as v0.40.2 did.
 
-    One supplied variable is enough to keep the typed rendering, so a secret
-    value is never inlined next to an unset sibling (#5938).
+    Holds for an optional argument, and for a required one whose variables are
+    all plain: a required secret stays a reference. One supplied variable is
+    enough to keep the typed rendering, so a secret value is never inlined
+    next to an unset sibling (#5938).
     """
     if not isinstance(entry, dict):
         return False
     required = entry.get("isRequired", entry.get("is_required", entry.get("required")))
     variables = entry.get("variables")
-    if required is not False or not isinstance(variables, dict) or not variables:
+    if not isinstance(variables, dict) or not variables:
         return False
-    return all(not runtime_vars.get(name) for name in variables)
+    if any(runtime_vars.get(name) for name in variables):
+        return False
+    if required is False:
+        return True
+    return not any(
+        isinstance(info, dict) and info.get("isSecret", info.get("is_secret", False)) is True
+        for info in variables.values()
+    )
 
 
 class GeminiClientAdapter(CopilotClientAdapter):
@@ -159,13 +168,14 @@ class GeminiClientAdapter(CopilotClientAdapter):
     def _npm_argument_groups(self, arguments, resolved_env, runtime_vars, package_name):
         """Typed launcher argument groups; a secret variable renders as a reference.
 
-        An optional argument whose variables were all left unset or empty is
-        rendered as v0.40.2 rendered it (for example ``--opt ""``), not as a
-        reference and not omitted (#5938).
+        An optional argument, or a required one holding only plain variables,
+        whose variables were all left unset or empty is rendered as v0.40.2
+        rendered it (for example ``--opt ""``), not as a reference, not omitted
+        and not refused (#5938).
         """
         groups = []
         for entry in arguments or ():
-            if _optional_variables_left_empty(entry, runtime_vars or {}):
+            if _variables_left_empty(entry, runtime_vars or {}):
                 groups.extend(self._rendered_argument_groups([entry], resolved_env, runtime_vars))
                 continue
             groups.extend(
