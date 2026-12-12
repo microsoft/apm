@@ -1265,9 +1265,71 @@ def test_a_default_branch_with_every_listing_throttled_fails_closed_without_a_cr
     out = _out(result)
     assert result.returncode == 1, out
     assert SECOND in out, out
-    assert "APM_GITHUB_AUTH_FIRST" in out, out
+    flat = " ".join(out.split())
+    assert (
+        "GitHub rate-limited the anonymous request to github.com (HTTP 403 rate limit), "
+        "and APM sends no credential on a rate limit. Set APM_GITHUB_AUTH_FIRST=1 to "
+        "authenticate GitHub requests up front" in flat
+    ), out
+    assert flat.count("APM_GITHUB_AUTH_FIRST") == 1, out
     assert (lock_path.read_bytes() if lock_path.exists() else None) == before
     assert not _null_rows(world)
+    assert _authorized(world) == []
+
+
+@pytest.mark.parametrize("op", ["install", "update"])
+def test_a_text_throttle_while_verifying_a_moved_pin_fails_naming_the_remedy(
+    lifecycle_world, op
+) -> None:
+    """A pin moved to a new commit is verified at the origin; a text throttle there
+    names the remedy, for update as for install (the old update oracle, reachable form)."""
+    world = lifecycle_world
+    _second_package(world)
+    _project(world)
+    repo = world.services.served_repository(SECOND)
+
+    def rev(path) -> str:
+        return subprocess.run(
+            ["git", "-C", str(path), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=world.env,
+        ).stdout.strip()
+
+    manifest_path = world.project / "apm.yml"
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"] = [f"{SECOND}#{rev(repo)}"]
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    assert _install(world).returncode == 0
+    tree = world.root / "throttle-moved-pin"
+    subprocess.run(["git", "clone", "-q", str(repo), str(tree)], check=True, env=world.env)
+    (tree / ".apm" / "instructions" / "go.instructions.md").write_text(
+        RULE.format("go v2"), encoding="ascii"
+    )
+    ident = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run(["git", "-C", str(tree), "add", "."], check=True, env=world.env)
+    subprocess.run(
+        ["git", "-C", str(tree), *ident, "commit", "-q", "-m", "v2"], check=True, env=world.env
+    )
+    subprocess.run(["git", "-C", str(tree), "push", "-q"], check=True, env=world.env)
+    manifest["dependencies"]["apm"] = [f"{SECOND}#{rev(tree)}"]
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    lock_path = world.project / "apm.lock.yaml"
+    before = lock_path.read_bytes()
+    _text_throttle_every_listing(world)
+
+    result = _install(world) if op == "install" else _refresh_lock(world)
+
+    out = _out(result)
+    assert result.returncode == 1, out
+    assert lock_path.read_bytes() == before
+    assert not _null_rows(world)
+    assert (
+        "GitHub rate-limited the anonymous request to github.com while verifying that commit" in out
+    ), out
+    assert "is reachable (HTTP 403 rate limit)" in out, out
+    assert out.count("APM_GITHUB_AUTH_FIRST") == 1, out
     assert _authorized(world) == []
 
 
