@@ -220,6 +220,74 @@ def test_admission_of_a_cloned_commit_reuses_the_runs_listing(package_first: boo
     assert ls_remote.call_count == 1
 
 
+_SYMREF_LISTING = f"ref: refs/heads/main\tHEAD\n{_SHA}\tHEAD\n{_SHA}\trefs/heads/main\n"
+
+
+@pytest.mark.parametrize("token", (_SECRET, None), ids=("token", "no-token"))
+@pytest.mark.parametrize("order", ("package-first", "file-first", "racing", "racing-file-first"))
+def test_a_default_branch_package_and_a_throttled_file_of_one_origin_list_once(
+    order: str, token: str | None
+) -> None:
+    """#6014 option D: a no-ref package (default branch from the listing) and a file
+    whose commits API is throttled share one listing of their origin, in either order
+    and when two workers resolve them at once, with or without a token."""
+    import threading
+    import time
+
+    package = DependencyReference(repo_url="team/rules", host="gitlab.com")
+    listing_started = threading.Event()
+
+    def ls_remote(*_args: object, **_kwargs: object) -> MagicMock:
+        listing_started.set()
+        if order.startswith("racing"):
+            time.sleep(0.3)  # still in flight when the other worker looks up
+        return MagicMock(returncode=0, stdout=_SYMREF_LISTING, stderr="")
+
+    resolver = _resolver(token)  # one AuthResolver per command, as install builds it
+    answers: dict[str, object] = {}
+
+    def resolve_package() -> None:
+        if order == "racing-file-first":
+            assert listing_started.wait(5)
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        answers["package"] = downloader.resolve_git_reference(package)
+
+    def resolve_file() -> None:
+        if order == "racing":
+            assert listing_started.wait(5)
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        answers["file"] = downloader._resolve_commit_sha_for_ref(_file("gitlab.com"), "main")
+
+    steps = (
+        (resolve_file, resolve_package)
+        if order == "file-first"
+        else (
+            resolve_package,
+            resolve_file,
+        )
+    )
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        _http(return_value=_response(429)),
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote) as listing,
+        invocation_scope(),
+    ):
+        if order.startswith("racing"):
+            workers = [threading.Thread(target=step) for step in steps]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join(30)
+        else:
+            for step in steps:
+                step()
+
+    assert answers["file"] == _SHA
+    assert answers["package"].resolved_commit == _SHA
+    assert answers["package"].ref_name == "main"
+    assert listing.call_count == 1
+
+
 # -- M3: GHE Cloud / GHES 5xx recovers through the one same-host listing ---------
 
 
