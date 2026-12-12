@@ -303,6 +303,35 @@ def _virtual_pack_repository(tmp_path: Path, apm_binary_path: Path):
     return repositories, repository, project, env, _runner(apm_binary_path)
 
 
+def _virtual_pack_commits(lock_path: Path) -> dict[str, object]:
+    return {
+        dep.get("virtual_path"): dep.get("resolved_commit")
+        for dep in load_yaml(lock_path).get("dependencies", [])
+        if dep["repo_url"] == "acme/packs"
+    }
+
+
+def _converged_runs(
+    runner: ApmLifecycleRunner, project: LocalPackage, env: dict[str, str], scenario: str
+) -> list[tuple[str, int, bool, str]]:
+    """Re-run update (I2), then ``install --frozen`` and ``audit --ci`` (I3).
+
+    Returns each command's exit code, whether the project bytes changed, and
+    its output.
+    """
+    outcomes = []
+    for suffix, argv in (
+        ("again", _UPDATE),
+        ("frozen", ("install", "--frozen", "--target", "copilot", "--no-policy")),
+        ("audit", ("audit", "--ci")),
+    ):
+        before = ArtifactSnapshot.capture(project.root)
+        result = runner.run(argv, scenario_id=f"{scenario}-{suffix}", cwd=project.root, env=env)
+        changed = before != ArtifactSnapshot.capture(project.root)
+        outcomes.append((suffix, result.returncode, changed, result.stdout + result.stderr))
+    return outcomes
+
+
 def test_update_installs_child_added_by_a_virtual_package_in_one_update(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -321,11 +350,21 @@ def test_update_installs_child_added_by_a_virtual_package_in_one_update(
     manifest = load_yaml(demo_manifest)
     manifest["dependencies"]["apm"].append("../../skills/three")
     dump_yaml(manifest, demo_manifest)
-    repositories.commit(repository, message="add three")
+    added = repositories.commit(repository, message="add three")
 
     updated = runner.run(_UPDATE, scenario_id="virtual-add-update", cwd=project.root, env=env)
     assert updated.returncode == 0, updated.stdout + updated.stderr
     assert (project.root / ".agents/skills/three/SKILL.md").is_file()
+    # The parent and every child it lists lock the commit this update read.
+    assert _virtual_pack_commits(project.root / "apm.lock.yaml") == {
+        "packs/demo": added.sha,
+        "skills/one": added.sha,
+        "skills/two": added.sha,
+        "skills/three": added.sha,
+    }
+    # Converged: update again, --frozen and audit --ci all pass and write nothing.
+    for step, returncode, changed, output in _converged_runs(runner, project, env, "virtual-add"):
+        assert (step, returncode, changed) == (step, 0, False), output
 
 
 def test_update_removes_child_dropped_by_a_virtual_package_in_one_update(
@@ -344,12 +383,18 @@ def test_update_removes_child_dropped_by_a_virtual_package_in_one_update(
     manifest = load_yaml(demo_manifest)
     manifest["dependencies"]["apm"] = ["../../skills/one"]
     dump_yaml(manifest, demo_manifest)
-    repositories.commit(repository, message="drop two")
+    dropped = repositories.commit(repository, message="drop two")
 
     updated = runner.run(_UPDATE, scenario_id="virtual-drop-update", cwd=project.root, env=env)
     assert updated.returncode == 0, updated.stdout + updated.stderr
     assert not (project.root / ".agents/skills/two").exists()
     assert (project.root / ".agents/skills/one/SKILL.md").is_file()
+    assert _virtual_pack_commits(project.root / "apm.lock.yaml") == {
+        "packs/demo": dropped.sha,
+        "skills/one": dropped.sha,
+    }
+    for step, returncode, changed, output in _converged_runs(runner, project, env, "virtual-drop"):
+        assert (step, returncode, changed) == (step, 0, False), output
 
 
 _SOLO_URL = "https://gitlab.example.invalid/acme/solo.git"
