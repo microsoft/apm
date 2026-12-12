@@ -1598,40 +1598,17 @@ class GitReferenceResolver:
     ) -> list[RemoteRef]:
         """The run's listing of *dep_ref*'s origin for its default branch (#6014).
 
-        First a read only: a listing this lookup may read in its own
-        credential state (or a credential-free one, R86b) that another lookup
-        of the origin made or is making (the memo's per-origin lock) is
-        reused, so a file listed first is never listed again. Otherwise, on a
-        host whose repositories may be public and whose chain does not already
-        start anonymously (GitLab, a generic host), the origin is listed
-        credential-free, which every later lookup of it may read; the lookup's
-        own credential follows only when that listing fails. Public
-        github.com already starts anonymously, and GHES, GHE Cloud, Azure
-        DevOps and SSH list in their own state. A typed refusal (a cross-host
-        move, a non-git endpoint) is raised as is.
+        The listing presents the dependency's own credential state, as its
+        primary request does (anonymous first only where the host rule says so,
+        public github.com). Before listing, it reads under the memo's
+        per-origin lock any listing of the origin this state may read (its
+        own, or a credential-free one, R86b) that another lookup made or is
+        making, so a file listed first, or still listing, is never listed again.
         """
-        from ..utils.git_credential_origin import GitCredentialOriginError
-
         cached = self._memoized_listing(dep_ref, attempt, peek=True)
         if cached is not None:
             return cached
-        if attempt == (None, None) or not self._lists_credential_free_first(dep_ref):
-            return self._memoized_listing(dep_ref, attempt)
-        try:
-            return self._memoized_listing(dep_ref, (None, None))
-        except (GitCredentialOriginError, NotAGitEndpointError):
-            raise
-        except Exception:
-            return self._memoized_listing(dep_ref, attempt)
-
-    def _lists_credential_free_first(self, dep_ref: DependencyReference) -> bool:
-        host = self._host
-        if initial_transport_scheme(dep_ref, host._protocol_pref) == "ssh":
-            return False
-        kind = host.auth_resolver.classify_host(
-            dep_ref.host or default_host(), port=dep_ref.port, host_type=dep_ref.host_type
-        ).kind
-        return kind in ("gitlab", "generic")
+        return self._memoized_listing(dep_ref, attempt)
 
     def _resolve_shallow(self, dep_ref, ref, temp_dir):
         """Resolve a short name (or the default branch) with a shallow ``clone --branch``."""

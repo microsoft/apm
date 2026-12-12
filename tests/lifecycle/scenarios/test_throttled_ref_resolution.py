@@ -1228,12 +1228,20 @@ def test_a_default_branch_update_needs_one_listing_under_a_later_throttle(lifecy
     ).stdout.strip()
     _text_throttle_after_first_listing(world)
 
+    seen_before = len(world.services.proxy.observations)
+
     result = _refresh_lock(world)
 
     out = _out(result)
     assert result.returncode == 0, out
     lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
     assert {row.get("resolved_commit") for row in lock["dependencies"]} == {v2}, lock
+    ref_requests = [
+        r
+        for r in world.services.proxy.observations[seen_before:]
+        if r.host == GITHUB_HOST and r.method == "GET" and "/info/refs" in r.path
+    ]
+    assert len(ref_requests) == 1, [(r.method, r.path) for r in ref_requests]
     assert _authorized(world) == []
 
 
