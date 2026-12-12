@@ -1,0 +1,108 @@
+"""File-type rules in a compiled AGENTS.md: headed, in the narrowest covering folder.
+
+PROMISE: AGENTS.md has no file-type scoping, so ``apm compile`` writes each
+``applyTo`` instruction under a ``## Files matching `<pattern>``` heading in the
+AGENTS.md of the narrowest folder holding every matching file, and nowhere else
+(docs reference/cli/compile.md; #5393 closed by design: portability first).
+Runs the installed CLI. The heading is also how ``claude_agents_md`` reads a
+compiled AGENTS.md back (``_section_carries_block``), so writer and reader must agree.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from apm_cli.compilation.claude_agents_md import _section_carries_block
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-OWN-apply-to-hidden-tool-placement"),
+]
+
+# Rule name -> (applyTo, the folder whose AGENTS.md must hold it).
+RULES = {
+    "py": ("**/*.py", "src"),
+    "ts": ("src/web/**/*.ts", "src/web"),
+    "go": ("src/api/v1/**/*.go", "src/api/v1"),
+    "md": ("**/*.md", "."),
+    "dir": ("src/test/**", "src/test"),
+}
+FILES = (
+    "src/x.py",
+    "src/test/t_test.py",
+    "src/web/a.ts",
+    "src/api/v1/h.go",
+    "docs/guide.md",
+    "src/web/notes.md",
+)
+
+
+def _sentinel(name: str) -> str:
+    return f"FILE-TYPE-RULE-{name} applies only to matching files."
+
+
+def _sections(agents_md: Path) -> dict[str, str]:
+    """Each rule sentinel in *agents_md* mapped to the heading it sits under."""
+    found: dict[str, str] = {}
+    heading = ""
+    for line in agents_md.read_text(encoding="utf-8").splitlines():
+        if line.startswith("## "):
+            heading = line
+        for name in RULES:
+            if _sentinel(name) in line:
+                found[name] = heading
+    return found
+
+
+@pytest.mark.parametrize("targets", ["[copilot, claude]", "[codex]", "[claude]"])
+def test_each_file_type_rule_is_headed_and_placed_in_its_narrowest_folder(
+    tmp_path: Path, apm_binary_path: Path, targets: str
+) -> None:
+    project = tmp_path / "project"
+    for relative in FILES:
+        (project / relative).parent.mkdir(parents=True, exist_ok=True)
+        (project / relative).write_text("x\n", encoding="utf-8")
+    instructions = project / ".apm" / "instructions"
+    instructions.mkdir(parents=True)
+    for name, (pattern, _folder) in RULES.items():
+        (instructions / f"{name}.instructions.md").write_text(
+            f'---\ndescription: {name}\napplyTo: "{pattern}"\n---\n\n{_sentinel(name)}\n',
+            encoding="utf-8",
+        )
+    (project / "apm.yml").write_text(
+        f"name: placement\nversion: 1.0.0\ntargets: {targets}\n", encoding="utf-8"
+    )
+    home = tmp_path / "home"
+    env = {
+        "HOME": str(home),
+        "APM_HOME": str(home / ".apm"),
+        "PATH": "/usr/bin:/bin",
+        "APM_DISABLE_UPDATE_CHECK": "1",
+    }
+
+    result = subprocess.run(
+        [str(apm_binary_path), "compile"],
+        cwd=project,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    placed: dict[str, list[tuple[str, str]]] = {name: [] for name in RULES}
+    for agents_md in sorted(project.rglob("AGENTS.md")):
+        folder = agents_md.parent.relative_to(project).as_posix()
+        for name, heading in _sections(agents_md).items():
+            placed[name].append((folder, heading))
+    assert placed == {
+        name: [(folder, f"## Files matching `{pattern}`")]
+        for name, (pattern, folder) in RULES.items()
+    }, placed
+    for name, (pattern, folder) in RULES.items():
+        compiled = (project / folder / "AGENTS.md").read_text(encoding="utf-8")
+        assert _section_carries_block(compiled, pattern, _sentinel(name)), (name, compiled)

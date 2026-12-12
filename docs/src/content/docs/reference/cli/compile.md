@@ -34,6 +34,14 @@ not import `@AGENTS.md`, compile warns, because Claude Code does not load
 `AGENTS.md` while such a `CLAUDE.md` exists. See
 [Claude Code](https://code.claude.com/docs/en/memory#agents-md).
 
+`AGENTS.md` has no file-type scoping. Compile writes each file-type
+instruction (for example `applyTo: "**/*.py"`) under a
+``## Files matching `**/*.py` `` heading, in the `AGENTS.md` of the narrowest
+folder that holds every matching file. Copilot reads both `AGENTS.md` and
+`.github/instructions/`, so in a project that also targets Copilot it can see
+the same instruction twice. Compile keeps it in `AGENTS.md` so every harness
+that reads `AGENTS.md` gets it.
+
 The root `CLAUDE.md` also imports installed packages' root
 `CLAUDE.md` files using manifest and lockfile paths, including transitive
 packages, ADO `org/project/repo` layouts, and deeper repository or subdirectory
