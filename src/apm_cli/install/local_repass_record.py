@@ -67,6 +67,8 @@ _VOLATILE_ENV = frozenset({"_", "OLDPWD", "PWD", "SHLVL", "PS1", "TERM_SESSION_I
 # names (argv, or detection over the keyed roots, config and env) and the build's
 # KNOWN_TARGETS (build identity), so a replay prints it byte-identical.
 _STATIC_NOTICE = re.compile(r"^\s*\[!\] User scope does not deploy these primitives: ")
+# command_logger.install_summary: the engine found nothing to install, update or clean.
+_NOOP_SUMMARY = "No changes -- install state already up to date in "
 _ELAPSED_RE = re.compile(r"((?:APM dependenc(?:y|ies)|up to date) in )\d+\.\d(s\.)")
 
 
@@ -131,7 +133,31 @@ def _walk(digest: vr._Digest, tag: str, base: str) -> None:
 
 
 def _inputs(digest: vr._Digest, argv: list[str], record: dict) -> None:
+    _core(digest, argv)
+    _extended(digest, record)
+
+
+def _extended(digest: vr._Digest, record: dict) -> None:
+    """Inputs named by probing owners (MCP and TLS surfaces, git, the notice schedule)."""
     from apm_cli.install import verdict_git, verdict_inputs
+
+    root = Path.cwd()
+    if verdict_git._git_env_include():
+        raise ValueError("git config include")
+    git_system = str(record.get("git_system", ""))
+    digest.put("git-binary", verdict_git._git_identity().encode("utf-8", "surrogateescape"))
+    digest.put("git-system", git_system.encode("utf-8", "surrogateescape"))
+    verdict_git._git_config_bytes(digest, root, git_system)
+    surfaces = list(record.get("surfaces") or [])
+    digest.put("surfaces", "\x00".join(surfaces).encode("utf-8", "surrogateescape"))
+    for surface in surfaces:
+        if not surface.startswith("\x00"):
+            digest.file(f"surface:{surface}", Path(surface))
+    verdict_inputs.key_startup(digest, root, str(record.get("notice", "")), surfaces)
+
+
+def _core(digest: vr._Digest, argv: list[str]) -> None:
+    """Inputs at fixed locations: the entry state a recording run compares at exit."""
     from apm_cli.install.locking import _LIFECYCLE_LOCK_NAME
 
     root = Path.cwd()
@@ -145,17 +171,6 @@ def _inputs(digest: vr._Digest, argv: list[str], record: dict) -> None:
     digest.put("presentation", vr._ENTRY_PRESENTATION or vr._presentation())
     env = sorted((k, v) for k, v in _env().items() if k not in _VOLATILE_ENV)
     digest.put("env", "\x00".join(f"{k}={v}" for k, v in env).encode("utf-8", "surrogateescape"))
-    if verdict_git._git_env_include():
-        raise ValueError("git config include")
-    git_system = str(record.get("git_system", ""))
-    digest.put("git-binary", verdict_git._git_identity().encode("utf-8", "surrogateescape"))
-    digest.put("git-system", git_system.encode("utf-8", "surrogateescape"))
-    verdict_git._git_config_bytes(digest, root, git_system)
-    surfaces = list(record.get("surfaces") or [])
-    digest.put("surfaces", "\x00".join(surfaces).encode("utf-8", "surrogateescape"))
-    for surface in surfaces:
-        if not surface.startswith("\x00"):
-            digest.file(f"surface:{surface}", Path(surface))
     home = Path(os.path.expanduser("~"))
     for rel in vr._USER_SURFACES:
         digest.file(f"user:{rel}", home / rel)
@@ -174,7 +189,6 @@ def _inputs(digest: vr._Digest, argv: list[str], record: dict) -> None:
                 name = f"{rel}/{entry.name}" if rel else entry.name
                 digest.put(f"policy-mtime:{name}", b"%d" % entry.stat().st_mtime_ns)
                 digest.file(f"policy:{name}", entry.path)
-    verdict_inputs.key_startup(digest, root, str(record.get("notice", "")), surfaces)
     for rel in _USER_ROOTS:
         _walk(digest, f"root:{rel}", str(home / rel))
     for index, path in enumerate(paths):
@@ -249,10 +263,6 @@ def replay(argv: list[str]) -> bool:
         lock.release()
 
 
-def _state(key: bytes, argv: list[str], record: dict) -> str:
-    return _mac(key, argv, record).hexdigest()
-
-
 @contextmanager
 def recording(argv: list[str]) -> Iterator[None]:
     """Run the CLI; record its output when it changed none of its keyed inputs."""
@@ -260,23 +270,15 @@ def recording(argv: list[str]) -> Iterator[None]:
         yield
         return
     entry = (vr._env_snapshot(), vr._presentation())
-    probe: dict[str, Any] = {}
+    started = time.time()
     before = None
     try:
-        from apm_cli.install import verdict_git, verdict_inputs
-
         key = vr._key(create=True) if _trusted() else None
-        notice, due = verdict_inputs.notice_schedule(time.time())
         vr._ENTRY_ENV, vr._ENTRY_PRESENTATION = entry
-        probe = {
-            "surfaces": sorted(
-                {*vr._owner_surfaces(Path.cwd()), *verdict_inputs.tls_surfaces(entry[0])}
-            ),
-            "git_system": verdict_git._git_system(),
-            "notice": notice,
-            "due": due,
-        }
-        before = _state(key, argv, probe) if key is not None else None
+        if key is not None:
+            digest = vr._Digest(key)
+            _core(digest, argv)
+            before = digest.hexdigest()
     except (OSError, ValueError, TypeError) as exc:
         _trace(f"no record ({type(exc).__name__})")
     finally:
@@ -293,14 +295,14 @@ def recording(argv: list[str]) -> Iterator[None]:
     finally:
         sys.stdout, sys.stderr = out.stream, err.stream
         if before is not None:
-            _settle(argv, entry, key, probe, before, "".join(out.parts), "".join(err.parts), code)
+            _settle(argv, entry, key, started, before, "".join(out.parts), "".join(err.parts), code)
 
 
 def _settle(
     argv: list[str],
     entry: Any,
     key: bytes,
-    probe: dict,
+    started: float,
     before: str,
     stdout_text: str,
     stderr_text: str,
@@ -322,13 +324,19 @@ def _settle(
     if stamps != 1 or vr._CLOCK_RE.search(stdout_text) or vr._CLOCK_RE.search(stderr_text):
         _trace("no record (clock-dependent output)")
         return
+    if _NOOP_SUMMARY not in stdout_text:
+        _trace("no record (the engine did not report a no-op)")
+        return
     vr._ENTRY_ENV, vr._ENTRY_PRESENTATION = entry
     try:
-        if _state(key, argv, probe) != before:
+        digest = vr._Digest(key)
+        _core(digest, argv)
+        if digest.hexdigest() != before:
             _trace("no record (the run changed its inputs)")
             return
-        from apm_cli.install import verdict_policy
+        from apm_cli.install import verdict_git, verdict_inputs, verdict_policy
 
+        notice, due = verdict_inputs.notice_schedule(started)
         issued = time.time()
         record = {
             "v": RECORD_VERSION,
@@ -340,12 +348,15 @@ def _settle(
             ),
             "exit": 0,
             "issued_at": issued,
-            "expires_at": min(verdict_policy._expiry(issued), probe["due"] or float("inf")),
-            "surfaces": probe["surfaces"],
-            "git_system": probe["git_system"],
-            "notice": probe["notice"],
+            "expires_at": min(verdict_policy._expiry(issued), due or float("inf")),
+            "surfaces": sorted(
+                {*vr._owner_surfaces(Path.cwd()), *verdict_inputs.tls_surfaces(entry[0])}
+            ),
+            "git_system": verdict_git._git_system(),
+            "notice": notice,
         }
-        digest = _mac(key, argv, record)
+        _extended(digest, record)  # continues the core digest compared above
+        vr._body(digest, record)
         record["mac"], record["tags"] = digest.hexdigest(), digest.tags
         _write(_record_path(argv), record)
         _trace("recorded")

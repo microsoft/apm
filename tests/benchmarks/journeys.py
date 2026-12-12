@@ -884,7 +884,12 @@ def _setup_plugins_replay(ctx: Context) -> None:
     """The re-pass state after one untimed identical re-pass: the user's third run."""
     _setup_plugins(ctx, repass=True)
     plugins = ctx.plugins
-    ctx.checked(*_plugin_install(ctx, (*plugins.pre, *plugins.new)))
+    # The timed run's own environment (spawn counter included): a user re-runs
+    # the same command in the same shell.
+    argv, cwd = _plugin_install(ctx, (*plugins.pre, *plugins.new))
+    code, tail, _cpu = ctx.timed_run(argv, cwd)
+    if code != 0:
+        raise RuntimeError(f"setup `apm {' '.join(argv)}` failed ({code}):\n{tail}")
 
 
 def _setup_copy(ctx: Context) -> None:
