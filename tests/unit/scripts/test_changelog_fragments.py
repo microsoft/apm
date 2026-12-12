@@ -36,14 +36,14 @@ FIXTURE = {
     "4120.fixed.md": "- `apm audit --ci` reports a missing lockfile entry once. (#4120)\n",
     "4107.added.md": "- `apm install --frozen` replays registry packages. (closes #4100, #4107)\n",
     "4133.fixed.md": "- Repository names ending in `g` install again. -- by @someone (#4133)\n",
-    "4111.breaking-changes-and-upgrade-notes.md": (
+    "4111.breaking-changes.md": (
         "- **BREAKING:** `apm pack` drops `--legacy`; use `--format apm`. (#4111)\n"
     ),
     "4150.security.md": "- Release CI refuses tags outside `main`. (#4150)\n",
 }
 # The block cut-release writes today: section order, one blank line around
 # every heading, bullets by PR number within a section.
-EXPECTED_BLOCK = """### Breaking changes and upgrade notes
+EXPECTED_BLOCK = """### Breaking changes
 
 - **BREAKING:** `apm pack` drops `--legacy`; use `--format apm`. (#4111)
 
@@ -85,7 +85,9 @@ def _check(root: Path, name: str, data: bytes) -> int:
     ("name", "line"),
     [
         ("12.fixed.md", "- Effect. (#12)"),
-        ("12.breaking-changes-and-upgrade-notes.md", "- Effect. (closes #3, #12)"),
+        ("12.upgrade-notes.md", "- Effect. (closes #3, #12)"),
+        ("12.breaking-changes.md", "- **BREAKING:** Effect; migrate. (#12)"),
+        ("12.breaking-changes-and-upgrade-notes.md", "- Effect. (#12)"),
         ("12.security.md", "- Effect. (#10, #11, #12)"),
         ("12.added.md", "- Effect. -- by @user (#12)"),
     ],
@@ -115,6 +117,14 @@ def test_valid_fragments_pass_check_with_any_line_ending(
         ("12.fixed.md", "- Effect. (#13)\n", "(#12)"),
         ("12.fixed.md", "- Effect. (#12, #13)\n", "(#12)"),
         ("12.fixed.md", "- Effect.\n", "(#12)"),
+        ("12.breaking-changes.md", "- Fix to promised behaviour. (#12)\n", "must start with"),
+        ("12.fixed.md", "- **BREAKING:** Effect. (#12)\n", "goes only in Breaking"),
+        ("12.upgrade-notes.md", "- **BREAKING:** Effect. (#12)\n", "goes only in Breaking"),
+        (
+            "12.breaking-changes-and-upgrade-notes.md",
+            "- Effect, **BREAKING:** later. (#12)\n",
+            "goes only in Breaking",
+        ),
     ],
 )
 def test_invalid_fragments_name_the_broken_rule(
@@ -156,6 +166,36 @@ def test_render_puts_legacy_unreleased_bullets_before_fragments(
     )
 
 
+def test_legacy_combined_section_is_split_by_the_breaking_marker(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    legacy = "### Breaking changes and upgrade notes\n\n- Set `transport:`. (#4001)\n\n"
+    files = {
+        "4111.breaking-changes-and-upgrade-notes.md": FIXTURE["4111.breaking-changes.md"],
+        "4112.breaking-changes-and-upgrade-notes.md": "- Rename `x` to `y`. (#4112)\n",
+    }
+    root = _project(tmp_path, legacy, files)
+
+    assert _render(root, capsys) == (
+        "### Breaking changes\n\n"
+        "- **BREAKING:** `apm pack` drops `--legacy`; use `--format apm`. (#4111)\n\n"
+        "### Upgrade notes\n\n- Set `transport:`. (#4001)\n- Rename `x` to `y`. (#4112)\n"
+    )
+
+
+def test_patch_release_without_breaking_changes_renders(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = {**FIXTURE, "4111.upgrade-notes.md": "- Align `^1` and `^2` ranges. (#4111)\n"}
+    del files["4111.breaking-changes.md"]
+    root = _project(tmp_path, files=files)
+
+    out = _render(root, capsys, "--version", "0.1.1", "--date", "2026-02-02")
+
+    assert out.startswith("## [0.1.1] - 2026-02-02\n\n### Upgrade notes\n")
+    assert "Breaking" not in out
+
+
 def test_assemble_writes_the_version_block_and_deletes_fragments(tmp_path: Path) -> None:
     root = _project(tmp_path, "### Changed\n\n- Legacy change. (#4001)\n\n")
 
@@ -178,6 +218,8 @@ def test_assemble_writes_the_version_block_and_deletes_fragments(tmp_path: Path)
         ("0.1.0", "2026-02-02", {}, "already has"),
         ("v0.2.0", "2026-02-02", {}, "X.Y.Z"),
         ("0.2.0", "02/02/2026", {}, "YYYY-MM-DD"),
+        ("0.1.1", "2026-02-02", {}, "patch release but has Breaking changes"),
+        ("1.0.1-rc1", "2026-02-02", {}, "patch release but has Breaking changes"),
         ("0.2.0", "2026-02-02", {"9.fixed.md": "- Two\n- lines (#9)\n"}, "9.fixed.md"),
     ],
 )

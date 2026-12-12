@@ -8,45 +8,23 @@ nothing vendor-specific is hard-coded here. Text output is printable ASCII.
 from __future__ import annotations
 
 import os
-import sys
-import textwrap
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 
 from ..utils.diagnostics import printable_ascii_text
+from . import verdict
 from .model import APM_LAYERS, KINDS, STATES, Inventory, Item, Location
 
 SCHEMA_VERSION = 1
+SCOPE_NOTE = "local files only; not the effective org-managed policy"
 
 KIND_ORDER = KINDS
-_SECTION_TITLES = {
-    "skill": "Skills",
-    "agent": "Agents",
-    "instruction": "Instructions",
-    "prompt": "Prompts",
-    "command": "Commands",
-    "hook": "Hooks",
-    "mcp": "MCP servers",
-    "plugin": "Plugins",
-    "canvas": "Canvases",
-}
 APM_STATES = tuple(state for state in STATES if state != "found")
 _SCOPE_RANK = {"project": 0, "user": 1, "system": 2}
-_DIR_KINDS = frozenset({"skill", "plugin"})
 _MCP_KEYS = ("transport", "arg_count", "env_keys", "url_origin", "header_keys")
 _DESCRIPTION_CAP = 1024
 _SELF_REPORTED_CAP = 256
-_HARNESS_CELL_CAP = 16
-_FOOTER_WIDTH = 78
-_STATE_STYLES = {
-    "ok": "green",
-    "modified": "yellow",
-    "missing": "yellow",
-    "orphaned": "yellow",
-    "unverifiable": "dim",
-    "-": "dim",
-}
 
 Segment = tuple[str, "str | None"]
 Line = tuple[Segment, ...]
@@ -64,6 +42,11 @@ class RenderOptions:
     home_aliases: tuple[str, ...] = ()
     os_name: str | None = None
     ci: bool = False
+    # ``-t`` (text): absolute folders to keep, and the harness home folders among them.
+    target_folders: tuple[str, ...] = ()
+    harness_homes: tuple[str, ...] = ()
+    # ``apm list FOLDER``: the absolute folder asked for.
+    folder: str | None = None
 
 
 @dataclass(frozen=True)
@@ -84,15 +67,6 @@ class NameMatch:
 
 
 # -- small value helpers -------------------------------------------------------
-
-
-def current_os() -> str:
-    """Return the reader-record OS word for this process."""
-    if sys.platform == "darwin":
-        return "macos"
-    if sys.platform.startswith("win"):
-        return "windows"
-    return "linux"
 
 
 def clean(value: object) -> str:
@@ -155,32 +129,6 @@ def display_path(path: str, project: str | None, home: str | tuple[str, ...] | N
     return _slashes(shown)
 
 
-def _location_display(item: Item, loc: Location, inv: Inventory, opts: RenderOptions) -> str:
-    shown = display_path(loc.path, _roots(inv).get("project"), _home(inv, opts))
-    if loc.entry:
-        return f"{shown}#{loc.entry}"
-    if item.kind in _DIR_KINDS and not shown.endswith("/"):
-        return shown + "/"
-    return shown
-
-
-def _short_commit(locked: dict | None) -> str:
-    commit = str((locked or {}).get("commit") or "")
-    return commit[:8]
-
-
-def _locked_text(locked: dict | None) -> str:
-    """``1.4.0 @3f9c2ab1`` from a lock record (empty when nothing is locked)."""
-    if not locked:
-        return ""
-    version = locked.get("version") or locked.get("ref") or ""
-    commit = _short_commit(locked)
-    parts = [str(version)] if version else []
-    if commit:
-        parts.append(f"@{commit}")
-    return " ".join(parts)
-
-
 # -- cells ---------------------------------------------------------------------
 
 
@@ -209,55 +157,11 @@ def source_text(item: Item) -> str:
     return clean(head + ident)
 
 
-def state_word(state: str) -> str:
-    return "-" if state == "found" else state
-
-
 def detected_harnesses(item: Item) -> list[str]:
     names: set[str] = set()
     for loc in item.locations:
         names.update(ref.harness for ref in loc.harnesses if ref.detected)
     return sorted(names)
-
-
-def _undetected_harnesses(item: Item) -> list[str]:
-    detected = set(detected_harnesses(item))
-    names = {ref.harness for loc in item.locations for ref in loc.harnesses}
-    return sorted(names - detected)
-
-
-def _recorded_targets(item: Item) -> list[str]:
-    return sorted({target for loc in item.locations for target in loc.targets})
-
-
-def _compact_names(names: Sequence[str]) -> str:
-    joined = ",".join(names)
-    if len(joined) <= _HARNESS_CELL_CAP or len(names) <= 2:
-        return joined
-    return f"{names[0]},{names[1]}+{len(names) - 2}"
-
-
-def harness_cell(item: Item, header: Sequence[str]) -> str:
-    """``all``, a compact comma list, or ``-``."""
-    names = detected_harnesses(item)
-    if not names and item.state == "missing":
-        names = _recorded_targets(item)
-    if not names:
-        return "-"
-    if len(header) > 1 and set(header) <= set(names):
-        return "all"
-    return _compact_names([clean(n) for n in names])
-
-
-def order_cell(item: Item, target: str) -> str:
-    """ORDER under a single target: the vendor-documented rank word or ``-``."""
-    if item.state == "missing":
-        return "-"
-    for loc in item.locations:
-        for ref in loc.harnesses:
-            if ref.harness == target and ref.order:
-                return clean(ref.order)
-    return "-"
 
 
 # -- summary and duplicates ----------------------------------------------------
@@ -284,30 +188,6 @@ def summary(inv: Inventory) -> dict:
     }
 
 
-def _apm_state_phrase(apm: dict, total: int, *, say_all: bool = True) -> str:
-    if say_all and apm.get("ok", 0) == total and total > 1:
-        return "all ok"
-    return ", ".join(f"{apm[state]} {state}" for state in APM_STATES if apm.get(state))
-
-
-def summary_line(inv: Inventory) -> str:
-    """``<N> items in <M> locations: <a> managed by APM (...), <b> not installed by APM``."""
-    counts = summary(inv)
-    if not counts["items"]:
-        return "0 items in 0 locations"
-    apm_total = sum(counts["apm"].values())
-    clauses = []
-    if apm_total:
-        phrase = _apm_state_phrase(counts["apm"], apm_total)
-        clauses.append(f"{apm_total} managed by APM ({phrase})")
-    if counts["not_apm"]:
-        clauses.append(f"{counts['not_apm']} not installed by APM")
-    if counts["not_checked"]:
-        clauses.append(f"{counts['not_checked']} not checked")
-    head = f"{plural(counts['items'], 'item')} in {plural(counts['locations'], 'location')}"
-    return f"{head}: {', '.join(clauses)}" if clauses else head
-
-
 def duplicates(inv: Inventory) -> list[dict]:
     counts = Counter((item.kind, item.name) for item in inv.items)
     return [
@@ -320,46 +200,9 @@ def duplicates(inv: Inventory) -> list[dict]:
 # -- header --------------------------------------------------------------------
 
 
-def scopes_phrase(inv: Inventory) -> str:
-    ctx = _ctx(inv)
-    scopes = list(ctx.get("scopes") or [])
-    phrase = " + ".join(scopes) + " scope" if scopes else "no scope"
-    not_read = [cell.get("scope") for cell in ctx.get("scopes_not_read") or []]
-    if not_read:
-        reasons = sorted({str(cell.get("reason", "")).upper() for cell in ctx["scopes_not_read"]})
-        phrase += f"; {' and '.join(not_read)} not read: {', '.join(reasons)}"
-    if "project" in scopes and ctx.get("has_manifest") is False:
-        phrase += "; no apm.yml here"
-    return phrase
-
-
 def _single_target(inv: Inventory) -> str | None:
     target = _ctx(inv).get("target")  # architecture-authority-exempt: display-row
     return target if isinstance(target, str) and target else None
-
-
-def header_lines(inv: Inventory, opts: RenderOptions) -> list[Line]:
-    ctx = _ctx(inv)
-    roots = _roots(inv)
-    home = _home(inv, opts)
-    where = roots.get("project") if "project" in (ctx.get("scopes") or []) else None
-    shown = display_path(where, None, home) if where else "~"
-    first = f"Agent config for {clean(shown)} ({scopes_phrase(inv)})"
-    harnesses = [clean(h) for h in ctx.get("harnesses") or []]
-    target = _single_target(inv)
-    if target:
-        second = f"Harness: {clean(target)} (--target)"
-    elif harnesses:
-        second = f"Harnesses: {', '.join(harnesses)}"
-    else:
-        second = "Harnesses: none detected (see 'apm targets')"
-    skipped = [clean(h) for h in ctx.get("skipped") or []]
-    if skipped and not target:
-        second += f"; skipped: {', '.join(skipped)}"
-    profiles = [clean(p) for p in ctx.get("profiles_applied") or []]
-    if profiles:
-        second += f"; profile: {', '.join(profiles)}"
-    return [((first, "bold"),), ((second, "bold"),)]
 
 
 # -- table ---------------------------------------------------------------------
@@ -373,11 +216,6 @@ def _kind_rank(kind: str) -> tuple[int, str]:
     return (KIND_ORDER.index(kind) if kind in KIND_ORDER else len(KIND_ORDER), kind)
 
 
-def section_title(kind: str, count: int) -> str:
-    title = _SECTION_TITLES.get(kind) or f"{kind.capitalize()}s"
-    return f"{title} ({count})"
-
-
 def grouped(items: Iterable[Item]) -> list[tuple[str, list[Item]]]:
     by_kind: dict[str, list[Item]] = {}
     for item in items:
@@ -387,167 +225,7 @@ def grouped(items: Iterable[Item]) -> list[tuple[str, list[Item]]]:
     ]
 
 
-def _truncate_right(value: str, cap: int) -> str:
-    return value if len(value) <= cap else value[: max(cap - 3, 1)] + "..."
-
-
-def _truncate_source(head: str, ident: str, cap: int) -> str:
-    if len(head) + len(ident) <= cap or not ident:
-        return head + ident
-    keep = max(cap - len(head) - 3, 1)
-    return f"{head}...{ident[-keep:]}"
-
-
-@dataclass(frozen=True)
-class _Columns:
-    names: tuple[str, ...]
-    middle: str | None
-
-
-def _columns(inv: Inventory) -> _Columns:
-    target = _single_target(inv)
-    if target:
-        return _Columns(("NAME", "SCOPE", "SOURCE", "ORDER", "STATE"), "order")
-    if len(_ctx(inv).get("harnesses") or []) > 1:
-        return _Columns(("NAME", "SCOPE", "SOURCE", "HARNESSES", "STATE"), "harnesses")
-    return _Columns(("NAME", "SCOPE", "SOURCE", "STATE"), None)
-
-
-def _row_cells(item: Item, inv: Inventory, cols: _Columns) -> list[str]:
-    cells = [clean(item.name), item.scope, source_text(item)]
-    if cols.middle == "order":
-        cells.append(order_cell(item, _single_target(inv) or ""))
-    elif cols.middle == "harnesses":
-        cells.append(harness_cell(item, _ctx(inv).get("harnesses") or []))
-    cells.append(state_word(item.state))
-    return cells
-
-
-def _fit(rows: list[list[str]], items: list[Item], opts: RenderOptions) -> list[list[str]]:
-    """Apply TTY truncation: NAME on the right, SOURCE identifiers on the left."""
-    if not opts.width:
-        return rows
-    cap = 32 if opts.width >= 120 else 24
-    fitted = [[_truncate_right(row[0], cap), *row[1:]] for row in rows]
-    other = sum(max(len(r[i]) for r in fitted) + 2 for i in range(len(fitted[0])) if i != 2)
-    source_cap = max(opts.width - other - 2, 16)
-    for row, item in zip(fitted, items, strict=True):
-        head, ident = source_parts(item)
-        row[2] = clean(_truncate_source(head, ident, source_cap))
-    return fitted
-
-
-def _format_row(cells: Sequence[str], widths: Sequence[int], state_style: bool) -> Line:
-    segments: list[Segment] = [("  ", None)]
-    for index, cell in enumerate(cells):
-        last = index == len(cells) - 1
-        if last:
-            segments.append((cell, _STATE_STYLES.get(cell) if state_style else None))
-        else:
-            segments.append((cell.ljust(widths[index]) + "  ", None))
-    return tuple(segments)
-
-
-def _detail_lines(item: Item, inv: Inventory, opts: RenderOptions) -> list[Line]:
-    """``-v``: one dim line per location, plus the not-detected readers."""
-    out: list[Line] = []
-    for loc in item.locations:
-        shown = _location_display(item, loc, inv, opts)
-        evidence = _evidence_phrase(item, loc, inv, opts)
-        text = f"      {clean(shown)}" + (f"  {clean(evidence)}" if evidence else "")
-        out.append(((text, "dim"),))
-    undetected = _undetected_harnesses(item)
-    if undetected:
-        names = ", ".join(clean(n) for n in undetected)
-        out.append(((f"      also documented for {names} (not detected here)", "dim"),))
-    return out
-
-
-def _evidence_phrase(item: Item, loc: Location, inv: Inventory, opts: RenderOptions) -> str:
-    ev = loc.evidence
-    parts: list[str] = []
-    if is_apm(item):
-        locked = _locked_text(item.source.locked)
-        if locked:
-            parts.append(locked)
-    elif item.source.layer == "unrecorded":
-        parts.append("no origin record")
-    elif item.source.layer == "self-reported":
-        parts.append("self-reported in the item")
-    if ev.content == "modified":
-        parts.append(f"modified: {ev.reason}" if ev.reason else "differs from recorded hash")
-    elif ev.content in ("missing", "unverifiable"):
-        parts.append(f"{ev.content}: {ev.reason}" if ev.reason else ev.content)
-    if ev.configured and ev.configured != "n/a":
-        where = ev.evidence_source or ""
-        shown = display_path(where, _roots(inv).get("project"), _home(inv, opts)) if where else ""
-        parts.append(f"{ev.configured} in {shown}" if shown else ev.configured)
-    if not any(ref.detected for ref in loc.harnesses) and loc.targets:
-        parts.append(f"deployed for: {', '.join(loc.targets)}")
-    return "; ".join(parts)
-
-
-def table_lines(
-    items: Sequence[Item], inv: Inventory, opts: RenderOptions, *, sections: bool = True
-) -> list[Line]:
-    """The borderless table: one header row, kind sections, aligned columns."""
-    cols = _columns(inv)
-    groups = grouped(items) if sections else [("", sorted(items, key=_sort_key))]
-    ordered = [item for _, members in groups for item in members]
-    if not ordered:
-        return []
-    rows = _fit([_row_cells(item, inv, cols) for item in ordered], ordered, opts)
-    widths = [max(len(cols.names[i]), *(len(r[i]) for r in rows)) for i in range(len(cols.names))]
-    out: list[Line] = [_format_row(cols.names, widths, False)]
-    row_of = dict(zip((id(item) for item in ordered), rows, strict=True))
-    for kind, members in groups:
-        if sections:
-            out.append(((section_title(kind, len(members)), "bold cyan"),))
-        for item in members:
-            out.append(_format_row(row_of[id(item)], widths, True))
-            if opts.verbose:
-                out.extend(_detail_lines(item, inv, opts))
-    return out
-
-
 # -- footer --------------------------------------------------------------------
-
-
-_UNBREAKABLE = ("(apm list -v)",)
-_GLUE = str.maketrans(" ", "\x00")
-_UNGLUE = str.maketrans("\x00", " ")
-
-
-_NOTICE_PREFIXES = ("[i] ", "[!] ", "[>] ")
-
-
-def _wrap(text: str, width: int) -> list[str]:
-    """Wrap one notice for a terminal, continuation lines indented 4."""
-    for phrase in _UNBREAKABLE:
-        text = phrase.translate(_GLUE).join(text.split(phrase))
-    wrapped = textwrap.wrap(
-        text,
-        width=width,
-        subsequent_indent="    ",
-        break_long_words=False,
-        break_on_hyphens=False,
-    ) or [text]
-    return [line.translate(_UNGLUE) for line in wrapped]
-
-
-def _wrap_notices(rendered: list[Line], width: int | None) -> list[Line]:
-    """On a terminal, wrap long notice lines; elsewhere one notice is one line."""
-    if not width:
-        return rendered
-    limit = max(min(width - 1, _FOOTER_WIDTH), 40)
-    out: list[Line] = []
-    for line in rendered:
-        text = line[0][0] if len(line) == 1 else ""
-        if text.startswith(_NOTICE_PREFIXES) and len(text) > limit:
-            out.extend(((part, line[0][1]),) for part in _wrap(text, limit))
-        else:
-            out.append(line)
-    return out
 
 
 def _info(text: str, style: str | None = None) -> list[Line]:
@@ -630,81 +308,6 @@ def hints(inv: Inventory, opts: RenderOptions, dup_names: Sequence[str]) -> list
     return out[:2]
 
 
-def _order_rule_line(inv: Inventory, items: Sequence[Item]) -> list[Line]:
-    target = _single_target(inv)
-    names = {item.name for item in items}
-    kinds = sorted(
-        {item.kind for item in items if sum(1 for i in items if i.name == item.name) > 1}
-    )
-    if not target or not kinds or len(names) == len(items):
-        return []
-    rules = (_ctx(inv).get("order_rules") or {}).get(target) or {}
-    out: list[Line] = []
-    for kind in kinds:
-        rule = rules.get(kind) or {}
-        if rule.get("text"):
-            url = f" ({rule['url']})" if rule.get("url") else ""
-            out.extend(_info(f"[i] {clean(rule['text'])}{clean(url)}"))
-        else:
-            out.extend(_info(f"[i] {clean(target)} documents no order for same-name {kind}s"))
-    return out
-
-
-def _not_read_clauses(inv: Inventory, opts: RenderOptions) -> list[str]:
-    ctx = _ctx(inv)
-    clauses: list[str] = []
-    not_read = ctx.get("scopes_not_read") or []
-    if not_read:
-        scopes = " and ".join(str(cell.get("scope")) for cell in not_read)
-        reasons = ", ".join(sorted({str(cell.get("reason", "")).upper() for cell in not_read}))
-        clauses.append(f"{scopes} scope ({reasons})")
-    ancestor = ctx.get("ancestor_manifest")
-    project = _roots(inv).get("project")
-    if ancestor and project:
-        # The producer gives a POSIX path relative to the project ("../apm.yml").
-        absolute = ancestor if os.path.isabs(ancestor) else os.path.join(project, ancestor)
-        absolute = os.path.normpath(absolute)
-        rel = _slashes(os.path.relpath(absolute, project))
-        parent = display_path(os.path.dirname(absolute), None, _home(inv, opts))
-        clauses.append(
-            f"{clean(rel)} and skill folders above this one (run 'apm list' in {clean(parent)})"
-        )
-    clauses.extend(f"{clean(h)} (no documented sources yet)" for h in ctx.get("skipped") or [])
-    return clauses
-
-
-def _visible_channels(inv: Inventory, opts: RenderOptions) -> list:
-    os_name = opts.os_name or current_os()
-    return [nv for nv in inv.not_visible if not nv.os or os_name in nv.os]
-
-
-def _org_files(inv: Inventory, opts: RenderOptions) -> list[str]:
-    return [
-        display_path(cell.source, None, _home(inv, opts))
-        for cell in inv.coverage
-        if cell.scope == "system" and cell.status == "read"
-    ]
-
-
-def visibility_line(inv: Inventory, opts: RenderOptions) -> list[Line]:
-    """``[i] Not read: ... Not visible to APM: ... (apm list -v)``, the last line."""
-    segments: list[str] = []
-    not_read = _not_read_clauses(inv, opts)
-    if not_read:
-        segments.append(f"Not read: {'; '.join(not_read)}")
-    channels = [f"{clean(nv.harness)} {clean(nv.channel)}" for nv in _visible_channels(inv, opts)]
-    if channels and not opts.verbose:
-        segments.append(f"Not visible to APM: {', '.join(channels)} (apm list -v)")
-    org = _org_files(inv, opts)
-    if org:
-        paths = ", ".join(clean(p) for p in org)
-        segments.append(f"Org files read: {paths}. They do not establish which policy applies")
-    if not segments:
-        return []
-    text = ". ".join(segments) + ("." if org else "")
-    return _info(f"[i] {text}")
-
-
 # Coverage cells for lockfile rows APM recorded but cannot list (lens/apm_layers.py).
 _RECORDED_REASON = "recorded "
 _NOT_CONFINED_REASON = "recorded path outside or not confined"
@@ -744,65 +347,7 @@ def unreadable_lines(inv: Inventory, opts: RenderOptions) -> list[Line]:
     return out
 
 
-def verbose_blocks(inv: Inventory, opts: RenderOptions) -> list[Line]:
-    """``-v``: the Sources read and Not visible to APM blocks."""
-    out: list[Line] = []
-    if inv.coverage:
-        out.append((("", None),))
-        out.append((("Sources read", "bold"),))
-        rows = [
-            (
-                clean(cell.harness),
-                cell.scope,
-                cell.status,
-                cell_source(cell, inv, opts) + (f" ({clean(cell.reason)})" if cell.reason else ""),
-            )
-            for cell in inv.coverage
-        ]
-        out.extend(_aligned(rows))
-    channels = _visible_channels(inv, opts)
-    if channels:
-        out.append((("", None),))
-        out.append((("Not visible to APM", "bold"),))
-        out.extend(
-            _aligned([(clean(nv.harness), clean(nv.channel), clean(nv.doc_url)) for nv in channels])
-        )
-    return out
-
-
-def _aligned(rows: Sequence[Sequence[str]]) -> list[Line]:
-    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
-    out: list[Line] = []
-    for row in rows:
-        cells = [cell.ljust(widths[i]) for i, cell in enumerate(row[:-1])] + [row[-1]]
-        out.append((("  " + "  ".join(cells), None),))
-    return out
-
-
 # -- whole views ---------------------------------------------------------------
-
-
-def inventory_lines(inv: Inventory, opts: RenderOptions) -> list[Line]:
-    """The unfiltered view: header, table, summary, copies, hints, footer."""
-    out = header_lines(inv, opts)
-    out.append((("", None),))
-    out.extend(table_lines(inv.items, inv, opts))
-    if inv.items:
-        out.append((("", None),))
-    out.extend(unreadable_lines(inv, opts))
-    out.append(((summary_line(inv), None),))
-    dup_names = sorted({entry["name"] for entry in duplicates(inv)}, key=str.casefold)
-    if dup_names and not _single_target(inv):
-        out.extend(
-            _info(f"[i] Same name in more than one place: {', '.join(clean(n) for n in dup_names)}")
-        )
-    out.extend(_order_rule_line(inv, inv.items))
-    for hint in hints(inv, opts, dup_names):
-        out.extend(_info(f"[>] {clean(hint)}"))
-    out.extend(visibility_line(inv, opts))
-    if opts.verbose:
-        out.extend(verbose_blocks(inv, opts))
-    return out
 
 
 def match_name(inv: Inventory, name: str) -> NameMatch:
@@ -839,202 +384,816 @@ def _package_matches(package: str, wanted: str) -> bool:
     return lowered == wanted or lowered.rsplit("/", 1)[-1] == wanted
 
 
-def no_match_line(inv: Inventory, name: str) -> str:
-    return f"No item, package or profile named '{clean(name)}' in the sources read ({scopes_phrase(inv)})."
+# -- v25 copies: one row per copy, grouped by folder ---------------------------
+# A copy is a file, a folder, or an entry inside a config file. No reader
+# claims: which copy a harness loads is up to that harness.
+
+WIDTH = 80
+NOT_VISIBLE = "[i] Some agent config is not visible to APM: microsoft.github.io/apm/not-visible"
+HARNESS_LOADS = "[i] Which copy a harness loads is up to that harness: see its docs"
+SAME_AS_NOTE = "[i] same as: identical bytes to that package's copy; not proof of origin"
+MODIFIED_NOTE = "[i] modified: apm install will not overwrite your edit; it keeps it and says so"
+
+KIND_WORDS = {
+    "skill": "skill",
+    "agent": "agent",
+    "instruction": "instruction",
+    "prompt": "prompt",
+    "command": "command",
+    "hook": "hook",
+    "mcp": "MCP server",
+    "plugin": "plugin",
+    "canvas": "canvas",
+}
+# Per-location state -> the STATUS word (the state literals belong to verdict.py).
+STATUS_WORDS = {
+    "ok": "locked",
+    "modified": "modified",
+    "missing": "missing",
+    "orphaned": "orphaned",
+    "unverifiable": "edits not tracked",
+    "found": "untracked",
+}
+NOT_CHECKED = "not checked"
+NO_PACKAGE = "no APM package"
+_APM_STATUSES = ("locked", "modified", "missing", "orphaned", "edits not tracked")
 
 
-def _block_label(label: str, value: str) -> Line:
-    return ((f"    {label.ljust(11)}{value}", None),)
+@dataclass(frozen=True)
+class Copy:
+    """One physical copy, as ``apm list`` shows it."""
+
+    item: Item
+    loc: Location
+    folder: str  # display heading (``./...``, ``~/...`` or absolute)
+    folder_abs: str
+    name: str  # the row NAME: folder + NAME is the exact path (or the config key)
+    path: str  # display path of the copy
+    status: str
+    package: str
+    files: str = "only copy"
+
+    @property
+    def apm(self) -> bool:
+        return self.item.source.layer in APM_LAYERS
+
+    @property
+    def kind(self) -> str:
+        return KIND_WORDS.get(self.item.kind, self.item.kind)
+
+    @property
+    def scope(self) -> str:
+        return self.item.scope
 
 
-def _item_source_line(item: Item) -> str:
-    text = source_text(item)
-    if is_apm(item):
-        locked = _locked_text(item.source.locked)
-        if locked:
-            text += f" {clean(locked)}"
-        if item.source.declared_in:
-            text += f", declared in {clean(item.source.declared_in)}"
-    return text
+@dataclass(frozen=True)
+class Places:
+    """Where the copies were looked for (display strings)."""
+
+    project: str | None
+    home: tuple[str, ...]
 
 
-def _content_line(loc: Location) -> str | None:
-    ev = loc.evidence
-    if ev.content == "not-checked":
-        return None
-    return f"{ev.content}: {clean(ev.reason)}" if ev.reason else ev.content
+# -- derivation ------------------------------------------------------------------
 
 
-def item_drilldown_lines(match: NameMatch, inv: Inventory, opts: RenderOptions) -> list[Line]:
-    items = sorted(match.items, key=_sort_key)
-    if _single_target(inv):
-        out = table_lines(items, inv, opts, sections=False)
-        out.extend(_order_rule_line(inv, items))
-        return out
-    first = items[0]
-    locations = sum(len(i.locations) for i in items)
-    title = f"{first.kind} {clean(first.name)} ({plural(len(items), 'item')}, {plural(locations, 'location')})"
-    out: list[Line] = [((title, "bold"),), (("", None),)]
-    for item in items:
+def _under(path: str, root: str) -> bool:
+    try:
+        root_abs = os.path.abspath(root)
+        return os.path.commonpath([os.path.abspath(path), root_abs]) == root_abs
+    except ValueError:
+        return False
+
+
+def show(path: str, places: Places) -> str:
+    """``./rel`` under the project, ``~/rel`` under home, else absolute."""
+    if not path or not os.path.isabs(path):
+        return _slashes(path or "")
+    if places.project and _under(path, places.project):
+        rel = os.path.relpath(path, places.project)
+        return "." if rel == "." else "./" + _slashes(rel)
+    for home in places.home:
+        if home and _under(path, home):
+            rel = os.path.relpath(path, home)
+            return "~" if rel == "." else "~/" + _slashes(rel)
+    return _slashes(path)
+
+
+def _split(item: Item, loc: Location) -> tuple[str, str]:
+    """``(folder, name)``: the config file and key, or the parent and the file name."""
+    if loc.entry is not None:
+        return loc.path, item.name
+    where = item.source.where
+    if where and os.path.isabs(where) and _under(loc.path, where):
+        rel = os.path.relpath(loc.path, where)
+        if rel != "." and os.sep + ".." not in os.sep + rel and "/" in _slashes(rel):
+            return where, _slashes(rel)
+    return os.path.dirname(loc.path), os.path.basename(loc.path)
+
+
+_HEX = frozenset("0123456789abcdef")
+_COMMIT_LENGTHS = (40, 64)
+
+
+def _short(ref: str) -> str:
+    """A full commit id as its 7-character prefix (a branch, tag or version is kept)."""
+    if len(ref) in _COMMIT_LENGTHS and set(ref.lower()) <= _HEX:
+        return ref[:7]
+    return ref
+
+
+def _pin(item: Item) -> str:
+    locked = item.source.locked or {}
+    ref = _short(str(locked.get("ref") or ""))
+    commit = str(locked.get("commit") or "")[:7]
+    version = locked.get("version") or ""
+    return str(ref or commit or version)
+
+
+def package_cell(item: Item) -> str:
+    """``name@pin`` of the APM package a copy came from, or why there is none."""
+    src = item.source
+    if src.layer == "apm-profile" and src.profile:
+        return src.profile if src.profile.startswith("personal:") else f"personal:{src.profile}"
+    if src.layer not in APM_LAYERS:
+        return NO_PACKAGE
+    package = src.package or ""
+    if not package:
+        return "this project"
+    pin = _pin(item)
+    if package.startswith(("local:", "./", "../", "/")):
+        local = package[len("local:") :] if package.startswith("local:") else package
+        local = _slashes(local)
+        if not local.startswith(("./", "../", "/")):
+            local = "./" + local
+        return f"{local}@{pin}" if pin else local
+    short = package.rstrip("/").rsplit("/", 1)[-1]
+    return f"{short}@{pin}" if pin else short
+
+
+def status_cell(item: Item, loc: Location) -> str:
+    if item.source.layer == "not-checked":
+        return NOT_CHECKED
+    if item.source.layer not in APM_LAYERS:
+        return STATUS_WORDS["found"]
+    return STATUS_WORDS.get(verdict.state(loc.evidence), NOT_CHECKED)
+
+
+def copies(inv: Inventory, places: Places) -> list[Copy]:
+    """Every copy in *inv*, labelled; ``files`` compares same-name copies by content."""
+    out: list[Copy] = []
+    for item in inv.items:
         for loc in item.locations:
+            folder_abs, name = _split(item, loc)
             out.append(
-                (
-                    (
-                        f"  {item.scope.ljust(7)}  {clean(_location_display(item, loc, inv, opts))}",
-                        None,
-                    ),
+                Copy(
+                    item=item,
+                    loc=loc,
+                    folder=show(folder_abs, places),
+                    folder_abs=folder_abs,
+                    name=name,
+                    path=show(loc.path, places) + (f"#{loc.entry}" if loc.entry else ""),
+                    status=status_cell(item, loc),
+                    package=package_cell(item),
                 )
             )
-            out.append(_block_label("Source", _item_source_line(item)))
-            content = _content_line(loc)
-            if content:
-                out.append(_block_label("Content", content))
-            if loc.evidence.configured:
-                out.append(_block_label("Configured", _configured_text(loc, inv, opts)))
-            names = [clean(ref.harness) for ref in loc.harnesses if ref.detected]
-            out.append(_block_label("Harnesses", ", ".join(names) or "-"))
-            if not names and loc.targets:
-                out.append(_block_label("Deployed", f"for {', '.join(loc.targets)}"))
-    out.append((("", None),))
-    out.append(((_drilldown_summary(items), None),))
-    for hint in _item_hints(items, inv, opts, match.types):
-        out.extend(_info(f"[>] {hint}"))
+    groups: dict[tuple[str, str], list[int]] = {}
+    for index, cp in enumerate(out):
+        groups.setdefault((cp.item.kind, cp.item.name), []).append(index)
+    labelled = list(out)
+    for members in groups.values():
+        peers = [out[i] for i in members]
+        for i in members:
+            labelled[i] = _with_files(out[i], peers)
+    return labelled
+
+
+def _with_files(cp: Copy, peers: Sequence[Copy]) -> Copy:
+    return replace(cp, files=files_label(cp, peers))
+
+
+def _same(a: Copy, b: Copy) -> bool | None:
+    if a.loc.content_class is None or b.loc.content_class is None:
+        return None
+    return a.loc.content_class == b.loc.content_class
+
+
+def files_label(cp: Copy, peers: Sequence[Copy]) -> str:
+    """How this copy's files compare with the other copies of its name."""
+    others = [p for p in peers if p is not cp and p.loc is not cp.loc]
+    if not others:
+        return "only copy"
+    if cp.status == "modified":
+        reason = (cp.loc.evidence.reason or "").strip()
+        return f"edited: {reason}" if reason else "edited since install"
+    if cp.status == "missing":
+        return "not on disk"
+    if cp.apm:
+        return _apm_label(cp, others)
+    return _untracked_label(cp, others)
+
+
+def _apm_label(cp: Copy, others: Sequence[Copy]) -> str:
+    if cp.status == "locked":
+        return "as installed"
+    ref = [p for p in others if p.status == "locked" and p.package == cp.package]
+    if not ref:
+        return "not recorded"
+    same = _same(cp, ref[0])
+    if same is None:
+        return "not compared"
+    return ("same as " if same else "different from ") + ref[0].package
+
+
+def _untracked_label(cp: Copy, others: Sequence[Copy]) -> str:
+    compared = [p for p in others if p.loc.content_class is not None]
+    if cp.loc.content_class is None or not compared:
+        return "not compared"
+    apm_peers = [p for p in compared if p.apm]
+    match = next((p for p in apm_peers if _same(cp, p)), None)
+    if match is not None:
+        return "same as " + match.package
+    if apm_peers:
+        packages = sorted({p.package for p in apm_peers})
+        return "different from " + (packages[0] if len(packages) == 1 else "every APM copy")
+    match = next((p for p in compared if _same(cp, p)), None)
+    if match is not None:
+        return "same as " + match.path
+    return "different from " + (compared[0].path if len(others) == 1 else "the other copies")
+
+
+def counts(cps: Sequence[Copy]) -> dict:
+    """The footer numbers; ``-f json`` publishes the same as ``summary.copies``."""
+    status = Counter(cp.status for cp in cps)
+    return {
+        "total": len(cps),
+        "locked": status["locked"],
+        "modified": status["modified"],
+        "missing": status["missing"],
+        "orphaned": status["orphaned"],
+        "edits_not_tracked": status["edits not tracked"],
+        "untracked": status["untracked"],
+        "not_checked": status[NOT_CHECKED],
+        "project_scope": sum(1 for cp in cps if cp.scope == "project"),
+        "user_scope": sum(1 for cp in cps if cp.scope == "user"),
+    }
+
+
+def different_files(cps: Sequence[Copy]) -> list[str]:
+    """Names with two or more copies here whose files differ."""
+    classes: dict[tuple[str, str], set[int]] = {}
+    for cp in cps:
+        if cp.loc.content_class is not None:
+            classes.setdefault((cp.item.kind, cp.item.name), set()).add(cp.loc.content_class)
+    return sorted({name for (_, name), found in classes.items() if len(found) > 1})
+
+
+# -- text building blocks ----------------------------------------------------------
+
+Lines = list[str]
+
+
+def _words(text: str) -> list[str]:
+    """Words, with a short parenthetical such as ``(user scope)`` kept as one."""
+    words: list[str] = []
+    for word in text.split(" "):
+        if words and words[-1].startswith("(") and ")" not in words[-1] and len(words[-1]) < 24:
+            words[-1] += " " + word
+        else:
+            words.append(word)
+    return words
+
+
+def wrap(prefix: str, text: str, indent: int = 4) -> Lines:
+    out: Lines = []
+    line = prefix
+    for word in _words(text):
+        if len(line) + 1 + len(word) > WIDTH and line.strip():
+            out.append(line.rstrip())
+            line = " " * indent + word
+        elif line.strip() and not line.endswith(" "):
+            line += " " + word
+        else:
+            line += word
+    out.append(line.rstrip())
     return out
 
 
-def _configured_text(loc: Location, inv: Inventory, opts: RenderOptions) -> str:
-    ev = loc.evidence
-    value = clean(ev.configured or "")
-    if ev.evidence_source:
-        where = display_path(ev.evidence_source, _roots(inv).get("project"), _home(inv, opts))
-        return f"{value} in {clean(where)}"
-    return f"{value} ({clean(ev.reason)})" if ev.reason else value
+def right(left: str, value: str) -> Lines:
+    """*value* right-aligned at column 80, or on its own line when it does not fit."""
+    if len(left) + 2 + len(value) <= WIDTH:
+        return [left + value.rjust(WIDTH - len(left))]
+    return [left, value.rjust(WIDTH)]
 
 
-def _drilldown_summary(items: Sequence[Item]) -> str:
-    counts = Counter(state_word(i.state) if is_apm(i) else "not installed by APM" for i in items)
-    order = [*APM_STATES, "not installed by APM"]
-    if len(items) == 1:
-        state = next(iter(counts))
-        return f"1 item: {state}"
-    parts = [f"{counts[key]} {key}" for key in order if counts.get(key)]
-    return f"{plural(len(items), 'item')}: {', '.join(parts)}"
+def _row(cells: Sequence[str], widths: Sequence[int], status: str, package: str) -> Lines:
+    left = "  " + "  ".join(c.ljust(w) for c, w in zip(cells, widths, strict=True)) + "  " + status
+    return right(left, package)
 
 
-def _item_hints(
-    items: Sequence[Item], inv: Inventory, opts: RenderOptions, types: int
-) -> list[str]:
-    from ..core.remediation import LOCAL_EDITS_EXPORT, RESTORE_EDITED
+def _sorted(cps: Iterable[Copy]) -> list[Copy]:
+    return sorted(cps, key=lambda cp: (cp.name, cp.scope != "project", cp.path))
 
-    out: list[str] = []
-    modified = [i for i in items if is_apm(i) and i.state == "modified"]
-    if len(modified) == 1 and modified[0].locations:
-        item = modified[0]
-        loc = _edited_location(item)
-        restore = RESTORE_EDITED.bind(subject="the edited file").sentence().rstrip(".")
-        out.append(f"{restore}, or upstream your edit: {LOCAL_EDITS_EXPORT.command}")
-        out.append(f"Full provenance: apm view --file {_view_file_path(item, loc, inv, opts)}")
-    missing = [i for i in items if is_apm(i) and i.state == "missing"]
-    if missing:
-        out.append(_missing_hint(len(missing)))
-    if len(items) > 1 and types == 1:
-        harness = _compare_target(inv, items[0].name)
-        if harness:
-            out.append(
-                f"Compare copies for one harness: apm list {clean(items[0].name)} --target {harness}"
+
+def _folder_key(folder: str) -> tuple[int, str]:
+    rank = 0 if folder == "." or folder.startswith("./") else 1 if folder.startswith("~") else 2
+    return rank, folder
+
+
+def runs_line(cp: Copy) -> str | None:
+    """What an MCP server or hook runs, without printing commands or values."""
+    if cp.item.kind == "mcp":
+        mcp = cp.item.mcp or {}
+        origin = mcp.get("url_origin")
+        transport = str(mcp.get("transport") or "")
+        if origin:
+            host = str(origin).split("://", 1)[-1].split("/", 1)[0]
+            return f"runs: remote ({transport or 'http'}): {host}"
+        if transport == "stdio" or not transport:
+            return "runs: a local program (stdio)"
+        return f"runs: {transport}"
+    if cp.item.kind == "hook":
+        if cp.loc.path.endswith(".json"):
+            return "runs: not inspected"
+        return "runs: a script file (contents not inspected)"
+    return None
+
+
+def folder_tables(cps: Sequence[Copy], extra: Callable[[Copy], Lines] | None = None) -> Lines:
+    """One block per folder: heading, header row, one row per copy."""
+    folders: dict[str, list[Copy]] = {}
+    for cp in cps:
+        folders.setdefault(cp.folder, []).append(cp)
+    out: Lines = []
+    for folder in sorted(folders, key=_folder_key):
+        members = _sorted(folders[folder])
+        widths = [
+            max(len(head), *(len(v) for v in values))
+            for head, values in (
+                ("NAME", [cp.name for cp in members]),
+                ("KIND", [cp.kind for cp in members]),
+                ("SCOPE", [cp.scope for cp in members]),
             )
-    return out[:2]
-
-
-def _members_table(items: Sequence[Item], inv: Inventory, opts: RenderOptions) -> list[Line]:
-    """NAME / KIND / HARNESSES / STATE rows for a package or profile drill-down."""
-    header = _ctx(inv).get("harnesses") or []
-    ordered = sorted(items, key=lambda i: (_kind_rank(i.kind), *_sort_key(i)))
-    rows = [[clean(i.name), i.kind, harness_cell(i, header), state_word(i.state)] for i in ordered]
-    names = ("NAME", "KIND", "HARNESSES", "STATE")
-    widths = [max(len(names[c]), *(len(r[c]) for r in rows)) for c in range(4)]
-    out: list[Line] = [_format_row(names, widths, False)]
-    for item, row in zip(ordered, rows, strict=True):
-        out.append(_format_row(row, widths, True))
-        if opts.verbose:
-            out.extend(_detail_lines(item, inv, opts))
+        ]
+        noun = "copy" if len(members) == 1 else "copies"
+        out += ["", f"{folder} ({len(members)} {noun})"]
+        out += _row(("NAME", "KIND", "SCOPE"), widths, "STATUS", "PACKAGE@PIN")
+        for cp in members:
+            out += _row((cp.name, cp.kind, cp.scope), widths, cp.status, cp.package)
+            runs = runs_line(cp)
+            if runs:
+                out.append("    " + runs)
+            if extra is not None:
+                out += extra(cp)
     return out
 
 
-def package_drilldown_lines(package: str, inv: Inventory, opts: RenderOptions) -> list[Line]:
-    items = [i for i in inv.items if is_apm(i) and i.source.package == package]
-    first = items[0]
-    locked = _locked_text(first.source.locked)
-    declared = (
-        f"; declared in {clean(first.source.declared_in)}" if first.source.declared_in else ""
-    )
-    title = (
-        f"apm {clean(package)}"
-        + (f" {clean(locked)}" if locked else "")
-        + f" ({first.scope}{declared})"
-    )
-    out: list[Line] = [((title, "bold"),), (("", None),)]
-    out.extend(_members_table(items, inv, opts))
-    counts = summary(replace(inv, items=tuple(items)))
-    phrase = _apm_state_phrase(counts["apm"], len(items), say_all=False)
-    out.append((("", None),))
-    out.append(
-        (
-            (
-                f"{plural(len(items), 'item')} in {plural(counts['locations'], 'location')} from {clean(package)}: {phrase}",
-                None,
-            ),
+def _qualifier(cps: Sequence[Copy]) -> str:
+    scopes = sorted({cp.scope for cp in cps}, key=lambda s: s != "project")
+    kinds = sorted({cp.kind for cp in cps})
+    noun = f"{kinds[0]}s" if len(kinds) == 1 else "items"
+    return f"{' and '.join(scopes)}-scope {noun}"
+
+
+def summary_block(cps: Sequence[Copy]) -> Lines:
+    """``[+]``/``[i]`` copy counts, edits not tracked and different files."""
+    n = counts(cps)
+    from_apm = n["locked"] + n["modified"] + n["missing"] + n["orphaned"]
+    out: Lines = [""]
+    if from_apm + n["edits_not_tracked"] == 0:
+        out.append("[i] No copies from APM packages here.")
+    else:
+        tail = f", {n['orphaned']} orphaned" if n["orphaned"] else ""
+        out.append(
+            f"[+] {from_apm} {'copy' if from_apm == 1 else 'copies'} from APM packages"
+            f" checked: {n['locked']} locked, "
+            f"{n['modified']} modified, {n['missing']} missing{tail}."
         )
+    out.append(f"    {n['untracked']} untracked (no APM package).")
+    if n["not_checked"]:
+        out.append(f"    {n['not_checked']} not checked.")
+    untracked_edits = [cp for cp in cps if cp.status == "edits not tracked"]
+    if untracked_edits:
+        per_name = Counter(cp.name for cp in untracked_edits)
+        names = ", ".join(
+            name + (f" ({count} copies)" if count > 1 else "")
+            for name, count in sorted(per_name.items())
+        )
+        out += wrap("    ", f"Edits not tracked ({_qualifier(untracked_edits)}): {names}")
+    return out
+
+
+def different_block(cps: Sequence[Copy]) -> Lines:
+    names = different_files(cps)
+    if not names:
+        return []
+    involved = [cp for cp in cps if cp.item.name in names]
+    return wrap("[i] ", f"Copies with different files ({_qualifier(involved)}): {', '.join(names)}")
+
+
+def _hint(label: str, command: str) -> str:
+    return f"[>] {label.ljust(28)}{command}"
+
+
+def top_name(cps: Sequence[Copy]) -> str | None:
+    """The name with the most copies (then the most APM copies, then A-Z)."""
+    if not cps:
+        return None
+    total = Counter(cp.item.name for cp in cps)
+    apm = Counter(cp.item.name for cp in cps if cp.apm)
+    return min(total, key=lambda n: (-total[n], -apm[n], n))
+
+
+def top_folder(cps: Sequence[Copy]) -> str | None:
+    if not cps:
+        return None
+    folders = Counter(cp.folder for cp in cps if cp.loc.entry is None) or Counter(
+        cp.folder for cp in cps
     )
+    return min(folders, key=lambda f: (-folders[f], f))
+
+
+def shell_word(value: str) -> str:
+    """*value* as one pasteable shell word (``~`` kept for expansion)."""
+    safe = all(ch.isalnum() or ch in "@%+=:,./-_~" for ch in value)
+    if safe:
+        return value
+    head, tail = ("~/", value[2:]) if value.startswith("~/") else ("", value)
+    return head + "'" + "'\"'\"'".join(tail.split("'")) + "'"
+
+
+# -- v25 copy views -------------------------------------------------------------
+
+
+def _places(inv: Inventory, opts: RenderOptions):
+    scopes = _ctx(inv).get("scopes") or []
+    project = _roots(inv).get("project") if "project" in scopes else None
+    return Places(project=project, home=_home(inv, opts))
+
+
+def _harness_names(inv: Inventory) -> list[str]:
+    return [clean(h) for h in _ctx(inv).get("harnesses") or []]
+
+
+def _targets(inv: Inventory) -> list[str]:
+    target = _single_target(inv)
+    names = _ctx(inv).get("targets") or (  # architecture-authority-exempt: display-row
+        [target] if target else []
+    )
+    return [clean(t) for t in names]
+
+
+def _where_phrase(inv: Inventory, opts: RenderOptions) -> str:
+    """``~/Repos/apm (project scope) and ~ (user scope)``, plus scopes not read."""
+    ctx = _ctx(inv)
+    scopes = list(ctx.get("scopes") or [])
+    parts = []
+    project = _roots(inv).get("project")
+    if "project" in scopes and project:
+        parts.append(f"{clean(display_path(project, None, _home(inv, opts)))} (project scope)")
+    if "user" in scopes:
+        parts.append("~ (user scope)")
+    phrase = " and ".join(parts) or "no folders"
+    not_read = ctx.get("scopes_not_read") or []
+    if not_read:
+        skipped = " and ".join(str(cell.get("scope")) for cell in not_read)
+        reasons = ", ".join(sorted({str(cell.get("reason", "")).upper() for cell in not_read}))
+        phrase += f"; {skipped} scope not read ({reasons})"
+    return phrase
+
+
+def _header(inv: Inventory, opts: RenderOptions, cps) -> list[str]:
+    scopes = _ctx(inv).get("scopes") or []
+    if "project" not in scopes and "user" in scopes:
+        first = "Agent config in your user folders (~, user scope); this project is skipped"
+    else:
+        first = f"Agent config for {_where_phrase(inv, opts)}"
+    harnesses = _harness_names(inv)
+    second = (
+        f"Harnesses: {', '.join(harnesses)}"
+        if harnesses
+        else "Harnesses: none detected (see 'apm targets')"
+    )
+    profiles = [clean(p) for p in _ctx(inv).get("profiles_applied") or []]
+    if profiles:
+        second += f"; profile: {', '.join(profiles)}"
+    third = []
+    if harnesses:
+        third.append(f"One harness, e.g.: apm list -t {harnesses[0]}")
+    name = top_name(cps)
+    if name:
+        third.append(f"One name, e.g.: apm list {shell_word(clean(name))}")
+    out = [*wrap("", first, 0), *wrap("", second, 4)]
+    if third:
+        out.append("   ".join(third))
     return out
 
 
-def profile_drilldown_lines(profile: str, inv: Inventory, opts: RenderOptions) -> list[Line]:
-    items = [
-        i for i in inv.items if i.source.layer == "apm-profile" and i.source.profile == profile
+def _footer_extras(inv: Inventory, opts: RenderOptions, cps) -> list[str]:
+    """Missing-copy and CI hints, before the navigation hints."""
+    out = []
+    missing = sum(1 for cp in cps if cp.status == "missing")
+    if missing:
+        out.append(f"[>] {_missing_hint(missing)}")
+    if opts.ci and any(cp.apm and cp.status != "locked" for cp in cps):
+        out.append("[>] To gate on this, run 'apm audit --ci'")
+    return out
+
+
+def _with_unreadable(block: list[str], inv: Inventory, opts: RenderOptions) -> list[str]:
+    unreadable = [
+        wrapped
+        for line in unreadable_lines(inv, opts)
+        for wrapped in wrap("", "".join(seg for seg, _ in line))
     ]
-    label = profile if profile.startswith("personal:") else f"personal:{profile}"
-    out: list[Line] = [((f"{clean(label)} (receipts for this checkout)", "bold"),), (("", None),)]
-    out.extend(_members_table(items, inv, opts))
-    out.append((("", None),))
-    out.extend(_info("[i] CI and apm pack do not read personal profile state."))
+    return block[:1] + unreadable + block[1:]
+
+
+def _files_line(cp) -> list[str]:
+    return [f"    files: {clean(cp.files)}"]
+
+
+def _clean_copies(cps):
+    return [
+        replace(
+            cp,
+            name=clean(cp.name),
+            folder=clean(cp.folder),
+            path=clean(cp.path),
+            package=clean(cp.package),
+        )
+        for cp in cps
+    ]
+
+
+def _all_copies(inv: Inventory, opts: RenderOptions):
+    return _clean_copies(copies(inv, _places(inv, opts)))
+
+
+def _in_folders(cp, roots: Sequence[str]) -> bool:
+    if any(_is_under(cp.loc.path, root) for root in roots):
+        return True
+    # Matching only (never what is read): a copy reached through a link.
+    real = os.path.realpath(cp.loc.path)
+    return real != cp.loc.path and any(_is_under(real, root) for root in roots)
+
+
+def bare_view(inv: Inventory, opts: RenderOptions) -> list[str]:
+    cps = _all_copies(inv, opts)
+    out = _header(inv, opts, cps)
+    out += folder_tables(cps, _files_line if opts.verbose else None)
+    out += _with_unreadable(summary_block(cps), inv, opts)
+    out += different_block(cps)
+    out += _footer_extras(inv, opts, cps)
+    hints = []
+    name, folder, harnesses = top_name(cps), top_folder(cps), _harness_names(inv)
+    if name:
+        hints.append(("One name, e.g.:", f"apm list {shell_word(clean(name))}"))
+    if folder:
+        hints.append(("One folder, e.g.:", f"apm list {shell_word(folder)}"))
+    if harnesses:
+        hints.append(("One harness, e.g.:", f"apm list -t {harnesses[0]}"))
+    if cps:
+        hints.append(("Copies compared by content:", "apm list -v"))
+    hints.append(("A ticket:", "apm list -f json"))
+    out += [_hint(label, command) for label, command in hints]
+    return [*out, NOT_VISIBLE]
+
+
+def _multi_note(cps) -> list[str]:
+    groups: dict[tuple[str, str], list] = {}
+    for cp in cps:
+        groups.setdefault(
+            (cp.item.kind, cp.name if cp.item.kind != "plugin" else cp.item.name), []
+        ).append(cp)
+    notes = []
+    for (kind, _), members in sorted(groups.items(), key=lambda kv: (kv[0][1], kv[0][0])):
+        if len(members) < 2:
+            continue
+        name = members[0].item.name
+        if kind == "plugin":
+            notes.append(f"{clean(name)} ({len(members)} plugins)")
+            continue
+        classes = {cp.loc.content_class for cp in members}
+        if None in classes:
+            word = "not compared"
+        else:
+            word = "same files" if len(classes) == 1 else "different files"
+        notes.append(f"{clean(name)} ({word})")
+    if not notes:
+        return []
+    return wrap("[i] ", "In more than one folder here: " + ", ".join(notes))
+
+
+def target_view(inv: Inventory, opts: RenderOptions) -> list[str]:
+    places = _places(inv, opts)
+    names = ", ".join(_targets(inv)) or "?"
+    cps = [cp for cp in _all_copies(inv, opts) if _in_folders(cp, opts.target_folders)]
+    homes = ", ".join(show(h, places) for h in opts.harness_homes)
+    head = f"Harness: {names}. "
+    if homes:
+        head += f"Everything under {homes}, plus the folders APM deploys to for {names}"
+    else:
+        head += f"The folders APM deploys to for {names}"
+    out = wrap("", f"{head}, in {_where_phrase(inv, opts)}", 0)
+    out += folder_tables(cps, _files_line if opts.verbose else None)
+    out += _with_unreadable(summary_block(cps), inv, opts)
+    out += _multi_note(cps)
+    out += _footer_extras(inv, opts, cps)
+    repeated = Counter(cp.item.name for cp in cps if cp.item.kind != "plugin")
+    name = min(
+        (n for n, c in repeated.items() if c > 1), key=lambda n: (-repeated[n], n), default=None
+    )
+    name = name or top_name(cps)
+    targets = _targets(inv)
+    if name and len(targets) == 1:
+        out.append(
+            f"[>] One name, only {targets[0]} folders: "
+            f"apm list {shell_word(clean(name))} -t {targets[0]}"
+        )
+    return [*out, NOT_VISIBLE]
+
+
+def _origin_line(cp, places) -> str:
+    if not cp.apm:
+        return "    who put it there is unknown"
+    src = cp.item.source
+    package = clean(src.package or "this project's apm.yml")
+    if src.declared_in:
+        where = show(src.declared_in, places)
+        if not os.path.isabs(where) and not where.startswith(("./", "../", "~")):
+            where = "./" + where
+        return f"    from {package}, in {clean(where)}"
+    return f"    from {package}"
+
+
+def _table(rows: Sequence[Sequence[str]], indent: int = 2) -> list[str]:
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    return [
+        (" " * indent + "  ".join(v.ljust(widths[i]) for i, v in enumerate(row))).rstrip()
+        for row in rows
+    ]
+
+
+def _name_block(kind_cps, title_suffix: str, places) -> list[str]:
+    first = kind_cps[0]
+    classes = {cp.loc.content_class for cp in kind_cps}
+    n = len(kind_cps)
+    head = f"{clean(first.item.name)} ({first.kind}): {n} {'copy' if n == 1 else 'copies'}"
+    head += title_suffix
+    if n > 1:
+        if None in classes:
+            head += ", not all compared by content"
+        elif len(classes) == 1:
+            head += ", all with the same files"
+        else:
+            head += f", {len(classes)} different sets of files"
+    rows = [("NAME", "KIND", "SCOPE", "STATUS", "FILES")] + [
+        (
+            cp.name if cp.loc.entry else clean(cp.item.name),
+            cp.kind,
+            cp.scope,
+            cp.status,
+            clean(cp.files),
+        )
+        for cp in kind_cps
+    ]
+    table = _table(rows)
+    out = [head, "", table[0], *right("    PATH", "PACKAGE@PIN")]
+    for line, cp in zip(table[1:], kind_cps, strict=True):
+        out.append(line)
+        out += right(f"    {cp.path}", cp.package)
+        out.append(_origin_line(cp, places))
     return out
 
 
-def name_lines(match: NameMatch, inv: Inventory, opts: RenderOptions) -> list[Line]:
-    """Drill-down view: items, then packages, then profiles."""
-    blocks: list[list[Line]] = []
-    if match.items:
-        blocks.append(item_drilldown_lines(match, inv, opts))
-    for package in match.packages:
-        block = package_drilldown_lines(package, inv, opts)
-        if match.types == 1:
-            scope_flag = (
-                " -g"
-                if any(i.scope == "user" and i.source.package == package for i in inv.items)
-                else ""
-            )
-            block.append((("", None),))
-            block.extend(_info(f"[>] Remove with: apm uninstall{scope_flag} {clean(package)}"))
-        blocks.append(block)
-    for profile in match.profiles:
-        blocks.append(profile_drilldown_lines(profile, inv, opts))
-    out: list[Line] = []
-    for index, block in enumerate(blocks):
-        if index:
-            out.append((("", None),))
-        out.extend(block)
-    return out
+def name_view(match: NameMatch, inv: Inventory, opts: RenderOptions) -> list[str]:
+    places = _places(inv, opts)
+    if not match.items:
+        return _package_view(match, inv, opts)
+    wanted = {id(item) for item in match.items}
+    cps = [cp for cp in _all_copies(inv, opts) if id(cp.item) in wanted]
+    targets = _targets(inv)
+    suffix = ""
+    if opts.target_folders:
+        cps = [cp for cp in cps if _in_folders(cp, opts.target_folders)]
+        suffix = f" in {', '.join(targets)}'s folders"
+    by_kind: dict[str, list] = {}
+    for cp in sorted(cps, key=lambda cp: (not cp.apm, cp.path)):
+        by_kind.setdefault(cp.item.kind, []).append(cp)
+    out: list[str] = []
+    for kind_cps in by_kind.values():
+        out += ([""] if out else []) + _name_block(kind_cps, suffix, places)
+    if not cps:
+        out.append(f"{clean(match.items[0].name)}: no copies in {', '.join(targets)}'s folders")
+    out.append("")
+    if any(cp.files.startswith("same as ") for cp in cps):
+        out.append(SAME_AS_NOTE)
+    out.append(HARNESS_LOADS)
+    modified = [cp for cp in cps if cp.status == "modified"]
+    if modified:
+        out.append(MODIFIED_NOTE)
+        if any(cp.scope == "project" for cp in modified):
+            out.append("[>] Send the edit upstream: apm export-patch")
+    out += _footer_extras(inv, opts, cps)
+    harnesses = _harness_names(inv)
+    if not opts.target_folders and harnesses and cps:
+        name = shell_word(clean(match.items[0].name))
+        out.append(f"[>] Only one harness's folders, e.g.: apm list {name} -t {harnesses[0]}")
+    return [*out, NOT_VISIBLE]
+
+
+def _package_view(match: NameMatch, inv: Inventory, opts: RenderOptions) -> list[str]:
+    members = filtered(inv, match)
+    cps = _all_copies(members, opts)
+    if match.packages:
+        head = f"APM package {clean(', '.join(match.packages))}"
+    else:
+        head = f"Profile {clean(', '.join(match.profiles))}"
+    n = len(cps)
+    out = [f"{head}: {n} {'copy' if n == 1 else 'copies'}"]
+    out += folder_tables(cps, _files_line if opts.verbose else None)
+    out += summary_block(cps)
+    return [*out, NOT_VISIBLE]
+
+
+def not_found_view(inv: Inventory, name: str) -> list[str]:
+    scopes = ", ".join(s for s in (_ctx(inv).get("scopes") or []) if s != "system") or "none"
+    out = [f"{clean(name)}: not found"]
+    out += _table(
+        [
+            ("NAME", "KIND", "SCOPE", "STATUS", "PACKAGE@PIN"),
+            (clean(name), "any", scopes, "not found", "none"),
+        ]
+    )
+    harnesses = _harness_names(inv)
+    if harnesses:
+        out.append(f"[i] Searched every folder above for: {', '.join(harnesses)}")
+    if _ctx(inv).get("has_manifest"):
+        out.append("[i] ./apm.yml does not declare a package with it")
+    if harnesses:
+        out.append(f"[>] Everything in one harness, e.g.: apm list -t {harnesses[0]}")
+    return [*out, NOT_VISIBLE]
+
+
+def folder_copies(inv: Inventory, opts: RenderOptions):
+    """``(exact, cps)``: the copies in or under ``opts.folder``."""
+    # Matching only: the argument and each copy's folder are compared by realpath,
+    # so ~ reached through a link still matches. Nothing is read because of it.
+    folder = os.path.realpath(opts.folder or "")
+    cps = _all_copies(inv, opts)
+    exact = [cp for cp in cps if os.path.realpath(cp.folder_abs) == folder]
+    if exact:
+        return True, exact, cps
+    return False, [cp for cp in cps if _is_under(os.path.realpath(cp.loc.path), folder)], cps
+
+
+def folder_view(inv: Inventory, opts: RenderOptions) -> list[str]:
+    places = _places(inv, opts)
+    exact, cps, every = folder_copies(inv, opts)
+    shown = clean(show(os.path.abspath(opts.folder or ""), places))
+    if not cps:
+        return [f"[x] No agent config found in {shown}", NOT_VISIBLE]
+    scopes = " and ".join(sorted({cp.scope for cp in cps}, key=lambda s: s != "project"))
+
+    def others(cp) -> list[str]:
+        alike = [
+            o
+            for o in every
+            if o.item.kind == cp.item.kind and o.item.name == cp.item.name and o.loc is not cp.loc
+        ]
+        if not alike:
+            return ["    other copies of this name: none"]
+        lines_out = ["    other copies, compared with this one:"]
+        for other in sorted(alike, key=lambda o: o.path):
+            same = _same(cp, other)
+            word = "not compared" if same is None else "same files" if same else "different files"
+            lines_out.append(f"      {other.path}  {other.package}, {word}")
+        return lines_out
+
+    head = f"Everything {'in' if exact else 'under'} {shown} ({scopes} scope)"
+    out = [head]
+    out += folder_tables(cps, others if exact else (_files_line if opts.verbose else None))
+    out += _with_unreadable(summary_block(cps), inv, opts)
+    return [*out, NOT_VISIBLE]
+
+
+def _as_lines(text_lines: Iterable[str]) -> list[Line]:
+    return [((line, None),) for line in text_lines]
 
 
 def lines(inv: Inventory, opts: RenderOptions) -> list[Line]:
     """Every output line as styled segments (styles are emphasis only)."""
+    if opts.folder:
+        return _as_lines(folder_view(inv, opts))
     if opts.name:
         match = match_name(inv, opts.name)
         if not match.found:
-            return [((no_match_line(inv, opts.name), None),)]
-        return _wrap_notices(name_lines(match, inv, opts), opts.width)
-    return _wrap_notices(inventory_lines(inv, opts), opts.width)
+            return _as_lines(not_found_view(inv, opts.name))
+        return _as_lines(name_view(match, inv, opts))
+    if opts.target_folders:
+        return _as_lines(target_view(inv, opts))
+    return _as_lines(bare_view(inv, opts))
 
 
 def plain(rendered: Iterable[Line]) -> str:
@@ -1122,7 +1281,22 @@ def _location_json(loc: Location) -> dict:
     )
 
 
-def item_json(item: Item) -> dict:
+def _copy_json(cp) -> dict:
+    """The v25 per-copy fields (additive to schema 1; never a content digest)."""
+    targets = [t for t in cp.loc.targets if t != "legacy"]
+    return {
+        "status": cp.status,
+        "package": None if cp.package == _NO_PACKAGE else cp.package,
+        "files": cp.files,
+        "lock_target": targets or None,
+        "origin": "apm-lock-record" if cp.apm else "unknown",
+    }
+
+
+_NO_PACKAGE = "no APM package"
+
+
+def item_json(item: Item, per_copy: dict | None = None) -> dict:
     data: dict = {"kind": item.kind, "name": item.name, "scope": item.scope}
     if item.description is not None:
         data["description"] = _strip_controls(item.description, _DESCRIPTION_CAP)
@@ -1130,7 +1304,9 @@ def item_json(item: Item) -> dict:
         data["mcp"] = {k: item.mcp[k] for k in _MCP_KEYS if k in item.mcp}
     data["source"] = _source_json(item)
     data["state"] = item.state
-    data["locations"] = [_location_json(loc) for loc in item.locations]
+    data["locations"] = [
+        {**_location_json(loc), **(per_copy or {}).get(id(loc), {})} for loc in item.locations
+    ]
     return data
 
 
@@ -1164,13 +1340,17 @@ def envelope(*, ok: bool, apm_version: str | None = None) -> dict:
 def json(inv: Inventory, *, apm_version: str | None = None) -> dict:
     """The ``-f json`` document (always complete; ``-v`` has no effect)."""
     ordered = [item for _, members in grouped(inv.items) for item in members]
+    cps = copies(inv, _places(inv, RenderOptions()))
+    per_copy = {id(cp.loc): _copy_json(cp) for cp in cps}
     doc = envelope(ok=True, apm_version=apm_version)
     doc.update(
         {
+            "scope_note": SCOPE_NOTE,
             "context": _context_json(inv),
-            "summary": summary(inv),
-            "items": [item_json(item) for item in ordered],
+            "summary": {**summary(inv), "copies": counts(cps)},
+            "items": [item_json(item, per_copy) for item in ordered],
             "duplicates": duplicates(inv),
+            "different_files": different_files(cps),
             "coverage": [
                 _drop_none(
                     {
@@ -1216,3 +1396,13 @@ def filtered(inv: Inventory, match: NameMatch) -> Inventory:
         ):
             keep.append(item)
     return replace(inv, items=tuple(keep))
+
+
+def under_folder(inv: Inventory, folder: str) -> Inventory:
+    """The inventory restricted to locations in or under *folder* (for JSON)."""
+    kept: list[Item] = []
+    for item in inv.items:
+        locations = tuple(loc for loc in item.locations if _is_under(loc.path, folder))
+        if locations:
+            kept.append(replace(item, locations=locations))
+    return replace(inv, items=tuple(kept))

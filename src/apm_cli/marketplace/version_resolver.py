@@ -20,7 +20,7 @@ import re
 from ._shared import iter_semver_tags
 from .errors import NoMatchingVersionError
 from .ref_resolver import RefResolver, RemoteRef
-from .semver import satisfies_range
+from .semver import prerelease_allowed, satisfies_range
 from .tag_pattern import build_tag_regex, validate_tag_pattern
 
 logger = logging.getLogger(__name__)
@@ -153,7 +153,7 @@ def resolve_version_constraint(
 
     candidates: list[tuple] = []
     for sv, tag_name, sha in iter_semver_tags(refs, tag_rx):
-        if sv.is_prerelease:
+        if not prerelease_allowed(sv, version_range):
             continue
         if satisfies_range(sv, version_range):
             candidates.append((sv, tag_name, sha))

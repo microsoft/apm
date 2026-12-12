@@ -11,6 +11,8 @@ rule keeps the static shape that promise depends on:
   (``state="ok"``, ``"modified"``, ...) as a literal; non-APM observations
   may only say ``state="found"``.
 * No lens module writes, deletes, spawns or opens a socket.
+* No lens module parses YAML itself: every read goes through the shared
+  bounded loader in ``utils/yaml_io.py`` (#5994).
 """
 
 from __future__ import annotations
@@ -36,6 +38,15 @@ _SIDE_EFFECT = re.compile(
     r"\.(?:write_text|write_bytes|mkdir|unlink|rmdir|touch|rename|replace|symlink_to)\("
     r"|\bos\.(?:remove|unlink|mkdir|makedirs|rmdir|rename|replace|symlink)\("
     r"|\bshutil\.|^\s*(?:import|from)\s+(?:subprocess|socket|urllib|requests|http)\b"
+)
+
+# A YAML parser built in lens/ instead of utils/yaml_io's bounded loader.
+_RAW_YAML = re.compile(
+    r"\byaml\.(?:safe_|full_|unsafe_)?load(?:_all)?\("
+    r"|\b(?:C?SafeLoader|C?FullLoader|C?UnsafeLoader|C?Loader|BaseLoader)\b"
+    r"|^\s*from\s+(?:yaml|ruamel(?:\.yaml)?)\s+import\b"
+    r"|^\s*import\s+(?:yaml|ruamel)\b|\bYAML\("
+    r"""|\b(?:__import__|import_module)\(\s*["'](?:yaml|ruamel)"""
 )
 
 
@@ -89,6 +100,14 @@ def _check_lens_observation(provider: FactsProvider) -> Iterable[Violation]:
                 "lens modules are read-only: no write, delete, spawn or socket",
             )
         )
+        findings.extend(
+            _line_violations(
+                facts.lines,
+                path,
+                _RAW_YAML,
+                "lens modules read YAML through apm_cli.utils.yaml_io (the shared bounded loader)",
+            )
+        )
     return tuple(findings)
 
 
@@ -98,8 +117,9 @@ RULES: tuple[Rule, ...] = (
         group=GROUP,
         guard_ids=("registry-delegation-lens-observation",),
         description=(
-            "apm list observes without side effects: lens/model.py is stdlib-only and "
-            "lens/verdict.py is the only evidence -> state judgment."
+            "apm list observes without side effects: lens/model.py is stdlib-only, "
+            "lens/verdict.py is the only evidence -> state judgment, and lens YAML "
+            "goes through the shared bounded loader."
         ),
         check=_check_lens_observation,
     ),

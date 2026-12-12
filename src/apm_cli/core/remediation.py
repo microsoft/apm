@@ -409,6 +409,14 @@ MCP_LOCAL_PACKAGE_UNRESOLVED = _entry(
 MCP_PACKAGE_MANIFEST_MISSING = _entry(
     "mcp-package-manifest-missing", "apm install", "restore the package manifest"
 )
+# A ~/.claude.json entry holds values where apm.yml declares references, and
+# APM cannot prove it wrote them (#5883).
+CLAUDE_USER_MCP_ENTRY_KEPT = _entry(
+    "claude-user-mcp-entry-kept",
+    "apm install -g",
+    "write its references",
+    before="remove the '{name}' entry from that file",
+)
 MCP_LOCKFILE_UNWRITABLE = _entry(
     "mcp-lockfile-unwritable",
     "apm install",
@@ -431,6 +439,32 @@ SKILL_SELECTION_UNMATCHED = _entry(
     "apm install",
     "apply the updated skill selection",
     before="edit 'skills:' in apm.yml to use an available name or remove the filter",
+)
+SKILL_NAME_CONFLICT = _entry(
+    "skill-name-conflict",
+    "apm install {package} --skill {path}",
+    "install that one skill",
+)
+SKILL_FRONTMATTER_MISSING = _entry(
+    "skill-frontmatter-missing",
+    "apm install {package}",
+    "install the fixed skills",
+    before="add name and description frontmatter to each skipped SKILL.md",
+)
+APM_MANIFEST_MISSING = _entry(
+    "apm-manifest-missing",
+    "apm install {package}/<path-to-skill-folder>",
+    "install a skill from another folder",
+)
+SKILL_DISCOVERY_LIMIT = _entry(
+    "skill-discovery-limit",
+    "apm install <package>/<path>",
+    "install only the skills in that folder",
+)
+SKILL_PATHS_REFRESH = _entry(
+    "skill-paths-refresh",
+    "apm install --refresh",
+    "record the skill folders each package has now",
 )
 SKILL_CONFLICT_UNMANAGED = _entry(
     "skill-conflict-unmanaged",
@@ -1125,6 +1159,18 @@ IMMUTABLE_REQUIREMENTS_CONFLICT_FROZEN = _entry(
     "regenerate apm.lock.yaml (--frozen never rewrites it)",
     before="align the requested refs in the root or parent manifests to the same commit",
 )
+VERSION_RANGES_CONFLICT = _entry(
+    "version-ranges-conflict",
+    "apm install",
+    "regenerate apm.lock.yaml",
+    before="change the version ranges in the root or parent manifests so one release satisfies all of them",
+)
+VERSION_RANGES_CONFLICT_FROZEN = _entry(
+    "version-ranges-conflict-frozen",
+    "apm install",
+    "regenerate apm.lock.yaml (--frozen never rewrites it)",
+    before="change the version ranges in the root or parent manifests so one release satisfies all of them",
+)
 FROZEN_LOCKFILE_STALE = _entry(
     "frozen-lockfile-stale",
     "apm install --no-frozen",
@@ -1402,6 +1448,12 @@ FROZEN_TARGET_DROPPED = _entry(
     "frozen-target-dropped",
     "apm install --no-frozen",
     f"retire the dropped target and update apm.lock.yaml ({_KEEP_SCOPE})",
+    then="commit apm.lock.yaml",
+)
+FROZEN_VCS_METADATA_DEPLOYED = _entry(
+    "frozen-vcs-metadata-deployed",
+    "apm install --no-frozen",
+    "remove the deployed .git metadata and update apm.lock.yaml",
     then="commit apm.lock.yaml",
 )
 FROZEN_LOCKFILE_WITHHELD = _entry(

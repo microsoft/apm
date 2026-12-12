@@ -56,11 +56,13 @@ _OPS = [
     "approve-deny",
     "audit",
     "marketplace",
+    "list",
 ]
 # The steward-approved APPLY table (#4093). Changing it is an approved rule change.
 _APPROVED_APPLY = {
     "I1": ["install", "update", "uninstall", "prune", "lock", "bundle-install", "mcp-install"],
     "I2": [op for op in _OPS if op != "audit"],
+    # list (read-only): I2, I5-I9; I1, I3 and I4 are n/a (promise_obligations.json).
     "I3": ["install", "update", "bundle-install", "mcp-install", "audit"],
     "I4": [
         "install",
@@ -109,7 +111,7 @@ def test_universe_is_the_approved_apply_table_plus_the_gate_cells() -> None:
         law: sorted(ops) for law, ops in _APPROVED_APPLY.items()
     }
     pairs = [key for key in catalog.obligations if key.startswith(PROMISE_PREFIX)]
-    assert len(pairs) == 91
+    assert len(pairs) == 97
     assert len(catalog.obligations) - len(pairs) == _APPROVED_GATE_CELLS
     required, baseline = set(catalog.required), set(catalog.baseline)
     assert not required & baseline, sorted(required & baseline)

@@ -287,7 +287,12 @@ Refresh the local cache for one marketplace, or all when `NAME` is
 omitted. Each catalog is revalidated (a conditional request where the host
 supports it). If a catalog cannot be fetched or is invalid, its last valid
 cached copy is kept and the command exits non-zero, naming every catalog that
-failed; catalogs that did refresh stay refreshed.
+failed; catalogs that did refresh stay refreshed. A malformed plugin entry
+makes its catalog invalid. An entry whose source type APM cannot install (for
+example Claude Code's `command` source) does not: the refresh succeeds and
+prints one `[!]` line naming the skipped plugin and its source type. Other
+explicit refreshes (`apm install --refresh`, `apm update`, `apm lock --update`)
+report it the same way, once per command.
 
 ```bash
 apm marketplace update                 # refresh every registered marketplace

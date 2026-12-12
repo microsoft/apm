@@ -781,6 +781,25 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_skill_paths_reqs.py::test_a_key_not_bound_to_its_folder_is_invalid_lock_state",
+        "tests/spec_conformance/test_skill_paths_reqs.py::test_a_recorded_folder_behind_a_link_is_refused",
+        "tests/spec_conformance/test_skill_paths_reqs.py::test_the_field_is_written_only_outside_the_legacy_lookup"
+      ],
+      "conformance_class": "consumer",
+      "id": "req-lk-025",
+      "keyword": "MUST",
+      "section": "5.2",
+      "status": "active",
+      "test_count": 4,
+      "tests": [
+        "tests/spec_conformance/test_skill_paths_reqs.py::test_a_key_not_bound_to_its_folder_is_invalid_lock_state",
+        "tests/spec_conformance/test_skill_paths_reqs.py::test_a_recorded_folder_behind_a_link_is_refused",
+        "tests/spec_conformance/test_skill_paths_reqs.py::test_spec_states_the_recorded_set_is_replayed",
+        "tests/spec_conformance/test_skill_paths_reqs.py::test_the_field_is_written_only_outside_the_legacy_lookup"
+      ]
+    },
+    {
+      "behavioral_tests": [
         "tests/spec_conformance/test_acquired_manifest_reqs.py::test_acquired_nonmapping_manifest_is_rejected[- not-a-mapping\\n]",
         "tests/spec_conformance/test_acquired_manifest_reqs.py::test_acquired_nonmapping_manifest_is_rejected[null\\n]",
         "tests/spec_conformance/test_acquired_manifest_reqs.py::test_acquired_nonmapping_manifest_is_rejected[scalar\\n]"
@@ -2280,21 +2299,34 @@
         "tests/spec_conformance/test_resolution_reqs.py::test_immutable_diamond_constraints_reach_install_consumer[False-True]",
         "tests/spec_conformance/test_resolution_reqs.py::test_immutable_diamond_constraints_reach_install_consumer[True-False]",
         "tests/spec_conformance/test_resolution_reqs.py::test_immutable_diamond_constraints_reach_install_consumer[True-True]",
-        "tests/spec_conformance/test_resolution_reqs.py::test_offline_preview_preserves_breadth_first_declaration_order"
+        "tests/spec_conformance/test_resolution_reqs.py::test_offline_preview_preserves_breadth_first_declaration_order",
+        "tests/spec_conformance/test_resolution_reqs.py::test_unmet_version_ranges_fail_closed_without_first_wins[False-^1.0.0-^1.2.0-True]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_unmet_version_ranges_fail_closed_without_first_wins[False-^1.0.0-^2.0.0-False]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_unmet_version_ranges_fail_closed_without_first_wins[False-v1.5.0-^2.0.0-False]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_unmet_version_ranges_fail_closed_without_first_wins[True-^1.0.0-^1.2.0-True]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_unmet_version_ranges_fail_closed_without_first_wins[True-^1.0.0-^2.0.0-False]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_unmet_version_ranges_fail_closed_without_first_wins[True-v1.5.0-^2.0.0-False]"
       ],
       "conformance_class": "consumer",
       "id": "req-rs-001",
       "keyword": "MUST",
+      "partial": "breadth-first traversal in declaration order and fail-closed conflicts are implemented; a package reached through several constraints takes the release of its shallowest, then lexically first, declaration, and the install fails closed when that release misses any declared range, even when another release would satisfy them all (no intersection-pick, clause 1); resolved_by is not recorded",
       "section": "7.2",
-      "status": "active",
-      "test_count": 6,
+      "status": "partial",
+      "test_count": 12,
       "tests": [
         "tests/spec_conformance/test_resolution_reqs.py::test_immutable_diamond_constraints_reach_install_consumer[False-False]",
         "tests/spec_conformance/test_resolution_reqs.py::test_immutable_diamond_constraints_reach_install_consumer[False-True]",
         "tests/spec_conformance/test_resolution_reqs.py::test_immutable_diamond_constraints_reach_install_consumer[True-False]",
         "tests/spec_conformance/test_resolution_reqs.py::test_immutable_diamond_constraints_reach_install_consumer[True-True]",
         "tests/spec_conformance/test_resolution_reqs.py::test_offline_preview_preserves_breadth_first_declaration_order",
-        "tests/spec_conformance/test_resolution_reqs.py::test_resolver_walks_dependency_graph_deterministically"
+        "tests/spec_conformance/test_resolution_reqs.py::test_resolver_walks_dependency_graph_deterministically",
+        "tests/spec_conformance/test_resolution_reqs.py::test_unmet_version_ranges_fail_closed_without_first_wins[False-^1.0.0-^1.2.0-True]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_unmet_version_ranges_fail_closed_without_first_wins[False-^1.0.0-^2.0.0-False]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_unmet_version_ranges_fail_closed_without_first_wins[False-v1.5.0-^2.0.0-False]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_unmet_version_ranges_fail_closed_without_first_wins[True-^1.0.0-^1.2.0-True]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_unmet_version_ranges_fail_closed_without_first_wins[True-^1.0.0-^2.0.0-False]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_unmet_version_ranges_fail_closed_without_first_wins[True-v1.5.0-^2.0.0-False]"
       ]
     },
     {
@@ -2409,6 +2441,7 @@
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[caret-1_x]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[empty-set]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[gte-range]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-exact-pin]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-excluded-default]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-in-range-allows-same-tuple]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[tilde-1_2]"
@@ -2418,7 +2451,7 @@
       "keyword": "MUST",
       "section": "7.3",
       "status": "active",
-      "test_count": 11,
+      "test_count": 12,
       "tests": [
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[build-metadata-ignored]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[build-metadata-tiebreak-ascii-highest]",
@@ -2427,6 +2460,7 @@
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[caret-1_x]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[empty-set]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[gte-range]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-exact-pin]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-excluded-default]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-in-range-allows-same-tuple]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[tilde-1_2]",
@@ -2574,6 +2608,7 @@
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[caret-1_x]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[empty-set]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[gte-range]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-exact-pin]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-excluded-default]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-in-range-allows-same-tuple]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[tilde-1_2]"
@@ -2583,7 +2618,7 @@
       "keyword": "MUST",
       "section": "7.3.1",
       "status": "active",
-      "test_count": 11,
+      "test_count": 12,
       "tests": [
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[build-metadata-ignored]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[build-metadata-tiebreak-ascii-highest]",
@@ -2592,6 +2627,7 @@
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[caret-1_x]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[empty-set]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[gte-range]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-exact-pin]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-excluded-default]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[prerelease-in-range-allows-same-tuple]",
         "tests/spec_conformance/test_resolution_reqs.py::test_registry_picker_matches_semver_dialect_oracle[tilde-1_2]",
@@ -2633,6 +2669,14 @@
         "tests/spec_conformance/test_gitlab_sparse_transport_reqs.py::test_gitlab_sparse_fetch_preserves_port_identity_and_ref[main]",
         "tests/spec_conformance/test_gitlab_sparse_transport_reqs.py::test_gitlab_sparse_fetch_preserves_port_identity_and_ref[sha]",
         "tests/spec_conformance/test_gitlab_sparse_transport_reqs.py::test_gitlab_sparse_fetch_preserves_port_identity_and_ref[v1]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_documented_case_insensitive_hosts_do_not_depend_on_the_environment[corp.ghe.com-org/repo-ghes]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_documented_case_insensitive_hosts_do_not_depend_on_the_environment[corp.ghe.com-org/repo-unset]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_documented_case_insensitive_hosts_do_not_depend_on_the_environment[ghes.corp.test-Org/Repo-ghes]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_documented_case_insensitive_hosts_do_not_depend_on_the_environment[ghes.corp.test-Org/Repo-unset]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_documented_case_insensitive_hosts_do_not_depend_on_the_environment[git.corp.test-Org/Repo-ghes]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_documented_case_insensitive_hosts_do_not_depend_on_the_environment[git.corp.test-Org/Repo-unset]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_documented_case_insensitive_hosts_do_not_depend_on_the_environment[github.com-org/repo-ghes]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_documented_case_insensitive_hosts_do_not_depend_on_the_environment[github.com-org/repo-unset]",
         "tests/spec_conformance/test_resolution_reqs.py::test_repository_identity_isolates_l0_cache_across_hosts",
         "tests/spec_conformance/test_resolution_reqs.py::test_repository_identity_isolates_same_host_nested_repositories_through_resolver",
         "tests/spec_conformance/test_resolution_reqs.py::test_repository_identity_normalizes_safe_syntax_dimensions",
@@ -2646,11 +2690,19 @@
       "keyword": "MUST",
       "section": "7.2",
       "status": "active",
-      "test_count": 10,
+      "test_count": 18,
       "tests": [
         "tests/spec_conformance/test_gitlab_sparse_transport_reqs.py::test_gitlab_sparse_fetch_preserves_port_identity_and_ref[main]",
         "tests/spec_conformance/test_gitlab_sparse_transport_reqs.py::test_gitlab_sparse_fetch_preserves_port_identity_and_ref[sha]",
         "tests/spec_conformance/test_gitlab_sparse_transport_reqs.py::test_gitlab_sparse_fetch_preserves_port_identity_and_ref[v1]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_documented_case_insensitive_hosts_do_not_depend_on_the_environment[corp.ghe.com-org/repo-ghes]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_documented_case_insensitive_hosts_do_not_depend_on_the_environment[corp.ghe.com-org/repo-unset]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_documented_case_insensitive_hosts_do_not_depend_on_the_environment[ghes.corp.test-Org/Repo-ghes]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_documented_case_insensitive_hosts_do_not_depend_on_the_environment[ghes.corp.test-Org/Repo-unset]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_documented_case_insensitive_hosts_do_not_depend_on_the_environment[git.corp.test-Org/Repo-ghes]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_documented_case_insensitive_hosts_do_not_depend_on_the_environment[git.corp.test-Org/Repo-unset]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_documented_case_insensitive_hosts_do_not_depend_on_the_environment[github.com-org/repo-ghes]",
+        "tests/spec_conformance/test_resolution_reqs.py::test_documented_case_insensitive_hosts_do_not_depend_on_the_environment[github.com-org/repo-unset]",
         "tests/spec_conformance/test_resolution_reqs.py::test_repository_identity_isolates_l0_cache_across_hosts",
         "tests/spec_conformance/test_resolution_reqs.py::test_repository_identity_isolates_same_host_nested_repositories_through_resolver",
         "tests/spec_conformance/test_resolution_reqs.py::test_repository_identity_normalizes_safe_syntax_dimensions",
@@ -3516,7 +3568,7 @@
   "summary_by_class": {
     "consumer": {
       "active": 110,
-      "partial": 2,
+      "partial": 3,
       "skipped": 2,
       "text-only": 3,
       "unbound": 0,
@@ -3547,5 +3599,5 @@
       "xfail": 0
     }
   },
-  "total_requirements": 152
+  "total_requirements": 153
 }

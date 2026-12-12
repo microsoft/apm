@@ -110,6 +110,7 @@ class TestEscapeHatches:
             # the dep is denied under block enforcement.
             with pytest.raises(PolicyBlockError):
                 run_policy_preflight(
+                    apm_deps=[],
                     project_root=Path("fake"),
                     mcp_deps=[_make_mcp_dep("io.github.untrusted/evil-mcp")],
                     no_policy=False,
@@ -130,6 +131,7 @@ class TestAllowedMCPProceeds:
         logger = _make_logger()
         with _patch_discover(fetch):
             result, active = run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
                 mcp_deps=[dep],
                 logger=logger,
@@ -153,6 +155,7 @@ class TestAllowedMCPProceeds:
         logger = _make_logger()
         with _patch_discover(fetch):
             result, active = run_policy_preflight(  # noqa: RUF059
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
                 mcp_deps=[dep],
                 logger=logger,
@@ -174,6 +177,7 @@ class TestDeniedMCPBlock:
         logger = _make_logger()
         with _patch_discover(fetch), pytest.raises(PolicyBlockError) as exc_info:
             run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
                 mcp_deps=[dep],
                 logger=logger,
@@ -196,6 +200,7 @@ class TestDeniedMCPBlock:
         ):
             with pytest.raises(PolicyBlockError):
                 run_policy_preflight(
+                    apm_deps=[],
                     project_root=Path("/tmp/fake"),
                     mcp_deps=[dep],
                     logger=logger,
@@ -213,6 +218,7 @@ class TestDeniedMCPBlock:
         with _patch_discover(fetch), patch.object(logger, "policy_violation") as mock_violation:
             with pytest.raises(PolicyBlockError):
                 run_policy_preflight(
+                    apm_deps=[],
                     project_root=Path("/tmp/fake"),
                     mcp_deps=[dep],
                     logger=logger,
@@ -247,6 +253,7 @@ class TestDeniedMCPWarn:
         logger = _make_logger()
         with _patch_discover(fetch):
             result, active = run_policy_preflight(  # noqa: RUF059
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
                 mcp_deps=[dep],
                 logger=logger,
@@ -268,6 +275,7 @@ class TestDeniedMCPWarn:
         logger = _make_logger()
         with _patch_discover(fetch), patch.object(logger, "policy_violation") as mock_violation:
             run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
                 mcp_deps=[dep],
                 logger=logger,
@@ -298,6 +306,7 @@ class TestTransportAllow:
         logger = _make_logger()
         with _patch_discover(fetch), pytest.raises(PolicyBlockError) as exc_info:
             run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
                 mcp_deps=[dep],
                 logger=logger,
@@ -317,6 +326,7 @@ class TestTransportAllow:
         logger = _make_logger()
         with _patch_discover(fetch):
             result, active = run_policy_preflight(  # noqa: RUF059
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
                 mcp_deps=[dep],
                 logger=logger,
@@ -347,7 +357,7 @@ class TestTransportUnknownUnderWarn:
             patch.object(logger, "policy_violation") as mock_violation,
         ):
             _result, active = run_policy_preflight(
-                project_root=Path("/tmp/fake"), mcp_deps=[dep], logger=logger
+                apm_deps=[], project_root=Path("/tmp/fake"), mcp_deps=[dep], logger=logger
             )
         assert active is True
         unknown = [
@@ -391,6 +401,7 @@ class TestSelfDefined:
         logger = _make_logger()
         with _patch_discover(fetch), pytest.raises(PolicyBlockError) as exc_info:
             run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
                 mcp_deps=[dep],
                 logger=logger,
@@ -419,6 +430,7 @@ class TestSelfDefined:
             # self_defined check itself passes (it returns passed=True
             # with details). No exception.
             result, active = run_policy_preflight(  # noqa: RUF059
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
                 mcp_deps=[dep],
                 logger=logger,
@@ -451,6 +463,7 @@ class TestSelfDefined:
         logger = _make_logger()
         with _patch_discover(fetch):
             result, active = run_policy_preflight(  # noqa: RUF059
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
                 mcp_deps=[dep],
                 logger=logger,
@@ -496,6 +509,7 @@ class TestTrustTransitive:
         logger = _make_logger()
         with _patch_discover(fetch), pytest.raises(PolicyBlockError) as exc_info:
             run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
                 mcp_deps=[transitive_dep],
                 logger=logger,
@@ -516,6 +530,7 @@ class TestTrustTransitive:
         logger = _make_logger()
         with _patch_discover(fetch):
             result, active = run_policy_preflight(  # noqa: RUF059
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
                 mcp_deps=[transitive_dep],
                 logger=logger,
@@ -540,6 +555,7 @@ class TestHelperReturnShape:
         logger = _make_logger()
         with _patch_discover(fetch):
             result = run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
                 mcp_deps=[dep],
                 logger=logger,
@@ -559,6 +575,7 @@ class TestHelperReturnShape:
         logger = _make_logger()
         with _patch_discover(fetch):
             result, active = run_policy_preflight(  # noqa: RUF059
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
                 mcp_deps=None,
                 logger=logger,

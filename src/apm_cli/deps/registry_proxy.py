@@ -70,8 +70,13 @@ class RegistryClient(Protocol):
         file_path: str,
         ref: str = "main",
         resilient_get: Callable | None = None,
+        *,
+        fold_case: bool = False,
     ) -> bytes | None:
         """Fetch a single file from the registry.
+
+        ``fold_case`` lets the registry also try the lowercase owner/repo path
+        after the literal one misses (``ArtifactoryRouter.proxy_path_folds_case``).
 
         Returns raw file bytes on success, or ``None`` when the file
         cannot be fetched (caller should fall back to full-archive

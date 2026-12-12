@@ -10,8 +10,9 @@ when the oracle saw the datum.
 
 JSON views read ``apm list -f json`` stdout: exactly one document, validated
 against ``list_contract/list.schema.json`` before any field is read. Text views
-read the text table by column spans taken from its header line, the summary
-line by clause, and the footer by full line. Streams are never combined, CRLF
+read each folder table by the column spans of its header line (the STATUS word
+from the fixed vocabulary, PACKAGE@PIN as the rest of the row or the wrapped
+next line), the copy summary by clause, and the footer by full line. Streams are never combined, CRLF
 is normalized, and an unparseable output raises ``ListOutputError`` so the
 oracle fails with no receipt.
 """
@@ -27,21 +28,20 @@ from typing import Any
 
 SCHEMA_PATH = Path(__file__).parent / "list_contract" / "list.schema.json"
 
-# Text section titles, in the fixed render order, and the JSON kind each lists.
-SECTIONS: Mapping[str, str] = {
-    "Skills": "skill",
-    "Agents": "agent",
-    "Instructions": "instruction",
-    "Prompts": "prompt",
-    "Commands": "command",
-    "Hooks": "hook",
-    "MCP servers": "mcp",
-    "Plugins": "plugin",
-    "Canvases": "canvas",
-}
 APM_STATES = ("ok", "modified", "missing", "orphaned", "unverifiable")
-_DETAIL = " " * 6
-_COLUMNS = ("NAME", "SCOPE", "SOURCE", "HARNESSES", "ORDER", "STATE")
+# The STATUS words of a copy row, longest first so a prefix never wins.
+STATUSES = (
+    "edits not tracked",
+    "not checked",
+    "untracked",
+    "modified",
+    "orphaned",
+    "missing",
+    "locked",
+)
+COLUMNS = ("NAME", "KIND", "SCOPE", "STATUS", "PACKAGE@PIN")
+_SUB = " " * 4
+_SUMMARY_HEADS = ("[+] ", "[i] No copies from APM packages here.")
 
 
 class ListOutputError(ValueError):
@@ -293,174 +293,159 @@ def _lines(result: Any, stream: str = "stdout") -> list[str]:
     return [line.rstrip() for line in _stream(result, stream).split("\n")]
 
 
-def _header_index(lines: list[str]) -> int:
-    for index, line in enumerate(lines):
-        tokens = line.split()
-        if line.startswith("  ") and tokens[:2] == ["NAME", "SCOPE"]:
-            return index
-    raise ListOutputError("no table header line (NAME SCOPE ...)")
-
-
-def _spans(header: str) -> list[tuple[str, int]]:
-    spans: list[tuple[str, int]] = []
-    for token in header.split():
-        if token not in _COLUMNS:
-            raise ListOutputError(f"unknown column {token!r} in header {header!r}")
-        start = header.index(token, spans[-1][1] + 1 if spans else 0)
-        spans.append((token, start))
-    return spans
-
-
-def _section(line: str) -> str | None:
-    title, sep, rest = line.partition(" (")
-    count, sep2, _ = rest.partition(")")
-    if line.startswith(" ") or not sep or not sep2 or not count.isdigit():
+def _folder(line: str) -> tuple[str, int] | None:
+    """``<folder> (<n> copy|copies)`` -> ``(folder, n)``; anything else -> None."""
+    if not line or line.startswith((" ", "[")):
         return None
-    if title not in SECTIONS:
-        raise ListOutputError(f"unknown section {title!r}")
-    return title
+    head, sep, rest = line.rpartition(" (")
+    count, _, noun = rest.partition(" ")
+    if not sep or not count.isdigit() or noun not in ("copy)", "copies)"):
+        return None
+    return head, int(count)
+
+
+def _spans(line: str) -> list[int]:
+    tokens = line.split()
+    if tokens != list(COLUMNS):
+        raise ListOutputError(f"bad table header {line!r}")
+    starts, at = [], 0
+    for token in tokens:
+        at = line.index(token, at)
+        starts.append(at)
+        at += len(token)
+    return starts
+
+
+def _status_and_package(rest: str, line: str) -> tuple[str, str]:
+    rest = rest.strip()
+    for status in STATUSES:
+        if rest == status or rest.startswith(status + " "):
+            return status, rest[len(status) :].strip()
+    raise ListOutputError(f"unknown STATUS in row {line!r}")
+
+
+def _tables(result: Any) -> list[tuple[tuple[str, ...], tuple[str, ...]]]:
+    """Every copy row as ``((folder, name, kind, scope, status, package), sub-lines)``."""
+    lines = _lines(result)
+    out: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+    _summary_index(lines)  # an output with no copy summary is not a list view
+    index = 0
+    while index < len(lines):
+        found = _folder(lines[index])
+        if found is None:
+            index += 1
+            continue
+        folder, count = found
+        starts = _spans(lines[index + 1]) if index + 1 < len(lines) else []
+        if not starts:
+            raise ListOutputError(f"folder {folder!r} has no table header")
+        index += 2
+        seen = 0
+        while index < len(lines) and lines[index].startswith("  "):
+            line = lines[index]
+            if line.startswith(_SUB):
+                if not out or seen == 0:
+                    raise ListOutputError(f"sub-line with no row above: {line!r}")
+                out[-1][1].append(line.strip())
+                index += 1
+                continue
+            name, kind, scope = (line[starts[i] : starts[i + 1]].strip() for i in range(3))
+            status, package = _status_and_package(line[starts[3] :], line)
+            if not package:
+                index += 1
+                package = lines[index].strip() if index < len(lines) else ""
+                if not package:
+                    raise ListOutputError(f"row with no PACKAGE@PIN: {line!r}")
+            out.append(((folder, name, kind, scope, status, package), []))
+            seen += 1
+            index += 1
+        if seen != count:
+            raise ListOutputError(f"folder {folder} says {count} copies, has {seen}")
+    return [(row, tuple(sub)) for row, sub in out]
 
 
 def header(result: Any) -> tuple[str, ...]:
-    lines = _lines(result)
-    return tuple(name for name, _ in _spans(lines[_header_index(lines)]))
+    for line in _lines(result):
+        if line.startswith("  ") and line.split() == list(COLUMNS):
+            return tuple(COLUMNS)
+    raise ListOutputError("no table header line (NAME KIND SCOPE STATUS PACKAGE@PIN)")
 
 
 def rows(result: Any) -> list[tuple[str, ...]]:
-    """Table rows as ``(section, <cell per header column>)``, in printed order.
+    """Copy rows as ``(folder, NAME, KIND, SCOPE, STATUS, PACKAGE@PIN)``, in printed order.
 
-    Cells are cut at the column starts of the header line, so a SOURCE value with
-    spaces stays one cell. A row before any section, or a section count that
-    differs from its rows, raises.
+    A folder whose count differs from its rows, an unknown STATUS word or a row
+    with no package raises. Sub-lines (``runs:``, ``files:``) are not rows.
     """
-    lines = _lines(result)
-    start = _header_index(lines)
-    spans = _spans(lines[start])
-    out: list[tuple[str, ...]] = []
-    counts: dict[str, int] = {}
-    section: str | None = None
-    for line in lines[start + 1 :]:
-        if not line:
-            break
-        title = _section(line)
-        if title is not None:
-            section = title
-            counts[title] = int(line.partition(" (")[2].partition(")")[0])
-            continue
-        if section is None or not line.startswith("  "):
-            raise ListOutputError(f"row outside a section: {line!r}")
-        if line.startswith(_DETAIL):
-            raise ListOutputError(f"-v detail line in a default view: {line!r}; use details()")
-        cells = []
-        for index, (_, begin) in enumerate(spans):
-            end = spans[index + 1][1] if index + 1 < len(spans) else len(line)
-            cells.append(line[begin:end].strip())
-        out.append((section, *cells))
-    for title, count in counts.items():
-        seen = sum(1 for row in out if row[0] == title)
-        if seen != count:
-            raise ListOutputError(f"section {title} says {count} rows, has {seen}")
-    return out
+    return [row for row, _ in _tables(result)]
 
 
 def details(result: Any) -> list[tuple[tuple[str, ...], tuple[str, ...]]]:
-    """``-v`` output: each table row with the detail lines printed under it, exact.
-
-    Detail lines are indented 6 spaces and belong to the row above them; the
-    rows themselves are cut exactly as ``rows`` cuts them.
-    """
-    lines = _lines(result)
-    start = _header_index(lines)
-    plain: list[str] = []
-    attached: list[list[str]] = []
-    for line in lines[start + 1 :]:
-        if not line:
-            break
-        if line.startswith(_DETAIL):
-            if not attached or attached[-1] is None:
-                raise ListOutputError(f"detail line with no row above: {line!r}")
-            attached[-1].append(line.strip())
-            continue
-        plain.append(line)
-        attached.append([] if _section(line) is None else None)
-    table = rows("\n".join([*lines[: start + 1], *plain, ""]))
-    details_per_row = [tuple(found) for found in attached if found is not None]
-    return list(zip(table, details_per_row, strict=True))
+    """Each copy row with the sub-lines printed under it (``runs:``, ``-v`` ``files:``)."""
+    return _tables(result)
 
 
 def _summary_index(lines: list[str]) -> int:
     for index, line in enumerate(lines):
-        words = line.split()
-        if len(words) >= 5 and words[0].isdigit() and words[1] in ("item", "items"):
+        if line.startswith(_SUMMARY_HEADS[0]) and "from APM packages checked:" in line:
             return index
-    raise ListOutputError("no summary line (<N> items in <M> locations: ...)")
+        if line == _SUMMARY_HEADS[1]:
+            return index
+    raise ListOutputError("no copy summary line ([+] ... checked / [i] No copies ...)")
 
 
-def _clauses(text: str) -> list[str]:
-    out, depth, current = [], 0, ""
-    for char in text:
-        depth += char == "("
-        depth -= char == ")"
-        if char == "," and depth == 0:
-            out.append(current.strip())
-            current = ""
-        else:
-            current += char
-    if current.strip():
-        out.append(current.strip())
-    return out
-
-
-def _apm_states(total: int, detail: str) -> dict[str, int]:
-    states = dict.fromkeys(APM_STATES, 0)
-    if detail == f"all {APM_STATES[0]}":
-        states[APM_STATES[0]] = total
-        return states
-    for part in _clauses(detail):
-        count, _, state = part.partition(" ")
-        if not count.isdigit() or state not in states:
-            raise ListOutputError(f"bad state clause {part!r}")
-        states[state] = int(count)
-    if sum(states.values()) != total:
-        raise ListOutputError(f"state clauses sum to {sum(states.values())}, not {total}")
-    return states
+def _count(text: str, word: str) -> int:
+    count, _, rest = text.strip().partition(" ")
+    if not count.isdigit() or not rest.startswith(word):
+        raise ListOutputError(f"bad summary clause {text!r}")
+    return int(count)
 
 
 def summary(result: Any) -> dict[str, Any]:
-    """The text summary line as the JSON ``summary`` shape (zero clauses restored)."""
+    """The copy summary block as the JSON ``summary.copies`` shape."""
     lines = _lines(result)
-    line = lines[_summary_index(lines)]
-    head, sep, tail = line.partition(": ")
-    words = head.split()
-    if len(words) != 5 or words[2] != "in" or not words[3].isdigit():
-        raise ListOutputError(f"bad summary head {head!r}")
-    # Zero clauses are dropped, so an empty inventory has no clause at all.
-    if not sep and words[0] != "0":
-        raise ListOutputError(f"summary of {words[0]} items has no clause: {line!r}")
-    out: dict[str, Any] = {
-        "items": int(words[0]),
-        "locations": int(words[3]),
-        "apm": dict.fromkeys(APM_STATES, 0),
-        "not_apm": 0,
-        "not_checked": 0,
-    }
-    for clause in _clauses(tail):
-        count, _, rest = clause.partition(" ")
-        if not count.isdigit():
-            raise ListOutputError(f"bad summary clause {clause!r}")
-        if rest.startswith("managed by APM (") and rest.endswith(")"):
-            out["apm"] = _apm_states(int(count), rest[len("managed by APM (") : -1])
-        elif rest == "not installed by APM":
-            out["not_apm"] = int(count)
-        elif rest == "not checked":
-            out["not_checked"] = int(count)
+    start = _summary_index(lines)
+    out = dict.fromkeys(
+        ("locked", "modified", "missing", "orphaned", "edits_not_tracked", "untracked"), 0
+    )
+    out["not_checked"] = 0
+    first = lines[start]
+    if first.startswith("[+] "):
+        _, _, clauses = first.rstrip(".").partition(": ")
+        for clause in clauses.split(", "):
+            count, _, word = clause.partition(" ")
+            if not count.isdigit() or word not in ("locked", "modified", "missing", "orphaned"):
+                raise ListOutputError(f"bad summary clause {clause!r}")
+            out[word] = int(count)
+    index = start + 1
+    while index < len(lines) and lines[index].startswith(_SUB):
+        line = lines[index].strip()
+        if line.endswith("untracked (no APM package)."):
+            out["untracked"] = _count(line, "untracked")
+        elif line.endswith("not checked."):
+            out["not_checked"] = _count(line, "not checked")
+        elif line.startswith("Edits not tracked ("):
+            text = line
+            while index + 1 < len(lines) and lines[index + 1].startswith(_SUB):
+                index += 1
+                text += " " + lines[index].strip()
+            names = text.partition("): ")[2]
+            out["edits_not_tracked"] = sum(
+                int(part.rpartition(" (")[2].partition(" ")[0]) if part.endswith(" copies)") else 1
+                for part in names.split(", ")
+            )
         else:
-            raise ListOutputError(f"unknown summary clause {clause!r}")
+            raise ListOutputError(f"unknown summary line {lines[index]!r}")
+        index += 1
+    table = rows(result)
+    out["total"] = len(table)
+    out["project_scope"] = sum(1 for row in table if row[3] == "project")
+    out["user_scope"] = sum(1 for row in table if row[3] == "user")
     return out
 
 
 def footer(result: Any) -> list[str]:
-    """Every stdout line after the summary line, exact (trailing spaces dropped)."""
+    """Every stdout line after the copy summary line, exact (trailing spaces dropped)."""
     lines = _lines(result)
     tail = lines[_summary_index(lines) + 1 :]
     while tail and not tail[-1]:
@@ -476,9 +461,19 @@ def stderr_lines(result: Any) -> list[str]:
 
 
 def notices(result: Any) -> list[str]:
-    """The ``[!]`` lines printed before the summary line, exact (unreadable sources)."""
+    """The ``[!]`` notices before the copy summary, each joined across its wrapped lines."""
     lines = _lines(result)
-    return [line for line in lines[: _summary_index(lines)] if line.startswith("[!] ")]
+    out: list[str] = []
+    joining = False
+    for line in lines[: _summary_index(lines)]:
+        if line.startswith("[!] "):
+            out.append(line)
+            joining = True
+        elif joining and line.startswith(_SUB):
+            out[-1] += " " + line.strip()
+        else:
+            joining = False
+    return out
 
 
 # Named text views (``Evidence(rows_equal={"<view>": ...})``).

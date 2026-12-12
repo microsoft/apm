@@ -65,6 +65,15 @@ steps:
     exit: 0
     files: []
     key_lines: ["No dependencies declared -- lockfile not required"]
+  - n: 6
+    run: [apm list, apm list -t claude]
+    exit: 0
+    files: []
+    note: after uninstall and prune no APM copy is left; the removed rows are gone
+    key_lines:
+      - "[i] No copies from APM packages here."
+      - "    0 untracked (no APM package)."
+    forbidden_lines: ["  review ", "  triage ", "  live ", "[x]"]
 known_cells:
 harness_variants:
   targets: [pi]

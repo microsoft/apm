@@ -244,6 +244,18 @@ def test_github_host_env_reads_cannot_bypass_the_owner(
             '        not match.group(2).startswith("http")\n',
             id="records-link-rule-without-owner",
         ),
+        pytest.param(
+            "src/apm_cli/install/drift.py",
+            "effective_dependency_selection(package_info.dependency_ref)\n",
+            "effective_dependency_selection(package_info.dependency_ref, ctx)\n",
+            id="replay-selection-takes-the-cli-overlay",
+        ),
+        pytest.param(
+            "src/apm_cli/install/drift.py",
+            "effective_dependency_selection(package_info.dependency_ref)\n",
+            "effective_dependency_selection(package_info)\n",
+            id="replay-selection-without-the-locked-ref",
+        ),
     ],
 )
 def test_audit_replay_scope_projection_cannot_bypass_owner(
@@ -290,6 +302,46 @@ def test_uninstall_lsp_target_selection_cannot_bypass_owner(
     )
     assert report.failures == ()
     assert any(item.rule_id == rule for item in report.violations)
+
+
+@pytest.mark.parametrize(
+    ("path", "original", "replacement"),
+    [
+        pytest.param(
+            "src/apm_cli/integration/base_integrator.py",
+            "        if has_all_dot_component(rel_path):\n",
+            '        if ".." in rel_path:\n',
+            id="deploy-path-raw-substring",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/cleanup.py",
+            "            if has_all_dot_component(stale_path, min_dots=2):\n",
+            '            if ".." in stale_path:\n',
+            id="cowork-raw-substring",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/cleanup.py",
+            "            if has_all_dot_component(stale_path, min_dots=2):\n",
+            "            if has_all_dot_component(stale_path):\n",
+            id="cowork-drops-min-dots",
+        ),
+    ],
+)
+def test_all_dot_component_gates_cannot_bypass_the_shared_predicate(
+    path: str, original: str, replacement: str
+) -> None:
+    """Deploy and Cowork cleanup gates refuse all-dot components through one predicate (#5889)."""
+    rule = "install-deployment-base-integrator"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
+    )
+    assert report.failures == ()
+    assert any(
+        item.rule_id == rule and "has_all_dot_component" in item.message
+        for item in report.violations
+    ), report.violations
 
 
 def test_install_target_selection_guard_catches_the_projection_site_alone(capsys) -> None:
@@ -450,6 +502,24 @@ def test_dependency_unique_key_cannot_drop_the_port(
     path: str, original: str, replacement: str
 ) -> None:
     """Both identity models key a non-default port through one builder (#3927)."""
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    rule = "contracts-tooling-dependency-identity"
+    report = run_selected_rules(
+        ROOT, (rule,), source_overrides={path: source.replace(original, replacement)}
+    )
+    assert report.failures == ()
+    assert any(item.rule_id == rule for item in report.violations)
+
+
+def test_identity_case_cannot_consult_github_host() -> None:
+    """#5965: package identity folds by a fixed host rule, never GITHUB_HOST."""
+    path = "src/apm_cli/models/dependency/identity.py"
+    original = "    if folds_repository_case(host or default_host()):\n"
+    replacement = (
+        "    from ...utils.github_host import is_github_hostname\n\n"
+        "    if is_github_hostname(host or default_host()):\n"
+    )
     source = (ROOT / path).read_text(encoding="utf-8")
     assert source.count(original) == 1
     rule = "contracts-tooling-dependency-identity"
@@ -2699,6 +2769,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="An emitted drift kind loses its remediation row.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-required-graph-routing",
+        rule_id="contracts-tooling-required-graph-routing",
+        path="src/apm_cli/policy/policy_checks.py",
+        old='evidence=LockEvidence(project_root / "apm_modules"),',
+        new="evidence=None,",
+        intent="Audit judges dependencies.require on direct dependencies, bypassing the graph owner.",
+    ),
+    MutationCase(
         guard_id="contracts-tooling-root-context-regular-read",
         rule_id="contracts-tooling-lockfile-regular-read",
         path="src/apm_cli/compilation/user_root_context.py",
@@ -2737,6 +2815,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="        new_ref = _recorded_ref(dep, old, new_ref)",
         new="        new_ref = new_ref or None",
         intent="Update plans compare the resolver's default-branch name with the recorded ref.",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-vcs-metadata-membership",
+        rule_id="contracts-tooling-vcs-metadata-membership",
+        path="src/apm_cli/install/phases/local_content.py",
+        old="        if is_vcs_metadata_name(entry.name):\n",
+        new='        if entry.name == ".git":\n',
+        intent="The local package copy excludes .git with its own literal, not the gate predicate.",
     ),
     MutationCase(
         guard_id="hooks-integrations-claude-mcp-paths",
@@ -3682,6 +3768,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Install stops pruning bytecode caches, so a refreshed skill keeps __pycache__.",
     ),
     MutationCase(
+        guard_id="install-deployment-skill-discovery",
+        rule_id="install-deployment-skill-discovery",
+        path="src/apm_cli/integration/skill_discovery.py",
+        old="                elif depth < FALLBACK_DEPTH:",
+        new="                if depth < FALLBACK_DEPTH:",
+        intent="The fallback walk descends below a skill root and finds nested skills.",
+    ),
+    MutationCase(
         guard_id="install-deployment-skill-layout",
         rule_id="install-deployment-skill-layout",
         path="src/apm_cli/commands/uninstall/engine.py",
@@ -4135,6 +4229,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="def project_agent_plugin_package(",
         new="def project_agent_plugin_package_X(",
         intent="Agent-plugin package projection loses its single projection owner.",
+    ),
+    MutationCase(
+        guard_id="marketplace-integrations-prerelease-eligibility",
+        rule_id="marketplace-integrations-prerelease-eligibility",
+        path="src/apm_cli/deps/git_semver_resolver.py",
+        old="            if not (self._include_prerelease or prerelease_allowed(version, constraint)):",
+        new="            if version.is_prerelease and not self._include_prerelease:",
+        intent="Git-tag selection re-derives pre-release eligibility outside the owner (#5982).",
     ),
     MutationCase(
         guard_id="marketplace-integrations-producer-admission",
@@ -6717,7 +6819,7 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         ),
         (
             "src/apm_cli/adapters/client/claude.py",
-            "fingerprint = mcp_native_hash(",
+            "fingerprint = self.managed_fingerprint(",
             "fingerprint = unverified_hash(",
         ),
         (
@@ -8911,3 +9013,47 @@ def test_helper_guard_ignores_calls_that_launch_nothing(new: str) -> None:
     ast.parse(mutated, filename=path)
     report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: mutated})
     _assert_no_diagnostics(report)
+
+
+_LENS_YAML = "src/apm_cli/lens/readers/sources.py"
+_LENS_YAML_OWNER = (
+    "    from apm_cli.utils.yaml_io import load_machine_yaml_str\n\n"
+    "    return load_machine_yaml_str(text)\n"
+)
+
+
+@pytest.mark.parametrize(
+    "new",
+    [
+        pytest.param(
+            "    import yaml\n\n    return yaml.safe_load(text)\n",
+            id="lens-yaml-module-call",
+        ),
+        pytest.param(
+            "    from yaml import safe_load\n\n    return safe_load(text)\n",
+            id="lens-yaml-imported-name",
+        ),
+        pytest.param(
+            "    import yaml as y\n\n    return y.safe_load(text)\n",
+            id="lens-yaml-aliased-module",
+        ),
+        pytest.param(
+            '    import importlib\n\n    return importlib.import_module("yaml").safe_load(text)\n',
+            id="lens-yaml-dynamic-import",
+        ),
+    ],
+)
+def test_lens_reads_yaml_only_through_the_shared_loader(new: str) -> None:
+    """Lens YAML goes through ``utils/yaml_io``; a parser built in lens/ is refused (#5994)."""
+    rule_id = "registry_delegation.lens_observation"
+    source = (ROOT / _LENS_YAML).read_text(encoding="utf-8")
+    assert source.count(_LENS_YAML_OWNER) == 1
+    mutated = source.replace(_LENS_YAML_OWNER, new)
+    ast.parse(mutated, filename=_LENS_YAML)
+
+    report = run_selected_rules(ROOT, (rule_id,), source_overrides={_LENS_YAML: mutated})
+
+    assert report.failures == ()
+    assert {(violation.rule_id, violation.path) for violation in report.violations} == {
+        (rule_id, _LENS_YAML)
+    }

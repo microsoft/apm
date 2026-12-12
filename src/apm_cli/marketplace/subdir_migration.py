@@ -8,7 +8,10 @@ such a dependency to the subdirectory the catalog names:
 - only a lock row with marketplace provenance (``discovered_via`` and
   ``marketplace_plugin_name``), so a user-written ``git:`` entry is never
   rewritten;
-- only a row and declaration that name the repository root;
+- only a row and declaration that name the repository root, or (under
+  ``apm update``) a subdirectory the catalog has moved to another one of the
+  same repository (#5880): the ``path:`` is retargeted, never the old folder
+  deployed at the new commit;
 - only when the catalog now resolves the plugin to a subdirectory of the SAME
   host and repository. Any other identity change is kept, with one ``[!]``
   line naming the explicit switch.
@@ -53,10 +56,19 @@ class SubdirMigration:
     plugin: str
     marketplace: str
     locked_commit: str | None
+    # The locked subdirectory a catalog move leaves (#5880); None for a root row.
+    from_subdir: str | None = None
+
+    @property
+    def repo_key(self) -> str:
+        """The repository key both the old and the new identity live under."""
+        if self.from_subdir is None:
+            return self.old_key
+        return self.old_key.removesuffix(f"/{self.from_subdir}")
 
     @property
     def new_key(self) -> str:
-        return f"{self.old_key}/{self.subdir}"
+        return f"{self.repo_key}/{self.subdir}"
 
     def summary(self) -> str:
         """The one user-facing line naming the migration (old -> new)."""
@@ -69,8 +81,9 @@ class SubdirMigration:
         """The one line naming a stale root this command keeps."""
         from ..core.remediation import MARKETPLACE_STALE_ROOT
 
+        stale = "repository root" if self.from_subdir is None else "subdirectory"
         return (
-            f"{self.old_key} is a stale repository root for {self.plugin}@{self.marketplace}: "
+            f"{self.old_key} is a stale {stale} for {self.plugin}@{self.marketplace}: "
             f"the catalog now names {self.new_key}. {MARKETPLACE_STALE_ROOT.sentence()}"
         )
 
@@ -197,9 +210,14 @@ def _judge(
         and _host(current.host) == _host(row.host)
         and getattr(current, "port", None) == getattr(row, "port", None)  # another server
     )
-    if same_repo and not current.virtual_path:
-        return None  # the catalog still names the root
-    if not same_repo or (current.reference and current.reference != declared.reference):
+    locked_subdir = (row.virtual_path or "").strip("/") or None
+    if same_repo and (current.virtual_path or "").strip("/") == (locked_subdir or ""):
+        return None  # the catalog still names the locked root or subdirectory
+    if (
+        not same_repo
+        or not current.virtual_path  # a subdirectory back to the root: not a migration
+        or (current.reference and current.reference != declared.reference)
+    ):
         return _kept_line(key, named, current)
     problem = _invalid_subdir(row, current.virtual_path)
     if problem is not None:
@@ -212,6 +230,7 @@ def _judge(
         plugin=plugin,
         marketplace=marketplace,
         locked_commit=row.resolved_commit,
+        from_subdir=locked_subdir,
     )
 
 
@@ -222,6 +241,7 @@ def plan_subdir_migrations(
     warn: Callable[[str], None] | None = None,
     catalog_reference: Callable[[str, str, Any], DependencyReference | None] = _catalog_reference,
     selected: Callable[[str], bool] | None = None,
+    subdirs: bool = True,
 ) -> tuple[SubdirMigration, ...]:
     """Return the migrations the catalog calls for, warning once per kept root.
 
@@ -230,20 +250,24 @@ def plan_subdir_migrations(
     resolves ``(plugin, marketplace)`` to the catalog's current reference.
     *selected* says which root keys this command updates (``None``: all); a
     refused catalog answer only fails the command for a selected row.
+    *subdirs* also judges rows locked at a subdirectory the catalog may have
+    moved (#5880); ``False`` keeps the plan to locked roots.
     """
     if lockfile is None:
         return ()
     roots = {
         dep.get_unique_key(): dep
         for dep in declared
-        if not dep.is_local and not dep.virtual_path and not getattr(dep, "is_marketplace", False)
+        if not dep.is_local
+        and not getattr(dep, "is_marketplace", False)
+        and (not dep.virtual_path or (subdirs and not dep.is_virtual_file()))
     }
     planned: list[SubdirMigration] = []
     for row in lockfile.dependencies.values():
         if not (row.marketplace_plugin_name and row.discovered_via):
             continue
         key = row.get_unique_key()
-        if row.virtual_path or row.is_local_source or key not in roots:
+        if row.is_local_source or key not in roots:
             continue
         chosen = selected is None or selected(key)
         verdict = _judge(row, roots[key], lockfile, catalog_reference, chosen)
@@ -376,12 +400,16 @@ def _rewrite_one(lines: list[str], migration: SubdirMigration) -> list[str]:
                 hits.append((index, "scalar", item))
             continue
         field = item if item is not None else stripped
-        if field.startswith("git:") and _matches(_entry_value(field[4:]), migration.old_key):
+        if field.startswith("git:") and _matches(_entry_value(field[4:]), migration.repo_key):
             sibling = _sibling_path(lines, index, body.index("git:"))
-            if sibling is None:
+            if migration.from_subdir is not None:
+                # #5880: only the entry whose path is the locked subdirectory moves.
+                if sibling is not None and sibling[1].strip("/") == migration.from_subdir:
+                    hits.append((sibling[0], "path", field))
+            elif sibling is None:
                 hits.append((index, "git", field))
             elif sibling[1] in _NULL_PATHS:
-                hits.append((sibling[0], "null-path", field))
+                hits.append((sibling[0], "path", field))
             # a non-null path names a subdirectory entry, not this root
     if len(hits) != 1:
         raise SubdirMigrationError(
@@ -392,7 +420,7 @@ def _rewrite_one(lines: list[str], migration: SubdirMigration) -> list[str]:
     line = lines[index]
     newline = line[len(line.rstrip("\r\n")) :]
     body = line[: len(line) - len(newline)]
-    if kind == "null-path":
+    if kind == "path":
         column = body.index("path:")
         comment = _COMMENT.search(body[column + 5 :])
         value = f"path: {_scalar(migration.subdir)}{comment.group(0) if comment else ''}"
@@ -601,5 +629,6 @@ def note_stale_roots(ctx: Any, *, frozen_disposition: Any) -> None:
         project_manifest_dependencies(ctx.apm_package),
         warn=logger.warning,
         selected=lambda _key: False,
+        subdirs=False,
     ):
         logger.warning(migration.notice())

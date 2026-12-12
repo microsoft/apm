@@ -1,0 +1,18 @@
+{
+  "issue": 5954,
+  "fixed_in": "Unreleased",
+  "summary": "apm outdated rebuilt each dependency from the lockfile alone, which pins identity but not transport, so a dependency declared with an SSH URL on a dedicated SSH host was queried over HTTPS against that host (a hang or an 'unknown' status); it now takes the declared transport from the same owner audit replay uses, for root and installed transitive declarations, and its per-run listing cache keys on that transport.",
+  "failure_modes": [
+    "auth",
+    "cache"
+  ],
+  "properties": [
+    "auth.credentials_isolated",
+    "source.ref_cache_coherent"
+  ],
+  "regression_tests": [
+    "tests/integration/test_outdated_ssh_transport.py::test_outdated_checks_ssh_declared_deps_on_a_dedicated_ssh_host_over_ssh",
+    "tests/unit/install/test_replay_transport.py::test_project_transports_follow_root_and_installed_package_declarations",
+    "tests/unit/deps/test_outdated_ref_cache.py::test_an_ssh_declared_dep_never_reuses_an_https_listing"
+  ]
+}

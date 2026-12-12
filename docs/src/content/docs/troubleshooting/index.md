@@ -155,6 +155,7 @@ Each row is an item a harness reads; its SOURCE column names the package that in
 ```bash frame="terminal"
 apm list acme/team-skills
 apm deps list
+apm deps tree
 apm deps why <package>
 ```
 

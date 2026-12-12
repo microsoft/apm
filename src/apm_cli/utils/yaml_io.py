@@ -451,11 +451,13 @@ def machine_yaml_admits(text: str) -> bool:
 
 
 def load_machine_yaml_str(text: str) -> dict[str, Any] | None:
-    """``load_yaml_str`` for APM-written documents (``apm.lock.yaml``), parsed by libyaml.
+    """``load_yaml_str`` with scanning and parsing in libyaml, for hot read paths.
 
     Same composer, bounded constructor and fail-closed errors; only scanning
-    and parsing run in C (pure Python when libyaml is absent). Called only by
-    ``deps/lockfile_container.parse_lockfile_text`` (guarded).
+    and parsing run in C (pure Python when libyaml is absent). Called by
+    ``deps/lockfile_container.parse_lockfile_text`` (guarded) and by the
+    ``apm list`` inventory readers (``lens/readers/sources.py``), which read
+    many small agent config files.
     """
     if not machine_yaml_admits(text):
         raise yaml.YAMLError(

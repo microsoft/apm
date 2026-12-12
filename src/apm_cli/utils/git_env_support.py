@@ -117,6 +117,32 @@ def _append_git_config_entry(env: dict[str, str], key: str, value: str) -> None:
     env[f"GIT_CONFIG_VALUE_{count}"] = value
 
 
+# Provenance of APM's own helper fence: flattened config cannot tell it apart (#5740).
+_HELPER_FENCE_INTENT_ENV = "APM_GIT_HELPER_FENCE_INTENT"
+
+
+def fence_git_credential_helpers(env: dict[str, str]) -> None:
+    """Disable native credential helpers as APM's own decision.
+
+    The empty helper resets Git's list; the marker records that APM set it, so
+    every later ``git_network_env`` pass keeps the fence even after the reset is
+    flattened beside a user's own ``helper =`` / ``helper = <cmd>`` idiom (#5740).
+    """
+    _append_git_config_entry(env, "credential.helper", "")
+    env[_HELPER_FENCE_INTENT_ENV] = "1"
+
+
+def _ends_in_helper_reset(entries: Sequence[GitConfigEntry]) -> bool:
+    """Git order: whether the command-scope helper list ends with an empty reset."""
+    values = [e.value for e in entries if e.scope == "command" and _is_credential_helper_key(e.key)]
+    return bool(values) and not values[-1].strip()
+
+
+def drop_git_helper_fence_intent(env: dict[str, str]) -> None:
+    """Forget an inherited APM helper fence before building a fresh attempt env."""
+    env.pop(_HELPER_FENCE_INTENT_ENV, None)
+
+
 def _is_scope_sensitive_network_config(entry: GitConfigEntry) -> bool:
     """Return whether one local entry can affect the validated network child."""
     normalized = entry.key.lower()

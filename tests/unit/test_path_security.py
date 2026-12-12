@@ -16,6 +16,7 @@ from apm_cli.models.dependency import DependencyReference
 from apm_cli.utils.path_security import (
     PathTraversalError,
     decode_url_path_segments,
+    has_all_dot_component,
     parse_url_path_segments,
     validate_path_segments,
 )
@@ -485,3 +486,26 @@ def test_stepping_back_over_a_name_surrogate_reparse_point_counts_as_a_link(
     monkeypatch.setattr(Path, "lstat", _lstat)
 
     assert has_symlink_component(base, reparse / ".." / "a.md") is True
+
+
+@pytest.mark.parametrize(
+    ("path", "min_dots", "expected"),
+    [
+        ("a/[...slug].astro", 1, False),
+        ("a/a..b.md", 1, False),
+        ("a/ /b", 1, False),
+        ("a/. /b", 1, True),
+        ("a/.. /b", 1, True),
+        (r"a\. .\b", 1, True),
+        ("a/ ../b", 1, True),
+        ("a/. /b", 2, False),
+        ("a/./b", 2, False),
+        ("a/.. /b", 2, True),
+        ("a/...  /b", 2, True),
+    ],
+)
+def test_all_dot_components_include_trailing_dots_and_spaces(
+    path: str, min_dots: int, expected: bool
+) -> None:
+    """A component of dots and spaces counts once it has min_dots dots (Win32 strips both)."""
+    assert has_all_dot_component(path, min_dots=min_dots) is expected

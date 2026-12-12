@@ -123,6 +123,10 @@ plus where it was found:
 - `apm update` and `apm install --refresh` revalidate the marketplace and fail
   rather than use stale data. `apm marketplace update` refreshes the cached
   list and nothing else.
+- When the marketplace moves a plugin to another directory of the same
+  repository, `apm update` moves it there and rewrites its `path:` in
+  `apm.yml`. A move to another repository is kept, with one warning naming the
+  uninstall and reinstall that switch it.
 - The name `contoso` is local to your machine. If it later points at a
   different marketplace, `apm update`, `apm install <plugin>@contoso` (with or
   without `-g`), `apm outdated` and any other re-resolution fail and name both

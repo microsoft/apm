@@ -165,7 +165,15 @@ class TestUserScopeInstall:
             ("gemini", _nested({"command": "sh ./run.sh"}), ".gemini/hooks/portable-pkg"),
             ("kiro", _nested({"command": "sh ./run.sh"}), ".kiro/hooks/portable-pkg"),
             ("copilot", _flat({"bash": "sh ./run.sh"}), ".copilot/hooks/scripts/portable-pkg"),
+            # #5904: Copilot's cross-platform command and its powershell field anchor too.
+            ("copilot", _flat({"command": "sh ./run.sh"}), ".copilot/hooks/scripts/portable-pkg"),
+            (
+                "copilot",
+                _flat({"powershell": "sh ./run.sh"}),
+                ".copilot/hooks/scripts/portable-pkg",
+            ),
         ],
+        ids=["claude", "gemini", "kiro", "copilot-bash", "copilot-command", "copilot-powershell"],
     )
     def test_verified_harness_writes_home_reference(
         self, home: Path, tmp_path: Path, target_name: str, document: dict, expected: str
@@ -179,7 +187,6 @@ class TestUserScopeInstall:
         [
             ("claude", _nested({"command": "./run.sh", "args": ["--check"]})),
             ("claude", _nested({"command": "sh ./run.sh", "shell": "powershell"})),
-            ("copilot", _flat({"command": "sh ./run.sh"})),
             ("codex", _nested({"command": "sh ./run.sh"})),
             ("cursor", _flat({"command": "sh ./run.sh"}, event="preToolUse")),
             ("windsurf", _flat({"command": "sh ./run.sh"}, event="pre_run_command")),
@@ -187,7 +194,6 @@ class TestUserScopeInstall:
         ids=[
             "claude-exec-form",
             "claude-powershell",
-            "copilot-cross-platform-command",
             "codex-unverified",
             "cursor-unverified",
             "windsurf-unverified",

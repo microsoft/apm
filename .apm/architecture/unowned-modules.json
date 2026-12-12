@@ -230,7 +230,6 @@
     "src/apm_cli/marketplace/migration.py",
     "src/apm_cli/marketplace/reconcile.py",
     "src/apm_cli/marketplace/registry.py",
-    "src/apm_cli/marketplace/semver.py",
     "src/apm_cli/marketplace/user_manifest.py",
     "src/apm_cli/marketplace/yml_editor.py",
     "src/apm_cli/marketplace/yml_schema.py",

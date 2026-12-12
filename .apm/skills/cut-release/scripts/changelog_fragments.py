@@ -17,6 +17,11 @@ Commands (run from the repository root, or pass ``--root``):
   CHANGELOG.md under an empty ``## [Unreleased]`` and delete the fragments.
 - ``check-unreleased --base-ref REF``: fail when CHANGELOG.md adds a net-new
   bullet under ``## [Unreleased]`` compared with the merge base with REF.
+
+A release reads as breaking only when it is: ``Breaking changes`` holds only
+``**BREAKING:**`` lines, every ``**BREAKING:**`` line goes there, and a patch
+release (X.Y.Z with Z > 0) cannot have the section at all. Must-act changes
+that break nothing go under ``Upgrade notes``.
 """
 
 from __future__ import annotations
@@ -35,9 +40,13 @@ FRAGMENT_DIR = "changelog.d"
 CHANGELOG = "CHANGELOG.md"
 UNRELEASED = "## [Unreleased]"
 HIGHLIGHTS = "Highlights"
+BREAKING = "Breaking changes"
+UPGRADE_NOTES = "Upgrade notes"
+BREAKING_MARKER = "**BREAKING:**"
 # Release order. PRs never write Highlights; cut-release adds them at release.
 SECTIONS = (
-    "Breaking changes and upgrade notes",
+    BREAKING,
+    UPGRADE_NOTES,
     "Added",
     "Changed",
     "Deprecated",
@@ -48,12 +57,17 @@ SECTIONS = (
 SECTION_SLUGS: Mapping[str, str] = {
     section.lower().replace(" ", "-"): section for section in SECTIONS
 }
+# The old combined section, still accepted from fragments and [Unreleased]:
+# each line goes to Breaking changes or Upgrade notes by its marker.
+LEGACY_SECTION = "Breaking changes and upgrade notes"
+LEGACY_SLUG = LEGACY_SECTION.lower().replace(" ", "-")
 NON_FRAGMENT_FILES = frozenset({"README.md", ".gitkeep"})
 
 _FRAGMENT_NAME = re.compile(r"(?P<pr>[1-9][0-9]*)\.(?P<slug>[a-z-]+)\.md")
 _TRAILING_REFS = re.compile(r"\(([^()]*)\)$")
 _VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+.]?[0-9A-Za-z.]+)?")
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_PATCH = re.compile(r"[0-9]+\.[0-9]+\.(?P<patch>[0-9]+)")
 
 
 class ChangelogError(ValueError):
@@ -74,6 +88,28 @@ def fragment_line(text: str) -> str:
     return text.replace("\r\n", "\n").removesuffix("\n")
 
 
+def route_section(section: str, line: str) -> str:
+    """Return the release section of ``line`` filed under ``section``.
+
+    Only the legacy combined section is rerouted, by the line's marker.
+    """
+    if section != LEGACY_SECTION:
+        return section
+    return BREAKING if line.startswith(f"- {BREAKING_MARKER} ") else UPGRADE_NOTES
+
+
+def marker_problem(section: str, line: str) -> str | None:
+    """Return why ``line`` cannot sit under ``section``, or None."""
+    if section == BREAKING and not line.startswith(f"- {BREAKING_MARKER} "):
+        return (
+            f"a {BREAKING} line must start with '- {BREAKING_MARKER} '; "
+            f"a must-act change that breaks nothing goes in {UPGRADE_NOTES}"
+        )
+    if section != BREAKING and BREAKING_MARKER in line:
+        return f"a {BREAKING_MARKER} line goes only in {BREAKING}, starting with the marker"
+    return None
+
+
 def fragment_problems(name: str, text: str) -> list[str]:
     """Return every rule ``changelog.d/<name>`` with content ``text`` breaks.
 
@@ -83,7 +119,7 @@ def fragment_problems(name: str, text: str) -> list[str]:
     if match is None:
         return [f"name must be <pr>.<section>.md, with section one of: {', '.join(SECTION_SLUGS)}"]
     problems = []
-    if match["slug"] not in SECTION_SLUGS:
+    if match["slug"] not in SECTION_SLUGS and match["slug"] != LEGACY_SLUG:
         problems.append(
             f"unknown section '{match['slug']}'; use one of: {', '.join(SECTION_SLUGS)}"
         )
@@ -98,6 +134,11 @@ def fragment_problems(name: str, text: str) -> list[str]:
     numbers = re.findall(r"#([0-9]+)", refs.group(1)) if refs else []
     if not numbers or numbers[-1] != match["pr"]:
         problems.append(f"the line must end with the PR reference, as in '(#{match['pr']})'")
+    section = LEGACY_SECTION if match["slug"] == LEGACY_SLUG else SECTION_SLUGS.get(match["slug"])
+    if section is not None:
+        problem = marker_problem(route_section(section, body), body)
+        if problem is not None:
+            problems.append(problem)
     return problems
 
 
@@ -121,7 +162,9 @@ def read_fragments(root: Path) -> list[Fragment]:
             problems.extend(f"{relative}: {problem}" for problem in found)
             continue
         pr, slug = path.name.split(".")[:2]
-        fragments.append(Fragment(int(pr), SECTION_SLUGS[slug], fragment_line(text)))
+        line = fragment_line(text)
+        section = LEGACY_SECTION if slug == LEGACY_SLUG else SECTION_SLUGS[slug]
+        fragments.append(Fragment(int(pr), route_section(section, line), line))
     if problems:
         raise ChangelogError("\n".join(problems))
     return sorted(fragments, key=lambda fragment: (fragment.pr, fragment.section))
@@ -161,11 +204,11 @@ def legacy_sections(changelog: str) -> dict[str, list[str]]:
             continue
         if line.startswith("### "):
             current = line[4:].strip()
-            if current not in (HIGHLIGHTS, *SECTIONS):
+            if current not in (HIGHLIGHTS, LEGACY_SECTION, *SECTIONS):
                 raise ChangelogError(f"{CHANGELOG} [Unreleased]: unknown section '{current}'")
-            sections.setdefault(current, [])
         elif line.startswith("- ") and current is not None:
-            sections[current].append(line.rstrip())
+            bullet = line.rstrip()
+            sections.setdefault(route_section(current, bullet), []).append(bullet)
         else:
             raise ChangelogError(f"{CHANGELOG} [Unreleased]: unexpected line: {line}")
     return sections
@@ -195,10 +238,24 @@ def release_block(root: Path, version: str | None = None, date: str | None = Non
     sections = merge_sections(legacy_sections(changelog), read_fragments(root))
     if not sections:
         raise ChangelogError("nothing to release: no fragments and no [Unreleased] bullets")
+    problems = [
+        f"{CHANGELOG} [Unreleased] {section}: {problem}: {line}"
+        for section, lines in sections.items()
+        for line in lines
+        if (problem := marker_problem(section, line)) is not None
+    ]
+    if problems:
+        raise ChangelogError("\n".join(problems))
     body = render_sections(sections)
     if version is None:
         return body
     _require_version(changelog, version, date)
+    patch = _PATCH.match(version)
+    if BREAKING in sections and patch is not None and int(patch["patch"]) > 0:
+        raise ChangelogError(
+            f"{version} is a patch release but has {BREAKING}; cut a minor release, "
+            f"or file a must-act change that breaks nothing under {UPGRADE_NOTES}"
+        )
     return f"## [{version}] - {date}\n\n{body}"
 
 

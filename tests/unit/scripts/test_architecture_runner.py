@@ -637,9 +637,11 @@ contracts-tooling-project-yaml-write-delegation
 contracts-tooling-python-artifact-membership
 contracts-tooling-remediation-advice
 contracts-tooling-remediation-drift-kinds
+contracts-tooling-required-graph-routing
 contracts-tooling-source-replacements
 contracts-tooling-strip-charset
 contracts-tooling-update-plan-recorded-ref
+contracts-tooling-vcs-metadata-membership
 install-deployment-approval-outcome-routing
 install-deployment-approval-store-identity
 install-deployment-approve-command
@@ -746,6 +748,7 @@ install-deployment-skill-subset-tokens
 install-deployment-single-file-materialization
 install-deployment-skills-root-derivation
 install-deployment-source-plan
+install-deployment-skill-discovery
 install-deployment-target-file-contraction
 install-deployment-trust-fingerprint
 install-deployment-trust-policy-outcome
@@ -784,6 +787,7 @@ marketplace-integrations-pack-plugin-manifests
 marketplace-integrations-package-construction
 marketplace-integrations-package-format-precedence
 marketplace-integrations-package-projection
+marketplace-integrations-prerelease-eligibility
 marketplace-integrations-producer-admission
 marketplace-integrations-project-map
 marketplace-integrations-projection-boundary

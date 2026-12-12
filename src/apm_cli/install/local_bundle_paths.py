@@ -42,7 +42,8 @@ def deployable_bundle_pack_files(bundle_info: LocalBundleInfo) -> dict[str, str]
     An older bundle without ``pack.bundle_files`` falls back to hashing every
     regular file except ``apm.lock.yaml`` so it never deploys zero files.
     Metadata matches case-insensitively (case-folding filesystems) and is
-    dropped before any per-target loop so it never inflates skip counts.
+    dropped before any per-target loop so it never inflates skip counts, as is
+    version-control metadata (#6016).
     """
     pack_files = bundle_pack_files(bundle_info)
     if not pack_files:
@@ -55,10 +56,12 @@ def deployable_bundle_pack_files(bundle_info: LocalBundleInfo) -> dict[str, str]
             rel = fp.relative_to(bundle_dir).as_posix()
             if rel.lower() != "apm.lock.yaml":
                 pack_files[rel] = hashlib.sha256(fp.read_bytes()).hexdigest()
+    from apm_cli.security.gate import has_vcs_metadata_part
+
     return {
         rel: digest
         for rel, digest in pack_files.items()
-        if rel.lower() not in _BUNDLE_METADATA_FILES
+        if rel.lower() not in _BUNDLE_METADATA_FILES and not has_vcs_metadata_part(rel)
     }
 
 

@@ -8,6 +8,7 @@ Commands declare *intent* via ScanPolicy; the gate handles the rest.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -308,6 +309,58 @@ def ignore_symlinks(directory: str, contents: list[str]) -> list[str]:
     return [c for c in contents if (Path(directory) / c).is_symlink()]
 
 
+# Names some file systems resolve to ".git": any case, trailing dots or spaces, 8.3 short names.
+_GIT_DIR_ALIAS = re.compile(r"(?:\.git|git~[0-9]+)[. ]*", re.IGNORECASE | re.ASCII)
+
+# Codepoints HFS+ ignores when comparing names (git's is_hfs_dotgit).
+_HFS_IGNORABLE = dict.fromkeys(
+    [0x200C, 0x200D, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x206A, 0x2070), 0xFEFF]
+)
+
+
+def is_vcs_metadata_name(name: str) -> bool:
+    """Whether a path component is version-control metadata (``.git``).
+
+    A ``.git`` directory, or a ``.git`` file (a worktree or submodule gitlink),
+    holds repository state such as remote URLs, never package content. Matches
+    every spelling some host opens as ``.git``: any case, trailing dots or
+    spaces, the 8.3 names ``git~N``, and HFS+ ignorable codepoints.
+    The one predicate for every producer (copies, archive extraction, bundle
+    install, unpack, native copy) and the scan. An NTFS stream suffix
+    (``.git::$INDEX_ALLOCATION``, ``.git:x``) still opens ``.git`` on Windows,
+    so the name before the first ``:`` is judged.
+    """
+    name = name.split(":", 1)[0]
+    if _GIT_DIR_ALIAS.fullmatch(name) is not None:
+        return True
+    if name.isascii():  # every HFS+ ignorable is non-ASCII
+        return False
+    folded = name.translate(_HFS_IGNORABLE)
+    return folded != name and _GIT_DIR_ALIAS.fullmatch(folded) is not None
+
+
+def has_vcs_metadata_part(path: str) -> bool:
+    """Whether any component of a ``/`` or ``\\`` separated *path* is VCS metadata."""
+    return any(is_vcs_metadata_name(part) for part in path.replace("\\", "/").split("/"))
+
+
+def vcs_metadata_root(path: str) -> str | None:
+    """The ``.git/`` folder a ``/``-separated *path* lies in, or ``None``.
+
+    A gitlink file (``.git`` as the last component) is returned as written.
+    """
+    parts = path.split("/")
+    for index, part in enumerate(parts):
+        if is_vcs_metadata_name(part):
+            return path if index == len(parts) - 1 else "/".join(parts[: index + 1]) + "/"
+    return None
+
+
+def group_vcs_metadata(paths: Collection[str]) -> list[str]:
+    """*paths* with every path inside a ``.git`` folder named once as that folder."""
+    return list(dict.fromkeys(vcs_metadata_root(path) or path for path in paths))
+
+
 def is_generated_python_artifact(path: Path) -> bool:
     """Exclude cache trees and loose .pyc/.pyo files from copy and inventory."""
     return "__pycache__" in path.parts or path.suffix in {".pyc", ".pyo"}
@@ -334,7 +387,8 @@ def _explicit_scan_candidate(root: Path, relative: str) -> Path:
 def ignore_non_content(directory: str, contents: list[str]) -> list[str]:
     """``shutil.copytree`` ignore callback that filters non-content artifacts.
 
-    Excludes symlinks (security), interpreter-generated Python bytecode, and
+    Excludes symlinks (security), version-control metadata (``.git``),
+    interpreter-generated Python bytecode, and
     the ``.apm-pin`` cache marker, which belongs exclusively in
     ``apm_modules/`` and must not leak into deploy targets when skills are
     copied out.
@@ -351,5 +405,6 @@ def ignore_non_content(directory: str, contents: list[str]) -> list[str]:
         for c in contents
         if (Path(directory) / c).is_symlink()
         or c == MARKER_FILENAME
+        or is_vcs_metadata_name(c)
         or is_generated_python_artifact(Path(c))
     ]

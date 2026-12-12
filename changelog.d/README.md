@@ -11,7 +11,8 @@ the version block and deletes them.
 
 | Slug | CHANGELOG section |
 |------|-------------------|
-| `breaking-changes-and-upgrade-notes` | Breaking changes and upgrade notes |
+| `breaking-changes` | Breaking changes (line starts with `**BREAKING:**`; minor or major releases only) |
+| `upgrade-notes` | Upgrade notes (must-act, not breaking) |
 | `added` | Added |
 | `changed` | Changed |
 | `deprecated` | Deprecated |
@@ -19,7 +20,9 @@ the version block and deletes them.
 | `fixed` | Fixed |
 | `security` | Security |
 
-There is no Highlights fragment: `cut-release` writes Highlights.
+There is no Highlights fragment: `cut-release` writes Highlights. The old
+`breaking-changes-and-upgrade-notes` slug still works: a `**BREAKING:**` line
+goes to Breaking changes, any other line to Upgrade notes.
 
 ## Content
 

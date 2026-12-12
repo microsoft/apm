@@ -45,7 +45,7 @@ cache:
 dependencies:
   allow: null                           # allowed patterns (null = no opinion; [] = allow nothing)
   deny: []                              # denied patterns (takes precedence)
-  require: []                           # required packages
+  require: []                           # required packages; met anywhere in the resolved graph (direct or transitive)
   require_resolution: project-wins      # project-wins | policy-wins | block
   max_depth: 50                         # transitive depth limit
   require_pinned_constraint: false      # when true, direct deps must declare a bounded ref (bans NO_REF, '*', bare branch, '>=X' without upper bound)
@@ -499,7 +499,7 @@ Chain limit: 5 levels max. Cycles are detected and rejected.
 Deny is evaluated first. A `null` allow list permits all (except denied); an
 empty `[]` allow list permits nothing.
 
-Identity casing compares GitHub and registry owner/repository prefixes case-insensitively and keeps other identity boundaries case-sensitive. See [Identity casing](https://microsoft.github.io/apm/reference/policy-schema/#identity-casing) for recursive-glob behavior, upgrade risk, and workaround removal.
+Identity casing compares github.com, `*.ghe.com` and registry owner/repository prefixes case-insensitively and keeps other identity boundaries case-sensitive, whatever `GITHUB_HOST` says. On other hosts (GitHub Enterprise Server included) `deny` still matches owner/repository in any case; `allow` and `require` match exactly. See [Identity casing](https://microsoft.github.io/apm/reference/policy-schema/#identity-casing) for recursive-glob behavior, upgrade risk, and workaround removal.
 
 ## Baseline checks (always run with --ci)
 

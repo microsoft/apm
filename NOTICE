@@ -1288,10 +1288,10 @@ _Copyright (c) 2014-2026 Anthon van der Neut, Ruamel bvba_
 
 ## Component. filelock
 
-- Version requirement: `>=4.2.1`
+- Version requirement: `>=4.3.3`
 - Upstream: https://github.com/tox-dev/filelock
 - SPDX: `MIT`
-- Notes: Used for cross-process file-based locks in the persistent install cache. Attribution verified against the locked 4.2.10 release; this does not assert that every release admitted by filelock>=4.2.1 uses MIT.
+- Notes: Used for cross-process file-based locks in the persistent install cache. Attribution verified against the locked 4.3.3 release; this does not assert that every release admitted by filelock>=4.3.3 uses MIT.
 
 ### Open Source License/Copyright Notice.
 

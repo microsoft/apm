@@ -111,6 +111,24 @@ def test_direct_denied_dependency_is_never_fetched(lifecycle_world: World, form:
     _assert_refused_unfetched(world, result, cache_before, state_before)
 
 
+@pytest.mark.parametrize("tail", ["", "/skills/p-exec"])
+def test_denied_tree_url_is_never_listed_or_fetched(lifecycle_world: World, tail: str) -> None:
+    """A browser tree URL of a denied repository runs no ref listing (#5990, AUD Z2b)."""
+    world = lifecycle_world
+    use_policy(world, "deny-pkg")
+    driver.run(world, ["policy", "status"])
+    cache_before = _tree_digest(_cache_root(world))
+    state_before = _project_state(world)
+    world.services.reset()
+
+    url = f"https://github.com/{ORG}/{DENIED_PACKAGE}/tree/{TAG}{tail}"
+    result = driver.run(world, ["install", url])
+
+    _assert_refused_unfetched(
+        world, result, cache_before, state_before, denied=f"denied by pattern: **/{DENIED_PACKAGE}"
+    )
+
+
 def _publish_wrapper(world: World) -> str:
     """Serve an allowed package whose only dependency is the denied one."""
     tree = world.root / "wrapper-src"

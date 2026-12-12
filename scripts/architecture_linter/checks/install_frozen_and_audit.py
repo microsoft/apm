@@ -48,6 +48,13 @@ _GUARD_UNINSTALL_REACHABILITY = "install-deployment-uninstall-reachability"
 
 
 _GUARD_AUDIT_REPLAY = "install-deployment-audit-replay"
+# The replay selects through the owner with the locked dependency's ref only,
+# never the install ctx (its CLI --skill overlay, #3760); the package root that
+# translates selectors is the one extra argument allowed (#5990).
+_AUDIT_REPLAY_SELECTION = re.compile(
+    r"effective_dependency_selection\(\s*package_info\.dependency_ref\s*"
+    r"(?:,\s*package_root\s*=\s*install_path\s*)?\)"
+)
 _INSTALL_SERVICES = "src/apm_cli/install/services.py"
 _PROJECT_PACKAGE_OWNER = "src/apm_cli/install/project_package.py"
 _GUARD_LIFECYCLE_SERIALIZATION = "install-deployment-lifecycle-serialization"
@@ -490,6 +497,7 @@ def check_frozen_flag_reader(provider: FactsProvider) -> tuple[Violation, ...]:
 
 
 _MCP_OWNERSHIP_OWNER = "src/apm_cli/install/mcp/ownership.py"
+_MCP_FINGERPRINT_OWNER = "src/apm_cli/install/mcp/fingerprint.py"
 _MCP_RETIREMENT_OWNER = "src/apm_cli/install/mcp/retirement.py"
 
 
@@ -545,7 +553,7 @@ def check_mcp_ownership_migration(provider: FactsProvider) -> tuple[Violation, .
             prefix=_SRC_PREFIX,
             pattern=re.compile(
                 r"^[ \t]*(?:def (?:compare_native_mcp_connection|"
-                r"require_removable_mcp_connections|mcp_native_hash|"
+                r"require_removable_mcp_connections|"
                 r"project_mcp_cleanup_reachable|"
                 r"retain_deferred_mcp_claims)\(|class NativeMcpConnectionState\b)"
             ),
@@ -554,10 +562,30 @@ def check_mcp_ownership_migration(provider: FactsProvider) -> tuple[Violation, .
             respect_exempt=False,
         )
     )
+    # One owner fingerprints a written MCP entry (#5911).
+    findings.extend(
+        _duplicate_definition_lines(
+            provider,
+            rule_id=rule_id,
+            prefix=_SRC_PREFIX,
+            pattern=re.compile(
+                r"^def (?:mcp_native_hash|managed_fingerprint_of|proves_managed_fingerprint)\("
+            ),
+            owner=_MCP_FINGERPRINT_OWNER,
+            message="MCP entry fingerprints must stay owned by install/mcp/fingerprint.py",
+            respect_exempt=False,
+        )
+    )
+    fingerprint, fingerprint_fail = _facts_for(provider, _MCP_FINGERPRINT_OWNER, rule_id)
+    findings.extend(fingerprint_fail)
+    for name in ("mcp_native_hash", "managed_fingerprint_of", "proves_managed_fingerprint"):
+        if not fingerprint_fail and not _present_re(fingerprint, re.compile(rf"^def {name}\(")):
+            findings.append(
+                _summary(rule_id, _MCP_FINGERPRINT_OWNER, f"Missing canonical MCP owner: {name}")
+            )
     for name in (
         "compare_native_mcp_connection",
         "require_removable_mcp_connections",
-        "mcp_native_hash",
         "retain_deferred_mcp_claims",
         "project_mcp_cleanup_reachable",
     ):
@@ -652,7 +680,7 @@ def check_mcp_ownership_migration(provider: FactsProvider) -> tuple[Violation, .
             "remove_stale",
             "project_mcp_cleanup_reachable",
         ),
-        (_MCP_OWNERSHIP_OWNER, "compare_native_mcp_connection", "mcp_native_hash"),
+        (_MCP_OWNERSHIP_OWNER, "compare_native_mcp_connection", "proves_managed_fingerprint"),
         # A refused retirement records the run's writes before it propagates (#4792).
         ("src/apm_cli/install/mcp/integration.py", "run_mcp_integration", "retire_mcp_claims"),
         (
@@ -679,8 +707,16 @@ def check_mcp_ownership_migration(provider: FactsProvider) -> tuple[Violation, .
             "_wire_legacy_bundle_mcp_servers",
             "run_owned_mcp_integration",
         ),
-        ("src/apm_cli/adapters/client/claude.py", "configure_mcp_server", "mcp_native_hash"),
-        ("src/apm_cli/adapters/client/codex.py", "configure_mcp_server", "mcp_native_hash"),
+        (
+            "src/apm_cli/adapters/client/claude.py",
+            "configure_mcp_server",
+            "self.managed_fingerprint",
+        ),
+        (
+            "src/apm_cli/adapters/client/codex.py",
+            "configure_mcp_server",
+            "self.managed_fingerprint",
+        ),
         (
             "src/apm_cli/install/phases/lockfile.py",
             "_preserve_existing_mcp_state",
@@ -1094,9 +1130,7 @@ def check_audit_replay(provider: FactsProvider) -> tuple[Violation, ...]:
     if not (
         _body_has(run_replay_body, "integrate_package_primitives(")
         and _body_has(run_replay_body, "skill_subset=")
-        and _body_has(
-            run_replay_body, "effective_dependency_selection(package_info.dependency_ref)"
-        )
+        and _AUDIT_REPLAY_SELECTION.search("\n".join(run_replay_body)) is not None
     ):
         findings.append(
             _summary(

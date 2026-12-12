@@ -46,7 +46,7 @@ from ..utils.github_host import (
     is_supported_git_host,
 )
 from ..utils.path_security import PathTraversalError, ensure_path_within, validate_path_segments
-from .client import fetch_or_cache
+from .client import claim_unsupported_plugin_warnings, fetch_or_cache
 from .errors import PluginNotFoundError
 from .models import MarketplacePlugin, MarketplaceSource
 from .registry import get_marketplace_by_name
@@ -1189,6 +1189,11 @@ def resolve_marketplace_plugin(
 
     source = get_marketplace_by_name(marketplace_name)
     manifest = fetch_or_cache(source, auth_resolver=auth_resolver)
+    if warning_handler is not None:
+        # Only a caller that renders warnings claims the once-per-invocation
+        # report; silent provenance re-checks leave it to the resolution pass.
+        for skipped in claim_unsupported_plugin_warnings(source, manifest):
+            warning_handler(skipped)
     # Lock evidence names the catalog, never the machine-local alias (#3912).
     source_url = marketplace_origin(source)
     source_digest = manifest.source_digest if source_url else ""

@@ -37,6 +37,7 @@ from apm_cli.install.drift import (
     _make_scratch_root,
     run_replay,
 )
+from apm_cli.install.locked_skill_set import register_audited_roots
 from apm_cli.install.plan import lockfile_satisfies_manifest, lockfile_satisfies_replacements
 from apm_cli.install.source_helpers import (
     locked_content_mismatch,
@@ -144,6 +145,7 @@ def prepare_ci_audit_replay(
 
     scratch_root = _make_scratch_root(project_root)
     modules_root = scratch_root / "apm_modules"
+    register_audited_roots(lockfile_path, modules_root)  # the replay reads recorded skills
     config = ReplayConfig(
         project_root=project_root,
         lockfile_path=lockfile_path,
@@ -245,6 +247,7 @@ def resolve_ci_audit_materialization(
     if warm:
         stale, mismatches = _live_copies_stale(project_root / APM_MODULES_DIR, lockfile_path)
         if not stale:
+            register_audited_roots(lockfile_path, project_root / APM_MODULES_DIR)  # #5990
             return CiAuditMaterialization()
     if get_workspace_deploy_root(project_root) != project_root.resolve():
         if warm:

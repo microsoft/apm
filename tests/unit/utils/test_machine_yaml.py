@@ -1,11 +1,12 @@
 """The libyaml-backed lockfile loader keeps every guard of the bounded loader.
 
-``utils/yaml_io.load_machine_yaml_str`` (lockfiles only) scans and parses in
+``utils/yaml_io.load_machine_yaml_str`` (lockfiles and the ``apm list``
+inventory readers) scans and parses in
 C and composes and constructs with the pure loader's Python composer and
 bounded constructor. These cells pin its equivalence with
 ``load_yaml_str``, its fail-closed bomb verdicts (same error class), that an
 alias bomb is refused before any object is constructed, the private copies
-handed out by the memoized lockfile parse, and its single caller.
+handed out by the memoized lockfile parse, and its closed set of callers.
 """
 
 from __future__ import annotations
@@ -133,7 +134,7 @@ def test_a_mutated_copy_never_reaches_the_memoized_parse() -> None:
     assert again == yaml_io.load_yaml_str(text)
 
 
-def test_only_the_lockfile_parse_uses_the_machine_loader() -> None:
+def test_only_the_lockfile_parse_and_lens_readers_use_the_machine_loader() -> None:
     callers = sorted(
         path.relative_to(ROOT).as_posix()
         for path in (ROOT / "src").rglob("*.py")
@@ -141,6 +142,7 @@ def test_only_the_lockfile_parse_uses_the_machine_loader() -> None:
     )
     assert callers == [
         "src/apm_cli/deps/lockfile_container.py",
+        "src/apm_cli/lens/readers/sources.py",
         "src/apm_cli/utils/yaml_io.py",
     ]
 

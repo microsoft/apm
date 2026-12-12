@@ -171,6 +171,9 @@ def locked_dependency_kwargs(draw: st.DrawFn) -> dict[str, Any]:
             ]
         ),
     )
+    kwargs["skill_paths"] = draw(
+        st.one_of(st.just({}), st.just({"alpha": ".agents/skills/alpha", "beta": "ark/beta"}))
+    )
     kwargs["package_targets"] = draw(
         st.one_of(st.just([]), st.permutations(["copilot", "claude"]).map(sorted))
     )

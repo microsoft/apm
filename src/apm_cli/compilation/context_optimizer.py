@@ -25,7 +25,6 @@ from ..primitives.models import Instruction
 from ..utils.exclude import matches_glob, should_exclude, validate_exclude_patterns
 from ..utils.paths import portable_relpath
 from ..utils.patterns import (
-    has_top_level_comma,
     literal_apply_to_top_level_roots,
     parse_apply_to,
 )
@@ -861,12 +860,12 @@ class ContextOptimizer:
             Optional[Path]: Intended directory path, or None if pattern is global.
         """
         # For comma-lists, only the first segment is consulted - the
-        # placement still flows into a single directory.
-        if has_top_level_comma(pattern):
-            segments = parse_apply_to(pattern)
-            if not segments:
-                return None
-            pattern = segments[0]
+        # placement still flows into a single directory. Decoding also
+        # unescapes a sole pattern that carries ``\,``.
+        segments = parse_apply_to(pattern)
+        if not segments:
+            return None
+        pattern = segments[0]
 
         if not pattern or pattern.startswith("**/"):
             return None  # Global pattern
@@ -926,12 +925,13 @@ class ContextOptimizer:
         """
         # applyTo accepts a comma-separated list of globs; treat any
         # segment match as a hit so list patterns mirror per-glob semantics.
-        # Only split on top-level commas - commas inside brace alternation
-        # (e.g. ``**/*.{css,scss}``) must stay attached for brace expansion.
-        if has_top_level_comma(pattern):
-            segments = parse_apply_to(pattern)
-            return any(self._file_matches_pattern(file_path, seg) for seg in segments)
+        # parse_apply_to splits only on top-level commas (commas inside
+        # ``**/*.{css,scss}`` stay attached for brace expansion) and decodes
+        # ``\,`` escapes, so a sole escaped pattern is decoded too.
+        return any(self._segment_matches(file_path, seg) for seg in parse_apply_to(pattern))
 
+    def _segment_matches(self, file_path: Path, pattern: str) -> bool:
+        """Check *file_path* against one decoded applyTo glob."""
         # Expand any brace patterns
         expanded_patterns = self._expand_glob_pattern(pattern)
 

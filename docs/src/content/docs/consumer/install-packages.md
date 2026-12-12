@@ -42,6 +42,7 @@ You can also edit the manifest and run a bare `apm install`:
 | Single file | `contoso/standards/prompts/review.prompt.md` | One primitive file |
 | Other host | `gitlab.com/acme/standards#v2.0`, `dev.azure.com/org/project/repo` | GitLab, GitHub Enterprise, Azure DevOps |
 | Git URL | `https://...git`, `git@host:org/repo.git` | An explicit transport |
+| Web URL (CLI) | `https://github.com/o/r/tree/main/skills/x`, `https://gitlab.com/g/sub/r/-/tree/v1/x`, `https://dev.azure.com/org/proj/_git/repo?path=/x&version=GBmain` | The folder and ref a browser shows; saved as `git:` + `path:` + `ref:`. Not accepted as an `apm.yml` string |
 | Local path | `./packages/shared-skills`, `./ai/agents/reviewer.agent.md` | A folder, or one `.agent.md`, `.instructions.md` or `.prompt.md` |
 | Marketplace | `review-kit@contoso` (CLI) | A plugin listed in a [marketplace](../installing-from-marketplaces/) |
 
@@ -57,6 +58,11 @@ A range (`^1.2.0`, `~1.4`, `>=2.0 <3`, `1.5.x`) resolves against the
 repository's tags (`v1.2.3`, `review-skills-v1.2.3` or
 `review-skills--v1.2.3`) and locks the highest match. Clones replay that tag;
 [`apm update`](../update-and-refresh/) or an edit to the range moves it.
+
+When two packages require the same dependency, APM keeps the release the
+shallowest declaration selects. If that release misses another declared range
+(`^1.0.0` beside `^2.0.0`), `apm install` and `apm install --frozen` fail and
+name both requiring chains. Align the ranges, then run `apm install`.
 
 ## Install one skill from a collection
 

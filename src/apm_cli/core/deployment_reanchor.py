@@ -23,7 +23,11 @@ from pathlib import Path
 from typing import Any
 
 from ..utils.realpath_win import release_held
-from .deployment_ledger import DeploymentLedgerCodec, DeploymentMaterializationSession
+from .deployment_ledger import (
+    DeploymentLedgerCodec,
+    DeploymentMaterializationSession,
+    renamed_record,
+)
 from .deployment_state import DeploymentLedger, LocatorKind
 
 
@@ -55,7 +59,13 @@ class _ReanchorSession(DeploymentMaterializationSession):
         valid_writers = DeploymentLedgerCodec.valid_owner_keys(lockfile)
         for claim in _renamed_claims(lockfile, renames):
             value = DeploymentLedgerCodec.legacy_value(claim.locator)
-            receipt = self._records.get(claim.locator.key)
+            # A user lock infers its rows' scope in memory; receipts carry the session's.
+            key = (
+                claim.locator.key
+                if claim.locator.key in self._records
+                else replace(claim.locator, scope=self.scope.value).key
+            )
+            receipt = self._records.get(key)
             if receipt is None:
                 # Only a genuine directory claim needs no receipt; a null lock
                 # hash never makes a file claim exempt.
@@ -70,7 +80,7 @@ class _ReanchorSession(DeploymentMaterializationSession):
             expected = [receipt.active_owner, self._claim_signature(value)]
             if (
                 claim.active_owner in renames and receipt.active_owner != claim.active_owner
-            ) or self._bindings.get(claim.locator.key) != expected:
+            ) or self._bindings.get(key) != expected:
                 problems.append(value)
         return sorted(problems)
 
@@ -135,11 +145,9 @@ class _ReanchorSession(DeploymentMaterializationSession):
                 for owner in claim.owners
             ):
                 continue
-            owners = tuple(renames.get(owner, owner) for owner in record.owners)
-            active = renames.get(record.active_owner, record.active_owner)
+            renamed = renamed_record(record, renames)
             if writer := carried.get(value.rstrip("/")):
-                owners, active = (writer,), writer
-            renamed = replace(record, owners=owners, active_owner=active)
+                renamed = replace(renamed, owners=(writer,), active_owner=writer)
             self._records[key] = renamed
             # Same physical bytes, same writer: the hash history stays (#4889).
             self._bindings[key] = [renamed.active_owner, self._claim_signature(value)]
@@ -201,16 +209,13 @@ def rename_ledger_owners(lockfile, renames: dict[str, str], writers=None) -> Non
     ledger = DeploymentLedgerCodec.from_lockfile(lockfile)
     records = {}
     for key, record in ledger.records.items():
-        owners = tuple(renames.get(owner, owner) for owner in record.owners)
-        active = renames.get(record.active_owner, record.active_owner)
+        renamed = renamed_record(record, renames)
         value = DeploymentLedgerCodec.legacy_value(record.locator).rstrip("/")
         if writer := (writers or {}).get(value):
-            owners, active = (writer,), writer  # the writer a fresh install records (#5048)
-        records[key] = (
-            replace(record, owners=owners, active_owner=active)
-            if owners != record.owners or active != record.active_owner
-            else record
-        )
+            # The writer a fresh install records (#5048).
+            renamed = replace(renamed, owners=(writer,), active_owner=writer)
+        changed = (renamed.owners, renamed.active_owner) != (record.owners, record.active_owner)
+        records[key] = renamed if changed else record
     lockfile.deployment_ledger = DeploymentLedger(records=records)
 
 
