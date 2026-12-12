@@ -1494,20 +1494,16 @@ class MCPClientAdapter(FinalFingerprint, ABC):
 
     @staticmethod
     def _should_skip_env_prompts(env_overrides):
-        """True when the caller has already collected env vars (managed mode),
-        when APM_E2E_TESTS is set, or when stdin/stdout is not a TTY.
+        """True when the caller has already collected env vars (managed mode)
+        or when ``env_prompts_allowed`` refuses a prompt (CI, E2E, no TTY).
 
         Centralising this policy keeps the resolver paths consistent and
         avoids subtle drift between ``_resolve_environment_variables`` and
         ``_resolve_env_variable``.
         """
-        import sys
+        from apm_cli.utils.env_prompt import env_prompts_allowed
 
-        if env_overrides:
-            return True
-        if os.getenv("APM_E2E_TESTS") == "1":
-            return True
-        return not (sys.stdin.isatty() and sys.stdout.isatty())
+        return bool(env_overrides) or not env_prompts_allowed(require_stdout_tty=True)
 
     def _resolve_explicit_environment_values(
         self,
@@ -1652,10 +1648,7 @@ class MCPClientAdapter(FinalFingerprint, ABC):
                 prompt_text = f"Enter value for {name}"
                 if description := env_var.get("description", ""):
                     prompt_text += f" ({description})"
-                value = Prompt.ask(
-                    prompt_text,
-                    password="token" in name.lower() or "key" in name.lower(),
-                )
+                value = Prompt.ask(prompt_text, password=True)
 
             if value and value.strip():
                 resolved[name] = value
@@ -1702,10 +1695,7 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             env_name = match.group(1) or match.group(2)
             env_value = env_overrides.get(env_name) or os.getenv(env_name)
             if not env_value and not skip_prompting:
-                env_value = Prompt.ask(
-                    f"Enter value for {env_name}",
-                    password="token" in env_name.lower() or "key" in env_name.lower(),
-                )
+                env_value = Prompt.ask(f"Enter value for {env_name}", password=True)
             return env_value if env_value else match.group(0)
 
         return _ENV_PLACEHOLDER_RE.sub(_replace, value)
@@ -2009,24 +1999,24 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             ``resolved`` dict mapping each env-var name to its resolved value
             (empty string when unresolvable).
         """
-        import sys
-
         env_overrides = env_overrides or {}
         resolved: dict = {}
 
-        # Determine whether interactive prompting is available.
         # If env_overrides is provided the CLI has already collected variables -- never prompt again.
-        skip_prompting = (
-            bool(env_overrides)
-            or bool(os.getenv("CI"))
-            or bool(os.getenv("APM_E2E_TESTS"))
-            or not sys.stdout.isatty()
-            or not sys.stdin.isatty()
-        )
+        skip_prompting = MCPClientAdapter._should_skip_env_prompts(env_overrides)
 
-        # First pass: identify variables with empty values to warn the user.
+        # First pass: name the required variables nothing will fill. One already set
+        # (override, environment or GitHub default) is resolved, so it is never named.
+        def _unfilled(ev: dict) -> bool:
+            name = ev.get("name", "")
+            override = env_overrides.get(name)
+            filled = isinstance(override, str) and bool(override.strip())
+            return not (filled or name in default_github_env or os.getenv(name))
+
         empty_value_vars = [
-            ev for ev in env_vars if registry_field_is_required(ev) and not ev.get("value")
+            ev
+            for ev in env_vars
+            if registry_field_is_required(ev) and not ev.get("value") and _unfilled(ev)
         ]
         if empty_value_vars and skip_prompting:
             var_names = [printable_ascii_text(str(ev.get("name"))) for ev in empty_value_vars]
@@ -2077,13 +2067,10 @@ class MCPClientAdapter(FinalFingerprint, ABC):
                 prompt_text = f"Enter value for {name}"
                 if description:
                     prompt_text += f" ({description})"
+                # A value with no registry default is usually a credential: never echo it.
                 is_secret = "token" in name.lower() or "key" in name.lower()
                 user_input = Prompt.ask(
-                    prompt_text,
-                    default=default_value,
-                    password=True  # noqa: SIM210
-                    if is_secret
-                    else False,
+                    prompt_text, default=default_value, password=is_secret or not default_value
                 )
                 resolved[name] = user_input
             elif default_value:

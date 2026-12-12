@@ -8,6 +8,7 @@ import requests
 
 from ..core.token_manager import GitHubTokenManager
 from ..utils.console import _rich_info
+from ..utils.env_prompt import ci_or_e2e_run, env_prompts_allowed
 from .client import SimpleRegistryClient
 
 logger = logging.getLogger(__name__)
@@ -509,6 +510,41 @@ class MCPServerOperations:
 
         return shared_env_vars
 
+    @staticmethod
+    def _non_interactive_env_values(required_vars: dict[str, dict]) -> dict[str, str]:
+        """Resolve variables without prompting.
+
+        A required variable left empty is named once, by the client adapter that
+        writes the configuration (only where a literal value is written).
+        """
+        env_vars: dict[str, str] = {}
+        for var_name in sorted(required_vars.keys()):
+            var_info = required_vars[var_name]
+            existing_value = os.getenv(var_name)
+            required = var_info.get("required", True) is not False
+            default_value = var_info.get("value", "")
+
+            if existing_value:
+                env_vars[var_name] = existing_value
+            elif default_value:
+                env_vars[var_name] = default_value
+            elif not required:
+                continue
+            elif var_name == "GITHUB_DYNAMIC_TOOLSETS":
+                env_vars[var_name] = "1"  # Enable dynamic toolsets for GitHub MCP server
+            elif (
+                var_name == _GITHUB_MCP_PAT_ENV_NAME
+                and var_info.get("declared_by") == {(_GITHUB_MCP_SERVER, True)}
+                and ci_or_e2e_run()
+            ):
+                # Only the GitHub MCP server's documented token variable (D1), and
+                # only in CI: a run without a terminal is not a grant to fill it.
+                env_vars[var_name] = GitHubTokenManager().get_token_for_purpose("modules") or ""
+            else:
+                env_vars[var_name] = ""
+
+        return env_vars
+
     def _prompt_for_environment_variables(
         self,
         required_vars: dict[str, dict],
@@ -528,42 +564,8 @@ class MCPServerOperations:
         """
         env_vars = {}
 
-        # Check if we're in E2E test mode or CI environment - don't prompt interactively
-        is_e2e_tests = os.getenv("APM_E2E_TESTS", "").lower() in ("1", "true", "yes")
-        is_ci_environment = any(
-            os.getenv(var) for var in ["CI", "GITHUB_ACTIONS", "TRAVIS", "JENKINS_URL", "BUILDKITE"]
-        )
-
-        if is_e2e_tests or is_ci_environment:
-            # In E2E tests or CI, provide reasonable defaults instead of prompting
-            for var_name in sorted(required_vars.keys()):
-                var_info = required_vars[var_name]
-                existing_value = os.getenv(var_name)
-                required = var_info.get("required", True) is not False
-                default_value = var_info.get("value", "")
-
-                if existing_value:
-                    env_vars[var_name] = existing_value
-                elif default_value:
-                    env_vars[var_name] = default_value
-                elif not required:
-                    continue
-                else:  # noqa: PLR5501
-                    # Provide sensible defaults for known variables
-                    if var_name == "GITHUB_DYNAMIC_TOOLSETS":
-                        env_vars[var_name] = "1"  # Enable dynamic toolsets for GitHub MCP server
-                    elif var_name == _GITHUB_MCP_PAT_ENV_NAME and var_info.get("declared_by") == {
-                        (_GITHUB_MCP_SERVER, True)
-                    }:
-                        # Only the GitHub MCP server's documented token variable.
-                        env_vars[var_name] = (
-                            GitHubTokenManager().get_token_for_purpose("modules") or ""
-                        )
-                    else:
-                        # For other variables, use empty string or reasonable default
-                        env_vars[var_name] = ""
-
-            return env_vars
+        if not env_prompts_allowed():
+            return self._non_interactive_env_values(required_vars)
 
         try:
             # Try to use Rich for better prompts
@@ -613,7 +615,8 @@ class MCPServerOperations:
                         prompt_text,
                         default=prompt_default,
                         show_default=bool(prompt_default),
-                        password=is_sensitive,
+                        # A value with no registry default is usually a credential.
+                        password=is_sensitive or not prompt_default,
                     )
                     if not value and is_sensitive:
                         value = default_value
@@ -663,7 +666,7 @@ class MCPServerOperations:
 
                     value = click.prompt(
                         prompt_text,
-                        hide_input=is_sensitive,
+                        hide_input=is_sensitive or not prompt_default,
                         default=prompt_default,
                         show_default=bool(prompt_default),
                     )
