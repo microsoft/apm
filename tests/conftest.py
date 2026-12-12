@@ -92,6 +92,8 @@ if os.name == "nt":
 os.environ.pop("APM_HOME", None)
 # A runner's CI makes `apm install` frozen (req-lk-018); tests that need it set it.
 os.environ.pop("CI", None)
+# The session's home roots; a broader fixture that moves them owns them (#5425).
+_SESSION_HOME_ROOTS = tuple(os.environ.get(key) for key in ("HOME", "USERPROFILE", "APM_HOME"))
 
 # Git must not reach the host's credential helpers (osxkeychain on macOS):
 # a blocked helper stalls each `git credential fill` until its timeout and
@@ -258,12 +260,27 @@ def _reset_config_cache():
 
 @pytest.fixture(autouse=True)
 def _isolate_apm_home(tmp_path_factory):
-    """Isolate ``APM_HOME`` per test and clear legacy attribute overrides."""
+    """Isolate ``APM_HOME`` per test and clear legacy attribute overrides.
+
+    A module- or class-scoped fixture that already moved HOME or APM_HOME (the
+    runtime smoke and golden-scenario homes) owns them for its tests: they set up
+    before this fixture, so repointing HOME here would split the setup script's
+    home from the one the test asserts on.
+    """
     from apm_cli import config
 
     config_vars = vars(config)
     config_vars.pop("CONFIG_DIR", None)
     config_vars.pop("CONFIG_FILE", None)
+    if tuple(os.environ.get(k) for k in ("HOME", "USERPROFILE", "APM_HOME")) != (
+        _SESSION_HOME_ROOTS
+    ):
+        try:
+            yield
+        finally:
+            config_vars.pop("CONFIG_DIR", None)
+            config_vars.pop("CONFIG_FILE", None)
+        return
     prev_apm_home = os.environ.pop("APM_HOME", None)
     prev_home = os.environ.get("HOME")
     prev_userprofile = os.environ.get("USERPROFILE")
