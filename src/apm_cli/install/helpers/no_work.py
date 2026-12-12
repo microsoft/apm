@@ -66,11 +66,15 @@ def local_rows_need_reconciling(
     (none detected, or several), the install stays a no-op instead of
     failing target resolution (#3179). Targets recalled from apm.lock.yaml
     itself (#5549) never authorize that cleanup: the no-op stays byte-identical.
+    A receipted leftover waiting for cleanup is work too (#3188).
     """
     from apm_cli.core.errors import TargetResolutionError
+    from apm_cli.core.receipt_orphans import receipt_cleanup_pending
     from apm_cli.core.scope import is_user_scope
     from apm_cli.core.target_detection import resolve_package_target_decision
 
+    if not is_user_scope(scope) and receipt_cleanup_pending(project_root, lockfile):
+        return True  # a receipted file no lock entry claims, e.g. after the last dep left (#3188)
     if not _has_authored_rows(lockfile):
         return False
     if target_decision is not None:
@@ -100,14 +104,15 @@ def retained_local_work(
 ) -> bool:
     """Pipeline view of :func:`local_rows_need_reconciling`, reusing the run's target decision.
 
-    ``apm lock`` never cleans up.
+    A receipted leftover is work too (#3188). ``apm lock`` never cleans up.
     """
+    from apm_cli.core.receipt_orphans import receipt_cleanup_pending
+
     decision = ctx.target_decision
-    return (
-        not lockfile_only
-        and decision is not None
-        and decision.value is not None
-        and _has_authored_rows(lockfile)
+    return not lockfile_only and (
+        (decision is not None and decision.value is not None and _has_authored_rows(lockfile))
+        # A receipted file no lock entry claims, e.g. after a pull dropped the last dependency.
+        or receipt_cleanup_pending(ctx.project_root, lockfile)
     )
 
 

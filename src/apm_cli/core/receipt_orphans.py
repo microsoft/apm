@@ -101,15 +101,24 @@ def _native_input_prefixes(root: Path, targets: Iterable[TargetProfile]) -> tupl
     return tuple(sorted(prefixes))
 
 
-def _shared_configs(root: Path) -> frozenset[str]:
-    """Merged hook and settings files and their sidecars: never deleted whole (#3188)."""
+def _shared_configs(root: Path) -> tuple[frozenset[str], str]:
+    """Merged hook and settings files and their sidecars, never deleted whole (#3188).
+
+    Also returns their joined text: a file a kept config still runs is claimed
+    by that config, so its hook never dangles.
+    """
     from apm_cli.integration.hook_ownership import _merged_hook_configs
     from apm_cli.integration.targets import KNOWN_TARGETS
 
     shared: set[str] = set()
+    texts: list[str] = []
     for _target, config, sidecar, _cleanup in _merged_hook_configs(root, KNOWN_TARGETS.values()):
         shared.update(_spelling(path.resolve()) for path in (config, sidecar))
-    return frozenset(shared)
+        try:
+            texts.append(config.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError):
+            continue
+    return frozenset(shared), "\n".join(texts)
 
 
 def _is_native_input(path: Path, prefixes: tuple[str, ...], shared: frozenset[str]) -> bool:
@@ -141,7 +150,7 @@ def _select(
     root = session.root
     claimed = _claimed_spellings(root, _claimed_values(lockfiles, deployed))
     prefixes = _native_input_prefixes(root, targets)
-    shared = _shared_configs(root)
+    shared, config_text = _shared_configs(root)
     orphans: list[ReceiptOrphan] = []
     for physical in sorted(receipts):
         path = Path(physical)
@@ -149,6 +158,7 @@ def _select(
             not path.is_relative_to(root)
             or not _is_native_input(path, prefixes, shared)
             or _is_claimed(path, claimed)
+            or portable_relpath(path, root) in config_text
             or path.is_symlink()
             or not path.is_file()
         ):
@@ -180,6 +190,32 @@ def receipt_orphans(
     if session is None:
         return ()
     return _select(session, (lockfile, prior), deployed, targets)
+
+
+def receipt_cleanup_pending(project_root: Path, lockfile: LockFile | None) -> bool:
+    """Whether a full install of *project_root* would remove a receipted leftover (#3188).
+
+    The install fast paths call this before skipping the pipeline, so a pull
+    that drops the last dependency still converges in one install. Doubt
+    (no lock, no receipt, unresolvable targets) answers ``False``: the no-op
+    keeps every file.
+    """
+    from apm_cli.core.scope import InstallScope, manifest_file
+    from apm_cli.integration.targets import resolve_targets
+    from apm_cli.models.apm_package import APMPackage
+
+    if lockfile is None:
+        return False
+    session = _bound_session(project_root, InstallScope.PROJECT)
+    if session is None or not session.receipt_hashes():
+        return False
+    try:
+        package = APMPackage.from_apm_yml(manifest_file(project_root))
+        explicit = list(package.canonical_targets) or None
+        targets = resolve_targets(project_root, user_scope=False, explicit_target=explicit)
+    except Exception:
+        return False
+    return any(orphan.held for orphan in _select(session, (lockfile,), (), targets))
 
 
 def remove_receipt_orphans(

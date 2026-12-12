@@ -111,7 +111,9 @@ def remove_unclaimed_receipted_files(ctx: InstallContext) -> None:
 
     Runs last, once the install deployed every package without an error.
     A narrowed (selected packages or skills, or ``--only``), frozen, dry or
-    lockfile-only install keeps every file and receipt.
+    lockfile-only install keeps every file and receipt. Only the harnesses
+    this install deploys (``ctx.targets``) are cleaned: a ``--target`` or
+    ``targets:`` exclusion keeps the other harnesses' files.
     """
     from apm_cli.core.receipt_orphans import remove_receipt_orphans
     from apm_cli.core.scope import InstallScope
@@ -131,8 +133,6 @@ def remove_unclaimed_receipted_files(ctx: InstallContext) -> None:
         or diagnostics.has_critical_security
         or ctx.callback_failures
         or ctx.transitive_failures
-        # An explicit --target narrows the install to some harnesses.
-        or (ctx.target_override is not None and ctx.target_override_source is None)
     ):
         return
     cleanup = remove_receipt_orphans(

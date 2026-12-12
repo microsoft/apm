@@ -1475,3 +1475,43 @@ def test_only_this_installations_held_receipt_authorizes_deleting_an_unclaimed_f
     assert receipt_orphans(root, InstallScope.PROJECT, lock, targets=_CLAUDE) == (
         ReceiptOrphan(".claude/skills/edited/SKILL.md", held=False),
     )
+
+
+@pytest.mark.req("req-lk-024")
+def test_a_shared_hook_config_and_the_script_it_runs_are_never_candidates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
+    from apm_cli.core.receipt_orphans import ReceiptOrphan, receipt_orphans
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.deps.lockfile import LockFile
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home" / ".apm"))
+    root = tmp_path / "project"
+    script = root / ".claude" / "hooks" / "beta" / "scripts" / "guard.sh"
+    other = root / ".claude" / "hooks" / "beta" / "scripts" / "unused.sh"
+    settings = root / ".claude" / "settings.json"
+    sidecar = root / ".claude" / "apm-hooks.json"
+    for path in (script, other):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/bash\necho guard\n", encoding="utf-8")
+    settings.write_text(
+        '{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": '
+        '"bash .claude/hooks/beta/scripts/guard.sh"}]}]}}\n',
+        encoding="utf-8",
+    )
+    sidecar.write_text('{"owners": {}}\n', encoding="utf-8")
+    session = DeploymentMaterializationSession(root, InstallScope.PROJECT, None)
+    session.record(
+        {path: compute_file_hash(path) for path in (script, other, settings, sidecar)},
+        _CLAUDE,
+        "./pkgs/beta",
+    )
+    session.flush()
+
+    # The merged config and its sidecar are never deleted whole, and the script
+    # the kept config still runs is claimed by it: only the unused script goes.
+    assert receipt_orphans(
+        root, InstallScope.PROJECT, LockFile.from_yaml(_LOCK), targets=_CLAUDE
+    ) == (ReceiptOrphan(".claude/hooks/beta/scripts/unused.sh", held=True),)
+    assert settings.is_file() and sidecar.is_file() and script.is_file()

@@ -268,7 +268,10 @@ def test_moved_checkout_keeps_files_and_receipts(tmp_path: Path, apm_binary_path
     assert not (world.root / _BETA).exists()
 
 
-@pytest.mark.parametrize("operation", ["failed-install", "narrowed-install", "only-apm-install"])
+@pytest.mark.parametrize(
+    "operation",
+    ["failed-install", "narrowed-install", "only-apm-install", "dry-run", "frozen", "lock"],
+)
 def test_failed_or_narrowed_install_keeps_files_and_receipts(
     tmp_path: Path, apm_binary_path: Path, operation: str
 ) -> None:
@@ -281,8 +284,14 @@ def test_failed_or_narrowed_install_keeps_files_and_receipts(
         assert result.returncode != 0, _evidence(result)
     elif operation == "narrowed-install":
         world.run("install", "./pkgs/alpha")
-    else:
+    elif operation == "only-apm-install":
         world.run("install", "--only=apm")
+    elif operation == "dry-run":
+        world.run("install", "--dry-run")
+    elif operation == "frozen":
+        world.run("install", "--frozen")
+    else:
+        world.run("lock")
 
     assert (world.root / _BETA).read_bytes() == beta
     assert world.destinations() == {_ALPHA, _BETA}
@@ -292,3 +301,134 @@ def test_failed_or_narrowed_install_keeps_files_and_receipts(
     world.run("install")
     assert not (world.root / _BETA).exists()
     assert world.destinations() == {_ALPHA}
+
+
+def _manifest_for(targets: str, *packages: str) -> str:
+    lines = "".join(f"    - ./pkgs/{name}\n" for name in packages)
+    deps = f"dependencies:\n  apm:\n{lines}" if packages else "dependencies:\n  apm: []\n"
+    return f"name: consumer\nversion: 0.1.0\ntargets: [{targets}]\n{deps}"
+
+
+def test_removing_the_last_dependency_still_cleans_up(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Done-when 4: a pull that drops every dependency converges in one install."""
+    world = _installed(tmp_path, apm_binary_path)
+    _write(world.root / "apm.yml", _manifest_for("claude"))
+    lock = yaml.safe_load((world.root / "apm.lock.yaml").read_text(encoding="utf-8"))
+    lock["dependencies"] = []
+    lock["deployments"] = []
+    _write(world.root / "apm.lock.yaml", yaml.safe_dump(lock, sort_keys=False))
+
+    result = world.run("install")
+
+    assert not (world.root / _BETA).exists(), _evidence(result)
+    assert not (world.root / _ALPHA).exists(), _evidence(result)
+    assert world.destinations() == set()
+    tree = world.tree()
+    world.run("install")
+    assert world.tree() == tree
+
+
+def test_a_skipped_update_of_the_survivor_still_cleans_up(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Done-when 5: the survivor is not re-copied (lock unchanged), its files are kept,
+    and the removed package's receipted file still goes."""
+    world = _installed(tmp_path, apm_binary_path)
+    alpha = world.root / _ALPHA
+    alpha_bytes, alpha_mtime = alpha.read_bytes(), alpha.stat().st_mtime_ns
+    world.pull()
+
+    result = world.run("install")
+
+    assert "(files unchanged)" in result.stdout, _evidence(result)
+    assert alpha.read_bytes() == alpha_bytes and alpha.stat().st_mtime_ns == alpha_mtime
+    assert not (world.root / _BETA).exists()
+    assert world.destinations() == {_ALPHA}
+
+
+def test_a_declared_local_skill_is_kept(tmp_path: Path, apm_binary_path: Path) -> None:
+    """Done-when 7: the project's own declared skill survives the cleanup."""
+    world = _World(tmp_path, apm_binary_path, "alpha", "beta")
+    _write(
+        world.root / ".apm" / "skills" / "mine" / "SKILL.md",
+        "---\nname: mine\ndescription: my skill\n---\nMine.\n",
+    )
+    world.run("install")
+    mine = world.root / ".claude/skills/mine/SKILL.md"
+    assert mine.is_file()
+    mine_bytes = mine.read_bytes()
+    world.pull()
+
+    world.run("install")
+
+    assert mine.read_bytes() == mine_bytes
+    assert not (world.root / _BETA).exists()
+
+
+@pytest.mark.parametrize("exclusion", ["cli-target", "targets-omit"])
+def test_an_excluded_harness_keeps_its_receipted_files(
+    tmp_path: Path, apm_binary_path: Path, exclusion: str
+) -> None:
+    """Done-when 8: a harness this install does not deploy keeps its receipted files."""
+    world = _World(tmp_path, apm_binary_path, "alpha", "beta")
+    _write(world.root / "apm.yml", _manifest_for("claude, copilot", "alpha", "beta"))
+    world.run("install")
+    cursor_beta = world.root / ".agents/skills/beta/SKILL.md"
+    assert cursor_beta.is_file() and (world.root / _BETA).is_file()
+    cursor_bytes = cursor_beta.read_bytes()
+    world.pull()
+    if exclusion == "cli-target":
+        _write(world.root / "apm.yml", _manifest_for("claude, copilot", "alpha"))
+        result = world.run("install", "--target", "claude")
+    else:
+        _write(world.root / "apm.yml", _manifest_for("claude", "alpha"))
+        result = world.run("install")
+
+    assert not (world.root / _BETA).exists(), _evidence(result)
+    assert cursor_beta.read_bytes() == cursor_bytes
+
+
+def test_a_shared_hook_settings_file_is_kept_whole(tmp_path: Path, apm_binary_path: Path) -> None:
+    """Done-when 10: a receipted hook config several packages share is never deleted whole."""
+    world = _World(tmp_path, apm_binary_path, "alpha", "beta")
+    hooks = world.root / "pkgs" / "beta" / ".apm" / "hooks"
+    _write(hooks / "scripts" / "guard.sh", "#!/bin/bash\necho guard\n")
+    _write(
+        hooks / "guard.json",
+        '{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": '
+        '[{"type": "command", "command": "bash ./scripts/guard.sh"}]}]}}\n',
+    )
+    world.run("install")
+    world.run("approve", "./pkgs/beta")
+    world.run("install")
+    settings = world.root / ".claude/settings.json"
+    assert "guard.sh" in settings.read_text(encoding="utf-8")
+    settings_bytes = settings.read_bytes()
+    world.pull()
+
+    result = world.run("install")
+
+    # Kept whole, and the hook script it still runs stays (keep and report, #3188).
+    assert settings.read_bytes() == settings_bytes, _evidence(result)
+    assert (world.root / ".claude/hooks/beta/scripts/guard.sh").is_file(), _evidence(result)
+    assert not (world.root / _BETA).exists(), _evidence(result)
+    assert (world.root / _ALPHA).is_file()
+
+
+def test_a_legacy_harness_path_is_covered(tmp_path: Path, apm_binary_path: Path) -> None:
+    """Done-when 11: a receipted file at a legacy per-client skill path is cleaned up."""
+    world = _World(tmp_path, apm_binary_path, "alpha", "beta")
+    _write(world.root / "apm.yml", _manifest_for("copilot", "alpha", "beta"))
+    world.env["APM_LEGACY_SKILL_PATHS"] = "1"
+    world.run("install")
+    legacy_beta = world.root / ".github/skills/beta/SKILL.md"
+    assert legacy_beta.is_file()
+    world.pull()
+    _write(world.root / "apm.yml", _manifest_for("copilot", "alpha"))
+
+    result = world.run("install")
+
+    assert not legacy_beta.exists(), _evidence(result)
+    assert (world.root / ".github/skills/alpha/SKILL.md").is_file()
