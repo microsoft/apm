@@ -70,17 +70,24 @@ class LockEvidence:
             return False
 
     def declares(self, parent: LockedDependency, child: LockedDependency) -> bool:
+        """Whether *parent* is installed and its installed manifest declares *child*."""
         if self.declared_children is None or not self.installed(parent):
-            return True
+            return False
         declared = self.declared_children(parent)
         return declared is not None and child.get_unique_key() in declared
+
+    def proves_edge(self, parent: LockedDependency, child: LockedDependency) -> bool:
+        """Decided per edge: an installed parent's manifest must declare the child; under
+        a parent that is not installed, the child must pass the deployed-file rule
+        whatever its own install directory holds."""
+        if self.installed(parent):
+            return self.declares(parent, child)
+        return self.files_proven(child)
 
     def files_proven(self, row: LockedDependency) -> bool:
         """A fresh checkout's proof that a transitive row was deployed: files only it
         records (and the ledger, where it names an owner, credits to it), all present
         inside the project under the deploy containment rule."""
-        if self.installed(row):
-            return True
         from ..utils.path_security import PathTraversalError, ensure_path_within
 
         files = list(row.deployed_files or ())
@@ -196,10 +203,7 @@ def _reachable_rows(
             if (
                 _deployed(child, evidence)
                 and id(child) not in visited
-                and (
-                    evidence is None
-                    or (evidence.declares(parent, child) and evidence.files_proven(child))
-                )
+                and (evidence is None or evidence.proves_edge(parent, child))
             ):
                 visited.add(id(child))
                 reached.append(child)
@@ -239,7 +243,11 @@ def _children_by_parent(
         parent = placed.get(row.get_unique_key())
         if parent is None:
             continue
-        if reader is not None or shared[(parent.depth, parent.canonical_repo_url)] == 1:
+        # A shared path at the parent's depth is ambiguous unless the installed parent's
+        # own manifest declares this child (evidence, not the mere presence of a reader).
+        if shared[(parent.depth, parent.canonical_repo_url)] == 1 or (
+            evidence is not None and evidence.declares(parent, row)
+        ):
             children[id(parent)].append(row)
     return children
 

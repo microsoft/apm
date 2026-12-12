@@ -492,3 +492,33 @@ def test_a_fresh_proxy_row_proves_no_child(tmp_path: Path) -> None:
         [DependencyReference.parse("acme/tier")], lock=lock, evidence=evidence
     )
     assert "acme/base" not in _names(graph)
+
+
+def test_a_shared_legacy_path_needs_the_installed_parent_to_declare_the_child(
+    tmp_path: Path,
+) -> None:
+    """AUD F1: apm_modules exists, but the github.com parent is not installed; with a
+    GHES row on the same path and depth, the bare edge stays ambiguous."""
+    (tmp_path / "apm_modules" / "acme" / "other").mkdir(parents=True)
+    evidence = _fresh(tmp_path, _SKILL)
+    lock = _lock(
+        _row("acme/tier"),
+        _row("acme/tier", host="ghe.example.com"),
+        _base(deployed_files=[_SKILL]),
+    )
+    graph = required_presence_graph(
+        [DependencyReference.parse("acme/tier")], lock=lock, evidence=evidence
+    )
+    assert "acme/base" not in _names(graph)
+
+
+def test_an_empty_install_dir_does_not_prove_a_child_of_a_fresh_parent(tmp_path: Path) -> None:
+    """AUD F2: the parent is not installed and the child records no deployed files; an
+    empty ``apm_modules/<child>`` directory proves nothing for that edge."""
+    (tmp_path / "apm_modules" / "acme" / "base").mkdir(parents=True)
+    evidence = LockEvidence(tmp_path / "apm_modules")
+    lock = _lock(_row("acme/tier"), _base())
+    graph = required_presence_graph(
+        [DependencyReference.parse("acme/tier")], lock=lock, evidence=evidence
+    )
+    assert "acme/base" not in _names(graph)
