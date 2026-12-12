@@ -62,6 +62,37 @@ def _local_origin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     return tip
 
 
+def _git_shim(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str = "") -> Path:
+    """Route every git child through a logging shim; *answer* replaces network commands."""
+    real_git = shutil.which("git")
+    assert real_git
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    calls = tmp_path / "calls.log"
+    network = (
+        f'case " $* " in *" ls-remote "*|*" clone "*)\n  echo "{answer}" >&2; exit 128;;\nesac\n'
+        if answer
+        else ""
+    )
+    (shim / "git").write_text(
+        f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{calls}"\n{network}exec "{real_git}" "$@"\n',
+        encoding="ascii",
+    )
+    (shim / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("GIT_PYTHON_GIT_EXECUTABLE", str(shim / "git"))
+    monkeypatch.setattr("apm_cli.utils.git_env._git_executable", str(shim / "git"))
+    return calls
+
+
+def _network_calls(log: str) -> list[str]:
+    return [
+        line
+        for line in log.splitlines()
+        if " ls-remote " in f" {line} " or " clone " in f" {line} "
+    ]
+
+
 def test_shorthand_without_a_ref_resolves_the_default_branch_without_cloning(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -76,16 +107,10 @@ def test_shorthand_without_a_ref_resolves_the_default_branch_without_cloning(
         manifest.host,
     )
 
-    downloader = GitHubPackageDownloader()
-    clones: list[tuple] = []
-
-    def refuse_clone(*args, **kwargs):
-        clones.append(args)
-        raise AssertionError("a default-branch lookup must not clone (#6014)")
-
-    monkeypatch.setattr(downloader, "_clone_with_fallback", refuse_clone)
-    resolved = downloader.resolve_git_reference(shorthand)
-    assert clones == []
+    calls = _git_shim(tmp_path, monkeypatch)
+    resolved = GitHubPackageDownloader().resolve_git_reference(shorthand)
+    contacts = _network_calls(calls.read_text(encoding="ascii"))
+    assert len(contacts) == 1 and " ls-remote " in f" {contacts[0]} ", contacts
     assert resolved.resolved_commit == tip
     assert resolved.ref_name == "trunk"
 
@@ -95,37 +120,16 @@ def test_a_cross_host_listing_refusal_is_raised_without_a_clone(
 ) -> None:
     """AUD C1: a typed refusal from the default-branch listing is never retried by a clone."""
     _local_origin(tmp_path, monkeypatch)
-    real_git = shutil.which("git")
-    assert real_git
-    shim = tmp_path / "shim"
-    shim.mkdir()
-    calls = tmp_path / "calls.log"
     refusal = (
         "[x] acme/skills-repo: github.com redirected to elsewhere.example; "
         "not following with credentials. Pin the final URL."
     )
-    (shim / "git").write_text(
-        "#!/bin/sh\n"
-        f'printf "%s\\n" "$*" >> "{calls}"\n'
-        'case " $* " in *" ls-remote "*|*" clone "*)\n'
-        f'  echo "{refusal}" >&2; exit 128;;\n'
-        "esac\n"
-        f'exec "{real_git}" "$@"\n',
-        encoding="ascii",
-    )
-    (shim / "git").chmod(0o755)
-    monkeypatch.setenv("PATH", f"{shim}{os.pathsep}{os.environ.get('PATH', '')}")
-    monkeypatch.setenv("GIT_PYTHON_GIT_EXECUTABLE", str(shim / "git"))
-    monkeypatch.setattr("apm_cli.utils.git_env._git_executable", str(shim / "git"))
+    calls = _git_shim(tmp_path, monkeypatch, refusal)
 
     downloader = GitHubPackageDownloader()
     with pytest.raises(RuntimeError) as raised:
         downloader.resolve_git_reference(DependencyReference.parse("acme/skills-repo/skills/alpha"))
     assert type(raised.value).__name__ == "GitCredentialOriginError", repr(raised.value)
     assert "github.com redirected to elsewhere.example" in str(raised.value)
-    contacts = [
-        line
-        for line in calls.read_text(encoding="ascii").splitlines()
-        if " ls-remote " in f" {line} " or " clone " in f" {line} "
-    ]
+    contacts = _network_calls(calls.read_text(encoding="ascii"))
     assert len(contacts) == 1 and " ls-remote " in f" {contacts[0]} ", contacts
