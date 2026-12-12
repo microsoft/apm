@@ -343,3 +343,50 @@ def test_update_with_deleted_transitive_local_names_the_fix(
     assert "Local package path does not exist: ../u" in _text(result), _text(result)
     assert "'apm install'" in _text(result), _text(result)
     assert _snapshot(world) == before
+
+
+@pytest.mark.parametrize("source", ["project", "user"])
+def test_update_dry_run_runs_no_lifecycle_script(lifecycle_world: World, source: str) -> None:
+    """A preview executes nothing: no lifecycle event fires on ``update --dry-run``.
+
+    The same scripts fire on the real update, so they are live.
+    """
+    world = lifecycle_world
+    _vendor(world, "a")
+    marker = world.project.parent / "update-scripts.log"
+    scripts = {
+        event: [{"type": "command", "bash": f"echo {event} >> '{marker}'"}]
+        for event in ("pre-install", "post-install", "pre-update", "post-update")
+    }
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"] = {"apm": ["./vendor/a"]}
+    holder = world.apm_home / "apm.yml" if source == "user" else manifest
+    if source == "project":
+        data["lifecycle"] = scripts
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    if source == "user":
+        user = yaml.safe_load(holder.read_text(encoding="utf-8")) if holder.exists() else {}
+        user = user or {"name": "user", "version": "1.0.0"}
+        user["lifecycle"] = scripts
+        holder.parent.mkdir(parents=True, exist_ok=True)
+        holder.write_text(yaml.safe_dump(user), encoding="utf-8")
+    else:
+        _assert_ok(driver.run(world, ["lifecycle", "trust"]), "trust scripts")
+    _assert_ok(driver.run(world, ["install"]), "install")
+    marker.unlink(missing_ok=True)
+    _bump(world, "a")
+    before = _snapshot(world)
+
+    preview = driver.run(world, ["update", "--dry-run"])
+
+    _assert_ok(preview, "update --dry-run")
+    assert "Dry run: no changes applied." in _text(preview), _text(preview)
+    assert not marker.exists(), marker.read_text(encoding="utf-8")
+    assert _snapshot(world) == before
+
+    applied = driver.run(world, ["update", "--yes"])
+
+    _assert_ok(applied, "update --yes")
+    fired = marker.read_text(encoding="utf-8").split()
+    assert "pre-update" in fired and "post-update" in fired, _text(applied)
