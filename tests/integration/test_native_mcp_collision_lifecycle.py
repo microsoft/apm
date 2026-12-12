@@ -123,6 +123,8 @@ class _Scenario:
 
     def path(self, target: str) -> Path:
         """Resolve only the isolated native target configuration."""
+        if target == "windsurf":
+            return self.isolated.home / ".codeium" / "windsurf" / "mcp_config.json"
         if target == "claude":
             return (
                 self.isolated.home / ".claude.json"
@@ -194,10 +196,10 @@ class _Scenario:
 
     def servers(self, target: str) -> dict:
         """Read actual native entries; an emptied .mcp.json APM created is gone (#4852)."""
-        if target == "claude" and not self.path(target).exists():
+        if target in ("claude", "windsurf") and not self.path(target).exists():
             return {}
         text = self.path(target).read_text(encoding="utf-8")
-        if target == "claude":
+        if target in ("claude", "windsurf"):
             return json.loads(text).get("mcpServers", {})
         return dict(tomlkit.parse(text).get("mcp_servers", {}))
 
@@ -205,7 +207,7 @@ class _Scenario:
         """Simulate a user's edit without discarding other native entries."""
         path = self.path(target)
         text = path.read_text(encoding="utf-8")
-        if target == "claude":
+        if target in ("claude", "windsurf"):
             data = json.loads(text)
             data.setdefault("mcpServers", {})[name] = entry
             data["preferences"] = {"keep": True}
@@ -1201,3 +1203,87 @@ def test_user_disabled_matching_codex_connection_installs_and_replays_frozen(
     assert "MCP server 'notes' target 'codex'" in audited.stdout + audited.stderr
     assert path.read_bytes() == edited
     assert _apm_state(scenario.isolated) == apm_state
+
+
+# -- #4864: a refused deselection's leftover retires on this machine's write receipt --
+
+_UPDATED = "http://127.0.0.1:8000/updated"
+
+
+def _refuse_deselection(
+    scenario: _Scenario, edit: dict[str, Any], *, first: str = "claude"
+) -> dict:
+    """The #4864 repro: ``notes`` deploys to *first*, the user edits it there, then the
+    URL changes and ``targets:`` moves it to codex. The retirement is refused, codex
+    receives it for the first time, and the lock claims ``notes`` for codex only.
+    Returns APM's original render on *first*."""
+    scenario.declare([{**_http(), "targets": [first]}])
+    _success(scenario.install(targets=f"{first},codex"))
+    original = scenario.servers(first)["notes"]
+    scenario.edit(first, "notes", {**original, **edit})
+    scenario.declare([{**_http(_UPDATED), "targets": ["codex"]}])
+    refused = scenario.install(targets=f"{first},codex")
+    output = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode == 1, output
+    assert "Preserved MCP connection(s) notes" in output, output
+    assert scenario.lock().mcp_target_servers == {"codex": ["notes"]}
+    assert scenario.servers("codex")["notes"]["url"] == _UPDATED
+    return original
+
+
+def test_a_refused_deselection_retires_the_entry_once_apm_s_render_is_restored(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """Restoring APM's previous render (the old URL) lets the next complete install
+    retire the unclaimed claude entry on its write receipt; audit reports it first,
+    codex is untouched, and the result converges."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    original = _refuse_deselection(scenario, {"url": "http://127.0.0.1:9/personal"})
+    scenario.edit("claude", "notes", original)
+    codex_before = scenario.path("codex").read_bytes()
+
+    audit = scenario.audit()
+    reported = " ".join((audit.stdout + audit.stderr).split())
+    assert audit.returncode != 0, reported
+    assert "MCP server 'notes' target 'claude'" in reported, reported
+
+    retired = scenario.install()
+
+    _success(retired)
+    assert "notes" not in scenario.servers("claude")
+    assert scenario.path("codex").read_bytes() == codex_before
+    assert scenario.lock().mcp_target_servers == {"codex": ["notes"]}
+    _success(scenario.install())
+    assert scenario.path("codex").read_bytes() == codex_before
+    _success(scenario.audit())
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [{"url": _UPDATED}, {"url": "http://127.0.0.1:9/personal"}],
+    ids=["copy-of-the-codex-render", "user-edit"],
+)
+def test_a_refused_deselection_keeps_and_reports_an_entry_apm_did_not_write_last(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+    edit: dict[str, Any],
+) -> None:
+    """An entry that is not exactly what APM last wrote to claude (a copy of codex's
+    new render, or the user's own edit) is never retired: it is kept, reported by
+    install and by audit, and codex is untouched."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    _refuse_deselection(scenario, edit)
+    kept = scenario.servers("claude")["notes"]
+    codex_before = scenario.path("codex").read_bytes()
+
+    result = scenario.install()
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert scenario.servers("claude")["notes"] == kept
+    assert scenario.path("codex").read_bytes() == codex_before
+    assert "Kept MCP server 'notes'" in output, output
+    audit = scenario.audit()
+    reported = " ".join((audit.stdout + audit.stderr).split())
+    assert audit.returncode != 0, reported
+    assert "MCP server 'notes' target 'claude'" in reported, reported
