@@ -12,6 +12,7 @@
   ],
   "regression_tests": [
     "tests/lifecycle/scenarios/test_web_source_urls.py::test_a_default_branch_subdirectory_resolves_by_listing_not_a_whole_clone",
+    "tests/integration/test_default_branch_listing_shorthand.py::test_shorthand_without_a_ref_resolves_the_default_branch_without_cloning",
     "tests/lifecycle/scenarios/test_web_source_urls.py::test_a_default_branch_that_cannot_be_listed_fails_closed",
     "tests/lifecycle/scenarios/test_web_source_urls.py::test_a_refused_default_branch_folder_is_never_listed"
   ]
