@@ -30,9 +30,7 @@ def module_home(tmp_path_factory):
             os.environ["HOME"] = previous
 
 
-def test_a_module_scoped_home_is_the_home_each_test_sees(module_home: Path) -> None:
-    assert os.environ["HOME"] == str(module_home)
-
-
-def test_the_module_home_survives_into_a_second_test(module_home: Path) -> None:
-    assert os.environ["HOME"] == str(module_home)
+# Two runs under one module home: per-test isolation repoints neither.
+@pytest.mark.parametrize("run", [1, 2])
+def test_a_module_scoped_home_is_the_home_each_test_sees(module_home: Path, run: int) -> None:
+    assert os.environ["HOME"] == str(module_home), run
