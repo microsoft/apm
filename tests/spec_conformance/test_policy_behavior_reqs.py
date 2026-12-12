@@ -175,11 +175,13 @@ def test_a_remote_git_cannot_read_is_never_treated_as_no_remote(
     project = _git_project(tmp_path / "app", {"origin": "https://github.com/acme/app.git"})
     monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
     fetches = _Fetches(monkeypatch)
+    before = sorted(project.iterdir())
     result = discovery.discover_policy(project, no_cache=True)
 
     assert result.outcome == "remote_unreadable"
     assert "dubious ownership" in (result.error or "")
     assert fetches.calls == []
+    assert sorted(project.iterdir()) == before
 
 
 @pytest.mark.req("req-pl-012")
