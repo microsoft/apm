@@ -173,6 +173,9 @@ def test_a_remote_git_cannot_read_is_never_treated_as_no_remote(
 ) -> None:
     """Only a project with no remote skips discovery; an unreadable one is reported (#4279)."""
     project = _git_project(tmp_path / "app", {"origin": "https://github.com/acme/app.git"})
+    # Only this test's git config decides trust; a host may trust every directory.
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "global.gitconfig"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
     fetches = _Fetches(monkeypatch)
     before = sorted(project.iterdir())

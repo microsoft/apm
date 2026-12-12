@@ -70,6 +70,7 @@ def test_a_repository_git_refuses_is_an_error_naming_the_remedy_that_clears_it(
     """The printed remedy, run verbatim in a shell, makes the remote readable."""
     root = _repo(tmp_path / folder, "https://github.com/acme/one.git")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "global.gitconfig"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")  # a host may trust every directory
     monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
 
     with pytest.raises(_remote.GitRemoteUnreadableError, match="dubious ownership") as raised:
@@ -88,6 +89,7 @@ def test_a_refused_repository_whose_path_is_not_printable_names_the_step_without
     """No command is printed that would not work as shown; the message stays ASCII."""
     root = _repo(tmp_path / "r\u00e9p", "https://github.com/acme/one.git")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "global.gitconfig"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")  # a host may trust every directory
     monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
 
     with pytest.raises(_remote.GitRemoteUnreadableError, match="dubious ownership") as raised:
