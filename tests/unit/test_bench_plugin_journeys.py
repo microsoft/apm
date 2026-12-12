@@ -7,8 +7,13 @@ same user-scope lockfile, every sample, on every runner.
 
 from __future__ import annotations
 
+import argparse
 import json
+import os
+import shutil
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -107,3 +112,90 @@ def test_the_report_fails_when_base_and_new_deployed_different_trees(tmp_path, c
     assert diff_rc == 1
     assert "| d1 | d2 |" in diff_out
     assert diff_out.rstrip().endswith("| NO |")
+
+
+# Oracle negative control: a "new" CLI that deploys different bytes or fewer
+# skills must fail its cell, driven through the real measure -> oracle -> report path.
+_DEPLOY = (
+    "import pathlib, sys\n"
+    "skills, home, count, body = pathlib.Path(sys.argv[1]), sys.argv[2], int(sys.argv[3]), "
+    "sys.argv[4]\n"
+    "for i in range(count):\n"
+    "    (skills / f's{i:02d}').mkdir(parents=True)\n"
+    "    (skills / f's{i:02d}' / 'SKILL.md').write_text(body)\n"
+    "pathlib.Path(home, 'apm.lock.yaml').write_text('deps: 1\\n')\n"
+)
+
+
+class _World:
+    rtt_ms = 0.0
+
+    def __init__(self, root: Path) -> None:
+        self.env = dict(os.environ)
+        self.isolated = SimpleNamespace(home=root / "home")
+        self.apm_home = root / "home" / ".apm"
+
+    def reset_traffic(self) -> None:
+        return None
+
+    def traffic(self) -> dict:
+        return {}
+
+
+def _deploying(count: int, body: str) -> journeys.Journey:
+    """A journey whose timed step stands in for an install that deploys *count* skills."""
+
+    def steps(ctx: journeys.Context) -> list:
+        argv = [sys.executable, "-c", _DEPLOY, str(journeys._skills_dir(ctx))]
+        argv += [str(ctx.world.apm_home), str(count), body]
+        return [(journeys.Exec(argv), ctx.work)]
+
+    def setup(ctx: journeys.Context) -> None:
+        shutil.rmtree(journeys._home(ctx), ignore_errors=True)
+        ctx.world.apm_home.mkdir(parents=True)
+
+    return journeys.Journey("install-g-14-plugins", setup, steps, oracle=journeys._plugin_oracle)
+
+
+def _measured(root: Path, side: str, count: int, body: str) -> dict:
+    fixture = journeys.Fixture(name="tree-10", template=root, roots=(".",))
+    ctx = journeys.Context(fixture, _World(root / side), [], root / side / "work")
+    ctx.work.mkdir(parents=True)
+    args = argparse.Namespace(runs=1, max_load=1e9, load_wait_min=0, profile=False, out=root)
+    record = journeys.measure(ctx, _deploying(count, body), args)
+    path = root / "shard-1" / "runs" / f"{side}-00" / "journeys-x.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"results": [record]}), encoding="utf-8")
+    return record
+
+
+@pytest.mark.parametrize(
+    ("count", "body", "failure"),
+    [
+        (journeys._SKILLS_AFTER, "# good\n", ""),
+        (journeys._SKILLS_AFTER, "# gooD\n", "| NO |"),
+        (journeys._SKILLS_AFTER - 1, "# good\n", "oracle: deployed 65 skills, expected 66"),
+    ],
+    ids=["same-output", "different-bytes", "fewer-skills"],
+)
+def test_a_new_side_that_deploys_wrong_output_fails_the_oracle_cell(
+    tmp_path, capsys, count, body, failure
+) -> None:
+    base = _measured(tmp_path, "base", journeys._SKILLS_AFTER, "# good\n")
+    new = _measured(tmp_path, "new", count, body)
+
+    rc = ci_bench.main(["report", str(tmp_path), "--shards", "1", "--pairs", "1"])
+    out = capsys.readouterr().out
+
+    assert base["error"] == ""
+    assert base["oracle"]["skills"] == journeys._SKILLS_AFTER
+    if not failure:
+        assert rc == 0
+        assert out.rstrip().endswith("| yes |")
+    elif failure.startswith("oracle:"):
+        assert new["error"] == failure
+        assert rc == 1
+    else:
+        assert new["error"] == ""
+        assert rc == 1
+        assert out.rstrip().endswith(failure)
