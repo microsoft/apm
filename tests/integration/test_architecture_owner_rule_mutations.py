@@ -2772,8 +2772,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="contracts-tooling-required-graph-routing",
         rule_id="contracts-tooling-required-graph-routing",
         path="src/apm_cli/policy/policy_checks.py",
-        old="require_deps=required_presence_graph(apm_deps, lock=lock),",
-        new="require_deps=apm_deps,",
+        old='evidence=LockEvidence(project_root / "apm_modules"),',
+        new="evidence=None,",
         intent="Audit judges dependencies.require on direct dependencies, bypassing the graph owner.",
     ),
     MutationCase(

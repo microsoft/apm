@@ -104,7 +104,7 @@ def preflight(monkeypatch: pytest.MonkeyPatch) -> Mock:
 def test_no_subject_and_no_target_projection_skips_policy(preflight: Mock, tmp_path: Path) -> None:
     enforce_mcp_policy(
         [_server("n", {"claude"})],
-        require_deps=[],
+        require_deps=lambda: [],
         brought_in_by=None,
         runtime="claude",
         target_decision=None,
@@ -124,7 +124,7 @@ def test_policy_judges_the_subjects_from_the_scope_manifest(
     server, logger, declared = _server("x"), object(), [object()]
     enforce_mcp_policy(
         [server],
-        require_deps=declared,
+        require_deps=lambda: declared,
         brought_in_by={"x": "acme/pkg"},
         runtime="claude",
         target_decision=None,
@@ -135,7 +135,7 @@ def test_policy_judges_the_subjects_from_the_scope_manifest(
         dry_run=True,
     )
     # Only require judges the APM packages at this gate (#5964).
-    assert preflight.call_args.kwargs["apm_deps"].deps == tuple(declared)
+    assert tuple(preflight.call_args.kwargs["apm_deps"].graph()) == tuple(declared)
     preflight.assert_called_once_with(
         project_root=(tmp_path / "apm-home") if user_scope else (tmp_path / "project"),
         apm_deps=preflight.call_args.kwargs["apm_deps"],
@@ -154,7 +154,7 @@ def test_a_target_projection_is_judged_even_without_servers(
 ) -> None:
     enforce_mcp_policy(
         [],
-        require_deps=[],
+        require_deps=lambda: [],
         brought_in_by=None,
         runtime=None,
         target_decision=None,
@@ -554,7 +554,7 @@ def test_the_merged_mcp_check_collects_silently_and_enforces_once(
     assert enforced["mcp_deps"] == [servers[judged]]
     # require is judged against the declared set, not only what this run resolved (#5964).
     # Only require judges the APM packages here; allow, deny and pin stay at the package gate.
-    assert [dep.repo_url for dep in enforced["apm_deps"].deps] == ["acme/required"]
+    assert [dep.repo_url for dep in enforced["apm_deps"].graph()] == ["acme/required"]
     assert enforced["mcp_brought_in_by"] == ({"x": "acme/p"} if view else None)
     assert enforced["project_root"] == ((tmp_path / "apm-home") if user_scope else Path("/project"))
     assert enforced["no_policy"] is False
@@ -581,7 +581,7 @@ def test_policy_subjects_follow_the_target_decision_for_the_scope(
     decision.runtime_targets_for_scope.return_value = ("claude",)
     enforce_mcp_policy(
         [native, plain],
-        require_deps=[],
+        require_deps=lambda: [],
         brought_in_by=None,
         runtime=None,
         target_decision=decision,
@@ -682,3 +682,27 @@ def test_user_scope_judges_require_on_the_resolved_graph(tmp_path: Path) -> None
 
     assert verdict([("acme/carrier", 1), ("acme/base", 2)]) is True
     assert verdict([("acme/carrier", 1)]) is False
+
+
+def test_install_judges_require_in_the_breadth_first_order_audit_uses() -> None:
+    """Two transitive packages one require entry identifies (same host and path, other
+    port): install picks the shallower one first, as audit's lock walk does, whatever
+    order the resolver listed them in (I3)."""
+    deep = DependencyReference.parse("acme/base#v1.0.0")
+    shallow = DependencyReference.parse("acme/base#v2.0.0")
+    shallow.port = 7999
+    nodes = {
+        "acme/tier": SimpleNamespace(
+            dependency_ref=DependencyReference.parse("acme/tier"), depth=1
+        ),
+        "deep": SimpleNamespace(dependency_ref=deep, depth=3),
+        "shallow": SimpleNamespace(dependency_ref=shallow, depth=2),
+    }
+    ctx = SimpleNamespace(
+        apm_package=None,
+        dependency_graph=SimpleNamespace(dependency_tree=SimpleNamespace(nodes=nodes)),
+        deps_to_install=[deep, shallow],
+        existing_lockfile=None,
+    )
+    judged = commit_gate.pipeline_require_deps(ctx)
+    assert [(dep.port, dep.reference) for dep in judged][1:] == [(7999, "v2.0.0"), (None, "v1.0.0")]

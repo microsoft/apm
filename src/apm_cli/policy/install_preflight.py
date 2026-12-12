@@ -14,7 +14,7 @@ rather than duplicate it.  The gate phase adds pipeline-specific wiring
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -49,18 +49,33 @@ class DenyOnlySubjects:
 
 @dataclass(frozen=True)
 class RequireOnlySubjects:
-    """APM dependencies an MCP gate judges against ``dependencies.require`` alone (#5964)."""
+    """APM dependencies an MCP gate judges against ``dependencies.require`` alone (#5964).
 
-    deps: tuple[Any, ...]
+    *graph* builds them on demand, only under a policy that requires something (#6018).
+    """
+
+    graph: Callable[[], Iterable[Any]]
 
 
 @dataclass(frozen=True)
 class RequiredGraphSubjects:
     """Declared APM dependencies every check judges, plus the resolved graph that
-    ``dependencies.require`` alone is judged against (#5991)."""
+    ``dependencies.require`` alone is judged against (#5991).
+
+    *graph* builds that graph on demand: the preflight calls it only under an
+    enforced policy that requires something, so other runs read no lock (#6018).
+    """
 
     deps: tuple[Any, ...]
-    graph: tuple[Any, ...]
+    graph: Callable[[], Iterable[Any]]
+
+
+def judges_require(policy: Any) -> bool:
+    """Whether *policy* has a check that reads the required graph.
+
+    Without one, no install entry builds the graph: no lock read, no walk (#6018).
+    """
+    return bool(policy.dependencies.effective_require or policy.executables.require)
 
 
 def emit_check_violations(logger, check, *, severity: str, source: str | None) -> None:
@@ -236,10 +251,10 @@ def run_policy_preflight(
 
     # -- Enforcement (warn or block) -----------------------------------
     require_deps = None
-    if isinstance(apm_deps, RequireOnlySubjects):
-        apm_deps_list, require_deps = [], list(apm_deps.deps)
-    elif isinstance(apm_deps, RequiredGraphSubjects):
-        apm_deps_list, require_deps = list(apm_deps.deps), list(apm_deps.graph)
+    if isinstance(apm_deps, (RequireOnlySubjects, RequiredGraphSubjects)):
+        apm_deps_list = list(getattr(apm_deps, "deps", ()))
+        if judges_require(policy):
+            require_deps = list(apm_deps.graph())
     else:
         apm_deps_list = list(apm_deps)
     if isinstance(bundled_deps, DenyOnlySubjects):

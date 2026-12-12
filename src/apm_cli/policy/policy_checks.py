@@ -1970,13 +1970,19 @@ def run_policy_checks(
 
     # -- Delegate dependency + MCP checks to shared seam ---------------
     from ._constraint_pinning import collect_manifest_declarations
-    from .required_graph import required_presence_graph
+    from .required_graph import LockEvidence, required_presence_graph
 
     dep_result = run_dependency_policy_checks(
         apm_deps,
         lockfile=lock,
         # require is met anywhere in the graph the declared roots reach (#5991).
-        require_deps=required_presence_graph(apm_deps, lock=lock),
+        require_deps=required_presence_graph(
+            apm_deps,
+            lock=lock,
+            # The project's own installed packages, the tree install --mcp and
+            # --frozen judge too, never the audit's scratch replay (I3).
+            evidence=LockEvidence(project_root / "apm_modules"),
+        ),
         policy=policy,
         mcp_deps=mcp_deps,
         mcp_brought_in_by=mcp_brought_in_by,
