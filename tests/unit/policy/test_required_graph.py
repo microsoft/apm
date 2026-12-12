@@ -133,3 +133,24 @@ def test_an_install_that_resolved_never_reads_the_lock() -> None:
     assert _names(graph) == ["acme/tier"]
     replay = required_presence_graph([tier], lock=lock)
     assert _names(replay) == ["acme/tier", "acme/base"]
+
+
+@pytest.mark.parametrize(
+    "tier",
+    [
+        None,
+        _row("acme/tier", resolved_commit=None),
+        _row("acme/tier", resolved_commit=None, source="registry"),
+    ],
+    ids=["no-root-row", "root-row-without-commit", "registry-root-without-hash"],
+)
+def test_a_root_without_a_deployed_row_proves_no_child(tier) -> None:
+    """A declared root reaches its locked children only through its own deployed row;
+    otherwise a child row is an orphan and never satisfies require (fail closed)."""
+    child = _row("acme/base", parent="acme/tier", depth=2)
+    lock = _lock(*(row for row in (tier, child) if row is not None))
+    graph = required_presence_graph([DependencyReference.parse("acme/tier")], lock=lock)
+    assert _names(graph) == ["acme/tier"]
+    deployed = _lock(_row("acme/tier"), child)
+    control = required_presence_graph([DependencyReference.parse("acme/tier")], lock=deployed)
+    assert _names(control) == ["acme/tier", "acme/base"]

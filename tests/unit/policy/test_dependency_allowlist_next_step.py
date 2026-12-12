@@ -836,7 +836,7 @@ def test_removal_that_drops_a_transitive_required_package_falls_back_to_the_admi
     locked = [
         _locked("acme/evil-pkg"),
         _locked("acme/other-pkg"),
-        _locked("contoso/parent"),
+        LockedDependency(repo_url="contoso/parent", resolved_commit="b" * 40),
         hidden,
     ]
     root = _project(

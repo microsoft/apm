@@ -1657,3 +1657,45 @@ def test_uninstalling_the_only_carrier_matches_uninstalling_a_direct_required_pa
     audit_text = _text(audit)
     assert audit.returncode == 1, audit_text
     assert _REQUIRED in audit_text and _MISSING in audit_text, audit_text
+
+
+@pytest.mark.parametrize("shape", ["no-root-row", "root-row-without-commit"])
+def test_a_child_row_under_an_undeployed_root_does_not_satisfy_require(
+    lifecycle_world, shape
+) -> None:
+    """Fail closed: the lock keeps the required package's row under a github.com carrier,
+    but the carrier has no row, or a row without a resolved commit (the pre-#5552 shape),
+    so nothing proves the child was deployed. audit --ci and install --mcp refuse and
+    write nothing; install --frozen writes nothing."""
+    factory = LocalPackageFactory(lifecycle_world.root / "r5991-git")
+    package = factory.create("t-gcarrier", version="1.0.0", dependencies=[f"{_REQUIRED}#v1.0.0"])
+    _skill(factory, package, "t-gcarrier")
+    lifecycle_world.services.publish("lifecycle/t-gcarrier", package.root)
+    _declare_only(lifecycle_world, "lifecycle/t-gcarrier#v1.0.0")
+    seeded = driver.run(lifecycle_world, ["install"])
+    assert seeded.returncode == 0, _text(seeded)
+    lock_path = lifecycle_world.project / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text("utf-8"))
+    rows = lock["dependencies"]
+    child = next(row for row in rows if str(row.get("repo_url")) == _REQUIRED)
+    assert child["resolved_by"] == "lifecycle/t-gcarrier", child
+    if shape == "no-root-row":
+        lock["dependencies"] = [row for row in rows if row is child]
+    else:
+        root = next(row for row in rows if str(row.get("repo_url")) == "lifecycle/t-gcarrier")
+        root.pop("resolved_commit")
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+    _require_policy(lifecycle_world, f"5991-undeployed-{shape}")
+    before = _project_files(lifecycle_world)
+    audit = driver.run(lifecycle_world, ["audit", "--ci", "--no-fail-fast"])
+    audit_text = _text(audit)
+    assert audit.returncode == 1, audit_text
+    assert _REQUIRED in audit_text and _MISSING in audit_text, audit_text
+    mcp = driver.run(lifecycle_world, list(_INLINE))
+    mcp_text = _text(mcp)
+    assert mcp.returncode == 1, mcp_text
+    assert f"Policy violation: {_REQUIRED} -- {_UNDECLARED}" in mcp_text, mcp_text
+    assert _project_files(lifecycle_world) == before, mcp_text
+    frozen = driver.run(lifecycle_world, ["install", "--frozen"])
+    assert frozen.returncode != 0, _text(frozen)
+    assert _project_files(lifecycle_world) == before, _text(frozen)

@@ -78,8 +78,9 @@ def _reachable_rows(roots: Sequence[Any], lock: LockFile) -> list[LockedDependen
     reached: list[LockedDependency] = []
     visited: set[int] = set()
     queue: list[Any] = []
+    # A root's children count only through its own deployed lock row: a root with
+    # no row, or a row without deployment evidence, proves no child (#5991).
     for root in roots:
-        queue.append(root)
         row = locked_row_for(lock, root)
         if row is not None and _deployed(row) and id(row) not in visited:
             visited.add(id(row))
