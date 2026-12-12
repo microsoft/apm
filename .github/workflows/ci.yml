@@ -896,19 +896,7 @@ jobs:
         nproc
         uv run --extra dev python -m pytest -p no:cacheprovider -q --strict-markers \
           -n 4 --dist loadgroup --durations=20 \
-          -p scripts.ci_sharding --shard-store-durations smoke-durations.json \
           -m 'lifecycle_smoke and not lifecycle_merge_group' @shard-files.txt
-
-    - name: Upload smoke durations (TEMP measurement)
-      if: always()
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: smoke-durations-${{ env.LIFECYCLE_SHARD }}
-        path: |
-          smoke-durations.json
-          shard-files.txt
-        retention-days: 3
-        overwrite: true
 
     # The M-GATE spines write their visited cells to build/gate-cells/;
     # gate-cell-coverage merges every shard's set.
