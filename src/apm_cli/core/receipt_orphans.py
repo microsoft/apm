@@ -76,6 +76,47 @@ def _is_claimed(path: Path, claimed: frozenset[str]) -> bool:
     return any(_spelling(entry) in claimed for entry in (path, *path.parents))
 
 
+def _native_input_prefixes(root: Path) -> tuple[str, ...]:
+    """Spellings of every directory a harness adapter deploys a primitive into (#3188).
+
+    Derived from each known target's primitive mappings, with and without the
+    shared skills root, so legacy per-client skill folders count too. A
+    receipted file outside these is never a candidate: there is no
+    hardcoded directory and no recursive sweep.
+    """
+    from apm_cli.integration.targets import KNOWN_TARGETS, apply_legacy_skill_paths
+
+    profiles = list(KNOWN_TARGETS.values())
+    prefixes: set[str] = set()
+    for profile in (*profiles, *apply_legacy_skill_paths(profiles)):
+        if Path(profile.root_dir).is_absolute():
+            continue
+        for mapping in profile.primitives.values():
+            if not mapping.subdir:
+                continue  # a merged config at the target root: shared, never a candidate
+            base = mapping.deploy_root or profile.root_dir
+            prefixes.add(_spelling((root / base / mapping.subdir).resolve()))
+    return tuple(sorted(prefixes))
+
+
+def _shared_configs(root: Path) -> frozenset[str]:
+    """Merged hook and settings files and their sidecars: never deleted whole (#3188)."""
+    from apm_cli.integration.hook_ownership import _merged_hook_configs
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    shared: set[str] = set()
+    for _target, config, sidecar, _cleanup in _merged_hook_configs(root, KNOWN_TARGETS.values()):
+        shared.update(_spelling(path.resolve()) for path in (config, sidecar))
+    return frozenset(shared)
+
+
+def _is_native_input(path: Path, prefixes: tuple[str, ...], shared: frozenset[str]) -> bool:
+    spelled = _spelling(path)
+    if spelled in shared:
+        return False
+    return any(spelled.startswith(prefix + "/") for prefix in prefixes)
+
+
 def _bound_session(
     deploy_root: Path, scope: InstallScope
 ) -> DeploymentMaterializationSession | None:
@@ -96,11 +137,14 @@ def _select(
         return ()
     root = session.root
     claimed = _claimed_spellings(root, _claimed_values(lockfiles, deployed))
+    prefixes = _native_input_prefixes(root)
+    shared = _shared_configs(root)
     orphans: list[ReceiptOrphan] = []
     for physical in sorted(receipts):
         path = Path(physical)
         if (
             not path.is_relative_to(root)
+            or not _is_native_input(path, prefixes, shared)
             or _is_claimed(path, claimed)
             or path.is_symlink()
             or not path.is_file()
