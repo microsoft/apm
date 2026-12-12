@@ -288,6 +288,76 @@ def test_a_default_branch_package_and_a_throttled_file_of_one_origin_list_once(
     assert listing.call_count == 1
 
 
+def test_a_credentialed_lookup_waiting_on_the_origin_reads_the_credential_free_listing() -> None:
+    """AUD R86b race: a credentialed lookup that missed the credential-free entry,
+    then waited on the origin lock while that listing ran, reads it afterwards: no
+    second listing and no credential presented."""
+    import threading
+
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.deps.git_reference_resolver import (
+        _HEAD_LISTING,
+        _LISTING_MEMO,
+        _listing_origin,
+    )
+
+    dep = DependencyReference(repo_url="team/rules", host="gitlab.com")
+    listing_running = threading.Event()
+    waiter_at_origin = threading.Event()
+    envs: list[dict[str, str]] = []
+
+    def ls_remote(*_args: object, env: dict[str, str], **_kwargs: object) -> MagicMock:
+        envs.append(dict(env))
+        listing_running.set()
+        return MagicMock(returncode=0, stdout=_SYMREF_LISTING, stderr="")
+
+    class _OriginLock:
+        """The origin lock; the credentialed lookup enters only once the listing runs."""
+
+        def __init__(self) -> None:
+            self._lock = threading.RLock()
+
+        def __enter__(self) -> _OriginLock:
+            if threading.current_thread().name == "credentialed":
+                waiter_at_origin.set()  # past its credential-free read, which missed
+                assert listing_running.wait(5)
+            self._lock.acquire()
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            self._lock.release()
+
+    resolver = _resolver(_SECRET)
+    answers: dict[str, object] = {}
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote) as listing,
+        invocation_scope(),
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        refs = downloader._refs
+        origin = (*_listing_origin(dep, refs._host._protocol_pref), _HEAD_LISTING)
+        invocation_memo(_LISTING_MEMO)[("origin-lock", *origin)] = _OriginLock()
+
+        def credentialed() -> None:
+            answers["credentialed"] = refs._memoized_listing(dep, (_SECRET, None))
+
+        def credential_free() -> None:
+            assert waiter_at_origin.wait(5)
+            answers["free"] = refs._memoized_listing(dep, (None, None))
+
+        waiter = threading.Thread(target=credentialed, name="credentialed")
+        waiter.start()
+        lister = threading.Thread(target=credential_free, name="credential-free")
+        lister.start()
+        for worker in (lister, waiter):
+            worker.join(30)
+
+    assert listing.call_count == 1
+    assert answers["credentialed"] is answers["free"]
+    assert "authorization" not in "\n".join(envs[0].values()).lower()
+
+
 # -- M3: GHE Cloud / GHES 5xx recovers through the one same-host listing ---------
 
 

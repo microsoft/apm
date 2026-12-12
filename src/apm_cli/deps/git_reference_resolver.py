@@ -1364,6 +1364,10 @@ class GitReferenceResolver:
                 return cached
         with origin_lock, key_lock:
             cached = cached_answer()
+            if cached is None and key != free_key:
+                # A credential-free listing that ended while this lookup waited
+                # on the origin lock (R86b downgrade-read): no second contact.
+                cached = listings.get(free_key)
             if cached is not None:
                 return cached
             presented: list = []
