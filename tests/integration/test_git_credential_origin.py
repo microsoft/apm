@@ -432,7 +432,7 @@ def _follow_redirects_config(source: str, url: str, root: Path, monkeypatch) -> 
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
 
 
-@pytest.mark.parametrize("source", ("none", "global", "env"))
+@pytest.mark.parametrize("source", ("none", "global", "env", "user-in-url"))
 @pytest.mark.parametrize("status", (301, 302))
 @pytest.mark.parametrize("operation", _OPERATIONS)
 def test_a_credential_free_git_request_never_follows_a_move_to_another_host(
@@ -450,7 +450,14 @@ def test_a_credential_free_git_request_never_follows_a_move_to_another_host(
         )
         with _serve(away) as origin:
             url = f"http://127.0.0.1:{origin.server_port}/rules.git"
-            if source != "none":
+            if source == "user-in-url":
+                # A user name makes the user's entry more specific than APM's pin
+                # (a credential-free scope): only dropping the inherited entry fences it.
+                url = f"http://git@127.0.0.1:{origin.server_port}/rules.git"
+                monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+                monkeypatch.setenv("GIT_CONFIG_KEY_0", f"http.{url}.followRedirects")
+                monkeypatch.setenv("GIT_CONFIG_VALUE_0", "true")
+            elif source != "none":
                 _follow_redirects_config(source, url, tmp_path, monkeypatch)
             result = _run(operation, url, dict(os.environ), tmp_path)
 
