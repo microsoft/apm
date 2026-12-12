@@ -5,6 +5,8 @@ name: Mutation Testing Pilot
 # baseline does not record, when the owner's kill rate drops below its floor
 # in tests/mutation/baseline.json, or when a run is incomplete. Every shard
 # also runs the negative control: losing one killed mutant must fail the floor.
+# Setup steps are bounded at 5 minutes so a hung download fails as a named
+# step instead of a job-level cancel that leaves no report (#5789).
 
 on:
   schedule:
@@ -25,7 +27,7 @@ jobs:
   owners:
     name: List mutation owners
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
       keys: ${{ steps.list.outputs.keys }}
     steps:
@@ -39,6 +41,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install uv
+        timeout-minutes: 5
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: false
@@ -70,11 +73,13 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install uv
+        timeout-minutes: 5
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: false
 
       - name: Install frozen development dependencies
+        timeout-minutes: 5
         run: uv sync --frozen --extra dev
 
       - name: Mutate one owner and enforce its baseline
