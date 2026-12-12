@@ -527,3 +527,74 @@ def test_dependency_credentials_are_redacted_in_output_and_files(
     assert _secret_files(world.project) == [str(manifest)], cell
     assert _secret_files(home) == before, cell
     assert world.remote_calls() == [], cell
+
+
+RED_VALUE = "QWERTY0SECRET9"
+
+
+def _pct(text: str) -> str:
+    return "".join(f"%{ord(ch):02X}" for ch in text)
+
+
+RED_FORMS = (RED_VALUE, _pct(RED_VALUE), _pct(RED_VALUE).replace("%", "%25"))
+_V, _P, _D = RED_FORMS
+_UNROUTED = "gitlab.com/acme/unrouted/-/tree/main/skills/alpha"
+
+
+@pytest.mark.parametrize(
+    ("cell", "path", "entry"),
+    [
+        ("cli-token", "cli", f"github.com/acme/skills-repo?token={_V}"),
+        ("cli-access-token-pct", "cli", f"github.com/acme/skills-repo?access_token={_P}"),
+        ("cli-private-token-double", "cli", f"github.com/acme/skills-repo?private_token={_D}"),
+        ("cli-password-mixed-case", "cli", f"github.com/acme/skills-repo?PassWord={_V}"),
+        ("cli-sig-https", "cli", f"https://github.com/acme/skills-repo?sig={_V}"),
+        ("cli-fragment", "cli", f"github.com/acme/skills-repo#access_token={_V}"),
+        ("cli-tree-query", "cli", f"{GITHUB}/tree/main/skills/alpha?X-Amz-Signature={_V}"),
+        ("cli-userinfo-and-query", "cli", f"u:{_V}@github.com/acme/skills-repo?apikey={_P}"),
+        ("yml-string-private-token", "yml", f"github.com/acme/skills-repo?private_token={_V}"),
+        ("yml-string-sig-pct", "yml", f"https://github.com/acme/skills-repo?sig={_P}"),
+        ("yml-string-mixed-case", "yml", f"gitlab.com/acme/sub/skills-repo?Token={_D}"),
+        ("yml-dict-access-token", "yml", {"git": f"github.com/acme/skills-repo?access_token={_V}"}),
+        ("yml-dict-password-double", "yml", {"git": f"{GITHUB}.git?password={_D}"}),
+        ("yml-dict-ref-query", "yml", {"git": GITHUB, "ref": f"main?token={_V}"}),
+        ("listing-userinfo", "cli", f"https://u:{_V}@{_UNROUTED}"),
+        ("listing-query", "cli", f"https://{_UNROUTED}?ref_type=heads&code={_P}"),
+        ("cli-x-any-name", "cli", f"github.com/acme/skills-repo?x={_V}"),
+        ("cli-multi-param", "cli", f"github.com/acme/skills-repo?a=1&b={_V}"),
+        ("cli-fragment-k", "cli", f"github.com/acme/skills-repo#k={_V}"),
+        ("cli-encoded-query-mark", "cli", f"github.com/acme/skills-repo%3Ftoken%3D{_V}"),
+        ("cli-encoded-fragment-mark", "cli", f"github.com/acme/skills-repo%23k%3D{_V}"),
+        ("cli-userinfo-password", "cli", f"https://user:{_V}@git.example.invalid/acme/skills-repo"),
+        ("yml-string-x", "yml", f"github.com/acme/skills-repo?x={_V}"),
+        ("yml-string-encoded-query-mark", "yml", f"github.com/acme/skills-repo%3Fsig%3D{_P}"),
+        ("yml-dict-multi-param", "yml", {"git": f"github.com/acme/skills-repo?a=1&sig={_V}"}),
+        ("yml-dict-fragment", "yml", {"git": f"{GITHUB}#k={_V}"}),
+        ("parse-alias", "cli", f"acme/skills-repo@alias?token={_V}"),
+        ("parse-port", "cli", f"git.example.com:99999/acme/skills-repo?token={_V}"),
+    ],
+)
+def test_red_team_source_credentials_never_reach_output(
+    tmp_path: Path, cell: str, path: str, entry: object
+) -> None:
+    """B2 red team: no spelling of the value survives any echo path."""
+    world = _world(tmp_path)
+    if path == "cli":
+        argvs = [["apm", "install", entry]]
+    else:
+        manifest = world.project / "apm.yml"
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        data["dependencies"] = {"apm": [entry]}
+        manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+        argvs = [["apm", "install"], ["apm", "install", "--frozen"], ["apm", "audit", "--ci"]]
+    for argv in argvs:
+        result = world.run(argv)
+        for stream, text in (("stdout", result.stdout), ("stderr", result.stderr)):
+            assert not [form for form in RED_FORMS if form in text], (cell, argv, stream, text)
+            assert RED_VALUE.lower() not in text.lower(), (cell, argv, stream, text)
+    if path == "cli":
+        # The CLI never writes the value into the manifest or the lock either.
+        for name in ("apm.yml", "apm.lock.yaml"):
+            written = world.project / name
+            content = written.read_text(encoding="utf-8") if written.exists() else ""
+            assert not [form for form in RED_FORMS if form in content], (cell, name, content)

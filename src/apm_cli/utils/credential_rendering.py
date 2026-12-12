@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 CREDENTIAL_MASK = "********"
 CREDENTIAL_PRESENT = f"{CREDENTIAL_MASK} (set)"
@@ -156,14 +156,100 @@ def redact_url_userinfo(url: str, *, drop_query: bool = False) -> str:
         return INVALID_URL_PLACEHOLDER
 
 
+# A credential value shorter than this is masked only where it appears as a
+# component (``key=value``, ``user:value@``), never as a bare substring.
+_MIN_BARE_VALUE = 6
+
+
+# Percent-decoding passes used to detect an encoded credential (QL ruling):
+# decode until stable, at most this many times. Masking applies to raw text.
+_MAX_DECODE_PASSES = 3
+
+
+def _decodings(text: str) -> list[str]:
+    """*text* and each successive percent-decoding until stable (bounded)."""
+    forms = [text]
+    for _ in range(_MAX_DECODE_PASSES):
+        decoded = unquote(forms[-1])
+        if decoded == forms[-1]:
+            break
+        forms.append(decoded)
+    return forms
+
+
+def _encodings(value: str) -> set[str]:
+    """Every spelling of *value* a message may carry: decoded and re-encoded forms."""
+    forms = set(_decodings(value))
+    for form in list(forms):
+        once = quote(form, safe="")
+        every = ["".join(f"%{ord(ch):{case}}" for ch in form) for case in ("02X", "02x")]
+        for encoded in (once, *every):
+            forms.update({encoded, encoded.replace("%", "%25")})
+    return forms - {""}
+
+
+def _credential_components(source: str) -> list[tuple[str, str]]:
+    """``(prefix, value)`` of each credential-bearing part of *source*.
+
+    Userinfo (user and password) and every query or ``key=value`` fragment
+    value. The source is also read percent-decoded (until stable, at most
+    ``_MAX_DECODE_PASSES`` times), so an encoded ``%3Ftoken%3D`` is found;
+    decoding serves detection only.
+    """
+    found: list[tuple[str, str]] = []
+    for text in _decodings(source.strip()):
+        userinfo = ""
+        if "://" in text:
+            netloc = text.split("://", 1)[1].split("/", 1)[0]
+            userinfo = netloc.rpartition("@")[0]
+        elif match := _SCHEMELESS_USERINFO_RE.match(text):
+            userinfo = match.group(0)[:-1]
+        user, _, password = userinfo.partition(":")
+        found += [("", part) for part in (user, password) if part]
+        try:
+            parts = urlsplit(text)
+        except ValueError:
+            continue
+        pieces = parts.query.split("&") if parts.query else []
+        pieces += parts.fragment.split("&") if "=" in parts.fragment else []
+        for piece in pieces:
+            key, sep, value = piece.partition("=")
+            if sep and value:
+                found.append((f"{key}=", value))
+            elif not sep and piece:
+                found.append(("", piece))
+    return found
+
+
 def redact_source_echo(text: str, source: str) -> str:
     """*text* (a message about dependency *source*) with no credential of *source* in it.
 
-    Parser messages may repeat all or part of the source string; it is shown
-    redacted, and any other credential-shaped substring is masked too.
+    Parser messages repeat the source whole or in part. Every credential-bearing
+    component of the source (userinfo, query and fragment values, in each
+    spelling) is masked wherever it occurs, then any other credential-shaped
+    substring is masked too.
     """
-    if source and source in text:
+    if not text or not source:
+        return redact_secrets(text) if text else text
+    if source in text:
         text = text.replace(source, redact_url_userinfo(source))
+    components = sorted(
+        {
+            (prefix, form)
+            for prefix, value in _credential_components(source)
+            for form in _encodings(value)
+        },
+        key=lambda item: -len(item[1]),
+    )
+    for prefix, form in components:
+        if prefix:
+            text = re.sub(
+                re.escape(prefix) + re.escape(form), f"{prefix}{CREDENTIAL_MASK}", text, flags=re.I
+            )
+        if len(form) >= _MIN_BARE_VALUE:
+            text = text.replace(form, CREDENTIAL_MASK)
+        else:
+            text = re.sub(re.escape(form) + r"@", "", text)
     return redact_secrets(text)
 
 

@@ -1,7 +1,7 @@
 """Leaf helpers shared by install package-reference resolution."""
 
 from ..deps.lockfile import LockFile
-from ..utils.credential_rendering import redact_source_echo, redact_url_userinfo
+from ..utils.credential_rendering import redact_source_echo
 
 
 def _reject(invalid_outcomes, logger, package, reason) -> None:
@@ -10,7 +10,7 @@ def _reject(invalid_outcomes, logger, package, reason) -> None:
     reason = redact_source_echo(reason, package)
     invalid_outcomes.append((package, reason))
     if logger:
-        logger.validation_fail(redact_url_userinfo(package), reason)
+        logger.validation_fail(redact_source_echo(package, package), reason)
 
 
 def _scoped_lockfile(scope):

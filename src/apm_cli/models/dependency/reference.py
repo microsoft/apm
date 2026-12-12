@@ -894,6 +894,7 @@ class DependencyReference(ProviderCoordinateMixin):
             if not isinstance(ref_override, str) or not ref_override.strip():
                 raise ValueError("'ref' field must be a non-empty string")
             dep.reference = ref_override.strip()
+            _support.reject_unreadable_ref(dep.reference, f"{git_url}#{dep.reference}")
 
         # Apply sub-path as virtual package
         if sub_path:
@@ -1789,6 +1790,7 @@ class DependencyReference(ProviderCoordinateMixin):
         )
 
         alias = parse_alias_override(alias)
+        _support.reject_unreadable_ref(reference, dependency_str)
 
         # Extract Artifactory prefix from the original path if applicable
         is_ado_final = host and is_azure_devops_hostname(host)

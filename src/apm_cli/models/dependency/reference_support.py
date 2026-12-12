@@ -287,14 +287,31 @@ def source_preview(raw: str) -> str:
 
     A pasted URL may carry ``user:token@``; no error message may repeat it.
     """
-    from ...utils.credential_rendering import redact_url_userinfo
+    from ...utils.credential_rendering import redact_source_echo
 
-    text = redact_url_userinfo(raw.strip())
+    text = redact_source_echo(raw.strip(), raw.strip())
     text = "".join(ch if 32 <= ord(ch) <= 126 else "?" for ch in text)
     return text if len(text) <= 160 else f"{text[:157]}..."
 
 
 _preview = source_preview
+
+
+_PARAMETER_LIKE_REF = re.compile(r"^[A-Za-z_][\w.-]*=")
+
+
+def reject_unreadable_ref(ref: str | None, raw: str) -> None:
+    """Refuse a ref that is a URL parameter or that git cannot name.
+
+    ``#key=value`` is a URL fragment parameter, not a branch or tag, and a ref
+    containing ``?`` is not a valid git ref name; either could carry a
+    credential into every later message, so the source is refused, redacted.
+    """
+    if ref and ("?" in ref or _PARAMETER_LIKE_REF.match(ref)):
+        raise ValueError(
+            f"'{_preview(raw)}' names a ref that looks like a URL parameter; a '#' "
+            "or 'ref:' value must be a branch, tag or commit."
+        )
 
 
 def _refuse(raw: str, reason: str) -> ValueError:
