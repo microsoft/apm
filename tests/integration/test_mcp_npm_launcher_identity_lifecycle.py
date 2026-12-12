@@ -244,3 +244,94 @@ def test_an_unset_optional_secret_argument_is_written_as_before(
         assert servers == {}, servers
     else:
         assert next(iter(servers.values()))["args"] == expected, servers
+
+
+# -- Optional and required variables left unset under CI=true (#5938 review, s8/s10/s11)
+
+_P_SECRET = "PSECRET-5938-not-for-config"
+_UNSET_SHAPES = {
+    # s8: an optional plain variable left unset is written as v0.40.2 did on every target.
+    "s8": (
+        [
+            {
+                "type": "named",
+                "name": "--opt",
+                "value": "{plain8}",
+                "isRequired": False,
+                "variables": {"plain8": {}},
+            }
+        ],
+        {},
+    ),
+    # s10: one of two optional secret variables is set: Gemini keeps references.
+    "s10": (
+        [
+            {
+                "type": "named",
+                "name": "--auth",
+                "value": "{u}:{p}",
+                "isRequired": False,
+                "variables": {"u": {"isSecret": True}, "p": {"isSecret": True}},
+            }
+        ],
+        {"p": _P_SECRET},
+    ),
+    # s11: a required secret variable left unset is a reference, never an empty value.
+    "s11": (
+        [
+            {
+                "type": "positional",
+                "value": "{api_key}",
+                "variables": {"api_key": {"isSecret": True, "isRequired": True}},
+            }
+        ],
+        {},
+    ),
+}
+_UNSET_EXPECTED = {
+    ("s8", "gemini"): ["-y", _PACKAGE, "--opt", ""],
+    ("s8", "antigravity"): ["-y", _PACKAGE, "--opt", ""],
+    ("s8", "copilot"): ["-y", _PACKAGE],
+    ("s10", "gemini"): ["-y", _PACKAGE, "--auth", "${u}:${p}"],
+    ("s11", "gemini"): ["-y", _PACKAGE, "${api_key}"],
+}
+
+
+@pytest.mark.parametrize("user", [False, True], ids=["project", "user"])
+@pytest.mark.parametrize(
+    ("shape", "target"),
+    [
+        ("s8", "gemini"),
+        ("s8", "antigravity"),
+        ("s8", "copilot"),
+        ("s10", "gemini"),
+        ("s11", "gemini"),
+    ],
+)
+def test_an_unset_launcher_variable_is_written_as_ruled(
+    scene: HarnessScene, shape: str, target: str, user: bool
+) -> None:
+    arguments, env = _UNSET_SHAPES[shape]
+    document = _secret_document()
+    document["packages"][0]["runtimeArguments"] = []
+    document["packages"][0]["packageArguments"] = arguments
+    scene.env["API_TOKEN"] = _CANARY
+    scene.env["CI"] = "true"
+    for name in ("plain8", "u", "p", "api_key"):
+        scene.env.pop(name, None)
+    scene.env.update(env)
+    scene.env["MCP_REGISTRY_URL"] = scene.start_registry(document)
+    scene.write_manifest([_SERVER], user=user)
+
+    result = scene.install(target, user=user, extra=["--verbose"])
+
+    assert result.returncode == 0, describe(result)
+    assert _P_SECRET not in result.stdout + result.stderr, describe(result)
+    servers = scene.servers(target, user=user)
+    if target == "antigravity" and not user:
+        # Its project file skips a server with an environment-sourced value (#5911).
+        assert servers == {}, servers
+        return
+    assert next(iter(servers.values()))["args"] == _UNSET_EXPECTED[(shape, target)], servers
+    config = scene.config_path(target, user=user).read_text(encoding="utf-8")
+    assert _P_SECRET not in config, config
