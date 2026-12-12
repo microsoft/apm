@@ -279,6 +279,9 @@ def test_config_that_cannot_touch_an_https_fetch_stays_eligible():
         ("http.sslcainfo", "/ca.pem"),
         ("credential.interactive", "never"),
         ("credential.https://dev.azure.com.usehttppath", "true"),
+        # git_env's redirect fence (#6024 D1): the in-process listing follows none either.
+        ("http.followRedirects", "false"),
+        ("http.https://github.com/apm/probe.followRedirects", "false"),
     )
 
     assert arl._classify(entries) == {"http.sslbackend": "openssl", "http.sslcainfo": "/ca.pem"}
@@ -301,6 +304,8 @@ def test_config_that_cannot_touch_an_https_fetch_stays_eligible():
         ("http.sslcert", "/client.pem"),
         ("http.sslkey", "/client.key"),
         ("http.https://github.com/.sslcainfo", "/ca.pem"),
+        ("http.followRedirects", "true"),
+        ("http.https://github.com/.followRedirects", "initial"),
     ],
 )
 def test_config_that_changes_gits_request_falls_back(pair):
