@@ -13,7 +13,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import time
@@ -57,7 +56,7 @@ def _pin(text: str) -> str:
 
 # git's own switch: treat every repository as owned by another user.
 _DUBIOUS_OWNER = {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}
-_REMEDY_RE = re.compile(r"'(git config --global --add safe\.directory [^']+)'")
+_REMEDY_RE = re.compile(r"run: (git config --global --add safe\.directory (?:'[^']*'|[^\s;)']+))")
 
 
 @dataclass(frozen=True)
@@ -321,7 +320,7 @@ def test_an_unreadable_remote_warns_with_the_git_error_and_its_remedy_restores_p
         env = fixture.child_environment(project.isolated.subprocess_env())
         env.update(project.extra_env)
         fixed = subprocess.run(
-            shlex.split(remedy.group(1)), env=env, capture_output=True, text=True, check=False
+            remedy.group(1), shell=True, env=env, capture_output=True, text=True, check=False
         )
         status = project.run(fixture, "policy", "status", "--json", scenario="status")
         after = project.run(fixture, "audit", "--ci", "--no-drift", scenario="audit-after")

@@ -62,20 +62,22 @@ def test_user_code_between_reads_makes_the_render_seam_read_fresh(tmp_path: Path
 # Three states: a remote, no remote (None), or GitRemoteUnreadableError.
 
 
+@pytest.mark.parametrize("folder", ["repo", "r with space"])
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 def test_a_repository_git_refuses_is_an_error_naming_the_remedy_that_clears_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder: str
 ) -> None:
-    root = _repo(tmp_path / "repo", "https://github.com/acme/one.git")
+    """The printed remedy, run verbatim in a shell, makes the remote readable."""
+    root = _repo(tmp_path / folder, "https://github.com/acme/one.git")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "global.gitconfig"))
     monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
 
     with pytest.raises(_remote.GitRemoteUnreadableError, match="dubious ownership") as raised:
         _remote._git_remote_origin_url(root)
 
-    remedy = str(raised.value).rsplit("run '", 1)[1].rstrip("'")
-    assert remedy.startswith("git config --global --add safe.directory ")
-    subprocess.run(remedy.split(" ", 5), check=True)
+    message = str(raised.value)
+    remedy = message[message.index("git config --global --add safe.directory ") :]
+    subprocess.run(remedy, shell=True, check=True)
     _assert_origin(root, "https://github.com/acme/one.git")
 
 
