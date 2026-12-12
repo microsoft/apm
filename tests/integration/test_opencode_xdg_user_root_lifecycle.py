@@ -337,3 +337,11 @@ def test_a_user_skill_under_the_xdg_root_is_refused_not_crashed(
     assert "Failed to resolve" not in output, output
     assert "skill 'demo'" in output and "unmanaged" in output, output
     assert user_skill.read_bytes() == before
+    # Step 9: execute the printed remedy, renaming the local skill, then the -g install.
+    assert "then run 'apm install -g' to deploy the skills without the conflicts" in output
+    kept = user_skill.parent.with_name("demo-mine")
+    user_skill.parent.rename(kept)
+    _run(scene, _env(scene, str(xdg)), "install", "--no-policy")
+    deployed = xdg / "opencode" / "skills" / "demo" / "SKILL.md"
+    assert "Demo." in deployed.read_text(encoding="utf-8")
+    assert (kept / "SKILL.md").read_bytes() == before
