@@ -1110,16 +1110,23 @@ def test_a_registry_mcp_server_is_judged_before_the_mcp_registry_is_contacted(
     assert not (lifecycle_world.project / "apm.lock.yaml").exists(), text
 
 
-def test_a_required_registry_configured_in_no_layer_blocks_the_mcp_install(lifecycle_world) -> None:
+@pytest.mark.parametrize(
+    ("entry", "enforcement"),
+    [("install-mcp", "block"), ("install-mcp", "warn"), ("install", "block")],
+    ids=["install-mcp-block", "install-mcp-warn", "install-block"],
+)
+def test_a_required_registry_configured_in_no_layer_is_still_a_violation(
+    lifecycle_world, entry, enforcement
+) -> None:
     """Fail-closed with an empty registry map (#5779): no layer configures any registry.
 
-    The project apm.yml, the user apm.yml and config.json name no registry, so the map
-    is empty; under block, ``install --mcp`` exits 1, contacts no MCP registry and
-    writes nothing.
+    The project apm.yml, the user apm.yml and config.json name no registry. Block
+    exits 1, contacts no MCP registry and writes nothing; under warn, ``install --mcp``
+    reports the violation once and installs.
     """
     from tests.lifecycle.world.services import REGISTRY_HOST
 
-    _require_registry(lifecycle_world, "block", configured=False)
+    _require_registry(lifecycle_world, enforcement, configured=False)
     config = lifecycle_world.apm_home / "config.json"
     settings = json.loads(config.read_text(encoding="utf-8"))
     settings.pop("registries", None)
@@ -1127,19 +1134,30 @@ def test_a_required_registry_configured_in_no_layer_blocks_the_mcp_install(lifec
     for manifest_root in (lifecycle_world.project, lifecycle_world.apm_home):
         layer = yaml.safe_load((manifest_root / "apm.yml").read_text(encoding="utf-8")) or {}
         assert "registries" not in layer, manifest_root
-    manifest_before = (lifecycle_world.project / "apm.yml").read_bytes()
+    manifest = lifecycle_world.project / "apm.yml"
+    if entry == "install":
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        data.setdefault("dependencies", {})["mcp"] = [REGISTRY_SERVER]
+        manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    manifest_before = manifest.read_bytes()
     seen = len(lifecycle_world.services.egress_log())
 
-    result = driver.run(lifecycle_world, ["install", "--mcp", REGISTRY_SERVER])
+    argv = ["install"] if entry == "install" else ["install", "--mcp", REGISTRY_SERVER]
+    result = driver.run(lifecycle_world, argv)
 
-    text = _text(result)
+    text = result.stdout + result.stderr
     egress = lifecycle_world.services.egress_log()[seen:]
-    assert result.returncode == 1, text
+    if enforcement == "warn":
+        assert text.count(_MISSING_REGISTRY) == 1, text
+        assert result.returncode == 0, _text(result)
+        assert _configured(lifecycle_world, "p-registry"), _text(result)
+        return
+    assert result.returncode == 1, _text(result)
     assert _MISSING_REGISTRY in text, text
     assert [e for e in egress if e["host"] == REGISTRY_HOST] == [], egress
-    assert not _configured(lifecycle_world, "p-registry"), text
-    assert (lifecycle_world.project / "apm.yml").read_bytes() == manifest_before
-    assert not (lifecycle_world.project / "apm.lock.yaml").exists(), text
+    assert not _configured(lifecycle_world, "p-registry"), _text(result)
+    assert manifest.read_bytes() == manifest_before
+    assert not (lifecycle_world.project / "apm.lock.yaml").exists(), _text(result)
 
 
 def test_no_policy_installs_an_mcp_server_a_registry_policy_would_block(lifecycle_world) -> None:
