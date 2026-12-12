@@ -124,6 +124,15 @@ profile. Files written to another profile, such as `~/.copilot` before you set
 `COPILOT_HOME` or `~/.config/opencode` before you set `XDG_CONFIG_HOME`, stay
 in place. Run `apm install -g` again to deploy into the newly selected root.
 
+Uninstalling after `XDG_CONFIG_HOME` changed has two known limits:
+
+- After one install, `apm uninstall -g` under the new value leaves the earlier
+  root's files in place. Set `XDG_CONFIG_HOME` back to the value used at install
+  and run `apm uninstall -g` again.
+- After a second `apm install -g` under the new value, `apm uninstall -g` stops
+  under either value, changes nothing and names the earlier root. APM cannot
+  repair this automatically yet; remove the earlier root's files by hand.
+
 ### `APM_HOME` path contract
 
 `APM_HOME` is the single root for APM-owned user metadata. When it is unset or

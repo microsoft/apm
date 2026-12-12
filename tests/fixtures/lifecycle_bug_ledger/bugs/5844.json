@@ -12,6 +12,7 @@
     "tests/integration/test_opencode_xdg_user_root_lifecycle.py::test_install_and_uninstall_follow_xdg_config_home",
     "tests/integration/test_opencode_xdg_user_root_lifecycle.py::test_default_root_without_a_usable_xdg_config_home",
     "tests/integration/test_opencode_xdg_user_root_lifecycle.py::test_a_linked_root_outside_home_is_followed_like_codex_home",
-    "tests/integration/test_global_cursor_opencode_mcp_lifecycle.py::test_install_g_refuses_a_nested_root_behind_a_foreign_parent_link"
+    "tests/integration/test_global_cursor_opencode_mcp_lifecycle.py::test_install_g_refuses_a_nested_root_behind_a_foreign_parent_link",
+    "tests/integration/test_opencode_xdg_user_root_lifecycle.py::test_an_uninstall_after_xdg_config_home_moved_fails_closed"
   ]
 }
