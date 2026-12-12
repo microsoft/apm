@@ -321,7 +321,9 @@ Kiro IDE and CLI V3 target layout.
     prompts; APM warns when dropping these or other unsupported fields.
     Workflow-only prompts are excluded. Relative body links are resolved
     using the source package, as for other prompt targets.
-  - hooks: one JSON file per hook action under `.kiro/hooks/`
+  - hooks: one JSON file per hook action under `.kiro/hooks/`. Kiro shows each
+    hook's `name`: `<package> <name>` when the handler sets `name`, otherwise
+    `<package> <Event> <n>`.
   - mcp: `.kiro/settings/mcp.json` (project) or `~/.kiro/settings/mcp.json` (user)
 - **MCP shape.** JSON `mcpServers` entries use `command`/`args`/`env` for stdio and `url`/`headers` for remote servers. Kiro resolves `${VAR}` placeholders at runtime, so APM preserves them rather than writing secrets to disk.
 - **Scope.** Covers the documented Kiro IDE and CLI v3 layout (unified harness). Ref: [kiro.dev/docs/cli/v3/](https://kiro.dev/docs/cli/v3/) (accessed 2026-08-03).
