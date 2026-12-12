@@ -227,3 +227,51 @@ def test_an_alias_of_the_default_keeps_the_foreign_link_refusal(scene: HarnessSc
     assert refusals == 1, output
     assert _tree(destination) == before, output
     assert config.is_symlink() and os.readlink(config) == str(destination)
+
+
+@pytest.mark.parametrize("uninstall_under", ["first", "second"])
+def test_an_uninstall_after_xdg_config_home_moved_fails_closed(
+    scene: HarnessScene, uninstall_under: str
+) -> None:
+    """AUD X3 (a3): after XDG_CONFIG_HOME moved between installs, uninstall under
+    either value stops, writes nothing, names both roots and offers no repair
+    that does not converge.
+
+    Named limit (S2, shared with CODEX_HOME on v0.40.2): files deployed under
+    the earlier root are not migrated and APM cannot repair this automatically yet.
+    """
+    first, second = scene.isolated.root / "xdg-first", scene.isolated.root / "xdg-second"
+    package = str(scene.isolated.work_root / "packages" / "demo")
+    _run(scene, _env(scene, str(first)), "install", "--target", "opencode", "--no-policy")
+    _run(scene, _env(scene, str(second)), "install", "--target", "opencode", "--no-policy")
+    current, recorded = (first, second) if uninstall_under == "first" else (second, first)
+    manifest = scene.isolated.config_root / "apm.yml"
+    lock = scene.isolated.config_root / "apm.lock.yaml"
+    before = {
+        path: path.read_bytes()
+        for root in (first, second, scene.isolated.config_root)
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+
+    result = scene.run("uninstall", package, "--global", env=_env(scene, str(current)))
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, describe(result)
+    assert output.isascii(), output
+    honest = (
+        f"Files deployed under {(recorded / 'opencode').as_posix()} are no longer managed: "
+        f"XDG_CONFIG_HOME now selects {(current / 'opencode').as_posix()} for OpenCode. "
+        "APM cannot repair this automatically yet"
+    )
+    assert output.count(honest) == 1, output
+    assert "apm install" not in output, output
+    after = {
+        path: path.read_bytes()
+        for root in (first, second, scene.isolated.config_root)
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+    assert after == before
+    assert manifest.read_bytes() == before[manifest]
+    assert lock.read_bytes() == before[lock]

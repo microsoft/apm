@@ -73,3 +73,44 @@ def resolve_configured_root(configured: Path) -> Path:
         if configured.is_relative_to(home):
             raise SymlinkedDeployError(configured.relative_to(home).as_posix(), home) from None
         raise SymlinkedDeployError(configured.as_posix(), Path(configured.anchor)) from None
+
+
+_MOVED_ROOT_LISTED = 5
+
+
+def moved_user_root_lines(paths: list[str]) -> list[str]:
+    """The refusal lines for recorded files left under an earlier XDG user root.
+
+    A harness whose user root is ``$XDG_CONFIG_HOME/<subdir>`` records absolute
+    paths. When the variable changed after install, those files sit under a root
+    APM no longer manages, and no command repairs that yet (named limit, #5928).
+    Returns no lines when no recorded path is under such an earlier root.
+    """
+    from apm_cli.integration.targets import USER_ROOT_VARIABLES, resolve_user_root
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    lines: list[str] = []
+    for target, variable in USER_ROOT_VARIABLES.items():
+        if not variable.xdg_subdir:
+            continue
+        current = resolve_user_root(target)
+        moved: dict[Path, list[str]] = {}
+        for raw in paths:
+            path = Path(raw)
+            # The outermost ancestor named like the root: a deeper one is package content.
+            roots = [p for p in path.parents if p.name == variable.xdg_subdir]
+            if not path.is_absolute() or not roots or path.is_relative_to(current):
+                continue
+            moved.setdefault(roots[-1], []).append(raw)
+        for recorded, files in sorted(moved.items()):
+            lines.append(
+                f"Files deployed under {printable_ascii_text(recorded.as_posix())} are no "
+                f"longer managed: {variable.env_var} now selects "
+                f"{printable_ascii_text(current.as_posix())} for {variable.tool_label}. "
+                "APM cannot repair this automatically yet and leaves them in place; "
+                "remove them manually if no longer needed."
+            )
+            lines += [f"  - {printable_ascii_text(f)}" for f in files[:_MOVED_ROOT_LISTED]]
+            if len(files) > _MOVED_ROOT_LISTED:
+                lines.append(f"  ... and {len(files) - _MOVED_ROOT_LISTED} more")
+    return lines
