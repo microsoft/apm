@@ -186,3 +186,42 @@ def test_a_project_below_home_is_found_before_the_stop(
 
     assert discover_project_manifest(work) == (manifest.resolve(), None)
     assert "Not using" not in capsys.readouterr().out
+
+
+def _without_inodes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every directory reports inode 0, as on SMB, FAT and some FUSE mounts."""
+    real = Path.stat
+
+    def stat(self, *args, **kwargs):
+        info = real(self, *args, **kwargs)
+        return os.stat_result((info.st_mode, 0, *tuple(info)[2:]))
+
+    monkeypatch.setattr(Path, "stat", stat)
+
+
+def test_without_inodes_the_stop_matches_home_by_real_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.commands._helpers import discover_project_manifest
+
+    home, work = _home_world(tmp_path, monkeypatch)
+    stray = home / "apm.yml"
+    stray.write_text("name: stray\nversion: 0.0.1\n", encoding="utf-8")
+    _without_inodes(monkeypatch)
+
+    assert discover_project_manifest(work) == (None, stray.resolve())
+
+
+def test_without_inodes_a_project_below_home_is_not_mistaken_for_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.commands._helpers import discover_project_manifest
+
+    home, work = _home_world(tmp_path, monkeypatch)
+    (home / "apm.yml").write_text("name: stray\nversion: 0.0.1\n", encoding="utf-8")
+    manifest = work.parent / "apm.yml"
+    manifest.write_text("name: proj\nversion: 0.0.1\n", encoding="utf-8")
+    (work / "src").mkdir()
+    _without_inodes(monkeypatch)
+
+    assert discover_project_manifest(work / "src") == (manifest.resolve(), None)

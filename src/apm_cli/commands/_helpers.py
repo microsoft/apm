@@ -9,6 +9,7 @@ import os
 import sys
 from collections.abc import Iterable
 from pathlib import Path
+from typing import NoReturn
 
 import click
 from colorama import Fore, Style
@@ -571,7 +572,30 @@ def _directory_identity(path: Path) -> tuple[int, int] | None:
         info = path.stat()
     except (OSError, RuntimeError):
         return None
+    if not info.st_ino:  # SMB, FAT and some FUSE mounts report 0: no identity
+        return None
     return info.st_dev, info.st_ino
+
+
+def _home_matcher():
+    """A predicate for "this resolved directory is $HOME", else ``None`` (no home known).
+
+    By device and inode when both sides have one, so another spelling of the
+    path (a link, a trailing slash, another case) cannot pass it; else by
+    real path.
+    """
+    try:
+        home_path = Path.home()
+        home_real = home_path.resolve()
+    except (OSError, RuntimeError):  # no home directory can be determined
+        return None
+    home = _directory_identity(home_path)
+
+    def is_home(candidate: Path) -> bool:
+        identity = _directory_identity(candidate) if home is not None else None
+        return identity == home if identity is not None else candidate == home_real
+
+    return is_home
 
 
 def _regular_manifest(directory: Path) -> Path | None:
@@ -599,26 +623,23 @@ def discover_project_manifest(start: Path | None = None) -> tuple[Path | None, P
     The walk never adopts the user's home directory, or anything above it,
     from a folder below it (#5448): a stray ``~/apm.yml`` must not turn a new
     folder into the home project. ``$HOME`` is a project root only when it is
-    the working directory itself. ``$HOME`` is matched by device and inode, so
-    a differently cased or linked spelling of the path cannot pass it. The
-    first manifest the stop refused is returned second, so a command can say
-    why it found none; a warning names it.
+    the working directory itself; with no determinable home there is no stop.
+    The first manifest the stop refused is returned second, so a command can
+    refuse with :func:`refuse_home_manifest`; a warning names it.
 
     An ancestor ``apm.yml`` another user owns is never adopted (git's
     ``safe.directory`` class): ``/tmp/work`` must not run another
     user's ``/tmp/apm.yml``. It is skipped with a warning naming it, and the
     walk continues. Windows ownership (SIDs) is not checked.
 
-    Cost: one ``stat`` of ``$HOME`` and one per ancestor visited, local only.
+    Cost: one ``stat`` and one ``realpath`` of ``$HOME``, and one ``stat`` per
+    ancestor visited; local only.
     """
     cwd = (start or Path.cwd()).resolve()
-    try:
-        home = _directory_identity(Path.home())
-    except RuntimeError:  # no home directory can be determined
-        home = None
+    is_home = _home_matcher()
     geteuid = getattr(os, "geteuid", None)
     for candidate in (cwd, *cwd.parents):
-        if candidate != cwd and home is not None and _directory_identity(candidate) == home:
+        if candidate != cwd and is_home is not None and is_home(candidate):
             refused = next(
                 filter(None, map(_regular_manifest, (candidate, *candidate.parents))), None
             )
@@ -644,6 +665,19 @@ def discover_project_manifest(start: Path | None = None) -> tuple[Path | None, P
             continue
         return manifest, None
     return None, None
+
+
+def refuse_home_manifest() -> NoReturn:
+    """Exit 1: discovery stopped at $HOME over a manifest it does not adopt (#5448)."""
+    from apm_cli.core.remediation import PROJECT_MANIFEST_MISSING
+
+    from ..utils.console import _rich_error
+
+    _rich_error(
+        "No apm.yml found in this directory or any parent directory below your home "
+        f"directory. {PROJECT_MANIFEST_MISSING.sentence()}"
+    )
+    sys.exit(1)
 
 
 # Shared by ``apm install`` and ``apm update`` so both commands expose the same

@@ -135,7 +135,14 @@ def _run(binary: Path, cwd: Path, env: dict[str, str], *args: str) -> subprocess
 
 @pytest.mark.parametrize("where", ["home", "above-home"])
 @pytest.mark.parametrize(
-    "command", [("update", "--yes"), ("update", "--dry-run"), ("lock",)], ids=" ".join
+    "command",
+    [
+        ("update", "--yes"),
+        ("update", "--dry-run"),
+        ("lock",),
+        ("lock", "export", "--format", "cyclonedx"),
+    ],
+    ids=" ".join,
 )
 def test_update_and_lock_in_an_empty_folder_refuse_a_stray_manifest_and_write_nothing(
     tmp_path: Path, apm_binary_path: Path, command: tuple[str, ...], where: str
@@ -158,7 +165,10 @@ def test_update_and_lock_in_an_empty_folder_refuse_a_stray_manifest_and_write_no
 
     out = " ".join((result.stdout + result.stderr).split())
     assert result.returncode == 1, out
-    assert "No apm.yml found" in out, out
+    assert (
+        "No apm.yml found in this directory or any parent directory below your home directory"
+        in out
+    ), out
     assert f"Not using {stray}" in out or f"Not using {stray.resolve()}" in out, out
     assert "'apm init --yes'" in out and "-g for user scope" in out, out
     assert "self-update" not in out and "Downloading" not in out, out
@@ -207,3 +217,37 @@ def test_update_and_lock_from_a_project_subfolder_under_home_use_that_project(
     assert (project / "apm.lock.yaml").is_file()
     assert not (home / "apm.lock.yaml").exists()
     assert _tree(home, skip=("work/", *_APM_STATE)) == before
+
+
+def test_the_printed_remedies_each_work(tmp_path: Path, apm_binary_path: Path) -> None:
+    """Every remedy the refusal prints reaches its outcome: 'apm init --yes' here, then
+    lock converges in that folder; -g locks the user scope; $HOME stays untouched."""
+    home, env = _home(tmp_path)
+    (home / "apm.yml").write_text(_STRAY_MANIFEST, encoding="utf-8")
+    fresh = home / "work" / "fresh"
+    fresh.mkdir(parents=True)
+    before = _tree(home, skip=("work/", *_APM_STATE))
+    refused = _run(apm_binary_path, fresh, env, "lock")
+    assert refused.returncode == 1, refused.stdout + refused.stderr
+
+    init = _run(apm_binary_path, fresh, env, "init", "--yes")
+    locked = _run(apm_binary_path, fresh, env, "lock")
+    lock_bytes = (fresh / "apm.lock.yaml").read_bytes()
+    again = _run(apm_binary_path, fresh, env, "lock")
+
+    assert init.returncode == 0, init.stdout + init.stderr
+    assert locked.returncode == 0, locked.stdout + locked.stderr
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert (fresh / "apm.lock.yaml").read_bytes() == lock_bytes
+    assert "Not using" not in locked.stdout + locked.stderr
+    assert _tree(home, skip=("work/", *_APM_STATE)) == before
+
+    (home / ".apm").mkdir(exist_ok=True)
+    (home / ".apm" / "apm.yml").write_text(
+        "name: user\nversion: 1.0.0\ndependencies:\n  apm: []\n", encoding="utf-8"
+    )
+    user = _run(apm_binary_path, fresh, env, "lock", "-g")
+
+    assert user.returncode == 0, user.stdout + user.stderr
+    assert (home / ".apm" / "apm.lock.yaml").is_file()
+    assert not (home / "apm.lock.yaml").exists()
