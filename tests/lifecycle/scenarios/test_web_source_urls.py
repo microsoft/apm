@@ -958,3 +958,34 @@ def test_credentialed_source_that_installs_never_prints_or_writes_the_credential
         if path.is_file() and SUCCESS_MARKER.encode() in path.read_bytes()
     ]
     assert written == []
+
+
+def test_a_moved_default_branch_folder_updates_with_one_listing(tmp_path: Path) -> None:
+    """#6014 / #5895: an update of a default-branch folder whose branch moved lists the
+    origin once, fetches the new commit by its id, and clones no whole tree, even though
+    the update now refetches a virtual parent while resolving."""
+    world = _world(tmp_path)
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"] = {"apm": [{"git": GITHUB, "path": "skills/alpha"}]}
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest, sort_keys=False), "utf-8")
+    installed = world.run("apm install")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    work = tmp_path / "skills-src"
+    (work / "skills" / "alpha" / "SKILL.md").write_text(_skill("alpha", "v2"), encoding="ascii")
+    _git("commit", "-qam", "v2", cwd=work)
+    moved = _git("rev-parse", "HEAD", cwd=work)
+    _git("push", "-q", str(tmp_path / "skills-repo.git"), "main", cwd=work)
+    world.git_calls()
+
+    updated = world.run("apm update --yes")
+
+    assert updated.returncode == 0, updated.stdout + updated.stderr
+    calls = world.git_calls()
+    listings = [call for call in calls if " ls-remote " in f" {call} "]
+    fetches = [call for call in calls if " fetch " in f" {call} " and "://" in call]
+    assert len(listings) == 1, calls
+    assert _whole_tree_clones(calls) == [], calls
+    assert len(fetches) == 1 and moved in fetches[0], calls
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    assert [row["resolved_commit"] for row in lock["dependencies"]] == [moved]
+    assert world.deployed(ALPHA) == _skill("alpha", "v2")
