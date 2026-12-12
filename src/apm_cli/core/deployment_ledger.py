@@ -644,6 +644,9 @@ class DeploymentMaterializationSession:
             )
         for record, physical, value in prepared:
             key = record.locator.key
+            held = self._destinations.get(key)
+            if held is not None and held != physical and key in self._records:
+                self._make_root_explicit(key, held)
             previous = self._physical_keys.get(physical)
             binding = [record.active_owner, self._claim_signature(value)]
             replaced = self._records.pop(previous, None) if previous else None
@@ -660,6 +663,27 @@ class DeploymentMaterializationSession:
             if not evidence_only:
                 self._written[key] = value
         self._dirty = True
+
+    def _make_root_explicit(self, key: str, physical: str) -> None:
+        """Move another user root's receipt off a shared target-relative *key*.
+
+        A target-relative key names no root, so two user roots of one target
+        (profiles) write the same key. The earlier root's receipt keeps its
+        evidence under its absolute form instead of being overwritten.
+        """
+        record = self._records.pop(key)
+        if record.locator.kind != LocatorKind.TARGET_RELATIVE:
+            self._records[key] = record
+            return
+        locator = replace(record.locator, kind=LocatorKind.PROJECT_RELATIVE, value=physical)
+        explicit = locator.key
+        self._records[explicit] = replace(record, locator=locator)
+        self._destinations[explicit] = self._destinations.pop(key)
+        self._bindings[explicit] = self._bindings.pop(key)
+        self._physical_keys[physical] = explicit
+        self._history.rekey(key, explicit)
+        if key in self._written:
+            self._written[explicit] = self._written.pop(key)
 
     def written_entries(self) -> list[str]:
         """Return the deployed entries this session wrote, sorted."""
