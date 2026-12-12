@@ -485,7 +485,8 @@ def test_native_copy_and_scan_leave_out_the_same_vcs_metadata(
     from pathlib import PurePath
 
     from apm_cli.install.deployable_source_plan import _never_deployed
-    from apm_cli.utils.content_hash import in_native_plugin_files, native_plugin_files
+    from apm_cli.native_plugins.layout import deploy_plugin
+    from apm_cli.utils.content_hash import compute_native_plugin_hash, in_native_plugin_files
 
     root = tmp_path / "plugin"
     (root / ".claude-plugin").mkdir(parents=True)
@@ -495,9 +496,12 @@ def test_native_copy_and_scan_leave_out_the_same_vcs_metadata(
         (root / relative).parent.mkdir(parents=True, exist_ok=True)
         (root / relative).write_text("[remote]\n", encoding="utf-8")
 
-    copied = [path.as_posix() for path in native_plugin_files(root)]
+    plugins = tmp_path / "plugins"
+    deploy_plugin(plugins, "p", root, compute_native_plugin_hash(root), compute_native_plugin_hash)
 
-    assert copied == [".claude-plugin/plugin.json"]
+    deployed = plugins / "p"
+    assert (deployed / ".claude-plugin" / "plugin.json").exists()
     for relative in metadata:
+        assert not (deployed / relative).parent.exists()
         assert _never_deployed(relative, native=True)
         assert not in_native_plugin_files(PurePath(relative))
