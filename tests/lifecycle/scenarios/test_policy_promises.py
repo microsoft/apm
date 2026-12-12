@@ -1548,6 +1548,14 @@ def test_a_required_package_reached_through_a_replaced_source_counts(lifecycle_w
     assert mcp.returncode == 0, _text(mcp)
     assert _UNDECLARED not in _text(mcp), _text(mcp)
     assert _configured(lifecycle_world, "p-inline"), _text(mcp)
+    # R-I3-OWNER (c): install --mcp, install --frozen and audit --ci reach one verdict.
+    frozen = driver.run(lifecycle_world, ["install", "--frozen"])
+    strict = driver.run(lifecycle_world, ["audit", "--ci"])
+    verdicts = [
+        (run.returncode, _UNDECLARED in _text(run) or _MISSING in _text(run))
+        for run in (mcp, frozen, strict)
+    ]
+    assert verdicts == [(0, False)] * 3, [_text(run) for run in (frozen, strict)]
 
 
 def test_a_transitive_package_on_another_host_does_not_satisfy_require(lifecycle_world) -> None:

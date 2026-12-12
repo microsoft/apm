@@ -8,6 +8,7 @@ owner: policy/required_graph.py required_presence_graph
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 import pytest
 
@@ -201,3 +202,75 @@ def test_an_exact_keys_lock_lends_no_bare_path_across_hosts(replacements) -> Non
     assert "acme/secret-child" not in _names(graph)
     control = required_presence_graph([DependencyReference.parse("acme/x")], lock=lock)
     assert "acme/secret-child" in _names(control)
+
+
+def _base(**fields) -> LockedDependency:
+    return _row("acme/base", parent="acme/tier", depth=2, **fields)
+
+
+# Lock shapes the hermetic lifecycle world cannot build (two hosts, ports, legacy keys).
+_I3_TABLE = [
+    pytest.param(
+        [_row("acme/tier"), _row("acme/tier", host="ghe.example.com"), _base()],
+        None,
+        False,
+        id="legacy-two-host-bare-parent",
+    ),
+    pytest.param(
+        [_row("acme/tier"), _row("acme/tier", host="ghe.example.com"), _base()],
+        [],
+        True,
+        id="exact-keys-two-host",
+    ),
+    pytest.param(
+        [_row("acme/tier"), _base(port=7999, resolved_ref="v2.0.0"), _base(resolved_ref="v1.0.0")],
+        None,
+        True,
+        id="same-path-two-ports",
+    ),
+    pytest.param(
+        [_row("acme/tier", resolved_commit=None), _base()],
+        None,
+        False,
+        id="root-row-without-commit",
+    ),
+]
+
+
+@pytest.mark.parametrize(("rows", "replacements", "present"), _I3_TABLE)
+def test_install_and_audit_entries_agree_on_one_lock(
+    tmp_path: Path, rows, replacements, present
+) -> None:
+    """R-I3-OWNER (a): one lock on disk, judged by the install-side entry
+    (commit_gate.mcp_gate_apm_deps -> install_preflight._full_dependency_checks, what
+    install --mcp, the fast path and service-only installs run) and by the audit-side
+    entry (policy_checks.run_policy_checks, what audit --ci runs), unpatched. Both
+    reach the same required-packages verdict and remedy."""
+    from apm_cli.install.commit_gate import mcp_gate_apm_deps
+    from apm_cli.models.apm_package import APMPackage
+    from apm_cli.policy.install_preflight import _full_dependency_checks
+    from apm_cli.policy.policy_checks import run_policy_checks
+    from apm_cli.policy.schema import ApmPolicy, DependencyPolicy
+
+    (tmp_path / "apm.yml").write_text(
+        "name: p\nversion: 1.0.0\ndependencies:\n  apm:\n    - acme/tier#v1.0.0\n",
+        encoding="utf-8",
+    )
+    lock = _lock(*rows)
+    lock.replacements = replacements
+    lock.write(tmp_path / "apm.lock.yaml")
+    policy = ApmPolicy(enforcement="block", dependencies=DependencyPolicy(require=["acme/base"]))
+
+    manifest = APMPackage.from_apm_yml(tmp_path / "apm.yml")
+    on_disk = LockFile.read(tmp_path / "apm.lock.yaml")
+    installed = _full_dependency_checks(
+        [], policy, bundled_deps=(), require_deps=mcp_gate_apm_deps(manifest=manifest, lock=on_disk)
+    )
+    audited = run_policy_checks(tmp_path, policy, fail_fast=False)
+
+    def verdict(result) -> tuple:
+        check = next(c for c in result.checks if c.name == "required-packages")
+        return check.passed, tuple(check.details), tuple(r.to_json() for r in check.remediations)
+
+    assert verdict(installed) == verdict(audited)
+    assert verdict(installed)[0] is present
