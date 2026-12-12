@@ -104,7 +104,7 @@ def preflight(monkeypatch: pytest.MonkeyPatch) -> Mock:
 def test_no_subject_and_no_target_projection_skips_policy(preflight: Mock, tmp_path: Path) -> None:
     enforce_mcp_policy(
         [_server("n", {"claude"})],
-        require_deps=[],
+        require_deps=lambda: [],
         brought_in_by=None,
         runtime="claude",
         target_decision=None,
@@ -124,7 +124,7 @@ def test_policy_judges_the_subjects_from_the_scope_manifest(
     server, logger, declared = _server("x"), object(), [object()]
     enforce_mcp_policy(
         [server],
-        require_deps=declared,
+        require_deps=lambda: declared,
         brought_in_by={"x": "acme/pkg"},
         runtime="claude",
         target_decision=None,
@@ -135,7 +135,7 @@ def test_policy_judges_the_subjects_from_the_scope_manifest(
         dry_run=True,
     )
     # Only require judges the APM packages at this gate (#5964).
-    assert preflight.call_args.kwargs["apm_deps"].deps == tuple(declared)
+    assert tuple(preflight.call_args.kwargs["apm_deps"].graph()) == tuple(declared)
     preflight.assert_called_once_with(
         project_root=(tmp_path / "apm-home") if user_scope else (tmp_path / "project"),
         apm_deps=preflight.call_args.kwargs["apm_deps"],
@@ -154,7 +154,7 @@ def test_a_target_projection_is_judged_even_without_servers(
 ) -> None:
     enforce_mcp_policy(
         [],
-        require_deps=[],
+        require_deps=lambda: [],
         brought_in_by=None,
         runtime=None,
         target_decision=None,
@@ -172,6 +172,72 @@ def test_a_target_projection_is_judged_even_without_servers(
         False,
     )
     assert kwargs["effective_target_source"] == "--target flag"
+
+
+@pytest.mark.parametrize("subjects", ["require-only", "required-graph"])
+@pytest.mark.parametrize(
+    ("dependencies", "executables", "graph", "built", "blocked"),
+    [
+        pytest.param({}, {}, None, 0, False, id="no-require"),
+        pytest.param({"require": ()}, {}, None, 0, False, id="empty-require"),
+        pytest.param({"require": ("acme/needed",)}, {}, ["acme/needed"], 1, False, id="met"),
+        pytest.param({"require": ("acme/needed",)}, {}, [], 1, True, id="unmet"),
+        pytest.param({}, {"require": ("acme/exec",)}, [], 1, False, id="executables"),
+    ],
+)
+def test_the_required_graph_is_built_only_when_policy_requires_something(
+    tmp_path: Path,
+    subjects: str,
+    dependencies: dict,
+    executables: dict,
+    graph: list[str] | None,
+    built: int,
+    blocked: bool,
+) -> None:
+    from apm_cli.install.errors import PolicyViolationError
+    from apm_cli.policy.discovery import PolicyFetchResult
+    from apm_cli.policy.install_preflight import (
+        RequiredGraphSubjects,
+        RequireOnlySubjects,
+        run_policy_preflight,
+    )
+    from apm_cli.policy.schema import ApmPolicy, DependencyPolicy, ExecutablesPolicy
+
+    calls: list[int] = []
+
+    def build() -> list[DependencyReference]:
+        # No lock read and no walk unless a require check reads the graph (#6018).
+        assert graph is not None, "graph built under a policy that requires nothing"
+        calls.append(1)
+        return [DependencyReference.parse(name) for name in graph]
+
+    policy = ApmPolicy(
+        enforcement="block",
+        dependencies=DependencyPolicy(**dependencies),
+        executables=ExecutablesPolicy(**executables),
+    )
+    found = PolicyFetchResult(
+        policy=policy, source="org:acme/.github", cached=False, outcome="found"
+    )
+    apm_deps = (
+        RequireOnlySubjects(build)
+        if subjects == "require-only"
+        else RequiredGraphSubjects((), build)
+    )
+
+    def preflight() -> object:
+        return run_policy_preflight(
+            project_root=tmp_path, apm_deps=apm_deps, logger=Mock(), fetch_result=found
+        )
+
+    if blocked:
+        with pytest.raises(PolicyViolationError) as refused:
+            preflight()
+        failed = [check.name for check in refused.value.audit_result.failed_checks]
+        assert failed == ["required-packages"]
+    else:
+        preflight()
+    assert len(calls) == built
 
 
 # -- the MCP refusal ---------------------------------------------------------------------
@@ -554,7 +620,7 @@ def test_the_merged_mcp_check_collects_silently_and_enforces_once(
     assert enforced["mcp_deps"] == [servers[judged]]
     # require is judged against the declared set, not only what this run resolved (#5964).
     # Only require judges the APM packages here; allow, deny and pin stay at the package gate.
-    assert [dep.repo_url for dep in enforced["apm_deps"].deps] == ["acme/required"]
+    assert [dep.repo_url for dep in enforced["apm_deps"].graph()] == ["acme/required"]
     assert enforced["mcp_brought_in_by"] == ({"x": "acme/p"} if view else None)
     assert enforced["project_root"] == ((tmp_path / "apm-home") if user_scope else Path("/project"))
     assert enforced["no_policy"] is False
@@ -581,7 +647,7 @@ def test_policy_subjects_follow_the_target_decision_for_the_scope(
     decision.runtime_targets_for_scope.return_value = ("claude",)
     enforce_mcp_policy(
         [native, plain],
-        require_deps=[],
+        require_deps=lambda: [],
         brought_in_by=None,
         runtime=None,
         target_decision=decision,

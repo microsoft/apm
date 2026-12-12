@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Iterable, Sequence
 
     from apm_cli.core.target_detection import EffectiveTargetDecision
     from apm_cli.deps.lockfile import LockFile
@@ -143,7 +143,7 @@ def pipeline_require_deps(ctx: InstallContext) -> list[Any]:
 def enforce_mcp_policy(
     mcp_deps: list[Any],
     *,
-    require_deps: Sequence[Any],
+    require_deps: Callable[[], Iterable[Any]],
     brought_in_by: dict[str, str] | None,
     runtime: str | None,
     target_decision: EffectiveTargetDecision | None,
@@ -157,9 +157,9 @@ def enforce_mcp_policy(
 ) -> None:
     """Enforce org MCP policy on the merged direct and transitive server set.
 
-    *require_deps* is the APM dependency set this gate judges
+    *require_deps* builds the APM dependency set this gate judges
     ``dependencies.require`` against, as :func:`mcp_gate_apm_deps` selects it
-    (#5964). Only require reads it: allow, deny and pin checks judge APM
+    (#5964); it runs only under a policy that requires something (#6018). Only require reads it: allow, deny and pin checks judge APM
     packages at the package gate, never here.
     An entry without a package pipeline (``install --mcp``) also passes its
     *effective_target* projection so target policy is judged in the same call.
@@ -176,7 +176,7 @@ def enforce_mcp_policy(
     run_policy_preflight(
         # Org policy is discovered from the scope manifest ($APM_HOME under -g).
         project_root=manifest_root(project_root, user_scope=user_scope),
-        apm_deps=RequireOnlySubjects(tuple(require_deps)),
+        apm_deps=RequireOnlySubjects(require_deps),
         mcp_deps=subjects,
         mcp_brought_in_by=brought_in_by,
         no_policy=no_policy,
@@ -316,7 +316,7 @@ def _check_merged_mcp_policy(ctx: InstallContext, prospective: LockFile) -> None
     ctx.preview_mcp_kept_roots = frozenset(getattr(view, "kept_root_names", ()))
     enforce_mcp_policy(
         list(prepared.dependencies),
-        require_deps=pipeline_require_deps(ctx),
+        require_deps=lambda: pipeline_require_deps(ctx),
         brought_in_by=view.brought_in_by if view is not None else None,
         runtime=ctx.mcp_runtime,
         target_decision=ctx.target_decision,
