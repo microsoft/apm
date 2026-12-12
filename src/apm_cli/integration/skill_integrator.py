@@ -121,9 +121,10 @@ def to_hyphen_case(name: str) -> str:
     # Remove consecutive hyphens
     result = re.sub(r"-+", "-", result)
 
-    # Truncate to 64 chars (Claude Skills spec limit), then remove leading and
-    # trailing hyphens: stripping first would let a hyphen at the cut survive (#6006).
-    return result[:64].strip("-")
+    # Remove leading hyphens, truncate to 64 chars (Claude Skills spec limit),
+    # then remove trailing hyphens: stripping those before the cut would let a
+    # hyphen at position 64 survive (#6006).
+    return result.lstrip("-")[:64].rstrip("-")
 
 
 def validate_skill_name(name: str) -> tuple[bool, str]:
@@ -198,8 +199,9 @@ def normalize_skill_name(name: str) -> str:
     4. Convert camelCase to hyphen-case
     5. Remove invalid characters
     6. Remove consecutive hyphens
-    7. Truncate to 64 characters
-    8. Strip leading/trailing hyphens
+    7. Strip leading hyphens
+    8. Truncate to 64 characters
+    9. Strip trailing hyphens
 
     Args:
         name: Package name to normalize (e.g., "owner/MyRepo_Name")
