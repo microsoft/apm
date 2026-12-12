@@ -170,7 +170,17 @@ def test_update_and_lock_in_an_empty_folder_refuse_a_stray_manifest_and_write_no
         in out
     ), out
     assert f"Not using {stray}" in out or f"Not using {stray.resolve()}" in out, out
-    assert "'apm init --yes'" in out and "'apm install -g <org/repo>'" in out, out
+    refused_as = "lock export" if "export" in command else command[0]
+    assert "Run 'apm init --yes' to create apm.yml in this directory." in out, out
+    assert (
+        "Run 'apm install -g <org/repo>' to create the user manifest with that package, "
+        f"then re-run 'apm {refused_as} -g'." in out
+    ), out
+    directory = stray_root.resolve()
+    assert (
+        f"Change to {directory}, then run 'apm {refused_as}' to work on the project at "
+        f"{directory}." in out
+    ), out
     assert "self-update" not in out and "Downloading" not in out, out
     assert _tree(tmp_path, skip=tuple(f"home/{prefix}" for prefix in _APM_STATE)) == before
     assert list(fresh.iterdir()) == []
@@ -220,9 +230,10 @@ def test_update_and_lock_from_a_project_subfolder_under_home_use_that_project(
 
 
 def test_the_printed_remedies_each_work(tmp_path: Path, apm_binary_path: Path) -> None:
-    """Every remedy the refusal prints reaches its outcome: 'apm init --yes' here, then
-    lock converges in that folder; 'apm install -g <org/repo>' creates the user
-    manifest; the stray ~/apm.yml stays untouched."""
+    """Every remedy the refusal prints reaches its outcome as printed: 'apm init --yes'
+    here, then lock converges in that folder; 'apm install -g <org/repo>', then each
+    caller re-run with -g works on the user manifest; from the home directory, lock
+    works on the home project. The stray ~/apm.yml is never rewritten."""
     home, env = _home(tmp_path)
     (home / "apm.yml").write_text(_STRAY_MANIFEST, encoding="utf-8")
     fresh = home / "work" / "fresh"
@@ -243,9 +254,50 @@ def test_the_printed_remedies_each_work(tmp_path: Path, apm_binary_path: Path) -
     assert "Not using" not in locked.stdout + locked.stderr
     assert _tree(home, skip=("work/", *_APM_STATE)) == before
 
-    user = _run(apm_binary_path, fresh, env, "install", "-g", str(home / "src" / "pkgs" / "a"))
+    other = home / "work" / "other"
+    other.mkdir()
+    user = _run(apm_binary_path, other, env, "install", "-g", str(home / "src" / "pkgs" / "a"))
+    reruns = [
+        _run(apm_binary_path, other, env, *argv)
+        for argv in (
+            ("lock", "-g"),
+            ("update", "-g", "--yes"),
+            ("lock", "export", "-g", "--format", "cyclonedx"),
+        )
+    ]
 
     assert user.returncode == 0, user.stdout + user.stderr
     assert "a" in str(load_yaml(home / ".apm" / "apm.yml")["dependencies"]["apm"])
+    for rerun in reruns:
+        assert rerun.returncode == 0, rerun.stdout + rerun.stderr
+        assert "Not using" not in rerun.stdout + rerun.stderr
+    assert list(other.iterdir()) == []
     assert not (home / "apm.lock.yaml").exists()
+
+    from_home = _run(apm_binary_path, home, env, "lock")
+
+    assert from_home.returncode == 0, from_home.stdout + from_home.stderr
+    assert (home / "apm.lock.yaml").is_file()
     assert (home / "apm.yml").read_text(encoding="utf-8") == _STRAY_MANIFEST
+
+
+def test_a_manifest_above_home_is_used_from_its_own_directory(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The printed "Change to <dir>" remedy for an apm.yml above $HOME adopts it there."""
+    home, env = _home(tmp_path)
+    (home / "apm.yml").unlink()
+    (tmp_path / "apm.yml").write_text(_STRAY_MANIFEST, encoding="utf-8")
+    (tmp_path / "src").symlink_to(home / "src", target_is_directory=True)
+    fresh = home / "work" / "fresh"
+    fresh.mkdir(parents=True)
+    refused = _run(apm_binary_path, fresh, env, "update", "--yes")
+    out = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode == 1, out
+    assert f"Change to {tmp_path.resolve()}, then run 'apm update'" in out, out
+
+    adopted = _run(apm_binary_path, tmp_path, env, "update", "--yes")
+
+    assert adopted.returncode == 0, adopted.stdout + adopted.stderr
+    assert (tmp_path / "apm.lock.yaml").is_file()
+    assert list(fresh.iterdir()) == []

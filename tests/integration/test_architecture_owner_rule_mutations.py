@@ -3614,6 +3614,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Primitive classification loses its canonical agent-source classifier.",
     ),
     MutationCase(
+        guard_id="install-deployment-project-manifest-discovery",
+        rule_id="install-deployment-project-manifest-discovery",
+        path="src/apm_cli/commands/_helpers.py",
+        old="        if candidate != cwd and is_home is not None and is_home(candidate):\n",
+        new="        if False:\n",
+        intent="Project-root discovery walks past $HOME and adopts a stray ~/apm.yml (#5448).",
+    ),
+    MutationCase(
         guard_id="install-deployment-prospective-dry-run-plan",
         rule_id="install-deployment-prospective-dry-run-plan",
         path="src/apm_cli/install/presentation/dry_run.py",

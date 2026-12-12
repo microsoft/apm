@@ -903,7 +903,7 @@ def update(
         if manifest_path is None and refused is not None:
             # A stray manifest at or above $HOME is not a project (#5448): no
             # self-update forward either.
-            refuse_home_manifest()
+            refuse_home_manifest(refused, "update")
         if manifest_path is None:
             # Back-compat shim (one-release): when run outside a project,
             # forward to the renamed self-updater so existing users keep

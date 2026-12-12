@@ -559,14 +559,6 @@ def _create_plugin_json(config, mode: str = "agent", target_path: Path | None = 
     output_path.write_text(json.dumps(plugin_data, indent=2) + "\n", encoding="utf-8")
 
 
-def _find_apm_yml(start: Path | None = None) -> Path | None:
-    """Walk parent directories from ``start`` (or cwd) to find ``apm.yml``.
-
-    The ``apm.yml`` :func:`discover_project_manifest` adopts, else ``None``.
-    """
-    return discover_project_manifest(start)[0]
-
-
 def _directory_identity(path: Path) -> tuple[int, int] | None:
     try:
         info = path.stat()
@@ -598,8 +590,8 @@ def _home_matcher():
     return is_home
 
 
-def _regular_manifest(directory: Path) -> Path | None:
-    """``directory``'s ``apm.yml`` when it is a regular file (or a link to one)."""
+def _regular_manifest(directory: Path) -> tuple[Path, os.stat_result] | None:
+    """``(apm.yml, its lstat)`` when ``directory``'s is a regular file (or a link to one)."""
     import stat
 
     manifest = manifest_file(directory)
@@ -607,9 +599,11 @@ def _regular_manifest(directory: Path) -> Path | None:
         info = manifest.lstat()
     except OSError:
         return None
-    if stat.S_ISLNK(info.st_mode):
-        return manifest if manifest.is_file() else None
-    return manifest if stat.S_ISREG(info.st_mode) else None
+    if stat.S_ISLNK(info.st_mode) and not manifest.is_file():
+        return None
+    if not stat.S_ISLNK(info.st_mode) and not stat.S_ISREG(info.st_mode):
+        return None
+    return manifest, info
 
 
 def discover_project_manifest(start: Path | None = None) -> tuple[Path | None, Path | None]:
@@ -640,9 +634,10 @@ def discover_project_manifest(start: Path | None = None) -> tuple[Path | None, P
     geteuid = getattr(os, "geteuid", None)
     for candidate in (cwd, *cwd.parents):
         if candidate != cwd and is_home is not None and is_home(candidate):
-            refused = next(
+            found = next(
                 filter(None, map(_regular_manifest, (candidate, *candidate.parents))), None
             )
+            refused = found[0] if found is not None else None
             if refused is not None:
                 _rich_warning(
                     f"Not using {refused}: APM adopts your home directory, or a folder "
@@ -650,10 +645,10 @@ def discover_project_manifest(start: Path | None = None) -> tuple[Path | None, P
                     symbol="warning",
                 )
             return None, refused
-        manifest = _regular_manifest(candidate)
-        if manifest is None:
+        found = _regular_manifest(candidate)
+        if found is None:
             continue
-        info = manifest.lstat()
+        manifest, info = found
         if candidate != cwd and geteuid is not None and info.st_uid != geteuid():
             _rich_warning(
                 f"Skipping {manifest}: owned by uid {info.st_uid}, not you, so APM does "
@@ -665,19 +660,29 @@ def discover_project_manifest(start: Path | None = None) -> tuple[Path | None, P
     return None, None
 
 
-def refuse_home_manifest() -> NoReturn:
-    """Exit 1: discovery stopped at $HOME over a manifest it does not adopt (#5448)."""
+def refuse_home_manifest(refused: Path, command: str) -> NoReturn:
+    """Exit 1: discovery stopped at $HOME over *refused*, which it does not adopt (#5448).
+
+    *command* is the refused invocation (``lock``, ``lock export``, ``update``),
+    so each remedy is one the user can run as printed and converges.
+    """
     from apm_cli.core.remediation import (
-        PROJECT_MANIFEST_MISSING,
-        USER_MANIFEST_MISSING,
-        either_sentence,
+        HOME_MANIFEST_FROM_ITS_DIRECTORY,
+        HOME_MANIFEST_NEW_PROJECT,
+        HOME_MANIFEST_USER_SCOPE,
     )
 
     from ..utils.console import _rich_error
 
+    directory = refused.resolve().parent
+    remedies = (
+        HOME_MANIFEST_NEW_PROJECT,
+        HOME_MANIFEST_USER_SCOPE.bind(command=command),
+        HOME_MANIFEST_FROM_ITS_DIRECTORY.bind(command=command, directory=directory),
+    )
     _rich_error(
         "No apm.yml found in this directory or any parent directory below your home "
-        f"directory. {either_sentence(PROJECT_MANIFEST_MISSING, USER_MANIFEST_MISSING)}"
+        "directory. " + " ".join(remedy.sentence() for remedy in remedies)
     )
     sys.exit(1)
 

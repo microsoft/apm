@@ -208,7 +208,7 @@ def _run_lock(
         scope = InstallScope.PROJECT
         manifest_path, refused = discover_project_manifest()
         if manifest_path is None and refused is not None:
-            refuse_home_manifest()
+            refuse_home_manifest(refused, "lock")
         if manifest_path is None:
             _rich_error(
                 "No apm.yml found in this directory or any parent directory. "
@@ -319,7 +319,7 @@ def lock_export(fmt: str, output: str | None, global_: bool, timestamp: str | No
     else:
         manifest_path, refused = discover_project_manifest()
         if manifest_path is None and refused is not None:
-            refuse_home_manifest()
+            refuse_home_manifest(refused, "lock export")
         project_root = manifest_path.parent if manifest_path else Path.cwd().resolve()
 
     lockfile_path = resolve_lockfile_path_for_read(project_root, read_only=True)

@@ -691,6 +691,7 @@ install-deployment-locked-copy-validity
 install-deployment-lockfile-required
 install-deployment-locked-source-cache
 install-deployment-package-content-hash
+install-deployment-project-manifest-discovery
 install-deployment-reanchor-receipt-history
 install-deployment-reanchor-writer-prediction
 install-deployment-receipt-collection

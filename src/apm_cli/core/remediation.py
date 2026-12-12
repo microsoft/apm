@@ -732,6 +732,22 @@ DRIFT_KIND_REMEDIATION: Mapping[str, Remediation | None] = MappingProxyType(
 # Advice printed by src/apm_cli/commands. Keep W1 additions inside this block.
 
 PROJECT_MANIFEST_MISSING = _entry("project-manifest-missing", "apm init --yes", "create apm.yml")
+# A folder below $HOME whose discovery refused an apm.yml at or above $HOME (#5448).
+HOME_MANIFEST_NEW_PROJECT = _entry(
+    "home-manifest-new-project", "apm init --yes", "create apm.yml in this directory"
+)
+HOME_MANIFEST_USER_SCOPE = _entry(
+    "home-manifest-user-scope",
+    "apm install -g <org/repo>",
+    "create the user manifest with that package",
+    then="re-run 'apm {command} -g'",
+)
+HOME_MANIFEST_FROM_ITS_DIRECTORY = _entry(
+    "home-manifest-from-its-directory",
+    "apm {command}",
+    "work on the project at {directory}",
+    before="change to {directory}",
+)
 USER_MANIFEST_MISSING = _entry(
     "user-manifest-missing",
     "apm install -g <org/repo>",

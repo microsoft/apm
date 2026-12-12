@@ -47,6 +47,10 @@ EXECUTED = frozenset(
 _FAULT = "needs a filesystem or registration fault the hermetic world cannot induce"
 _NETWORK = "runs against the network or a real installer"
 _OUTSIDE = "advised by a command outside the executed command families"
+_HOME_REMEDIES = (
+    "executed end to end by tests/integration/test_home_manifest_discovery_lifecycle.py::"
+    "test_the_printed_remedies_each_work (#5448)"
+)
 
 COMPONENT_ONLY: dict[str, str] = {
     "bundle-hooks-unchecked": (
@@ -68,6 +72,9 @@ COMPONENT_ONLY: dict[str, str] = {
     "deps-update-deprecated": "deprecation redirect; the reported state is the command name",
     "experimental-flag-disabled": _OUTSIDE,
     "experimental-flags-unknown": _OUTSIDE,
+    "home-manifest-from-its-directory": _HOME_REMEDIES,
+    "home-manifest-new-project": _HOME_REMEDIES,
+    "home-manifest-user-scope": _HOME_REMEDIES,
     "hook-config-stale": _FAULT,
     "init-targets-undetected": _OUTSIDE,
     "integrated-files-stale": _FAULT,

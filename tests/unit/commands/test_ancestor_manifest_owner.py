@@ -1,6 +1,6 @@
 """``apm lock`` never adopts another user's ancestor apm.yml.
 
-The shared ``_find_apm_yml`` walk (git's ``safe.directory`` class) skips an
+The shared ``discover_project_manifest`` walk (git's ``safe.directory`` class) skips an
 ancestor manifest the effective user does not own: ``/tmp/work`` must not
 lock against another user's planted ``/tmp/apm.yml`` (``apm update`` shares
 the same walk).
@@ -52,7 +52,7 @@ def test_an_ancestor_apm_yml_another_user_owns_is_skipped_and_named(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """/tmp/work never adopts another user's /tmp/apm.yml (git's safe.directory class)."""
-    from apm_cli.commands._helpers import _find_apm_yml
+    from apm_cli.commands._helpers import discover_project_manifest
 
     shared = tmp_path / "shared"
     work = shared / "work" / "src"
@@ -61,7 +61,7 @@ def test_an_ancestor_apm_yml_another_user_owns_is_skipped_and_named(
     planted.write_text("name: planted\nversion: 0.0.1\n", encoding="utf-8")
     monkeypatch.setattr(os, "geteuid", lambda: planted.stat().st_uid + 1)
 
-    assert _find_apm_yml(work) is None
+    assert discover_project_manifest(work)[0] is None
     out = " ".join(capsys.readouterr().out.split())
     assert str(planted) in out, out
     assert f"owned by uid {planted.stat().st_uid}" in out, out
@@ -71,14 +71,14 @@ def test_an_ancestor_apm_yml_another_user_owns_is_skipped_and_named(
 def test_an_ancestor_apm_yml_the_user_owns_is_found(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from apm_cli.commands._helpers import _find_apm_yml
+    from apm_cli.commands._helpers import discover_project_manifest
 
     work = tmp_path / "project" / "src"
     work.mkdir(parents=True)
     manifest = tmp_path / "project" / "apm.yml"
     manifest.write_text("name: mine\nversion: 0.0.1\n", encoding="utf-8")
 
-    assert _find_apm_yml(work) == manifest.resolve()
+    assert discover_project_manifest(work)[0] == manifest.resolve()
     assert "Skipping" not in capsys.readouterr().out
 
 
@@ -89,7 +89,7 @@ def test_an_ancestor_apm_yml_the_user_owns_is_found(
 def test_an_apm_yml_that_is_not_a_regular_file_is_passed_over(
     tmp_path: Path, shape: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from apm_cli.commands._helpers import _find_apm_yml
+    from apm_cli.commands._helpers import discover_project_manifest
 
     manifest = tmp_path / "apm.yml"
     manifest.write_text("name: mine\nversion: 0.0.1\n", encoding="utf-8")
@@ -103,7 +103,7 @@ def test_an_apm_yml_that_is_not_a_regular_file_is_passed_over(
         except OSError:
             pytest.skip("symlinks unavailable")
 
-    assert _find_apm_yml(work) == manifest.resolve()
+    assert discover_project_manifest(work)[0] == manifest.resolve()
     assert "Skipping" not in capsys.readouterr().out
 
 
@@ -137,14 +137,14 @@ def test_discovery_stops_at_home_and_names_the_manifest_it_refused(
     where: str,
     home_spelling: str,
 ) -> None:
-    from apm_cli.commands._helpers import _find_apm_yml, discover_project_manifest
+    from apm_cli.commands._helpers import discover_project_manifest
 
     home, work = _home_world(tmp_path, monkeypatch, home_spelling)
     stray = (home if where == "home" else tmp_path) / "apm.yml"
     stray.write_text("name: stray\nversion: 0.0.1\n", encoding="utf-8")
 
     assert discover_project_manifest(work) == (None, stray.resolve())
-    assert _find_apm_yml(work) is None
+    assert discover_project_manifest(work)[0] is None
     out = " ".join(capsys.readouterr().out.split())
     assert f"Not using {stray.resolve()}" in out, out
     assert "work from that directory" in out, out
@@ -230,4 +230,43 @@ def test_without_inodes_a_project_below_home_is_not_mistaken_for_home(
     _without_inodes(monkeypatch)
 
     assert discover_project_manifest(work / "src") == (manifest.resolve(), None)
+    assert "Not using" not in capsys.readouterr().out
+
+
+def test_a_home_spelled_in_another_case_still_stops_the_walk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """On a case-folding volume $HOME spelled in another case is the same directory:
+    the stop matches it by identity, not by spelling."""
+    from apm_cli.commands._helpers import discover_project_manifest
+
+    home, work = _home_world(tmp_path, monkeypatch)
+    respelled = home.with_name(home.name.upper())
+    if not respelled.exists():
+        pytest.skip("the test volume is case-sensitive")
+    monkeypatch.setenv("HOME", str(respelled))
+    monkeypatch.setenv("USERPROFILE", str(respelled))
+    stray = home / "apm.yml"
+    stray.write_text("name: stray\nversion: 0.0.1\n", encoding="utf-8")
+
+    assert discover_project_manifest(work) == (None, stray.resolve())
+    assert "Not using" in capsys.readouterr().out
+
+
+def test_without_a_home_directory_a_nested_project_is_still_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No determinable home directory means no stop (v0.40.2), and discovery still works."""
+    from apm_cli.commands._helpers import discover_project_manifest
+
+    _home, work = _home_world(tmp_path, monkeypatch)
+    manifest = work.parent / "apm.yml"
+    manifest.write_text("name: proj\nversion: 0.0.1\n", encoding="utf-8")
+
+    def no_home(*_args, **_kwargs):
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", classmethod(no_home))
+
+    assert discover_project_manifest(work) == (manifest.resolve(), None)
     assert "Not using" not in capsys.readouterr().out
