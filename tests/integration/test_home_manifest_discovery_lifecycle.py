@@ -23,7 +23,7 @@ pytestmark = [
 ]
 
 # APM's own per-user state (APM home, deployment lock, deploy cache), not project data.
-_APM_STATE = (".apm/", ".apm-local/", ".cache/")
+_APM_STATE = (".apm/", ".apm-local/", ".cache/", "Library/Caches/apm/")
 _HOME_MANIFEST = "name: home\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm: []\n"
 
 
@@ -112,3 +112,98 @@ def test_a_project_install_after_a_user_install_never_writes_the_home_lock(
     assert not (home / "apm.lock.yaml").exists()
     assert (home / "apm.yml").read_text(encoding="utf-8") == _HOME_MANIFEST
     assert (project / "apm.lock.yaml").is_file()
+
+
+# -- #5448 superseding scope: `apm update` and `apm lock` share the home stop --
+
+_STRAY_MANIFEST = (
+    "name: stray\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm:\n    - ./src/pkgs/a\n"
+)
+
+
+def _run(binary: Path, cwd: Path, env: dict[str, str], *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [str(binary), *args],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+
+
+@pytest.mark.parametrize("where", ["home", "above-home"])
+@pytest.mark.parametrize(
+    "command", [("update", "--yes"), ("update", "--dry-run"), ("lock",)], ids=" ".join
+)
+def test_update_and_lock_in_an_empty_folder_refuse_a_stray_manifest_and_write_nothing(
+    tmp_path: Path, apm_binary_path: Path, command: tuple[str, ...], where: str
+) -> None:
+    """From an empty folder under $HOME, an apm.yml at or above $HOME is never the
+    project: rc 1, install's "No apm.yml found", a remedy naming init and -g, no
+    self-update forward, and nothing written under $HOME, above it or in the folder."""
+    home, env = _home(tmp_path)
+    stray_root = home if where == "home" else tmp_path
+    stray = stray_root / "apm.yml"
+    stray.write_text(_STRAY_MANIFEST, encoding="utf-8")
+    if where == "above-home":
+        (home / "apm.yml").unlink()
+        (tmp_path / "src").symlink_to(home / "src", target_is_directory=True)
+    fresh = home / "work" / "fresh"
+    fresh.mkdir(parents=True)
+    before = _tree(tmp_path, skip=tuple(f"home/{prefix}" for prefix in _APM_STATE))
+
+    result = _run(apm_binary_path, fresh, env, *command)
+
+    out = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, out
+    assert "No apm.yml found" in out, out
+    assert f"Not using {stray}" in out or f"Not using {stray.resolve()}" in out, out
+    assert "'apm init --yes'" in out and "-g for user scope" in out, out
+    assert "self-update" not in out and "Downloading" not in out, out
+    assert _tree(tmp_path, skip=tuple(f"home/{prefix}" for prefix in _APM_STATE)) == before
+    assert list(fresh.iterdir()) == []
+    assert not (home / ".claude").exists()
+
+
+@pytest.mark.parametrize("command", [("update", "--yes"), ("lock",)], ids=" ".join)
+def test_update_and_lock_run_from_home_itself_still_use_the_home_manifest(
+    tmp_path: Path, apm_binary_path: Path, command: tuple[str, ...]
+) -> None:
+    """$HOME is a project root when it is the working directory."""
+    home, env = _home(tmp_path)
+    (home / "apm.yml").write_text(_STRAY_MANIFEST, encoding="utf-8")
+
+    result = _run(apm_binary_path, home, env, *command)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    lock = load_yaml(home / "apm.lock.yaml")
+    assert [row.get("local_path") or row.get("repo_url") for row in lock["dependencies"]] == [
+        "./src/pkgs/a"
+    ]
+
+
+@pytest.mark.parametrize("command", [("update", "--yes"), ("lock",)], ids=" ".join)
+def test_update_and_lock_from_a_project_subfolder_under_home_use_that_project(
+    tmp_path: Path, apm_binary_path: Path, command: tuple[str, ...]
+) -> None:
+    """A project with its own apm.yml under $HOME is found from its subfolder; the
+    stray ~/apm.yml and $HOME stay untouched."""
+    home, env = _home(tmp_path)
+    (home / "apm.yml").write_text(_STRAY_MANIFEST, encoding="utf-8")
+    project = home / "work" / "proj"
+    (project / "src").mkdir(parents=True)
+    (project / "apm.yml").write_text(
+        "name: proj\nversion: 1.0.0\ntargets: [claude]\n"
+        "dependencies:\n  apm:\n    - ../../src/pkgs/a\n",
+        encoding="utf-8",
+    )
+    before = _tree(home, skip=("work/", *_APM_STATE))
+
+    result = _run(apm_binary_path, project / "src", env, *command)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (project / "apm.lock.yaml").is_file()
+    assert not (home / "apm.lock.yaml").exists()
+    assert _tree(home, skip=("work/", *_APM_STATE)) == before

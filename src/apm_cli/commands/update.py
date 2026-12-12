@@ -66,6 +66,7 @@ import click
 
 from apm_cli.core.remediation import (
     CLI_BINARY_OUTDATED,
+    PROJECT_MANIFEST_MISSING,
     UPDATE_UNDECLARED_PACKAGE,
     USER_MANIFEST_MISSING,
 )
@@ -100,7 +101,7 @@ from ..install.plan import UpdatePlan, render_plan_text
 from ..utils.console import _rich_echo, _rich_error, _rich_info, _rich_success, _rich_warning
 from ._helpers import (
     UnknownPackageError,
-    _find_apm_yml,
+    discover_project_manifest,
     explicit_policy_option,
     resolve_requested_packages,
     trust_transitive_mcp_option,
@@ -898,7 +899,15 @@ def update(
         project_root = manifest_path.parent
     else:
         scope = InstallScope.PROJECT
-        manifest_path = _find_apm_yml()
+        manifest_path, refused = discover_project_manifest()
+        if manifest_path is None and refused is not None:
+            # A stray manifest at or above $HOME is not a project (#5448): no
+            # self-update forward either; fail as `apm lock` does.
+            _rich_error(
+                "No apm.yml found in this directory or any parent directory. "
+                f"{PROJECT_MANIFEST_MISSING.sentence()}"
+            )
+            sys.exit(1)
         if manifest_path is None:
             # Back-compat shim (one-release): when run outside a project,
             # forward to the renamed self-updater so existing users keep
