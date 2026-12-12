@@ -100,8 +100,9 @@ from ..install.plan import UpdatePlan, render_plan_text
 from ..utils.console import _rich_echo, _rich_error, _rich_info, _rich_success, _rich_warning
 from ._helpers import (
     UnknownPackageError,
-    _find_apm_yml,
+    discover_project_manifest,
     explicit_policy_option,
+    refuse_home_manifest,
     resolve_requested_packages,
     trust_transitive_mcp_option,
 )
@@ -898,7 +899,11 @@ def update(
         project_root = manifest_path.parent
     else:
         scope = InstallScope.PROJECT
-        manifest_path = _find_apm_yml()
+        manifest_path, refused = discover_project_manifest()
+        if manifest_path is None and refused is not None:
+            # A stray manifest at or above $HOME is not a project (#5448): no
+            # self-update forward either.
+            refuse_home_manifest()
         if manifest_path is None:
             # Back-compat shim (one-release): when run outside a project,
             # forward to the renamed self-updater so existing users keep

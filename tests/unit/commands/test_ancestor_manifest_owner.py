@@ -105,3 +105,129 @@ def test_an_apm_yml_that_is_not_a_regular_file_is_passed_over(
 
     assert _find_apm_yml(work) == manifest.resolve()
     assert "Skipping" not in capsys.readouterr().out
+
+
+# -- #5448: discovery never adopts $HOME, or anything above it, from below it --
+
+
+def _home_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home_spelling: str = "real"):
+    home = tmp_path / "home"
+    work = home / "work" / "fresh"
+    work.mkdir(parents=True)
+    spelled = home
+    if home_spelling == "link":
+        spelled = tmp_path / "home-link"
+        try:
+            spelled.symlink_to(home, target_is_directory=True)
+        except OSError:
+            pytest.skip("symlinks unavailable")
+    elif home_spelling == "trailing":
+        spelled = Path(f"{home}{os.sep}")
+    monkeypatch.setenv("HOME", str(spelled))
+    monkeypatch.setenv("USERPROFILE", str(spelled))
+    return home, work
+
+
+@pytest.mark.parametrize("home_spelling", ["real", "link", "trailing"])
+@pytest.mark.parametrize("where", ["home", "above-home"])
+def test_discovery_stops_at_home_and_names_the_manifest_it_refused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    where: str,
+    home_spelling: str,
+) -> None:
+    from apm_cli.commands._helpers import _find_apm_yml, discover_project_manifest
+
+    home, work = _home_world(tmp_path, monkeypatch, home_spelling)
+    stray = (home if where == "home" else tmp_path) / "apm.yml"
+    stray.write_text("name: stray\nversion: 0.0.1\n", encoding="utf-8")
+
+    assert discover_project_manifest(work) == (None, stray.resolve())
+    assert _find_apm_yml(work) is None
+    out = " ".join(capsys.readouterr().out.split())
+    assert f"Not using {stray.resolve()}" in out, out
+    assert "work from that directory" in out, out
+
+
+def test_no_manifest_anywhere_refuses_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``(None, None)``: ``apm update`` keeps its self-update forward for this case."""
+    from apm_cli.commands._helpers import discover_project_manifest
+
+    above = [d / "apm.yml" for d in tmp_path.resolve().parents if (d / "apm.yml").exists()]
+    if above:
+        pytest.skip(f"an apm.yml above the test root ({above[0]}) is correctly refused")
+    _home, work = _home_world(tmp_path, monkeypatch)
+
+    assert discover_project_manifest(work) == (None, None)
+    assert "Not using" not in capsys.readouterr().out
+
+
+def test_home_is_the_project_when_it_is_the_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from apm_cli.commands._helpers import discover_project_manifest
+
+    home, _work = _home_world(tmp_path, monkeypatch)
+    manifest = home / "apm.yml"
+    manifest.write_text("name: home\nversion: 0.0.1\n", encoding="utf-8")
+
+    assert discover_project_manifest(home) == (manifest.resolve(), None)
+    assert "Not using" not in capsys.readouterr().out
+
+
+def test_a_project_below_home_is_found_before_the_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from apm_cli.commands._helpers import discover_project_manifest
+
+    home, work = _home_world(tmp_path, monkeypatch)
+    (home / "apm.yml").write_text("name: stray\nversion: 0.0.1\n", encoding="utf-8")
+    manifest = work.parent / "apm.yml"
+    manifest.write_text("name: proj\nversion: 0.0.1\n", encoding="utf-8")
+
+    assert discover_project_manifest(work) == (manifest.resolve(), None)
+    assert "Not using" not in capsys.readouterr().out
+
+
+def _without_inodes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every directory reports inode 0, as on SMB, FAT and some FUSE mounts."""
+    real = Path.stat
+
+    def stat(self, *args, **kwargs):
+        info = real(self, *args, **kwargs)
+        return os.stat_result((info.st_mode, 0, *tuple(info)[2:]))
+
+    monkeypatch.setattr(Path, "stat", stat)
+
+
+def test_without_inodes_the_stop_matches_home_by_real_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from apm_cli.commands._helpers import discover_project_manifest
+
+    home, work = _home_world(tmp_path, monkeypatch)
+    stray = home / "apm.yml"
+    stray.write_text("name: stray\nversion: 0.0.1\n", encoding="utf-8")
+    _without_inodes(monkeypatch)
+
+    assert discover_project_manifest(work) == (None, stray.resolve())
+    assert f"Not using {stray.resolve()}" in " ".join(capsys.readouterr().out.split())
+
+
+def test_without_inodes_a_project_below_home_is_not_mistaken_for_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from apm_cli.commands._helpers import discover_project_manifest
+
+    home, work = _home_world(tmp_path, monkeypatch)
+    (home / "apm.yml").write_text("name: stray\nversion: 0.0.1\n", encoding="utf-8")
+    manifest = work.parent / "apm.yml"
+    manifest.write_text("name: proj\nversion: 0.0.1\n", encoding="utf-8")
+    (work / "src").mkdir()
+    _without_inodes(monkeypatch)
+
+    assert discover_project_manifest(work / "src") == (manifest.resolve(), None)
+    assert "Not using" not in capsys.readouterr().out

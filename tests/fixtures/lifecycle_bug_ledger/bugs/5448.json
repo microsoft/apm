@@ -1,0 +1,20 @@
+{
+  "issue": 5448,
+  "fixed_in": "Unreleased",
+  "summary": "From a new folder under $HOME with no apm.yml of its own, apm update and apm lock adopted a stray ~/apm.yml (or one above $HOME) as the project: update deployed into $HOME and both wrote the lockfile and apm_modules there. Project-root discovery now stops at $HOME unless $HOME is the working directory, names the manifest it refused with the remedy, and update fails like lock instead of forwarding to the self-update shim.",
+  "failure_modes": [
+    "routing",
+    "ownership"
+  ],
+  "properties": [
+    "ownership.preserve_unowned",
+    "transaction.failed_command_preserves_state"
+  ],
+  "regression_tests": [
+    "tests/integration/test_home_manifest_discovery_lifecycle.py::test_update_and_lock_in_an_empty_folder_refuse_a_stray_manifest_and_write_nothing",
+    "tests/integration/test_home_manifest_discovery_lifecycle.py::test_update_and_lock_run_from_home_itself_still_use_the_home_manifest",
+    "tests/integration/test_home_manifest_discovery_lifecycle.py::test_update_and_lock_from_a_project_subfolder_under_home_use_that_project",
+    "tests/unit/commands/test_ancestor_manifest_owner.py::test_discovery_stops_at_home_and_names_the_manifest_it_refused",
+    "tests/unit/commands/test_ancestor_manifest_owner.py::test_no_manifest_anywhere_refuses_nothing"
+  ]
+}
