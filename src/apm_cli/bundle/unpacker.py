@@ -192,6 +192,8 @@ def unpack_bundle(
         # Version-control metadata is never unpacked, whatever the bundle lists (#6016).
         from ..security.gate import has_vcs_metadata_part
 
+        # Dropped paths still get the destination check: an unmanaged one refuses the bundle.
+        vcs_files = [f for f in unique_files if has_vcs_metadata_part(f)]
         unique_files = [f for f in unique_files if not has_vcs_metadata_part(f)]
         dep_file_map = {
             key: kept
@@ -293,7 +295,14 @@ def unpack_bundle(
         from ..utils.path_security import has_symlink_component
 
         output_dir = Path(output_dir)
-        destinations = _validated_unpack_destinations(unique_files, source_dir, output_dir)
+        dropped = frozenset(vcs_files)
+        destinations = [
+            (rel_path, dest)
+            for rel_path, dest in _validated_unpack_destinations(
+                [*unique_files, *vcs_files], source_dir, output_dir
+            )
+            if rel_path not in dropped
+        ]
         skipped = 0
         written_paths: list[Path] = []
 
