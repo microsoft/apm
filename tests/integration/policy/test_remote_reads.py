@@ -81,6 +81,24 @@ def test_a_repository_git_refuses_is_an_error_naming_the_remedy_that_clears_it(
     _assert_origin(root, "https://github.com/acme/one.git")
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_a_refused_repository_whose_path_is_not_printable_names_the_step_without_a_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No command is printed that would not work as shown; the message stays ASCII."""
+    root = _repo(tmp_path / "r\u00e9p", "https://github.com/acme/one.git")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "global.gitconfig"))
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+
+    with pytest.raises(_remote.GitRemoteUnreadableError, match="dubious ownership") as raised:
+        _remote._git_remote_origin_url(root)
+
+    message = str(raised.value)
+    assert message.endswith("add this repository's path to git's safe.directory")
+    assert "git config" not in message
+    assert message.isascii()
+
+
 @pytest.mark.parametrize("remotes", [(), ("upstream", "fork")], ids=["none", "several"])
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 def test_a_git_that_times_out_is_an_error_never_no_remote_nor_ambiguous(

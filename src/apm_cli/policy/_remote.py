@@ -117,10 +117,15 @@ def _git(project_root: Path, *args: str, deadline: float) -> str | None:
     if "detected dubious ownership" in stderr:
         # git matches safe.directory against the path it printed (its realpath).
         named = _DUBIOUS_REPOSITORY_RE.search(stderr)
-        repository = printable_ascii_text(named.group(1) if named else str(project_root))
+        repository = named.group(1) if named else str(project_root)
+        refused = "git refused the repository: detected dubious ownership. If you trust it, "
+        if printable_ascii_text(repository) != repository:
+            # A command with a rewritten path would not work: name the step instead.
+            raise GitRemoteUnreadableError(
+                refused + "add this repository's path to git's safe.directory"
+            )
         raise GitRemoteUnreadableError(
-            "git refused the repository: detected dubious ownership. If you trust it, run: "
-            f"git config --global --add safe.directory {_shell_argument(repository)}"
+            f"{refused}run: git config --global --add safe.directory {_shell_argument(repository)}"
         )
     detail = redact_git_diagnostic(stderr.strip().splitlines()[0] if stderr.strip() else "")
     raise GitRemoteUnreadableError(
