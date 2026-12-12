@@ -2087,8 +2087,15 @@ def _install_apm_dependencies(
     if not APM_DEPS_AVAILABLE:
         raise RuntimeError("APM dependency system not available")
 
+    from apm_cli.install import _l1_oracle  # RESEARCH ONLY (#5838 L1 oracle), never shipped
     from apm_cli.install.request import InstallRequest
     from apm_cli.install.service import InstallService
+
+    oracle = _l1_oracle.try_install(apm_package, only_packages, {**options, "update_refs": update_refs})
+    if oracle is not None:
+        return oracle
+    if os.environ.get("APM_L1_ORACLE_DEBUG"):
+        print(f"[l1-oracle] fell through: only={only_packages} opts={sorted(options)}")
 
     request = InstallRequest(
         apm_package=apm_package,
