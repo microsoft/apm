@@ -226,15 +226,27 @@ HEAD_LISTING_PATTERNS = ("HEAD", "refs/heads/*", "refs/tags/*")
 
 
 class RefListing(list):
-    """Branch and tag refs of one listing, plus the default branch tip it named."""
+    """Branch and tag refs of one listing, plus the default branch (name and tip) it named."""
 
-    def __init__(self, refs: Iterable[RemoteRef], default_branch_commit: str | None) -> None:
+    def __init__(
+        self,
+        refs: Iterable[RemoteRef],
+        default_branch_commit: str | None,
+        default_branch_name: str | None = None,
+    ) -> None:
         super().__init__(refs)
         self.default_branch_commit = default_branch_commit
+        self.default_branch_name = default_branch_name if default_branch_commit else None
 
 
 def default_branch_commit(output: str) -> str | None:
-    """The tip of the branch ``HEAD`` names in ``git ls-remote --symref`` output.
+    """The tip of the branch ``HEAD`` names in ``git ls-remote --symref`` output."""
+    branch = default_branch(output)
+    return branch[1] if branch else None
+
+
+def default_branch(output: str) -> tuple[str, str] | None:
+    """``(branch name, tip)`` of the branch ``HEAD`` names in ``git ls-remote --symref`` output.
 
     ``None`` when ``HEAD`` is not a symref to a listed branch at the commit
     ``HEAD`` itself is listed at (an empty or detached origin).
@@ -256,7 +268,7 @@ def default_branch_commit(output: str) -> str | None:
         return None
     if tips.get(target) != head or not _FULL_COMMIT_RE.match(head):
         return None
-    return head
+    return target[len("refs/heads/") :], head
 
 
 def parse_ls_remote_output(output: str) -> list[RemoteRef]:

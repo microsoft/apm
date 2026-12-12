@@ -63,7 +63,7 @@ from .git_lazy import git_command_error, loaded_git_module, new_git_command_erro
 from .git_remote_ops import (
     HEAD_LISTING_PATTERNS,
     RefListing,
-    default_branch_commit,
+    default_branch,
     exact_branch_or_tag_sha,
     validate_ls_remote_tag_output,
 )
@@ -833,7 +833,12 @@ class GitReferenceResolver:
                 validate_ls_remote_tag_output(outcome[1])
             refs = host._parse_ls_remote_output(outcome[1])
             if include_head:
-                return RefListing(host._sort_remote_refs(refs), default_branch_commit(outcome[1]))
+                branch = default_branch(outcome[1])
+                return RefListing(
+                    host._sort_remote_refs(refs),
+                    branch[1] if branch else None,
+                    branch[0] if branch else None,
+                )
             return host._sort_remote_refs(refs)
         from ..utils.git_credential_origin import GitCredentialOriginError, refusal_in
 
@@ -1452,6 +1457,17 @@ class GitReferenceResolver:
                     resolved_commit=best_sha,
                 )
 
+        if not ref:
+            listed = self._listed_default_branch(dep_ref)
+            if listed is not None:
+                branch_name, commit = listed
+                return ResolvedReference(
+                    original_ref=original_ref_str,
+                    ref_type=GitReferenceType.BRANCH,
+                    resolved_commit=commit,
+                    ref_name=branch_name,
+                )
+
         is_likely_commit = bool(ref) and re.match(r"^[a-f0-9]{7,40}$", ref.lower()) is not None
 
         temp_dir = None
@@ -1539,6 +1555,25 @@ class GitReferenceResolver:
             resolved_commit=resolved_commit,
             ref_name=ref_name,
         )
+
+    def _listed_default_branch(self, dep_ref: DependencyReference) -> tuple[str, str] | None:
+        """``(branch, commit)`` of the default branch from the run's ref listing (#6014).
+
+        The same memoized ``ls-remote --symref`` listing named refs and commit
+        admission read, so resolving the default branch clones nothing and the
+        commit is one this run listed at the origin. ``None`` (the shallow-clone
+        path decides, and names its failure) when the origin cannot be listed
+        or its ``HEAD`` names no listed branch.
+        """
+        try:
+            listed = self._memoized_listing(dep_ref, None)
+        except Exception:
+            return None
+        commit = getattr(listed, "default_branch_commit", None)
+        name = getattr(listed, "default_branch_name", None)
+        if not name or not commit or not re.match(r"^(?:[a-f0-9]{40}|[a-f0-9]{64})$", commit):
+            return None
+        return name, commit
 
     def _resolve_shallow(self, dep_ref, ref, temp_dir):
         """Resolve a short name (or the default branch) with a shallow ``clone --branch``."""
