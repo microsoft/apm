@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from pathlib import Path, PurePath
 
 from apm_cli.install.cache_pin import MARKER_FILENAME as _APM_PIN_MARKER
-from apm_cli.security.gate import is_vcs_metadata_name
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
 from apm_cli.utils.path_security import PathTraversalError
 from apm_cli.utils.paths import relative_to
@@ -132,6 +131,9 @@ def _native_excluded(rel: PurePath, skip_roots: tuple[str, ...]) -> bool:
     Reads the one ``.git`` predicate the pre-deploy scan reads, so the copied
     and the scanned native file sets cannot disagree (#6016).
     """
+    # Deferred: read-only commands (apm list) import this module on a module budget.
+    from apm_cli.security.gate import is_vcs_metadata_name
+
     return any(is_vcs_metadata_name(part) for part in rel.parts) or rel.parts[0] in skip_roots
 
 
