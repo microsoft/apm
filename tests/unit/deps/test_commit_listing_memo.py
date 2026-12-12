@@ -14,6 +14,8 @@ No real network: every listing reaches the patched ``git_remote_refs``.
 from __future__ import annotations
 
 import os
+import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -21,9 +23,11 @@ from urllib.parse import urlparse
 
 import pytest
 
+from apm_cli.core import invocation_memo as memo_module
 from apm_cli.core.auth import AuthResolver
 from apm_cli.core.invocation_memo import invocation_scope
 from apm_cli.core.token_manager import GitHubTokenManager
+from apm_cli.deps import git_reference_resolver as grr
 from apm_cli.deps.github_downloader import GitHubPackageDownloader
 from apm_cli.models.apm_package import DependencyReference
 
@@ -699,3 +703,116 @@ def test_the_memo_key_never_resolves_a_credential() -> None:
         identity, _chained = refs._credential_identity(dep, None)
         assert identity.startswith("token:") and _TOKEN_A not in identity
         assert resolutions() == resolved
+
+
+# -- QL bar (3): the R86b race for both memo callers (Gate B) -----------------
+
+_RACE_PUBLIC = "c" * 40
+_RACE_PRIVATE = "a" * 40
+
+
+def _race_symref(sha: str) -> MagicMock:
+    stdout = f"ref: refs/heads/main\tHEAD\n{sha}\tHEAD\n{sha}\trefs/heads/main\n"
+    return MagicMock(returncode=0, stdout=stdout, stderr="")
+
+
+def _file_path():
+    file = _github_file()
+    return (
+        lambda: {r.commit_sha for r in _refs(None).memoized_remote_refs(file)},
+        lambda: {r.commit_sha for r in _refs(_TOKEN_A)._memoized_listing(file, (_TOKEN_A, None))},
+        {_RACE_PUBLIC},
+    )
+
+
+def _default_branch_path():
+    package = DependencyReference(repo_url="team/rules", host="gitlab.com")
+    return (
+        lambda: _refs(None)._listed_default_branch(package),
+        lambda: _refs(_TOKEN_A)._listed_default_branch(package),
+        ("main", _RACE_PUBLIC),
+    )
+
+
+@pytest.mark.parametrize("path", (_file_path, _default_branch_path), ids=("file", "default-branch"))
+def test_a_token_lookup_waiting_on_the_origin_reuses_the_anonymous_listing_stored_meanwhile(path):
+    anonymous_lookup, token_lookup, public_answer = path()
+    seen: list[str | None] = []
+
+    def ls_remote(url, *_patterns, env, options):
+        who = _sender(env)
+        seen.append(who)
+        return _race_symref(_RACE_PUBLIC if who is None else _RACE_PRIVATE)
+
+    token_thread: dict[str, int] = {}
+    answers: dict[str, object] = {}
+    errors: list[BaseException] = []
+
+    def run(name, lookup):
+        def body():
+            if name == "token":
+                token_thread["id"] = threading.get_ident()
+            try:
+                answers[name] = lookup()
+            except BaseException as exc:  # surfaced below
+                errors.append(exc)
+
+        return threading.Thread(target=body)
+
+    anonymous = run("anonymous", anonymous_lookup)
+
+    class GatedOriginLock:
+        """The run's per-origin RLock; the token lookup's first entry lets the
+        anonymous lookup take it first, after the token lookup's pre-lock reads."""
+
+        fired = False
+
+        def __init__(self) -> None:
+            self.inner = threading.RLock()
+
+        def acquire(self, *args, **kwargs):
+            if not GatedOriginLock.fired and threading.get_ident() == token_thread.get("id"):
+                GatedOriginLock.fired = True
+                anonymous.start()
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    if not self.inner.acquire(blocking=False):
+                        break  # the anonymous lookup holds the origin lock
+                    self.inner.release()
+                    time.sleep(0.001)
+                else:
+                    raise AssertionError("the anonymous lookup never took the origin lock")
+            return self.inner.acquire(*args, **kwargs)
+
+        def release(self) -> None:
+            self.inner.release()
+
+        def __enter__(self):
+            self.acquire()
+            return self
+
+        def __exit__(self, *exc) -> None:
+            self.release()
+
+    class Interleaving(dict):
+        def setdefault(self, key, default=None):
+            if isinstance(key, tuple) and key and key[0] == "origin-lock" and key not in self:
+                default = GatedOriginLock()
+            return super().setdefault(key, default)
+
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
+        invocation_scope(),
+    ):
+        memo_module._memos[grr._LISTING_MEMO] = Interleaving()
+        token = run("token", token_lookup)
+        token.start()
+        token.join(30)
+        anonymous.join(30)
+
+    assert not errors, errors
+    assert GatedOriginLock.fired
+    assert answers["anonymous"] == public_answer
+    assert answers["token"] == public_answer
+    assert seen == [None], seen  # one listing, no credential presented
