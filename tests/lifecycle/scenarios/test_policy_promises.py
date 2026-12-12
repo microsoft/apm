@@ -1110,6 +1110,38 @@ def test_a_registry_mcp_server_is_judged_before_the_mcp_registry_is_contacted(
     assert not (lifecycle_world.project / "apm.lock.yaml").exists(), text
 
 
+def test_a_required_registry_configured_in_no_layer_blocks_the_mcp_install(lifecycle_world) -> None:
+    """Fail-closed with an empty registry map (#5779): no layer configures any registry.
+
+    The project apm.yml, the user apm.yml and config.json name no registry, so the map
+    is empty; under block, ``install --mcp`` exits 1, contacts no MCP registry and
+    writes nothing.
+    """
+    from tests.lifecycle.world.services import REGISTRY_HOST
+
+    _require_registry(lifecycle_world, "block", configured=False)
+    config = lifecycle_world.apm_home / "config.json"
+    settings = json.loads(config.read_text(encoding="utf-8"))
+    settings.pop("registries", None)
+    config.write_text(json.dumps(settings), encoding="utf-8")
+    for manifest_root in (lifecycle_world.project, lifecycle_world.apm_home):
+        layer = yaml.safe_load((manifest_root / "apm.yml").read_text(encoding="utf-8")) or {}
+        assert "registries" not in layer, manifest_root
+    manifest_before = (lifecycle_world.project / "apm.yml").read_bytes()
+    seen = len(lifecycle_world.services.egress_log())
+
+    result = driver.run(lifecycle_world, ["install", "--mcp", REGISTRY_SERVER])
+
+    text = _text(result)
+    egress = lifecycle_world.services.egress_log()[seen:]
+    assert result.returncode == 1, text
+    assert _MISSING_REGISTRY in text, text
+    assert [e for e in egress if e["host"] == REGISTRY_HOST] == [], egress
+    assert not _configured(lifecycle_world, "p-registry"), text
+    assert (lifecycle_world.project / "apm.yml").read_bytes() == manifest_before
+    assert not (lifecycle_world.project / "apm.lock.yaml").exists(), text
+
+
 def test_no_policy_installs_an_mcp_server_a_registry_policy_would_block(lifecycle_world) -> None:
     """``--no-policy`` is the bypass: the MCP-only install proceeds with no violation."""
     _require_registry(lifecycle_world, "block", configured=False)
