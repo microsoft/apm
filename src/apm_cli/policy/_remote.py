@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import subprocess
 import time
 from collections.abc import Iterator
@@ -21,6 +22,7 @@ from urllib.parse import urlparse
 
 from ..cache.url_normalize import SCP_LIKE_RE
 from ..core.invocation_memo import forget_epoch
+from ..utils.diagnostics import printable_ascii_text
 from ..utils.git_env import get_git_executable, redact_git_diagnostic
 from ..utils.github_host import (
     is_azure_devops_hostname,
@@ -61,7 +63,14 @@ class GitRemoteUnreadableError(RuntimeError):
 # One wall-clock budget for the up to three git reads of one remote lookup:
 # never more than the three 5-second reads it replaces.
 REMOTE_READ_DEADLINE_SECONDS = 15.0
-_DUBIOUS_REPOSITORY_RE = re.compile(r"dubious ownership in repository at '([^'\n]+)'")
+_DUBIOUS_REPOSITORY_RE = re.compile(r"dubious ownership in repository at '(.*)'$", re.MULTILINE)
+
+
+def _shell_argument(value: str) -> str:
+    """*value* quoted so a remedy runs verbatim in the platform's shell."""
+    if os.name == "nt":
+        return '"' + value.replace('"', '\\"') + '"'
+    return shlex.quote(value)
 
 
 def _c_locale_env() -> dict[str, str]:
@@ -108,10 +117,10 @@ def _git(project_root: Path, *args: str, deadline: float) -> str | None:
     if "detected dubious ownership" in stderr:
         # git matches safe.directory against the path it printed (its realpath).
         named = _DUBIOUS_REPOSITORY_RE.search(stderr)
-        repository = named.group(1) if named else str(project_root)
+        repository = printable_ascii_text(named.group(1) if named else str(project_root))
         raise GitRemoteUnreadableError(
-            "git refused the repository: detected dubious ownership. If you trust it, run "
-            f"'git config --global --add safe.directory {repository}'"
+            "git refused the repository: detected dubious ownership. If you trust it, run: "
+            f"git config --global --add safe.directory {_shell_argument(repository)}"
         )
     detail = redact_git_diagnostic(stderr.strip().splitlines()[0] if stderr.strip() else "")
     raise GitRemoteUnreadableError(
