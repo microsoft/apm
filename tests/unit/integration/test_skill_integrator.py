@@ -917,6 +917,31 @@ class TestNormalizeSkillName:
         result = normalize_skill_name(long_name)
         assert len(result) == 64
 
+    @pytest.mark.parametrize(
+        "raw,expected",
+        [
+            ("a" * 64, "a" * 64),
+            ("a" * 63 + "-b", "a" * 63),
+            ("a" * 63 + "--b", "a" * 63),
+            ("a" * 63 + "_b", "a" * 63),
+            ("a" * 60 + "-xyz-", "a" * 60 + "-xyz"),
+            ("a" * 63 + "\u00e9-b", "a" * 63),
+        ],
+        ids=[
+            "exactly-64",
+            "hyphen-at-cut",
+            "double-hyphen-at-cut",
+            "underscore-at-cut",
+            "trailing-hyphen-within-limit",
+            "non-ascii-before-cut",
+        ],
+    )
+    def test_the_cut_never_leaves_a_trailing_hyphen(self, raw, expected):
+        """Truncate to 64, then strip: a hyphen at the cut point is dropped (#6006)."""
+        result = normalize_skill_name(raw)
+        assert result == expected
+        assert validate_skill_name(result) == (True, "")
+
     def test_normalize_truncation_preserves_content(self):
         """Test truncation preserves the start of the name."""
         long_name = "abcdefghij" * 10  # 100 chars

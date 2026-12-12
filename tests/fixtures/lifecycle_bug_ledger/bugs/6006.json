@@ -1,0 +1,16 @@
+{
+  "issue": 6006,
+  "fixed_in": "Unreleased",
+  "summary": "A skill folder name longer than 64 characters whose 64th character was a hyphen deployed under a name ending in '-', which validate_skill_name rejects, because to_hyphen_case stripped trailing hyphens before truncating; it now truncates first, then strips, so every normalized skill name validates and names within the limit are unchanged.",
+  "failure_modes": [
+    "outcome",
+    "idempotency"
+  ],
+  "properties": [
+    "idempotency.byte_stable"
+  ],
+  "regression_tests": [
+    "tests/unit/integration/test_skill_integrator.py::TestNormalizeSkillName::test_the_cut_never_leaves_a_trailing_hyphen",
+    "tests/integration/test_skill_name_truncation_lifecycle.py::test_a_too_long_skill_folder_deploys_under_a_valid_name"
+  ]
+}
