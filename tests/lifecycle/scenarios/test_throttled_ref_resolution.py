@@ -1180,12 +1180,16 @@ def test_a_text_throttle_while_verifying_a_commit_fails_naming_the_remedy(lifecy
     manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
     manifest["dependencies"]["apm"] = [f"{SECOND}#{head}"]
     (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    lock_path = world.project / "apm.lock.yaml"
+    before = lock_path.read_bytes() if lock_path.exists() else None
     _text_throttle_every_listing(world)
 
     result = _install(world)
 
     out = _out(result)
     assert result.returncode == 1, out
+    assert (lock_path.read_bytes() if lock_path.exists() else None) == before
+    assert not _null_rows(world)
     assert (
         "GitHub rate-limited the anonymous request to github.com while verifying that commit" in out
     ), out
@@ -1230,6 +1234,32 @@ def test_a_default_branch_update_needs_one_listing_under_a_later_throttle(lifecy
     assert result.returncode == 0, out
     lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
     assert {row.get("resolved_commit") for row in lock["dependencies"]} == {v2}, lock
+    assert _authorized(world) == []
+
+
+@pytest.mark.parametrize("op", ["install", "update"])
+def test_a_default_branch_with_every_listing_throttled_fails_closed_without_a_credential(
+    lifecycle_world, op
+) -> None:
+    """#6014: a default-branch dependency whose every listing is throttled fails closed."""
+    world = lifecycle_world
+    _second_package(world)
+    _project(world)
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"] = [SECOND]
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    lock_path = world.project / "apm.lock.yaml"
+    if op == "update":
+        assert _install(world).returncode == 0
+    before = lock_path.read_bytes() if lock_path.exists() else None
+    _text_throttle_every_listing(world)
+    result = _install(world) if op == "install" else _refresh_lock(world)
+    out = _out(result)
+    assert result.returncode == 1, out
+    assert SECOND in out, out
+    assert "APM_GITHUB_AUTH_FIRST" in out, out
+    assert (lock_path.read_bytes() if lock_path.exists() else None) == before
+    assert not _null_rows(world)
     assert _authorized(world) == []
 
 

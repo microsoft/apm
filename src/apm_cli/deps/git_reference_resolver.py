@@ -1568,17 +1568,47 @@ class GitReferenceResolver:
         """
         from ..utils.git_credential_origin import GitCredentialOriginError
 
-        try:
-            listed = self._memoized_listing(dep_ref, None)
-        except (GitCredentialOriginError, NotAGitEndpointError):
-            raise
-        except Exception:
+        listed = None
+        for attempt in self._default_branch_listing_order(dep_ref):
+            try:
+                listed = self._memoized_listing(dep_ref, attempt)
+                break
+            except (GitCredentialOriginError, NotAGitEndpointError):
+                raise
+            except Exception:  # noqa: S112 -- the next credential state, else the clone path
+                continue
+        if listed is None:
             return None
         commit = getattr(listed, "default_branch_commit", None)
         name = getattr(listed, "default_branch_name", None)
         if not name or not commit or not re.match(r"^(?:[a-f0-9]{40}|[a-f0-9]{64})$", commit):
             return None
         return name, commit
+
+    def _default_branch_listing_order(self, dep_ref: DependencyReference) -> tuple:
+        """The credential states a default-branch listing tries, first one first (#6014).
+
+        The run's listing memo is keyed per origin by the credential presented,
+        and a credentialed lookup may read a credential-free listing, never the
+        reverse (R86b). A file of the same repository lists credential-free
+        when its commits API is throttled, so on a host whose repositories may
+        be public and whose chain does not already start anonymously (GitLab,
+        a generic host) the default branch is listed credential-free first: the
+        file's later lookup, credential-free or not, then reads that one
+        listing. The dependency's own credential follows only if that fails.
+        Public github.com already starts anonymously (its chain escalates only
+        on an auth challenge), and GHES, GHE Cloud and Azure DevOps are
+        credential-first: each lists once, as the dependency's chain does.
+        """
+        host = self._host
+        if initial_transport_scheme(dep_ref, host._protocol_pref) == "ssh":
+            return (None,)
+        kind = host.auth_resolver.classify_host(
+            dep_ref.host or default_host(), port=dep_ref.port, host_type=dep_ref.host_type
+        ).kind
+        if kind in ("gitlab", "generic"):
+            return ((None, None), None)
+        return (None,)
 
     def _resolve_shallow(self, dep_ref, ref, temp_dir):
         """Resolve a short name (or the default branch) with a shallow ``clone --branch``."""
