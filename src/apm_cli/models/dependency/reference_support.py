@@ -297,30 +297,26 @@ def source_preview(raw: str) -> str:
 _preview = source_preview
 
 
-# Characters and sequences ``git check-ref-format`` never accepts in a ref name.
-_GIT_INVALID_REF = re.compile(r"[?*\[\\ ~^:\x00-\x1f\x7f]|\.\.|@\{")
+# Shapes ``git check-ref-format`` never accepts that no APM ref grammar uses
+# either (version ranges such as ``*``, ``^1.0`` or ``name@^1.2.0`` keep
+# their meaning): a backslash, ``@{``, a leading ``-`` (it would read as an
+# option) and a trailing ``.lock``. ``?`` is refused separately below.
+_GIT_INVALID_REF = re.compile(r"\\|@\{")
 
 
 def _git_cannot_name(ref: str) -> bool:
-    """Whether *ref* is neither a name git can hold nor an APM version range."""
-    from ...deps.registry.semver import is_semver_range
-
-    if is_semver_range(ref):
-        return False
-    return bool(
-        _GIT_INVALID_REF.search(ref) or ref.startswith("-") or ref.endswith((".lock", "/", "."))
-    )
+    """Whether *ref* is a name git can never hold and APM never reads as a range."""
+    return bool(_GIT_INVALID_REF.search(ref) or ref.startswith("-") or ref.endswith(".lock"))
 
 
 def screen_ref(ref: str | None, raw: str) -> None:
     """Refuse a ref git cannot name; record a ``key=value`` ref for masking.
 
-    A ref git cannot hold (``check-ref-format``: ``?``, ``*``, ``[``, ``\\``,
-    space, control characters, ``~``, ``^``, ``:``, ``..``, ``@{``, a leading
-    ``-``, a trailing ``.lock``, ``/`` or ``.``) is refused before any
-    network call, redacted; an APM version range (``^1.2.0``) is not refused.
-    ``=`` is valid in a git ref, so a ``key=value`` ref installs and is
-    persisted as written; console output masks a secret-shaped value.
+    A ref git cannot hold and APM never reads as a version range (``?``, a
+    backslash, ``@{``, a leading ``-``, a trailing ``.lock``) is refused
+    before any network call, redacted. ``=`` is valid in a git ref, so a
+    ``key=value`` ref installs and is persisted as written; output masks a
+    secret-shaped value.
     """
     from ...utils.credential_rendering import note_declared_ref
 

@@ -711,7 +711,7 @@ def test_key_value_refs_install_and_are_recorded_verbatim(
     assert world.deployed(ALPHA) == _skill("alpha", "release"), cell
 
 
-@pytest.mark.parametrize("ref", ["x?y", "-oops", "a..b", "main.lock", "a b", "top@{1}"])
+@pytest.mark.parametrize("ref", ["x?y", "-oops", "main.lock", "a\\b", "top@{1}"])
 def test_refs_git_cannot_name_are_refused_before_any_network_call(tmp_path: Path, ref: str) -> None:
     """A ref ``git check-ref-format`` rejects is refused at parse: rc 1, zero egress."""
     world = _world(tmp_path)
