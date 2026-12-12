@@ -114,7 +114,9 @@ def _identities(dep: Any, paths: Counter[str], *, exact_keys: bool) -> list[str]
     keys = [] if ambiguous and key == path else [key]
     # Only a locked row, matched by its full identity, lends its bare path: a declared
     # reference on another host must never borrow that path's children.
-    if not ambiguous and path != key and isinstance(dep, LockedDependency):
+    # An exact-keys lock names every parent by its unique key, so a bare path there
+    # only ever names the default-host parent: no row lends it to another host.
+    if not exact_keys and not ambiguous and path != key and isinstance(dep, LockedDependency):
         keys.append(path)
     return keys
 

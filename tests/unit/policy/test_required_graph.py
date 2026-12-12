@@ -183,3 +183,21 @@ def test_exact_parent_keys_follow_the_lock_discriminator() -> None:
     lock.replacements = None
     legacy = required_presence_graph([DependencyReference.parse("acme/tier")], lock=lock)
     assert "acme/base" not in _names(legacy)
+
+
+@pytest.mark.parametrize(
+    "replacements",
+    [[], [{"for": {"git": "https://github.com/acme/other"}, "with": {"path": "../other"}}]],
+    ids=["empty-replace-block", "replace-rules"],
+)
+def test_an_exact_keys_lock_lends_no_bare_path_across_hosts(replacements) -> None:
+    """In an exact-keys lock a bare ``resolved_by`` names only the default-host parent, so
+    a GHES root never adopts the github.com row's child; the github.com root does."""
+    child = _row("acme/secret-child", parent="acme/x", depth=2)
+    ghes = _row("acme/x", host="ghe.corp")
+    lock = _lock(_row("acme/x"), ghes, child)
+    lock.replacements = replacements
+    graph = required_presence_graph([DependencyReference.parse("ghe.corp/acme/x")], lock=lock)
+    assert "acme/secret-child" not in _names(graph)
+    control = required_presence_graph([DependencyReference.parse("acme/x")], lock=lock)
+    assert "acme/secret-child" in _names(control)
