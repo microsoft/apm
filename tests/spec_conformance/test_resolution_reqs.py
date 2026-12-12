@@ -213,7 +213,8 @@ def test_an_unverified_locked_replay_fails_closed_and_keeps_the_lockfile(
 
     output = " ".join(replay.output.split())
     assert replay.exit_code == 1, replay.output
-    assert "needs network access once" in output
+    # The refusal names the git error that stopped the check (#6015).
+    assert "is reachable from a branch or tag: git failed:" in output
     assert (project / "apm.lock.yaml").read_bytes() == lock
     assert not list((tmp_path / "c2").rglob("verified-v2/*"))
 

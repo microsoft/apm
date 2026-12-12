@@ -57,7 +57,11 @@ def _coords(dep: DependencyReference) -> tuple:
         ),
         (
             "https://gitlab.com/g/r/-/tree/release%2F2/skills/x?ref_type=heads",
-            ("gitlab.com", "g/r", "release/2", "skills/x", True),
+            ("gitlab.com", "g/r", "refs/heads/release/2", "skills/x", True),
+        ),
+        (
+            "https://gitlab.com/g/sub/r/-/tree/stable?ref_type=tags",
+            ("gitlab.com", "g/sub/r", "refs/tags/stable", None, False),
         ),
         (
             "https://dev.azure.com/org/proj/_git/repo?path=/skills/x&version=GBmain",
@@ -112,6 +116,7 @@ def test_web_url_as_a_dependency_string_is_refused_with_the_object_form(url: str
         ("https://github.com/o/r/tree", "no ref after it"),
         ("https://github.com/o/r/tree/main/skills/x#v2", "ref is given twice"),
         ("https://gitlab.com/g/r/-/blob/main/SKILL.md", "only GitLab '/-/tree/"),
+        ("https://gitlab.com/g/r/-/tree/stable?ref_type=commits", "must be 'heads' or 'tags'"),
         ("https://dev.azure.com/o/p/_git/r?version=main", "GB<branch>, GT<tag> or GC"),
         ("https://dev.azure.com/o/p/_git/r?version=GCabc123", "full commit SHA"),
         ("https://dev.azure.com/o/p/_git/r?path=/x&foo=1", "foo are not read"),
@@ -165,6 +170,12 @@ def test_split_accepts_a_full_sha_and_refuses_an_unknown_ref() -> None:
         assert short is not None
         with pytest.raises(ValueError, match="No branch or tag on the remote matches"):
             split_tree_tail(short, {"main"})
+
+    tagged = parse_web_source_url(f"https://gitlab.com/g/r/-/tree/{SHA}/skills/y?ref_type=tags")
+    assert tagged is not None
+    with pytest.raises(ValueError, match="No branch or tag on the remote matches"):
+        split_tree_tail(tagged, {"main"})
+    assert split_tree_tail(tagged, {SHA}).ref == f"refs/tags/{SHA}"
 
     unknown = parse_web_source_url("https://github.com/o/r/tree/nope/skills/y")
     assert unknown is not None
@@ -285,3 +296,20 @@ def test_cli_root_tree_url_keeps_the_repository_boundary() -> None:
         None,
         False,
     )
+
+
+def test_ref_type_splits_on_that_kind_of_ref_only(monkeypatch) -> None:
+    """``ref_type=tags`` never takes a longer branch name as the ref boundary."""
+    monkeypatch.setattr(POLICY, lambda _dep: False)
+    refs = [
+        RemoteRef(name="feature/x", ref_type=GitReferenceType.BRANCH, commit_sha=SHA),
+        RemoteRef(name="feature", ref_type=GitReferenceType.TAG, commit_sha="b" * 40),
+    ]
+    monkeypatch.setattr(LISTING, lambda _self, _repo_ref: refs)
+    url = "https://gitlab.com/g/r/-/tree/feature/x/skills/y"
+
+    tags = _split(f"{url}?ref_type=tags")
+    heads = _split(f"{url}?ref_type=heads")
+
+    assert (tags.ref, tags.subpath) == ("refs/tags/feature", "x/skills/y")
+    assert (heads.ref, heads.subpath) == ("refs/heads/feature/x", "skills/y")

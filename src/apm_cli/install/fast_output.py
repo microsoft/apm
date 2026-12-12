@@ -355,7 +355,7 @@ def check_merged_mcp(
     view = prepared.current_view
     enforce_mcp_policy(
         list(prepared.dependencies),
-        require_deps=mcp_gate_apm_deps(manifest=manifest, lock=lock),
+        require_deps=lambda: mcp_gate_apm_deps(manifest=manifest, lock=lock),
         brought_in_by=view.brought_in_by if view is not None else None,
         runtime=None,
         target_decision=None,

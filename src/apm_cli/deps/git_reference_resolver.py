@@ -1651,4 +1651,32 @@ class GitReferenceResolver:
             commit = git_exact_ref_commit(temp_dir, name, env=self._host.git_env)
             if commit:
                 return ref_type, commit
-        raise ValueError(f"Reference '{ref}' not found in repository {dep_ref.repo_url}")
+        raise ValueError(
+            f"Reference '{ref}' not found in repository {dep_ref.repo_url}."
+            f"{self._case_variant_note(temp_dir, ref)}"
+        )
+
+    def _case_variant_note(self, temp_dir, ref: str) -> str:
+        """Name the clone's branches and tags that match *ref* only in case (#6015)."""
+        from ..cache.commit_reachability import case_variant_note
+        from ..utils.git_env import run_git_text
+
+        listed = run_git_text(
+            [
+                get_git_executable(),
+                *("-C", str(temp_dir), "for-each-ref", "--format=%(refname)"),
+                *("refs/remotes/origin/", "refs/tags/"),
+            ],
+            capture_output=True,
+            env=self._host.git_env,
+            stdin=subprocess.DEVNULL,
+        )
+        if listed.returncode != 0:
+            return ""
+        prefix = "refs/remotes/origin/"
+        names = [
+            f"refs/heads/{name[len(prefix) :]}" if name.startswith(prefix) else name
+            for name in (listed.stdout or "").split()
+            if name != f"{prefix}HEAD"
+        ]
+        return case_variant_note(names, ref)

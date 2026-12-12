@@ -27,6 +27,7 @@ from apm_cli.models.dependency.subsets import (
     skill_subset_selects_all,
     union_selection_names,
 )
+from apm_cli.utils.credential_rendering import redact_source_echo
 from apm_cli.utils.github_host import build_ssh_url
 
 GIT_PARENT_USER_SCOPE_ERROR = (
@@ -212,9 +213,13 @@ def resolve_tree_url_split(
     except Exception as exc:
         raise ValueError(
             f"Could not list the branches and tags of the repository to read where the "
-            f"ref ends in '{source_preview(source.raw)}': {exc}"
+            f"ref ends in '{source_preview(source.raw)}': "
+            f"{redact_source_echo(str(exc), source.raw)}"
         ) from exc
-    return split_tree_tail(source, {ref.name for ref in remote_refs})
+    # A URL that names the ref kind (GitLab ``ref_type``) splits on that kind only.
+    kind = {"refs/heads/": "branch", "refs/tags/": "tag"}.get(source.ref_namespace or "")
+    names = {ref.name for ref in remote_refs if kind is None or ref.ref_type.value == kind}
+    return split_tree_tail(source, names)
 
 
 def user_scope_rejection_reason(dep_ref: Any, scope: Any) -> str | None:
@@ -927,8 +932,9 @@ def settle_cross_section_declarations(
 def persist_skill_selector_folders(ctx: Any, dep_key: str, mapping: dict[str, str]) -> None:
     """Rewrite *dep_key*'s apm.yml ``skills:`` from frontmatter names to their folders.
 
-    Only that entry's selectors change; the manifest round-trips through the
-    journaled writer, so the rest of apm.yml keeps its bytes (#5990).
+    Every entry for *dep_key*, in ``dependencies`` and ``devDependencies``,
+    changes; the manifest is published once through the journaled writer, so the
+    rest of apm.yml keeps its bytes (#5990).
     """
     from apm_cli.core.scope import InstallScope, get_manifest_path
     from apm_cli.install.manifest_journal import publish_journaled_manifest
@@ -940,19 +946,17 @@ def persist_skill_selector_folders(ctx: Any, dep_key: str, mapping: dict[str, st
     if not manifest.is_file():
         return
     data = load_manifest_roundtrip(manifest)
-    for entry in (data.get("dependencies") or {}).get("apm") or ():
-        if not isinstance(entry, dict) or not entry.get("skills"):
-            continue
-        try:
-            key = DependencyReference.parse_from_dict(dict(entry)).get_unique_key()
-        except (ValueError, TypeError, AttributeError):
-            continue
-        if key != dep_key:
-            continue
-        skills = [mapping.get(str(name), str(name)) for name in entry["skills"]]
-        if skills == list(entry["skills"]):
-            return
-        entry["skills"] = sorted(dict.fromkeys(skills))
-        if not publish_journaled_manifest(manifest, data):
-            dump_yaml_roundtrip(data, manifest)
-        return
+    changed = False
+    for section in ("dependencies", "devDependencies"):
+        for entry in (data.get(section) or {}).get("apm") or ():
+            if not isinstance(entry, dict) or not entry.get("skills"):
+                continue
+            try:
+                key = DependencyReference.parse_from_dict(dict(entry)).get_unique_key()
+            except (ValueError, TypeError, AttributeError):
+                continue
+            skills = sorted(dict.fromkeys(mapping.get(str(n), str(n)) for n in entry["skills"]))
+            if key == dep_key and skills != sorted(dict.fromkeys(map(str, entry["skills"]))):
+                entry["skills"], changed = skills, True
+    if changed and not publish_journaled_manifest(manifest, data):
+        dump_yaml_roundtrip(data, manifest)

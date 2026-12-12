@@ -13,6 +13,7 @@ from apm_cli.core.remediation import (
     RESYNC_AFTER_UNMANAGED_CONFLICT,
     RESYNC_DEPLOYED,
     RESYNC_UNRECORDED,
+    Remediation,
     either_sentence,
 )
 from apm_cli.deps.file_provenance import LOCAL_BUNDLE_OWNER
@@ -192,8 +193,20 @@ def render_drift_text(
             )
             lines.append(f"  {STATUS_SYMBOLS['info']} {either_sentence(*choices)}")
         if len(edited) < len(findings):
-            lines.append(f"  {STATUS_SYMBOLS['info']} {RESYNC_DEPLOYED.sentence()}")
+            remedy = _resync_remedy(findings, user_scope)
+            lines.append(f"  {STATUS_SYMBOLS['info']} {remedy.sentence()}")
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _resync_remedy(findings: list[DriftFinding], user_scope: bool) -> Remediation:
+    """Deployed ``.git`` metadata gets the ``--frozen`` refusal's remedy (#6016)."""
+    from apm_cli.security.gate import vcs_metadata_root
+
+    if any(vcs_metadata_root(finding.path.replace("\\", "/")) for finding in findings):
+        from apm_cli.install.frozen_retirement import vcs_metadata_remedy
+
+        return vcs_metadata_remedy(user_scope=user_scope)
+    return RESYNC_DEPLOYED
 
 
 def render_drift_json(findings: list[DriftFinding]) -> dict:
