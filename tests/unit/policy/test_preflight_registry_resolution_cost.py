@@ -38,6 +38,8 @@ def test_manifest_is_read_for_registries_only_under_require(
     policy = ApmPolicy(enforcement="warn", registry_source=RegistrySourcePolicy(require=require))
     fetch = PolicyFetchResult(policy=policy, source="org:t/.github", outcome="found")
 
-    run_policy_preflight(project_root=root, mcp_deps=[], logger=MagicMock(), fetch_result=fetch)
+    run_policy_preflight(
+        project_root=root, apm_deps=[], mcp_deps=[], logger=MagicMock(), fetch_result=fetch
+    )
 
     assert seen.count(manifest) == probes, seen
