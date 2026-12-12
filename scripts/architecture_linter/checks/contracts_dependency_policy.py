@@ -21,12 +21,17 @@ REQUIRED_GRAPH = "src/apm_cli/policy/required_graph.py"
 # Closed world (#5991): every judge of ``dependencies.require`` builds its subject
 # set through ``required_presence_graph``, and only these modules call it.
 _REQUIRED_GRAPH_ROUTES = {
-    CHECKS: "require_deps=required_presence_graph(apm_deps, lock=lock)",
+    # Every lock-based judge verifies rows against the installed packages (#6018).
+    CHECKS: 'evidence=LockEvidence(project_root / "apm_modules")',
     "src/apm_cli/install/commit_gate.py": (
-        "return required_presence_graph(declared, resolved=resolved, lock=lock)"
+        "return required_presence_graph(declared, resolved=resolved, lock=lock, evidence=evidence)"
     ),
-    "src/apm_cli/install/pipeline_entry.py": "required_presence_graph(apm_deps, lock=lock)",
-    "src/apm_cli/policy/allowlist_remedy.py": "required_presence_graph(refs, lock=project.lock)",
+    "src/apm_cli/install/pipeline_entry.py": (
+        "required_presence_graph(apm_deps, lock=lock, evidence=evidence)"
+    ),
+    "src/apm_cli/policy/allowlist_remedy.py": (
+        "refs, lock=project.lock, evidence=LockEvidence(project.modules_dir)"
+    ),
     "src/apm_cli/install/phases/policy_gate.py": "require_deps = pipeline_require_deps(ctx)",
 }
 

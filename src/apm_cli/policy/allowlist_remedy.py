@@ -266,14 +266,16 @@ def _removes_required(
         return False
     from ..models.dependency.selection import parse_dependency_entry
     from .matcher import DependencyPolicyIndex
-    from .required_graph import required_presence_graph
+    from .required_graph import LockEvidence, required_presence_graph
 
     def graph(keys: Sequence[str]) -> DependencyPolicyIndex:
         # The replace:-effective reference shares the declared key; judge it, as the
         # required-packages check does.
         refs = [project.effective.get(key) or parse_dependency_entry(declared[key]) for key in keys]
         return DependencyPolicyIndex.from_dependencies(
-            required_presence_graph(refs, lock=project.lock)
+            required_presence_graph(
+                refs, lock=project.lock, evidence=LockEvidence(project.modules_dir)
+            )
         )
 
     before = graph(list(declared))

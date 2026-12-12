@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..deps.lockfile import LockedDependency
@@ -23,11 +24,106 @@ if TYPE_CHECKING:
     from ..deps.lockfile import LockFile
 
 
+class LockEvidence:
+    """The installed packages a lock row is verified against (#6018, P2).
+
+    Whether a row is installed is decided per row, by its install directory
+    under ``apm_modules``; there is no third state. An installed row must be
+    corroborated: a parent's installed manifest declares each child it reaches,
+    and a row anchored by ``content_hash`` alone (a proxy archive or a
+    replacement source) hashes to that value. On a fresh checkout (the row is
+    not installed) the committed lock is the evidence: its structural rules
+    apply, and a transitive row counts only through files it alone records as
+    deployed, all present inside the project. Anything unreadable, missing or
+    contradictory proves nothing (fail closed).
+    """
+
+    def __init__(self, modules_dir: Path) -> None:
+        from ..deps.lock_parent_placement import installed_manifest_children
+
+        self._modules_dir = modules_dir
+        self._project = modules_dir.parent
+        # The one installed-manifest reader, shared with legacy parent placement.
+        self.declared_children = (
+            installed_manifest_children(modules_dir) if modules_dir.is_dir() else None
+        )
+        self._claims: Counter[str] | None = None
+        self._owners: dict[str, str] = {}
+
+    def bind(self, lock: LockFile) -> None:
+        """Index which rows claim each deployed path, and the ledger's recorded owners."""
+        from ..core.deployment_ledger import DeploymentLedgerCodec
+
+        rows = lock.get_package_dependencies()
+        self._claims = Counter(path for row in rows for path in set(row.deployed_files or ()))
+        try:
+            self._owners = DeploymentLedgerCodec.active_file_owners(lock)
+        except (ValueError, KeyError):
+            self._owners = {}
+
+    def installed(self, row: LockedDependency) -> bool:
+        if self.declared_children is None:
+            return False
+        try:
+            return row.to_dependency_ref().get_install_path(self._modules_dir).is_dir()
+        except (OSError, ValueError):
+            return False
+
+    def declares(self, parent: LockedDependency, child: LockedDependency) -> bool:
+        if self.declared_children is None or not self.installed(parent):
+            return True
+        declared = self.declared_children(parent)
+        return declared is not None and child.get_unique_key() in declared
+
+    def files_proven(self, row: LockedDependency) -> bool:
+        """A fresh checkout's proof that a transitive row was deployed: files only it
+        records (and the ledger, where it names an owner, credits to it), all present
+        inside the project under the deploy containment rule."""
+        if self.installed(row):
+            return True
+        from ..utils.path_security import PathTraversalError, ensure_path_within
+
+        files = list(row.deployed_files or ())
+        if not files or self._claims is None:
+            return False
+        key = row.get_unique_key()
+        for rel in files:
+            if self._claims[rel] != 1 or self._owners.get(rel, key) != key:
+                return False
+            relative = Path(rel)
+            if relative.is_absolute() or ".." in relative.parts:
+                return False
+            try:
+                target = ensure_path_within(self._project / relative, self._project)
+            except (PathTraversalError, OSError, ValueError):
+                return False
+            if not target.exists():
+                return False
+        return True
+
+    def content_matches(self, row: LockedDependency) -> bool:
+        if not self.installed(row):
+            return True
+        from ..deps.carried_license import carried_license_paths
+        from ..utils.content_hash import compute_package_hash, same_package_digest
+
+        try:
+            path = row.to_dependency_ref().get_install_path(self._modules_dir)
+            exclude = carried_license_paths(getattr(row, "carried_licenses", None) or ())
+            observed = compute_package_hash(
+                path, exclude=exclude, framed=getattr(row, "content_hash_framed", True)
+            )
+        except (OSError, ValueError):
+            return False
+        return same_package_digest(observed, row.content_hash or "")
+
+
 def required_presence_graph(
     declared: Iterable[Any],
     *,
     resolved: Iterable[Any] = (),
     lock: LockFile | None = None,
+    evidence: LockEvidence | None = None,
 ) -> list[Any]:
     """Every dependency ``require`` may find, declared roots first.
 
@@ -35,7 +131,9 @@ def required_presence_graph(
     in declaration order so an entry that identifies two dependencies resolves
     to the declared one (req-pl-018). *resolved* is this install's whole
     resolution, breadth-first. *lock* adds the locked rows a declared dependency
-    reaches through its ``resolved_by`` chain, only when *resolved* is empty.
+    reaches through its ``resolved_by`` chain, only when *resolved* is empty;
+    every lock-based caller passes *evidence*, the installed packages each
+    edge and content-anchored row is verified against.
     """
     graph: list[Any] = []
     seen: set[str] = set()
@@ -55,12 +153,14 @@ def required_presence_graph(
     # packages it re-resolves or drops. The lock is the graph only when nothing was
     # resolved (frozen, audit and lock replay).
     if lock is not None and not resolution:
-        for row in _reachable_rows(list(graph), lock):
+        for row in _reachable_rows(list(graph), lock, evidence):
             add(row.to_dependency_ref())
     return graph
 
 
-def _reachable_rows(roots: Sequence[Any], lock: LockFile) -> list[LockedDependency]:
+def _reachable_rows(
+    roots: Sequence[Any], lock: LockFile, evidence: LockEvidence | None = None
+) -> list[LockedDependency]:
     """The deployed lock rows a root reaches: one breadth-first walk from parent to child.
 
     A root reaches children only through its own matched, deployed lock row.
@@ -68,13 +168,15 @@ def _reachable_rows(roots: Sequence[Any], lock: LockFile) -> list[LockedDependen
     from ..deps.lockfile_lookup import locked_row_for
 
     every = lock.get_package_dependencies()
-    children = _children_by_parent(every, lock)
+    if evidence is not None:
+        evidence.bind(lock)
+    children = _children_by_parent(every, lock, evidence)
     reached: list[LockedDependency] = []
     visited: set[int] = set()
     queue: list[LockedDependency] = []
     for root in roots:
         row = locked_row_for(lock, root)
-        if row is None or not _deployed(row) or id(row) in visited:
+        if row is None or not _deployed(row, evidence) or id(row) in visited:
             continue
         visited.add(id(row))
         reached.append(row)
@@ -88,23 +190,35 @@ def _reachable_rows(roots: Sequence[Any], lock: LockFile) -> list[LockedDependen
                 children[id(row)] = [*children.get(id(row), []), *children.pop(ref_key, [])]
     while queue:
         parent = queue.pop(0)
+        if evidence is not None and not _lends(parent, evidence):
+            continue
         for child in children.pop(id(parent), ()):
-            if _deployed(child) and id(child) not in visited:
+            if (
+                _deployed(child, evidence)
+                and id(child) not in visited
+                and (
+                    evidence is None
+                    or (evidence.declares(parent, child) and evidence.files_proven(child))
+                )
+            ):
                 visited.add(id(child))
                 reached.append(child)
                 queue.append(child)
     return reached
 
 
-def _children_by_parent(rows: Sequence[LockedDependency], lock: LockFile) -> dict[Any, list]:
+def _children_by_parent(
+    rows: Sequence[LockedDependency], lock: LockFile, evidence: LockEvidence | None = None
+) -> dict[Any, list]:
     """Map each parent row (by ``id``) to its children; unmatched exact keys stay by key.
 
     A lock written under a ``replace:`` block (even an empty one) records exact
     parent keys (``lockfile_parent_identity``). A legacy lock records a parent's
     repository path, so its edges are placed one level up by
-    ``place_legacy_lock_parents``; an edge whose path names more than one row at
-    that depth (another host, or another package of the same repository) proves
-    no parent and is dropped (fail closed).
+    ``place_legacy_lock_parents``, which consults the installed manifests when
+    several rows share that path at that depth. Without installed manifests such
+    an edge (another host, or another package of the same repository) proves no
+    parent and is dropped (fail closed).
     """
     from collections import defaultdict
 
@@ -118,21 +232,36 @@ def _children_by_parent(rows: Sequence[LockedDependency], lock: LockFile) -> dic
         return children
     from ..deps.lock_parent_placement import place_legacy_lock_parents
 
-    placed = place_legacy_lock_parents(rows).parents
+    reader = evidence.declared_children if evidence is not None else None
+    placed = place_legacy_lock_parents(rows, reader).parents
     shared = Counter((row.depth, row.canonical_repo_url) for row in rows)
     for row in rows:
         parent = placed.get(row.get_unique_key())
-        if parent is not None and shared[(parent.depth, parent.canonical_repo_url)] == 1:
+        if parent is None:
+            continue
+        if reader is not None or shared[(parent.depth, parent.canonical_repo_url)] == 1:
             children[id(parent)].append(row)
     return children
 
 
-def _deployed(row: LockedDependency) -> bool:
+def _lends(row: LockedDependency, evidence: LockEvidence) -> bool:
+    """Whether *row* may prove its children. A row anchored by ``content_hash`` alone
+    (a proxy archive or a replacement source) is verifiable only against its
+    installed tree; on a fresh checkout it proves no child (fail closed)."""
+    if row.resolved_commit or row.local_path or row.source == "registry":
+        return True
+    return evidence.installed(row)
+
+
+def _deployed(row: LockedDependency, evidence: LockEvidence | None = None) -> bool:
     """A row counts once it records what was deployed: a commit, a registry hash, a local
-    path, or the content hash of a proxy archive or a replacement source."""
+    path, or the content hash of a proxy archive or a replacement source, which
+    *evidence* then verifies against the installed tree."""
     if row.source == "registry":
         return bool(row.resolved_hash)
     if row.resolved_commit or row.local_path:
         return True
     anchored = bool(row.registry_prefix) or row.replacement is not None
-    return anchored and bool(row.content_hash)
+    if not (anchored and row.content_hash):
+        return False
+    return evidence is None or evidence.content_matches(row)

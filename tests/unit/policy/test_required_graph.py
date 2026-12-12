@@ -7,6 +7,7 @@ owner: policy/required_graph.py required_presence_graph
 
 from __future__ import annotations
 
+import shutil
 import time
 from pathlib import Path
 
@@ -14,7 +15,7 @@ import pytest
 
 from apm_cli.deps.lockfile import LockedDependency, LockFile
 from apm_cli.models.dependency.reference import DependencyReference
-from apm_cli.policy.required_graph import required_presence_graph
+from apm_cli.policy.required_graph import LockEvidence, required_presence_graph
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-dependency-identity-materialization")]
 
@@ -248,12 +249,21 @@ _I3_TABLE = [
     pytest.param(
         [_row("acme/tier"), _row("acme/tier", host="ghe.example.com"), _base()],
         None,
+        True,
+        True,
+        id="legacy-two-host-installed-manifest-decides",
+    ),
+    pytest.param(
+        [_row("acme/tier"), _row("acme/tier", host="ghe.example.com"), _base()],
+        None,
         False,
-        id="legacy-two-host-bare-parent",
+        False,
+        id="legacy-two-host-fresh-checkout",
     ),
     pytest.param(
         [_row("acme/tier"), _row("acme/tier", host="ghe.example.com"), _base()],
         [],
+        True,
         True,
         id="exact-keys-two-host",
     ),
@@ -261,20 +271,22 @@ _I3_TABLE = [
         [_row("acme/tier"), _base(port=7999, resolved_ref="v2.0.0"), _base(resolved_ref="v1.0.0")],
         None,
         True,
+        True,
         id="same-path-two-ports",
     ),
     pytest.param(
         [_row("acme/tier", resolved_commit=None), _base()],
         None,
+        True,
         False,
         id="root-row-without-commit",
     ),
 ]
 
 
-@pytest.mark.parametrize(("rows", "replacements", "present"), _I3_TABLE)
+@pytest.mark.parametrize(("rows", "replacements", "installed", "present"), _I3_TABLE)
 def test_install_and_audit_entries_agree_on_one_lock(
-    tmp_path: Path, rows, replacements, present
+    tmp_path: Path, rows, replacements, installed, present
 ) -> None:
     """R-I3-OWNER (a): one lock on disk, judged by the install-side entry
     (commit_gate.mcp_gate_apm_deps -> install_preflight._full_dependency_checks, what
@@ -294,6 +306,16 @@ def test_install_and_audit_entries_agree_on_one_lock(
     lock = _lock(*rows)
     lock.replacements = replacements
     lock.write(tmp_path / "apm.lock.yaml")
+    # The installed acme/tier declares acme/base, the evidence both entries verify.
+    tier = tmp_path / "apm_modules" / "acme" / "tier"
+    tier.mkdir(parents=True)
+    (tier / "apm.yml").write_text(
+        "name: tier\nversion: 1.0.0\ndependencies:\n  apm:\n    - acme/base\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "apm_modules" / "acme" / "base").mkdir()
+    if not installed:
+        shutil.rmtree(tmp_path / "apm_modules")
     policy = ApmPolicy(enforcement="block", dependencies=DependencyPolicy(require=["acme/base"]))
 
     manifest = APMPackage.from_apm_yml(tmp_path / "apm.yml")
@@ -343,3 +365,130 @@ def test_adoption_matrix_across_depths_hosts_and_key_modes(exact, host, depth, o
     graph = required_presence_graph([DependencyReference.parse("acme/tier")], lock=lock)
     expected = owner == "root" and (exact or depth > 1)
     assert ("acme/base" in _names(graph)) is expected
+
+
+def test_an_exact_keys_lock_with_only_a_ghes_row_drops_a_bare_child() -> None:
+    """AUD step-A required cell: an exact-keys lock locks only ``ghe.corp/acme/x``; a
+    child naming the bare ``acme/x`` names a row that does not exist, so the declared
+    GHES root does not reach it."""
+    root = DependencyReference.parse("ghe.corp/acme/x")
+    lock = _lock(_row("acme/x", host="ghe.corp"), _row("acme/child", parent="acme/x", depth=2))
+    lock.replacements = []
+    assert "acme/child" not in _names(required_presence_graph([root], lock=lock))
+
+
+def _installed(tmp_path: Path, declares: list[str]) -> LockEvidence:
+    tier = tmp_path / "apm_modules" / "acme" / "tier"
+    tier.mkdir(parents=True)
+    deps = "".join(f"    - {name}\n" for name in declares)
+    body = "name: tier\nversion: 1.0.0\n" + (f"dependencies:\n  apm:\n{deps}" if deps else "")
+    (tier / "apm.yml").write_text(body, encoding="utf-8")
+    (tmp_path / "apm_modules" / "acme" / "base").mkdir()
+    return LockEvidence(tmp_path / "apm_modules")
+
+
+@pytest.mark.parametrize(
+    ("declares", "present"),
+    [(["acme/base"], True), ([], False)],
+    ids=["installed-parent-declares-child", "forged-child-row"],
+)
+def test_installed_manifests_corroborate_every_lock_edge(tmp_path: Path, declares, present):
+    """P2 (#6018 Gate A shape a): once packages are installed, a locked child counts only
+    when its reached parent's installed manifest declares it."""
+    evidence = _installed(tmp_path, declares)
+    lock = _lock(_row("acme/tier"), _base())
+    graph = required_presence_graph(
+        [DependencyReference.parse("acme/tier")], lock=lock, evidence=evidence
+    )
+    assert ("acme/base" in _names(graph)) is present
+
+
+def _fresh(tmp_path: Path, *files: str) -> LockEvidence:
+    for rel in files:
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("x", encoding="utf-8")
+    return LockEvidence(tmp_path / "apm_modules")
+
+
+def test_a_fresh_checkout_trusts_the_committed_lock(tmp_path: Path) -> None:
+    """No apm_modules: the committed lock is the evidence, so its structural graph
+    stands for a transitive row whose own deployed files are present."""
+    evidence = _fresh(tmp_path, ".agents/skills/base/SKILL.md")
+    lock = _lock(_row("acme/tier"), _base(deployed_files=[".agents/skills/base/SKILL.md"]))
+    graph = required_presence_graph(
+        [DependencyReference.parse("acme/tier")], lock=lock, evidence=evidence
+    )
+    assert _names(graph) == ["acme/tier", "acme/base"]
+
+
+def test_an_installed_proxy_row_counts_only_when_its_content_hash_matches(tmp_path: Path):
+    """P2 (#6018 Gate A shape b): a commit-less proxy row is deployed, and so reaches its
+    child, only when the installed tree hashes to its recorded content_hash."""
+    from apm_cli.utils.content_hash import compute_package_hash
+
+    evidence = _installed(tmp_path, ["acme/base"])
+    real = compute_package_hash(tmp_path / "apm_modules" / "acme" / "tier", framed=True)
+    for content_hash, present in ((real, True), ("sha256:" + "0" * 64, False)):
+        proxy = _row(
+            "acme/tier",
+            resolved_commit=None,
+            registry_prefix="artifactory/github",
+            content_hash=content_hash,
+        )
+        graph = required_presence_graph(
+            [DependencyReference.parse("acme/tier")], lock=_lock(proxy, _base()), evidence=evidence
+        )
+        assert ("acme/base" in _names(graph)) is present, content_hash
+
+
+_SKILL = ".agents/skills/base/SKILL.md"
+
+
+@pytest.mark.parametrize(
+    ("child_files", "root_files", "present"),
+    [
+        ([_SKILL], [], True),
+        ([], [], False),
+        ([_SKILL], [_SKILL], False),
+        (["/etc/passwd"], [], False),
+        (["../outside/SKILL.md"], [], False),
+        ([".agents/skills/missing/SKILL.md"], [], False),
+    ],
+    ids=["own-file", "empty-list", "borrowed-from-root", "absolute", "dot-dot", "missing-file"],
+)
+def test_a_fresh_checkout_needs_files_only_the_transitive_row_deployed(
+    tmp_path: Path, child_files, root_files, present
+) -> None:
+    """R-FRESH-EVIDENCE 1-3: on a fresh checkout a transitive row counts only through
+    deployed files it alone records, all present inside the project."""
+    evidence = _fresh(tmp_path, _SKILL)
+    lock = _lock(_row("acme/tier", deployed_files=root_files), _base(deployed_files=child_files))
+    graph = required_presence_graph(
+        [DependencyReference.parse("acme/tier")], lock=lock, evidence=evidence
+    )
+    assert ("acme/base" in _names(graph)) is present
+
+
+def test_an_unresolved_legacy_edge_proves_nothing() -> None:
+    """Gate A t3: a depth-3 child names the root's path, but no row of that path sits at
+    depth 2, so the legacy edge has no parent and the child does not count."""
+    lock = _lock(_row("acme/tier"), _row("acme/base", parent="acme/tier", depth=3))
+    graph = required_presence_graph([DependencyReference.parse("acme/tier")], lock=lock)
+    assert "acme/base" not in _names(graph)
+
+
+def test_a_fresh_proxy_row_proves_no_child(tmp_path: Path) -> None:
+    """Gate A shape b on a fresh checkout: a commit-less proxy row has no tree to hash,
+    so it reaches no child, even one whose own deployed files are present."""
+    evidence = _fresh(tmp_path, _SKILL)
+    proxy = _row(
+        "acme/tier",
+        resolved_commit=None,
+        registry_prefix="artifactory/github",
+        content_hash="sha256:" + "0" * 64,
+    )
+    lock = _lock(proxy, _base(deployed_files=[_SKILL]))
+    graph = required_presence_graph(
+        [DependencyReference.parse("acme/tier")], lock=lock, evidence=evidence
+    )
+    assert "acme/base" not in _names(graph)

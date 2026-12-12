@@ -115,13 +115,17 @@ def declared_policy_subjects(project_root: Any, apm_deps: list) -> Any:
     No pipeline ran, so nothing was resolved: the lock the declared roots reach is
     the graph (#5991).
     """
+    from pathlib import Path
+
+    from apm_cli.constants import APM_MODULES_DIR
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
     from apm_cli.policy.install_preflight import RequiredGraphSubjects
-    from apm_cli.policy.required_graph import required_presence_graph
+    from apm_cli.policy.required_graph import LockEvidence, required_presence_graph
 
     lock_path = get_lockfile_path(project_root)
     lock = LockFile.read(lock_path) if apm_deps and lock_path.is_file() else None
-    graph = required_presence_graph(apm_deps, lock=lock)
+    evidence = LockEvidence(Path(project_root) / APM_MODULES_DIR)
+    graph = required_presence_graph(apm_deps, lock=lock, evidence=evidence)
     return RequiredGraphSubjects(tuple(apm_deps), tuple(graph))
 
 

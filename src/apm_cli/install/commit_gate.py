@@ -99,18 +99,29 @@ def mcp_gate_apm_deps(
     """The APM dependencies an install judges ``dependencies.require`` against (#5991).
 
     The project's resolved graph, as :func:`~apm_cli.policy.required_graph.required_presence_graph`
-    defines it: the roots *manifest* declares (production and dev, through its
-    ``replace:`` rules), the *resolved* set an install pipeline resolved, and
-    the *lock* rows those roots reach. Without a manifest nothing is declared.
+    defines it: the roots *manifest* declares (through its ``replace:`` rules;
+    dev roots only alongside a resolution), the *resolved* set an install
+    pipeline resolved, and the *lock* rows those roots reach, verified against
+    the packages installed under the manifest's ``apm_modules``. Without a
+    manifest nothing is declared and no lock row is trusted.
     """
-    from apm_cli.policy.required_graph import required_presence_graph
+    from apm_cli.policy.required_graph import LockEvidence, required_presence_graph
 
     declared: list[Any] = []
+    evidence = None
     if manifest is not None:
+        from apm_cli.constants import APM_MODULES_DIR
         from apm_cli.models.dependency.replacement import project_manifest_dependencies
 
-        declared = project_manifest_dependencies(manifest)
-    return required_presence_graph(declared, resolved=resolved, lock=lock)
+        # Without a resolution, require counts production roots only, as audit
+        # does (#6018, P1); a resolution already holds the dev subtree it installs.
+        declared = project_manifest_dependencies(manifest, include_dev=bool(resolved))
+        root = getattr(manifest, "package_path", None)
+        if lock is not None and isinstance(root, (str, Path)):
+            evidence = LockEvidence(Path(root) / APM_MODULES_DIR)
+    if evidence is None:
+        lock = None  # nothing to verify lock rows against: trust none (fail closed)
+    return required_presence_graph(declared, resolved=resolved, lock=lock, evidence=evidence)
 
 
 def pipeline_require_deps(ctx: InstallContext) -> list[Any]:
