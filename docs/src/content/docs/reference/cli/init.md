@@ -189,8 +189,7 @@ the author and target harness remain responsible for compliance.
 Both exit `2` without writing anything and name the replacement:
 
 - [`apm plugin init`](../plugin/) replaces `apm init --plugin`, including
-  `--version`, `--author` and `--description`. `--name` has no equivalent:
-  pass the project name as `PROJECT_NAME`.
+  `--name`, `--version`, `--author` and `--description`.
 - [`apm marketplace init`](../marketplace/) replaces
   `apm init --marketplace`. Run it inside the project directory.
 
