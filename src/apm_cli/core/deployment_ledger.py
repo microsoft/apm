@@ -1935,24 +1935,34 @@ class DeploymentLedgerCodec(RowProjection):
     def _resolve_target_relative(ledger: DeploymentLedger, absolute: set[str]) -> dict[str, str]:
         """Map each user target-relative row key to its absolute compatibility value.
 
-        Per target: the path under the target's resolved user root wins, then
-        the one candidate not already taken by another row, then the root path.
+        A path another row already records absolutely belongs to that row, so
+        it is never a candidate: two user roots of one target (profiles) then
+        resolve the same way whatever the order of their paths. Per target: the
+        unclaimed path under the target's resolved user root wins, then the one
+        unclaimed candidate, then the root path.
         """
         pending = {
             key: record.locator
             for key, record in ledger.records.items()
             if record.locator.scope == "user" and record.locator.kind == LocatorKind.TARGET_RELATIVE
         }
+        claimed = {
+            record.locator.value
+            for record in ledger.records.values()
+            if record.locator.kind == LocatorKind.PROJECT_RELATIVE
+        }
         roots = {key: DeploymentLedgerCodec._user_root(loc.target) for key, loc in pending.items()}
         resolved = {
             key: f"{roots[key]}/{loc.value}"
             for key, loc in pending.items()
-            if roots[key] and f"{roots[key]}/{loc.value}" in absolute
+            if roots[key]
+            and f"{roots[key]}/{loc.value}" in absolute
+            and f"{roots[key]}/{loc.value}" not in claimed
         }
         for key, loc in sorted(pending.items()):
             if key in resolved:
                 continue
-            taken = set(resolved.values())
+            taken = set(resolved.values()) | claimed
             matches = [v for v in absolute if v.endswith(f"/{loc.value}") and v not in taken]
             if len(matches) == 1:
                 resolved[key] = matches[0]
