@@ -273,6 +273,13 @@
       "guards": ["install-deployment-request-defaults"]
     },
     {
+      "id": "project-manifest-discovery",
+      "decision": "Project-root discovery for apm update and apm lock never adopts the user's home directory, or anything above it, from a folder below it (#5448); a manifest the stop passed over is refused once, for every caller",
+      "owner": "commands/_helpers.py (discover_project_manifest, refuse_home_manifest); consumers: commands/update.py, commands/lock.py",
+      "selectors": ["src/apm_cli/commands/lock.py", "src/apm_cli/commands/update.py"],
+      "guards": ["install-deployment-project-manifest-discovery"]
+    },
+    {
       "id": "install-command-scope-selection",
       "decision": "Install command scope selection",
       "owner": "commands/install.py (install computes scope once)",
