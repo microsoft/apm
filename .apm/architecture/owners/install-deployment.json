@@ -287,6 +287,13 @@
       "guards": ["install-deployment-mcp-registry-resolution"]
     },
     {
+      "id": "mcp-registry-source-map",
+      "decision": "Which registry map registry_source policy judges an MCP-only install against: the package pipeline's merged map (apm.yml registries plus apm config), resolved in the policy owner when a caller passes none and the policy requires a registry (#5779)",
+      "owner": "deps/registry/config_loader.py (manifest_effective_registries over models/apm_package.py manifest_registries and resolve_effective_registries); consumer: policy/install_preflight.py run_policy_preflight",
+      "selectors": ["src/apm_cli/deps/registry/config_loader.py"],
+      "guards": ["registry-delegation-mcp-effective-registries"]
+    },
+    {
       "id": "registry-url-scheme",
       "decision": "Whether a registries.<name>.url is accepted: https, or http only when the entry sets insecure: true or the host is loopback or RFC 1918 private (OpenAPM v0.1 req-sc-006), under both manifest contracts and in user config (#4286)",
       "owner": "deps/registry/url_scheme.py (registry_url_error; local hosts via utils/net.py is_local_network_host); consumers: models/apm_package.py _parse_registries_block and _parse_v01_registries_block, deps/registry/config_loader.py _load_yaml_registries and _load_config_json_registries, config.py set_registry_url (apm config set registry.<name>.url), deps/registry/auth.py _credential_origin_matches",

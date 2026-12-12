@@ -124,7 +124,6 @@
     "src/apm_cli/deps/registry/__init__.py",
     "src/apm_cli/deps/registry/auth.py",
     "src/apm_cli/deps/registry/client.py",
-    "src/apm_cli/deps/registry/config_loader.py",
     "src/apm_cli/deps/registry/feature_gate.py",
     "src/apm_cli/deps/registry/outdated.py",
     "src/apm_cli/deps/registry/resolver.py",
