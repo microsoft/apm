@@ -70,6 +70,13 @@ STAGED_REPLACEMENT_RECOVERY = (
 # Requirements APM implements only in part. An otherwise active requirement
 # is reported `partial` with this scope statement.
 PARTIAL_CONFORMANCE = {
+    "req-rs-001": (
+        "breadth-first traversal in declaration order and fail-closed conflicts are implemented; "
+        "a package reached through several constraints takes the release of its shallowest, "
+        "then lexically first, declaration, and the install fails closed when that release "
+        "misses any declared range, even when another release would satisfy them all "
+        "(no intersection-pick, clause 1); resolved_by is not recorded"
+    ),
     "req-lk-018": (
         "default frozen in CI when a lockfile exists; without a lockfile, resolve normally"
     ),
@@ -255,11 +262,17 @@ def build_md(doc: dict) -> str:
         "## Repository case rules\n\n"
         "Repository-coordinate segments are case-insensitive for "
         "`github.com`, GitHub Enterprise Cloud hosts ending in `.ghe.com`, "
-        "the literal GitHub Enterprise Server host selected by `GITHUB_HOST`, "
         "and registry-sourced dependencies (including registry prefixes). "
+        "The rule is a fixed function of the recorded host: `GITHUB_HOST` never "
+        "changes it, so a GitHub Enterprise Server host keeps exact case. "
         "Local paths, marketplace identities, and every other host remain "
-        "case-sensitive. Policy matching and repository identity use the same "
-        "rule (req-rs-016 clause 3; req-pl-018).\n\n"
+        "case-sensitive. A lockfile entry an earlier APM folded under "
+        "`GITHUB_HOST` is read under its declared spelling and rewritten once. "
+        "Policy `allow` and `require` matching use the same rule as repository "
+        "identity (req-rs-016 clause 3; req-pl-018). Policy `deny` patterns "
+        "compare repository-coordinate segments case-insensitively on every host, "
+        "so a respelled dependency cannot avoid a deny (req-pl-018 clause (b) "
+        "deny-only widening).\n\n"
         "## Default host\n\n"
         "When an `apm.yml` omits `default_host:`, APM's implementation-default "
         "host is the `GITHUB_HOST` environment variable, or `github.com` when "

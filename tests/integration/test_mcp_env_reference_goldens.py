@@ -4,8 +4,9 @@ Every adapter the change touches writes its native config for one authored
 (root) server set and one dependency server set. The goldens under
 ``tests/fixtures/mcp_env_reference_goldens/`` hold the parent's bytes and this
 change's bytes. Harnesses whose output must not change compare byte-for-byte;
-the two that change (Gemini CLI and Codex CLI: references by name instead of
-resolved values) are pinned to their new bytes. A dependency ``!`` value is
+the ones that change (Gemini CLI and Codex CLI: references by name instead of
+resolved values; Claude Code user scope since #5883) are pinned to their new
+bytes. A dependency ``!`` value is
 covered by ``test_mcp_env_reference_lifecycle.py`` and kept out of this world so
 the parity comparison stays byte-exact.
 
@@ -32,7 +33,11 @@ pytestmark = [
 GOLDENS = Path(__file__).parents[1] / "fixtures" / "mcp_env_reference_goldens"
 HOST_VALUE = "host-env-sentinel-golden"
 # Harnesses whose written output this change alters (documented in #5777).
-CHANGED = ("gemini", "codex")
+CHANGED = ("gemini", "codex", "claude-user")
+# Files the parent wrote that this change no longer writes: every server here
+# takes a value from the environment, which the Antigravity project file
+# cannot reference, so each is skipped for it (#5911).
+REMOVED = {"PROJECT/.agents/mcp_config.json"}
 
 _DEP_YML = """name: depmcp
 version: 1.0.0
@@ -98,6 +103,8 @@ def _harness_of(relative: str) -> str:
         return "gemini"
     if relative.endswith(".codex/config.toml"):
         return "codex"
+    if relative.endswith(".claude.json"):
+        return "claude-user"
     return "other"
 
 
@@ -193,7 +200,7 @@ def test_written_mcp_configs_match_goldens(
     head = _read_goldens("head", case)
     parent = _read_goldens("parent", case)
     assert written == head
-    assert set(head) == set(parent)
+    assert set(head) == set(parent) - REMOVED
     for relative, text in head.items():
         if _harness_of(relative) in CHANGED:
             assert HOST_VALUE not in text, relative

@@ -3,7 +3,8 @@
 build-release.yml fans out per platform: each platform's integration starts
 when its own binary is built, Linux integration is duration-sharded, network
 tests run once in a retriable lane, architecture contracts run once on Linux
-x86_64, and the two macOS jobs (never more) run a platform-sensitive subset.
+x86_64, macOS Intel runs its platform-sensitive subset inline, and macOS arm64
+runs its larger subset in a lane of a fixed, small number of shards.
 These tests pin those invariants rather than individual flag strings where
 possible.
 """
@@ -60,14 +61,16 @@ MACOS = (
     f"{HERMETIC} and not architecture_contract"
 )
 MACOS_INTEL = f"(windows_compat or platform_sensitive) and {HERMETIC} and not architecture_contract"
-MACOS_SUBSETS = {
-    "build-and-validate-macos-intel": MACOS_INTEL,
-    "build-and-validate-macos-arm": MACOS,
-}
+# Jobs that run their macOS subset inline, after their own build.
+MACOS_SUBSETS = {"build-and-validate-macos-intel": MACOS_INTEL}
+# macOS arm64 runs its subset against the arm64 build's binary, in fixed shards.
+MACOS_ARM_LANE = "integration-macos-arm"
+MACOS_ARM_SHARDS = [1, 2, 3]
 LANES = {
     # job id: (step, marker expression, own build job)
     "integration-linux-x86": ("Run integration tests (Unix)", HERMETIC, "build-linux-x86"),
     "integration-linux-arm": ("Run integration tests (Unix)", ARM, "build-linux-arm"),
+    MACOS_ARM_LANE: (MACOS_SUBSET_STEP, MACOS, "build-and-validate-macos-arm"),
     "integration-network": ("Run network-dependent integration tests", NETWORK, "build-linux-x86"),
     "integration-windows": ("Run integration tests (Windows)", None, "build-windows"),
 }
@@ -76,7 +79,7 @@ RUNTIME_SETUP_STEPS = (
     ("build-linux-x86", "Run smoke tests"),
     ("build-and-validate-macos-intel", MACOS_SUBSET_STEP),
     ("build-and-validate-macos-intel", "Run release validation tests"),
-    ("build-and-validate-macos-arm", MACOS_SUBSET_STEP),
+    (MACOS_ARM_LANE, MACOS_SUBSET_STEP),
     ("build-and-validate-macos-arm", "Run release validation tests"),
     ("integration-linux-x86", "Run integration tests (Unix)"),
     ("integration-linux-arm", "Run integration tests (Unix)"),
@@ -185,7 +188,7 @@ def _assert_lane_selection(workflow: dict) -> None:
     assert workflow["env"]["HERMETIC_MARK_EXPR"] == HERMETIC
     assert workflow["env"]["NETWORK_MARK_EXPR"] == NETWORK
     assert workflow["env"]["ARM_MARK_EXPR"] == ARM
-    assert workflow["env"]["MACOS_MARK_EXPR"] == MACOS
+    assert "MACOS_MARK_EXPR" not in workflow["env"], "each macOS job owns its subset"
     for job_id, (step_name, expression, _build) in LANES.items():
         if expression is None:
             continue
@@ -193,7 +196,9 @@ def _assert_lane_selection(workflow: dict) -> None:
         step = workflow_step(job, step_name)
         assert effective_env(workflow, job, step)["PYTEST_MARK_EXPR"] == expression, job_id
         assert not step.get("continue-on-error", False)
-    for job_id in MACOS_JOBS:
+    arm_build = workflow_job(workflow, "build-and-validate-macos-arm")
+    assert all(s.get("name") != MACOS_SUBSET_STEP for s in arm_build["steps"])
+    for job_id in MACOS_SUBSETS:
         job = workflow_job(workflow, job_id)
         step = workflow_step(job, MACOS_SUBSET_STEP)
         assert step.get("if") == FULL
@@ -255,6 +260,39 @@ def _assert_sharded_linux_lanes(workflow: dict) -> None:
     assert windows["timeout-minutes"] == 20
 
 
+def _assert_sharded_macos_arm_lane(workflow: dict) -> None:
+    """macOS arm64 runs a fixed shard count against the arm64 build's binary."""
+    job = workflow_job(workflow, MACOS_ARM_LANE)
+    assert job["runs-on"] == "macos-latest"
+    assert job["needs"] == ["release-plan", "integration-plan", "build-and-validate-macos-arm"]
+    assert job["if"] == FULL
+    assert job["strategy"]["matrix"]["shard"] == MACOS_ARM_SHARDS
+    assert job["env"]["SHARD_COUNT"] == str(len(MACOS_ARM_SHARDS))
+    assert job["env"]["BINARY_NAME"] == MACOS_JOBS["build-and-validate-macos-arm"][1]
+    assert job["strategy"]["fail-fast"] is False
+    assert job["timeout-minutes"] == 60
+    step = workflow_step(job, MACOS_SUBSET_STEP)
+    assert step["timeout-minutes"] == 50
+    assert "if" not in step and not step.get("continue-on-error", False)
+    assert step["env"]["PYTEST_TARGETS"] == "@shard-files.txt"
+    args = re.findall(r"\$\{\{.*?\}\}|\S+", step["env"]["PYTEST_EXTRA_ARGS"])
+    assert args[:2] == ["-p", "scripts.ci_sharding"]
+    assert args[args.index("-n") + 1] == "4" and args[args.index("--dist") + 1] == "loadgroup"
+    assert args.count("-n") == 1 and args.count("--dist") == 1
+    select = re.findall(
+        r'"[^"]*"|(?:\$\{\{.*?\}\}|[^\s"])+',
+        workflow_step(job, "Select shard test files")["run"],
+    )
+    assert select[select.index("--shard-count") + 1] == "${{ env.SHARD_COUNT }}"
+    assert select[select.index("--shard-index") + 1] == "${{ matrix.shard }}"
+    assert select[select.index("--shard-durations") + 1] == ("shard-plan/${{ env.LANE }}.json")
+    assert select[select.index("-m", select.index("files")) + 1] == '"$LANE_MARK_EXPR"'
+    assert select[-1] == "tests/integration"
+    assert_exact_command(
+        shell_commands(step), ["uv", "run", "./scripts/test-integration.sh"], label=MACOS_ARM_LANE
+    )
+
+
 def _assert_publication_gates(workflow: dict) -> None:
     """Only pushed tags publish, and only when every release-bound lane passed."""
     create = workflow_job(workflow, "create-release")
@@ -285,6 +323,7 @@ INTEGRATION_LANES = {
     "PLAN": "integration-plan",
     "LINUX_X86": "integration-linux-x86",
     "LINUX_ARM": "integration-linux-arm",
+    "MACOS_ARM": MACOS_ARM_LANE,
     "NETWORK": "integration-network",
     "WINDOWS": "integration-windows",
 }
@@ -311,17 +350,49 @@ def test_macos_jobs_run_non_shell_binary_startup_after_build() -> None:
     _assert_macos_startup_steps(_workflow())
 
 
-def test_macos_capacity_is_three_jobs_with_no_fan_out() -> None:
-    """Scarce macOS runners: one Intel job and ARM build + unit jobs, never a matrix."""
-    workflow = _workflow()
+def _assert_macos_capacity(workflow: dict) -> None:
     macos = [
         job_id
         for job_id, job in workflow["jobs"].items()
         if str(job.get("runs-on", "")).startswith("macos")
     ]
-    assert sorted(macos) == sorted([*MACOS_JOBS, MACOS_UNIT_JOB])
+    assert sorted(macos) == sorted([*MACOS_JOBS, MACOS_UNIT_JOB, MACOS_ARM_LANE])
     for job_id in macos:
-        assert "strategy" not in workflow["jobs"][job_id]
+        if job_id != MACOS_ARM_LANE:
+            assert "strategy" not in workflow["jobs"][job_id], job_id
+    assert workflow["jobs"][MACOS_ARM_LANE]["strategy"]["matrix"]["shard"] == MACOS_ARM_SHARDS
+
+
+def test_macos_capacity_is_bounded() -> None:
+    """Scarce macOS runners: Intel, ARM build + unit, and a fixed 3-shard ARM lane."""
+    _assert_macos_capacity(_workflow())
+
+
+def test_macos_arm_lane_is_sharded_against_the_built_binary() -> None:
+    _assert_sharded_macos_arm_lane(_workflow())
+
+
+@pytest.mark.parametrize("mutation", ["planned-fan-out", "more-shards", "count", "needs", "inline"])
+def test_macos_arm_lane_drift_is_rejected(mutation: str) -> None:
+    workflow = deepcopy(_workflow())
+    job = workflow_job(workflow, MACOS_ARM_LANE)
+    if mutation == "planned-fan-out":
+        job["strategy"]["matrix"]["shard"] = (
+            "${{ fromJSON(needs.integration-plan.outputs.arm_shards) }}"
+        )
+    elif mutation == "more-shards":
+        job["strategy"]["matrix"]["shard"] = [1, 2, 3, 4]
+    elif mutation == "count":
+        job["env"]["SHARD_COUNT"] = "2"
+    elif mutation == "needs":
+        job["needs"] = ["release-plan", "integration-plan"]
+    else:
+        build = workflow_job(workflow, "build-and-validate-macos-arm")
+        build["steps"].append(deepcopy(workflow_step(job, MACOS_SUBSET_STEP)))
+    with pytest.raises(AssertionError):
+        _assert_macos_capacity(workflow)
+        _assert_sharded_macos_arm_lane(workflow)
+        _assert_lane_selection(workflow)
 
 
 def test_windows_installer_contract_is_windows_only_and_tokenless() -> None:
@@ -421,11 +492,11 @@ def test_lane_selection_drift_is_rejected(job_id: str, expression: str) -> None:
 
 
 @pytest.mark.parametrize("expression", ["not live", HERMETIC, "lifecycle_smoke and not live"])
-@pytest.mark.parametrize("scope", ["workflow", "intel"])
+@pytest.mark.parametrize("scope", ["arm", "intel"])
 def test_macos_subset_widening_or_narrowing_is_rejected(expression: str, scope: str) -> None:
     workflow = deepcopy(_workflow())
-    if scope == "workflow":
-        workflow["env"]["MACOS_MARK_EXPR"] = expression
+    if scope == "arm":
+        workflow_job(workflow, MACOS_ARM_LANE)["env"]["LANE_MARK_EXPR"] = expression
     else:
         workflow_job(workflow, "build-and-validate-macos-intel")["env"]["MACOS_MARK_EXPR"] = (
             expression

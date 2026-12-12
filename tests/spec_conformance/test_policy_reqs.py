@@ -647,7 +647,7 @@ def test_policy_identity_casing_matches_dependency_source_semantics():
     lower_deny = DependencyPolicy(deny=("devexpgbb/**",))
     assert _check_dependency_allowlist([gitlab_dep], matching_gitlab).passed
     assert not _check_dependency_allowlist([gitlab_dep], lower_pattern).passed
-    assert _check_dependency_denylist([gitlab_dep], lower_deny).passed
+    assert not _check_dependency_denylist([gitlab_dep], lower_deny).passed
 
     registry_dep = DependencyReference(
         repo_url="DevExpGbb/Team/Secure-Baseline",

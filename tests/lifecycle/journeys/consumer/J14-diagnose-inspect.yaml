@@ -60,4 +60,17 @@ steps:
     forbidden_lines: [Traceback, "Could not connect to github.com (network error"]
     remediate:
       - {advice: apm uninstall lifecycle/p-missing}
+  - n: 6
+    run: [apm list, apm list p-skill, apm list ./.agents/skills, apm list -t claude, apm list -v]
+    exit: 0
+    files: []
+    note: inspect what is installed; every command is a hint the bare list prints
+    key_lines:
+      - "  p-skill  skill  project  locked"
+      - "p-skill (skill): 1 copy"
+      - "Everything in ./.agents/skills (project scope)"
+      - "    other copies of this name: none"
+      - "    files: only copy"
+      - "[>] Copies compared by content: apm list -v"
+    forbidden_lines: ["[x]"]
 known_cells:

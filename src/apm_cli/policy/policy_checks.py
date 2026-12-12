@@ -282,7 +282,7 @@ def _check_required_packages(
     *,
     dep_names: set[str] | DependencyPolicyIndex | None = None,
 ) -> CheckResult:
-    """Check 3: every required package is in manifest deps."""
+    """Check 3: every required package is in the resolved graph (#5991)."""
     if not policy.effective_require:
         return CheckResult(
             name="required-packages",
@@ -301,12 +301,12 @@ def _check_required_packages(
         return CheckResult(
             name="required-packages",
             passed=True,
-            message="All required packages present in manifest",
+            message="All required packages present in the resolved graph",
         )
     return CheckResult(
         name="required-packages",
         passed=False,
-        message=f"{len(subjects)} required package(s) missing from manifest."
+        message=f"{len(subjects)} required package(s) missing from the resolved graph."
         + _wrong_host_hint(index, subjects),
         details=[subject.ref for subject in subjects],
         subjects=tuple(subjects),
@@ -351,6 +351,29 @@ def _wrong_host_hint(index: DependencyPolicyIndex, subjects: Iterable[PolicySubj
     """
     fixes = [fix for subject in subjects if (fix := _wrong_host_fix(index, subject.ref))]
     return f" {'; '.join(fixes)}." if fixes else ""
+
+
+def required_packages_not_installed(
+    declared: Iterable[DependencyReference],
+    installing: Iterable[DependencyReference],
+    lock: LockFile | None,
+    policy: DependencyPolicy,
+) -> list[str]:
+    """Required packages the project declares that neither *lock* records nor this
+    install locks: a named install passes them, and ``apm audit --ci`` flags them."""
+    if not policy.effective_require:
+        return []
+    index = _required_policy_index(list(declared), None)
+    installing_keys = {dep.get_unique_key() for dep in installing}
+    pending: list[str] = []
+    for req in policy.effective_require:
+        pkg_name = req.split("#", 1)[0]
+        match = index.find(pkg_name)
+        if match is None or match.lock_key in installing_keys:
+            continue
+        if lock is None or match.locked_in(lock) is None:
+            pending.append(pkg_name)
+    return pending
 
 
 def _check_required_packages_deployed(
@@ -416,7 +439,7 @@ def _check_required_packages_deployed(
         )
     if unresolved:
         messages.append(
-            f"{len(unresolved)} require entry(ies) match no declared package."
+            f"{len(unresolved)} require entry(ies) match no package in the resolved graph."
             + _wrong_host_hint(index, unresolved)
         )
     subjects = absent + unresolved
@@ -1630,6 +1653,7 @@ def run_dependency_policy_checks(  # noqa: PLR0913
     marketplace_origins: MarketplaceOrigins | None = None,
     bundled_deps: Iterable[DependencyReference] | LocalBundleSubjects = (),
     depth_lockfile: LockFile | None = None,
+    require_deps: Iterable[DependencyReference] | None = None,
 ) -> CIAuditResult:
     """Evaluate :class:`ApmPolicy` against an already-resolved dependency set.
 
@@ -1709,6 +1733,10 @@ def run_dependency_policy_checks(  # noqa: PLR0913
         origins of marketplace-resolved dependencies (lock rows and fresh
         resolutions), checked against ``marketplace.allow`` when the policy
         sets it, so a lock cannot bypass it.
+    require_deps:
+        Optional dependency set the required-package checks judge. Defaults
+        to ``deps_to_install``. A named install resolves only the named
+        subtree, so the install gate passes the whole declared set (#5964).
     bundled_deps:
         Packages shipped without an apm.yml entry in this project. A plain
         iterable meets ``dependencies.deny`` only. A local bundle's
@@ -1751,28 +1779,29 @@ def run_dependency_policy_checks(  # noqa: PLR0913
         return result
     if _run(_check_dependency_denylist(source_list, policy.dependencies, deny_bundled)):
         return result
+    required = deps_list if require_deps is None else list(require_deps)
     dep_names = None
     if policy.dependencies.effective_require or (
         policy.executables.require and lockfile is not None
     ):
-        dep_names = _required_policy_index(deps_list, None)
-    if _run(_check_required_packages(deps_list, policy.dependencies, dep_names=dep_names)):
+        dep_names = _required_policy_index(required, None)
+    if _run(_check_required_packages(required, policy.dependencies, dep_names=dep_names)):
         return result
     if _run(
         _check_required_packages_deployed(
-            deps_list, lockfile, policy.dependencies, dep_names=dep_names, installing=installing
+            required, lockfile, policy.dependencies, dep_names=dep_names, installing=installing
         )
     ):
         return result
     if _run(
         _check_required_executable_untrusted(
-            deps_list, lockfile, policy.executables, dep_names=dep_names
+            required, lockfile, policy.executables, dep_names=dep_names
         )
     ):
         return result
     if _run(
         _check_required_package_version(
-            deps_list, lockfile, policy.dependencies, dep_names=dep_names
+            required, lockfile, policy.dependencies, dep_names=dep_names
         )
     ):
         return result
@@ -1941,10 +1970,19 @@ def run_policy_checks(
 
     # -- Delegate dependency + MCP checks to shared seam ---------------
     from ._constraint_pinning import collect_manifest_declarations
+    from .required_graph import LockEvidence, required_presence_graph
 
     dep_result = run_dependency_policy_checks(
         apm_deps,
         lockfile=lock,
+        # require is met anywhere in the graph the declared roots reach (#5991).
+        require_deps=required_presence_graph(
+            apm_deps,
+            lock=lock,
+            # The project's own installed packages, the tree install --mcp and
+            # --frozen judge too, never the audit's scratch replay (I3).
+            evidence=LockEvidence(project_root / "apm_modules"),
+        ),
         policy=policy,
         mcp_deps=mcp_deps,
         mcp_brought_in_by=mcp_brought_in_by,

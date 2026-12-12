@@ -60,6 +60,35 @@ def _is_valid_remote_coordinate(value: object) -> bool:
         return False
 
 
+# Dict ``source`` types apm can install. A well-formed entry naming any other
+# type is unsupported, not malformed (#5886).
+_INSTALLABLE_SOURCE_TYPES = frozenset({"github", "url", "git-subdir", "gitlab"})
+
+
+def _dict_source_type(raw: dict[str, Any]) -> str:
+    """Return the normalized type of a dict plugin source, or ``""``.
+
+    Copilot CLI uses ``source``, while other manifests use ``type`` or ``kind``.
+    """
+    return next(
+        (
+            value.strip().lower()
+            for key in ("type", "source", "kind")
+            if isinstance(value := raw.get(key), str) and value.strip()
+        ),
+        "",
+    )
+
+
+def _unsupported_source_type(entry: dict[str, Any]) -> str:
+    """Return the source type of a well-formed entry apm cannot install, or ``""``."""
+    name, raw = entry.get("name"), entry.get("source")
+    if not isinstance(name, str) or not name.strip() or not isinstance(raw, dict):
+        return ""
+    source_type = _dict_source_type(raw)
+    return "" if not source_type or source_type in _INSTALLABLE_SOURCE_TYPES else source_type
+
+
 def _dict_source_error(source_type: str, repo: object, url: object) -> str | None:
     """Return a structural diagnostic for an unsupported dict plugin source."""
     has_repo = isinstance(repo, str) and "/" in repo.strip()
@@ -69,7 +98,7 @@ def _dict_source_error(source_type: str, repo: object, url: object) -> str | Non
         return "source: unsupported source type 'npm'"
     if not source_type and not has_repo:
         return "source: expected a supported source type or an owner/repository field"
-    if source_type not in {"", "github", "url", "git-subdir", "gitlab"}:
+    if source_type and source_type not in _INSTALLABLE_SOURCE_TYPES:
         return f"source: unsupported source type '{safe_source_type}'"
     if source_type == "github":
         if not has_repo:
@@ -417,6 +446,19 @@ class MarketplacePlugin:
 
 
 @dataclass(frozen=True)
+class UnsupportedPlugin:
+    """A catalog entry skipped because apm cannot install its source type."""
+
+    name: str
+    reason: str
+    diagnostic: str
+
+    def warning(self, marketplace_name: str) -> str:
+        """Return the one-line report every refreshing command prints."""
+        return f"Skipped plugin '{self.name}' in marketplace '{marketplace_name}': {self.reason}"
+
+
+@dataclass(frozen=True)
 class MarketplaceManifest:
     """Parsed marketplace.json content."""
 
@@ -428,6 +470,15 @@ class MarketplaceManifest:
     source_url: str = ""
     source_digest: str = ""
     structural_errors: tuple[str, ...] = ()
+    # Well-formed entries whose source type apm cannot install (#5886). Their
+    # diagnostics also appear in ``structural_errors``.
+    unsupported_plugins: tuple[UnsupportedPlugin, ...] = ()
+
+    @property
+    def malformed_errors(self) -> tuple[str, ...]:
+        """Structural diagnostics other than unsupported source types."""
+        unsupported = {plugin.diagnostic for plugin in self.unsupported_plugins}
+        return tuple(error for error in self.structural_errors if error not in unsupported)
 
     def find_plugin(self, plugin_name: str) -> MarketplacePlugin | None:
         """Find a plugin by exact name (case-insensitive)."""
@@ -477,15 +528,7 @@ def _parse_plugin_entry(
             # Relative path source (Claude shorthand)
             source = raw
         elif isinstance(raw, dict):
-            # Copilot CLI uses "source", while other manifests use "type" or "kind".
-            source_type = next(
-                (
-                    value.strip().lower()
-                    for key in ("type", "source", "kind")
-                    if isinstance(value := raw.get(key), str) and value.strip()
-                ),
-                "",
-            )
+            source_type = _dict_source_type(raw)
             error = _dict_source_error(
                 source_type,
                 raw.get("repo", "") or raw.get("repository", ""),
@@ -552,19 +595,9 @@ def _parse_plugin_entry(
                 f"but version {version!r} is not a valid semver selector"
             )
 
-    tag_pattern: str | None = None
-    if isinstance(source, dict):
-        raw_tp = source.get("tag_pattern")
-        if raw_tp is not None:
-            from .tag_pattern import TagPatternError, validate_tag_pattern
-
-            try:
-                tag_pattern = validate_tag_pattern(
-                    raw_tp,
-                    context=f"Plugin {name!r} source.tag_pattern",
-                )
-            except TagPatternError as exc:
-                return None, f"source.tag_pattern: {printable_ascii_text(str(exc))}"
+    tag_pattern, error = _plugin_tag_pattern(name, source, version, registry=registry_name)
+    if error is not None:
+        return None, error
 
     return (
         MarketplacePlugin(
@@ -584,6 +617,29 @@ def _parse_plugin_entry(
         ),
         None,
     )
+
+
+def _plugin_tag_pattern(
+    name: str, source: Any, version: Any, *, registry: str
+) -> tuple[str | None, str | None]:
+    """The plugin's tag pattern and an entry error, if ``source.tag_pattern`` is malformed.
+
+    A source without ``tag_pattern`` (the Copilot CLI catalog has no such key)
+    derives it from its rendered ``ref`` and the plugin ``version`` (#5963);
+    ``None`` keeps the legacy default.
+    """
+    if not isinstance(source, dict):
+        return None, None
+    from .tag_pattern import TagPatternError, derive_tag_pattern, validate_tag_pattern
+
+    raw_tp = source.get("tag_pattern")
+    if raw_tp is None:
+        return (None if registry else derive_tag_pattern(source.get("ref"), version)), None
+    try:
+        tag_pattern = validate_tag_pattern(raw_tp, context=f"Plugin {name!r} source.tag_pattern")
+    except TagPatternError as exc:
+        return None, f"source.tag_pattern: {printable_ascii_text(str(exc))}"
+    return tag_pattern, None
 
 
 def catalog_digest(data: dict[str, Any]) -> str:
@@ -649,6 +705,7 @@ def parse_marketplace_json(
         raw_plugins = []
 
     plugins: list[MarketplacePlugin] = []
+    unsupported_plugins: list[UnsupportedPlugin] = []
     for index, entry in enumerate(raw_plugins):
         if not isinstance(entry, dict):
             structural_errors.append(f"plugins[{index}]: expected an object")
@@ -657,12 +714,22 @@ def parse_marketplace_json(
         if plugin is not None:
             plugins.append(plugin)
         elif error is not None:
-            structural_errors.append(f"plugins[{index}].{error}")
+            diagnostic = f"plugins[{index}].{error}"
+            structural_errors.append(diagnostic)
+            if _unsupported_source_type(entry):
+                unsupported_plugins.append(
+                    UnsupportedPlugin(
+                        name=printable_ascii_text(entry["name"].strip()),
+                        reason=error.removeprefix("source: "),
+                        diagnostic=diagnostic,
+                    )
+                )
 
     return MarketplaceManifest(
         name=manifest_name,
         plugins=tuple(plugins),
         structural_errors=tuple(structural_errors),
+        unsupported_plugins=tuple(unsupported_plugins),
         owner_name=owner_name,
         description=description,
         plugin_root=plugin_root,

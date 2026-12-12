@@ -35,6 +35,10 @@ from scripts.architecture_linter.checks.install_bundle_compile_staging import (
 from scripts.architecture_linter.checks.install_bundle_compile_staging import (
     check_bundle_compile_staging,
 )
+from scripts.architecture_linter.checks.install_carry_equivalence import (
+    GUARD_CARRY_EQUIVALENCE,
+    check_carry_equivalence,
+)
 from scripts.architecture_linter.checks.install_checkout_skill_trust import (
     GUARD_KEPT_MEMBERS,
     GUARD_TRUSTED_RECEIPT,
@@ -246,6 +250,10 @@ from scripts.architecture_linter.checks.install_skill_bytecode_cache import (
     GUARD_SKILL_BYTECODE_CACHE,
     check_skill_bytecode_cache,
 )
+from scripts.architecture_linter.checks.install_skill_discovery import (
+    GUARD_SKILL_DISCOVERY,
+    check_skill_discovery,
+)
 from scripts.architecture_linter.checks.install_skill_layout import (
     GUARD_SKILL_LAYOUT,
     check_skill_layout,
@@ -357,6 +365,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_REANCHOR_RECEIPT_HISTORY,
         "A re-anchored local owner's receipts keep their hash history.",
         check_reanchor_receipt_history,
+    ),
+    _rule(
+        GUARD_CARRY_EQUIVALENCE,
+        "The unsupported-primitive warning reads carry-equivalence from its one owner.",
+        check_carry_equivalence,
     ),
     _rule(
         GUARD_REANCHOR_WRITER_PREDICTION,
@@ -567,6 +580,11 @@ RULES: tuple[Rule, ...] = (
         _GUARD_SOURCE_PLAN,
         "Authorized deployable source paths come from install/deployable_source_plan.py.",
         check_source_plan,
+    ),
+    _rule(
+        GUARD_SKILL_DISCOVERY,
+        "Where a package's skills are found comes from integration/skill_discovery.py.",
+        check_skill_discovery,
     ),
     _rule(
         GUARD_EFFECTIVE_SELECTION,

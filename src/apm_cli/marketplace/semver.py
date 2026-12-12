@@ -173,6 +173,25 @@ def satisfies_range(version: SemVer, range_spec: str) -> bool:
     return _satisfies_single(version, spec)
 
 
+def prerelease_allowed(version: SemVer, range_spec: str) -> bool:
+    """Whether *version* may be selected for *range_spec* (OpenAPM v0.1 section 7.3.1).
+
+    A release is always eligible. A pre-release is eligible only when the
+    range names a pre-release on the same ``[major, minor, patch]`` tuple, so
+    an exact pre-release pin selects that tag while ``>=1.0.0`` never selects
+    ``2.0.0-beta``. The one owner for registry, git-tag and marketplace
+    ``version:`` selection (#3466, #5982).
+    """
+    if not version.is_prerelease:
+        return True
+    named: set[tuple[int, int, int]] = set()
+    for component in range_spec.split():
+        operand = parse_semver(component.lstrip("<>=^~"))
+        if operand is not None and operand.is_prerelease:
+            named.add((operand.major, operand.minor, operand.patch))
+    return (version.major, version.minor, version.patch) in named
+
+
 # Comparison operators -- longest prefix first so ">=" is tested before ">".
 _CMP_OPS: list[tuple[str, object]] = [
     (">=", lambda v, b: v >= b),

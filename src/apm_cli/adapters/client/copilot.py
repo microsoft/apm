@@ -354,13 +354,12 @@ class CopilotClientAdapter(MCPClientAdapter):
             _emit_separator_once()
             library_logger().warning(
                 f"Security improvement: {count} environment {noun} previously stored as "
-                f"plaintext in {cls._runtime_config_label} are now resolved at runtime.\n"
+                f"plaintext in {cls._summary_config_label()} are now resolved at runtime.\n"
                 f"    Affected: {affected}\n"
-                f"    Ensure these are exported in your shell before running "
-                f"'{cls._runtime_launch_command}'"
+                f"    Ensure these are {cls._summary_set_where()}"
                 + (
-                    f"\n    {cls._runtime_upgrade_guidance}"
-                    if cls._runtime_upgrade_guidance
+                    f"\n    {cls._summary_upgrade_guidance()}"
+                    if cls._summary_upgrade_guidance()
                     else ""
                 ),
                 symbol="warning",
@@ -378,8 +377,7 @@ class CopilotClientAdapter(MCPClientAdapter):
                 f"{cls._client_label} will resolve {count} environment {noun} at runtime "
                 f"that {'is' if count == 1 else 'are'} not currently set: "
                 f"{', '.join(sorted_unset)}.\n"
-                f"    Export {'it' if count == 1 else 'them'} in your shell before "
-                f"running '{cls._runtime_launch_command}', e.g.:\n"
+                f"    {cls._summary_unset_guidance(count)}, e.g.:\n"
                 f"      export {export_hint}",
                 symbol="warning",
             )
@@ -400,6 +398,27 @@ class CopilotClientAdapter(MCPClientAdapter):
                 symbol="warning",
             )
         cls._install_run_summary_emitted = True
+
+    @classmethod
+    def _summary_config_label(cls) -> str:
+        """The config file the run summary names."""
+        return cls._runtime_config_label
+
+    @classmethod
+    def _summary_set_where(cls) -> str:
+        """Where the summary tells the user to set a variable."""
+        return f"exported in your shell before running '{cls._runtime_launch_command}'"
+
+    @classmethod
+    def _summary_upgrade_guidance(cls) -> str:
+        """Extra guidance appended to the security-upgrade notice."""
+        return cls._runtime_upgrade_guidance
+
+    @classmethod
+    def _summary_unset_guidance(cls, count: int) -> str:
+        """The action line of the unset-variable warning."""
+        pronoun = "it" if count == 1 else "them"
+        return f"Export {pronoun} in your shell before running '{cls._runtime_launch_command}'"
 
     @classmethod
     def reset_install_run_state(cls):

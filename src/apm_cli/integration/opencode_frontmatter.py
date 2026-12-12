@@ -13,8 +13,10 @@ frontmatter and does NOT block installation; the install path emits
 the warnings via the diagnostics collector so the user understands
 why OpenCode will refuse to load the agent.
 
-Phase 2 (per-target frontmatter transformer) is tracked separately
-and is intentionally out of scope here.
+Phase 2 (per-target frontmatter transformer) is tracked separately.
+The one transform here, :func:`with_plugin_agent_mode`, gives a
+normalized Claude-style plugin agent the ``mode`` OpenCode needs to run
+it as a subagent (#5845).
 """
 
 from __future__ import annotations
@@ -22,7 +24,10 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import yaml
+
 from apm_cli.utils.diagnostics import printable_ascii_text
+from apm_cli.utils.yaml_io import load_yaml_str
 
 # OpenCode theme color enum (see sst/opencode config schema).
 OPENCODE_THEME_COLORS = frozenset(
@@ -106,6 +111,38 @@ def validate_opencode_frontmatter(
             )
 
     return messages
+
+
+# OpenCode treats a custom agent without ``mode`` as ``primary``, which cannot
+# run as a subagent; ``all`` runs as either (opencode.ai/docs/agents, Modes,
+# checked 2026-12-07). Claude Code plugin agents are subagents.
+PLUGIN_AGENT_MODE = "all"
+
+_FRONTMATTER_BLOCK_RE = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)", re.DOTALL)
+
+
+def with_plugin_agent_mode(content: str) -> str:
+    """Return a plugin agent's text with ``mode: all`` when it declares no mode.
+
+    An authored ``mode`` (any value) is kept as written. Frontmatter that is
+    not a YAML mapping is left untouched; a file without frontmatter gains
+    one holding only the mode.
+    """
+    match = _FRONTMATTER_BLOCK_RE.match(content)
+    if match is None:
+        if content.startswith("---"):
+            return content
+        return f"---\nmode: {PLUGIN_AGENT_MODE}\n---\n{content}"
+    try:
+        fm = load_yaml_str(match.group(1))
+    except yaml.YAMLError:
+        return content
+    if fm is None:
+        fm = {}
+    if not isinstance(fm, dict) or "mode" in fm:
+        return content
+    end = match.end(1)
+    return f"{content[:end]}\nmode: {PLUGIN_AGENT_MODE}{content[end:]}"
 
 
 def _is_valid_opencode_color(value: object) -> bool:

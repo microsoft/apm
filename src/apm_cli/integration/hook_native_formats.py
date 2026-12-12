@@ -25,11 +25,15 @@ from apm_cli.utils.diagnostics import printable_ascii_text
 _ANTIGRAVITY_NESTED_EVENTS: frozenset[str] = frozenset({"PreToolUse", "PostToolUse"})
 
 # https://antigravity.google/docs/hooks ("Supported tools"): matcher targets.
+# Its Matcher note (checked 2026-12-10): "Hook matchers compare against the
+# active tool name verbatim (read_file, write_file, edit_file) and do not
+# rewrite retired legacy names (view_file, write_to_file, replace_file_content)."
+# The retired names are never admitted or written (#5922).
 ANTIGRAVITY_TOOL_NAMES: frozenset[str] = frozenset(
     {
-        "view_file",
-        "write_to_file",
-        "replace_file_content",
+        "read_file",
+        "write_file",
+        "edit_file",
         "multi_replace_file_content",
         "list_dir",
         "find_by_name",
@@ -53,10 +57,10 @@ ANTIGRAVITY_TOOL_NAMES: frozenset[str] = frozenset(
 # Claude tool names mapped by APM to tools whose semantics the same doc documents.
 _ANTIGRAVITY_CLAUDE_TOOLS: dict[str, tuple[str, ...]] = {
     "Bash": ("run_command",),
-    "Read": ("view_file",),
-    "Write": ("write_to_file",),
-    "Edit": ("replace_file_content", "multi_replace_file_content"),
-    "MultiEdit": ("multi_replace_file_content",),
+    "Read": ("read_file",),
+    "Write": ("write_file",),
+    "Edit": ("edit_file",),
+    "MultiEdit": ("edit_file",),
     "LS": ("list_dir",),
     "Grep": ("grep_search",),
     "WebFetch": ("read_url_content",),

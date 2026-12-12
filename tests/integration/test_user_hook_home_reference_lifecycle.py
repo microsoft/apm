@@ -56,6 +56,29 @@ _HARNESSES = (
         {"version": 1, "hooks": {"preToolUse": [{"type": "command", "bash": _RELATIVE_COMMAND}]}},
         True,
     ),
+    # #5904: Copilot's cross-platform ``command`` and its ``powershell`` field anchor too.
+    _Harness(
+        "copilot",
+        ".copilot",
+        f".copilot/hooks/scripts/{_PACKAGE}",
+        {
+            "version": 1,
+            "hooks": {"preToolUse": [{"type": "command", "command": _RELATIVE_COMMAND}]},
+        },
+        True,
+        case="copilot-command",
+    ),
+    _Harness(
+        "copilot",
+        ".copilot",
+        f".copilot/hooks/scripts/{_PACKAGE}",
+        {
+            "version": 1,
+            "hooks": {"preToolUse": [{"type": "command", "powershell": _RELATIVE_COMMAND}]},
+        },
+        True,
+        case="copilot-powershell",
+    ),
     _Harness("gemini", ".gemini", f".gemini/hooks/{_PACKAGE}", _nested("PreToolUse"), True),
     _Harness("kiro", ".kiro", f".kiro/hooks/{_PACKAGE}", _nested("PreToolUse"), True),
     _Harness(
@@ -221,3 +244,17 @@ def test_user_scope_hook_home_reference_lifecycle(
     env_b.update(HOME=str(home_b), USERPROFILE=str(home_b), APM_HOME=str(home_b / ".apm"))
     _install(scenario, harness, env_b, "second-home")
     assert _config_files(home_b, harness) == portable_files
+
+    # The installing home is gone: each deployed command runs under the second home.
+    shutil.move(str(home), str(tmp_path / f"{harness.target}-home-gone"))
+    for index, command in enumerate(_commands(home_b, harness)):
+        moved = ApmLifecycleRunner(
+            ("sh", "-c"), timeout_seconds=30, scenario_timeout_seconds=30
+        ).run(
+            (command,),
+            scenario_id=f"{harness.target}-moved-{index}",
+            cwd=scenario.cwd,
+            env=env_b,
+        )
+        assert moved.returncode == 0, (command, moved.stderr)
+        assert (scenario.cwd / _OUTPUT).read_text(encoding="utf-8") == "portable-hook\n"

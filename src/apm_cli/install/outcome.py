@@ -146,8 +146,11 @@ def require_requested_components(
     package: str,
     install_spec: str | None = None,
     retry_args: tuple[str, ...] = (),
+    aliases: Collection[str] = (),
 ) -> bool:
     """Record one canonical failure when requested components are unavailable.
+
+    *aliases* also satisfy a request but are never listed as available.
 
     *install_spec* is the ``apm install`` argument that reinstalls *package*;
     when given, the failure ends with one runnable ``apm install`` command
@@ -157,7 +160,7 @@ def require_requested_components(
     available_names = frozenset(_component_value(str(value)) for value in available)
     missing = missing_requested_components(
         requested=requested_values,
-        available=available_names,
+        available=available_names | frozenset(_component_value(str(alias)) for alias in aliases),
     )
     if not missing:
         return True

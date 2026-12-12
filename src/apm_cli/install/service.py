@@ -645,9 +645,9 @@ class InstallService:
                 reasons=reasons,
             )
         # A deny of a local bundle refuses before its LSP server is retired (RA-041).
-        from apm_cli.install.frozen_retirement import refuse_withdrawn_bundle_lsp
+        from apm_cli.install.frozen_retirement import refuse_frozen_retirements
 
-        refuse_withdrawn_bundle_lsp(request, lockfile, lockfile_path.parent)
+        refuse_frozen_retirements(request, lockfile, lockfile_path.parent)
         InstallService._refuse_frozen_dropped_targets(request, lockfile, lockfile_path)
         InstallService._verify_frozen_local_content(request, lockfile, manifest_deps)
 

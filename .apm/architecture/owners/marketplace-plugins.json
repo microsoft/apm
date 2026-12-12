@@ -92,6 +92,13 @@
       "guards": ["marketplace-integrations-version-precedence"]
     },
     {
+      "id": "prerelease-eligibility",
+      "decision": "Whether a pre-release version may be selected for a version constraint (OpenAPM v0.1 section 7.3.1)",
+      "owner": "marketplace/semver.py (prerelease_allowed): a pre-release is eligible only when the constraint names a pre-release on its major.minor.patch; git-tag (deps/git_semver_resolver.py), registry (deps/registry/semver.py pick_best) and marketplace version: (marketplace/version_resolver.py) selection all ask it (#3466, #5982); SHA-pin auto-update and marketplace publishing read is_prerelease outside a constraint",
+      "selectors": ["src/apm_cli/marketplace/semver.py"],
+      "guards": ["marketplace-integrations-prerelease-eligibility"]
+    },
+    {
       "id": "effective-marketplace-output-path",
       "decision": "Effective marketplace output path",
       "owner": "marketplace/output_profiles.py (resolve_effective_output_path)",

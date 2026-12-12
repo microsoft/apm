@@ -98,7 +98,7 @@ from apm_cli.integration.cleanup_support import (
 AUTHORIZED = "authorized"
 
 # Reasons a path-safety gate refuses a path at cleanup time (#4815).
-REJECTED_TRAVERSAL = "its path contains a '..' component"
+REJECTED_TRAVERSAL = "its path contains a '..' or other all-dot component"
 REJECTED_PREFIX = "it is not under a known integration prefix"
 REJECTED_UNSAFE_PATH = (
     "it failed the path safety check: it escapes the deploy root, is not under "
@@ -1458,8 +1458,10 @@ def remove_stale_deployed_files(
         from .copilot_cowork_paths import COWORK_URI_SCHEME
 
         if stale_path.startswith(COWORK_URI_SCHEME):
-            # Basic security: reject path-traversal components.
-            if ".." in stale_path:
+            from ..utils.path_security import has_all_dot_component
+
+            # Basic security: reject '..' and longer all-dot components.
+            if has_all_dot_component(stale_path, min_dots=2):
                 result.reject(stale_path, REJECTED_TRAVERSAL)
                 continue
             # Verify the path starts with a known integration prefix.

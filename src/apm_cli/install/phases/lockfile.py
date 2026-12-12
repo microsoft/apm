@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from apm_cli.core.scope import is_user_scope
-from apm_cli.install.package_resolution import effective_dependency_selection, is_implicit_local
+from apm_cli.install.package_resolution import effective_dependency_selection
 from apm_cli.install.phases.lockfile_cache_pins import (
     sync_cache_pin_markers,
     sync_cache_pin_markers_from_disk,
@@ -180,7 +180,6 @@ class LockfileBuilder:
             lockfile.set_content_hash_stream(
                 framed=records_framed_content_hashes(self.ctx.existing_lockfile)
             )
-            # Attach deployed_files and package_type to each LockedDependency
             self._attach_deployed_files(lockfile)
             self._attach_package_types(lockfile)
             # Attach #1873 executable trust state captured at the gate.
@@ -373,22 +372,22 @@ class LockfileBuilder:
             if lockfile_only or frozen_disposition.withhold_lockfile_writes
             else getattr(self.ctx, "package_completed_reintegrations", {})
         )
-        # A kept native plugin deployed nothing this run: its previous ledger
-        # records stand, never re-attributed to this run (#3921). Seeded first,
-        # so a dependency this run evaluated wins any record it co-owns.
+        # A kept native plugin deployed nothing this run: its records stand (#3921).
+        # Seeded first, so a dependency this run evaluated wins any record it co-owns.
         carried_keys = getattr(self.ctx, "native_carried_keys", None) or set()
         canonical_records = {
             key: record
             for key, record in (prior_ledger.records.items() if prior_ledger else ())
             if carried_keys & set(record.owners)
         }
-        authoritative_empty = False
-        ghost_count = 0
+        authoritative_empty, ghost_count = False, 0
+        user_scope = is_user_scope(getattr(self.ctx, "scope", None))  # -g keeps #3772 claims
+        local_won = frozenset(() if user_scope else getattr(self.ctx, "local_deployed_files", ()))
         for dep_key in lockfile.dependencies:
             if dep_key in carried_keys:
                 continue
             claim = package_claims[dep_key]
-            current = list(claim.current_files)
+            current = [path for path in claim.current_files if path not in local_won]
             retained_hashes = cleanup_retained.get(dep_key, {})
             completed = completed_reintegrations.get(dep_key)
             verified = dict(getattr(self.ctx, "package_verified_hashes", {}).get(dep_key, ()))
@@ -396,8 +395,8 @@ class LockfileBuilder:
                 (path for path in current if path not in retained_hashes and path not in verified),
                 self.ctx.project_root,
             ) | {p: h for p, h in verified.items() if p in current and p not in retained_hashes}
-            prior_files = list(claim.prior_files)
-            prior_hashes = claim.prior_hashes
+            prior_files = [path for path in claim.prior_files if path not in local_won]
+            prior_hashes = {p: h for p, h in claim.prior_hashes.items() if p not in local_won}
 
             def _log_ghost_drop(path: str, package_key: str = dep_key) -> None:
                 nonlocal ghost_count
@@ -453,8 +452,9 @@ class LockfileBuilder:
 
     def _attach_package_types(self, lockfile: LockFile) -> None:
         for dep_key, pkg_type in self.ctx.package_types.items():
-            if dep_key in lockfile.dependencies:
-                lockfile.dependencies[dep_key].package_type = pkg_type
+            if dep := lockfile.dependencies.get(dep_key):
+                dep.package_type = pkg_type
+                dep.skill_paths = dict(self.ctx.package_skill_paths.get(dep_key, {}))  # #5990
         for dep_key, targets in self.ctx.package_targets.items():
             if dep_key in lockfile.dependencies:
                 lockfile.dependencies[dep_key].package_targets = list(targets)
@@ -543,17 +543,18 @@ class LockfileBuilder:
         ``--skill`` is additive (issue #1786): a targeted ``apm install bundle
         --skill foo`` must record the UNION of the previously pinned skills and
         ``foo`` -- not replace the persisted subset with the raw CLI value. The
-        per-entry manifest subset already flows into ``locked_dep.skill_subset``;
-        here we fold in the current CLI values so the lockfile matches what was
-        deployed.
+        per-entry manifest subset already flows in; the CLI values of the named
+        packages (#5961) fold in here so the lockfile matches what was deployed.
 
         ``--skill '*'`` (empty ``ctx.skill_subset``) is a no-op here -- the
         manifest reset already flowed the full-bundle (empty) subset through.
         """
         if not self.ctx.skill_subset:
             return  # bare install or --skill '*'; manifest value already flows through
+        from apm_cli.install.package_resolution import cli_skill_edge, receives_cli_skill_overlay
+
         for dep_key, locked_dep in lockfile.dependencies.items():  # noqa: B007
-            if locked_dep.package_type == "skill_bundle" and not is_implicit_local(
+            if locked_dep.package_type == "skill_bundle" and receives_cli_skill_overlay(
                 locked_dep, self.ctx
             ):
                 # Record what was deployed: the same owner the deploy used (#3760).
@@ -562,14 +563,13 @@ class LockfileBuilder:
                     pairing = locked_dep.selection()
                 except ValueError:
                     pairing = None
-                # merged is never None here: the guard above returns for
-                # --skill '*' (empty ctx.skill_subset), so a real named
-                # subset always survives the union.
+                # merged is never None: the guard above returns for --skill '*'
+                # (empty ctx.skill_subset), so a named subset survives the union.
                 locked_dep.skill_subset = list(merged) if merged else []
                 if pairing is not None and not pairing.is_product:
-                    # The CLI overlay is one more edge over the entry's targets
-                    # (req-rs-018), as effective_dependency_selection deploys it.
-                    pairing = pairing.with_edge(self.ctx.skill_subset, locked_dep.target_subset)
+                    # The CLI overlay is one more edge (req-rs-018), by folder, as deployed.
+                    edge = cli_skill_edge(locked_dep, self.ctx)
+                    pairing = pairing.with_edge(edge, locked_dep.target_subset)
                     locked_dep.subset_pairings = pairing.to_lock_records()
                 else:
                     locked_dep.subset_pairings = None  # the widened flat product is exact

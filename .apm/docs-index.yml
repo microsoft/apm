@@ -162,6 +162,14 @@ pages:
     cli: []
     flags: []
     schemas: []
+- path: docs/src/content/docs/not-visible.md
+  title: Agent config APM cannot see
+  persona: cross
+  promise: govern
+  documents_symbols:
+    cli: [apm audit, apm list]
+    flags: [--ci]
+    schemas: []
 - path: docs/src/content/docs/about/adopters.md
   title: Organizations using APM
   persona: cross
@@ -647,9 +655,9 @@ pages:
   persona: cross
   promise: cross
   documents_symbols:
-    cli: [apm deps, apm deps list, apm deps tree, apm install, apm list, apm run]
-    flags: []
-    schemas: [.prompt.md, apm.yml]
+    cli: [apm audit, apm install, apm list, apm run]
+    flags: [--format, --global, --target, --verbose]
+    schemas: [apm.yml]
 - path: docs/src/content/docs/reference/cli/lock.md
   title: apm lock
   persona: cross

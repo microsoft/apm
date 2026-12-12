@@ -236,7 +236,7 @@ def test_project_install_references_variables_and_keeps_authored_values(
     assert world.written() == before
 
 
-def test_user_scope_install_forwards_by_name_and_keeps_resolving_rows(
+def test_user_scope_install_references_and_forwards_by_name(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     world = _World(tmp_path, apm_binary_path)
@@ -253,10 +253,12 @@ def test_user_scope_install_forwards_by_name_and_keeps_resolving_rows(
     codex = _codex_servers(codex_path)
     assert codex["root-stdio"]["env_vars"] == ["HOME_VAR"]  # C2
     assert "HOME_VAR" not in codex["root-stdio"].get("env", {})
-    # Claude user scope resolves at install, as before, for every origin.
-    claude = json.loads((world.home / ".claude.json").read_text("utf-8"))["mcpServers"]
-    assert claude["dep-ref"]["env"] == {"HOME_VAR": HOST_VALUE}
-    assert claude["root-stdio"]["env"]["HOME_VAR"] == HOST_VALUE
+    # Claude user scope references like project scope (#5883), for every origin.
+    claude_path = world.home / ".claude.json"
+    _assert_no_host_value(claude_path)
+    claude = json.loads(claude_path.read_text("utf-8"))["mcpServers"]
+    assert claude["dep-ref"]["env"] == {"HOME_VAR": "${HOME_VAR}"}
+    assert claude["root-stdio"]["env"]["HOME_VAR"] == "${HOME_VAR}"
     for servers in (gemini, claude):
         _assert_dependency_values_render_alike(servers)
     assert output.count("Skipping MCP server 'dep-exec':") == 1

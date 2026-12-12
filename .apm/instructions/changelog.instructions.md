@@ -11,17 +11,19 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) an
 
 Each user-visible change appears exactly once in a version: one line, in one section. Never restate it in a second section.
 
-- Breaking changes and changes users must act on (including deprecations that need action) go ONLY under `### Breaking changes and upgrade notes`, with the migration in the same line. Prefix true breakings with `**BREAKING:**`. Do not repeat them under `Added`, `Changed` or `Deprecated`.
-- Everything else goes under exactly one type section: `Added`, `Changed`, `Deprecated` (no action needed yet), `Removed`, `Fixed`, `Security`.
+- A true breaking change goes ONLY under `### Breaking changes`, starting with `**BREAKING:**` and carrying the migration. Only a minor or major release has this section; a patch never does.
+- A change users must act on that breaks nothing (a deprecation that needs action, a new required setting) goes ONLY under `### Upgrade notes`, with the action in the same line.
+- A fix that restores documented or promised behaviour goes under `Fixed`, even when input that used to pass now fails. Put what users should do in the same line; it is not a breaking change.
+- Do not repeat any of these under `Added`, `Changed` or `Deprecated`. Everything else goes under exactly one type section: `Added`, `Changed`, `Deprecated` (no action needed yet), `Removed`, `Fixed`, `Security`.
 - PRs never write `### Highlights`. `cut-release` adds 2-4 short Highlights pointers when it cuts the release.
 
 ## Structure
 
-- New entries are fragments, not `CHANGELOG.md` edits: each PR adds one file per section, `changelog.d/<pr>.<section>.md`, holding exactly one entry line (format in `changelog.d/README.md`). `<section>` is the lowercase, hyphenated section name, such as `fixed` or `breaking-changes-and-upgrade-notes`. Concurrent PRs then never edit the same lines.
+- New entries are fragments, not `CHANGELOG.md` edits: each PR adds one file per section, `changelog.d/<pr>.<section>.md`, holding exactly one entry line (format in `changelog.d/README.md`). `<section>` is the lowercase, hyphenated section name, such as `fixed`, `upgrade-notes` or `breaking-changes`. Concurrent PRs then never edit the same lines.
 - Do not add lines under `## [Unreleased]`. Bullets already there stay until the next release, and editing one is fine.
-- `python .apm/skills/cut-release/scripts/changelog_fragments.py` checks this: `check` validates fragments, `render` previews the release block, and `check-unreleased --base-ref origin/main` rejects a net-new `[Unreleased]` bullet.
+- `python .apm/skills/cut-release/scripts/changelog_fragments.py` checks this: `check` validates fragments, `render` previews the release block, and `check-unreleased --base-ref origin/main` rejects a net-new `[Unreleased]` bullet. It also rejects a `Breaking changes` line without `**BREAKING:**`, a `**BREAKING:**` line in any other section, and a patch release with `Breaking changes`.
 - Released versions use `## [X.Y.Z] - YYYY-MM-DD`.
-- Section order: `Highlights` (release only), `Breaking changes and upgrade notes`, `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, `Security`. Omit empty sections.
+- Section order: `Highlights` (release only), `Breaking changes`, `Upgrade notes`, `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, `Security`. Omit empty sections.
 
 ## Entry format
 
@@ -46,7 +48,9 @@ Good:
 
 - `apm uninstall` keeps a surviving package's `skills:` selection instead of redeploying all its skills. (#3784)
 - `mcp.transport.allow` checks the transport install actually writes; disallowed or unresolvable registry servers are now blocked, so set `transport:` or update the policy. (#3788)
-  -- one line, only under upgrade notes, migration included.
+  -- one line, only under `Upgrade notes`, action included.
+- Installs requiring one package through incompatible ranges, such as `^1.0.0` beside `^2.0.0`, now fail; align the ranges. (#5969)
+  -- a fix to promised behaviour: `Fixed`, not `Breaking changes`, even though such installs used to pass.
 
 Bad:
 

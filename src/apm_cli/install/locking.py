@@ -79,9 +79,14 @@ class LifecycleLockHandle:
     """One acquisition of the deployment-root and metadata locks, released together."""
 
     def __init__(self, deployment: FileLock, metadata: FileLock) -> None:
+        from apm_cli.integration.skill_discovery import begin_discovery_run
+
         self._deployment = deployment
         self._metadata = metadata
         self.lock_file = metadata.lock_file
+        # One locked operation walks each package for skills once (#5990).
+        begin_discovery_run()
+        self._discovery_run = True
 
     @property
     def is_locked(self) -> bool:
@@ -97,6 +102,11 @@ class LifecycleLockHandle:
             self._metadata.release()
         finally:
             self._deployment.release()
+            if self._discovery_run:
+                from apm_cli.integration.skill_discovery import end_discovery_run
+
+                self._discovery_run = False
+                end_discovery_run()
 
 
 def _acquire_or_wait(

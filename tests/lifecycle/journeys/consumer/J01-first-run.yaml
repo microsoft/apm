@@ -86,6 +86,13 @@ steps:
       pins: true
     key_lines: ["[*] Installed"]
     forbidden_lines: ["[!]"]
+  - n: 8
+    run: [apm list -t claude]
+    exit: 0
+    files: []
+    note: list after the first installs is read-only and names the harness folders it filtered to
+    key_lines: ["Harness: claude. Everything under ~/.claude, plus the folders APM deploys to"]
+    forbidden_lines: ["[x]"]
 known_cells:
 harness_variants:
   targets: [pi]

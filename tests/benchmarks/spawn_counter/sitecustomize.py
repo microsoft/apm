@@ -14,8 +14,9 @@ bytecode) are not counted. Those wrappers cost CPU, so timings taken with
 them are not comparable.
 
 ``APM_PERF_COUNT_CALLS=1`` also counts top-level ``shutil.copytree`` calls and
-``normalize_plugin_directory``, ``discover_primitives`` (every primitive discovery)
-``planned_skill_files``, ``package_payload_paths`` and ``package_digests`` calls, the install hint's instruction walks
+``normalize_plugin_directory``, ``discover_primitives`` (every primitive discovery),
+``planned_skill_files``, ``package_payload_paths``, ``package_digests`` and ``discover_skills``
+(every skill-folder walk, #5990) calls, the install hint's instruction walks
 (``_parsed_instructions``) and listed directories (``_hint_listing``) and ``Path.home()`` lookups (the ``calls``
 table, #5838). They are
 engine invariants, not budget rows.
@@ -160,6 +161,7 @@ if _LOG:
             "apm_cli.integration.skill_preflight": ("planned_skill_files",),
             "apm_cli.utils.content_hash": ("package_payload_paths",),
             "apm_cli.install.source_helpers": ("package_digests",),
+            "apm_cli.integration.skill_discovery": ("discover_skills",),
         }
 
         class _CallCounter(importlib.abc.MetaPathFinder):

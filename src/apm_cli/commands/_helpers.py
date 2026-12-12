@@ -366,10 +366,15 @@ def resolve_requested_packages(
     if not packages:
         return None
 
+    # An exact unique key always selects its own dependency, whatever aliases
+    # another dependency registered first (#5879).
     token_to_canonical: dict[str, str] = {}
     for dep in all_deps:
         canonical_key = dep.get_unique_key() or dep.repo_url or dep.get_display_name()
-        tokens = {canonical_key, dep.get_display_name(), dep.repo_url}
+        token_to_canonical.setdefault(canonical_key, canonical_key)
+    for dep in all_deps:
+        canonical_key = dep.get_unique_key() or dep.repo_url or dep.get_display_name()
+        tokens = {dep.get_display_name(), dep.repo_url}
         if getattr(dep, "alias", None):
             tokens.add(dep.alias)
         parts = dep.repo_url.split("/")

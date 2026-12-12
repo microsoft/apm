@@ -100,7 +100,7 @@ class GitAuthEnvBuilder:
     @staticmethod
     def _apply_credential_suppression_fence(env: dict[str, str]) -> None:
         """Remove inherited Git auth overrides and install an empty helper."""
-        from ..utils.git_env import set_non_answering_prompts
+        from ..utils.git_env import fence_git_credential_helpers, set_non_answering_prompts
 
         env.pop("GIT_CONFIG_PARAMETERS", None)
         env.pop("GIT_HTTP_EXTRAHEADER", None)
@@ -109,9 +109,7 @@ class GitAuthEnvBuilder:
             if key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")):
                 env.pop(key, None)
         set_non_answering_prompts(env)
-        env["GIT_CONFIG_COUNT"] = "1"
-        env["GIT_CONFIG_KEY_0"] = "credential.helper"
-        env["GIT_CONFIG_VALUE_0"] = ""
+        fence_git_credential_helpers(env)
 
     @staticmethod
     def noninteractive_env(

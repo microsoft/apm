@@ -27,7 +27,10 @@ from apm_cli.install.primitive_classification import (
 from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator, IntegrationResult
 from apm_cli.integration.claude_frontmatter import check_claude_tools, claude_tools_messages
-from apm_cli.integration.opencode_frontmatter import validate_opencode_frontmatter
+from apm_cli.integration.opencode_frontmatter import (
+    validate_opencode_frontmatter,
+    with_plugin_agent_mode,
+)
 from apm_cli.integration.write_seam import write_text_lf
 from apm_cli.primitives.models import resolve_user_invocable
 from apm_cli.utils.diagnostics import printable_ascii_text
@@ -38,7 +41,8 @@ from apm_cli.utils.yaml_io import load_yaml_str, yaml_to_str
 if TYPE_CHECKING:
     from apm_cli.integration.cleanup import DeploymentEvidence
     from apm_cli.integration.skill_adoption import ResolveLinks
-    from apm_cli.integration.targets import TargetProfile
+    from apm_cli.integration.targets import PrimitiveMapping, TargetProfile
+    from apm_cli.models.apm_package import PackageInfo
     from apm_cli.utils.diagnostics import DiagnosticCollector
 
 # Kiro agent ``tools`` vocabulary (IDE 1.0 / CLI V3).
@@ -128,6 +132,16 @@ def _derived_codex_description(name: object, body: str) -> object:
     first = next((line.strip() for line in body.splitlines() if line.strip()), "")
     heading = first.lstrip("#").strip() if first.startswith("#") else ""
     return heading or name
+
+
+def _needs_plugin_agent_mode(mapping: PrimitiveMapping, package_info: PackageInfo) -> bool:
+    """Whether an OpenCode agent comes from a normalized Claude-style plugin (#5845)."""
+    from apm_cli.models.validation import PackageType
+
+    return (
+        mapping.format_id == "opencode_agent"
+        and getattr(package_info, "package_type", None) is PackageType.MARKETPLACE_PLUGIN
+    )
 
 
 class AgentIntegrator(BaseIntegrator):
@@ -346,7 +360,11 @@ class AgentIntegrator(BaseIntegrator):
                         resolve_links=self.resolve_links,
                     )
                 else:
-                    rendered, links_resolved = self._render_copy_agent(source_file, target_path)
+                    rendered, links_resolved = self._render_copy_agent(
+                        source_file,
+                        target_path,
+                        plugin_mode=_needs_plugin_agent_mode(mapping, package_info),
+                    )
 
             outcome = self._deploy_rendered_agent(
                 target_path,
@@ -429,8 +447,13 @@ class AgentIntegrator(BaseIntegrator):
             KNOWN_TARGETS["copilot"],
         )
 
-    def _render_copy_agent(self, source: Path, target: Path) -> tuple[str, int]:
+    def _render_copy_agent(
+        self, source: Path, target: Path, *, plugin_mode: bool = False
+    ) -> tuple[str, int]:
         """Render a verbatim-copy agent: the source text with context links resolved.
+
+        With *plugin_mode* (an OpenCode agent from a Claude-style plugin), an
+        agent that declares no ``mode`` gets ``mode: all`` (#5845).
 
         Returns:
             tuple[str, int]: Rendered text and number of links resolved.
@@ -438,6 +461,8 @@ class AgentIntegrator(BaseIntegrator):
         if source.is_symlink():
             raise ValueError(f"Refusing to read symlink source: {source}")
         content = source.read_text(encoding="utf-8")
+        if plugin_mode:
+            content = with_plugin_agent_mode(content)
         return self.resolve_links(content, source, target)
 
     def copy_agent(self, source: Path, target: Path) -> int:

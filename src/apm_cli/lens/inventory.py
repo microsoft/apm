@@ -18,7 +18,9 @@ Nothing here reads file content or judges state: states come from
 
 from __future__ import annotations
 
+import hashlib
 import os
+import stat
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -265,8 +267,13 @@ class _EntryReader:
         except Exception:  # an unparseable config is unverifiable, never a crash
             return None
 
-    def content(self, path: str, entry: str | None, name: str, fingerprint: str | None):
-        """``(content, reason)`` of the entry at *path* / *entry* versus *fingerprint*."""
+    def content(
+        self, path: str, entry: str | None, name: str, fingerprint: str | None, client: Any = None
+    ):
+        """``(content, reason)`` of the entry at *path* / *entry* versus *fingerprint*.
+
+        *client* is the adapter that wrote the entry; it owns the fingerprint.
+        """
         if not fingerprint:
             return "unverifiable", "no entry fingerprint was recorded"
         document = self._document(path)
@@ -279,9 +286,9 @@ class _EntryReader:
         value = node.get(name) if isinstance(node, dict) else None
         if not isinstance(value, dict):
             return "unverifiable", "config entry could not be read for comparison"
-        from ..install.mcp.ownership import mcp_native_hash
-
-        if mcp_native_hash(value) == fingerprint:
+        if client is None:
+            return "unverifiable", "config entry could not be read for comparison"
+        if client.proves_managed_fingerprint(value, fingerprint):
             return "matches", None
         return "modified", "differs from the entry APM wrote"
 
@@ -304,13 +311,21 @@ def _written_config(runtime: str, scope: str, project_root: str | None) -> str |
     only a user file, so a project install lands there. Building the adapter
     reads no file and writes nothing.
     """
+    client = _adapter(runtime, scope, project_root)
+    try:
+        return None if client is None else str(client.get_config_path())
+    except Exception:
+        return None
+
+
+def _adapter(runtime: str, scope: str, project_root: str | None) -> Any:
+    """*runtime*'s MCP adapter at *scope*, or ``None``; building it reads and writes nothing."""
     try:
         from ..factory import ClientFactory
 
-        client = ClientFactory.create_client(
+        return ClientFactory.create_client(
             runtime, project_root=project_root, user_scope=scope == "user"
         )
-        return str(client.get_config_path())
     except Exception:
         return None
 
@@ -349,7 +364,13 @@ def _mcp_location(
             None,
         )
     item, location = match
-    content, reason = reader.content(location.path, location.entry, claim.name, claim.fingerprint)
+    content, reason = reader.content(
+        location.path,
+        location.entry,
+        claim.name,
+        claim.fingerprint,
+        client=_adapter(claim.runtime, scope, project_root),
+    )
     evidence = Evidence(
         declared="yes",
         present="yes",
@@ -658,6 +679,182 @@ def _sort_key(item: Item) -> tuple:
     )
 
 
+# Content comparison of same-name copies (``apm list`` "files" labels).
+# Size first: the relative file set and sizes come from lstat only; raw bytes
+# are read and compared only when those match. Links
+# below a copy, non-regular files and copies over a cap are "not compared".
+COMPARE_MAX_ENTRIES = 2000
+COMPARE_MAX_FILE_BYTES = 1024 * 1024
+COMPARE_MAX_COPY_BYTES = 8 * 1024 * 1024
+COMPARE_MAX_COMMAND_BYTES = 64 * 1024 * 1024
+_COMPARE_DEPTH = 16
+
+
+@dataclass
+class _CompareBudget:
+    bytes_left: int = COMPARE_MAX_COMMAND_BYTES
+    opens: int = 0
+    hashed_bytes: int = 0
+
+
+def _followable(path: str) -> bool:
+    """The lens root rule: a copy behind a link the user does not own is never compared."""
+    from .readers import walk as reader_walk
+
+    st = reader_walk.probe(path)
+    return st is not None and (
+        not stat.S_ISLNK(st.st_mode) or reader_walk.root_stat(path) is not None
+    )
+
+
+def _copy_shape(path: str) -> tuple[tuple[str, int], ...] | None:
+    """``(rel, size)`` per regular file of one copy, from lstat only; None when not comparable."""
+    from .readers import walk as reader_walk
+
+    st = reader_walk.root_stat(path)
+    if st is None:
+        return None
+    if stat.S_ISREG(st.st_mode):
+        return (("", st.st_size),) if st.st_size <= COMPARE_MAX_FILE_BYTES else None
+    if not stat.S_ISDIR(st.st_mode):
+        return None
+    listing = reader_walk.walk(
+        path, _COMPARE_DEPTH, follow_user_link=True, max_entries=COMPARE_MAX_ENTRIES
+    )
+    if listing.status != "read":
+        return None
+    shape: list[tuple[str, int]] = []
+    total = 0
+    for entry in listing.entries:
+        if entry.is_dir:
+            continue
+        if not entry.is_file:
+            return None
+        try:
+            size = os.lstat(os.path.join(path, *entry.rel.split("/"))).st_size
+        except OSError:
+            return None
+        total += size
+        if size > COMPARE_MAX_FILE_BYTES or total > COMPARE_MAX_COPY_BYTES:
+            return None
+        shape.append((entry.rel, size))
+    return tuple(sorted(shape))
+
+
+class _CopyHashes:
+    """Per-file raw-byte hashes of one copy, read lazily and at most once.
+
+    "Same files" means raw-byte equality: no line-ending normalization.
+    """
+
+    def __init__(self, path: str, shape: tuple[tuple[str, int], ...], budget: _CompareBudget):
+        self.path, self.shape, self.budget = path, shape, budget
+        self.hashes: list[str] = []
+        self.failed = False
+
+    def hash_at(self, index: int) -> str | None:
+        from .readers import walk as reader_walk
+
+        while len(self.hashes) <= index and not self.failed:
+            rel, size = self.shape[len(self.hashes)]
+            if size > self.budget.bytes_left:
+                self.failed = True
+                break
+            member = os.path.join(self.path, *rel.split("/")) if rel else self.path
+            self.budget.opens += 1
+            result = reader_walk.read_file(member, COMPARE_MAX_FILE_BYTES, follow_user_link=not rel)
+            # A member swapped or resized after the shape pass is not compared.
+            if result.status != "read" or result.data is None or len(result.data) != size:
+                self.failed = True
+                break
+            self.budget.bytes_left -= len(result.data)
+            self.budget.hashed_bytes += len(result.data)
+            self.hashes.append(hashlib.sha256(result.data).hexdigest())
+        return None if self.failed else self.hashes[index]
+
+
+def _same_bytes(left: _CopyHashes, right: _CopyHashes) -> bool | None:
+    """True or False on equal shapes, stopping at the first differing file; None if unread."""
+    for index in range(len(left.shape)):
+        mine = left.hash_at(index)
+        theirs = right.hash_at(index) if mine is not None else None
+        if mine is None or theirs is None:
+            return None
+        if mine != theirs:
+            return False
+    return True
+
+
+def compare_copies(items: Iterable[Item], budget: _CompareBudget | None = None) -> list[Item]:
+    """Give every copy of a name held more than once a ``content_class``.
+
+    Copies with the same class have the same files; None means not compared.
+    The class is a per-run label only (never a digest; nothing is written).
+    """
+    items = list(items)
+    budget = budget or _CompareBudget()
+    groups: dict[tuple[str, str], list[tuple[int, int]]] = {}
+    for i, item in enumerate(items):
+        for j, loc in enumerate(item.locations):
+            if loc.entry is None:
+                groups.setdefault((item.kind, item.name), []).append((i, j))
+    classes: dict[tuple[int, int], int | None] = {}
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        _classify(items, members, classes, budget)
+    if not classes:
+        return items
+    out: list[Item] = []
+    for i, item in enumerate(items):
+        if not any((i, j) in classes for j in range(len(item.locations))):
+            out.append(item)
+            continue
+        locations = tuple(
+            replace(loc, content_class=classes[(i, j)]) if (i, j) in classes else loc
+            for j, loc in enumerate(item.locations)
+        )
+        out.append(replace(item, locations=locations))
+    return out
+
+
+def _classify(
+    items: list[Item],
+    members: list[tuple[int, int]],
+    classes: dict[tuple[int, int], int | None],
+    budget: _CompareBudget,
+) -> None:
+    by_real: dict[str, int | None] = {}
+    reps: list[tuple[tuple[tuple[str, int], ...], _CopyHashes, int]] = []
+    for key in members:
+        path = items[key[0]].locations[key[1]].path
+        if not _followable(path):
+            classes[key] = None
+            continue
+        real = os.path.realpath(path)
+        if real in by_real:
+            classes[key] = by_real[real]
+            continue
+        shape = _copy_shape(path)
+        label: int | None = None
+        if shape is not None:
+            hashes = _CopyHashes(path, shape, budget)
+            for rep_shape, rep_hashes, rep_class in reps:
+                if rep_shape != shape:
+                    continue
+                same = _same_bytes(hashes, rep_hashes)
+                if same is None:
+                    label = -1
+                    break
+                if same:
+                    label = rep_class
+                    break
+            if label is None:
+                label = len(reps)
+                reps.append((shape, hashes, label))
+        classes[key] = by_real[real] = None if label in (None, -1) else label
+
+
 def build(ctx: Mapping[str, Any], *, readers: _Readers | None = None) -> Inventory:
     """Observe the requested scopes and return the joined, selected inventory.
 
@@ -678,6 +875,7 @@ def build(ctx: Mapping[str, Any], *, readers: _Readers | None = None) -> Invento
     single = chosen[0] if chosen and len(chosen) == 1 else None
     if single is not None:
         items = apply_order(items, single, readers, scan_ctx)
+    items = compare_copies(items)
     cwd = ctx.get("cwd")
     has_manifest = _has_manifest(cwd)
     context: dict[str, Any] = {

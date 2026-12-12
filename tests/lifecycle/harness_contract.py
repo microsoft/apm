@@ -175,8 +175,10 @@ def project_only(inner: Predicate) -> Predicate:
 
 @predicate(*_PRIMITIVE_FIELDS)
 def any_command_primitive(profile: Any, scope: str) -> Result:
+    from apm_cli.integration.primitive_carriers import PRIMITIVE_CARRIERS
+
     prims = _scope_primitives(profile, scope)
-    if prims & {"commands", "prompts"}:
+    if prims & set(PRIMITIVE_CARRIERS["prompts"]):
         return _OK
     return _na("primitives lacks commands and prompts")
 

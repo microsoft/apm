@@ -49,7 +49,7 @@ an unset one (`${DEMO_MISSING}`) and a static value (`debug`):
 | Harness, scope | Set reference | Defaulted reference | Static value | Value written to the file? |
 |---|---|---|---|---|
 | Claude Code, project | `${DEMO_TOKEN}` in every field | Kept | Kept | No |
-| Claude Code, user | `env`, `headers`: resolved at install time (unchanged); `command`, `args`, `url` copied | Kept | Kept | Yes (file is `0o600`, outside the repo) |
+| Claude Code, user | `${DEMO_TOKEN}` in every field | Kept | Kept | No |
 | Copilot, project | `${DEMO_TOKEN}` in every field (the same `.mcp.json` entry as Claude Code) | Kept | Kept | No |
 | Copilot CLI, user | `${DEMO_TOKEN}` | `env`: replaced by `${KEY}`; other fields kept | `env`: replaced by `${KEY}` | No |
 | Cursor, project and user | `${env:DEMO_TOKEN}` in `env`, `args`, `headers`; `command` and `url` copied | Kept | Kept | No |
@@ -68,10 +68,8 @@ These existed before #3252 and are recorded here rather than changed by it:
 
 - **Antigravity, Hermes Agent and Windsurf** write the resolved value into
   their configuration.
-- **Claude Code user scope** resolves at install time although Claude Code
-  expands references in `~/.claude.json` too.
-- **Targets that resolve at install time** (Claude Code user scope,
-  Antigravity, Hermes Agent, Windsurf) resolve `env` and `headers`
+- **Targets that resolve at install time** (Antigravity, Hermes Agent,
+  Windsurf) resolve `env` and `headers`
   but copy references in `command`, `args` and `url` unchanged, including
   spellings such as `${env:VAR}` that the harness may not read.
 - **Cursor and OpenCode** copy references in `url` (and Cursor in `command`)
@@ -83,6 +81,20 @@ These existed before #3252 and are recorded here rather than changed by it:
   has no defaults.
 - **Every harness**: an MCP `url` must start with a literal `http://` or
   `https://`, so the scheme itself cannot be a reference.
+
+## Upgrading Claude Code user scope
+
+Claude Code user scope (`apm install -g`, `~/.claude.json`) now writes
+`${VAR}` references like project scope. Earlier releases wrote the resolved
+values there.
+
+1. After upgrading, run `apm install -g` once. It rewrites the MCP entries APM
+   manages in `~/.claude.json` to `${VAR}` references, and their recorded state
+   with them. Keys you added by hand are kept.
+2. Set each variable in the environment Claude Code starts in. An app
+   launcher does not see variables exported in a shell profile.
+3. If `~/.claude.json` was synced, backed up or committed, rotate the affected
+   tokens: the rewrite does not remove old copies.
 
 ## Values a dependency declares
 

@@ -84,6 +84,9 @@ class _Catalogs:
                 catalog = catalogs.bodies[name]
                 if mode == "malformed-entry":
                     catalog = {**catalog, "plugins": [None, *catalog["plugins"]]}
+                if mode == "missing-repo":
+                    broken = {"name": "broken", "source": {"source": "github"}}
+                    catalog = {**catalog, "plugins": [*catalog["plugins"], broken]}
                 body = json.dumps(catalog).encode()
                 etag = '"' + hashlib.sha256(body).hexdigest()[:16] + '"'
                 if self.headers.get("If-None-Match") == etag:
@@ -271,7 +274,7 @@ def test_deprecated_deps_update_follows_a_repinned_catalog(world: _World) -> Non
     assert world.deployed("foo") == _skill("foo", "v2")
 
 
-@pytest.mark.parametrize("mode", ["unavailable", "invalid", "malformed-entry"])
+@pytest.mark.parametrize("mode", ["unavailable", "invalid", "malformed-entry", "missing-repo"])
 def test_refresh_fails_closed_and_preserves_state(world: _World, mode: str) -> None:
     """An unverifiable catalog fails --refresh and update without touching any bytes."""
     _register(world, "acme")
@@ -421,3 +424,131 @@ def test_marketplace_update_reports_partial_failure(world: _World) -> None:
     browse = world.run("marketplace", "browse", "beta", scenario="browse-fallback")
     assert browse.returncode == 0, _evidence(browse)
     assert "foo@beta" in browse.stdout
+
+
+# Shape of Anthropic's official catalog entry that blocked every refresh (#5886).
+_COMMAND_ENTRY = {
+    "name": "xcode",
+    "source": {
+        "source": "command",
+        "command": "xcrun agent plugin path --plugin-format claude",
+        "mode": "link",
+    },
+}
+
+
+# A hostile entry name: an ANSI escape and a non-ASCII character.
+_HOSTILE_ENTRY = {
+    "name": "evil\x1b[31m\u00e9",
+    "source": {"source": "command", "command": "true"},
+}
+
+
+def _skipped(name: str, marketplace: str) -> str:
+    return (
+        f"[!] Skipped plugin '{name}' in marketplace '{marketplace}': "
+        "unsupported source type 'command'"
+    )
+
+
+def _skipped_lines(result: CommandResult) -> list[str]:
+    lines = (result.stdout + result.stderr).splitlines()
+    assert all(" " <= char <= "~" for line in lines for char in line), _evidence(result)
+    return [line.strip() for line in lines if "Skipped plugin" in line]
+
+
+def _catalog_cache(world: _World, name: str) -> dict[str, object]:
+    cache_root = world.isolated.config_root / "cache" / "marketplace"
+    for path in cache_root.glob("*.json"):
+        if not path.name.endswith(".meta.json"):
+            data = json.loads(path.read_text("utf-8"))
+            if data.get("name") == name:
+                return data
+    raise AssertionError(f"no cached catalog for {name!r}")
+
+
+def test_marketplace_update_reports_unsupported_source_entry_once(world: _World) -> None:
+    """A well-formed entry apm cannot install no longer blocks a refresh (#5886)."""
+    _register(world, "acme")
+    catalog = [_entry("foo", "v1"), _entry("bar", "v1"), _COMMAND_ENTRY, _HOSTILE_ENTRY]
+    world.catalogs.publish("acme", catalog)
+
+    for args in (("marketplace", "update", "acme"), ("marketplace", "update")):
+        result = world.run(*args, scenario=" ".join(args))
+        assert result.returncode == 0, _evidence(result)
+        assert _skipped_lines(result) == [
+            _skipped("xcode", "acme"),
+            _skipped("evil?[31m?", "acme"),
+        ], _evidence(result)
+        assert _NOT_CURRENT not in _output(result)
+        assert _catalog_cache(world, "acme")["plugins"] == catalog
+    assert "Marketplace cache refreshed" in _output(result)
+
+    # An ordinary install reads the warm cache and reports nothing.
+    installed = world.run("install", "foo@acme", *_INSTALL, scenario="install-after-update")
+    assert installed.returncode == 0, _evidence(installed)
+    assert _skipped_lines(installed) == []
+    assert world.deployed("foo") == _skill("foo", "v1")
+
+
+def test_marketplace_update_still_rejects_malformed_entry(world: _World) -> None:
+    """A malformed entry still fails the refresh and keeps the last valid cache (#5886)."""
+    _register(world, "acme")
+    cached = _catalog_cache(world, "acme")
+    world.catalogs.publish(
+        "acme", [_entry("foo", "v1"), {"name": "broken", "source": {"source": "github"}}]
+    )
+    before = world.state()
+
+    result = world.run("marketplace", "update", "acme", scenario="malformed-update")
+    assert result.returncode == 1, _evidence(result)
+    output = _output(result)
+    assert _NOT_CURRENT in output
+    assert "plugins[1].source: github requires an owner/repository field" in output
+    assert "Skipped plugin" not in output
+    assert world.state() == before
+    assert _catalog_cache(world, "acme") == cached
+
+
+def test_update_intent_reports_unsupported_source_entry_once(world: _World) -> None:
+    """Every update-intent command refreshes past the entry and reports it once (#5886)."""
+    _register(world, "acme")
+    _declare_from_catalog(world, "foo", "bar")
+    seeded = world.run("install", *_INSTALL, scenario="seed")
+    assert seeded.returncode == 0, _evidence(seeded)
+    world.catalogs.publish("acme", [_entry("foo", "v2"), _entry("bar", "v2"), _COMMAND_ENTRY])
+
+    for args in (
+        ("install", "--refresh", *_INSTALL),
+        ("install", "--refresh", "foo@acme", "bar@acme", *_INSTALL),
+        ("update", "--yes", "--target", "codex"),
+        ("deps", "update", "--target", "codex"),
+        ("lock", "--update"),
+    ):
+        result = world.run(*args, scenario=" ".join(args))
+        assert result.returncode == 0, _evidence(result)
+        assert _skipped_lines(result) == [_skipped("xcode", "acme")], _evidence(result)
+    assert world.deployed("foo") == _skill("foo", "v2")
+    assert world.deployed("bar") == _skill("bar", "v2")
+
+    ordinary = world.run("install", *_INSTALL, scenario="ordinary-cached")
+    assert ordinary.returncode == 0, _evidence(ordinary)
+    assert "xcode" not in ordinary.stdout + ordinary.stderr
+
+
+def test_refresh_reports_each_catalog_skipped_entry_once(world: _World) -> None:
+    """One refresh across two catalogs names each skipped entry once; cached reads stay quiet."""
+    _register(world, "acme", "beta")
+    for name in ("acme", "beta"):
+        world.catalogs.publish(name, [_entry("foo", "v1"), _entry("bar", "v1"), _COMMAND_ENTRY])
+
+    both = world.run(
+        "install", "--refresh", "foo@acme", "bar@beta", *_INSTALL, scenario="refresh-two"
+    )
+    assert both.returncode == 0, _evidence(both)
+    assert sorted(_skipped_lines(both)) == [_skipped("xcode", "acme"), _skipped("xcode", "beta")]
+
+    cached = world.run("install", "bar@acme", *_INSTALL, scenario="ordinary-warm-cache")
+    assert cached.returncode == 0, _evidence(cached)
+    assert _skipped_lines(cached) == []
+    assert world.deployed("bar") == _skill("bar", "v1")

@@ -10,7 +10,7 @@ from copy import copy
 from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from apm_cli.core import remediation as _remediation
 from apm_cli.install.deployed_paths import deployed_path_entry
@@ -28,6 +28,12 @@ from apm_cli.integration.skill_adoption import (
     tree_equals_install_output,
 )
 from apm_cli.integration.skill_bundle_routes import promoted_skill_name
+from apm_cli.integration.skill_discovery import (
+    package_skills,
+    resolved_skill_paths,
+    walks_bundle,
+    walks_package,
+)
 from apm_cli.integration.skill_package_routing import get_effective_type
 from apm_cli.integration.skill_package_routing import (
     should_compile_instructions as _should_compile_instructions,
@@ -115,11 +121,10 @@ def to_hyphen_case(name: str) -> str:
     # Remove consecutive hyphens
     result = re.sub(r"-+", "-", result)
 
-    # Remove leading/trailing hyphens
-    result = result.strip("-")
-
-    # Truncate to 64 chars (Claude Skills spec limit)
-    return result[:64]
+    # Remove leading hyphens, truncate to 64 chars (Claude Skills spec limit),
+    # then remove trailing hyphens: stripping those before the cut would let a
+    # hyphen at position 64 survive (#6006).
+    return result.lstrip("-")[:64].rstrip("-")
 
 
 def validate_skill_name(name: str) -> tuple[bool, str]:
@@ -194,8 +199,9 @@ def normalize_skill_name(name: str) -> str:
     4. Convert camelCase to hyphen-case
     5. Remove invalid characters
     6. Remove consecutive hyphens
-    7. Strip leading/trailing hyphens
+    7. Strip leading hyphens
     8. Truncate to 64 characters
+    9. Strip trailing hyphens
 
     Args:
         name: Package name to normalize (e.g., "owner/MyRepo_Name")
@@ -767,23 +773,21 @@ class SkillIntegrator(BaseIntegrator):
 
     @staticmethod
     def skill_source_paths(
-        package_path: Path, package_type: "PackageType | None" = None
+        package_path: Path, package_type: "PackageType | None" = None, package_info: Any = None
     ) -> dict[str, Path]:
         """Map every deployable skill name to the directory it is promoted from.
 
         Single source of truth for skill routing: deployment and ``--skill``
         enumeration both resolve through here, so the set a user may select
-        can never drift from the set that actually deploys (issue #2530).
+        can never drift from the set that actually deploys (issue #2530). A
+        walked bundle's *package_info* carries the set its lock fixes (#5990).
 
         For a ``MARKETPLACE_PLUGIN`` parser-owned normalized membership is
-        authoritative. The parser records each normalized name's validated
-        byte source, so this integrator never re-derives membership from the
-        raw root ``skills/`` tree. An empty resolution is a real answer:
-        ``"skills": []`` means no skills, and a missing or malformed receipt
-        fails closed rather than falling back to staged package content.
+        authoritative: this integrator never re-derives membership from the
+        raw root ``skills/`` tree. ``"skills": []`` means no skills, and a
+        missing or malformed receipt fails closed.
 
-        Callers must handle a root ``SKILL.md`` before asking: a native
-        single-skill package deploys the bundle itself, not children.
+        Callers handle a root ``SKILL.md`` first: a native skill deploys itself.
         """
         from apm_cli.models.validation import PackageType
 
@@ -793,6 +797,8 @@ class SkillIntegrator(BaseIntegrator):
             resolved, _ = normalized_plugin_skill_sources(package_path)
             return resolved
 
+        if package_type is PackageType.SKILL_BUNDLE and walks_package(package_path):
+            return resolved_skill_paths(package_path, None, package_info)
         source = SkillIntegrator._skill_source_dir(package_path)
         return {name: source / name for name in SkillIntegrator._skill_names_in_directory(source)}
 
@@ -805,13 +811,17 @@ class SkillIntegrator(BaseIntegrator):
         if (package_path / "SKILL.md").is_file():
             return None
 
-        source_paths = SkillIntegrator.skill_source_paths(package_path, package_info.package_type)
+        source_paths = SkillIntegrator.skill_source_paths(
+            package_path, package_info.package_type, package_info
+        )
         from apm_cli.deps.plugin_parser import normalized_plugin_skill_sources
 
         plugin_source_paths, declared = normalized_plugin_skill_sources(package_path)
         if declared:
             source_paths = {**source_paths, **plugin_source_paths}
         available = set(source_paths)
+        if walks_bundle(package_info):
+            available.update(package_skills(package_path, package_info).selectable_names())
         skills_root = package_path / "skills"
         for source_path in source_paths.values():
             if source_path.is_relative_to(skills_root):
@@ -1760,6 +1770,8 @@ class SkillIntegrator(BaseIntegrator):
         # empty declarations, rather than re-discovering a raw skills tree.
         root_skills_dir = package_path / "skills"
         _source_paths = selection.children
+        if skill_subset and walks_bundle(package_info):
+            _source_paths = resolved_skill_paths(package_path, skill_subset, package_info)
         _is_plugin = package_info.package_type == _PackageType.MARKETPLACE_PLUGIN
         if _is_plugin and not _source_paths and not has_skill_selection(skill_subset):
             self._note_plugin_declaration_deploys_no_skills(

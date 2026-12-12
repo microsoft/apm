@@ -35,6 +35,8 @@ APM copies the whole folder. It lands in `.agents/skills/review/` for Copilot,
 Cursor, Codex, Gemini CLI, OpenCode and Windsurf, and in `.claude/skills/review/`
 for Claude Code.
 
+Supporting filenames can contain consecutive dots, such as `[...slug].astro`.
+
 **Gotcha:** `name` must be lowercase letters, digits and hyphens, and equal the
 folder name. If they differ, the folder name wins. Write the description as a
 trigger ("Use when...") so it does not collide with other skills.

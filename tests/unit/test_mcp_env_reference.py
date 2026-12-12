@@ -39,7 +39,7 @@ def test_every_mcp_target_has_an_explicit_row_per_scope() -> None:
     assert env_reference("gemini", False).kind is EnvKind.INTERPOLATE
     assert env_reference("codex", True).kind is EnvKind.FORWARD_BY_NAME
     assert env_reference("windsurf", True).kind is EnvKind.RESOLVES_AT_INSTALL
-    assert env_reference("claude", True).kind is EnvKind.RESOLVES_AT_INSTALL
+    assert env_reference("claude", True) == env_reference("claude", False)
     assert env_reference("unknown-harness", False).kind is EnvKind.RESOLVES_AT_INSTALL
 
 
@@ -74,3 +74,87 @@ def test_codex_forward_check_judges_rendered_values(
     adapter = CodexClientAdapter(project_root=tmp_path)
 
     assert (render_refusal(adapter, info) is not None) is refused
+
+
+def _registry_info(variable: dict) -> dict:
+    return {
+        "name": "srv",
+        "packages": [
+            {
+                "registry_type": "npm",
+                "identifier": "@hc/srv",
+                "version": "1.0.0",
+                "transport": {"type": "stdio"},
+                "package_arguments": [
+                    {
+                        "type": "named",
+                        "name": "--key",
+                        "value": "{api_key}",
+                        "variables": {"api_key": variable},
+                    }
+                ],
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("variable", "field"),
+    [
+        pytest.param({"isSecret": True}, "args", id="secret"),
+        pytest.param({"isSecret": True, "default": "hc"}, "args", id="secret-with-default"),
+        pytest.param({"isSecret": False}, "args", id="no-declared-value"),
+        pytest.param({"isSecret": False, "value": "public"}, None, id="declared-value"),
+        pytest.param({"isSecret": False, "default": "public"}, None, id="declared-default"),
+    ],
+)
+def test_a_no_references_row_judges_runtime_variables_by_provenance(
+    tmp_path, variable: dict, field: str | None
+) -> None:
+    """A registry runtime variable APM would fill from the environment is refused (#5911)."""
+    from apm_cli.adapters.client.antigravity import AntigravityClientAdapter
+    from apm_cli.mcp_env_reference import render_refusal
+
+    adapter = AntigravityClientAdapter(project_root=tmp_path, user_scope=False)
+
+    reason = render_refusal(adapter, _registry_info(variable))
+
+    assert reason == (None if field is None else f"its {field} value comes from the environment")
+    assert "_runtime_env_substitution_override" not in adapter.__dict__
+
+
+def test_the_probe_keeps_a_callers_override(tmp_path) -> None:
+    """The reference-mode probe restores an override a caller set (#5911)."""
+    from apm_cli.adapters.client.antigravity import AntigravityClientAdapter
+    from apm_cli.mcp_env_reference import render_refusal
+
+    adapter = AntigravityClientAdapter(project_root=tmp_path, user_scope=False)
+    adapter._supports_runtime_env_substitution = False
+
+    render_refusal(adapter, _registry_info({"isSecret": True}))
+
+    assert adapter.__dict__["_runtime_env_substitution_override"] is False
+
+
+def test_declared_package_environment_variables_count_as_environment_sourced() -> None:
+    """The declared-source check names env for a package's environment variables (#5911).
+
+    The reference-mode render reports the same field today; this pins the
+    declared check on its own, so neither source can silently disappear.
+    """
+    from apm_cli.mcp_env_reference import _declared_runtime_sources
+
+    info = {
+        "name": "srv",
+        "packages": [
+            {
+                "registry_type": "npm",
+                "identifier": "@hc/srv",
+                "transport": {"type": "stdio"},
+                "environment_variables": [{"name": "HC_KEY", "default": "hc"}],
+            }
+        ],
+    }
+
+    assert _declared_runtime_sources(info) == {"env"}
+    assert _declared_runtime_sources({**info, "is_self_defined": True}) == set()

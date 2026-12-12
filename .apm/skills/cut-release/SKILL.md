@@ -155,12 +155,14 @@ points at (`.github/instructions/changelog.instructions.md`).
 Re-sanitize the WHOLE new version block, not just new PRs --
 entries added PR by PR drift into duplicates and paragraphs:
 
-1. ONE CHANGE, ONE LINE, ONE SECTION. Breaking and must-act
-   changes (including deprecations that need action) go ONLY under
-   `### Breaking changes and upgrade notes`, with the migration in
-   the line and `**BREAKING:**` for true breakings. Everything else
-   goes in exactly one of Added, Changed, Deprecated, Removed,
-   Fixed, Security.
+1. ONE CHANGE, ONE LINE, ONE SECTION. True breakings go ONLY
+   under `### Breaking changes`, starting with `**BREAKING:**`,
+   migration in the line; a patch release never has this section
+   (`render` refuses it). Must-act changes that break nothing go
+   ONLY under `### Upgrade notes`. A fix to promised behaviour is
+   `Fixed`, even if wrong input now fails. Everything else goes in
+   exactly one of Added, Changed, Deprecated, Removed, Fixed,
+   Security.
 2. Each line: user-visible effect first, 25 words or fewer, ending
    with `(#PR)`. Keep `-- by @author` credits and caveats that
    matter.
@@ -186,7 +188,9 @@ Rewrite the new version block in place; the result is:
 
 ### Highlights
 ...
-### Breaking changes and upgrade notes
+### Breaking changes
+...
+### Upgrade notes
 ...
 ### Added
 ...

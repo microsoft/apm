@@ -922,6 +922,7 @@ def _remove_packages_from_disk(
 ):
     """Remove direct packages, stopping on failure before ownership is released."""
     from apm_cli.install.local_plugin_image import forget_normalized_image
+    from apm_cli.integration.skill_discovery import forget_walk
 
     removed = 0
     if not apm_modules_dir.exists():
@@ -968,6 +969,7 @@ def _remove_packages_from_disk(
             if package_path.exists():
                 try:
                     forget_normalized_image(package_path)  # its re-pass stamp (#5838)
+                    forget_walk(package_path)
                     safe_rmtree(package_path, apm_modules_dir)
                     logger.progress(f"Removed {package_label} from apm_modules/")
                     logger.verbose_detail(

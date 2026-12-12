@@ -51,6 +51,7 @@ import pytest
 from apm_cli.utils.yaml_io import dump_yaml
 from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
 from tests.fixtures.perf.count_budgets import (
+    LIST_JOURNEYS,
     PLUGIN_JOURNEYS,
     SKILL_JOURNEYS,
     TREE_JOURNEYS,
@@ -309,6 +310,53 @@ def _run_plugin_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
             )
             runs[journey] = (result, locked, flatten(counts, world.traffic().as_dict()))
     return runs
+
+
+@pytest.fixture(scope="module")
+def list_runs(apm_engine_command) -> Iterator[dict[str, tuple]]:
+    """``apm list`` over 50 skills deployed for claude and copilot (50 copy pairs)."""
+    work = Path(tempfile.mkdtemp(prefix="apm-perf-", dir=_FIXED_ROOT))
+    try:
+        yield _run_list_journeys(work, list(apm_engine_command))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _run_list_journeys(work: Path, apm: list[str]) -> dict[str, tuple]:
+    with serve_offline((), work / "world") as world:
+        isolated = world.isolated
+        package = _skills_package(isolated.package_root / "skills50")
+        project = isolated.work_root / "project"
+        project.mkdir(parents=True)
+        dump_yaml(
+            {
+                "name": "skills50-list",
+                "version": "1.0.0",
+                "targets": ["claude", "copilot"],
+                "dependencies": {"apm": [str(package)]},
+            },
+            project / "apm.yml",
+        )
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+        installed, _ = run_counted(
+            [*apm, "install"], cwd=project, env=env, log=work / "install.jsonl", fs=False
+        )
+        assert installed.returncode == 0, installed.stdout[-3000:] + installed.stderr[-3000:]
+        world.reset_traffic()
+        result, counts = run_counted(
+            [*apm, "list"], cwd=project, env=env, log=work / "list-50-skills-2-targets.jsonl"
+        )
+        copies = 2 * _SKILLS
+        listed = f"[+] {copies} copies from APM packages checked: {copies} locked," in result.stdout
+        return {
+            "list-50-skills-2-targets": (result, listed, flatten(counts, world.traffic().as_dict()))
+        }
+
+
+@pytest.mark.parametrize("journey", LIST_JOURNEYS)
+def test_list_journey_stays_within_its_count_budget(journey: str, list_runs) -> None:
+    """v25: apm list compares 50 copy pairs by content within its read budget (#5916)."""
+    _assert_within_budget(journey, *list_runs[journey])
 
 
 @pytest.mark.parametrize("journey", PLUGIN_JOURNEYS)
