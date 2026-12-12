@@ -11,6 +11,7 @@
   "regression_tests": [
     "tests/integration/test_install_resolves_current_manifests_e2e.py::test_update_installs_child_added_by_a_virtual_package_in_one_update",
     "tests/integration/test_install_resolves_current_manifests_e2e.py::test_update_removes_child_dropped_by_a_virtual_package_in_one_update",
+    "tests/integration/test_install_resolves_current_manifests_e2e.py::test_update_installs_grandchild_added_under_a_nested_virtual_package_in_one_update",
     "tests/integration/test_install_resolves_current_manifests_e2e.py::test_targeted_update_keeps_an_unselected_virtual_package_and_its_children"
   ]
 }

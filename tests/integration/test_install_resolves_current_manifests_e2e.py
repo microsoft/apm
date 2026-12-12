@@ -397,6 +397,51 @@ def test_update_removes_child_dropped_by_a_virtual_package_in_one_update(
         assert (step, returncode, changed) == (step, 0, False), output
 
 
+def test_update_installs_grandchild_added_under_a_nested_virtual_package_in_one_update(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5895: a same-repo child re-pinned to the new commit re-reads its own manifest."""
+    repositories, repository, project, env, runner = _virtual_pack_repository(
+        tmp_path, apm_binary_path
+    )
+    inner = repository.worktree / "packs" / "inner"
+    inner.mkdir(parents=True)
+    dump_yaml(
+        {"name": "inner", "version": "1.0.0", "dependencies": {"apm": ["../../skills/two"]}},
+        inner / "apm.yml",
+    )
+    demo_manifest = repository.worktree / "packs" / "demo" / "apm.yml"
+    demo = load_yaml(demo_manifest)
+    demo["dependencies"]["apm"] = ["../../skills/one", "../inner"]
+    dump_yaml(demo, demo_manifest)
+    repositories.commit(repository, message="nest two under inner")
+    first = runner.run(_INSTALL, scenario_id="nested-first", cwd=project.root, env=env)
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert (project.root / ".agents/skills/two/SKILL.md").is_file()
+
+    three = repository.worktree / "skills" / "three"
+    three.mkdir(parents=True)
+    (three / "apm.yml").write_text("name: three\nversion: 1.0.0\n", encoding="utf-8")
+    (three / "SKILL.md").write_text(_skill("three", "three"), encoding="utf-8")
+    inner_manifest = load_yaml(inner / "apm.yml")
+    inner_manifest["dependencies"]["apm"].append("../../skills/three")
+    dump_yaml(inner_manifest, inner / "apm.yml")
+    added = repositories.commit(repository, message="inner adds three")
+
+    updated = runner.run(_UPDATE, scenario_id="nested-update", cwd=project.root, env=env)
+    assert updated.returncode == 0, updated.stdout + updated.stderr
+    assert (project.root / ".agents/skills/three/SKILL.md").is_file()
+    assert _virtual_pack_commits(project.root / "apm.lock.yaml") == {
+        "packs/demo": added.sha,
+        "packs/inner": added.sha,
+        "skills/one": added.sha,
+        "skills/two": added.sha,
+        "skills/three": added.sha,
+    }
+    for step, returncode, changed, output in _converged_runs(runner, project, env, "nested"):
+        assert (step, returncode, changed) == (step, 0, False), output
+
+
 _SOLO_URL = "https://gitlab.example.invalid/acme/solo.git"
 
 
