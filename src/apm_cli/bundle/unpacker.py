@@ -189,6 +189,16 @@ def unpack_bundle(
             if dep_files:
                 dep_file_map[dep_key] = dep_files
 
+        # Version-control metadata is never unpacked, whatever the bundle lists (#6016).
+        from ..security.gate import has_vcs_metadata_part
+
+        unique_files = [f for f in unique_files if not has_vcs_metadata_part(f)]
+        dep_file_map = {
+            key: kept
+            for key, files in dep_file_map.items()
+            if (kept := [f for f in files if not has_vcs_metadata_part(f)])
+        }
+
         # Feature gate: canvas extensions are executable Node bundles
         # (``extension.mjs``). With the canvas flag OFF their paths are
         # dropped and counted; with it ON they are refused below with the

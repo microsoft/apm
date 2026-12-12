@@ -8,6 +8,7 @@ Commands declare *intent* via ScanPolicy; the gate handles the rest.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -308,16 +309,36 @@ def ignore_symlinks(directory: str, contents: list[str]) -> list[str]:
     return [c for c in contents if (Path(directory) / c).is_symlink()]
 
 
+# Names some file systems resolve to ".git": any case, trailing dots or spaces, 8.3 short names.
+_GIT_DIR_ALIAS = re.compile(r"(?:\.git|git~[0-9]+)[. ]*", re.IGNORECASE | re.ASCII)
+
+# Codepoints HFS+ ignores when comparing names (git's is_hfs_dotgit).
+_HFS_IGNORABLE = dict.fromkeys(
+    [0x200C, 0x200D, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x206A, 0x2070), 0xFEFF]
+)
+
+
 def is_vcs_metadata_name(name: str) -> bool:
     """Whether a path component is version-control metadata (``.git``).
 
     A ``.git`` directory, or a ``.git`` file (a worktree or submodule gitlink),
     holds repository state such as remote URLs, never package content. Matches
-    every spelling Windows or macOS opens as ``.git``: any case, trailing dots
-    or spaces, and the 8.3 name ``git~1``.
+    every spelling some host opens as ``.git``: any case, trailing dots or
+    spaces, the 8.3 names ``git~N``, and HFS+ ignorable codepoints.
+    The one predicate for every producer (copies, archive extraction, bundle
+    install, unpack, native copy) and the scan.
     """
-    lowered = name.lower()
-    return lowered.rstrip(". ") == ".git" or lowered == "git~1"
+    if _GIT_DIR_ALIAS.fullmatch(name) is not None:
+        return True
+    if name.isascii():  # every HFS+ ignorable is non-ASCII
+        return False
+    folded = name.translate(_HFS_IGNORABLE)
+    return folded != name and _GIT_DIR_ALIAS.fullmatch(folded) is not None
+
+
+def has_vcs_metadata_part(path: str) -> bool:
+    """Whether any component of a ``/`` or ``\\`` separated *path* is VCS metadata."""
+    return any(is_vcs_metadata_name(part) for part in path.replace("\\", "/").split("/"))
 
 
 def vcs_metadata_root(path: str) -> str | None:
