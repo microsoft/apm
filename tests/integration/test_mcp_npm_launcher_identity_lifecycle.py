@@ -121,3 +121,79 @@ def test_a_secret_reference_in_launcher_arguments_is_written_as_before(
     project_lock = scene.project / "apm.lock.yaml"
     for path in (lock, project_lock):
         assert not path.exists() or _CANARY not in path.read_text(encoding="utf-8"), path
+
+
+# -- A secret package variable (#5938 review): Gemini writes a reference, Antigravity
+# (which expands no references) keeps v0.40.2's resolved value in a private user file.
+
+_SECRET_VAR = "ghp_5938SECRETVALUE0123456789abcdefABCD"
+
+
+def _secret_variable_document() -> dict:
+    document = _secret_document()
+    document["packages"][0]["runtimeArguments"] = []
+    document["packages"][0]["packageArguments"] = [
+        {
+            "type": "positional",
+            "value": "{api_key}",
+            "variables": {"api_key": {"isSecret": True, "isRequired": True}},
+        }
+    ]
+    return document
+
+
+def _files_holding(scene: HarnessScene, value: str) -> list[str]:
+    return sorted(
+        str(path)
+        for root in (scene.project, scene.home)
+        for path in root.rglob("*")
+        if path.is_file() and value in path.read_text(encoding="utf-8", errors="ignore")
+    )
+
+
+@pytest.mark.parametrize("user", [False, True], ids=["project", "user"])
+def test_gemini_writes_a_secret_package_variable_as_a_reference(
+    scene: HarnessScene, user: bool
+) -> None:
+    """Gemini expands ``${VAR}`` at launch, so a secret variable is written as a
+    reference: the value is in no file and no output (v0.40.2 inlined it)."""
+    scene.env["API_TOKEN"] = _CANARY
+    scene.env["api_key"] = _SECRET_VAR
+    scene.env["MCP_REGISTRY_URL"] = scene.start_registry(_secret_variable_document())
+    scene.write_manifest([_SERVER], user=user)
+
+    result = scene.install("gemini", user=user, extra=["--verbose"])
+
+    assert result.returncode == 0, describe(result)
+    entry = next(iter(scene.servers("gemini", user=user).values()))
+    assert entry["args"] == ["-y", _PACKAGE, "${api_key}"], entry
+    assert _SECRET_VAR not in result.stdout + result.stderr, describe(result)
+    assert _files_holding(scene, _SECRET_VAR) == []
+
+
+@pytest.mark.parametrize("existing", [None, 0o600, 0o644], ids=["create", "update", "tighten"])
+def test_antigravity_user_scope_keeps_resolved_values_in_a_private_file(
+    scene: HarnessScene, existing: int | None
+) -> None:
+    """Antigravity expands no references, so its user file holds the resolved values,
+    as in v0.40.2: written 0600 (created, updated, or tightened from a looser mode),
+    and the value never printed (even with --verbose) or written anywhere else."""
+    scene.env["API_TOKEN"] = _CANARY
+    scene.env["api_key"] = _SECRET_VAR
+    scene.env["MCP_REGISTRY_URL"] = scene.start_registry(_secret_variable_document())
+    scene.write_manifest([_SERVER], user=True)
+    config = scene.config_path("antigravity", user=True)
+    if existing is not None:
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text("{}\n", encoding="utf-8")
+        config.chmod(existing)
+
+    result = scene.install("antigravity", user=True, extra=["--verbose"])
+
+    assert result.returncode == 0, describe(result)
+    entry = next(iter(scene.servers("antigravity", user=True).values()))
+    assert entry["args"] == ["-y", _PACKAGE, _SECRET_VAR], entry
+    assert entry["env"] == {"API_TOKEN": _CANARY}, entry
+    assert config.stat().st_mode & 0o777 == 0o600, oct(config.stat().st_mode)
+    assert _SECRET_VAR not in result.stdout + result.stderr, describe(result)
+    assert _files_holding(scene, _SECRET_VAR) == [str(config)]
