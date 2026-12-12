@@ -1563,10 +1563,15 @@ class GitReferenceResolver:
         admission read, so resolving the default branch clones nothing and the
         commit is one this run listed at the origin. ``None`` (the shallow-clone
         path decides, and names its failure) when the origin cannot be listed
-        or its ``HEAD`` names no listed branch.
+        or its ``HEAD`` names no listed branch. A typed refusal (a cross-host
+        move, a non-git endpoint) is raised as is: no second contact.
         """
+        from ..utils.git_credential_origin import GitCredentialOriginError
+
         try:
             listed = self._memoized_listing(dep_ref, None)
+        except (GitCredentialOriginError, NotAGitEndpointError):
+            raise
         except Exception:
             return None
         commit = getattr(listed, "default_branch_commit", None)
