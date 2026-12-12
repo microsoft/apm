@@ -398,11 +398,15 @@ class DeployableSourcePlan:
 
 
 def _refuse_sealed_member(path: Path) -> None:
-    """Refuse *path* when it is a sealed member the plan cannot admit (a link, a FIFO)."""
+    """Refuse *path* when it is a bound sealed member the plan cannot admit.
+
+    A verified member that is now missing, a link or a FIFO is a change after the
+    seal; an optional path the image never had stays a silent skip.
+    """
     from apm_cli.utils.sealed_probe import loaded_sealed_files
 
     registry = loaded_sealed_files()
-    if registry is not None and registry.member_digest(path) is not None:
+    if registry is not None and registry.member_digest(path):
         raise registry.changed_error(path)
 
 

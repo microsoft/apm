@@ -423,19 +423,12 @@ def _assert_fails_closed(out: dict) -> None:
     assert out["again_snapshot"] == out["healed_snapshot"]
 
 
-@pytest.mark.parametrize("action", ["append", "delete", "add"])
-def test_an_image_changed_after_the_resolve_seal_fails_closed(
-    apm_engine_command, tmp_path: Path, action: str
-) -> None:
-    """5b-a (S1, S2): integrate takes the seal resolve made this command (no second
-    walk), so an edited, deleted or added member after it is refused at the plan or
-    the copy: nothing is deployed or recorded, and the next install restores it."""
-    _assert_fails_closed(_swap_run(list(apm_engine_command), tmp_path, "resolve", action))
-
-
 @pytest.mark.parametrize(
     "action",
     [
+        "append",
+        "delete",
+        "add",
         "skill-md",
         "skill-dir",
         "manifest-gone",
@@ -446,14 +439,16 @@ def test_an_image_changed_after_the_resolve_seal_fails_closed(
         "plant-agent",
     ],
 )
-def test_a_sealed_member_deleted_added_or_swapped_after_the_seal_fails_closed(
+def test_an_image_changed_after_the_resolve_seal_fails_closed(
     apm_engine_command, tmp_path: Path, action: str
 ) -> None:
-    """#5877 review, AUD S1-S4: a sealed skill's SKILL.md or whole directory, the
-    sealed plugin.json, a case twin, a same-size edit, a link or FIFO swapped in for
-    a member, or an agent or instruction planted in the image after the seal: each
-    is refused with one line naming the plugin and member, nothing is deployed or
-    recorded, and the printed remedy converges."""
+    """5b-a (S1, S2): integrate takes the seal resolve made this command (no second
+    walk), so an edited, deleted or added member after it is refused at the plan or
+    the copy: nothing is deployed or recorded, and the next install restores it.
+
+    #5877 review and AUD S1-S4: the same holds for a sealed skill's SKILL.md or
+    whole directory, the sealed plugin.json, a case twin, a same-size edit, a link
+    or FIFO swapped in for a member, and an agent planted in the image."""
     _assert_fails_closed(_swap_run(list(apm_engine_command), tmp_path, "resolve", action))
 
 
