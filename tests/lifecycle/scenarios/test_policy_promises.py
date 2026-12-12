@@ -1711,3 +1711,48 @@ def test_a_child_row_under_an_undeployed_root_does_not_satisfy_require(
     frozen = driver.run(lifecycle_world, ["install", "--frozen"])
     assert frozen.returncode != 0, _text(frozen)
     assert _project_files(lifecycle_world) == before, _text(frozen)
+
+
+def test_a_legacy_lock_child_of_an_unreached_same_repo_parent_is_not_adopted(
+    lifecycle_world,
+) -> None:
+    """Fail closed (Copilot #6018): a legacy lock records the required package at depth 3
+    under ``resolved_by: lifecycle/t-gcarrier``; the only row of that path one level up is
+    an unreached package of the same repository, so the declared depth-1 carrier does not
+    adopt it. audit --ci names it missing and install --mcp refuses, writing nothing."""
+    factory = LocalPackageFactory(lifecycle_world.root / "r6018-git")
+    package = factory.create("t-gcarrier", version="1.0.0", dependencies=[f"{_REQUIRED}#v1.0.0"])
+    _skill(factory, package, "t-gcarrier")
+    lifecycle_world.services.publish("lifecycle/t-gcarrier", package.root)
+    _declare_only(lifecycle_world, "lifecycle/t-gcarrier#v1.0.0")
+    seeded = driver.run(lifecycle_world, ["install"])
+    assert seeded.returncode == 0, _text(seeded)
+    lock_path = lifecycle_world.project / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text("utf-8"))
+    rows = lock["dependencies"]
+    carrier = next(row for row in rows if str(row.get("repo_url")) == "lifecycle/t-gcarrier")
+    child = next(row for row in rows if str(row.get("repo_url")) == _REQUIRED)
+    assert "replacements" not in lock and child["resolved_by"] == "lifecycle/t-gcarrier", lock
+    shadow = {
+        "repo_url": "lifecycle/t-gcarrier",
+        "virtual_path": "skills/t-gcarrier",
+        "is_virtual": True,
+        "resolved_commit": carrier["resolved_commit"],
+        "depth": 2,
+        "resolved_by": "lifecycle/gone",
+        **{key: carrier[key] for key in ("host", "port") if key in carrier},
+    }
+    child["depth"] = 3
+    rows.append(shadow)
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+    _require_policy(lifecycle_world, "6018-legacy-adoption")
+    before = _project_files(lifecycle_world)
+    audit = driver.run(lifecycle_world, ["audit", "--ci", "--no-fail-fast"])
+    audit_text = _text(audit)
+    assert audit.returncode == 1, audit_text
+    assert _REQUIRED in audit_text and _MISSING in audit_text, audit_text
+    mcp = driver.run(lifecycle_world, list(_INLINE))
+    mcp_text = _text(mcp)
+    assert mcp.returncode == 1, mcp_text
+    assert f"Policy violation: {_REQUIRED} -- {_UNDECLARED}" in mcp_text, mcp_text
+    assert _project_files(lifecycle_world) == before, mcp_text

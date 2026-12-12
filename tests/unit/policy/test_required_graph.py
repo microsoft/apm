@@ -157,20 +157,55 @@ def test_a_root_without_a_deployed_row_proves_no_child(tier) -> None:
     assert _names(control) == ["acme/tier", "acme/base"]
 
 
-def test_two_packages_of_one_repo_on_one_host_are_not_a_host_ambiguity() -> None:
-    """Two virtual packages of one repository on one host share a path but not a host
-    conflict: a legacy repo-path ``resolved_by`` still names that host's parent, so the
-    lock graph keeps the child the install's resolution keeps (I3)."""
-    pkg_a = LockedDependency(
-        repo_url="acme/mono", virtual_path="pkgs/a", is_virtual=True, resolved_commit="a" * 40
+def _virtual(path: str, **fields) -> LockedDependency:
+    fields.setdefault("resolved_commit", "a" * 40)
+    return LockedDependency(repo_url="acme/mono", virtual_path=path, is_virtual=True, **fields)
+
+
+def test_a_legacy_repo_path_parent_is_placed_one_level_up() -> None:
+    """A legacy ``resolved_by: acme/mono`` names the one ``acme/mono`` package one level
+    above the child: the declared depth-1 package when it is the only one there."""
+    lock = _lock(
+        _virtual("pkgs/a"),
+        _virtual("pkgs/b", depth=2, resolved_by="acme/gone"),
+        _row("acme/base", parent="acme/mono", depth=2),
     )
-    pkg_b = LockedDependency(
-        repo_url="acme/mono", virtual_path="pkgs/b", is_virtual=True, resolved_commit="a" * 40
-    )
-    child = _row("acme/base", parent="acme/mono", depth=2)
-    lock = _lock(pkg_a, pkg_b, child)
     graph = required_presence_graph([DependencyReference.parse("acme/mono/pkgs/a")], lock=lock)
     assert "acme/base" in _names(graph)
+
+
+def test_a_legacy_child_of_an_unreached_parent_is_not_adopted() -> None:
+    """Fail closed (Copilot #6018): the depth-3 child's parent is the depth-2 ``pkgs/b``,
+    which no root reaches; the declared depth-1 ``pkgs/a`` must not adopt it."""
+    lock = _lock(
+        _virtual("pkgs/a"),
+        _virtual("pkgs/b", depth=2, resolved_by="acme/gone"),
+        _row("acme/base", parent="acme/mono", depth=3),
+    )
+    graph = required_presence_graph([DependencyReference.parse("acme/mono/pkgs/a")], lock=lock)
+    assert "acme/base" not in _names(graph)
+
+
+def test_two_legacy_parents_with_one_path_at_one_depth_prove_no_child() -> None:
+    """Two packages of one repository at the child's parent depth: the legacy path names
+    either, so the child is not proven (fail closed)."""
+    lock = _lock(
+        _virtual("pkgs/a"), _virtual("pkgs/b"), _row("acme/base", parent="acme/mono", depth=2)
+    )
+    graph = required_presence_graph([DependencyReference.parse("acme/mono/pkgs/a")], lock=lock)
+    assert "acme/base" not in _names(graph)
+
+
+def test_an_exact_keys_proxy_root_lends_its_reference_key() -> None:
+    """An explicit proxy root's row key is host-qualified while its child records the
+    reference's key; the matched root lends that key, and no other row's."""
+    root = DependencyReference.parse("art.example.com/artifactory/github/acme/tier")
+    proxy = LockedDependency.from_dependency_ref(root, "a" * 40, 1, None)
+    lock = _lock(proxy, _row("acme/base", parent="acme/tier", depth=2))
+    lock.replacements = []
+    assert "acme/base" in _names(required_presence_graph([root], lock=lock))
+    lock.add_dependency(_row("acme/tier"))
+    assert "acme/base" not in _names(required_presence_graph([root], lock=lock))
 
 
 def test_exact_parent_keys_follow_the_lock_discriminator() -> None:
@@ -274,3 +309,37 @@ def test_install_and_audit_entries_agree_on_one_lock(
 
     assert verdict(installed) == verdict(audited)
     assert verdict(installed)[0] is present
+
+
+@pytest.mark.parametrize("exact", [False, True], ids=["legacy", "exact-keys"])
+@pytest.mark.parametrize("host", ["same-host", "other-host"])
+@pytest.mark.parametrize("depth", [1, 2, 3])
+@pytest.mark.parametrize("owner", ["root", "shadow"])
+def test_adoption_matrix_across_depths_hosts_and_key_modes(exact, host, depth, owner) -> None:
+    """Gate A matrix: the declared root ``acme/tier`` and an undeclared shadow sharing its
+    path (another package of the repo, or another host) at depth 1-3. Only the root's
+    own child counts, and a legacy edge whose path names two rows at one depth counts
+    for neither (fail closed)."""
+    fields = {"depth": depth, "resolved_by": "acme/gone" if depth > 1 else None}
+    if host == "same-host":
+        shadow = LockedDependency(
+            repo_url="acme/tier",
+            virtual_path="pkgs/x",
+            is_virtual=True,
+            resolved_commit="a" * 40,
+            **fields,
+        )
+    else:
+        shadow = _row(
+            "acme/tier", host="ghe.example.com", parent=fields["resolved_by"], depth=depth
+        )
+    if owner == "root":
+        child = _row("acme/base", parent="acme/tier", depth=2)
+    else:
+        parent_key = shadow.get_unique_key() if exact else "acme/tier"
+        child = _row("acme/base", parent=parent_key, depth=depth + 1)
+    lock = _lock(_row("acme/tier"), shadow, child)
+    lock.replacements = [] if exact else None
+    graph = required_presence_graph([DependencyReference.parse("acme/tier")], lock=lock)
+    expected = owner == "root" and (exact or depth > 1)
+    assert ("acme/base" in _names(graph)) is expected

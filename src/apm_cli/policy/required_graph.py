@@ -61,64 +61,70 @@ def required_presence_graph(
 
 
 def _reachable_rows(roots: Sequence[Any], lock: LockFile) -> list[LockedDependency]:
-    """The deployed lock rows a root reaches: one breadth-first walk down ``resolved_by``."""
-    from collections import defaultdict
+    """The deployed lock rows a root reaches: one breadth-first walk from parent to child.
 
+    A root reaches children only through its own matched, deployed lock row.
+    """
     from ..deps.lockfile_lookup import locked_row_for
 
-    rows = [row for row in lock.get_package_dependencies() if _deployed(row)]
-    # A legacy ``resolved_by`` names its parent by repository path alone; that
-    # path identifies a parent only when no other host locks the same path. Only
-    # distinct hosts count: two packages of one repository on one host agree.
-    hosts: dict[str, set[Any]] = defaultdict(set)
-    for row in lock.get_package_dependencies():
-        hosts[row.canonical_repo_url].add((row.host, row.port))
-    paths = Counter({path: len(found) for path, found in hosts.items()})
-    # A lock written under a ``replace:`` block (even an empty one) records exact
-    # parent keys (``lockfile_parent_identity``); its ``replacements`` says so.
-    exact_keys = lock.replacements is not None
-    children: dict[str, list[LockedDependency]] = defaultdict(list)
-    for row in rows:
-        if row.depth > 1 and row.resolved_by:
-            children[row.resolved_by].append(row)
+    every = lock.get_package_dependencies()
+    children = _children_by_parent(every, lock)
     reached: list[LockedDependency] = []
     visited: set[int] = set()
-    queue: list[Any] = []
-    # A root's children count only through its own deployed lock row: a root with
-    # no row, or a row without deployment evidence, proves no child (#5991).
+    queue: list[LockedDependency] = []
     for root in roots:
         row = locked_row_for(lock, root)
-        if row is not None and _deployed(row) and id(row) not in visited:
-            visited.add(id(row))
-            reached.append(row)
-            queue.append(row)
+        if row is None or not _deployed(row) or id(row) in visited:
+            continue
+        visited.add(id(row))
+        reached.append(row)
+        queue.append(row)
+        if lock.replacements is not None:
+            # An exact-keys parent is named by its reference's key, which differs from
+            # its row key for an explicit proxy; lend it only when no other row has it.
+            ref_key = root.get_unique_key()
+            owner = lock.get_dependency(ref_key)
+            if ref_key != row.get_unique_key() and owner in (None, row):
+                children[id(row)] = [*children.get(id(row), []), *children.pop(ref_key, [])]
     while queue:
         parent = queue.pop(0)
-        for key in _identities(parent, paths, exact_keys=exact_keys):
-            for child in children.pop(key, ()):
-                if id(child) not in visited:
-                    visited.add(id(child))
-                    reached.append(child)
-                    queue.append(child)
+        for child in children.pop(id(parent), ()):
+            if _deployed(child) and id(child) not in visited:
+                visited.add(id(child))
+                reached.append(child)
+                queue.append(child)
     return reached
 
 
-def _identities(dep: Any, paths: Counter[str], *, exact_keys: bool) -> list[str]:
-    """The keys a child's ``resolved_by`` may name *dep* by (``lockfile_parent_identity``).
+def _children_by_parent(rows: Sequence[LockedDependency], lock: LockFile) -> dict[Any, list]:
+    """Map each parent row (by ``id``) to its children; unmatched exact keys stay by key.
 
-    A bare repository path names a parent only when no other host locks that
-    path, unless the lock records exact parent keys (replacement-enabled).
+    A lock written under a ``replace:`` block (even an empty one) records exact
+    parent keys (``lockfile_parent_identity``). A legacy lock records a parent's
+    repository path, so its edges are placed one level up by
+    ``place_legacy_lock_parents``; an edge whose path names more than one row at
+    that depth (another host, or another package of the same repository) proves
+    no parent and is dropped (fail closed).
     """
-    key, path = dep.get_unique_key(), dep.canonical_repo_url
-    ambiguous = paths.get(path, 0) > 1 and not exact_keys
-    keys = [] if ambiguous and key == path else [key]
-    # Only a locked row, matched by its full identity, lends its bare path: a declared
-    # reference on another host must never borrow that path's children.
-    # An exact-keys lock names every parent by its unique key, so a bare path there
-    # only ever names the default-host parent: no row lends it to another host.
-    if not exact_keys and not ambiguous and path != key and isinstance(dep, LockedDependency):
-        keys.append(path)
-    return keys
+    from collections import defaultdict
+
+    children: dict[Any, list] = defaultdict(list)
+    if lock.replacements is not None:
+        by_key = {row.get_unique_key(): row for row in rows}
+        for row in rows:
+            if row.depth > 1 and row.resolved_by:
+                parent = by_key.get(row.resolved_by)
+                children[id(parent) if parent is not None else row.resolved_by].append(row)
+        return children
+    from ..deps.lock_parent_placement import place_legacy_lock_parents
+
+    placed = place_legacy_lock_parents(rows).parents
+    shared = Counter((row.depth, row.canonical_repo_url) for row in rows)
+    for row in rows:
+        parent = placed.get(row.get_unique_key())
+        if parent is not None and shared[(parent.depth, parent.canonical_repo_url)] == 1:
+            children[id(parent)].append(row)
+    return children
 
 
 def _deployed(row: LockedDependency) -> bool:
