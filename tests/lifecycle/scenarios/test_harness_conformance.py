@@ -1287,3 +1287,35 @@ def test_hc_plugin_01_dryrun(lifecycle_world: World, target, scope) -> None:
             unchanged={holder[0]: [manifest_rel]},
         ),
     )
+
+
+# -- A non-UTF-8 agent file does not abort the install (#5931 review) --------------
+
+
+@pytest.mark.parametrize("target", ["agent-skills", "pi"])
+def test_a_non_utf8_agent_file_is_skipped_and_the_skill_still_deploys(
+    lifecycle_world: World, target: str
+) -> None:
+    """A package's agent file that is not UTF-8 is skipped with one warning, as in
+    v0.40.2; the target's carried skill still deploys and the install exits 0."""
+    factory = LocalPackageFactory(lifecycle_world.root / "r5931-latin1")
+    package = factory.create("t-latin1", version="1.0.0")
+    factory.add_skill(package, "t-latin1", "---\nname: t-latin1\ndescription: hc\n---\n\nUse.\n")
+    agents = package.root / ".apm" / "agents"
+    agents.mkdir(parents=True, exist_ok=True)
+    (agents / "reviewer.agent.md").write_bytes(
+        b"---\nname: reviewer\ndescription: r\xe9sum\xe9\n---\n\nReview.\n"
+    )
+    result = driver.run(lifecycle_world, ["install", str(package.root), "--target", target])
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "Traceback" not in output, output
+    assert sum("reviewer.agent.md" in line for line in output.splitlines()) == 1, output
+    project = lifecycle_world.project
+    deployed = [
+        path
+        for path in project.rglob("t-latin1/SKILL.md")
+        if "apm_modules" not in path.relative_to(project).parts
+    ]
+    assert deployed, output
+    assert (project / "apm.lock.yaml").is_file(), output
