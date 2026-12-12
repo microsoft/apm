@@ -285,6 +285,7 @@ _USER_ROOT_CONSUMER_NEEDLES: dict[str, str] = {
         'return str(resolve_user_root("copilot") / "mcp-config.json")'
     ),
     "src/apm_cli/adapters/client/hermes.py": 'resolve_user_root("hermes")',
+    "src/apm_cli/adapters/client/opencode.py": 'return resolve_user_root("opencode") / "opencode.json"',
     "src/apm_cli/copilot_plugins/settings.py": 'return resolve_user_root("copilot")',
     "src/apm_cli/integration/canvas_integrator.py": 'user_root_is_default("copilot")',
     "src/apm_cli/integration/lsp_integrator.py": "return resolve_user_root(self.runtime)",

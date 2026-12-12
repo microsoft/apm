@@ -151,10 +151,11 @@
     },
     {
       "id": "harness-user-root-resolution",
-      "decision": "Harness user-root variables (COPILOT_HOME, CODEX_HOME, CLAUDE_CONFIG_DIR, HERMES_HOME): defaults, absolute-only values and the selected user root",
-      "owner": "integration/targets.py (USER_ROOT_VARIABLES, configured_user_root, resolve_user_root)",
+      "decision": "Harness user-root variables (COPILOT_HOME, CODEX_HOME, CLAUDE_CONFIG_DIR, HERMES_HOME, XDG_CONFIG_HOME for OpenCode): defaults, absolute-only values and the selected user root",
+      "owner": "integration/targets.py (USER_ROOT_VARIABLES, configured_user_root, resolve_user_root); integration/user_root_paths.py holds its path helpers",
       "selectors": [
         "src/apm_cli/integration/canvas_integrator.py",
+        "src/apm_cli/integration/user_root_paths.py",
         "src/apm_cli/commands/uninstall/profile_scope.py"
       ],
       "guards": ["registry-delegation-harness-user-root-resolution"]

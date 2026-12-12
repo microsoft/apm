@@ -97,6 +97,7 @@ The additive setting does not derive trust settings for `apm run` children or co
 | `HERMES_HOME` | Override the Hermes home used by user-scope skills and MCP config. | `~/.hermes` | See [harness home variables](#harness-home-variables). Used by the explicit `hermes` target; it does not enable auto-detection. |
 | `PI_CODING_AGENT_DIR` | Override the Pi config directory used by user-scope skills and prompt templates. | `~/.pi/agent` | See [harness home variables](#harness-home-variables). Pi reads the same variable. |
 | `APM_BROAD_FETCH_DEPTH` | Maximum commit depth used by the bare-cache broad fetch when resolving git refs. | `50` | Integer-like string; tune for very deep histories where ref resolution misses. |
+| `XDG_CONFIG_HOME` | Selects OpenCode's user root for user-scope writes: `apm install -g` skills, agents, commands, MCP and LSP config (`opencode.json`), and `apm compile --global` (`AGENTS.md`) go to `$XDG_CONFIG_HOME/opencode`. | unset (`~/.config/opencode`) | See [harness home variables](#harness-home-variables). OpenCode resolves its global config the same way. |
 | `XDG_CACHE_HOME` | Standard XDG base-directory variable APM consults when `APM_CACHE_DIR` is unset (Linux / macOS). | unset | Honoured per the XDG spec. |
 | `LOCALAPPDATA` | Standard Windows variable APM consults when `APM_CACHE_DIR` is unset. | OS-provided | Used to derive the default Windows cache path. |
 | `CLAUDE_CONFIG_DIR` | Override the user-scope destination Claude reads for skills, agents, LSP plugin, and MCP config. | `~/.claude` | See [harness home variables](#harness-home-variables). User-scope MCP servers are managed in `$CLAUDE_CONFIG_DIR/.claude.json` (including installation and stale cleanup); when unset or blank, APM uses `~/.claude.json`. |
@@ -112,10 +113,16 @@ The additive setting does not derive trust settings for `apm run` children or co
 - Relative path: rejected with an error naming the variable. APM never resolves
   it against the current directory.
 
+`XDG_CONFIG_HOME` selects OpenCode's root as `$XDG_CONFIG_HOME/opencode`. As
+the XDG Base Directory spec requires, it applies only when set to an absolute
+path; an unset, blank or relative value keeps `~/.config/opencode`, and `~` is
+not expanded.
+
 Each value is a separate profile of the same harness. Profiles share one user
 lockfile; a global install or uninstall changes files only under the selected
 profile. Files written to another profile, such as `~/.copilot` before you set
-`COPILOT_HOME`, stay in place.
+`COPILOT_HOME` or `~/.config/opencode` before you set `XDG_CONFIG_HOME`, stay
+in place. Run `apm install -g` again to deploy into the newly selected root.
 
 ### `APM_HOME` path contract
 
