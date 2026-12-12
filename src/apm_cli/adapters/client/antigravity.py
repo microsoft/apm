@@ -28,6 +28,7 @@ Ref: https://antigravity.google/docs/mcp
 from pathlib import Path
 
 from ._remote_shapes import remote_shape_row
+from .base import _MCPLauncherArgumentGroup
 from .gemini import GeminiClientAdapter
 
 
@@ -45,6 +46,20 @@ class AntigravityClientAdapter(GeminiClientAdapter):
 
     supports_user_scope: bool = True
     target_name: str = "antigravity"
+
+    def _npm_argument_groups(self, arguments, resolved_env, runtime_vars, package_name):
+        """Each registry argument rendered as before (#5938): Antigravity expands no
+        references, so a variable keeps its resolved value; the shared launcher owner
+        only decides where the package operand goes."""
+        groups = []
+        for entry in arguments or ():
+            values = tuple(self._process_arguments([entry], resolved_env, runtime_vars))
+            if not values:
+                continue
+            kind = entry.get("type", "") if isinstance(entry, dict) else ""
+            kind = kind if kind in ("named", "positional") else "legacy"
+            groups.append(_MCPLauncherArgumentGroup(kind, values))
+        return groups
 
     def _get_config_dir(self) -> Path:
         """Return the ``.agents`` or ``~/.gemini/config`` directory."""

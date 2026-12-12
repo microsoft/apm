@@ -141,6 +141,15 @@ class GeminiClientAdapter(CopilotClientAdapter):
             lambda exc: warn_unreadable_config_once(logger, config_path, exc),
         )
 
+    def _npm_argument_groups(self, arguments, resolved_env, runtime_vars, package_name):
+        """Typed launcher argument groups; a secret variable renders as a reference."""
+        return self._parse_non_container_argument_groups(
+            arguments,
+            resolved_env=resolved_env,
+            runtime_vars=runtime_vars,
+            package_name=package_name,
+        )
+
     def _format_server_config(self, server_info, env_overrides=None, runtime_vars=None):
         """Format server info into Gemini CLI MCP configuration.
 
@@ -253,17 +262,11 @@ class GeminiClientAdapter(CopilotClientAdapter):
             # arguments already name it, bare or version-pinned (#5881).
             config["args"] = self._build_non_container_launcher_argv(
                 package_name,
-                self._parse_non_container_argument_groups(
-                    runtime_arguments,
-                    resolved_env=resolved_env,
-                    runtime_vars=runtime_vars,
-                    package_name=package_name,
+                self._npm_argument_groups(
+                    runtime_arguments, resolved_env, runtime_vars, package_name
                 ),
-                self._parse_non_container_argument_groups(
-                    package_arguments,
-                    resolved_env=resolved_env,
-                    runtime_vars=runtime_vars,
-                    package_name=package_name,
+                self._npm_argument_groups(
+                    package_arguments, resolved_env, runtime_vars, package_name
                 ),
                 launcher_prefix=("-y",),
             )
