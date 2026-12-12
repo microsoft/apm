@@ -63,7 +63,11 @@ _USER_ROOTS = (
 )
 # Shell bookkeeping that never reaches an install verdict.
 _VOLATILE_ENV = frozenset({"_", "OLDPWD", "PWD", "SHLVL", "PS1", "TERM_SESSION_ID"})
-_ELAPSED_RE = re.compile(r"(APM dependenc(?:y|ies) in )\d+\.\d(s\.)")
+# core/scope.warn_unsupported_user_scope: a pure function of the selected target
+# names (argv, or detection over the keyed roots, config and env) and the build's
+# KNOWN_TARGETS (build identity), so a replay prints it byte-identical.
+_STATIC_NOTICE = re.compile(r"^\s*\[!\] User scope does not deploy these primitives: ")
+_ELAPSED_RE = re.compile(r"((?:APM dependenc(?:y|ies)|up to date) in )\d+\.\d(s\.)")
 
 
 def parse(argv: list[str]) -> tuple[str | None, list[str]] | None:
@@ -92,6 +96,16 @@ def _record_path(argv: list[str]) -> Path:
     keyed = "\x00".join([os.path.realpath(Path.cwd()), *argv]).encode("utf-8", "surrogateescape")
     name = _PREFIX + hashlib.sha256(keyed).hexdigest()[:40] + ".json"
     return vr._apm_home() / vr.RECORDS_DIR / name
+
+
+def _trusted() -> bool:
+    """The key and records live outside the cache root. At user scope the APM home
+    is under the cwd (the home) by design, so only the cache condition applies."""
+    home, cache = Path(os.path.realpath(vr._apm_home())), vr._cache_root()
+    if cache is None:
+        return True
+    cache = Path(os.path.realpath(cache))
+    return home != cache and cache not in home.parents
 
 
 def _env() -> dict[str, str]:
@@ -187,7 +201,7 @@ def replay(argv: list[str]) -> bool:
         return False
     try:
         path = _record_path(argv)
-        if not os.path.lexists(path) or not vr._location_trusted(Path.cwd()):
+        if not os.path.lexists(path) or not _trusted():
             return False
     except (OSError, ValueError):
         return False
@@ -251,7 +265,7 @@ def recording(argv: list[str]) -> Iterator[None]:
     try:
         from apm_cli.install import verdict_git, verdict_inputs
 
-        key = vr._key(create=True)
+        key = vr._key(create=True) if _trusted() else None
         notice, due = verdict_inputs.notice_schedule(time.time())
         vr._ENTRY_ENV, vr._ENTRY_PRESENTATION = entry
         probe = {
@@ -296,8 +310,13 @@ def _settle(
         _trace("no record (exit)")
         return
     text = stdout_text + stderr_text
-    if any(vr._WARNING_LINE.match(line) for line in text.splitlines()):
-        _trace("no record (a warning or error line)")  # lesson 7: any doubt runs FULL
+    warned = [
+        line
+        for line in text.splitlines()
+        if vr._WARNING_LINE.match(line) and not _STATIC_NOTICE.match(line)
+    ]
+    if warned:
+        _trace(f"no record (a warning or error line: {warned[0].strip()[:80]})")  # lesson 7
         return
     stdout_text, stamps = _ELAPSED_RE.subn(rf"\g<1>{vr._ELAPSED}\g<2>", stdout_text)
     if stamps != 1 or vr._CLOCK_RE.search(stdout_text) or vr._CLOCK_RE.search(stderr_text):
