@@ -132,6 +132,10 @@ Uninstalling after `XDG_CONFIG_HOME` changed has two known limits:
 - After a second `apm install -g` under the new value, `apm uninstall -g` stops
   under either value, changes nothing and names the earlier root. APM cannot
   repair this automatically yet; remove the earlier root's files by hand.
+- If the earlier root's path contains non-ASCII characters, APM does not detect
+  it: `apm uninstall -g` under the new value removes the package from the new
+  root only, exits 0, and leaves the earlier root's files and lockfile entries
+  in place.
 
 ### `APM_HOME` path contract
 

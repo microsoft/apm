@@ -123,9 +123,12 @@ def test_install_and_uninstall_follow_xdg_config_home(scene: HarnessScene) -> No
     lock_text = (scene.isolated.config_root / "apm.lock.yaml").read_text(encoding="utf-8")
     assert {f"{selected.as_posix()}/{name}" for name in _FILES} <= _locked_files(lock_text)
 
-    _run(scene, env, "uninstall", str(scene.isolated.work_root / "packages" / "demo"))
+    uninstall = _run(scene, env, "uninstall", str(scene.isolated.work_root / "packages" / "demo"))
 
     assert not set(_FILES) & set(_tree(selected)), _tree(selected)
+    # A root outside HOME is named by its absolute path, never as "~//..." (#5928).
+    assert f"  - {selected.as_posix()}/agents/helper.md" in uninstall.stdout, uninstall.stdout
+    assert "~//" not in uninstall.stdout, uninstall.stdout
     assert "demo-server" not in _servers(selected)
     assert "demo-lsp" not in _servers(selected, "lsp")
     assert _tree(default) == []
@@ -288,3 +291,27 @@ def test_an_uninstall_after_xdg_config_home_moved_fails_closed(
     assert after == before
     assert manifest.read_bytes() == before[manifest]
     assert lock.read_bytes() == before[lock]
+
+
+def test_the_earlier_root_lists_at_most_five_files(scene: HarnessScene) -> None:
+    """AUD X3 (a3, P5): the honest refusal lists five recorded files, then counts the rest."""
+    packages = LocalPackageFactory(scene.isolated.work_root / "many-packages")
+    many = packages.create("many", targets=("opencode",))
+    for index in range(8):
+        packages.add_agent(many, f"agent{index}", f"---\ndescription: A{index}\n---\nA.\n")
+    dump_yaml(
+        {"name": "user", "version": "1.0.0", "dependencies": {"apm": [str(many.root)]}},
+        scene.isolated.config_root / "apm.yml",
+    )
+    first, second = scene.isolated.root / "xdg-first", scene.isolated.root / "xdg-second"
+    _run(scene, _env(scene, str(first)), "install", "--target", "opencode", "--no-policy")
+    _run(scene, _env(scene, str(second)), "install", "--target", "opencode", "--no-policy")
+
+    result = scene.run("uninstall", str(many.root), "--global", env=_env(scene, str(second)))
+
+    assert result.returncode == 1, describe(result)
+    lines = (result.stdout + result.stderr).splitlines()
+    earlier = f"{(first / 'opencode').as_posix()}/"
+    listed = [line for line in lines if f"- {earlier}" in line]
+    assert len(listed) == 5, lines
+    assert [line.strip() for line in lines if "... and " in line] == ["[x]   ... and 3 more"], lines
