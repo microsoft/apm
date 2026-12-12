@@ -645,10 +645,8 @@ def discover_project_manifest(start: Path | None = None) -> tuple[Path | None, P
             )
             if refused is not None:
                 _rich_warning(
-                    f"Not using {refused}: APM does not adopt your home directory, or a "
-                    "folder above it, as the project of a folder below it. Run "
-                    "'apm init --yes' here to start a project, run from that directory, "
-                    "or use -g for user scope.",
+                    f"Not using {refused}: APM adopts your home directory, or a folder "
+                    "above it, as a project only when you work from that directory.",
                     symbol="warning",
                 )
             return None, refused
@@ -669,13 +667,17 @@ def discover_project_manifest(start: Path | None = None) -> tuple[Path | None, P
 
 def refuse_home_manifest() -> NoReturn:
     """Exit 1: discovery stopped at $HOME over a manifest it does not adopt (#5448)."""
-    from apm_cli.core.remediation import PROJECT_MANIFEST_MISSING
+    from apm_cli.core.remediation import (
+        PROJECT_MANIFEST_MISSING,
+        USER_MANIFEST_MISSING,
+        either_sentence,
+    )
 
     from ..utils.console import _rich_error
 
     _rich_error(
         "No apm.yml found in this directory or any parent directory below your home "
-        f"directory. {PROJECT_MANIFEST_MISSING.sentence()}"
+        f"directory. {either_sentence(PROJECT_MANIFEST_MISSING, USER_MANIFEST_MISSING)}"
     )
     sys.exit(1)
 

@@ -170,7 +170,7 @@ def test_update_and_lock_in_an_empty_folder_refuse_a_stray_manifest_and_write_no
         in out
     ), out
     assert f"Not using {stray}" in out or f"Not using {stray.resolve()}" in out, out
-    assert "'apm init --yes'" in out and "-g for user scope" in out, out
+    assert "'apm init --yes'" in out and "'apm install -g <org/repo>'" in out, out
     assert "self-update" not in out and "Downloading" not in out, out
     assert _tree(tmp_path, skip=tuple(f"home/{prefix}" for prefix in _APM_STATE)) == before
     assert list(fresh.iterdir()) == []
@@ -221,7 +221,8 @@ def test_update_and_lock_from_a_project_subfolder_under_home_use_that_project(
 
 def test_the_printed_remedies_each_work(tmp_path: Path, apm_binary_path: Path) -> None:
     """Every remedy the refusal prints reaches its outcome: 'apm init --yes' here, then
-    lock converges in that folder; -g locks the user scope; $HOME stays untouched."""
+    lock converges in that folder; 'apm install -g <org/repo>' creates the user
+    manifest; the stray ~/apm.yml stays untouched."""
     home, env = _home(tmp_path)
     (home / "apm.yml").write_text(_STRAY_MANIFEST, encoding="utf-8")
     fresh = home / "work" / "fresh"
@@ -242,12 +243,9 @@ def test_the_printed_remedies_each_work(tmp_path: Path, apm_binary_path: Path) -
     assert "Not using" not in locked.stdout + locked.stderr
     assert _tree(home, skip=("work/", *_APM_STATE)) == before
 
-    (home / ".apm").mkdir(exist_ok=True)
-    (home / ".apm" / "apm.yml").write_text(
-        "name: user\nversion: 1.0.0\ndependencies:\n  apm: []\n", encoding="utf-8"
-    )
-    user = _run(apm_binary_path, fresh, env, "lock", "-g")
+    user = _run(apm_binary_path, fresh, env, "install", "-g", str(home / "src" / "pkgs" / "a"))
 
     assert user.returncode == 0, user.stdout + user.stderr
-    assert (home / ".apm" / "apm.lock.yaml").is_file()
+    assert "a" in str(load_yaml(home / ".apm" / "apm.yml")["dependencies"]["apm"])
     assert not (home / "apm.lock.yaml").exists()
+    assert (home / "apm.yml").read_text(encoding="utf-8") == _STRAY_MANIFEST

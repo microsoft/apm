@@ -147,7 +147,7 @@ def test_discovery_stops_at_home_and_names_the_manifest_it_refused(
     assert _find_apm_yml(work) is None
     out = " ".join(capsys.readouterr().out.split())
     assert f"Not using {stray.resolve()}" in out, out
-    assert "'apm init --yes'" in out and "-g for user scope" in out, out
+    assert "work from that directory" in out, out
 
 
 def test_no_manifest_anywhere_refuses_nothing(
@@ -163,7 +163,7 @@ def test_no_manifest_anywhere_refuses_nothing(
 
 
 def test_home_is_the_project_when_it_is_the_working_directory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from apm_cli.commands._helpers import discover_project_manifest
 
@@ -172,6 +172,7 @@ def test_home_is_the_project_when_it_is_the_working_directory(
     manifest.write_text("name: home\nversion: 0.0.1\n", encoding="utf-8")
 
     assert discover_project_manifest(home) == (manifest.resolve(), None)
+    assert "Not using" not in capsys.readouterr().out
 
 
 def test_a_project_below_home_is_found_before_the_stop(
@@ -200,7 +201,7 @@ def _without_inodes(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_without_inodes_the_stop_matches_home_by_real_path(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from apm_cli.commands._helpers import discover_project_manifest
 
@@ -210,10 +211,11 @@ def test_without_inodes_the_stop_matches_home_by_real_path(
     _without_inodes(monkeypatch)
 
     assert discover_project_manifest(work) == (None, stray.resolve())
+    assert f"Not using {stray.resolve()}" in " ".join(capsys.readouterr().out.split())
 
 
 def test_without_inodes_a_project_below_home_is_not_mistaken_for_home(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from apm_cli.commands._helpers import discover_project_manifest
 
@@ -225,3 +227,4 @@ def test_without_inodes_a_project_below_home_is_not_mistaken_for_home(
     _without_inodes(monkeypatch)
 
     assert discover_project_manifest(work / "src") == (manifest.resolve(), None)
+    assert "Not using" not in capsys.readouterr().out
