@@ -585,7 +585,13 @@ def test_frozen_and_audit_refuse_a_full_sha_pin_that_moved_past_its_lock_row(
         cwd=project.root,
         env=env,
     )
-    audit = runner.run(("audit", "--ci"), scenario_id="pinned-audit", cwd=project.root, env=env)
+    # Wide enough that audit's table keeps the remedy on one line.
+    audit = runner.run(
+        ("audit", "--ci"),
+        scenario_id="pinned-audit",
+        cwd=project.root,
+        env={**env, "COLUMNS": "240"},
+    )
 
     assert frozen.returncode == 1, frozen.stdout + frozen.stderr
     assert "apm.lock.yaml is out of sync with apm.yml" in frozen.stdout + frozen.stderr
