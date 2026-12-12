@@ -102,7 +102,7 @@
     {
       "id": "generated-python-artifact-membership",
       "decision": "Generated Python bytecode and version-control metadata (.git in every spelling, directory or gitlink file, at any depth) membership across copy, inventory, and cleanup",
-      "owner": "security/gate.py (is_generated_python_artifact, is_python_bytecode_cache_path, is_vcs_metadata_name); consumers: install/phases/local_content.py (local package image), gate.ignore_non_content (skill deploy copies), install/deployable_source_plan.py, install/diff_apply.py, core/command_logger.py (cleanup listing)",
+      "owner": "security/gate.py (is_generated_python_artifact, is_python_bytecode_cache_path, is_vcs_metadata_name); consumers: install/phases/local_content.py (local package image), gate.ignore_non_content (skill deploy copies), install/deployable_source_plan.py, utils/content_hash.py (native plugin file set), install/diff_apply.py, core/command_logger.py (cleanup listing)",
       "selectors": ["src/apm_cli/security/gate.py"],
       "guards": [
         "contracts-tooling-python-artifact-membership",

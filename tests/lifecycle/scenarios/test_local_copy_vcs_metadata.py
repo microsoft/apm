@@ -123,6 +123,16 @@ def _nested(root: Path) -> Path:
     return pkg
 
 
+def _linked(root: Path) -> Path:
+    pkg = _repository(root / "pkg", {"SKILL.md": _skill("pkg"), "docs/guide.md": "guide\n"})
+    # In-package links whose targets are repository state: the name check alone
+    # would dereference them into ordinary files and directories (#6016).
+    (pkg / "repo-info").symlink_to(".git", target_is_directory=True)
+    (pkg / "config-copy").symlink_to(Path(".git") / "config")
+    (pkg / "docs" / "upstream").symlink_to(Path("..") / ".git", target_is_directory=True)
+    return pkg
+
+
 def _vcs_entries(root: Path) -> list[str]:
     """Every path under *root* with a component Windows or macOS reads as ``.git``."""
     found = []
@@ -143,7 +153,9 @@ def _marker_files(root: Path) -> list[str]:
     )
 
 
-@pytest.mark.parametrize("layout", [_checkout, _worktree, _nested], ids=lambda f: f.__name__)
+@pytest.mark.parametrize(
+    "layout", [_checkout, _worktree, _nested, _linked], ids=lambda f: f.__name__
+)
 def test_local_install_copies_no_version_control_metadata(tmp_path: Path, layout) -> None:
     world = _world(tmp_path)
     source = layout(tmp_path)
@@ -156,8 +168,10 @@ def test_local_install_copies_no_version_control_metadata(tmp_path: Path, layout
     assert _vcs_entries(world.project) == []
     assert _marker_files(world.project) == []
     assert _marker_files(tmp_path / "home") == []
+    assert MARKER not in output
     lock = (world.project / "apm.lock.yaml").read_text(encoding="utf-8")
     assert "/.git" not in lock.lower()
+    assert "repo-info" not in lock and "config-copy" not in lock and "upstream" not in lock
 
     # I2: a converged install changes nothing.
     before = sorted(p.relative_to(world.project).as_posix() for p in world.project.rglob("*"))
@@ -332,3 +346,39 @@ def test_root_project_content_frozen_and_audit_agree_until_install(tmp_path: Pat
     for argv in ("apm install --frozen", "apm audit --ci"):
         result = world.run(argv)
         assert result.returncode == 0, (argv, result.stdout + result.stderr)
+
+
+def test_native_plugin_copy_and_scan_leave_out_every_git_spelling(tmp_path: Path) -> None:
+    """A native plugin's deployed root and its pre-deploy scan read one .git predicate.
+
+    ``.GIT`` and the 8.3 name ``git~1`` are ``.git`` on Windows or macOS; the
+    scan already skipped them, so a copy that kept them would deploy unscanned
+    repository state (#6016).
+    """
+    world = _world(tmp_path)
+    plugin = tmp_path / "plugin"
+    files = {
+        ".claude-plugin/plugin.json": '{"name": "plug", "version": "1.0.0", "description": "d"}',
+        "skills/check/SKILL.md": _skill("check"),
+        ".GIT/config": f'[remote "origin"]\n\turl = {REMOTE}\n',
+        "git~1/config": f'[remote "origin"]\n\turl = {REMOTE}\n',
+        "skills/check/.Git/config": f'[remote "origin"]\n\turl = {REMOTE}\n',
+    }
+    for relative, body in files.items():
+        (plugin / relative).parent.mkdir(parents=True, exist_ok=True)
+        (plugin / relative).write_text(body, encoding="ascii")
+
+    result = world.run(f"apm install {plugin.as_posix()}")
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    (row,) = [r for r in lock["dependencies"] if r.get("native_plugin")]
+    deployed = world.project / row["native_plugin"]["root"]
+    assert sorted(
+        p.relative_to(deployed).as_posix() for p in deployed.rglob("*") if p.is_file()
+    ) == [".claude-plugin/plugin.json", "skills/check/SKILL.md"], output
+    assert _vcs_entries(world.project) == []
+    assert _marker_files(world.project) == []
+    assert MARKER not in output
+    assert "git~1" not in yaml.safe_dump(lock).lower()
+

@@ -475,3 +475,29 @@ def test_skill_plan_never_includes_version_control_metadata(tmp_path: Path) -> N
     assert (dest / "vendor" / "notes.md").exists()
     assert not (dest / ".git").exists()
     assert not (dest / "vendor" / ".GIT").exists()
+
+
+@pytest.mark.parametrize("spelling", [".git", ".GIT", ".Git", "git~1", "GIT~1"])
+def test_native_copy_and_scan_leave_out_the_same_vcs_metadata(
+    tmp_path: Path, spelling: str
+) -> None:
+    """The native copy set and the pre-deploy scan read one .git predicate (#6016)."""
+    from pathlib import PurePath
+
+    from apm_cli.install.deployable_source_plan import _never_deployed
+    from apm_cli.utils.content_hash import in_native_plugin_files, native_plugin_files
+
+    root = tmp_path / "plugin"
+    (root / ".claude-plugin").mkdir(parents=True)
+    (root / ".claude-plugin" / "plugin.json").write_text('{"name": "p"}', encoding="utf-8")
+    metadata = [f"{spelling}/config", f"skills/a/{spelling}/config"]
+    for relative in metadata:
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        (root / relative).write_text("[remote]\n", encoding="utf-8")
+
+    copied = [path.as_posix() for path in native_plugin_files(root)]
+
+    assert copied == [".claude-plugin/plugin.json"]
+    for relative in metadata:
+        assert _never_deployed(relative, native=True)
+        assert not in_native_plugin_files(PurePath(relative))

@@ -1344,7 +1344,8 @@ def _group_vcs_findings(findings: list) -> list:
 
     grouped: dict = {}
     for finding in findings:
-        root = vcs_metadata_root(finding.path) or finding.path
+        # Rebased external findings carry native separators (backslashes on Windows).
+        root = vcs_metadata_root(finding.path.replace("\\", "/")) or finding.path
         key = (root, finding.kind)
         if key not in grouped:
             grouped[key] = replace(finding, path=root) if root != finding.path else finding

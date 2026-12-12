@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePath
 
 from apm_cli.install.cache_pin import MARKER_FILENAME as _APM_PIN_MARKER
+from apm_cli.security.gate import is_vcs_metadata_name
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
 from apm_cli.utils.path_security import PathTraversalError
 from apm_cli.utils.paths import relative_to
@@ -125,15 +126,27 @@ def _excluded_payload_path(
     return any(part in excluded for part in rel.parts) or rel.parts[0] in skip_roots
 
 
+def _native_excluded(rel: PurePath, skip_roots: tuple[str, ...]) -> bool:
+    """Whether a native plugin path is version-control metadata or under *skip_roots*.
+
+    Reads the one ``.git`` predicate the pre-deploy scan reads, so the copied
+    and the scanned native file sets cannot disagree (#6016).
+    """
+    return any(is_vcs_metadata_name(part) for part in rel.parts) or rel.parts[0] in skip_roots
+
+
 def _package_files(
     package_path: Path, *, native: bool = False, skip_roots: tuple[str, ...] = ()
 ) -> list[Path]:
     """Select canonical payload paths without following publisher symlinks."""
     regular_files: list[Path] = []
-    excluded = {".git"} if native else _EXCLUDED_DIRS
     for item in package_path.rglob("*"):
         rel = relative_to(item, package_path)
-        if _excluded_payload_path(rel, excluded, skip_roots):
+        if (
+            _native_excluded(rel, skip_roots)
+            if native
+            else _excluded_payload_path(rel, _EXCLUDED_DIRS, skip_roots)
+        ):
             continue
         if item.is_symlink():
             if native:
@@ -266,7 +279,7 @@ def in_native_plugin_files(rel: PurePath) -> bool:
     root ``apm.yml`` or ``.apm/``, or a root pin marker is never deployed.
     """
     return not (
-        _excluded_payload_path(rel, {".git"}, _APM_NORMALIZATION_ROOTS)
+        _native_excluded(rel, _APM_NORMALIZATION_ROOTS)
         or (len(rel.parts) == 1 and rel.name in _EXCLUDED_ROOT_FILES)
     )
 

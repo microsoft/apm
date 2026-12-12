@@ -57,6 +57,7 @@ from apm_cli.security.gate import is_vcs_metadata_name
 from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
+    resolve_for_containment,
     safe_rmtree,
 )
 from apm_cli.utils.yaml_io import load_frontmatter
@@ -438,7 +439,7 @@ def _copy_tree_dereferencing_validated(
                 ) from exc
 
             try:
-                ensure_path_within(resolved, pkg_root)
+                contained = ensure_path_within(resolved, pkg_root)
             except PathTraversalError as _exc:
                 raise PathTraversalError(
                     f"Symlink '{entry}' resolves to '{resolved}', which escapes "
@@ -447,6 +448,10 @@ def _copy_tree_dereferencing_validated(
                     f"Remove the symlink or replace it with a real file copy. "
                     f"Local install aborted."
                 ) from _exc
+
+            if _resolves_into_vcs_metadata(contained, pkg_root):
+                # `info -> .git` or `cfg -> .git/config`: never dereference repository state.
+                continue
 
             if resolved.is_dir():
                 if resolved in _visited:
@@ -467,6 +472,20 @@ def _copy_tree_dereferencing_validated(
             _copy_owner_writable(entry, dst_entry, shutil.copystat)
         else:
             _copy_owner_writable(entry, dst_entry, shutil.copy2)
+
+
+def _resolves_into_vcs_metadata(target: Path, pkg_root: Path) -> bool:
+    """Whether a contained symlink *target* (as resolved for containment) is VCS metadata.
+
+    Checks the target's package-relative components with the same predicate
+    the name check uses. Runs only for symlinks, never on the regular-file path.
+    """
+    try:
+        parts = target.relative_to(resolve_for_containment(pkg_root)).parts
+    except ValueError:
+        # Admitted through a user-level link outside the package: judge every component.
+        parts = target.parts
+    return any(is_vcs_metadata_name(part) for part in parts)
 
 
 def _copy_owner_writable(src: Path, dst: Path, copy: Callable[[Path, Path], object]) -> None:
