@@ -677,8 +677,8 @@ def refuse_home_manifest(refused: Path, command: str) -> NoReturn:
     directory = refused.resolve().parent
     remedies = (
         HOME_MANIFEST_NEW_PROJECT,
-        HOME_MANIFEST_USER_SCOPE.bind(command=command),
-        HOME_MANIFEST_FROM_ITS_DIRECTORY.bind(command=command, directory=directory),
+        HOME_MANIFEST_USER_SCOPE[command],
+        HOME_MANIFEST_FROM_ITS_DIRECTORY[command].bind(directory=directory),
     )
     _rich_error(
         "No apm.yml found in this directory or any parent directory below your home "
