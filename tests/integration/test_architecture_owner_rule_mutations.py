@@ -9063,7 +9063,7 @@ def test_gemini_npm_launcher_argv_routes_through_the_shared_owner() -> None:
     """#5938: a hand-built Gemini npm argv (Antigravity inherits it) is a bypass."""
     rule_id = "mutation_writes.mcp_package_launcher"
     path = "src/apm_cli/adapters/client/gemini.py"
-    source = _source(path)
+    source = (ROOT / path).read_text(encoding="utf-8")
     start = source.index('            config["args"] = self._build_non_container_launcher_argv(\n')
     end = source.index('                launcher_prefix=("-y",),\n            )\n', start)
     end += len('                launcher_prefix=("-y",),\n            )\n')

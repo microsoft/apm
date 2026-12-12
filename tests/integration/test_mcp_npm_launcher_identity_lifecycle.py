@@ -197,3 +197,50 @@ def test_antigravity_user_scope_keeps_resolved_values_in_a_private_file(
     assert config.stat().st_mode & 0o777 == 0o600, oct(config.stat().st_mode)
     assert _SECRET_VAR not in result.stdout + result.stderr, describe(result)
     assert _files_holding(scene, _SECRET_VAR) == [str(config)]
+
+
+# -- An optional secret variable left unset (#5938 review, s6): CI=true skips the
+# prompt. Gemini and Antigravity write it as v0.40.2 did (an empty value); Copilot is
+# unchanged (a reference). Antigravity's project file skips an env-sourced server.
+
+_UNSET_OPTIONAL = {
+    ("gemini", False): ["-y", _PACKAGE, "--opt", ""],
+    ("gemini", True): ["-y", _PACKAGE, "--opt", ""],
+    ("antigravity", False): None,
+    ("antigravity", True): ["-y", _PACKAGE, "--opt", ""],
+    ("copilot", False): ["-y", _PACKAGE, "--opt", "${maybe}"],
+    ("copilot", True): ["-y", _PACKAGE, "--opt", "${maybe}"],
+}
+
+
+@pytest.mark.parametrize("user", [False, True], ids=["project", "user"])
+@pytest.mark.parametrize("target", ["gemini", "antigravity", "copilot"])
+def test_an_unset_optional_secret_argument_is_written_as_before(
+    scene: HarnessScene, target: str, user: bool
+) -> None:
+    document = _secret_document()
+    document["packages"][0]["runtimeArguments"] = []
+    document["packages"][0]["packageArguments"] = [
+        {
+            "type": "named",
+            "name": "--opt",
+            "value": "{maybe}",
+            "isRequired": False,
+            "variables": {"maybe": {"isSecret": True}},
+        }
+    ]
+    scene.env["API_TOKEN"] = _CANARY
+    scene.env["CI"] = "true"
+    scene.env.pop("maybe", None)
+    scene.env["MCP_REGISTRY_URL"] = scene.start_registry(document)
+    scene.write_manifest([_SERVER], user=user)
+
+    result = scene.install(target, user=user)
+
+    assert result.returncode == 0, describe(result)
+    servers = scene.servers(target, user=user)
+    expected = _UNSET_OPTIONAL[(target, user)]
+    if expected is None:
+        assert servers == {}, servers
+    else:
+        assert next(iter(servers.values()))["args"] == expected, servers
