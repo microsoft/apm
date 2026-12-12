@@ -300,7 +300,7 @@ def _check_revision_pin_ref(
     )
 
 
-def _check_one_dep(dep, downloader, verbose, registry_ctx=None):
+def _check_one_dep(dep, downloader, verbose, registry_ctx=None, *, declared_transports=None):
     """Compare selected bytes while keeping original ownership in the result."""
     if dep.replacement is not None and dep.is_local_source:
         return OutdatedRow(
@@ -310,14 +310,16 @@ def _check_one_dep(dep, downloader, verbose, registry_ctx=None):
             status="not-comparable",
             source=f"replacement: {dep.to_dependency_ref().local_path}",
         )
-    row = _check_selected_dep(dep, downloader, verbose, registry_ctx)
+    row = _check_selected_dep(
+        dep, downloader, verbose, registry_ctx, declared_transports=declared_transports
+    )
     if dep.replacement is not None:
         source = dependency_ref_from_locked(dep).to_display_reference()
         return replace(row, source=f"replacement: {source} ({row.source})")
     return row
 
 
-def _check_selected_dep(dep, downloader, verbose, registry_ctx=None):
+def _check_selected_dep(dep, downloader, verbose, registry_ctx=None, *, declared_transports=None):
     """Check a single dependency against remote refs.
 
     Returns an ``OutdatedRow`` instance.
@@ -346,6 +348,9 @@ def _check_selected_dep(dep, downloader, verbose, registry_ctx=None):
         # Use the lockfile rebuild path to preserve host, port, virtual path,
         # and insecure-transport metadata for authoritative upstream checks.
         dep_ref = dependency_ref_from_locked(dep)
+        if declared_transports is not None:
+            # The lockfile pins identity, not transport: query over the declared one (#5954).
+            dep_ref = declared_transports.apply(dep, dep_ref)
     except Exception:
         return OutdatedRow(
             package=package_name, current=current_ref or "(none)", latest="-", status="unknown"
@@ -454,6 +459,18 @@ def _check_selected_dep(dep, downloader, verbose, registry_ctx=None):
                 status="up-to-date",
                 source="git branch",
             )
+
+
+def _declared_transports(project_root, scope, lockfile, logger):
+    """The transports the manifests declare, which the lockfile does not pin (#5954)."""
+    from ..core.scope import get_modules_dir
+    from ..install.replay_transport import project_declared_transports
+
+    try:
+        return project_declared_transports(project_root, get_modules_dir(scope), lockfile)
+    except ValueError as exc:
+        logger.error(f"Failed to parse apm.yml: {exc}")
+        sys.exit(1)
 
 
 @click.command(name="outdated", help="Show outdated locked dependencies")
@@ -579,6 +596,8 @@ def outdated(global_, verbose, parallel_checks):
 
     downloader = OutdatedRefCache(downloader)
 
+    declared_transports = _declared_transports(project_root, scope, lockfile, logger)
+
     from ..marketplace.project_marketplaces import (
         bind_project_marketplaces,
         read_project_marketplaces,
@@ -594,7 +613,13 @@ def outdated(global_, verbose, parallel_checks):
     # Check deps with progress feedback and optional parallelism
     with bind_project_marketplaces(declared_marketplaces, user_scope=global_):
         rows = _check_deps_with_progress(
-            checkable, downloader, verbose, parallel_checks, logger, registry_ctx
+            checkable,
+            downloader,
+            verbose,
+            parallel_checks,
+            logger,
+            registry_ctx,
+            declared_transports=declared_transports,
         )
 
     if not rows:
@@ -733,7 +758,14 @@ def outdated(global_, verbose, parallel_checks):
 
 
 def _check_deps_with_progress(
-    checkable, downloader, verbose, parallel_checks, logger, registry_ctx=None
+    checkable,
+    downloader,
+    verbose,
+    parallel_checks,
+    logger,
+    registry_ctx=None,
+    *,
+    declared_transports=None,
 ):
     """Check all deps with Rich progress bar and optional parallelism."""
     rows = []
@@ -770,6 +802,7 @@ def _check_deps_with_progress(
                     progress,
                     logger,
                     registry_ctx,
+                    declared_transports=declared_transports,
                 )
             else:
                 task_id = progress.add_task(
@@ -780,7 +813,13 @@ def _check_deps_with_progress(
                     short = dep.get_unique_key().split("/")[-1]
                     progress.update(task_id, description=f"Checking {short}")
                     try:
-                        result = _check_one_dep(dep, downloader, verbose, registry_ctx)
+                        result = _check_one_dep(
+                            dep,
+                            downloader,
+                            verbose,
+                            registry_ctx,
+                            declared_transports=declared_transports,
+                        )
                     except Exception:
                         result = _unknown_row(dep)
                     rows.append(result)
@@ -797,11 +836,20 @@ def _check_deps_with_progress(
                 verbose,
                 parallel_checks,
                 registry_ctx,
+                declared_transports=declared_transports,
             )
         else:
             for dep in checkable:
                 try:
-                    rows.append(_check_one_dep(dep, downloader, verbose, registry_ctx))
+                    rows.append(
+                        _check_one_dep(
+                            dep,
+                            downloader,
+                            verbose,
+                            registry_ctx,
+                            declared_transports=declared_transports,
+                        )
+                    )
                 except Exception:
                     rows.append(_unknown_row(dep))
 
@@ -809,7 +857,15 @@ def _check_deps_with_progress(
 
 
 def _check_parallel(
-    checkable, downloader, verbose, max_workers, progress, logger, registry_ctx=None
+    checkable,
+    downloader,
+    verbose,
+    max_workers,
+    progress,
+    logger,
+    registry_ctx=None,
+    *,
+    declared_transports=None,
 ):
     """Run checks in parallel with Rich progress display."""
     from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -827,7 +883,14 @@ def _check_parallel(
         for dep in checkable:
             short = dep.get_unique_key().split("/")[-1]
             task_id = progress.add_task(f"Checking {short}", total=None)
-            fut = executor.submit(_check_one_dep, dep, downloader, verbose, registry_ctx)
+            fut = executor.submit(
+                _check_one_dep,
+                dep,
+                downloader,
+                verbose,
+                registry_ctx,
+                declared_transports=declared_transports,
+            )
             futures[fut] = (dep, task_id)
 
         for fut in as_completed(futures):
@@ -844,7 +907,9 @@ def _check_parallel(
     return [results[dep.get_unique_key()] for dep in checkable if dep.get_unique_key() in results]
 
 
-def _check_parallel_plain(checkable, downloader, verbose, max_workers, registry_ctx=None):
+def _check_parallel_plain(
+    checkable, downloader, verbose, max_workers, registry_ctx=None, *, declared_transports=None
+):
     """Run checks in parallel without Rich (plain fallback)."""
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -852,7 +917,14 @@ def _check_parallel_plain(checkable, downloader, verbose, max_workers, registry_
     results = {}
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures = {
-            executor.submit(_check_one_dep, dep, downloader, verbose, registry_ctx): dep
+            executor.submit(
+                _check_one_dep,
+                dep,
+                downloader,
+                verbose,
+                registry_ctx,
+                declared_transports=declared_transports,
+            ): dep
             for dep in checkable
         }
         for fut in as_completed(futures):

@@ -124,10 +124,14 @@ class InstallContext:
     # packages that will be installed.
     all_apm_deps: list[Any] = field(default_factory=list)  # resolve
     root_has_local_primitives: bool = False  # resolve
+    # Skills the project ships that shadow a dependency skill (#5962); one scan per run.
+    shadowing_local_skills: frozenset[str] | None = None
     deps_to_install: list[Any] = field(default_factory=list)  # resolve
     # Partial installs: declared local deps added only so the lock claims them
     # (#4198). The invocation's CLI --skill overlay never applies to them.
     implicit_local_keys: frozenset[str] = frozenset()  # resolve
+    cli_skill_overlay_keys: frozenset[str] | None = None  # named packages (#5961)
+    skill_selector_folders: dict[str, dict[str, str]] = field(default_factory=dict)  # #5990
     update_plan_complete_dep_keys: set[str] = field(default_factory=set)  # resolve
     # Partial installs: the selected packages' previously locked descendants
     # that the complete graph no longer needs (dropped) or reaches elsewhere
@@ -227,6 +231,8 @@ class InstallContext:
     # Loose values a parked native replacement leaves installed (#5036).
     parked_native_kept_values: frozenset[str] = frozenset()
     package_types: dict[str, str] = field(default_factory=dict)
+    # dep_key -> ``skill_paths`` to record (#5990); absent or empty records none.
+    package_skill_paths: dict[str, dict[str, str]] = field(default_factory=dict)
     # A package's own ``targets:`` restriction, recorded for pack (#4850).
     package_targets: dict[str, list[str]] = field(default_factory=dict)
     # Package content hashes in the stream the existing lockfile records

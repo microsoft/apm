@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "apm-cli"
-version = "0.39.4"
+version = "0.40.2"
 description = "MCP configuration tool"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -35,7 +35,7 @@ dependencies = [
     "watchdog>=3.0.0",
     "GitPython>=3.1.41",
     "ruamel.yaml>=0.18.0",
-    "filelock>=4.2.1",
+    "filelock>=4.3.3",
     "websockets>=12,<17",
 ]
 

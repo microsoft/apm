@@ -10,6 +10,7 @@ how to install it:
 | `.apm/` (with or without apm.yml) | Multiple independent primitives | Hoist each primitive into the consumer runtime dirs |
 | `SKILL.md` (alone, or with apm.yml = HYBRID) | One skill bundle | Copy whole tree to `<target>/skills/<name>/` |
 | `skills/<name>/SKILL.md` | Many skills in one repo | Promote each nested skill to `<target>/skills/<name>/` |
+| No `apm.yml`; skills in `.claude/skills/`, `.agents/skills/`, `skills/<group>/` or a nested folder | Many skills, `npx skills` layout | Found where `npx skills add` finds them; promoted like `skills/<name>/` |
 | `hooks/*.json` or `.apm/hooks/*.json` only | Harness hook package | Add hook commands to each target's configuration and copy referenced files |
 | `plugin.json` (no `$schema`, or unrecognized `$schema`) / `.claude-plugin/` | Claude plugin collection | Targets `claude` (or `copilot` at project scope): deploy intact to `.agents/plugins/<plugin>/` and declare in harness settings (needs `.claude-plugin/plugin.json`; without it, dissected at project scope and parked with `-g`); other targets: dissect via plugin artifact mapping |
 | `plugin.json` with the recognized Agent Plugins `$schema` | Portable Agent Plugin | Acquired and locked as one opaque unit; deployed to `.agents/plugins/<plugin>/` and declared in Copilot settings when effective targets include Copilot and admission gates pass. Excluded targets create no native declaration or loose primitive projection. APM does not require the runtime during lifecycle operations; loading requires supported Copilot CLI 1.0.81 or newer |
@@ -296,8 +297,8 @@ configuration compatibility does not guarantee equivalent behavior.
 
 For Antigravity, APM translates `PreToolUse`/`PostToolUse` matchers to the
 [documented tool names](https://antigravity.google/docs/hooks) (`Bash` ->
-`run_command`, `Write` -> `write_to_file`, `Edit` ->
-`replace_file_content|multi_replace_file_content`; full map in the targets
+`run_command`, `Read` -> `read_file`, `Write` -> `write_file`, `Edit` ->
+`edit_file`; full map in the targets
 matrix). Antigravity tool names, the documented `browser_.*` pattern, `*`,
 `.*` and an empty matcher pass through. An entry whose matcher has no
 documented Antigravity tool (such as `NotebookEdit` or `run_.*`) is left out of
@@ -387,7 +388,7 @@ references so the user-scope config resolves without a fixed cwd. Where the
 harness documents POSIX shell execution, the path is anchored to `$HOME` on
 macOS/Linux (for example `$HOME/.claude/hooks/<pkg>/run.sh`) so the file stays
 identical across machines: Claude Code shell-form `command` (not `args` exec
-form or `shell: "powershell"`), Copilot CLI `bash`, Gemini CLI `command`, and
+form or `shell: "powershell"`), Copilot CLI `bash`, `command` and `powershell`, Gemini CLI `command`, and
 Kiro command actions. Cursor, Codex, and Windsurf keep absolute paths, as do
 Windows hosts, single-quoted references, and config roots outside the home
 directory such as `CLAUDE_CONFIG_DIR`. If a manifest in `hooks/` or `.apm/hooks/` uses
@@ -766,6 +767,11 @@ the agent on any mismatch. APM installs OpenCode agents verbatim
 and emits an install-time warning when it detects either of these
 known incompatibilities -- the file is still copied so you can fix
 it in place, but OpenCode will fail to start until you do.
+
+One exception: an agent from a Claude-style plugin (`.claude-plugin/`)
+that declares no `mode:` is deployed with `mode: all`, because OpenCode
+treats a custom agent without `mode` as `primary`, which cannot run as a
+subagent. An authored `mode:` and agents from APM packages stay as written.
 
 - `tools:` must be a **mapping of tool-name to boolean**, not a list
   or comma-separated string:

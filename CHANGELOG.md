@@ -7,6 +7,100 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.40.2] - 2026-12-12
+
+### Highlights
+
+- `apm install owner/repo` finds skills where `npx skills add` does, and `--skill` also matches a skill's frontmatter name. (#6005, #6013, #6017)
+- `apm install` accepts GitHub, GitLab and Azure Repos folder URLs. (#6010)
+- Credentials in dependency sources are masked in all output, and version-control metadata no longer deploys. (#6010, #6016, #6021)
+
+### Upgrade notes
+
+- Credentials embedded in a package source are now masked in all console output. Earlier versions could print them to the terminal or CI logs; they were never written to apm.yml, the lockfile, deployed files or the cache. If you used a credentialed source URL with an earlier version, rotate the token if your CI logs are shared. (#6010, #6021)
+- Local package copies, local bundles, registry archives and `apm unpack` no longer deploy version-control metadata. Earlier versions could deploy a package's `.git` folder, or variants such as `.GIT` or `git~1`, into skill folders and record it in `apm.lock.yaml`. Run `apm install --no-frozen` once to remove it, adding `--global` or `--root DIR` if you installed there; with `CI` set, a plain `apm install` runs as `--frozen` and refuses instead. If such a folder was ever committed, treat any credential in its `config` as exposed and rotate it. Run `apm cache clean` to remove copies cached by earlier versions. (#6016)
+- Projects using skills in nested folders (newly supported) record them in a new optional `skill_paths` lock field; run `apm audit --ci` with 0.40.2 or later on those projects. (#6007)
+- `apm.yml` dependency strings that are GitHub `tree`/`blob`, GitLab `/-/tree/` or Azure Repos `?path=`/`?version=` URLs now fail; write them as `git:` + `path:` + `ref:`. (#6010)
+- Org policy `dependencies.require` is now met by a transitive copy of the package, in `apm install`, `apm audit --ci` and `apm install --mcp`, once its committed outputs exist; policies can no longer force a direct declaration. On a fresh checkout, run `apm install`, then `apm audit --ci`. (#6011, #6018)
+- GitHub Enterprise Server paths keep their case, so their lockfiles load whether or not `GITHUB_HOST` is set; policy `allow`/`require` match the case exactly, `deny` any case. Run `apm install` once and commit `apm.lock.yaml`. (#5980)
+
+### Added
+
+- `apm install owner/repo` finds skills where `npx skills add` does, including agent folders, `skills/<group>/` and nested folders in repositories without `apm.yml`, and names each skipped `SKILL.md` and its missing field; installed packages keep their locked skills until `apm update`. (closes #5990, #6005)
+- `apm install PKG --skill NAME` also matches the `name` in a skill's SKILL.md frontmatter, ignoring ASCII case, as `npx skills add` does; names differing only in case are refused. (#6013, #6017)
+- `apm install` accepts GitHub and GitLab `tree/<ref>/<path>` URLs and Azure Repos `?path=&version=` URLs, installing the named folder at the named ref. (#6010)
+
+### Fixed
+
+- Skill shadowing matches deployed names and survives a native plugin installed first; conflicting ranges below a selected release are checked again. (#5978)
+- `apm install` in registry-only mode finds a github.com or `*.ghe.com` package however its owner/repo is capitalised; other hosts keep the path as written. -- by @pearlatvg (closes #5984, #5986)
+- `apm view <name>` shows that package's own ref and commit, and asks for the full name when the short name matches several dependencies. (#6002)
+- `apm list` reads YAML settings and skill frontmatter through the shared bounded YAML loader, as the rest of APM does. -- reported by @YuvrajVerma09arch (closes #5994, #6008)
+- An exact pin of a pre-release version, such as `owner/repo#4.0.1-rc.1`, now resolves for git and marketplace dependencies. (#6012)
+- `apm audit --ci`, `--frozen` and `apm install --mcp` verify required packages' lock rows against installed packages and refuse rows with no deployment evidence. (#6018)
+- A source percent-encoded too deeply to check is refused, a ref git cannot name is refused before any network call, and GitLab tree URLs honour `ref_type=tags` or `ref_type=heads`. (#6021)
+- On macOS, pinned commits from repositories with branch or tag names differing only in case now install; failed checks show git's error. (#6022)
+- A skill folder name longer than 64 characters no longer deploys under a name ending in a hyphen; names that were already valid keep their folder. (#6023)
+
+## [0.40.1] - 2026-12-10
+
+### Fixed
+
+- Antigravity hooks on `Read`, `Write` and `Edit` now fire: APM writes the `read_file`, `write_file` and `edit_file` tool names agy matches. -- reported by @AS-prog (closes #5922, #5967)
+- `apm compile` places an instruction whose sole `applyTo` pattern contains an escaped comma, as it does when that pattern is listed. -- by @Shizoqua (closes #5939, #5970)
+- `apm install <pkg> --skill X` filters only the named package, so a dependency without `X` no longer fails the install. -- reported by @desaiuditd, proposed by @rohitkrchandoliya (closes #5961, #5974)
+- `apm outdated` checks a dependency declared with an SSH URL over SSH, so dedicated SSH hosts no longer hang or report unknown. -- reported by @dmar-spec (closes #5954, #5968)
+- Install now fails, naming both requiring chains, when the release it selects for a package misses a version range another dependency declares, such as `^1.0.0` beside `^2.0.0`; reconcile the ranges. Some conflicts between dependencies at the same depth still resolve to the first range. -- reported by @mjrousos (closes #5959, #5969)
+- `apm install <pkg>`, `apm install --mcp` and installs that add an MCP server no longer report a declared `dependencies.require` package as missing. -- reported by @yogeek (closes #5964, #5971)
+- `apm install` resolves a version range from a marketplace that ships the `copilot` output, which now records the resolved plugin `version`. -- reported by @yogeek (closes #5963, #5973)
+- A project skill with the same name as a dependency's skill now replays with `apm install --frozen` and on other machines; the dependency's copy is not deployed. -- reported by @yogeek (closes #5962, #5972)
+- Installing with `sudo sh install.sh --prefix` leaves the APM bundle directory readable by every user, so non-root users can run `apm`. -- reported by @galzcommit (closes #5966, #5975)
+
+### Security
+
+- Requires filelock 4.3.3, which fixes the security advisories reported against earlier filelock releases. (#5947)
+
+## [0.40.0] - 2026-12-07
+
+### Highlights
+
+- `apm list` is now an offline inventory of your agent config: every skill, agent, instruction, hook, plugin and MCP server on disk for each detected harness, at project and user scope, grouped by folder with package, pin and lock state; `-f json` gives a versioned document. (#5812, #5916)
+- New `pi` target for the Pi coding agent: skills in `.agents/skills/`, prompts in `.pi/prompts/`, instructions in `AGENTS.md` and MCP servers in `.pi/mcp.json` (user scope under `~/.pi/agent/` or `$PI_CODING_AGENT_DIR`); auto-detected and part of `--target all`. (closes #2908, #5771, #5785, #5906)
+- `apm install` is faster, most of all with many local plugins: fewer modules at start-up, one walk per package, copy-on-write clones, and reuse of verified local plugin copies and stored records for the `apm compile -g` hint. (#5839, #5840, #5841, #5842, #5843, #5849, #5852, #5858, #5866, #5870, #5876)
+
+### Breaking changes and upgrade notes
+
+- Bare `apm list` no longer prints `apm.yml` scripts; use the new `apm run --list`, which prints them without running anything. In `apm list -f json`, `harnesses` is deprecated in favour of `lock_target` and is removed in schema 2. (#5806, #5812, #5916)
+- Non-interactive installs no longer fill a required registry MCP variable from other environment variables; it stays unset and is named in a warning. Set it where the harness starts; GitHub's own MCP server keeps its documented token variable.
+- An Antigravity project `.agents/mcp_config.json` never receives values resolved from the environment: such servers are skipped with a warning, and the next `apm install` removes old entries. Rotate any secret that was in a committed `.agents/mcp_config.json`. (#5915)
+- Claude Code user scope now writes `${VAR}` MCP references instead of values; set them where Claude Code starts and run `apm install -g` once to rewrite `~/.claude.json`. Rotate any token that was in a synced or committed `~/.claude.json`. (#5919)
+
+### Changed
+
+- Copilot user-scope hooks anchor `command` and `powershell` script paths to `$HOME` on macOS and Linux, so they survive a home move. (#5933)
+- On Antigravity user scope, Hermes and Windsurf, a hand edit that changes only an MCP value is no longer reported on install, and `apm uninstall` removes that server's entry. (#5915)
+
+### Fixed
+
+- `apm compile --target all` describes `.grok/` and places `applyTo` instructions there like other harness roots. (#5743)
+- `apm uninstall` removes empty shared deploy roots (`.agents/`, `agent-data/`); `apm init` offers `kiro` and `grok-build`; unsupported-primitive warnings print once. (#5771)
+- `apm install --dry-run` shows an Agent Plugins dependency the selected targets exclude as skipped, with the real install's diagnostic. (#5784)
+- MCP header values given as a mapping are checked like list-form headers, and `--frozen` skips registry servers a normal install skips. (#5814)
+- Enabled experimental targets work in `apm.yml` `targets:` like `--target`, and are retired by the next `apm install` when removed. (#5816)
+- `apm install` removes skill copies an earlier APM layout left in per-client folders, only when their bytes match. (#5836)
+- `apm install` and `apm update` remove `__pycache__` folders from deployed skills, as `apm uninstall` already did. (#5837)
+- Local plugin reuse refuses any path that points into the staging area. (#5850)
+- The apm-usage skill's documentation links resolve after install. -- by @SihanUdayaratna03 (closes #5848, #5884)
+- `apm install` deploys skill files with consecutive dots in their names, such as Astro's `[...slug].astro`. -- by @sergio-sisternes-epam (closes #5889, #5890)
+- `apm update` previews and removes the final dependency dropped from `apm.yml`, preserving edited deployments and configured services. -- by @dcaayushd (closes #5892, #5893)
+- Explicit marketplace refreshes succeed for catalogs that list a source type APM cannot install, naming each skipped plugin once. (#5910)
+- Commit-pinned HTTPS dependencies authenticate again when Git config resets the credential helper list and then adds a helper. (#5913)
+- `apm audit --ci` no longer fails intermittently with "Directory not empty" after a read-only commit reachability check. -- reported by @hcoona (closes #5888, #5917)
+- `apm update <key>` always updates the dependency with that exact key, even when a virtual package of the same repository is declared first. (#5925)
+- `apm update` moves a marketplace plugin to the subdirectory its catalog now names. (#5926)
+- Claude-style plugin agents deployed to OpenCode without `mode:` get `mode: all`, so OpenCode can run them as subagents. (#5932)
+
+
 ## [0.39.4] - 2026-12-02
 
 ### Highlights

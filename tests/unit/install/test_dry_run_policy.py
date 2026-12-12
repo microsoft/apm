@@ -72,6 +72,7 @@ def _make_dep(repo_url: str, reference: str = "main"):
     dep.repo_url = repo_url
     dep.reference = reference
     dep.case_insensitive_identity_prefix_segments = 2
+    dep.deny_case_insensitive_identity_prefix_segments = 2
     dep.get_unique_key.return_value = repo_url
     dep.get_canonical_dependency_string.return_value = repo_url
     return dep
@@ -399,6 +400,7 @@ class TestDryRunMcpDenied:
             return_value=fetch_result,
         ):
             result_fetch, result_active = run_policy_preflight(  # noqa: RUF059
+                apm_deps=[],
                 project_root=Path("/fake"),
                 mcp_deps=[denied_mcp],
                 no_policy=False,
@@ -434,6 +436,7 @@ class TestDryRunMcpDenied:
             pytest.raises(PolicyBlockError),
         ):
             run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/fake"),
                 mcp_deps=[denied_mcp],
                 no_policy=False,

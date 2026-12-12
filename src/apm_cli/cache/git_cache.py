@@ -45,7 +45,7 @@ from ..utils.git_sparse import apply_sparse_cone, materialize_tracked_symlinks
 from ..utils.path_security import PathTraversalError, ensure_path_within
 from .cached_repo import cached_repo_env, cached_repo_is_trusted, remember_ceiling
 from .integrity import verify_checkout_sha
-from .locking import atomic_land, cleanup_incomplete, shard_lock, stage_path
+from .locking import CacheLockError, atomic_land, cleanup_incomplete, shard_lock, stage_path
 from .paths import get_git_checkouts_path, get_git_db_path
 from .url_normalize import cache_shard_key
 
@@ -1842,15 +1842,16 @@ def dir_size(path: Path) -> int:
 
 
 def raise_if_tampered(exc: BaseException) -> None:
-    """Re-raise the read-only cache's tamper report found in *exc*'s chain (#5159).
+    """Re-raise a tamper report found in *exc*'s chain (#5159).
 
     A reader that falls back to a fresh clone on any cache failure calls this
-    first, so a tampered cache is reported instead of cloned past.
+    first, so a tampered cache (a read-only reader's mismatch, or a link
+    planted at a cache lock path) is reported instead of cloned past.
     """
     seen: set[int] = set()
     current: BaseException | None = exc
     while current is not None and id(current) not in seen:
-        if isinstance(current, CachedCheckoutTamperedError):
+        if isinstance(current, (CachedCheckoutTamperedError, CacheLockError)):
             raise current
         seen.add(id(current))
         current = current.__cause__ or current.__context__

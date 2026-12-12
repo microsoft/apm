@@ -34,8 +34,12 @@ The `Lint` job runs (see `.github/workflows/ci.yml`):
    max-args 12 and max-returns 8. Existing violators are grandfathered in
    `tests/quality/complexity_baseline.json`, keyed by file and function
    qualname (no line numbers); `# noqa` does not exempt a function.
+9. uv.lock source guard: `python3 scripts/check_uv_lock_sources.py`
+   (every registry is `https://pypi.org/simple`, every file is on
+   `files.pythonhosted.org`; re-lock with `UV_NO_CONFIG=1` if a private
+   index leaked in).
 
-All eight must succeed. CI evaluates these on the **PR merge commit**
+All nine must succeed. CI evaluates these on the **PR merge commit**
 (HEAD merged with current `main`), so duplication introduced by a
 recent main commit can fail your PR even if your own diff is clean.
 Always merge `main` locally before running the mirror.

@@ -342,3 +342,180 @@ def test_an_incompatible_pin_past_max_depth_is_a_conflict_not_a_silent_win(
     assert "Dependency depth limit" not in diagnostic
     # Resolution refuses before anything is written.
     assert {p: p.read_bytes() for p in sorted(tmp_path.rglob("*")) if p.is_file()} == before
+
+
+def _range_lock(constraint: str = "^1.0.0", tag: str = "v1.5.0") -> LockFile:
+    lock = LockFile()
+    lock.add_dependency(LockedDependency(repo_url="org/parent", resolved_commit="c" * 40))
+    lock.add_dependency(
+        LockedDependency(
+            repo_url="org/shared",
+            resolved_ref=tag,
+            resolved_commit=OLD,
+            resolved_tag=tag,
+            constraint=constraint,
+            version=tag.removeprefix("v"),
+        )
+    )
+    return lock
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "valid"),
+    [
+        pytest.param("^1.0.0", "^2.0.0", False, id="disjoint-ranges"),
+        pytest.param("v1.5.0", "^2.0.0", False, id="tag-outside-range"),
+        pytest.param("^1.0.0", "^1.2.0", True, id="selected-satisfies-both"),
+        pytest.param("v1.5.0", "~1.5.0", True, id="tag-inside-range"),
+    ],
+)
+@pytest.mark.parametrize("frozen", [False, True])
+def test_a_selected_release_must_satisfy_every_declared_range(
+    tmp_path: Path, first: str, second: str, valid: bool, frozen: bool
+) -> None:
+    """req-rs-001: no first-wins substitution when a declared range is unmet (#5959)."""
+    _project(tmp_path, first, second)
+    lock = _range_lock(constraint=first if first.startswith("^") else "")
+
+    graph = APMDependencyResolver(existing_lockfile=lock, frozen=frozen).resolve_dependencies(
+        tmp_path
+    )
+
+    assert graph.is_valid() is valid, graph.resolution_errors
+    # Resolution writes nothing: no lock and no deployed files, conflict or not.
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["apm.yml", "apm_modules"]
+    if not valid:
+        (diagnostic,) = graph.resolution_errors
+        assert "Cannot resolve org/shared: conflicting version ranges." in diagnostic
+        assert f"consumer -> org/parent@HEAD -> org/shared@{second}" in diagnostic
+        assert f"which does not satisfy {second}" in diagnostic
+        assert ("--frozen never rewrites it" in diagnostic) is frozen
+        if first.startswith("^"):
+            assert f"consumer -> org/shared@{first}" in diagnostic
+
+
+@pytest.mark.parametrize("tag", ["v1.5.0", "1.5.0"], ids=["v-tag", "bare-tag"])
+@pytest.mark.parametrize("transitive", [False, True], ids=["winner-shallower", "same-depth"])
+def test_a_range_rewritten_to_its_tag_during_download_is_still_checked(
+    tmp_path: Path, transitive: bool, tag: str
+) -> None:
+    """Install's download callback replaces the winner's range with its tag (#5959).
+
+    The winner must still be found and checked after that rewrite, whether
+    selection reran after the download (a deeper conflicting edge) or not (both
+    edges at one depth, as two packages requiring one dependency).
+    """
+    _project(tmp_path, "^1.0.0", "^2.0.0", transitive=transitive)
+    shared = tmp_path / "apm_modules" / "org" / "shared"
+    for path in sorted(shared.rglob("*"), reverse=True):
+        path.unlink()
+    shared.rmdir()
+
+    def download(dep_ref, modules_dir, parent_chain=""):
+        if dep_ref.ref_kind == "semver":
+            # What install's resolve phase does once the range picks a tag.
+            dep_ref.reference = tag
+            _manifest(dep_ref.get_install_path(modules_dir), "shared", [])
+        return dep_ref.get_install_path(modules_dir)
+
+    graph = APMDependencyResolver(
+        apm_modules_dir=tmp_path / "apm_modules", download_callback=download
+    ).resolve_dependencies(tmp_path)
+
+    assert not graph.is_valid()
+    (diagnostic,) = graph.resolution_errors
+    assert f"Selected {tag}, which does not satisfy ^2.0.0" in diagnostic
+    first = "consumer -> org/other@HEAD -> " if transitive else "consumer -> "
+    assert f"{first}org/shared@^1.0.0" in diagnostic
+    assert "consumer -> org/parent@HEAD -> org/shared@^2.0.0" in diagnostic
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["apm.yml", "apm_modules"]
+
+
+@pytest.mark.parametrize("tag", ["v1.5.0", "1.5.0"], ids=["v-tag", "bare-tag"])
+def test_a_same_depth_winner_with_a_child_is_still_checked_after_its_rewrite(
+    tmp_path: Path, tag: str
+) -> None:
+    """A same-depth winner that declares a child opens another level (#5977 review).
+
+    Its download rewrites ``^1.0.0`` to the tag, and the next level's selection
+    then sorts the unresolved ``^2.0.0`` first. The tag the download selected
+    must still be checked against both ranges, naming both chains.
+    """
+    _project(tmp_path, "^1.0.0", "^2.0.0", transitive=True)
+    modules = tmp_path / "apm_modules" / "org"
+    _manifest(modules / "leaf", "leaf", [])
+    shared = modules / "shared"
+    for path in sorted(shared.rglob("*"), reverse=True):
+        path.unlink()
+    shared.rmdir()
+
+    def download(dep_ref, modules_dir, parent_chain=""):
+        if dep_ref.ref_kind == "semver":
+            # What install's resolve phase does once the range picks a tag.
+            dep_ref.reference = tag
+            _manifest(dep_ref.get_install_path(modules_dir), "shared", ["org/leaf"])
+        return dep_ref.get_install_path(modules_dir)
+
+    graph = APMDependencyResolver(
+        apm_modules_dir=tmp_path / "apm_modules", download_callback=download
+    ).resolve_dependencies(tmp_path)
+
+    assert not graph.is_valid()
+    (diagnostic,) = graph.resolution_errors
+    assert f"Selected {tag}, which does not satisfy ^2.0.0" in diagnostic
+    assert "consumer -> org/other@HEAD -> org/shared@^1.0.0" in diagnostic
+    assert "consumer -> org/parent@HEAD -> org/shared@^2.0.0" in diagnostic
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["apm.yml", "apm_modules"]
+
+
+def test_an_unpinned_winner_keeps_the_default_branch_policy(tmp_path: Path) -> None:
+    """A ref-less declaration selects no release, so ranges below it are not checked."""
+    _project(tmp_path, "^1.0.0", "^2.0.0")
+    _manifest(tmp_path, "consumer", ["org/shared", "org/parent"])
+
+    graph = APMDependencyResolver().resolve_dependencies(tmp_path)
+
+    assert graph.is_valid(), graph.resolution_errors
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["apm.yml", "apm_modules"]
+
+
+@pytest.mark.parametrize("tag", ["v1.5.0", "1.5.0"], ids=["v-tag", "bare-tag"])
+def test_frozen_admission_reads_a_lock_that_recorded_only_the_literal_tag(
+    tmp_path: Path, tag: str
+) -> None:
+    """A lock row from a literal tag has resolved_ref but no resolved_tag (#5959).
+
+    The frozen fast path admits edges through add() alone, so add() must read
+    that release and refuse the range it misses.
+    """
+    from apm_cli.deps.dependency_graph import DependencyNode
+    from apm_cli.deps.immutable_requirements import (
+        ImmutableRequirementError,
+        ImmutableRequirements,
+    )
+    from apm_cli.models.apm_package import APMPackage
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    lock = LockFile()
+    lock.add_dependency(LockedDependency(repo_url="org/parent", resolved_commit="c" * 40))
+    lock.add_dependency(
+        LockedDependency(repo_url="org/shared", resolved_ref=tag, resolved_commit=OLD)
+    )
+    requirements = ImmutableRequirements("consumer", None, lock, frozen=True)
+
+    def node(spec: str, parent=None) -> DependencyNode:
+        return DependencyNode(
+            package=APMPackage(name=spec, version="unknown"),
+            dependency_ref=DependencyReference.parse(spec),
+            depth=1 if parent is None else parent.depth + 1,
+            parent=parent,
+        )
+
+    requirements.add(node(f"org/shared#{tag}"))
+    parent = node("org/parent")
+    requirements.add(parent)
+    with pytest.raises(ImmutableRequirementError, match="conflicting version ranges") as raised:
+        requirements.add(node("org/shared#^2.0.0", parent))
+
+    assert f"apm.lock.yaml selects {tag}, which does not satisfy ^2.0.0" in str(raised.value)
+    assert sorted(path.name for path in tmp_path.iterdir()) == []

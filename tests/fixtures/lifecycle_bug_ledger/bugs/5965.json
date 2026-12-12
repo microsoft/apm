@@ -1,0 +1,21 @@
+{
+  "issue": 5965,
+  "fixed_in": "Unreleased",
+  "summary": "A lockfile written for a GitHub Enterprise Server dependency with a mixed-case path while GITHUB_HOST named that host (repo_url folded lowercase, materialization_repo_url in the declared case) failed to load, and apm audit failed, once GITHUB_HOST was unset or different; lock identity now folds repository case by a fixed host rule (github.com and *.ghe.com only, never GITHUB_HOST), such legacy entries load under their declared spelling and are rewritten once, and two spellings of one GHES repo in one graph get the named alias refusal.",
+  "failure_modes": [
+    "reference",
+    "auth"
+  ],
+  "properties": [
+    "reference.depth_reuses_canonical_shallowest_node_identity",
+    "auth.credentials_isolated"
+  ],
+  "regression_tests": [
+    "tests/integration/test_lock_identity_case_matrix.py::test_lock_identity_survives_any_github_host_state",
+    "tests/integration/test_lock_identity_case_matrix.py::test_fresh_lock_bytes_do_not_depend_on_github_host",
+    "tests/integration/test_lock_identity_case_matrix.py::test_a_lock_folded_under_github_host_upgrades_once",
+    "tests/integration/test_lock_identity_case_matrix.py::test_two_spellings_of_one_ghes_repo_are_refused_by_name",
+    "tests/integration/test_lock_identity_case_matrix.py::test_user_scope_lock_is_independent_of_github_host",
+    "tests/unit/models/test_repository_case_rule.py::test_identity_case_follows_the_host_never_github_host"
+  ]
+}

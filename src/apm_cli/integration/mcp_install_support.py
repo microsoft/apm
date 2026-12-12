@@ -97,6 +97,11 @@ def _validate_registry_servers(
     return valid_servers
 
 
+# Server names skipped for at least one runtime in this install run (reported
+# in the summary as skipped, never as configured).
+SKIPPED_SERVERS: builtins.set[str] = builtins.set()
+
+
 def _skip_unsupported_remote_transport(
     runtime: str,
     name: str,
@@ -150,6 +155,7 @@ def _skip_unsupported_remote_transport(
         return False
     if transport is not None:
         skip_unsupported_remote(client, name, transport, warn=logger.warning)
+    SKIPPED_SERVERS.add(name)
     retire_runtime_claim(
         client,
         runtime,

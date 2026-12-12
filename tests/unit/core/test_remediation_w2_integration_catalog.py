@@ -40,6 +40,9 @@ _NETWORK = "needs an MCP registry lookup"
 COMPONENT_ONLY: dict[str, str] = {
     "canvas-extensions-blocked": "needs a published Copilot canvas extension and the "
     "copilot-app flag; approval itself is covered by the executables proofs",
+    "claude-user-mcp-entry-kept": "executed as printed by "
+    "test_user_install_keeps_a_value_edited_after_an_earlier_install (remove the entry, "
+    "rerun apm install -g)",
     "codex-agent-claude-model": _SOURCE,
     "codex-agent-field-not-string": _SOURCE,
     "codex-agent-frontmatter-invalid": _SOURCE,
@@ -72,6 +75,21 @@ COMPONENT_ONLY: dict[str, str] = {
     "project-hook-file-unreadable": "executed as printed by "
     "test_an_unreadable_root_hook_file_falls_back_to_the_wipe_and_says_so (fix the file, "
     "rerun apm install, the project's entries are restored)",
+    "skill-discovery-limit": "needs a package past the discovery limits (50,000 folders or "
+    "1,000 skills); choosing the folder is the manual step",
+    "skill-paths-refresh": "executed as printed by "
+    "test_the_printed_recovery_repairs_a_wrong_folder_at_the_same_commit "
+    "(tests/integration/test_lock_skill_paths_replay.py)",
+    "skill-name-conflict": "executed as printed by "
+    "test_the_printed_skill_hint_installs_exactly_that_skill "
+    "(tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py)",
+    "skill-frontmatter-missing": "printed by test_no_valid_skill_fails_and_writes_nothing "
+    "(tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py); fixing the SKILL.md "
+    "frontmatter is the manual step",
+    "apm-manifest-missing": "executed with a real folder path by "
+    "test_an_apm_folder_without_a_manifest_says_so "
+    "(tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py); the placeholder path is "
+    "the manual step",
     "skill-conflict-unmanaged": "needs an unmanaged skill that differs from the package copy; "
     "the rename is the manual step",
     "skill-selection-declared-unmatched": "needs a transitive package whose own apm.yml "

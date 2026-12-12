@@ -22,6 +22,7 @@ one exists only under ``apm_modules`` until ``apm compile`` renders it.
 from __future__ import annotations
 
 import json
+import re
 import zipfile
 from pathlib import Path
 
@@ -347,7 +348,9 @@ def test_antigravity_renders_native_rules_and_hooks(lifecycle_world) -> None:
     and hook commands resolve from the folder holding .agents/hooks.json."""
     use_policy(lifecycle_world, "allow")
     root = _antigravity_package(
-        lifecycle_world, "f-agy", {"PreToolUse": "Bash", "PostToolUse": "Write|Edit"}
+        lifecycle_world,
+        "f-agy",
+        {"PreToolUse": ["Bash", "Read"], "PostToolUse": "Write|Edit"},
     )
     scenario = Scenario(
         lifecycle_world,
@@ -368,17 +371,41 @@ def test_antigravity_renders_native_rules_and_hooks(lifecycle_world) -> None:
     hooks_json = agents / "hooks.json"
     assert hooks_json.is_file(), step.output
     container = json.loads(hooks_json.read_text(encoding="utf-8"))["apm"]
-    pre, post = container["PreToolUse"][0], container["PostToolUse"][0]
-    # Tool names from https://antigravity.google/docs/hooks ("Supported tools").
+    (pre, read), post = container["PreToolUse"], container["PostToolUse"][0]
+    # Tool names from https://antigravity.google/docs/hooks ("Supported tools", checked
+    # 2026-12-10): matchers compare the active tool name verbatim, and agy fires
+    # write_file/edit_file, never the retired write_to_file (#5922).
     assert pre["matcher"] == "run_command"
-    assert post["matcher"] == "write_to_file|replace_file_content|multi_replace_file_content"
-    for entry in (pre, post):
+    assert post["matcher"] == "write_file|edit_file"
+    assert read["matcher"] == "read_file"
+    # A Read hook never fires on a write, and the Write|Edit hook never on a read.
+    assert re.fullmatch(read["matcher"], "write_file") is None
+    assert re.fullmatch(post["matcher"], "read_file") is None
+    for entry in (pre, post, read):
         command = entry["hooks"][0]["command"]
         assert command == "./hooks/f-agy/scripts/check.sh", command
         assert (agents / command).is_file(), command
     deployed = {p: p.read_bytes() for p in (hooks_json, rules / "f-agy.md", rules / "f-agy-py.md")}
     scenario.run("install")
     assert {p: p.read_bytes() for p in deployed} == deployed  # I2: rerun is byte-stable
+    # A hooks.json APM 0.40.0 wrote carries the retired names, in the file and in
+    # its apm-hooks.json ownership sidecar; the next install rewrites each entry in
+    # place, with no duplicate (I2, I9).
+    for written in (hooks_json, agents / "apm-hooks.json"):
+        written.write_text(
+            written.read_text(encoding="utf-8")
+            .replace(
+                '"write_file|edit_file"',
+                '"write_to_file|replace_file_content|multi_replace_file_content"',
+            )
+            .replace('"read_file"', '"view_file"'),
+            encoding="utf-8",
+        )
+    scenario.source_moved()  # the 0.40.0 bytes drift the APM-owned entries
+    upgraded = scenario.run("install")
+    container = json.loads(hooks_json.read_text(encoding="utf-8"))["apm"]
+    assert [len(container["PreToolUse"]), len(container["PostToolUse"])] == [2, 1]
+    assert hooks_json.read_bytes() == deployed[hooks_json], upgraded.output
     scenario.pair()
     scenario.finish()
 
