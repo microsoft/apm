@@ -73,6 +73,7 @@ installs only when you name it with `--skill`.
 | What `--skill` accepts | The frontmatter `name` only | The frontmatter `name`, the skill's folder name or its path. Same skill, same bytes. Folder names and paths match exactly, with case |
 | Case in a `--skill` name | Ignored (`--skill Code-Review` installs `code-review`) | Ignored for ASCII names, and `apm.yml` records the folder. A name with non-ASCII letters must match exactly. Two skills whose names differ only in case are refused, and so is a selector that is one skill's folder and another's name in a different case (`review` against `name: Review`); pick one by its path |
 | How skills land in agent folders | Symlinks by default | Copies, with per-file hashes in `apm.lock.yaml` |
+| A skill folder name longer than 64 characters | Deploys it under its full name | Caps the deployed name at 64 characters (the Agent Skills limit) and trims a trailing hyphen left by the cut. File contents are identical |
 
 ## From Claude Code plugin marketplaces
 
