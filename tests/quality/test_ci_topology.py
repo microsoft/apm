@@ -4856,6 +4856,9 @@ def _assert_mutation_shards_enforce_every_owner(workflow: WorkflowNode) -> None:
         for job_step in job.get("steps") or []:
             assert not str(job_step.get("uses", "")).startswith("actions/cache")
     _assert_mutation_setup_steps_fail_fast(workflow)
+    concurrency = workflow["concurrency"]
+    assert "${{ github.ref }}" in concurrency["group"], "a branch dispatch must not cancel main's"
+    assert concurrency["cancel-in-progress"] is True
 
 
 MUTATION_SETUP_STEPS = {
@@ -4911,7 +4914,14 @@ def test_mutation_setup_hang_drift_fails(job_id: str, step_name: str, drift: str
 
 @pytest.mark.parametrize(
     "mutation",
-    ["no-negative-control", "soft-shard", "static-matrix", "no-schedule", "baseline-write"],
+    [
+        "no-negative-control",
+        "soft-shard",
+        "static-matrix",
+        "no-schedule",
+        "baseline-write",
+        "shared-group",
+    ],
 )
 def test_mutation_shard_drift_fails(mutation: str) -> None:
     workflow = load_workflow(MUTATION_WORKFLOW)
@@ -4919,6 +4929,8 @@ def test_mutation_shard_drift_fails(mutation: str) -> None:
     step = workflow_step(shard, MUTATION_STEP)
     if mutation == "no-negative-control":
         step["run"] = step["run"].replace("--negative-control", "")
+    elif mutation == "shared-group":
+        workflow["concurrency"]["group"] = "mutation-testing-pilot"
     elif mutation == "soft-shard":
         shard["continue-on-error"] = True
     elif mutation == "static-matrix":
