@@ -599,18 +599,23 @@ def project_mcp_cleanup_reachable(
     return runtime_scoped or (project_root / opt_in_dir).is_dir()
 
 
-def require_removable_mcp_connections(
+def mcp_removal_conflicts(
     client: Any,
     names: set[str],
     stored_configs: dict[str, dict],
     native_hashes: dict[str, str] | None = None,
-) -> set[str]:
-    """Refuse removal when recorded names do not prove unchanged native content."""
+) -> list[str]:
+    """The *names* whose native entry does not prove APM's unchanged content (sorted).
+
+    The one ownership check every MCP removal reads (#4792). Masked adapters are
+    compared in masked space through the recorded fingerprint. Callers that keep
+    and report instead of refusing read this directly; removal paths that refuse
+    use :func:`require_removable_mcp_connections`.
+    """
     from apm_cli.core.conflict_detector import MCPConflictDetector
-    from apm_cli.install.errors import RequiredIntegrationError
 
     existing = MCPConflictDetector(client).get_existing_server_configs() if names else {}
-    conflicts = [
+    return [
         name
         for name in sorted(names)
         if compare_native_mcp_connection(
@@ -625,6 +630,18 @@ def require_removable_mcp_connections(
         )
         is NativeMcpConnectionState.CONFLICT
     ]
+
+
+def require_removable_mcp_connections(
+    client: Any,
+    names: set[str],
+    stored_configs: dict[str, dict],
+    native_hashes: dict[str, str] | None = None,
+) -> set[str]:
+    """Refuse removal when recorded names do not prove unchanged native content."""
+    from apm_cli.install.errors import RequiredIntegrationError
+
+    conflicts = mcp_removal_conflicts(client, names, stored_configs, native_hashes)
     if conflicts:
         raise RequiredIntegrationError(
             f"Preserved MCP connection(s) {', '.join(conflicts)} in "
