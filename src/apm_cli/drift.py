@@ -639,14 +639,9 @@ def should_force_ref_recheck(
             # commit. The download phase skips packages the callback already
             # fetched, so this moves the update fetch earlier rather than adding
             # one.
-            # A full SHA is immutable, so it is skipped only while the lock row
-            # holds that same commit. A same-repo child inherits its parent's new
-            # commit, and its old lock row must not hide a changed manifest.
-            reference = dep_ref.reference
-            if not is_full_revision_pin(reference):
-                return True
-            locked_commit = _locked_commit(locked_dep)
-            return locked_commit is not None and locked_commit.lower() != reference.strip().lower()
+            return not is_full_revision_pin(dep_ref.reference) or _pin_moved_past_lock(
+                dep_ref.reference, locked_dep
+            )
         return False
     if detect_ref_change(dep_ref, locked_dep, update_refs=False):
         return True
@@ -658,6 +653,17 @@ def should_force_ref_recheck(
 LOCKED_COPY_GIT_HEAD = "git-head"
 LOCKED_COPY_PIN = "pin"
 LOCKED_COPY_CONTENT_HASH = "content-hash"
+
+
+def _pin_moved_past_lock(reference: str, locked_dep: Any) -> bool:
+    """Whether a full-SHA *reference* names a commit other than the locked one.
+
+    A full SHA is immutable, so it is skipped only while the lock row holds that
+    same commit. A same-repo child inherits its parent's new commit, and its old
+    lock row must not hide a changed manifest (#5895).
+    """
+    locked_commit = _locked_commit(locked_dep)
+    return locked_commit is not None and locked_commit.lower() != reference.strip().lower()
 
 
 def _locked_commit(locked_dep: Any) -> str | None:
