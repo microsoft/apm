@@ -682,3 +682,27 @@ def test_user_scope_judges_require_on_the_resolved_graph(tmp_path: Path) -> None
 
     assert verdict([("acme/carrier", 1), ("acme/base", 2)]) is True
     assert verdict([("acme/carrier", 1)]) is False
+
+
+def test_install_judges_require_in_the_breadth_first_order_audit_uses() -> None:
+    """Two transitive packages one require entry identifies (same host and path, other
+    port): install picks the shallower one first, as audit's lock walk does, whatever
+    order the resolver listed them in (I3)."""
+    deep = DependencyReference.parse("acme/base#v1.0.0")
+    shallow = DependencyReference.parse("acme/base#v2.0.0")
+    shallow.port = 7999
+    nodes = {
+        "acme/tier": SimpleNamespace(
+            dependency_ref=DependencyReference.parse("acme/tier"), depth=1
+        ),
+        "deep": SimpleNamespace(dependency_ref=deep, depth=3),
+        "shallow": SimpleNamespace(dependency_ref=shallow, depth=2),
+    }
+    ctx = SimpleNamespace(
+        apm_package=None,
+        dependency_graph=SimpleNamespace(dependency_tree=SimpleNamespace(nodes=nodes)),
+        deps_to_install=[deep, shallow],
+        existing_lockfile=None,
+    )
+    judged = commit_gate.pipeline_require_deps(ctx)
+    assert [(dep.port, dep.reference) for dep in judged][1:] == [(7999, "v2.0.0"), (None, "v1.0.0")]

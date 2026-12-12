@@ -154,3 +154,32 @@ def test_a_root_without_a_deployed_row_proves_no_child(tier) -> None:
     deployed = _lock(_row("acme/tier"), child)
     control = required_presence_graph([DependencyReference.parse("acme/tier")], lock=deployed)
     assert _names(control) == ["acme/tier", "acme/base"]
+
+
+def test_two_packages_of_one_repo_on_one_host_are_not_a_host_ambiguity() -> None:
+    """Two virtual packages of one repository on one host share a path but not a host
+    conflict: a legacy repo-path ``resolved_by`` still names that host's parent, so the
+    lock graph keeps the child the install's resolution keeps (I3)."""
+    pkg_a = LockedDependency(
+        repo_url="acme/mono", virtual_path="pkgs/a", is_virtual=True, resolved_commit="a" * 40
+    )
+    pkg_b = LockedDependency(
+        repo_url="acme/mono", virtual_path="pkgs/b", is_virtual=True, resolved_commit="a" * 40
+    )
+    child = _row("acme/base", parent="acme/mono", depth=2)
+    lock = _lock(pkg_a, pkg_b, child)
+    graph = required_presence_graph([DependencyReference.parse("acme/mono/pkgs/a")], lock=lock)
+    assert "acme/base" in _names(graph)
+
+
+def test_exact_parent_keys_follow_the_lock_discriminator() -> None:
+    """A lock written under a ``replace:`` block (even an empty one) records exact parent
+    keys; a parent key equal to a bare path is then exact, not a cross-host alias."""
+    child = _row("acme/base", parent="acme/tier", depth=2)
+    lock = _lock(_row("acme/tier"), _row("acme/tier", host="ghe.example.com"), child)
+    lock.replacements = []
+    graph = required_presence_graph([DependencyReference.parse("acme/tier")], lock=lock)
+    assert "acme/base" in _names(graph)
+    lock.replacements = None
+    legacy = required_presence_graph([DependencyReference.parse("acme/tier")], lock=lock)
+    assert "acme/base" not in _names(legacy)

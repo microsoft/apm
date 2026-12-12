@@ -1544,6 +1544,10 @@ def test_a_required_package_reached_through_a_replaced_source_counts(lifecycle_w
     assert any(lifecycle_world.project.rglob("skills/p-skill/SKILL.md")), text
     audit = driver.run(lifecycle_world, ["audit", "--ci", "--no-fail-fast"])
     assert _MISSING not in _text(audit), _text(audit)
+    mcp = driver.run(lifecycle_world, list(_INLINE))
+    assert mcp.returncode == 0, _text(mcp)
+    assert _UNDECLARED not in _text(mcp), _text(mcp)
+    assert _configured(lifecycle_world, "p-inline"), _text(mcp)
 
 
 def test_a_transitive_package_on_another_host_does_not_satisfy_require(lifecycle_world) -> None:

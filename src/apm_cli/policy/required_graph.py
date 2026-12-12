@@ -68,9 +68,15 @@ def _reachable_rows(roots: Sequence[Any], lock: LockFile) -> list[LockedDependen
 
     rows = [row for row in lock.get_package_dependencies() if _deployed(row)]
     # A legacy ``resolved_by`` names its parent by repository path alone; that
-    # path identifies a parent only when no other host locks the same path.
-    paths = Counter(row.canonical_repo_url for row in lock.get_package_dependencies())
-    exact_keys = any(row.replacement is not None for row in lock.get_package_dependencies())
+    # path identifies a parent only when no other host locks the same path. Only
+    # distinct hosts count: two packages of one repository on one host agree.
+    hosts: dict[str, set[Any]] = defaultdict(set)
+    for row in lock.get_package_dependencies():
+        hosts[row.canonical_repo_url].add((row.host, row.port))
+    paths = Counter({path: len(found) for path, found in hosts.items()})
+    # A lock written under a ``replace:`` block (even an empty one) records exact
+    # parent keys (``lockfile_parent_identity``); its ``replacements`` says so.
+    exact_keys = lock.replacements is not None
     children: dict[str, list[LockedDependency]] = defaultdict(list)
     for row in rows:
         if row.depth > 1 and row.resolved_by:
