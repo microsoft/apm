@@ -41,3 +41,17 @@ def test_each_command_rereads_home_for_the_default_root_check(
     with invocation_scope():
         assert configured_user_root("opencode") == first / ".config" / "opencode"
     assert reads == [first, second]
+
+
+def test_a_dot_segment_value_is_normalised_lexically_as_opencode_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5928 review: OpenCode joins with path.join, so ``..`` is resolved before links."""
+    cfg, elsewhere = tmp_path / "cfg", tmp_path / "elsewhere" / "nested"
+    cfg.mkdir()
+    elsewhere.mkdir(parents=True)
+    (cfg / "link").symlink_to(elsewhere, target_is_directory=True)
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path / "home"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", f"{cfg}/link/../custom")
+
+    assert configured_user_root("opencode") == cfg / "custom" / "opencode"

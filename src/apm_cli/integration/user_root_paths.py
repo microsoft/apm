@@ -36,7 +36,8 @@ def xdg_user_root(raw: str, subdir: str, default_dir: str) -> Path | None:
     key = (raw, subdir, default_dir)
     if memo is not None and key in memo:
         return memo[key]
-    root: Path | None = base / subdir
+    # OpenCode joins with path.join, which drops ".." lexically before any link is followed.
+    root: Path | None = Path(os.path.normpath(base / subdir))
     default = Path.home() / default_dir
     if os.path.normpath(root) == os.path.normpath(default) or _same_entry(base, default.parent):
         root = None
