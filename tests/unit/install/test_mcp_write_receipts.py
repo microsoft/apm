@@ -14,8 +14,10 @@ from apm_cli.install.mcp.write_receipts import (
     forget_removed_mcp_writes,
     journal_mcp_writes,
     kept_mcp_writes,
+    mark_unowned_mcp_writes,
     note_mcp_write,
     retire_undeclared_mcp_writes,
+    unclaimed_mcp_writes,
 )
 from apm_cli.utils.path_security import PathTraversalError
 
@@ -1224,3 +1226,126 @@ def test_an_adapter_reads_a_list_server_table_as_no_entries(project: Path, runti
     else:
         assert client.native_conflict_guidance(SERVER, ENTRY) is None
     assert config.read_bytes() == before
+
+
+# -- #4864: a refused deselection's leftover retires on its write receipt --
+
+
+def _deselection_leftover(root: Path, *, runtime: str = "copilot") -> None:
+    """The refusal marked *runtime*'s record of SERVER unowned (the lock dropped its claim)."""
+    mark_unowned_mcp_writes(root, user_scope=False, dropped={runtime: {SERVER}}, logger=_Logger())
+
+
+def _reconcile_claimed(root: Path, claimed: dict[str, set[str]], logger: _Logger) -> None:
+    """A later complete install with a lockfile: *claimed* is its per-runtime claims."""
+    retire_undeclared_mcp_writes(
+        {SERVER},
+        project_root=root,
+        user_scope=False,
+        exclude=None,
+        logger=logger,
+        retire=False,
+        claimed=claimed,
+    )
+
+
+def test_an_unowned_leftover_its_record_proves_is_retired(project: Path) -> None:
+    _write_entries(project, {"user-mcp": {"type": "stdio", "command": "mine", "args": []}})
+    _install_write(project, _Logger())
+    _deselection_leftover(project)
+    logger = _Logger()
+
+    _reconcile_claimed(project, {"codex": {SERVER}}, logger)
+
+    assert set(_servers(project)) == {"user-mcp"}
+    assert logger.removed == {SERVER} and not logger.warnings
+    assert McpWriteReceipts.open(project, user_scope=False).writes == {}
+
+
+def test_an_unclaimed_entry_no_refusal_left_unowned_is_never_touched(project: Path) -> None:
+    """A lock that merely does not claim an entry is not a refused deselection."""
+    _install_write(project, _Logger())
+    before = _config(project).read_bytes()
+    logger = _Logger()
+
+    _reconcile_claimed(project, {}, logger)
+
+    assert _config(project).read_bytes() == before
+    assert not logger.removed and not logger.warnings
+
+
+@pytest.mark.parametrize(
+    "claimed",
+    [{"copilot": {SERVER}}, {"claude": {SERVER}}],
+    ids=["claimed-again", "shared-destination-claimed"],
+)
+def test_a_claimed_leftover_or_destination_is_never_retired(
+    project: Path, claimed: dict[str, set[str]]
+) -> None:
+    """Its runtime claims it again, or another runtime claims the same config and key."""
+    _install_write(project, _Logger())
+    _deselection_leftover(project)
+    before = _config(project).read_bytes()
+    logger = _Logger()
+
+    _reconcile_claimed(project, claimed, logger)
+
+    assert _config(project).read_bytes() == before
+    assert not logger.removed
+
+
+def test_an_edited_unowned_leftover_is_kept_and_reported(project: Path) -> None:
+    _install_write(project, _Logger())
+    _deselection_leftover(project)
+    _write_entries(project, {SERVER: {**ENTRY, "args": ["--edited"]}})
+    logger = _Logger()
+
+    _reconcile_claimed(project, {}, logger)
+
+    assert _servers(project)[SERVER]["args"] == ["--edited"]
+    assert not logger.removed
+    (warning,) = logger.warnings
+    assert f"Kept MCP server '{SERVER}'" in warning
+    assert "not the one APM last wrote for copilot" in warning
+    ((write, _config_shown, retirable),) = unclaimed_mcp_writes(
+        project, user_scope=False, claimed={}
+    )
+    assert write.name == SERVER and not retirable
+
+
+def test_a_masked_fingerprint_keeps_and_reports_even_a_matching_leftover(project: Path) -> None:
+    """Windsurf's fingerprint masks resolved values, so a match cannot show no edit."""
+    from apm_cli.adapters.client.windsurf import WindsurfClientAdapter
+    from apm_cli.install.mcp.fingerprint import is_masked_fingerprint
+
+    config = Path.home() / ".codeium" / "windsurf" / "mcp_config.json"
+    config.parent.mkdir(parents=True)
+    entry = {"type": "http", "url": "http://127.0.0.1:8000/company"}
+    recorded = WindsurfClientAdapter().managed_fingerprint(entry)
+    assert is_masked_fingerprint(recorded)
+    with journal_mcp_writes(project, user_scope=False, logger=_Logger()):
+        config.write_text(json.dumps({"mcpServers": {SERVER: entry}}) + "\n")
+        note_mcp_write("windsurf", SERVER, recorded)
+    _deselection_leftover(project, runtime="windsurf")
+    before = config.read_bytes()
+    logger = _Logger()
+
+    _reconcile_claimed(project, {}, logger)
+
+    assert config.read_bytes() == before
+    assert not logger.removed
+    (warning,) = logger.warnings
+    assert "cannot confirm the entry is the one it wrote" in warning
+    ((_write, _shown, retirable),) = unclaimed_mcp_writes(project, user_scope=False, claimed={})
+    assert not retirable
+
+
+def test_audit_names_an_unowned_leftover_the_next_install_retires(project: Path) -> None:
+    _install_write(project, _Logger())
+    _deselection_leftover(project)
+
+    ((write, shown, retirable),) = unclaimed_mcp_writes(project, user_scope=False, claimed={})
+
+    assert (write.runtime, write.name, retirable) == ("copilot", SERVER, True)
+    assert shown == ".mcp.json"
+    assert _servers(project)[SERVER] == ENTRY
