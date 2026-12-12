@@ -1554,3 +1554,112 @@ def test_a_failed_reachability_check_names_the_git_error(tmp_path: Path) -> None
     assert "git failed:" in message, message
     assert "does not appear to be a git repository" in message, message
     assert "network access" not in message, message
+
+
+@pytest.mark.parametrize(
+    ("ref", "label"),
+    [("nwparker/UX-2", "a"), ("nwparker/ux-2", "b"), ("Release", "a"), ("release", "b")],
+)
+@trust_cached_repos()
+def test_a_ref_resolves_only_to_its_exact_case(
+    tmp_path: Path, origin: _Origin, ref: str, label: str
+) -> None:
+    """S3/S4: each spelling resolves to its own ref's commit, never the other case."""
+    from apm_cli.cache.commit_reachability import admit_ref_commit
+
+    (_a, a_tip), (_b, b_tip) = _side_commit(origin, "a"), _side_commit(origin, "b")
+    _pack_refs(
+        origin,
+        {
+            "refs/heads/nwparker/UX-2": a_tip,
+            "refs/heads/nwparker/ux-2": b_tip,
+            "refs/tags/Release": a_tip,
+            "refs/tags/release": b_tip,
+        },
+    )
+    downloader = _RefDownloader(tmp_path / "cache", [origin.url], predicted=origin.url)
+
+    sha, _ = admit_ref_commit(downloader, _RefDep(), ref)
+
+    assert sha == (a_tip if label == "a" else b_tip)
+    checkout = _cache(tmp_path).get_checkout(origin.url, sha)
+    assert (checkout / f"{label}.txt").is_file()
+    assert not (checkout / f"{'b' if label == 'a' else 'a'}.txt").exists()
+
+
+@trust_cached_repos()
+def test_a_ref_that_matches_only_in_case_is_refused_naming_the_refs(
+    tmp_path: Path, origin: _Origin
+) -> None:
+    """S3: no fold; the refusal names the refs that differ only in case."""
+    from apm_cli.cache.commit_reachability import CommitNotReachableError, admit_ref_commit
+
+    (_a, a_tip), (_b, b_tip) = _side_commit(origin, "a"), _side_commit(origin, "b")
+    _pack_refs(origin, {"refs/heads/nwparker/UX-3": a_tip, "refs/heads/Nwparker/Ux-3": b_tip})
+    downloader = _RefDownloader(tmp_path / "cache", [origin.url], predicted=origin.url)
+
+    with pytest.raises(CommitNotReachableError) as excinfo:
+        admit_ref_commit(downloader, _RefDep(), "nwparker/ux-3")
+
+    message = str(excinfo.value)
+    assert "refs/heads/Nwparker/Ux-3, refs/heads/nwparker/UX-3" in message, message
+    assert "differ only in letter case" in message, message
+    assert not list((tmp_path / "cache").rglob("verified-v2/*"))
+
+
+@trust_cached_repos()
+def test_a_failed_exact_name_fetch_leaves_no_scratch_and_names_git(
+    tmp_path: Path, origin: _Origin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scratch repository is removed on failure; the refusal names git's error."""
+    import tempfile
+
+    a, a_tip = _side_commit(origin, "a")
+    _pack_refs(
+        origin,
+        {
+            "refs/heads/nwparker/UX-2": a_tip,
+            "refs/heads/nwparker/ux-2": "f" * 40,  # listed, but the object is missing
+        },
+    )
+    scratch_root = tmp_path / "tmp"
+    scratch_root.mkdir()
+    monkeypatch.setenv("TMPDIR", str(scratch_root))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    cache_root = tmp_path / "cache"
+
+    with pytest.raises(RuntimeError) as excinfo:
+        GitCache(cache_root).get_checkout(origin.url, a)
+
+    assert "git failed:" in str(excinfo.value), str(excinfo.value)
+    assert not list(scratch_root.glob("apm-reach-*")), "the scratch repository must be removed"
+    assert not list(cache_root.rglob("verified-v2/*"))
+
+
+@pytest.mark.parametrize("listed", ["held", "other"])
+def test_only_a_ref_holding_the_listed_commit_answers(
+    tmp_path: Path, origin: _Origin, listed: str
+) -> None:
+    """Hold 1: proof by object; a ref that moved since the listing never answers."""
+    import hashlib
+
+    from apm_cli.cache.commit_reachability import _reached_by_refs
+
+    a, a_tip = _side_commit(origin, "a")
+    _pack_refs(origin, {"refs/heads/nwparker/UX-2": a_tip, "refs/heads/nwparker/ux-2": origin.m2})
+    name = "refs/heads/nwparker/UX-2"
+    local = f"refs/apm-reach/{hashlib.sha256(name.encode()).hexdigest()}"
+    commit = a_tip if listed == "held" else origin.m1
+
+    reached = _reached_by_refs(
+        tmp_path / "scratch",
+        origin.url,
+        "shard",
+        a,
+        None,
+        scratch=True,
+        exact_names={local: (name, commit)},
+    )
+
+    assert reached is (listed == "held")
+    assert (tmp_path / "scratch" / "reachability" / "shard" / "refs.git").is_dir()

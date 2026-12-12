@@ -1155,6 +1155,7 @@ def _branch_and_tag_records(url: str, env, *, probed: bool = False) -> list[tupl
 def _exact_tip(url: str, ref: str, env, *, probed: bool = False) -> str:
     """Resolve *ref* to an exact origin branch or tag with ``git ls-remote``."""
     from ..deps.git_remote_ops import exact_branch_or_tag_sha, refuse_non_branch_ref
+    from ..utils.diagnostics import printable_ascii_text
 
     where = _sanitize_origin(url)
     try:
@@ -1166,8 +1167,18 @@ def _exact_tip(url: str, ref: str, env, *, probed: bool = False) -> str:
     try:
         return exact_branch_or_tag_sha(records, ref, where)
     except RuntimeError as exc:
-        if wanted & {name for _tip, name in records}:
+        names = {name for _tip, name in records}
+        if wanted & names:
             raise CommitNotReachableError(str(exc)) from exc
+        # A name that differs only in case is another ref, never this one (#6015).
+        folded = {_fold_ref_name(name) for name in wanted}
+        variants = sorted(name for name in names if _fold_ref_name(name) in folded)
+        if variants:
+            listed = ", ".join(printable_ascii_text(name) for name in variants)
+            raise _NoSuchRef(
+                f"{exc} The origin has {listed}, which differ only in letter case; "
+                "refs are matched exactly, so spell the ref as the origin does."
+            ) from exc
         raise _NoSuchRef(str(exc)) from exc
 
 
@@ -1298,8 +1309,30 @@ def case_colliding_names(names) -> bool:
     return False
 
 
+# A branch or tag name Git itself could store (git check-ref-format): the
+# names come from the remote, so nothing else may reach the refspecs git reads.
+_UNSAFE_REF_NAME = re.compile(r"[\x00-\x20\x7f~^:?*\[\\]|\.\.|@\{|//|/\.|\.lock(?:/|$)|^[-.]|[./]$")
+_FULL_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+def _fetchable_ref_name(name: str) -> bool:
+    prefix = next((p for p in ("refs/heads/", "refs/tags/") if name.startswith(p)), None)
+    if prefix is None:
+        return False
+    short = name[len(prefix) :]
+    return (
+        bool(short)
+        and _UNSAFE_REF_NAME.search(short) is None
+        and not any(part.startswith(("-", ".")) for part in short.split("/"))
+    )
+
+
 def _exact_name_refspecs(records) -> dict[str, tuple[str, str]]:
-    """Collision-free local ref -> (origin ref name, listed commit) for every head and tag."""
+    """Collision-free local ref -> (origin ref name, listed commit) for every head and tag.
+
+    A name Git could not store as a branch or tag is left out: it cannot be
+    fetched, and leaving it out can only refuse, never admit.
+    """
     import hashlib
 
     from ..deps.git_remote_ops import tag_commit_shas
@@ -1309,6 +1342,7 @@ def _exact_name_refspecs(records) -> dict[str, tuple[str, str]]:
     return {
         f"refs/apm-reach/{hashlib.sha256(name.encode('utf-8')).hexdigest()}": (name, commit)
         for name, commit in commits.items()
+        if _fetchable_ref_name(name) and _FULL_SHA.fullmatch(commit)
     }
 
 
