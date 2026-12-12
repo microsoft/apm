@@ -65,3 +65,39 @@ def test_a_non_utf8_agent_file_is_skipped_and_the_skill_still_deploys(
     again = driver.run(lifecycle_world, argv)
     assert again.returncode == 0, again.stdout + again.stderr
     assert _project_files(project) == before, again.stdout
+
+
+@pytest.mark.parametrize("target", ["copilot", "copilot,claude", "agent-skills"])
+def test_a_non_utf8_agent_file_is_named_once_and_its_printed_remedy_deploys_it(
+    lifecycle_world: World, target: str
+) -> None:
+    """One warning line names the decode failure, however many targets rediscover the
+    file, and its remedy converges: re-saving the file as UTF-8 and running the printed
+    command clears the warning and deploys the agent with the project's targets (I9)."""
+    import re
+
+    factory = LocalPackageFactory(lifecycle_world.root / "utf8-remedy")
+    package = factory.create("t-utf8", version="1.0.0")
+    factory.add_skill(package, "t-utf8", "---\nname: t-utf8\ndescription: hc\n---\n\nUse.\n")
+    agents = package.root / ".apm" / "agents"
+    agents.mkdir(parents=True, exist_ok=True)
+    agent = agents / "reviewer.agent.md"
+    agent.write_bytes(b"---\nname: reviewer\ndescription: r\xe9sum\xe9\n---\n\nReview.\n")
+
+    result = driver.run(lifecycle_world, ["install", str(package.root), "--target", target])
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    named = [line for line in output.splitlines() if "reviewer.agent.md" in line]
+    assert len(named) == 1, output
+    assert "is not valid UTF-8" in named[0], named
+    assert "permissions" not in named[0], named
+    (command,) = re.findall(r"run '(apm install[^']*)'", named[0])
+
+    agent.write_text(agent.read_bytes().decode("latin-1"), encoding="utf-8")
+    fixed = driver.run(lifecycle_world, command)
+    fixed_output = fixed.stdout + fixed.stderr
+    assert fixed.returncode == 0, fixed_output
+    assert "reviewer.agent.md" not in fixed_output, fixed_output
+    # The printed command runs with the project's own targets (copilot in this world).
+    deployed = lifecycle_world.project / ".github" / "agents" / "reviewer.agent.md"
+    assert "r\u00e9sum\u00e9" in deployed.read_text(encoding="utf-8")

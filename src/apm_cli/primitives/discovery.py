@@ -127,6 +127,8 @@ def discover_primitives(
     base_dir: str = ".",
     exclude_patterns: list[str] | None = None,
     inventory: CompileInventory | None = None,
+    *,
+    report_undecodable: bool = True,
 ) -> PrimitiveCollection:
     """Find all APM primitive files in the project.
 
@@ -141,6 +143,8 @@ def discover_primitives(
     Args:
         base_dir (str): Base directory to search in. Defaults to current directory.
         exclude_patterns (Optional[List[str]]): Glob patterns for paths to exclude.
+        report_undecodable (bool): Print a warning for a file that is not valid
+            UTF-8. Install passes False: its classification owner names the file.
 
     Returns:
         PrimitiveCollection: Collection of discovered and parsed primitives.
@@ -179,7 +183,8 @@ def discover_primitives(
                 primitive = parse_primitive_file(file_path, source="local")
                 collection.add_primitive(primitive)
             except Exception as e:
-                print(f"Warning: Failed to parse {file_path}: {e}")
+                if report_undecodable or not isinstance(e.__cause__, UnicodeDecodeError):
+                    print(f"Warning: Failed to parse {file_path}: {e}")
 
     # Discover SKILL.md at project root
     _discover_local_skill(base_dir, collection, exclude_patterns=safe_patterns)

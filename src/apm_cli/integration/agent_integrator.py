@@ -157,10 +157,8 @@ class AgentIntegrator(BaseIntegrator):
         package_name: str,
     ) -> None:
         if classification.warning and diagnostics is not None:
-            diagnostics.warn(
-                message=classification.warning,
-                package=printable_ascii_text(package_name),
-            )
+            # Each target's pass rediscovers the file; the user reads it once (I9).
+            diagnostics.warn_once(classification.warning, printable_ascii_text(package_name))
 
     def find_agent_files(
         self,

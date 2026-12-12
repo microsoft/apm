@@ -12,7 +12,11 @@ import yaml
 
 from apm_cli.agent_plugins.constants import PLUGIN_SCHEMA_ID
 from apm_cli.agent_plugins.errors import AgentPluginManifestError
-from apm_cli.core.remediation import AGENT_SOURCE_ASSET_SKIPPED, AGENT_SOURCE_UNREADABLE
+from apm_cli.core.remediation import (
+    AGENT_SOURCE_ASSET_SKIPPED,
+    AGENT_SOURCE_NOT_UTF8,
+    AGENT_SOURCE_UNREADABLE,
+)
 from apm_cli.utils.diagnostics import printable_ascii_text
 from apm_cli.utils.paths import portable_relpath
 from apm_cli.utils.yaml_io import loads_frontmatter
@@ -152,9 +156,17 @@ def classify_agent_source_file(source: Path, source_root: Path) -> AgentSourceCl
 
     try:
         content = source.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        # A file that is not UTF-8 is skipped with the unreadable warning; it never
-        # aborts discovery of the package's other primitives.
+    except UnicodeDecodeError:
+        # Skipped with its own reason and remedy; it never aborts discovery of the
+        # package's other primitives, and this is the one line that names it (I9).
+        return AgentSourceClassification(
+            PrimitiveKind.UNKNOWN,
+            warning=(
+                f"Skipped agent source {_display_path(source, source_root)}: it is not "
+                f"valid UTF-8. Action: {AGENT_SOURCE_NOT_UTF8.clause()}."
+            ),
+        )
+    except OSError:
         return AgentSourceClassification(
             PrimitiveKind.UNKNOWN,
             warning=_skipped_markdown_warning(
