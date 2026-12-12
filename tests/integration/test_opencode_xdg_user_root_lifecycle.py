@@ -315,3 +315,25 @@ def test_the_earlier_root_lists_at_most_five_files(scene: HarnessScene) -> None:
     listed = [line for line in lines if f"- {earlier}" in line]
     assert len(listed) == 5, lines
     assert [line.strip() for line in lines if "... and " in line] == ["[x]   ... and 3 more"], lines
+
+
+@pytest.mark.parametrize("inside_home", [False, True])
+def test_a_user_skill_under_the_xdg_root_is_refused_not_crashed(
+    scene: HarnessScene, inside_home: bool
+) -> None:
+    """AUD N1: an unmanaged skill under the XDG root is refused by name, wherever the root is."""
+    xdg = (scene.home if inside_home else scene.isolated.root) / "custom-xdg"
+    user_skill = xdg / "opencode" / "skills" / "demo" / "SKILL.md"
+    user_skill.parent.mkdir(parents=True)
+    user_skill.write_text("---\nname: demo\ndescription: Mine\n---\nMine.\n", encoding="utf-8")
+    before = user_skill.read_bytes()
+
+    result = scene.run(
+        "install", "--target", "opencode", "--no-policy", "--global", env=_env(scene, str(xdg))
+    )
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, describe(result)
+    assert "Failed to resolve" not in output, output
+    assert "skill 'demo'" in output and "unmanaged" in output, output
+    assert user_skill.read_bytes() == before
