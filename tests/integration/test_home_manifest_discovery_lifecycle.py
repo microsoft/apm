@@ -301,3 +301,32 @@ def test_a_manifest_above_home_is_used_from_its_own_directory(
     assert adopted.returncode == 0, adopted.stdout + adopted.stderr
     assert (tmp_path / "apm.lock.yaml").is_file()
     assert list(fresh.iterdir()) == []
+
+
+def test_a_linked_home_manifest_is_named_by_its_own_directory(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A ~/apm.yml linked into a dotfiles folder: the remedy names $HOME, not the link
+    target's folder, and running it from $HOME works on the home project."""
+    home, env = _home(tmp_path)
+    (home / "apm.yml").unlink()
+    dotfiles = tmp_path / "dotfiles"
+    dotfiles.mkdir()
+    (dotfiles / "apm.yml").write_text(_STRAY_MANIFEST, encoding="utf-8")
+    (home / "apm.yml").symlink_to(dotfiles / "apm.yml")
+    fresh = home / "work" / "fresh"
+    fresh.mkdir(parents=True)
+
+    refused = _run(apm_binary_path, fresh, env, "lock")
+
+    out = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode == 1, out
+    directory = home.resolve()
+    assert f"Change to {directory}, then run 'apm lock' to work on the project at" in out, out
+    assert f"Change to {dotfiles.resolve()}" not in out, out
+
+    from_home = _run(apm_binary_path, home, env, "lock")
+
+    assert from_home.returncode == 0, from_home.stdout + from_home.stderr
+    assert (home / "apm.lock.yaml").is_file()
+    assert not (dotfiles / "apm.lock.yaml").exists()

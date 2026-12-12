@@ -673,8 +673,10 @@ def refuse_home_manifest(refused: Path, command: str) -> NoReturn:
     )
 
     from ..utils.console import _rich_error
+    from ..utils.diagnostics import printable_ascii_text
 
-    directory = refused.resolve().parent
+    # The directory that holds the entry, not a linked apm.yml's target (dotfiles).
+    directory = printable_ascii_text(str(refused.parent.resolve()))
     remedies = (
         HOME_MANIFEST_NEW_PROJECT,
         HOME_MANIFEST_USER_SCOPE[command],
