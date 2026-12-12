@@ -812,8 +812,11 @@ def interrupts_deferred():
 
 def main():
     """Main entry point for the CLI."""
+    from apm_cli.utils.credential_rendering import mask_process_output
     from apm_cli.utils.git_env import disable_implicit_cwd_search
 
+    # Backstop masker for credentials in declared sources and refs.
+    mask_process_output()
     # A bare program name never resolves from the working directory, in this
     # process or any APM helper child (Windows searches it before PATH).
     disable_implicit_cwd_search()

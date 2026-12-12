@@ -2772,8 +2772,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="contracts-tooling-required-graph-routing",
         rule_id="contracts-tooling-required-graph-routing",
         path="src/apm_cli/policy/policy_checks.py",
-        old="require_deps=required_presence_graph(apm_deps, lock=lock),",
-        new="require_deps=apm_deps,",
+        old='evidence=LockEvidence(project_root / "apm_modules"),',
+        new="evidence=None,",
         intent="Audit judges dependencies.require on direct dependencies, bypassing the graph owner.",
     ),
     MutationCase(
@@ -2815,6 +2815,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="        new_ref = _recorded_ref(dep, old, new_ref)",
         new="        new_ref = new_ref or None",
         intent="Update plans compare the resolver's default-branch name with the recorded ref.",
+    ),
+    MutationCase(
+        guard_id="contracts-tooling-vcs-metadata-membership",
+        rule_id="contracts-tooling-vcs-metadata-membership",
+        path="src/apm_cli/install/phases/local_content.py",
+        old="        if is_vcs_metadata_name(entry.name):\n",
+        new='        if entry.name == ".git":\n',
+        intent="The local package copy excludes .git with its own literal, not the gate predicate.",
     ),
     MutationCase(
         guard_id="hooks-integrations-claude-mcp-paths",

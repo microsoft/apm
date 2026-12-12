@@ -171,7 +171,7 @@ def run_mcp_policy_preflight(
             # a policy subject; target policy judges the selection itself.
             enforce_mcp_policy(
                 [dependency],
-                require_deps=mcp_gate_apm_deps(manifest=manifest, lock=lock),
+                require_deps=lambda: mcp_gate_apm_deps(manifest=manifest, lock=lock),
                 brought_in_by=None,
                 runtime=None,
                 target_decision=None,

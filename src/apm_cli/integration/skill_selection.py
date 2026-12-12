@@ -1,7 +1,9 @@
 """Resolve ``--skill`` selectors the way ``npx skills add`` matches them (#5990).
 
 A selector names a skill by its folder name, its path in the package, or the
-``name`` in its SKILL.md frontmatter. Deployment and the lockfile select by
+``name`` in its SKILL.md frontmatter. A frontmatter name matches without regard
+to ASCII case, as npx does; a non-ASCII name matches only exactly, and folder
+names and paths always match exactly. Deployment and the lockfile select by
 folder name, so a frontmatter name is translated to its folder here, once,
 against the package's discovered skills (``skill_discovery``). Internal
 skills (``metadata.internal``) are selectable only by naming them.
@@ -20,6 +22,11 @@ from apm_cli.integration.skill_discovery import (
 )
 
 
+def _name_key(name: str) -> str:
+    """How a frontmatter name is matched: ASCII case-folded, anything else exact."""
+    return name.lower() if name.isascii() and name.isprintable() else name
+
+
 @dataclass(frozen=True)
 class SkillSelectorIndex:
     """Folder names, paths and frontmatter names a package's skills answer to."""
@@ -28,6 +35,23 @@ class SkillSelectorIndex:
     subpaths: frozenset[str]
     shared_folders: dict[str, tuple[str, ...]]
     by_frontmatter: dict[str, tuple[DiscoveredSkill, ...]]
+    by_key: dict[str, tuple[DiscoveredSkill, ...]]
+    by_folder: dict[str, tuple[DiscoveredSkill, ...]]
+
+    def match(self, selector: str) -> tuple[DiscoveredSkill, ...]:
+        """The skills a selector names by frontmatter name; none when it is a folder or path."""
+        if selector in self.folders or selector in self.subpaths:
+            return ()
+        return self.by_key.get(_name_key(selector), ())
+
+    def offered_aliases(self, selectors: Iterable[str], offered: frozenset[str]) -> frozenset[str]:
+        """The selectors that name exactly one skill in *offered* by its frontmatter name."""
+        return frozenset(
+            selector
+            for selector in selectors
+            if len(skills := self.match(selector)) == 1
+            and {skills[0].folder_name, skills[0].subpath} & offered
+        )
 
     @property
     def names(self) -> frozenset[str]:
@@ -47,16 +71,23 @@ class SkillSelectorIndex:
                 continue
             if selector in self.shared_folders:
                 found[selector] = self.shared_folders[selector]
-            elif selector not in self.folders and len(self.by_frontmatter.get(selector, ())) > 1:
-                found[selector] = tuple(skill.subpath for skill in self.by_frontmatter[selector])
+            elif len(skills := self._named(selector)) > 1:
+                found[selector] = tuple(skill.subpath for skill in skills)
         return found
+
+    def _named(self, selector: str) -> tuple[DiscoveredSkill, ...]:
+        """Every skill a selector names: by its exact folder or by its frontmatter name.
+
+        A folder of one skill that case-folds to another's frontmatter name names
+        both, so it is ambiguous rather than a silent pick.
+        """
+        named = (*self.by_folder.get(selector, ()), *self.by_key.get(_name_key(selector), ()))
+        return tuple({skill.subpath: skill for skill in named}.values())
 
     def resolve(self, selector: str) -> str:
         """The token a selector deploys by: a frontmatter name becomes its skill's folder
         (its path when the folder is shared); folders, paths and unknowns pass through."""
-        if selector in self.folders or selector in self.subpaths:
-            return selector
-        skills = self.by_frontmatter.get(selector, ())
+        skills = self.match(selector)
         if len(skills) != 1:
             return selector
         skill = skills[0]
@@ -113,7 +144,10 @@ def selector_index(package_root: Path) -> SkillSelectorIndex | None:
     members = tuple(skill for group in found.conflicts for skill in group)
     skills = (*found.skills, *found.internal, *members)
     by_frontmatter: dict[str, list[DiscoveredSkill]] = {}
+    by_key: dict[str, list[DiscoveredSkill]] = {}
     for skill in skills:
+        if skill.frontmatter_name:
+            by_key.setdefault(_name_key(skill.frontmatter_name), []).append(skill)
         if skill.frontmatter_name and skill.frontmatter_name != skill.folder_name:
             by_frontmatter.setdefault(skill.frontmatter_name, []).append(skill)
     return SkillSelectorIndex(
@@ -124,16 +158,49 @@ def selector_index(package_root: Path) -> SkillSelectorIndex | None:
             for group in found.conflicts
         },
         by_frontmatter={name: tuple(group) for name, group in by_frontmatter.items()},
+        by_key={key: tuple(group) for key, group in by_key.items()},
+        by_folder={
+            name: tuple(s for s in (*found.skills, *found.internal) if s.folder_name == name)
+            for name in {s.folder_name for s in (*found.skills, *found.internal)}
+        },
     )
 
 
-def selector_folders(package_root: Path) -> dict[str, str]:
-    """``{frontmatter name: folder or path}`` for every name that picks exactly one skill."""
+class SelectorFolders(dict):
+    """``frontmatter name -> folder or path``, looked up the way the index matches a
+    selector: folders and paths pass through, names match by ``_name_key``."""
+
+    def __init__(self, entries: dict[str, str], exact: frozenset[str]) -> None:
+        super().__init__(entries)
+        self._exact = exact
+
+    def _key(self, token: object) -> str | None:
+        token = str(token)
+        return None if token in self._exact else _name_key(token)
+
+    def __contains__(self, token: object) -> bool:
+        key = self._key(token)
+        return key is not None and dict.__contains__(self, key)
+
+    def __getitem__(self, token: object) -> str:
+        if token not in self:
+            raise KeyError(token)
+        return dict.__getitem__(self, self._key(token))
+
+    def get(self, token: object, default: object = None) -> object:
+        key = self._key(token)
+        return dict.get(self, key, default) if key is not None else default
+
+
+def selector_folders(package_root: Path) -> SelectorFolders:
+    """The folder (or path) each frontmatter name that picks exactly one skill deploys by."""
     index = selector_index(package_root)
     if index is None:
-        return {}
-    return {
-        name: index.resolve(name)
-        for name, skills in index.by_frontmatter.items()
-        if len(skills) == 1 and name not in index.folders and name not in index.subpaths
-    }
+        return SelectorFolders({}, frozenset())
+    entries = {}
+    for key, skills in index.by_key.items():
+        if len(skills) == 1:
+            skill = skills[0]
+            shared = skill.folder_name in index.shared_folders
+            entries[key] = skill.subpath if shared else skill.folder_name
+    return SelectorFolders(entries, index.folders | index.subpaths)

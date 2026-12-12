@@ -14,6 +14,7 @@ vacuously. A promise row the CLI does not keep yet is a strict xfail citing its 
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -1544,6 +1545,18 @@ def test_a_required_package_reached_through_a_replaced_source_counts(lifecycle_w
     assert any(lifecycle_world.project.rglob("skills/p-skill/SKILL.md")), text
     audit = driver.run(lifecycle_world, ["audit", "--ci", "--no-fail-fast"])
     assert _MISSING not in _text(audit), _text(audit)
+    mcp = driver.run(lifecycle_world, list(_INLINE))
+    assert mcp.returncode == 0, _text(mcp)
+    assert _UNDECLARED not in _text(mcp), _text(mcp)
+    assert _configured(lifecycle_world, "p-inline"), _text(mcp)
+    # R-I3-OWNER (c): install --mcp, install --frozen and audit --ci reach one verdict.
+    frozen = driver.run(lifecycle_world, ["install", "--frozen"])
+    strict = driver.run(lifecycle_world, ["audit", "--ci"])
+    verdicts = [
+        (run.returncode, _UNDECLARED in _text(run) or _MISSING in _text(run))
+        for run in (mcp, frozen, strict)
+    ]
+    assert verdicts == [(0, False)] * 3, [_text(run) for run in (frozen, strict)]
 
 
 def test_a_transitive_package_on_another_host_does_not_satisfy_require(lifecycle_world) -> None:
@@ -1657,3 +1670,385 @@ def test_uninstalling_the_only_carrier_matches_uninstalling_a_direct_required_pa
     audit_text = _text(audit)
     assert audit.returncode == 1, audit_text
     assert _REQUIRED in audit_text and _MISSING in audit_text, audit_text
+
+
+@pytest.mark.parametrize("shape", ["no-root-row", "root-row-without-commit"])
+def test_a_child_row_under_an_undeployed_root_does_not_satisfy_require(
+    lifecycle_world, shape
+) -> None:
+    """Fail closed: the lock keeps the required package's row under a github.com carrier,
+    but the carrier has no row, or a row without a resolved commit (the pre-#5552 shape),
+    so nothing proves the child was deployed. audit --ci and install --mcp refuse and
+    write nothing; install --frozen writes nothing."""
+    factory = LocalPackageFactory(lifecycle_world.root / "r5991-git")
+    package = factory.create("t-gcarrier", version="1.0.0", dependencies=[f"{_REQUIRED}#v1.0.0"])
+    _skill(factory, package, "t-gcarrier")
+    lifecycle_world.services.publish("lifecycle/t-gcarrier", package.root)
+    _declare_only(lifecycle_world, "lifecycle/t-gcarrier#v1.0.0")
+    seeded = driver.run(lifecycle_world, ["install"])
+    assert seeded.returncode == 0, _text(seeded)
+    lock_path = lifecycle_world.project / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text("utf-8"))
+    rows = lock["dependencies"]
+    child = next(row for row in rows if str(row.get("repo_url")) == _REQUIRED)
+    assert child["resolved_by"] == "lifecycle/t-gcarrier", child
+    if shape == "no-root-row":
+        lock["dependencies"] = [row for row in rows if row is child]
+    else:
+        root = next(row for row in rows if str(row.get("repo_url")) == "lifecycle/t-gcarrier")
+        root.pop("resolved_commit")
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+    _require_policy(lifecycle_world, f"5991-undeployed-{shape}")
+    before = _project_files(lifecycle_world)
+    audit = driver.run(lifecycle_world, ["audit", "--ci", "--no-fail-fast"])
+    audit_text = _text(audit)
+    assert audit.returncode == 1, audit_text
+    assert _REQUIRED in audit_text and _MISSING in audit_text, audit_text
+    mcp = driver.run(lifecycle_world, list(_INLINE))
+    mcp_text = _text(mcp)
+    assert mcp.returncode == 1, mcp_text
+    assert f"Policy violation: {_REQUIRED} -- {_UNDECLARED}" in mcp_text, mcp_text
+    assert _project_files(lifecycle_world) == before, mcp_text
+    frozen = driver.run(lifecycle_world, ["install", "--frozen"])
+    assert frozen.returncode != 0, _text(frozen)
+    assert _project_files(lifecycle_world) == before, _text(frozen)
+
+
+def test_a_legacy_lock_child_of_an_unreached_same_repo_parent_is_not_adopted(
+    lifecycle_world,
+) -> None:
+    """Fail closed (Copilot #6018): a legacy lock records the required package at depth 3
+    under ``resolved_by: lifecycle/t-gcarrier``; the only row of that path one level up is
+    an unreached package of the same repository, so the declared depth-1 carrier does not
+    adopt it. audit --ci names it missing and install --mcp refuses, writing nothing."""
+    factory = LocalPackageFactory(lifecycle_world.root / "r6018-git")
+    package = factory.create("t-gcarrier", version="1.0.0", dependencies=[f"{_REQUIRED}#v1.0.0"])
+    _skill(factory, package, "t-gcarrier")
+    lifecycle_world.services.publish("lifecycle/t-gcarrier", package.root)
+    _declare_only(lifecycle_world, "lifecycle/t-gcarrier#v1.0.0")
+    seeded = driver.run(lifecycle_world, ["install"])
+    assert seeded.returncode == 0, _text(seeded)
+    lock_path = lifecycle_world.project / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text("utf-8"))
+    rows = lock["dependencies"]
+    carrier = next(row for row in rows if str(row.get("repo_url")) == "lifecycle/t-gcarrier")
+    child = next(row for row in rows if str(row.get("repo_url")) == _REQUIRED)
+    assert "replacements" not in lock and child["resolved_by"] == "lifecycle/t-gcarrier", lock
+    shadow = {
+        "repo_url": "lifecycle/t-gcarrier",
+        "virtual_path": "skills/t-gcarrier",
+        "is_virtual": True,
+        "resolved_commit": carrier["resolved_commit"],
+        "depth": 2,
+        "resolved_by": "lifecycle/gone",
+        **{key: carrier[key] for key in ("host", "port") if key in carrier},
+    }
+    child["depth"] = 3
+    rows.append(shadow)
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+    _require_policy(lifecycle_world, "6018-legacy-adoption")
+    before = _project_files(lifecycle_world)
+    audit = driver.run(lifecycle_world, ["audit", "--ci", "--no-fail-fast"])
+    audit_text = _text(audit)
+    assert audit.returncode == 1, audit_text
+    assert _REQUIRED in audit_text and _MISSING in audit_text, audit_text
+    mcp = driver.run(lifecycle_world, list(_INLINE))
+    mcp_text = _text(mcp)
+    assert mcp.returncode == 1, mcp_text
+    assert f"Policy violation: {_REQUIRED} -- {_UNDECLARED}" in mcp_text, mcp_text
+    assert _project_files(lifecycle_world) == before, mcp_text
+
+
+@pytest.mark.parametrize("carrier", ["root", "transitive"])
+def test_a_fresh_checkout_audit_judges_require_without_installed_packages(
+    lifecycle_world, carrier
+) -> None:
+    """``apm audit --ci`` on a fresh checkout (lock committed, no apm_modules): the lock is
+    the evidence, so a required package apm.yml declares, or one a declared carrier
+    brings in, satisfies require; no new failure appears before the first install."""
+    import shutil
+
+    if carrier == "root":
+        _declare_only(lifecycle_world, lifecycle_world.packages["p-skill:git"].spec)
+    else:
+        _declare_only(lifecycle_world, _carrier(lifecycle_world, "t-carrier", carries=True))
+    seeded = driver.run(lifecycle_world, ["install"])
+    assert seeded.returncode == 0, _text(seeded)
+    shutil.rmtree(lifecycle_world.project / "apm_modules")
+    _require_policy(lifecycle_world, f"6018-fresh-{carrier}")
+    audit = driver.run(lifecycle_world, ["audit", "--ci", "--no-fail-fast"])
+    text = _text(audit)
+    rows = [line for line in audit.stdout.splitlines() if "| required-packages " in line]
+    assert len(rows) == 1, audit.stdout
+    assert "[+]" in rows[0], rows[0]
+    assert _MISSING not in text, text
+
+
+def test_a_fresh_checkout_without_the_transitive_outputs_converges_with_apm_install(
+    lifecycle_world,
+) -> None:
+    """Known limit (#6018): when a transitive required package's deployed outputs are not
+    committed (gitignored), a fresh checkout has no evidence it was deployed, so audit
+    --ci reports it missing; the remedy, apm install then apm audit --ci, converges."""
+    import shutil
+
+    _declare_only(lifecycle_world, _carrier(lifecycle_world, "t-carrier", carries=True))
+    seeded = driver.run(lifecycle_world, ["install"])
+    assert seeded.returncode == 0, _text(seeded)
+    row = _locked(lifecycle_world)[_REQUIRED]
+    assert row.get("deployed_files"), row
+    shutil.rmtree(lifecycle_world.project / "apm_modules")
+    for rel in row["deployed_files"]:
+        target = lifecycle_world.project / rel
+        if target.is_dir():
+            shutil.rmtree(target)
+        elif target.exists():
+            target.unlink()
+    _require_policy(lifecycle_world, "6018-gitignored")
+    fresh = driver.run(lifecycle_world, ["audit", "--ci", "--no-fail-fast"])
+    fresh_rows = [line for line in fresh.stdout.splitlines() if "| required-packages " in line]
+    assert len(fresh_rows) == 1 and "[x]" in fresh_rows[0], fresh.stdout
+    assert _REQUIRED in _text(fresh), _text(fresh)
+    remedy = driver.run(lifecycle_world, ["install"])
+    assert remedy.returncode == 0, _text(remedy)
+    after = driver.run(lifecycle_world, ["audit", "--ci", "--no-fail-fast"])
+    after_rows = [line for line in after.stdout.splitlines() if "| required-packages " in line]
+    assert len(after_rows) == 1 and "[+]" in after_rows[0], after.stdout
+    assert _MISSING not in _text(after), _text(after)
+
+
+# -- R-WIDENED-GATE: install --mcp needs deployment evidence for require (#6018) ------
+# v0.40.1 refused install --mcp in each of these projects: its gate counted only the
+# declared production dependencies. The graph-wide require (#6011) must not admit a lock
+# row with no deployment evidence, nor a root reached only through devDependencies,
+# which audit --ci also refuses. Each shape is judged with apm_modules installed and on
+# a fresh checkout (apm_modules absent, the lock is the only evidence). install
+# --frozen on the dev-only shape is a tracked, pre-existing gap (#5991 comment
+# 7641928892) and is not judged here.
+
+_GCARRIER = "lifecycle/t-gcarrier"
+
+
+def _row_of(rows: list[dict], repo: str) -> dict:
+    return next(row for row in rows if str(row.get("repo_url")) == repo)
+
+
+def _forged_child_row(rows: list[dict], world) -> None:
+    root = _row_of(rows, _GCARRIER)
+    rows.append(
+        {
+            "repo_url": _REQUIRED,
+            "resolved_ref": "v1.0.0",
+            "resolved_commit": root["resolved_commit"],
+            "depth": 2,
+            "resolved_by": _GCARRIER,
+            "package_type": "apm_package",
+        }
+    )
+
+
+def _forged_child_with_borrowed_files(rows: list[dict], world) -> None:
+    """The forged child claims the files the carrier deployed."""
+    _forged_child_row(rows, world)
+    root = _row_of(rows, _GCARRIER)
+    rows[-1]["deployed_files"] = list(root["deployed_files"])
+    rows[-1]["deployed_file_hashes"] = dict(root.get("deployed_file_hashes") or {})
+
+
+def _proxy_root_row(rows: list[dict], world) -> None:
+    root = _row_of(rows, _GCARRIER)
+    root.pop("resolved_commit", None)
+    root["registry_prefix"] = "artifactory/github"
+    root["content_hash"] = "sha256:" + "0" * 64
+
+
+def _dev_only_root(rows: list[dict], world) -> None:
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["devDependencies"] = {"apm": data["dependencies"]["apm"]}
+    data["dependencies"]["apm"] = []
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+
+_NO_EVIDENCE = {
+    # shape: (carrier brings the required package, tamper, judge install --frozen)
+    "forged-child-row": (False, _forged_child_row, True),
+    "forged-child-row-borrowed-files": (False, _forged_child_with_borrowed_files, True),
+    "proxy-root-row": (True, _proxy_root_row, True),
+    "dev-dependencies-only": (True, _dev_only_root, False),
+}
+
+
+def _seed_carrier(world, label: str, *, carries: bool) -> None:
+    factory = LocalPackageFactory(world.root / f"r6018-{label}")
+    package = factory.create(
+        "t-gcarrier", version="1.0.0", dependencies=[f"{_REQUIRED}#v1.0.0"] if carries else []
+    )
+    _skill(factory, package, "t-gcarrier")
+    world.services.publish(_GCARRIER, package.root)
+    _declare_only(world, f"{_GCARRIER}#v1.0.0")
+
+
+def _tamper_lock(world, tamper, *, fresh: bool) -> None:
+    lock_path = world.project / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text("utf-8"))
+    tamper(lock["dependencies"], world)
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+    if fresh:
+        shutil.rmtree(world.project / "apm_modules")
+
+
+@pytest.mark.parametrize("state", ["installed", "fresh"])
+@pytest.mark.parametrize("shape", sorted(_NO_EVIDENCE))
+def test_install_mcp_refuses_require_without_deployment_evidence(
+    lifecycle_world, shape, state
+) -> None:
+    """Restores v0.40.1: install --mcp refuses with the require violation and writes
+    nothing when the required package has no deployment evidence (a forged child row
+    under the carrier's commit, with or without the carrier's files, or a proxy root row
+    with no commit) or is reached only through devDependencies; audit --ci refuses the
+    same project."""
+    carries, tamper, judge_frozen = _NO_EVIDENCE[shape]
+    _seed_carrier(lifecycle_world, f"{shape}-{state}", carries=carries)
+    seeded = driver.run(lifecycle_world, ["install"])
+    assert seeded.returncode == 0, _text(seeded)
+    _tamper_lock(lifecycle_world, tamper, fresh=state == "fresh")
+    _require_policy(lifecycle_world, f"6018-evidence-{shape}-{state}")
+    before = _project_files(lifecycle_world)
+    audit = driver.run(lifecycle_world, ["audit", "--ci", "--no-fail-fast"])
+    assert audit.returncode == 1, _text(audit)
+    mcp = driver.run(lifecycle_world, list(_INLINE))
+    mcp_text = _text(mcp)
+    assert mcp.returncode == 1, mcp_text
+    assert f"Policy violation: {_REQUIRED} -- {_UNDECLARED}" in mcp_text, mcp_text
+    assert not _configured(lifecycle_world, "p-inline"), mcp_text
+    assert _project_files(lifecycle_world) == before, mcp_text
+    if judge_frozen and state == "installed":
+        frozen = driver.run(lifecycle_world, ["install", "--frozen"])
+        assert frozen.returncode != 0, _text(frozen)
+        assert _project_files(lifecycle_world) == before, _text(frozen)
+
+
+# -- R-FRESH-EVIDENCE: on a fresh checkout a transitive row counts only through its own,
+# contained, present deployed_files (#6018). The carrier really brings the required
+# package; only the child row's deployed_files are changed, then apm_modules is removed.
+
+_CHILD_SKILL = ".agents/skills/p-skill/SKILL.md"
+
+
+def _outside_copy(world) -> Path:
+    """A copy of the child's deployed skill outside the project."""
+    outside = world.project.parent / "outside-6018" / "p-skill"
+    outside.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(world.project / _CHILD_SKILL, outside / "SKILL.md")
+    return outside
+
+
+def _claim(paths):
+    def tamper(rows: list[dict], world) -> None:
+        child = _row_of(rows, _REQUIRED)
+        child["deployed_files"] = paths(world) if callable(paths) else list(paths)
+        child.pop("deployed_file_hashes", None)
+
+    return tamper
+
+
+def _no_deployed_files_field(rows: list[dict], world) -> None:
+    child = _row_of(rows, _REQUIRED)
+    child.pop("deployed_files", None)
+    child.pop("deployed_file_hashes", None)
+
+
+def _absolute_path(world) -> list[str]:
+    return [str((world.project / _CHILD_SKILL).resolve())]
+
+
+def _dotdot_path(world) -> list[str]:
+    _outside_copy(world)
+    return ["../outside-6018/p-skill/SKILL.md"]
+
+
+def _symlinked_file(world) -> list[str]:
+    outside = _outside_copy(world)
+    target = world.project / _CHILD_SKILL
+    target.unlink()
+    target.symlink_to(outside / "SKILL.md")
+    return [_CHILD_SKILL]
+
+
+def _symlinked_parent(world) -> list[str]:
+    outside = _outside_copy(world)
+    folder = world.project / ".agents" / "skills" / "p-skill"
+    shutil.rmtree(folder)
+    folder.symlink_to(outside, target_is_directory=True)
+    return [_CHILD_SKILL]
+
+
+def _claimed_by_two_rows(rows: list[dict], world) -> None:
+    """The carrier's skill file is claimed by the carrier and by the child."""
+    carrier = _row_of(rows, _GCARRIER)
+    child = _row_of(rows, _REQUIRED)
+    child["deployed_files"] = [".agents/skills/t-gcarrier/SKILL.md"]
+    child.pop("deployed_file_hashes", None)
+    assert ".agents/skills/t-gcarrier/SKILL.md" in carrier["deployed_files"], carrier
+
+
+_FRESH_REFUSED = {
+    "empty-deployed-files": _claim([]),
+    "no-deployed-files-field": _no_deployed_files_field,
+    "absolute-path": _claim(_absolute_path),
+    "dotdot-path": _claim(_dotdot_path),
+    "symlink-escaping-project": _claim(_symlinked_file),
+    "symlinked-parent-dir": _claim(_symlinked_parent),
+    "path-claimed-by-two-rows": _claimed_by_two_rows,
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_FRESH_REFUSED))
+def test_a_fresh_transitive_row_without_its_own_contained_files_does_not_satisfy_require(
+    lifecycle_world, shape
+) -> None:
+    """Fail closed on a fresh checkout: an empty or missing deployed_files, a path outside
+    the project (absolute, ``..``, an escaping symlink or a symlinked parent folder), or
+    a path another row also claims is no evidence. install --mcp refuses with the require
+    violation and writes nothing; audit --ci refuses the same project."""
+    _seed_carrier(lifecycle_world, f"fresh-{shape}", carries=True)
+    seeded = driver.run(lifecycle_world, ["install"])
+    assert seeded.returncode == 0, _text(seeded)
+    _tamper_lock(lifecycle_world, _FRESH_REFUSED[shape], fresh=True)
+    _require_policy(lifecycle_world, f"6018-fresh-{shape}")
+    before = _project_files(lifecycle_world)
+    audit = driver.run(lifecycle_world, ["audit", "--ci", "--no-fail-fast"])
+    assert audit.returncode == 1, _text(audit)
+    mcp = driver.run(lifecycle_world, list(_INLINE))
+    mcp_text = _text(mcp)
+    assert mcp.returncode == 1, mcp_text
+    assert f"Policy violation: {_REQUIRED} -- {_UNDECLARED}" in mcp_text, mcp_text
+    assert not _configured(lifecycle_world, "p-inline"), mcp_text
+    assert _project_files(lifecycle_world) == before, mcp_text
+
+
+@pytest.mark.parametrize("satisfied_by", ["transitive", "root"])
+def test_require_is_satisfied_on_a_fresh_checkout_with_committed_outputs(
+    lifecycle_world, satisfied_by
+) -> None:
+    """Control: on a fresh checkout (apm_modules absent, deployed outputs committed) a
+    real transitive row with its own present files satisfies require, and so does a
+    directly declared required package, as in v0.40.1. install --mcp configures the
+    server and leaves every deployed output byte-identical."""
+    if satisfied_by == "transitive":
+        _seed_carrier(lifecycle_world, "fresh-control", carries=True)
+    else:
+        _declare_only(lifecycle_world, lifecycle_world.packages["p-skill:git"].spec)
+    seeded = driver.run(lifecycle_world, ["install"])
+    assert seeded.returncode == 0, _text(seeded)
+    shutil.rmtree(lifecycle_world.project / "apm_modules")
+    _require_policy(lifecycle_world, f"6018-fresh-control-{satisfied_by}")
+    skill = lifecycle_world.project / _CHILD_SKILL
+    skill_bytes = skill.read_bytes()
+    mcp = driver.run(lifecycle_world, list(_INLINE))
+    mcp_text = _text(mcp)
+    assert mcp.returncode == 0, mcp_text
+    assert _UNDECLARED not in mcp_text, mcp_text
+    assert _configured(lifecycle_world, "p-inline"), mcp_text
+    assert skill.read_bytes() == skill_bytes, mcp_text
