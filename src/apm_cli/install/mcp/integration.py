@@ -971,7 +971,10 @@ def run_mcp_integration(  # noqa: PLR0913
         )
 
     if should_install:
-        from apm_cli.install.mcp.write_receipts import retire_undeclared_mcp_writes
+        from apm_cli.install.mcp.write_receipts import (
+            retire_unclaimed_mcp_writes,
+            retire_undeclared_mcp_writes,
+        )
 
         # No prior lockfile names APM's servers: this installation's write
         # evidence retires the entries APM wrote and no longer deploys (#4737).
@@ -997,8 +1000,16 @@ def run_mcp_integration(  # noqa: PLR0913
             dependencies=mcp_deps,
             runtime=runtime,
             target_decision=target_decision,
-            claimed=claimed,
         )
+        if claimed is not None:
+            retire_unclaimed_mcp_writes(
+                claimed,
+                configs={**new_mcp_configs, **deferred},
+                project_root=project_root,
+                user_scope=user_scope,
+                exclude=exclude,
+                logger=logger,
+            )
 
     if prepared.omission_view is not None and lockfile_exists(lock_path):
         lockfile = LockFile.read(lock_path)

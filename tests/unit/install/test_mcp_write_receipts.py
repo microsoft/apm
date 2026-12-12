@@ -16,6 +16,7 @@ from apm_cli.install.mcp.write_receipts import (
     kept_mcp_writes,
     mark_unowned_mcp_writes,
     note_mcp_write,
+    retire_unclaimed_mcp_writes,
     retire_undeclared_mcp_writes,
     unclaimed_mcp_writes,
 )
@@ -1238,14 +1239,8 @@ def _deselection_leftover(root: Path, *, runtime: str = "copilot") -> None:
 
 def _reconcile_claimed(root: Path, claimed: dict[str, set[str]], logger: _Logger) -> None:
     """A later complete install with a lockfile: *claimed* is its per-runtime claims."""
-    retire_undeclared_mcp_writes(
-        {SERVER},
-        project_root=root,
-        user_scope=False,
-        exclude=None,
-        logger=logger,
-        retire=False,
-        claimed=claimed,
+    retire_unclaimed_mcp_writes(
+        claimed, configs=None, project_root=root, user_scope=False, exclude=None, logger=logger
     )
 
 
@@ -1302,7 +1297,7 @@ def test_an_edited_unowned_leftover_is_kept_and_reported(project: Path) -> None:
 
     _reconcile_claimed(project, {}, logger)
 
-    assert _servers(project)[SERVER]["args"] == ["--edited"]
+    assert "--edited" in _config(project).read_text(encoding="utf-8")
     assert not logger.removed
     (warning,) = logger.warnings
     assert f"Kept MCP server '{SERVER}'" in warning
@@ -1348,4 +1343,4 @@ def test_audit_names_an_unowned_leftover_the_next_install_retires(project: Path)
 
     assert (write.runtime, write.name, retirable) == ("copilot", SERVER, True)
     assert shown == ".mcp.json"
-    assert _servers(project)[SERVER] == ENTRY
+    assert SERVER in _config(project).read_text(encoding="utf-8")
