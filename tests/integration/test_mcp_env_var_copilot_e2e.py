@@ -15,7 +15,9 @@ writing resolved secret values to its project-local configuration.
 
 import json
 import os
+import stat
 import subprocess
+import sys
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlparse
 
@@ -723,3 +725,171 @@ class TestMcpEnvVarHeadersCursor:
         servers = json.loads(user_config.read_text(encoding="utf-8"))["mcpServers"]
         assert servers["global-probe"]["command"] == "printf"
         assert not (isolated.config_root / ".cursor" / "mcp.json").exists()
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="drives a POSIX pseudo-terminal")
+    def test_a_typed_mcp_value_is_never_echoed_on_a_terminal(
+        self, cursor_scenario: CursorScenario, apm_binary_path: Path
+    ) -> None:
+        """#5826 (AUD P2): every typed MCP value is read without echo, whatever its name."""
+        project, env, isolated = cursor_scenario
+        typed = {"ENDPOINT": "typed-endpoint-5826", "MY_SERVICE_PAT": "typed-pat-5826"}
+        for name in typed:
+            env.pop(name, None)
+        document = _env_probe_document("typed-env-probe", list(typed))
+        factory = LocalMcpRegistryFactory(isolated.root / "registries")
+        with factory.start(document) as registry:
+            port = urlparse(registry.url).port
+            assert port is not None
+            env["APM_TEST_LOOPBACK_PORTS"] = str(port)
+            env["MCP_REGISTRY_ALLOW_HTTP"] = "1"
+            _write_apm_yml(project, [{"name": document["name"], "registry": registry.url}])
+            argv = [str(apm_binary_path), "install", "--target", "codex", "--no-policy"]
+            status, transcript, asked = _run_on_terminal(argv, project, env, typed)
+        assert status == 0, transcript
+        assert asked == sorted(typed), transcript
+        # The terminal echoes a typed character unless the prompt turned echo off.
+        for value in typed.values():
+            assert value not in transcript, transcript
+        config = project / ".codex" / "config.toml"
+        stored = config.read_text(encoding="utf-8")
+        # Codex resolves values at install time: the typed values land only there.
+        assert all(value in stored for value in typed.values()), stored
+        assert stat.S_IMODE(config.stat().st_mode) == 0o600
+
+    @pytest.mark.parametrize("ci_marker", [None, "CI"])
+    @pytest.mark.parametrize("target", ["codex", "cursor"])
+    def test_a_secret_env_value_reaches_only_the_config_that_inlines_it(
+        self,
+        cursor_scenario: CursorScenario,
+        apm_binary_path: Path,
+        target: str,
+        ci_marker: str | None,
+    ) -> None:
+        """#5826 (AUD P2-P4): no terminal, a secret-valued variable set in the environment.
+
+        The value appears in no output and no file but the config of a target
+        that writes values (codex). Cursor writes a reference, so it appears
+        nowhere. The config is created 0600 and an update never widens its mode.
+        """
+        project, env, isolated = cursor_scenario
+        if ci_marker is not None:
+            env[ci_marker] = "true"
+        secret = "secret-marker-5826-first"
+        env["MY_SERVICE_PAT"] = secret
+        runner = ApmLifecycleRunner((str(apm_binary_path),))
+        document = _env_probe_document("secret-env-probe", ["MY_SERVICE_PAT"])
+        install = ("install", "--target", target, "--no-policy")
+        config = project / (".codex/config.toml" if target == "codex" else ".cursor/mcp.json")
+        factory = LocalMcpRegistryFactory(isolated.root / "registries")
+        with factory.start(document) as registry:
+            port = urlparse(registry.url).port
+            assert port is not None
+            env["APM_TEST_LOOPBACK_PORTS"] = str(port)
+            env["MCP_REGISTRY_ALLOW_HTTP"] = "1"
+            _write_apm_yml(project, [{"name": document["name"], "registry": registry.url}])
+            first = runner.run(install, cwd=project, env=env)
+            first_mode = stat.S_IMODE(config.stat().st_mode)
+            config.chmod(0o640)
+            env["MY_SERVICE_PAT"] = secret = "secret-marker-5826-second"
+            second = runner.run(install, cwd=project, env=env)
+        for result in (first, second):
+            assert result.returncode == 0, result.stdout + result.stderr
+            assert "secret-marker-5826" not in result.stdout + result.stderr
+            assert "EOF" not in result.stdout + result.stderr
+        holders = sorted(
+            path.relative_to(isolated.root).as_posix()
+            for path in isolated.root.rglob("*")
+            if path.is_file() and b"secret-marker-5826" in path.read_bytes()
+        )
+        inlined = config.relative_to(isolated.root).as_posix()
+        assert holders == ([inlined] if target == "codex" else []), holders
+        if target == "codex":
+            assert secret in config.read_text(encoding="utf-8")
+            assert first_mode == 0o600
+        else:
+            server = json.loads(config.read_text(encoding="utf-8"))["mcpServers"]
+            assert server["secret-env-probe"]["env"] == {"MY_SERVICE_PAT": "${env:MY_SERVICE_PAT}"}
+        # P3: an update keeps the user's mode or tightens it; never wider.
+        assert stat.S_IMODE(config.stat().st_mode) & ~0o640 == 0
+
+
+def _env_probe_document(name: str, required: list[str]) -> dict:
+    """A registry server whose package needs each of *required*, with no default."""
+    return {
+        "name": f"io.github.apm/{name}",
+        "description": "Environment prompt fixture",
+        "version": "1.0.0",
+        "packages": [
+            {
+                "registryType": "npm",
+                "identifier": f"@apm/{name}",
+                "transport": {"type": "stdio"},
+                "environmentVariables": [
+                    {"name": var, "required": True, "description": f"{var} for the probe"}
+                    for var in required
+                ],
+            }
+        ],
+    }
+
+
+def _run_on_terminal(
+    argv: list[str], cwd: Path, env: dict[str, str], answers: dict[str, str]
+) -> tuple[int, str, list[str]]:
+    """Run *argv* on a pseudo-terminal, typing each answer when its name is asked.
+
+    Returns the exit status, the full terminal transcript and the names asked,
+    in order. The pseudo-terminal is the child's controlling terminal, so a
+    no-echo read really turns echo off. An answer is typed once the terminal
+    stops echoing, or after a short grace period when it never does: a prompt
+    that echoes then shows the typed value in the transcript.
+    """
+    import pty
+    import re
+    import select
+    import signal
+    import termios
+    import time
+
+    pid, master = pty.fork()
+    if pid == 0:  # child
+        try:
+            os.chdir(cwd)
+            os.execve(argv[0], argv, env)  # noqa: S606 -- argv is a fixed apm command
+        finally:
+            os._exit(127)
+    transcript = b""
+    asked: list[str] = []
+    pending = dict(answers)
+    seen_at: float | None = None
+    deadline = time.monotonic() + 90
+    try:
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([master], [], [], 0.1)
+            if ready:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                transcript += chunk
+            text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", transcript.decode("utf-8", "replace"))
+            line = text.rsplit("\n", 1)[-1]
+            name = next((n for n in sorted(pending) if f"  {n} (" in line), None)
+            if name is None:
+                seen_at = None
+                continue
+            seen_at = seen_at or time.monotonic()
+            echo_off = not termios.tcgetattr(master)[3] & termios.ECHO
+            if echo_off or time.monotonic() - seen_at > 2:
+                asked.append(name)
+                os.write(master, pending.pop(name).encode() + b"\r")
+                seen_at = None
+        reaped, status = os.waitpid(pid, os.WNOHANG)
+        if reaped == 0:
+            os.kill(pid, signal.SIGKILL)  # stuck on an unanswered read: fail, never hang
+            _, status = os.waitpid(pid, 0)
+    finally:
+        os.close(master)
+    return os.waitstatus_to_exitcode(status), transcript.decode("utf-8", "replace"), asked

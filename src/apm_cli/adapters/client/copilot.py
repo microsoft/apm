@@ -864,12 +864,7 @@ class CopilotClientAdapter(MCPClientAdapter):
             env_value = env_overrides.get(env_name) or os.getenv(env_name)
             if not env_value and not skip_prompting:
                 prompt_text = f"Enter value for {env_name}"
-                env_value = Prompt.ask(
-                    prompt_text,
-                    password=True  # noqa: SIM210
-                    if "token" in env_name.lower() or "key" in env_name.lower()
-                    else False,
-                )
+                env_value = Prompt.ask(prompt_text, password=True)
             return env_value if env_value else match.group(0)
 
         return _ENV_PLACEHOLDER_RE.sub(_replace, value)

@@ -615,7 +615,8 @@ class MCPServerOperations:
                         prompt_text,
                         default=prompt_default,
                         show_default=bool(prompt_default),
-                        password=is_sensitive,
+                        # A value with no registry default is usually a credential.
+                        password=is_sensitive or not prompt_default,
                     )
                     if not value and is_sensitive:
                         value = default_value
@@ -665,7 +666,7 @@ class MCPServerOperations:
 
                     value = click.prompt(
                         prompt_text,
-                        hide_input=is_sensitive,
+                        hide_input=is_sensitive or not prompt_default,
                         default=prompt_default,
                         show_default=bool(prompt_default),
                     )
