@@ -326,8 +326,11 @@ def is_vcs_metadata_name(name: str) -> bool:
     every spelling some host opens as ``.git``: any case, trailing dots or
     spaces, the 8.3 names ``git~N``, and HFS+ ignorable codepoints.
     The one predicate for every producer (copies, archive extraction, bundle
-    install, unpack, native copy) and the scan.
+    install, unpack, native copy) and the scan. An NTFS stream suffix
+    (``.git::$INDEX_ALLOCATION``, ``.git:x``) still opens ``.git`` on Windows,
+    so the name before the first ``:`` is judged.
     """
+    name = name.split(":", 1)[0]
     if _GIT_DIR_ALIAS.fullmatch(name) is not None:
         return True
     if name.isascii():  # every HFS+ ignorable is non-ASCII

@@ -35,6 +35,9 @@ VCS_SPELLINGS = [
     ".g\u200cit",
     ".\u200dgit",
     "\ufeff.git",
+    ".git::$INDEX_ALLOCATION",
+    ".git:stream",
+    "GIT~1::$INDEX_ALLOCATION",
 ]
 CONTENT_NAMES = ["git", ".github", ".gitignore", ".gitkeep", "git~", "git~a", "a.git", ".gi"]
 
@@ -58,6 +61,7 @@ _MEMBERS = {
     "skills/s/git~2/config": b"[remote]\n",
     "skills/s/.g\u200cit/config": b"[remote]\n",
     ".git": b"gitdir: x\n",
+    ".git::$INDEX_ALLOCATION/hooks/x": b"#!/bin/sh\n",
 }
 
 
@@ -87,6 +91,7 @@ def test_tar_extraction_writes_no_vcs_metadata(tmp_path: Path) -> None:
         written = safe_extract_tar(archive, tmp_path / "out")
 
     assert written == ["skills/s/SKILL.md"]
+    assert not (tmp_path / "out" / ".git").exists()
     assert not any(
         has_vcs_metadata_part(p.relative_to(tmp_path / "out").as_posix())
         for p in (tmp_path / "out").rglob("*")
