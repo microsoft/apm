@@ -18,6 +18,7 @@ from ...utils.diagnostics import printable_ascii_text
 from ...utils.json_config import json_config_text, write_json_config
 from ...utils.path_security import has_symlink_component, user_config_crosses_link
 from .config_journal import journal_config_write, journal_config_written
+from .fingerprint_final import FinalFingerprint
 
 _INPUT_VAR_RE = re.compile(r"\$\{input:([^}]+)\}")
 
@@ -302,7 +303,7 @@ def _warn_symlinked_mcp_config(config_path: Path) -> None:
     library_logger().warning(symlinked_mcp_config_refusal(config_path), symbol="warning")
 
 
-class MCPClientAdapter(ABC):
+class MCPClientAdapter(FinalFingerprint, ABC):
     """Base adapter for MCP clients."""
 
     # Identifier matching the corresponding ``KNOWN_TARGETS`` entry name.

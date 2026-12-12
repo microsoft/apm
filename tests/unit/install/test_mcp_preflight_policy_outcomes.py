@@ -87,6 +87,7 @@ class TestEscapeHatches:
         logger = _make_logger()
         with patch.object(logger, "policy_disabled") as mock_disabled:
             result, active = run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
                 mcp_deps=[_make_mcp_dep("io.github.untrusted/evil")],
                 no_policy=True,
@@ -103,6 +104,7 @@ class TestEscapeHatches:
         logger = _make_logger()
         with patch.object(logger, "policy_disabled") as mock_disabled:
             result, active = run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
                 mcp_deps=[_make_mcp_dep("io.github.untrusted/evil")],
                 no_policy=False,
@@ -130,6 +132,7 @@ class TestAllowedMCPProceeds:
 
         with _patch_discover(fetch), pytest.raises(PolicyBlockError):
             run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
                 mcp_deps=[_make_mcp_dep("test-server", transport="http")],
                 effective_target=("copilot", "claude"),
@@ -167,6 +170,7 @@ class TestDiscoveryOutcomes:
         logger = _make_logger()
         with _patch_discover(fetch):
             result, active = run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
                 mcp_deps=[_make_mcp_dep("anything/server")],
                 logger=logger,
@@ -183,6 +187,7 @@ class TestDiscoveryOutcomes:
         logger = _make_logger()
         with _patch_discover(fetch):
             result, active = run_policy_preflight(  # noqa: RUF059
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
                 mcp_deps=[_make_mcp_dep("io.github.untrusted/evil")],
                 logger=logger,
@@ -212,6 +217,7 @@ class TestDiscoveryOutcomes:
             patch("apm_cli.core.command_logger._rich_warning") as mock_warning,
         ):
             result, active = run_policy_preflight(
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
                 mcp_deps=[_make_mcp_dep("anything/server")],
                 logger=logger,
@@ -225,6 +231,7 @@ class TestDiscoveryOutcomes:
         logger = _make_logger(verbose=True)
         with _patch_discover(fetch), patch("apm_cli.core.command_logger._rich_info") as mock_info:
             result, active = run_policy_preflight(  # noqa: RUF059
+                apm_deps=[],
                 project_root=Path("/tmp/fake"),
                 mcp_deps=[_make_mcp_dep("anything/server")],
                 logger=logger,

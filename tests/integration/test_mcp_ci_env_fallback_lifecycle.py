@@ -27,6 +27,15 @@ _SENTINEL = "apm-ci-token-sentinel-5773"
 _SERVER = "io.github.apm-fixture/acme"
 # Targets that write the resolved value (not a reference) name an unset variable.
 _VALUE_TARGETS = {"antigravity", "claude", "codex", "copilot", "hermes", "windsurf"}
+# A project file that cannot reference the environment skips the server instead
+# (#5911): one [!] line names it and nothing is written for it.
+_SKIPPED_CELLS = {("antigravity", False)}
+_SKIP_LINE = (
+    f"[!] Skipping MCP server '{_SERVER}' for antigravity: its env value comes from the "
+    "environment, and this project file cannot reference environment variables; nothing was "
+    "written for it. Install it at user scope with 'apm install -g', or add it in "
+    "Antigravity's own settings."
+)
 _CELLS = [
     *(
         pytest.param(target, False, id=f"{target}-project")
@@ -112,6 +121,14 @@ def test_a_dependency_registry_server_gets_no_token_in_ci(
     assert _files_holding((scene.project, scene.home), _SENTINEL) == []
     assert _SENTINEL not in result.stdout + result.stderr
     named = [s for s in warning_segments(result) if "ACME_API_KEY" in s]
+    if (target, user) in _SKIPPED_CELLS:
+        output = " ".join(f"{result.stdout}\n{result.stderr}".split())
+        assert output.count(_SKIP_LINE) == 1, describe(result)
+        assert named == [], describe(result)
+        config = scene.project / ".agents" / "mcp_config.json"
+        written = config.read_text(encoding="utf-8") if config.is_file() else ""
+        assert _SERVER not in written, written
+        return
     assert len(named) == (1 if target in _VALUE_TARGETS else 0), describe(result)
 
 

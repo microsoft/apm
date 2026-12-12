@@ -73,6 +73,7 @@ class _HasArchiveDownloader(Protocol):
         target_path: Path,
         *,
         scheme: str = "https",
+        fold_case: bool = False,
     ) -> None: ...
 
 
@@ -117,6 +118,55 @@ class ArtifactoryRouter:
             return False
         host = dep_ref.host or default_host()
         return is_github_hostname(host)
+
+    @staticmethod
+    def proxy_path_folds_case(dep_ref: DependencyReference) -> bool:
+        """Whether the proxy may also try *dep_ref*'s lowercase owner/repo path (#5984).
+
+        Only a dependency routed through the transparent proxy whose declared
+        upstream folds repository case by the fixed identity rule (github.com,
+        ``*.ghe.com``). An explicit Artifactory path names its upstream path
+        exactly, and on any other host two casings can be two packages.
+        """
+        from ..models.dependency.identity import folds_repository_case
+
+        if dep_ref.is_artifactory():
+            return False
+        return folds_repository_case(dep_ref.host or default_host())
+
+    @staticmethod
+    def download_file_via_proxy(downloader, dep_ref: DependencyReference, file_path, ref):
+        """Fetch one file over the Artifactory route *dep_ref* takes; ``None`` if it takes none.
+
+        *downloader* is the ``GitHubPackageDownloader`` whose stubs do the fetch.
+        """
+        # Check if this is Artifactory (Mode 1: explicit FQDN)
+        if dep_ref.is_artifactory():
+            repo_parts = repository_path_segments(dep_ref.repo_url)
+            return downloader._download_file_from_artifactory(
+                dep_ref.host,
+                dep_ref.artifactory_prefix,
+                repo_parts[0],
+                repo_parts[1] if len(repo_parts) > 1 else repo_parts[0],
+                file_path,
+                ref,
+            )
+
+        # Check if this should go through Artifactory proxy (Mode 2)
+        art_proxy = downloader._parse_artifactory_base_url()
+        if art_proxy and downloader._should_use_artifactory_proxy(dep_ref):
+            repo_parts = repository_path_segments(dep_ref.repo_url)
+            return downloader._download_file_from_artifactory(
+                art_proxy[0],
+                art_proxy[1],
+                repo_parts[0],
+                repo_parts[1] if len(repo_parts) > 1 else repo_parts[0],
+                file_path,
+                ref,
+                scheme=art_proxy[2],
+                fold_case=ArtifactoryRouter.proxy_path_folds_case(dep_ref),
+            )
+        return None
 
     @staticmethod
     def parse_proxy_config() -> tuple[str, str, str] | None:
@@ -287,7 +337,14 @@ class ArtifactoryOrchestrator:
         self._progress(progress_obj, progress_task_id, completed=10)
         try:
             self._archive_downloader.download_artifactory_archive(
-                host, prefix, owner, repo, ref, target_path, scheme=scheme
+                host,
+                prefix,
+                owner,
+                repo,
+                ref,
+                target_path,
+                scheme=scheme,
+                fold_case=ArtifactoryRouter.proxy_path_folds_case(dep_ref),
             )
         except RuntimeError:
             if target_path.exists():
@@ -344,7 +401,14 @@ class ArtifactoryOrchestrator:
         with tempfile.TemporaryDirectory(dir=get_apm_temp_dir()) as temp_dir:
             temp_path = Path(temp_dir) / "full_pkg"
             self._archive_downloader.download_artifactory_archive(
-                host, prefix, owner, repo, ref, temp_path, scheme=scheme
+                host,
+                prefix,
+                owner,
+                repo,
+                ref,
+                temp_path,
+                scheme=scheme,
+                fold_case=ArtifactoryRouter.proxy_path_folds_case(dep_ref),
             )
             self._progress(progress_obj, progress_task_id, completed=60)
             source_subdir = temp_path / subdir_path

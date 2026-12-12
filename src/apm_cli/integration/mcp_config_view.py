@@ -1239,6 +1239,9 @@ def _collect_locked_dependencies(
                 create_config=False,
             )
             authored_declarations = _authored_mcp_declarations(manifest)
+            if (legacy := dependency.legacy_identity_view()) is not None:
+                # Evidence an earlier APM bound to this row's folded key (#5965).
+                rebind_rekeyed_omissions(lockfile, [(legacy, dependency, manifest_path.parent)])
         except (OSError, ValueError, UnicodeError, yaml.YAMLError) as exc:
             problems.append(
                 McpSourceProblem(

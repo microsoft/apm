@@ -1,0 +1,18 @@
+{
+  "issue": 5883,
+  "fixed_in": "Unreleased",
+  "summary": "Claude Code user scope (apm install -g, ~/.claude.json) wrote MCP env and header values resolved at install; it now writes ${VAR} references like project scope, and the next apm install -g rewrites entries APM recorded writing, keeping keys added by hand.",
+  "failure_modes": [
+    "routing"
+  ],
+  "properties": [
+    "idempotency.byte_stable",
+    "ownership.preserve_unowned"
+  ],
+  "regression_tests": [
+    "tests/integration/test_claude_user_mcp_references_lifecycle.py::test_user_install_writes_references_and_keeps_no_resolved_value",
+    "tests/integration/test_claude_user_mcp_references_lifecycle.py::test_user_install_heals_resolved_values_and_keeps_hand_keys",
+    "tests/integration/test_claude_user_mcp_references_lifecycle.py::test_user_install_keeps_an_entry_its_recorded_state_does_not_match",
+    "tests/integration/test_claude_user_mcp_references_lifecycle.py::test_user_install_keeps_a_value_edited_after_an_earlier_install"
+  ]
+}

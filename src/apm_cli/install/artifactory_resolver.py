@@ -39,6 +39,7 @@ import requests
 from apm_cli.core.auth import AuthResolver
 from apm_cli.models.apm_package import DependencyReference
 from apm_cli.utils.github_host import (
+    ArchiveAttempts,
     build_artifactory_archive_url,
     iter_artifactory_boundary_candidates,
     sanitize_token_url_in_message,
@@ -80,6 +81,7 @@ def _candidate_archive_status(
     verify,
     timeout: int = 15,
     scheme: str = "https",
+    fold_case: bool = False,
 ) -> tuple[str, BaseException | None]:
     """Classify one candidate's existence by HEAD-probing every archive URL shape.
 
@@ -92,7 +94,13 @@ def _candidate_archive_status(
     boundary; the last exception is surfaced so the user sees the real
     underlying network issue.
     """
-    urls = build_artifactory_archive_url(host, prefix, owner, repo, ref, scheme=scheme)
+    urls = ArchiveAttempts(
+        build_artifactory_archive_url(
+            host, prefix, owner, repo, ref, scheme=scheme, fold_case=fold_case
+        ),
+        owner=owner,
+        repo=repo,
+    )
     saw_auth = False
     saw_non_auth_4xx = False
     saw_any_response = False
@@ -101,8 +109,10 @@ def _candidate_archive_status(
         try:
             r = _head_probe(url, headers=headers, timeout=timeout, verify=verify)
         except requests.RequestException as exc:
+            urls.observe(url, None)
             last_exc = exc
             continue
+        urls.observe(url, r.status_code)
         saw_any_response = True
         if 200 <= r.status_code < 400:
             return _CandidateStatus.EXISTS, None
@@ -215,6 +225,7 @@ def _resolve_artifactory_boundary(
     verify = True
 
     ref = dep_ref.reference or "main"
+    fold_case = ArtifactoryRouter.proxy_path_folds_case(dep_ref)
 
     all_auth = True
     last_inconclusive_exc: BaseException | None = None
@@ -234,7 +245,15 @@ def _resolve_artifactory_boundary(
             else:
                 print(probe_msg)
         status, exc = _candidate_archive_status(
-            host, cand_prefix, cand_owner, cand_repo, ref, headers, verify, scheme=scheme
+            host,
+            cand_prefix,
+            cand_owner,
+            cand_repo,
+            ref,
+            headers,
+            verify,
+            scheme=scheme,
+            fold_case=fold_case,
         )
         if status == _CandidateStatus.EXISTS:
             # If the probe confirms the parse-time boundary, return the

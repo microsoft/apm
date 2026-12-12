@@ -383,6 +383,13 @@ def _write_planned(
     return names
 
 
+def _is_vcs_member(name: str) -> bool:
+    """Version-control metadata is never extracted: no archive ships it as content (#6016)."""
+    from apm_cli.security.gate import has_vcs_metadata_part
+
+    return has_vcs_metadata_part(name)
+
+
 def safe_extract_tar(
     tar: tarfile.TarFile,
     dest_root: Path,
@@ -423,6 +430,8 @@ def safe_extract_tar(
                 error_type,
                 f"Archive uncompressed size exceeds size limit: {size_limit // (1024 * 1024)} MB",
             )
+        if _is_vcs_member(member.name):
+            continue
         target = _archive_member_target(member.name, dest_root, error_type=error_type)
         if target is None:
             continue
@@ -477,7 +486,7 @@ def safe_extract_zip(
         member_name = info.filename
         if member_name_transform is not None:
             member_name = member_name_transform(member_name)
-        if member_name is None:
+        if member_name is None or _is_vcs_member(member_name):
             continue
         target = _archive_member_target(member_name, dest_root, error_type=error_type)
         if target is None:

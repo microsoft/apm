@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 
-from apm_cli.marketplace.semver import SemVer, parse_semver, satisfies_range
+from apm_cli.marketplace.semver import SemVer, parse_semver, prerelease_allowed, satisfies_range
 
 _RANGE_OPERATORS = (">=", "<=", ">", "<", "^", "~", "=")
 _WILDCARD_RE = re.compile(r"^\d+\.\d+\.[xX*]$")
@@ -48,17 +48,6 @@ def match_version(spec: str, version: str) -> bool:
     return satisfies_range(v, spec)
 
 
-def _prerelease_tuples(spec: str) -> set[tuple[int, int, int]]:
-    """Return the ``[major, minor, patch]`` tuples that carry a pre-release in *spec*."""
-    tuples: set[tuple[int, int, int]] = set()
-    for component in spec.split():
-        operand = component.lstrip("<>=^~")
-        v = parse_semver(operand)
-        if v is not None and v.is_prerelease:
-            tuples.add((v.major, v.minor, v.patch))
-    return tuples
-
-
 def pick_best(spec: str, versions: list[str]) -> str | None:
     """Return the highest *version* in *versions* that satisfies *spec*.
 
@@ -71,13 +60,12 @@ def pick_best(spec: str, versions: list[str]) -> str | None:
     """
     if not is_semver_range(spec):
         return None
-    allowed_prerelease = _prerelease_tuples(spec)
     candidates: list[tuple[SemVer, str]] = []
     for raw in versions:
         v = parse_semver(raw)
         if v is None:
             continue
-        if v.is_prerelease and (v.major, v.minor, v.patch) not in allowed_prerelease:
+        if not prerelease_allowed(v, spec):
             continue
         if satisfies_range(v, spec):
             candidates.append((v, raw))

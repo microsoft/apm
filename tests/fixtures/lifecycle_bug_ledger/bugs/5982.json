@@ -1,0 +1,20 @@
+{
+  "issue": 5982,
+  "fixed_in": "Unreleased",
+  "summary": "An exact pin of a semver pre-release (owner/repo#4.0.1-b9ba1bf9fe7d0.1) never resolved on the git-tag path or through a marketplace version: constraint, because both dropped every pre-release before matching; only registry packages applied OpenAPM section 7.3.1. One owner now decides pre-release eligibility for all three: a pre-release is selected only when the constraint names a pre-release on its major.minor.patch, so plain ranges still skip them.",
+  "failure_modes": [
+    "reference",
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "lockfile.frozen_preserves_bytes"
+  ],
+  "regression_tests": [
+    "tests/integration/test_git_semver_install_e2e.py::TestPositionalVirtualSubdirectorySemver::test_a_prerelease_tag_resolves_only_when_named",
+    "tests/unit/deps/test_git_semver_resolver.py::TestPrereleaseEligibility::test_a_prerelease_resolves_only_when_the_constraint_names_its_tuple",
+    "tests/unit/marketplace/test_version_resolver.py::TestResolveVersionConstraint::test_exact_prerelease_pin_resolves",
+    "tests/unit/marketplace/test_semver.py::test_prerelease_allowed_follows_the_same_tuple_rule",
+    "tests/unit/deps/test_git_semver_resolver.py::test_git_tag_selection_matches_the_registry_oracle"
+  ]
+}

@@ -265,6 +265,11 @@ requirements:
     section: "5.2"
     conformance_class: consumer
     notes: "Amendment 0.1.69, adopted 2026-11-20 (issue #3701): lockfile-driven deletion needs a matching local deployment record or byte equality with the locked render; a lockfile hash alone never authorizes it; unproven or differing files are kept and named. Proposed amendment 0.1.77 (issue #4295): one per-invocation consented-uninstall exception for files whose readable record store holds no record and for which no render could be produced, whose bytes equal the one distinct hash the lockfile records for the path across owners (compared per req-lk-016); rechecked before removal; surviving-dependency paths excluded"
+  - id: req-lk-025
+    keyword: MUST
+    section: "5.2"
+    conformance_class: consumer
+    notes: "Proposed amendment 0.1.83 (issue #5990): skills found outside the legacy lookup are recorded as skill_paths {deployed name: package-relative folder}, omitted when the set equals the legacy lookup's; keys are bound to the folder's last segment and folders follow a fixed path grammar, else invalid lock state refused by install, frozen and audit before any write; an applicable lock entry replays exactly the recorded folders (legacy set when absent) without searching and never widens; every segment of a recorded folder must be a real directory holding SKILL.md"
   - id: req-pl-001
     keyword: MUST
     section: "6.1"

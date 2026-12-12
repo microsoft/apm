@@ -21,7 +21,8 @@ ls-remote snapshot, which cannot make ``outdated`` miss a newer upstream ref
 (the snapshot is the freshest listing of this run). Failures are not cached,
 preserving the per-dep ``unknown`` degradation of the un-wrapped path.
 
-Auth-lens: the cache key is the full repo *identity*: host, repo_url, port,
+Auth-lens: the cache key is the full repo *identity*: declared transport
+scheme, host, repo_url, port,
 insecure-transport, ref-family, the manifest ``host_type`` and the provider
 the host resolves to (``effective_host_provider_identity``: kind and
 credential purpose) -- never a token. Two deps share a listing only when every input
@@ -54,6 +55,10 @@ def _identity_key(dep_ref: DependencyReference, include_heads: bool) -> tuple:
     """
     host_type = getattr(dep_ref, "host_type", None)
     return (
+        # The declared transport: an SSH-declared dep never reuses an HTTPS listing.
+        (getattr(dep_ref, "explicit_scheme", None) or "").lower(),
+        # Another SSH user is another endpoint (git_reference_resolver._listing_origin).
+        getattr(dep_ref, "ssh_user", None) or "",
         dep_ref.host or "",
         dep_ref.repo_url or "",
         getattr(dep_ref, "port", None),

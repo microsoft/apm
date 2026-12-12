@@ -23,18 +23,59 @@ Design notes
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
+import sys
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from filelock import FileLock, Timeout
+if TYPE_CHECKING:
+    from filelock import FileLock
 
 _log = logging.getLogger(__name__)
 
 # Default lock timeout (seconds). If another process holds the shard lock
 # for longer than this, we assume it crashed and proceed.
 DEFAULT_LOCK_TIMEOUT: float = 120.0
+
+
+class CacheLockError(RuntimeError):
+    """A cache lock path that APM refuses to lock through (a link planted there)."""
+
+
+def _refusal(lock_path: str) -> CacheLockError:
+    return CacheLockError(
+        f"Refusing to lock through a link at the cache lock path {lock_path}. "
+        "APM never creates one: remove the link, then retry."
+    )
+
+
+_shard_lock_type: type | None = None
+
+
+def _shard_lock_class() -> type:
+    """A ``FileLock`` that refuses a link at its path before locking through it."""
+    global _shard_lock_type
+    if _shard_lock_type is None:
+        from filelock import FileLock
+
+        class _ShardLock(FileLock):  # type: ignore[misc, valid-type]
+            def acquire(self, *args, **kwargs):
+                # Windows filelock waits out a reparse point until its timeout;
+                # POSIX refuses it with ELOOP. Both become one refusal here.
+                if os.path.islink(self.lock_file):
+                    raise _refusal(self.lock_file)
+                try:
+                    return super().acquire(*args, **kwargs)
+                except OSError as exc:
+                    if exc.errno == errno.ELOOP:
+                        raise _refusal(self.lock_file) from exc
+                    raise
+
+        _shard_lock_type = _ShardLock
+    return _shard_lock_type
 
 
 def shard_lock(shard_dir: Path, *, timeout: float = DEFAULT_LOCK_TIMEOUT) -> FileLock:
@@ -49,9 +90,23 @@ def shard_lock(shard_dir: Path, *, timeout: float = DEFAULT_LOCK_TIMEOUT) -> Fil
 
     Returns:
         A :class:`FileLock` instance (not yet acquired).
+
+    Exclusion comes from the OS lock on the open handle, never from the
+    lock file's existence. The file outlives its release on every platform
+    (POSIX filelock never removes it; on Windows APM asks it to keep the
+    file), so the cache sees one lock-file lifetime whatever filelock
+    version is installed. Only Windows passes the flag: on POSIX it would
+    also turn off filelock's fallback for filesystems without ``flock``.
+    A link planted at the lock path is refused with :class:`CacheLockError`
+    instead of being locked through. filelock is imported on first use, not
+    at module load, so commands that never take a cache lock (``apm list``)
+    do not import it.
     """
+    lock_class = _shard_lock_class()
     lock_path = shard_dir.with_suffix(".lock")
-    return FileLock(str(lock_path), timeout=timeout)
+    if sys.platform == "win32":
+        return lock_class(str(lock_path), timeout=timeout, preserve_lock_file=True)
+    return lock_class(str(lock_path), timeout=timeout)
 
 
 def stage_path(final_path: Path) -> Path:
@@ -104,6 +159,8 @@ def atomic_land(staged: Path, final: Path, lock: FileLock) -> bool:
         filelock.Timeout: If the lock cannot be acquired within its
             configured timeout.
     """
+    from filelock import Timeout
+
     from apm_cli.utils.realpath_win import release_held
 
     release_held(final)  # a held directory would block this replace on Windows

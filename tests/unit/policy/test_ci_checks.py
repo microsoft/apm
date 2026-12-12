@@ -2457,3 +2457,20 @@ def test_a_lost_bundle_content_hash_is_a_named_failed_check_with_valid_json(tmp_
     assert "has an invalid deployment record" in failed.message
     assert path in failed.message
     assert json.loads(json.dumps(result.to_json()))["passed"] is False
+
+
+def test_vcs_findings_with_windows_separators_name_their_folder_once() -> None:
+    """Rebased external findings carry backslashes on Windows; grouping still applies (#6016)."""
+    from apm_cli.install.drift import DriftFinding
+    from apm_cli.policy.ci_checks import _group_vcs_findings
+
+    live = "C:\\Users\\me\\.claude\\skills\\pkg"
+    findings = [
+        DriftFinding(path=f"{live}\\.git\\config", kind="orphaned"),
+        DriftFinding(path=f"{live}\\.git\\HEAD", kind="orphaned"),
+        DriftFinding(path=f"{live}\\SKILL.md", kind="orphaned"),
+    ]
+
+    grouped = [finding.path for finding in _group_vcs_findings(findings)]
+
+    assert grouped == ["C:/Users/me/.claude/skills/pkg/.git/", f"{live}\\SKILL.md"]

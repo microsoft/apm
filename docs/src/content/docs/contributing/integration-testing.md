@@ -651,7 +651,9 @@ pytest collection; they are not lists of tests to run.
 - **Windows**: `scripts/windows/test-integration.ps1`.
 - **macOS**: Intel is one job running `windows_compat or platform_sensitive`.
   Apple Silicon runs the unit suite in its own job, in parallel with the build
-  job that runs `lifecycle_smoke or windows_compat or platform_sensitive`. Mark OS-, filesystem- or
+  job. Three `Integration Tests (macOS arm64)` shards then run
+  `lifecycle_smoke or windows_compat or platform_sensitive` against that
+  build's binary, balanced by measured macOS durations. Mark OS-, filesystem- or
   shell-sensitive integration tests `platform_sensitive`.
 
 `create-release` requires a pushed tag and every release-bound lane. Only a
@@ -821,7 +823,7 @@ Promotion integration tests run on:
 - **Linux**: ubuntu-24.04 (x86_64), ubuntu-24.04-arm (arm64)
 - **Windows**: windows-latest (x86_64)
 - **macOS Intel**: macos-15-intel (x86_64), with the `windows_compat or platform_sensitive` subset, native binary startup, and isolated release validation
-- **macOS Apple Silicon**: macos-latest (arm64), with unit tests and the `lifecycle_smoke or windows_compat or platform_sensitive` subset
+- **macOS Apple Silicon**: macos-latest (arm64), with unit tests and the `lifecycle_smoke or windows_compat or platform_sensitive` subset in three shards
 
 **Python Version**: 3.12 (standardized across all environments)
 **Package Manager**: uv (for fast dependency management and virtual environments)

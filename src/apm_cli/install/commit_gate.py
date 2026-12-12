@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Iterable, Sequence
 
     from apm_cli.core.target_detection import EffectiveTargetDecision
     from apm_cli.deps.lockfile import LockFile
@@ -90,9 +90,60 @@ def policy_subject_mcp_deps(
     ]
 
 
+def mcp_gate_apm_deps(
+    *,
+    manifest: Any,
+    resolved: Sequence[Any] = (),
+    lock: LockFile | None = None,
+) -> list[Any]:
+    """The APM dependencies an install judges ``dependencies.require`` against (#5991).
+
+    The project's resolved graph, as :func:`~apm_cli.policy.required_graph.required_presence_graph`
+    defines it: the roots *manifest* declares (through its ``replace:`` rules;
+    dev roots only alongside a resolution), the *resolved* set an install
+    pipeline resolved, and the *lock* rows those roots reach, verified against
+    the packages installed under the manifest's ``apm_modules``. Without a
+    manifest nothing is declared and no lock row is trusted.
+    """
+    from apm_cli.policy.required_graph import LockEvidence, required_presence_graph
+
+    declared: list[Any] = []
+    evidence = None
+    if manifest is not None:
+        from apm_cli.constants import APM_MODULES_DIR
+        from apm_cli.models.dependency.replacement import project_manifest_dependencies
+
+        # Without a resolution, require counts production roots only, as audit
+        # does (#6018, P1); a resolution already holds the dev subtree it installs.
+        declared = project_manifest_dependencies(manifest, include_dev=bool(resolved))
+        root = getattr(manifest, "package_path", None)
+        if lock is not None and isinstance(root, (str, Path)):
+            evidence = LockEvidence(Path(root) / APM_MODULES_DIR)
+    if evidence is None:
+        lock = None  # nothing to verify lock rows against: trust none (fail closed)
+    return required_presence_graph(declared, resolved=resolved, lock=lock, evidence=evidence)
+
+
+def pipeline_require_deps(ctx: InstallContext) -> list[Any]:
+    """What the install pipeline's package and MCP gates judge ``dependencies.require``
+    against: this run's whole resolution, every root's subtree in breadth-first
+    order, even when a named install or selective update installs one subtree.
+    The owner reads the lock only when nothing was resolved (the fast path replays it)."""
+    manifest = getattr(ctx, "apm_package", None)
+    graph = getattr(ctx, "dependency_graph", None)
+    tree = getattr(graph, "dependency_tree", None)
+    nodes = sorted(tree.nodes.values(), key=lambda node: node.depth) if tree is not None else []
+    return mcp_gate_apm_deps(
+        manifest=manifest,
+        resolved=[node.dependency_ref for node in nodes],
+        lock=ctx.existing_lockfile,
+    )
+
+
 def enforce_mcp_policy(
     mcp_deps: list[Any],
     *,
+    require_deps: Callable[[], Iterable[Any]],
     brought_in_by: dict[str, str] | None,
     runtime: str | None,
     target_decision: EffectiveTargetDecision | None,
@@ -106,10 +157,14 @@ def enforce_mcp_policy(
 ) -> None:
     """Enforce org MCP policy on the merged direct and transitive server set.
 
+    *require_deps* builds the APM dependency set this gate judges
+    ``dependencies.require`` against, as :func:`mcp_gate_apm_deps` selects it
+    (#5964); it runs only under a policy that requires something (#6018). Only require reads it: allow, deny and pin checks judge APM
+    packages at the package gate, never here.
     An entry without a package pipeline (``install --mcp``) also passes its
     *effective_target* projection so target policy is judged in the same call.
     """
-    from apm_cli.policy.install_preflight import run_policy_preflight
+    from apm_cli.policy.install_preflight import RequireOnlySubjects, run_policy_preflight
 
     subjects = policy_subject_mcp_deps(
         mcp_deps, runtime=runtime, target_decision=target_decision, user_scope=user_scope
@@ -121,6 +176,7 @@ def enforce_mcp_policy(
     run_policy_preflight(
         # Org policy is discovered from the scope manifest ($APM_HOME under -g).
         project_root=manifest_root(project_root, user_scope=user_scope),
+        apm_deps=RequireOnlySubjects(require_deps),
         mcp_deps=subjects,
         mcp_brought_in_by=brought_in_by,
         no_policy=no_policy,
@@ -260,6 +316,7 @@ def _check_merged_mcp_policy(ctx: InstallContext, prospective: LockFile) -> None
     ctx.preview_mcp_kept_roots = frozenset(getattr(view, "kept_root_names", ()))
     enforce_mcp_policy(
         list(prepared.dependencies),
+        require_deps=lambda: pipeline_require_deps(ctx),
         brought_in_by=view.brought_in_by if view is not None else None,
         runtime=ctx.mcp_runtime,
         target_decision=ctx.target_decision,

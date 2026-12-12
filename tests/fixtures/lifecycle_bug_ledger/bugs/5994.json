@@ -1,0 +1,19 @@
+{
+  "issue": 5994,
+  "fixed_in": "Unreleased",
+  "summary": "The apm list inventory readers parsed YAML settings files and skill frontmatter with their own loader instead of APM's shared bounded YAML loader; they now use the shared loader, so a file over its limits is reported unreadable (or a skill is listed without its metadata) and the rest of the listing renders as before.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_list_yaml_limits.py::test_list_reports_a_skill_over_the_yaml_limits_without_metadata",
+    "tests/lifecycle/scenarios/test_list_yaml_limits.py::test_a_package_skill_over_the_yaml_limits_is_refused_at_install_and_listed_modified",
+    "tests/unit/lens/readers/test_reader_sources.py::test_yaml_over_the_shared_loader_limits_is_invalid",
+    "tests/unit/lens/readers/test_reader_sources.py::test_a_yaml_settings_file_over_limits_is_unreadable",
+    "tests/unit/lens/readers/test_reader_sources.py::test_a_skill_whose_frontmatter_is_over_limits_is_listed_without_metadata",
+    "tests/integration/test_architecture_owner_rule_mutations.py::test_lens_reads_yaml_only_through_the_shared_loader"
+  ]
+}

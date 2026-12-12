@@ -596,6 +596,10 @@ def _check_skill_subset_consistency(
         key = locked_dep.get_unique_key()
         lock_skills = sorted(locked_dep.skill_subset or ())
         lock_targets = sorted(locked_dep.target_subset or ())
+        recorded_mismatch = _skill_paths_mismatch(locked_dep)
+        if recorded_mismatch:
+            mismatches.append(f"{key}: {recorded_mismatch}")
+            continue
         missing = _missing_recorded_skill_subset_paths(
             modules_root,
             locked_dep.to_dependency_ref(),
@@ -661,6 +665,33 @@ def _check_skill_subset_consistency(
         ),
         details=mismatches,
     )
+
+
+def _skill_paths_mismatch(locked_dep: Any) -> str | None:
+    """Whether a row deployed a skill its ``skill_paths`` does not record (#5990).
+
+    A deployed skill is the folder directly under a target's skills root (the
+    layout owner, ``skills_root_prefixes``), so a ``skills`` folder inside a
+    skill's own content is not another skill. A recorded skill may be absent
+    from the deployed set (a ``skills:``/``targets:`` projection or a project
+    skill that shadows it), so only unrecorded deployments are reported.
+    """
+    from ..integration.targets import skills_root_prefixes
+
+    recorded = locked_dep.skill_paths
+    if not recorded:
+        return None
+    roots = tuple(f"{root.rstrip('/')}/" for root in skills_root_prefixes())
+    deployed = {
+        path[len(root) :].split("/", 1)[0]
+        for path in locked_dep.deployed_files
+        for root in roots
+        if path.startswith(root) and path[len(root) :].strip("/")
+    }
+    unrecorded = sorted(deployed - set(recorded))
+    if unrecorded:
+        return f"deployed skill(s) {', '.join(unrecorded)} not in lockfile skill_paths"
+    return None
 
 
 def _pairing_summary(pairing) -> str:
@@ -1307,6 +1338,20 @@ def _check_includes_consent(
 DRIFT_SKIP_PREFIX = "drift skipped"
 
 
+def _group_vcs_findings(findings: list) -> list:
+    """One finding per ``.git/`` folder and kind, so audit names each folder once (#6016)."""
+    from ..security.gate import vcs_metadata_root
+
+    grouped: dict = {}
+    for finding in findings:
+        # Rebased external findings carry native separators (backslashes on Windows).
+        root = vcs_metadata_root(finding.path.replace("\\", "/")) or finding.path
+        key = (root, finding.kind)
+        if key not in grouped:
+            grouped[key] = replace(finding, path=root) if root != finding.path else finding
+    return list(grouped.values())
+
+
 def _check_drift(
     project_root: Path,
     lockfile: LockFile,
@@ -1474,7 +1519,7 @@ def _check_drift(
             replace(finding, path=str(live_root / finding.path)) for finding in external_findings
         )
 
-    findings = _without_pre037_renders(findings, lockfile, deployment_root)
+    findings = _group_vcs_findings(_without_pre037_renders(findings, lockfile, deployment_root))
     if not findings:
         logger.clean()
         return (

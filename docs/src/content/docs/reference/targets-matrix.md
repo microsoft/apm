@@ -250,8 +250,8 @@ Google Antigravity CLI (`agy`), successor to Gemini CLI.
 - **File conventions.**
   - instructions: `.agents/rules/<name>.md` (formatted natively with `trigger: glob` and `globs` frontmatter mapped from the package `applyTo` patterns; no `applyTo`, or exactly one universal `**` or `**/*`, renders `trigger: always_on` with no `globs`)
   - skills: `.agents/skills/<name>/SKILL.md`
-  - <a id="antigravity-hooks"></a>hooks: `.agents/hooks.json` (Antigravity's native schema: `PreToolUse`/`PostToolUse`/`PreInvocation`/`PostInvocation`/`Stop`). Commands are written relative to `.agents/` (`./hooks/<pkg>/...`), the folder that holds `hooks.json`. `PreToolUse`/`PostToolUse` matchers are translated to [Antigravity tool names](https://antigravity.google/docs/hooks): `Bash` -> `run_command`, `Read` -> `view_file`, `Write` -> `write_to_file`, `Edit` -> `replace_file_content|multi_replace_file_content`, `MultiEdit` -> `multi_replace_file_content`, `LS` -> `list_dir`, `Grep` -> `grep_search`, `WebFetch` -> `read_url_content`, `WebSearch` -> `search_web`, `Task` -> `invoke_subagent`. Documented Antigravity tool names, the documented `browser_.*` pattern, `*`, `.*` and an empty matcher pass through. A hook entry whose matcher has no documented Antigravity tool (for example `NotebookEdit`, `Glob`, `mcp__.*` or `run_.*`) is not supported by Antigravity: APM leaves only that entry out of `.agents/hooks.json` and prints one warning naming the package, hook file, event and matcher. The package's other entries and primitives, and every other target, still deploy, and the install succeeds. A hook entry that is a bare string instead of an object is skipped the same way, here and on every other hook target.
-  - mcp: `.agents/mcp_config.json` (project; `mcpServers` key) or `~/.gemini/config/mcp_config.json` (user)
+  - <a id="antigravity-hooks"></a>hooks: `.agents/hooks.json` (Antigravity's native schema: `PreToolUse`/`PostToolUse`/`PreInvocation`/`PostInvocation`/`Stop`). Commands are written relative to `.agents/` (`./hooks/<pkg>/...`), the folder that holds `hooks.json`. `PreToolUse`/`PostToolUse` matchers are translated to [Antigravity tool names](https://antigravity.google/docs/hooks): `Bash` -> `run_command`, `Read` -> `read_file`, `Write` -> `write_file`, `Edit` -> `edit_file`, `MultiEdit` -> `edit_file`, `LS` -> `list_dir`, `Grep` -> `grep_search`, `WebFetch` -> `read_url_content`, `WebSearch` -> `search_web`, `Task` -> `invoke_subagent`. Antigravity matches the tool name verbatim and never fires the retired names `view_file`, `write_to_file` and `replace_file_content`, so APM does not write them. Documented Antigravity tool names, the documented `browser_.*` pattern, `*`, `.*` and an empty matcher pass through. A hook entry whose matcher has no documented Antigravity tool (for example `NotebookEdit`, `Glob`, `mcp__.*` or `run_.*`) is not supported by Antigravity: APM leaves only that entry out of `.agents/hooks.json` and prints one warning naming the package, hook file, event and matcher. The package's other entries and primitives, and every other target, still deploy, and the install succeeds. A hook entry that is a bare string instead of an object is skipped the same way, here and on every other hook target.
+  - mcp: `.agents/mcp_config.json` (project; `mcpServers` key) or `~/.gemini/config/mcp_config.json` (user). Antigravity documents no environment variable references in the project file ([MCP](https://antigravity.google/docs/mcp), checked 2026-12-07), so APM does not write a value resolved from the environment there: a server whose `env`, `headers` or `args` value comes from the environment is skipped for antigravity with one warning that names it, and the next `apm install` removes such an entry an earlier release wrote. Literal values are written as authored; a value whose text is itself a reference (such as `${NAME}`) counts as coming from the environment. To use the server anyway, install it at user scope with `apm install -g` or add it in Antigravity's own settings.
 - **Compile output.** `AGENTS.md`. Supports compilation deduplication: if `.agents/rules/` exists and contains at least one deployed instruction rule file (for the discovered `.apm/instructions/*.instructions.md` set), those instructions are omitted from `AGENTS.md` to avoid duplicate context.
 
 ## opencode
@@ -262,7 +262,9 @@ OpenCode.
 - **Deploy directory.** `.opencode/` at project scope; `~/.config/opencode/` at user scope.
 - **Supported primitives.** agents, commands, skills, mcp.
 - **File conventions.**
-  - agents: `.opencode/agents/<name>.md`
+  - agents: `.opencode/agents/<name>.md`. An agent from a Claude-style plugin
+    that declares no `mode:` gets `mode: all`, so OpenCode can run it as a
+    subagent; an authored `mode:` and APM-package agents are copied as written.
   - commands: `.opencode/commands/<name>.md`
   - skills: `.agents/skills/<name>/SKILL.md` (project) or
     `~/.config/opencode/skills/<name>/SKILL.md` (user)
@@ -337,7 +339,9 @@ Kiro IDE and CLI V3 target layout.
 
 - **Status.** Qualified against Pi 1.6.0: a real Pi CLI lists the skills and
   prompt templates APM deploys, at project and user scope.
-- **Detection.** `.pi/` directory. Included in `all`.
+- **Detection.** `.pi/` directory. Included in `all`. For
+  `apm install -g --mcp` without `--target`, an existing `~/.pi/agent/`
+  (or `$PI_CODING_AGENT_DIR`) selects Pi.
 - **Deploy directory.** `.pi/` and `.agents/` at project scope;
   `~/.pi/agent/` at user scope, or `$PI_CODING_AGENT_DIR` when set (absolute
   path).
