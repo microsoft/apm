@@ -906,3 +906,55 @@ def test_refspec_shaped_refs_are_refused_before_any_fetch(
     assert not [call for call in world.git_calls() if ref in call], (form, ref)
     assert manifest.read_text(encoding="utf-8") == before, form
     assert not (world.project / "apm.lock.yaml").exists(), form
+
+
+SUCCESS_MARKER = "SECRETMARK123"
+_CREDENTIALED_HOST = "https://example.invalid/acme/pkg"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        f"https://u:{SUCCESS_MARKER}@example.invalid/acme/pkg#v1.0",
+        f"{_CREDENTIALED_HOST}.git?token={SUCCESS_MARKER}#v1.0",
+    ],
+    ids=["userinfo", "query-token"],
+)
+def test_credentialed_source_that_installs_never_prints_or_writes_the_credential(
+    tmp_path: Path, source: str
+) -> None:
+    """A source carrying a credential that resolves (rc 0) keeps it out of output and files.
+
+    Success-path ``--verbose`` lines repeat the source; none may carry the value.
+    """
+    world = _world(tmp_path)
+    origin = (tmp_path / "skills-repo.git").as_uri()
+    rewrites = [
+        (f"url.{origin}.insteadOf", f"https://u:{SUCCESS_MARKER}@example.invalid/acme/pkg"),
+        (f"url.{origin}.insteadOf", _CREDENTIALED_HOST),
+    ]
+    count = int(world.env["GIT_CONFIG_COUNT"])
+    for index, (key, value) in enumerate(rewrites, count):
+        world.env[f"GIT_CONFIG_KEY_{index}"] = key
+        world.env[f"GIT_CONFIG_VALUE_{index}"] = value
+    world.env["GIT_CONFIG_COUNT"] = str(count + len(rewrites))
+    for name in ("GITHUB_APM_PAT", "GITLAB_APM_PAT", "ADO_APM_PAT", "GITHUB_TOKEN", "GH_TOKEN"):
+        world.env.pop(name, None)
+
+    result = world.run(["apm", "install", source, "--verbose"])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert SUCCESS_MARKER not in result.stdout, result.stdout
+    assert SUCCESS_MARKER not in result.stderr, result.stderr
+    assert world.deployed(ALPHA) == _skill("alpha", "main")
+    lock = (world.project / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert SUCCESS_MARKER not in lock, lock
+    manifest = (world.project / "apm.yml").read_text(encoding="utf-8")
+    assert SUCCESS_MARKER not in manifest, manifest
+    home = tmp_path / "home"
+    written = [
+        str(path)
+        for root in (world.project, home)
+        for path in root.rglob("*")
+        if path.is_file() and SUCCESS_MARKER.encode() in path.read_bytes()
+    ]
+    assert written == []
