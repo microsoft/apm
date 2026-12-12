@@ -224,6 +224,7 @@ def deployed_vcs_metadata_error(
     remedy names ``--no-frozen`` (with CI set, plain ``apm install`` is frozen
     again) and repeats this command's ``--global`` or ``--root DIR``.
     """
+    from apm_cli.core.scope import is_user_scope
     from apm_cli.install.errors import FrozenInstallError
     from apm_cli.security.gate import group_vcs_metadata, vcs_metadata_root
     from apm_cli.utils.diagnostics import printable_ascii_text
@@ -237,17 +238,20 @@ def deployed_vcs_metadata_error(
         "--frozen: apm.lock.yaml records version-control metadata (.git) in deployed "
         "skill folders, which this APM version no longer deploys.",
         reasons=[printable_ascii_text(f"  - {folder}") for folder in group_vcs_metadata(recorded)],
-        tip=_vcs_metadata_remedy(scope).sentence(),
+        tip=vcs_metadata_remedy(user_scope=is_user_scope(scope)).sentence(),
     )
 
 
-def _vcs_metadata_remedy(scope: Any) -> remediation.Remediation:
-    """The executable ``apm install --no-frozen`` for this command's scope."""
-    from apm_cli.core.scope import get_source_root_override, is_user_scope
+def vcs_metadata_remedy(*, user_scope: bool) -> remediation.Remediation:
+    """The executable ``apm install --no-frozen`` for this command's scope.
+
+    ``--frozen`` and ``apm audit --ci`` print it for deployed ``.git`` metadata.
+    """
+    from apm_cli.core.scope import get_source_root_override
     from apm_cli.install.manifest_journal import shell_words
 
     remedy = remediation.FROZEN_VCS_METADATA_DEPLOYED
-    if is_user_scope(scope):
+    if user_scope:
         return remedy.with_command("apm install --global --no-frozen")
     if get_source_root_override() is not None:
         # Under --root the command runs in DIR; name it absolutely so it runs from anywhere.
