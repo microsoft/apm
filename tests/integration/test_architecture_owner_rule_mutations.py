@@ -8805,6 +8805,38 @@ def test_package_content_hash_guard_rejects_second_streams_and_hashers(
 
 
 @pytest.mark.parametrize(
+    ("path", "old"),
+    [
+        pytest.param(
+            "src/apm_cli/adapters/client/base.py",
+            "        skip_prompting = MCPClientAdapter._should_skip_env_prompts(env_overrides)\n",
+            id="shared-resolver",
+        ),
+        pytest.param(
+            "src/apm_cli/adapters/client/copilot.py",
+            "        skip_prompting = self._should_skip_env_prompts(env_overrides)\n",
+            id="copilot-resolver",
+        ),
+    ],
+)
+def test_each_prompting_adapter_function_asks_the_prompt_owner(path: str, old: str) -> None:
+    """An adapter resolver that drops its own gate is refused, even when the module
+    still calls the owner elsewhere (#5822 review)."""
+    rule_id = "mutation_writes.mcp_env_prompt_owner"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(old) == 1
+    mutated = source.replace(old, "        skip_prompting = False\n")
+    ast.parse(mutated, filename=path)
+
+    report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: mutated})
+
+    assert report.failures == ()
+    assert {(violation.rule_id, violation.path) for violation in report.violations} == {
+        (rule_id, path)
+    }
+
+
+@pytest.mark.parametrize(
     ("path", "old", "new"),
     [
         pytest.param(

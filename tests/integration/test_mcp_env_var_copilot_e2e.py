@@ -812,6 +812,36 @@ class TestMcpEnvVarHeadersCursor:
         # P3: an update keeps the user's mode or tightens it; never wider.
         assert stat.S_IMODE(config.stat().st_mode) & ~0o640 == 0
 
+    def test_a_value_authored_in_apm_yml_is_never_named_as_unset(
+        self, cursor_scenario: CursorScenario, apm_binary_path: Path
+    ) -> None:
+        """#5826 review: a required variable the dependency's ``env:`` sets is filled, not named."""
+        project, env, isolated = cursor_scenario
+        env.pop("MY_SERVICE_PAT", None)
+        runner = ApmLifecycleRunner((str(apm_binary_path),))
+        document = _env_probe_document("authored-env-probe", ["MY_SERVICE_PAT"])
+        factory = LocalMcpRegistryFactory(isolated.root / "registries")
+        with factory.start(document) as registry:
+            port = urlparse(registry.url).port
+            assert port is not None
+            env["APM_TEST_LOOPBACK_PORTS"] = str(port)
+            env["MCP_REGISTRY_ALLOW_HTTP"] = "1"
+            dependency = {
+                "name": document["name"],
+                "registry": registry.url,
+                "env": {"MY_SERVICE_PAT": "authored-5826"},
+            }
+            _write_apm_yml(project, [dependency])
+            result = runner.run(
+                ("install", "--target", "codex", "--no-policy"), cwd=project, env=env
+            )
+        output = result.stdout + result.stderr
+        assert result.returncode == 0, output
+        assert "MY_SERVICE_PAT" not in output, output
+        assert "authored-5826" not in output
+        stored = (project / ".codex" / "config.toml").read_text(encoding="utf-8")
+        assert "authored-5826" in stored, stored
+
 
 def _env_probe_document(name: str, required: list[str]) -> dict:
     """A registry server whose package needs each of *required*, with no default."""
