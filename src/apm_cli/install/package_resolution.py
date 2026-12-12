@@ -27,6 +27,7 @@ from apm_cli.models.dependency.subsets import (
     skill_subset_selects_all,
     union_selection_names,
 )
+from apm_cli.utils.credential_rendering import redact_source_echo
 from apm_cli.utils.github_host import build_ssh_url
 
 GIT_PARENT_USER_SCOPE_ERROR = (
@@ -212,9 +213,13 @@ def resolve_tree_url_split(
     except Exception as exc:
         raise ValueError(
             f"Could not list the branches and tags of the repository to read where the "
-            f"ref ends in '{source_preview(source.raw)}': {exc}"
+            f"ref ends in '{source_preview(source.raw)}': "
+            f"{redact_source_echo(str(exc), source.raw)}"
         ) from exc
-    return split_tree_tail(source, {ref.name for ref in remote_refs})
+    # A URL that names the ref kind (GitLab ``ref_type``) splits on that kind only.
+    kind = {"refs/heads/": "branch", "refs/tags/": "tag"}.get(source.ref_namespace or "")
+    names = {ref.name for ref in remote_refs if kind is None or ref.ref_type.value == kind}
+    return split_tree_tail(source, names)
 
 
 def user_scope_rejection_reason(dep_ref: Any, scope: Any) -> str | None:

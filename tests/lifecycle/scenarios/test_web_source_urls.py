@@ -226,6 +226,12 @@ def _install(world: _World, source: str):
             "release",
         ),
         ("SRC-4-tag-named-like-a-branch", f"'{ADO}?path=/skills/alpha&version=GTstable'", "main"),
+        ("SRC-3-ref-type-tags", f"'{GITLAB}/-/tree/stable/skills/alpha?ref_type=tags'", "main"),
+        (
+            "SRC-3-ref-type-heads",
+            f"'{GITLAB}/-/tree/stable/skills/alpha?ref_type=heads'",
+            "release",
+        ),
         ("SRC-7-branch-with-slash", f"{GITHUB}/tree/release/2/skills/alpha", "release"),
         ("SRC-7-tag", f"{GITHUB}/tree/v1.0/skills/alpha", "main"),
         ("SRC-7-sha", f"{GITHUB}/tree/{{sha}}/skills/alpha", "main"),
@@ -259,6 +265,11 @@ def test_shorthand_installs_the_whole_repository(tmp_path: Path) -> None:
         ("MIS-unknown-ref", f"{GITHUB}/tree/nope/skills/alpha", "No branch or tag on the remote"),
         ("MIS-ado-version", f"'{ADO}?path=/skills/alpha&version=main'", "GB<branch>, GT<tag>"),
         ("MIS-blob", f"{GITHUB}/blob/main/skills/alpha/SKILL.md", "points at one file"),
+        (
+            "MIS-gitlab-ref-type-unknown",
+            f"'{GITLAB}/-/tree/stable/skills/alpha?ref_type=commits'",
+            "'ref_type' must be 'heads' or 'tags'",
+        ),
         (
             "MIS-ado-wrong-namespace",
             f"'{ADO}?path=/skills/alpha&version=GBv1.0'",
@@ -323,6 +334,8 @@ def test_listing_failure_is_reported_and_never_guessed(tmp_path: Path) -> None:
         "https://u:SECRET-TOKEN@github.com/acme/unrouted/tree/main/skills/alpha",
         "https://u:SECRET-TOKEN@github.com/acme/skills-repo/blob/main/skills/alpha/SKILL.md",
         "https://u:SECRET-TOKEN@gitlab.com/acme/sub/skills-repo/-/blob/main/x",
+        "'github.com/acme/skills-repo?token=SECRET-TOKEN'",
+        "'u:SECRET-TOKEN@github.com/acme/skills-repo?sig=SECRET-TOKEN'",
     ],
 )
 def test_url_credentials_are_never_echoed(tmp_path: Path, source: str) -> None:
@@ -488,6 +501,7 @@ def _secret_files(root: Path) -> list[str]:
         ("string-schemeless", "u:SECRET-TOKEN@github.com/acme/skills-repo"),
         ("string-schemeless-port", "SECRET-TOKEN@ghes.corp:8443/acme/skills-repo"),
         ("string-schemeless-no-path", "user:SECRET-TOKEN@host"),
+        ("string-schemeless-query", "github.com/acme/skills-repo?token=SECRET-TOKEN"),
         ("object-web-url", {"git": "https://u:SECRET-TOKEN@github.com/acme/skills-repo/tree/main"}),
         ("object-schemeless", {"git": "SECRET-TOKEN@github.com/acme/skills-repo"}),
     ],

@@ -131,8 +131,9 @@ def redact_url_userinfo(url: str, *, drop_query: bool = False) -> str:
         return url
     if "://" not in url:
         # Scheme-less userinfo has no netloc for urlsplit; SCP-style
-        # ``git@host:path`` is left as written.
-        return _SCHEMELESS_USERINFO_RE.sub("", url, count=1)
+        # ``git@host:path`` is left as written. The query and fragment are
+        # still masked below.
+        url = _SCHEMELESS_USERINFO_RE.sub("", url, count=1)
     try:
         parts = urlsplit(url)
         has_userinfo = "@" in (parts.netloc or "")
@@ -153,6 +154,17 @@ def redact_url_userinfo(url: str, *, drop_query: bool = False) -> str:
         return urlunsplit((parts.scheme, netloc, parts.path, query, fragment))
     except (TypeError, ValueError):
         return INVALID_URL_PLACEHOLDER
+
+
+def redact_source_echo(text: str, source: str) -> str:
+    """*text* (a message about dependency *source*) with no credential of *source* in it.
+
+    Parser messages may repeat all or part of the source string; it is shown
+    redacted, and any other credential-shaped substring is masked too.
+    """
+    if source and source in text:
+        text = text.replace(source, redact_url_userinfo(source))
+    return redact_secrets(text)
 
 
 def is_credential_key(key: str) -> bool:

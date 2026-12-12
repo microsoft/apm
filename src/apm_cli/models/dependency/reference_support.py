@@ -258,7 +258,7 @@ class WebSourceInManifestError(ValueError):
 class WebSourceUrl:
     """Repository URL, ref and subpath read from a forge web URL."""
 
-    __slots__ = ("raw", "ref", "repo_url", "subpath", "tree_tail")
+    __slots__ = ("raw", "ref", "ref_namespace", "repo_url", "subpath", "tree_tail")
 
     def __init__(
         self,
@@ -267,6 +267,7 @@ class WebSourceUrl:
         ref: str | None = None,
         subpath: str | None = None,
         tree_tail: tuple[str, ...] = (),
+        ref_namespace: str | None = None,
     ) -> None:
         self.raw = raw
         self.repo_url = repo_url
@@ -274,9 +275,11 @@ class WebSourceUrl:
         self.subpath = subpath
         # Decoded segments after the tree marker when the split is ambiguous.
         self.tree_tail = tree_tail
+        # ``refs/heads/`` or ``refs/tags/`` when the URL names the ref kind.
+        self.ref_namespace = ref_namespace
 
     def with_split(self, ref: str, subpath: str | None) -> WebSourceUrl:
-        return WebSourceUrl(self.raw, self.repo_url, ref, subpath)
+        return WebSourceUrl(self.raw, self.repo_url, f"{self.ref_namespace or ''}{ref}", subpath)
 
 
 def source_preview(raw: str) -> str:
@@ -320,20 +323,32 @@ def _query_pairs(raw: str, query: str, allowed: frozenset[str], form: str) -> di
     return dict(pairs)
 
 
-def _tree_source(raw: str, repo_url: str, tail_raw: list[str], fragment: str) -> WebSourceUrl:
+def _tree_source(
+    raw: str, repo_url: str, tail_raw: list[str], fragment: str, namespace: str | None = None
+) -> WebSourceUrl:
     if fragment:
         raise _refuse(raw, "the ref is given twice (in the tree path and after '#').")
     tail = [_decode_segment(raw, segment) for segment in tail_raw]
     # Refuse a traversal before any ref listing is spent on the URL.
     validate_path_segments("/".join(tail), context="path")
+    source = WebSourceUrl(raw, repo_url, ref_namespace=namespace)
     if len(tail) == 1:
-        return WebSourceUrl(raw, repo_url, ref=tail[0])
+        return source.with_split(tail[0], None)
     # A percent-encoded '/' (%2F) in the ref segment marks the ref boundary.
     if "/" in tail[0]:
-        return WebSourceUrl(raw, repo_url, ref=tail[0], subpath="/".join(tail[1:]))
-    return WebSourceUrl(
-        raw, repo_url, ref=tail[0], subpath="/".join(tail[1:]), tree_tail=tuple(tail)
-    )
+        return source.with_split(tail[0], "/".join(tail[1:]))
+    source.tree_tail = tuple(tail)
+    return source
+
+
+def _gitlab_ref_namespace(raw: str, query: dict[str, str]) -> str | None:
+    """``refs/heads/`` or ``refs/tags/`` from GitLab's ``ref_type``; any other value refuses."""
+    ref_type = query.get("ref_type")
+    if ref_type is None:
+        return None
+    if ref_type not in ("heads", "tags"):
+        raise _refuse(raw, "GitLab 'ref_type' must be 'heads' or 'tags'.")
+    return f"refs/{ref_type}/"
 
 
 def _ado_source(raw: str, parts: urllib.parse.SplitResult, base: str) -> WebSourceUrl:
@@ -405,9 +420,10 @@ def parse_web_source_url(raw: str, *, host_type: str | None = None) -> WebSource
     if "-" in segments and (kind == "gitlab" or "tree" in segments):
         dash = segments.index("-")
         if dash >= 2 and segments[dash + 1 : dash + 2] == ["tree"] and len(segments) > dash + 2:
-            _query_pairs(stripped, parts.query, _GITLAB_TREE_QUERY_KEYS, "GitLab tree")
+            query = _query_pairs(stripped, parts.query, _GITLAB_TREE_QUERY_KEYS, "GitLab tree")
+            namespace = _gitlab_ref_namespace(stripped, query)
             repo_url = f"{base}/{'/'.join(segments[:dash])}"
-            return _tree_source(stripped, repo_url, segments[dash + 2 :], parts.fragment)
+            return _tree_source(stripped, repo_url, segments[dash + 2 :], parts.fragment, namespace)
         if kind == "gitlab":
             raise _refuse(
                 stripped,
@@ -442,7 +458,7 @@ def split_tree_tail(source: WebSourceUrl, ref_names: set[str]) -> WebSourceUrl:
         candidate = "/".join(tail[:end])
         if candidate in ref_names:
             return source.with_split(candidate, "/".join(tail[end:]) or None)
-    if _FULL_SHA_RE.match(tail[0]):
+    if source.ref_namespace is None and _FULL_SHA_RE.match(tail[0]):
         return source.with_split(tail[0], "/".join(tail[1:]) or None)
     raise ValueError(
         f"No branch or tag on the remote matches the ref in '{_preview(source.raw)}'. "
