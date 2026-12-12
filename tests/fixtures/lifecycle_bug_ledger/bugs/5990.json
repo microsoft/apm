@@ -1,7 +1,7 @@
 {
   "issue": 5990,
   "fixed_in": "Unreleased",
-  "summary": "apm install owner/repo looked for skills only in a root SKILL.md or skills/<name>/, so repositories that npx skills add accepts (skills in .claude/skills, .agents/skills, skills/<category>/ or a nested folder) failed with Invalid APM package. One discovery owner now finds them in the npx skills v1.10.1 order, installs nothing else from agent folders, refuses a package whose only skills share a name, and fails when no skill is valid. The lockfile records each skill's folder (skill_paths) when the set differs from the legacy lookup, and a locked install or frozen install replays exactly those folders without walking, refusing a tampered or missing one.",
+  "summary": "apm install owner/repo looked for skills only in a root SKILL.md or skills/<name>/, so repositories that npx skills add accepts (skills in .claude/skills, .agents/skills, skills/<category>/ or a nested folder) failed with Invalid APM package. One discovery owner now finds them in the npx skills v1.10.1 order, installs nothing else from agent folders, refuses a package whose only skills share a name, and fails when no skill is valid. The lockfile records each skill's folder (skill_paths) when the set differs from the legacy lookup, and a locked install or frozen install replays exactly those folders without walking, refusing a tampered or missing one. --skill also matched a frontmatter name only in its exact case, so --skill Code-Review, which npx installs, was refused; an ASCII name now matches without regard to case, two names that differ only in case are refused, and apm.yml records the folder. A --dev install, or a dependency declared in both dependencies and devDependencies, left the frontmatter name in devDependencies while the lock recorded the folder, so --frozen and audit --ci failed; every declaration now records the folder.",
   "failure_modes": [
     "outcome",
     "transaction"
@@ -24,6 +24,13 @@
     "tests/integration/test_lock_skill_paths_replay.py::test_frozen_and_install_never_widen_a_recorded_nested_set",
     "tests/integration/test_lock_skill_paths_replay.py::test_a_recorded_folder_missing_at_the_locked_commit_is_refused",
     "tests/integration/test_lock_skill_paths_replay.py::test_a_transitive_skill_package_at_its_locked_commit_never_widens",
-    "tests/integration/test_lock_skill_paths_replay.py::test_a_locked_replay_walks_no_skill_folder"
+    "tests/integration/test_lock_skill_paths_replay.py::test_a_locked_replay_walks_no_skill_folder",
+    "tests/lifecycle/scenarios/test_skill_select_by_frontmatter_name.py::test_a_frontmatter_name_matches_without_regard_to_ascii_case",
+    "tests/lifecycle/scenarios/test_skill_select_by_frontmatter_name.py::test_names_that_differ_only_in_ascii_case_are_refused_naming_both",
+    "tests/lifecycle/scenarios/test_skill_select_by_frontmatter_name.py::test_a_non_ascii_name_or_a_folder_or_path_matches_only_exactly",
+    "tests/lifecycle/scenarios/test_skill_select_by_frontmatter_name.py::test_a_folder_that_case_folds_to_another_skills_name_is_refused_naming_both",
+    "tests/lifecycle/scenarios/test_skill_select_by_frontmatter_name.py::test_a_dev_dependency_records_the_folder_a_case_variant_names",
+    "tests/lifecycle/scenarios/test_skill_select_by_frontmatter_name.py::test_every_declaration_of_a_dependency_records_its_folders",
+    "tests/lifecycle/scenarios/test_skill_select_by_frontmatter_name.py::test_a_manifest_folder_selector_stays_folder_first_across_reinstalls"
   ]
 }

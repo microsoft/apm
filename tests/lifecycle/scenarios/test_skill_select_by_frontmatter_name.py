@@ -43,7 +43,7 @@ def _skill(root, folder: str, name: str, *, internal: bool = False) -> None:
     path.mkdir(parents=True)
     meta = "metadata:\n  internal: true\n" if internal else ""
     text = f"---\nname: {name}\ndescription: The {name} skill.\n{meta}---\n{folder}\n"
-    (path / "SKILL.md").write_text(text, encoding="ascii")
+    (path / "SKILL.md").write_text(text, encoding="utf-8")
 
 
 def _world(world: World, kit: dict[str, tuple[str, bool]] = _KIT) -> None:
@@ -457,3 +457,211 @@ def test_a_frontmatter_name_and_its_folder_converge_to_identical_bytes(
         converged[selector] = _converged_bytes(world)
     assert "apm.lock.yaml" in converged["reviewer"]
     assert converged["code-review"] == converged["reviewer"]
+
+
+def _fresh_install(world: World, pristine, *argv: str):
+    import shutil
+
+    shutil.rmtree(world.project)
+    shutil.copytree(pristine, world.project, symlinks=True)
+    return driver.run(world, ("install", _SLUG, *argv))
+
+
+@pytest.mark.parametrize("selector", ["Code-Review", "CODE-REVIEW"])
+def test_a_frontmatter_name_matches_without_regard_to_ascii_case(
+    lifecycle_world: World, selector: str
+) -> None:
+    """D-SEL-CASE-ASCII: `--skill Code-Review` installs code-review's folder, as npx does,
+    and records the folder, byte-identical to the lowercase run (I2, I3)."""
+    import shutil
+
+    world = lifecycle_world
+    _world(world)
+    pristine = world.project.parent / "pristine"
+    shutil.copytree(world.project, pristine, symlinks=True)
+
+    lower = _fresh_install(world, pristine, "--skill", "code-review")
+    assert lower.returncode == 0, (lower.stdout, lower.stderr)
+    expected = _converged_bytes(world)
+
+    result = _fresh_install(world, pristine, "--skill", selector)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert _deployed(world) == ["reviewer"]
+    assert f"[i] --skill '{selector}' -> reviewer" in _lines(result.stdout), result.stdout
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    (entry,) = manifest["dependencies"]["apm"]
+    assert entry["skills"] == ["reviewer"], entry  # the folder, never the user's casing
+    assert _converged_bytes(world) == expected
+
+    installed = _snapshot(world)
+    for argv in (("install",), ("install", "--frozen"), ("audit", "--ci")):
+        rerun = driver.run(world, argv)
+        assert rerun.returncode == 0, (argv, rerun.stdout, rerun.stderr)
+        assert _snapshot(world) == installed, argv
+
+
+def test_names_that_differ_only_in_ascii_case_are_refused_naming_both(
+    lifecycle_world: World,
+) -> None:
+    """D-SEL-CASE-ASCII: Code-Review and code-review in one package: no first-wins."""
+    world = lifecycle_world
+    _world(world, {"first": ("Code-Review", False), "second": ("code-review", False)})
+    before = _snapshot(world)
+
+    result = driver.run(world, ("install", _SLUG, "--skill", "code-review"))
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "--skill 'code-review' names more than one skill" in output, output
+    assert "skills/first" in output and "skills/second" in output, output
+    assert "matched no declared skills" not in output, output
+    assert not (world.project / "apm.lock.yaml").exists()
+    assert _snapshot(world) == before
+    # The printed hint, executed verbatim.
+    assert "Select one by its path, for example: --skill skills/first" in output, output
+    pick = driver.run(world, ("install", _SLUG, "--skill", "skills/first"))
+    assert pick.returncode == 0, (pick.stdout, pick.stderr)
+    assert _deployed(world) == ["first"]
+
+
+@pytest.mark.parametrize(
+    ("kit", "selector"),
+    [
+        ({"kelvin": ("key", False)}, "\u212aey"),  # KELVIN SIGN folds to k in Unicode
+        ({"umlaut": ("\u00dcber", False)}, "\u00fcber"),
+        ({"reviewer": ("code-review", False)}, "Skills/Reviewer"),
+        ({"reviewer": ("code-review", False)}, "REVIEWER"),
+    ],
+    ids=["kelvin-sign", "non-ascii-case", "path-case", "folder-case"],
+)
+def test_a_non_ascii_name_or_a_folder_or_path_matches_only_exactly(
+    lifecycle_world: World, kit: dict[str, tuple[str, bool]], selector: str
+) -> None:
+    """D-SEL-CASE-ASCII and D-SEL-ALIAS: case folding is ASCII-only and frontmatter-only."""
+    world = lifecycle_world
+    _world(world, kit)
+    before = _snapshot(world)
+
+    result = driver.run(world, ("install", _SLUG, "--skill", selector))
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "matched no declared skills" in output, output
+    assert not (world.project / "apm.lock.yaml").exists()
+    assert _snapshot(world) == before
+
+
+def _case_sensitive(root) -> bool:
+    probe = root / "CaseProbe"
+    probe.mkdir()
+    try:
+        return not (root / "caseprobe").exists()
+    finally:
+        probe.rmdir()
+
+
+def test_two_folders_that_differ_only_in_case_are_refused_with_nothing_written(
+    lifecycle_world: World,
+) -> None:
+    """D-SEL-ALIAS on a case-sensitive file system: `--skill Review` matches the folder
+    exactly, and a lock cannot record two folders that differ only in case, so the
+    install is refused before any write (discovery owner, #6005)."""
+    world = lifecycle_world
+    if not _case_sensitive(world.project.parent):
+        pytest.skip("needs a case-sensitive file system")
+    _world(world, {"Review": ("alpha", False), "review": ("beta", False)})
+    before = _snapshot(world)
+
+    result = driver.run(world, ("install", _SLUG, "--skill", "Review"))
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "A lockfile cannot record it" in output, output
+    assert not (world.project / "apm.lock.yaml").exists()
+    assert _snapshot(world) == before
+
+
+def test_a_folder_that_case_folds_to_another_skills_name_is_refused_naming_both(
+    lifecycle_world: World,
+) -> None:
+    """D-SEL-CASE-ASCII: `review` is one skill's folder and, case-folded, another's
+    frontmatter name (`Review`): no silent pick, both paths named, zero writes."""
+    world = lifecycle_world
+    _world(world, {"review": ("alpha", False), "x": ("Review", False)})
+    before = _snapshot(world)
+
+    result = driver.run(world, ("install", _SLUG, "--skill", "review"))
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "--skill 'review' names more than one skill" in output, output
+    assert "skills/review" in output and "skills/x" in output, output
+    assert not (world.project / "apm.lock.yaml").exists()
+    assert _snapshot(world) == before
+    hint = output.split("Select one by its path, for example: --skill ", 1)[1].split()[0]
+    pick = driver.run(world, ("install", _SLUG, "--skill", hint))
+    assert pick.returncode == 0, (pick.stdout, pick.stderr)
+    assert _deployed(world) == [hint.rsplit("/", 1)[-1]]
+
+
+def _entries(world: World, section: str) -> list:
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    return [e for e in (manifest.get(section) or {}).get("apm") or [] if isinstance(e, dict)]
+
+
+def _converges(world: World) -> None:
+    installed = _snapshot(world)
+    for argv in (("install",), ("install", "--frozen"), ("audit", "--ci")):
+        rerun = driver.run(world, argv)
+        assert rerun.returncode == 0, (argv, rerun.stdout, rerun.stderr)
+        assert _snapshot(world) == installed, argv
+
+
+def test_a_dev_dependency_records_the_folder_a_case_variant_names(lifecycle_world: World) -> None:
+    """B1: `--dev --skill Code-Review` records `reviewer` in devDependencies (I1, I2, I3)."""
+    world = lifecycle_world
+    _world(world)
+
+    result = driver.run(world, ("install", _SLUG, "--dev", "--skill", "Code-Review"))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert _deployed(world) == ["reviewer"]
+    (entry,) = _entries(world, "devDependencies")
+    assert entry["skills"] == ["reviewer"], entry
+    _converges(world)
+
+
+def test_every_declaration_of_a_dependency_records_its_folders(lifecycle_world: World) -> None:
+    """B1: a dependency declared in dependencies and devDependencies with frontmatter
+    names: one install rewrites both entries to folders, then converges."""
+    world = lifecycle_world
+    _world(world)
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"] = {"apm": [{"git": _SLUG, "skills": ["Code-Review"]}]}
+    manifest["devDependencies"] = {"apm": [{"git": _SLUG, "skills": ["code-review", "linter"]}]}
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+
+    result = driver.run(world, ("install",))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert [e["skills"] for e in _entries(world, "dependencies")] == [["reviewer"]]
+    assert [e["skills"] for e in _entries(world, "devDependencies")] == [["linter", "reviewer"]]
+    _converges(world)
+
+
+def test_a_manifest_folder_selector_stays_folder_first_across_reinstalls(
+    lifecycle_world: World,
+) -> None:
+    """AUD: apm.yml `skills: [review]` names the review folder, even though another
+    skill's frontmatter name is Review. A manifest selector never reaches the CLI
+    refusal, so it is folder-first, deploys review and leaves apm.yml bytes alone."""
+    import shutil
+
+    world = lifecycle_world
+    _world(world, {"review": ("alpha", False), "x": ("Review", False)})
+    _declare(world, ["review"])
+    manifest = (world.project / "apm.yml").read_bytes()
+
+    for attempt in ("fresh", "relocked"):
+        result = driver.run(world, ("install",))
+        assert result.returncode == 0, (attempt, result.stdout, result.stderr)
+        assert _deployed(world) == ["review"], attempt
+        skill = (world.project / _SKILLS / "review" / "SKILL.md").read_text(encoding="ascii")
+        assert "name: alpha" in skill, attempt
+        assert (world.project / "apm.yml").read_bytes() == manifest, attempt
+        (world.project / "apm.lock.yaml").unlink()
+        shutil.rmtree(world.project / _SKILLS)

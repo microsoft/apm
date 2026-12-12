@@ -200,9 +200,10 @@ def _persist_selector_folders(ctx: InstallContext, dep_ref: Any, dep_key: str) -
 
 
 def _selector_aliases(
-    available: frozenset[str], package_info: Any
+    available: frozenset[str], package_info: Any, requested: Any = ()
 ) -> tuple[frozenset[str], frozenset[str]]:
-    """The frontmatter names (listed) and bundle paths (unlisted) --skill accepts (#5990)."""
+    """The frontmatter names (listed) and the paths and requested name variants (unlisted)
+    --skill accepts (#5990)."""
     from apm_cli.integration.skill_selection import selector_index
 
     index = selector_index(package_info.install_path)
@@ -214,11 +215,12 @@ def _selector_aliases(
         for name, skills in index.by_frontmatter.items()
         if len(skills) == 1 and {skills[0].folder_name, skills[0].subpath} & available
     )
+    variants = index.offered_aliases(requested or (), available)
     from apm_cli.models.validation import PackageType
 
     if getattr(package_info, "package_type", None) is not PackageType.SKILL_BUNDLE:
-        return names, frozenset()  # a plugin's or APM package's own paths already count
-    return names, frozenset(p for p in index.subpaths if p.rsplit("/", 1)[-1] in available)
+        return names, variants  # a plugin's or APM package's own paths already count
+    return names, variants | {p for p in index.subpaths if p.rsplit("/", 1)[-1] in available}
 
 
 def _cli_skill_selectors_unambiguous(
@@ -652,7 +654,7 @@ def _integrate_materialization(
 
         available_skills = SkillIntegrator.available_skill_names(m.package_info)
         names, paths = (
-            _selector_aliases(available_skills, m.package_info)
+            _selector_aliases(available_skills, m.package_info, ctx.skill_subset)
             if available_skills is not None
             else (frozenset(), frozenset())
         )
