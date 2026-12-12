@@ -345,3 +345,56 @@ def test_a_user_skill_under_the_xdg_root_is_refused_not_crashed(
     deployed = xdg / "opencode" / "skills" / "demo" / "SKILL.md"
     assert "Demo." in deployed.read_text(encoding="utf-8")
     assert (kept / "SKILL.md").read_bytes() == before
+
+
+@pytest.mark.parametrize("earlier", ["default", "sorts-before", "sorts-after"])
+@pytest.mark.parametrize("harness", ["opencode", "codex"])
+def test_profiles_are_uninstalled_by_root_whatever_their_order(
+    scene: HarnessScene, harness: str, earlier: str
+) -> None:
+    """Follow-up (c), #5928: one package installed under two user roots of a harness
+    is removed from each root by an uninstall under that root, in any order of the
+    two roots' paths, the default root included (profiles, #3425).
+    """
+    packages = LocalPackageFactory(scene.isolated.work_root / "plain-packages")
+    plain = packages.create("plain", targets=("opencode", "codex"))
+    packages.add_agent(plain, "helper", "---\ndescription: Helper\n---\nHelp.\n")
+    manifest = scene.isolated.config_root / "apm.yml"
+    dump_yaml(
+        {"name": "user", "version": "1.0.0", "dependencies": {"apm": [str(plain.root)]}}, manifest
+    )
+    variable, subdir = (
+        ("XDG_CONFIG_HOME", "opencode") if harness == "opencode" else ("CODEX_HOME", "")
+    )
+    agent = "agents/helper.md" if harness == "opencode" else "agents/helper.toml"
+    names = {"sorts-before": "a-root", "sorts-after": "c-root"}
+
+    def selected(name: str | None) -> tuple[dict[str, str], Path]:
+        env = _env(scene, None)
+        env.pop("CODEX_HOME", None)
+        if name is None:
+            default = ".config/opencode" if harness == "opencode" else ".codex"
+            return env, scene.home / default
+        base = scene.isolated.root / name
+        env[variable] = str(base if subdir else base / "codex")
+        return env, (base / subdir if subdir else base / "codex")
+
+    first_env, first_root = selected(None if earlier == "default" else names[earlier])
+    second_env, second_root = selected("b-root")
+    _run(scene, first_env, "install", "--target", harness, "--no-policy")
+    _run(scene, second_env, "install", "--target", harness, "--no-policy")
+    assert (first_root / agent).is_file() and (second_root / agent).is_file()
+
+    _run(scene, second_env, "uninstall", str(plain.root))
+
+    assert not (second_root / agent).exists()
+    assert (first_root / agent).is_file()
+    assert str(plain.root) in manifest.read_text(encoding="utf-8")
+
+    _run(scene, first_env, "uninstall", str(plain.root))
+
+    assert not (first_root / agent).exists()
+    assert str(plain.root) not in manifest.read_text(encoding="utf-8")
+    lock = scene.isolated.config_root / "apm.lock.yaml"
+    assert not lock.exists() or "plain" not in lock.read_text(encoding="utf-8")
+    _run(scene, first_env, "install", "--frozen")
