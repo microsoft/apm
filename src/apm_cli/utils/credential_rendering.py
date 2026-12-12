@@ -22,8 +22,10 @@ form is.
 from __future__ import annotations
 
 import re
+import sys
 from collections.abc import Iterable
-from urllib.parse import urlsplit, urlunsplit
+from typing import Any
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 CREDENTIAL_MASK = "********"
 CREDENTIAL_PRESENT = f"{CREDENTIAL_MASK} (set)"
@@ -131,8 +133,9 @@ def redact_url_userinfo(url: str, *, drop_query: bool = False) -> str:
         return url
     if "://" not in url:
         # Scheme-less userinfo has no netloc for urlsplit; SCP-style
-        # ``git@host:path`` is left as written.
-        return _SCHEMELESS_USERINFO_RE.sub("", url, count=1)
+        # ``git@host:path`` is left as written. The query and fragment are
+        # still masked below.
+        url = _SCHEMELESS_USERINFO_RE.sub("", url, count=1)
     try:
         parts = urlsplit(url)
         has_userinfo = "@" in (parts.netloc or "")
@@ -153,6 +156,243 @@ def redact_url_userinfo(url: str, *, drop_query: bool = False) -> str:
         return urlunsplit((parts.scheme, netloc, parts.path, query, fragment))
     except (TypeError, ValueError):
         return INVALID_URL_PLACEHOLDER
+
+
+# A credential value shorter than this is masked only where it appears as a
+# component (``key=value``, ``user:value@``), never as a bare substring.
+_MIN_BARE_VALUE = 6
+
+
+# Percent-decoding passes used to detect an encoded credential (QL ruling):
+# decode until stable, at most this many times. Masking applies to raw text.
+_MAX_DECODE_PASSES = 3
+
+
+def _decodings(text: str) -> list[str]:
+    """*text* and each successive percent-decoding until stable (bounded)."""
+    forms = [text]
+    for _ in range(_MAX_DECODE_PASSES):
+        decoded = unquote(forms[-1])
+        if decoded == forms[-1]:
+            break
+        forms.append(decoded)
+    return forms
+
+
+def is_hostile_encoding(text: str) -> bool:
+    """Whether *text* still changes after ``_MAX_DECODE_PASSES`` percent-decodings.
+
+    Detection stops at the bound, so a deeper encoding could hide a
+    credential from it; such text is treated as hostile (fail closed).
+    """
+    last = _decodings(text)[-1]
+    return unquote(last) != last
+
+
+def _encodings(value: str) -> set[str]:
+    """Every spelling of *value* a message may carry: decoded and re-encoded forms."""
+    forms = set(_decodings(value))
+    for form in list(forms):
+        once = quote(form, safe="")
+        every = ["".join(f"%{ord(ch):{case}}" for ch in form) for case in ("02X", "02x")]
+        for encoded in (once, *every):
+            forms.update({encoded, encoded.replace("%", "%25")})
+    return forms - {""}
+
+
+def _credential_components(source: str) -> list[tuple[str, str]]:
+    """``(prefix, value)`` of each credential-bearing part of *source*.
+
+    Userinfo (user and password) and every query or ``key=value`` fragment
+    value. The source is also read percent-decoded (until stable, at most
+    ``_MAX_DECODE_PASSES`` times), so an encoded ``%3Ftoken%3D`` is found;
+    decoding serves detection only.
+    """
+    found: list[tuple[str, str]] = []
+    for text in _decodings(source.strip()):
+        userinfo = ""
+        if "://" in text:
+            netloc = text.split("://", 1)[1].split("/", 1)[0]
+            userinfo = netloc.rpartition("@")[0]
+        elif match := _SCHEMELESS_USERINFO_RE.match(text):
+            userinfo = match.group(0)[:-1]
+        user, _, password = userinfo.partition(":")
+        found += [("", part) for part in (user, password) if part]
+        try:
+            parts = urlsplit(text)
+        except ValueError:
+            continue
+        pieces = parts.query.split("&") if parts.query else []
+        pieces += parts.fragment.split("&") if "=" in parts.fragment else []
+        for piece in pieces:
+            key, sep, value = piece.partition("=")
+            if sep and value:
+                found.append((f"{key}=", value))
+            elif not sep and piece:
+                found.append(("", piece))
+    return found
+
+
+def _spelled_pairs(components: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Every ``(prefix spelling, value spelling)`` pair, longest first."""
+    pairs: set[tuple[str, str]] = set()
+    for prefix, value in components:
+        prefixes = _encodings(prefix) if prefix else {""}
+        pairs.update((spelled, form) for spelled in prefixes for form in _encodings(value))
+    return sorted(pairs, key=lambda item: -len(item[0]) - len(item[1]))
+
+
+def _mask_pairs(text: str, pairs: list[tuple[str, str]]) -> str:
+    """*text* with each spelled component masked.
+
+    A ``key=`` prefix spelling followed by a value spelling is masked at any
+    value length; a value of ``_MIN_BARE_VALUE`` characters or more is also
+    masked bare.
+    """
+    for prefix, form in pairs:
+        if prefix:
+            text = re.sub(
+                re.escape(prefix) + re.escape(form),
+                lambda match, size=len(prefix): f"{match.group(0)[:size]}{CREDENTIAL_MASK}",  # noqa: B008
+                text,
+                flags=re.I,
+            )
+        elif len(form) < _MIN_BARE_VALUE:
+            text = text.replace(f"{form}@", "")
+    for form in sorted({form for _, form in pairs}, key=len, reverse=True):
+        if len(form) >= _MIN_BARE_VALUE:
+            text = text.replace(form, CREDENTIAL_MASK)
+    return text
+
+
+def _mask_hostile(text: str, source: str) -> str:
+    for form in sorted(set(_decodings(source)), key=len, reverse=True):
+        text = text.replace(form, CREDENTIAL_MASK)
+    return text
+
+
+def _mask_components(text: str, source: str) -> str:
+    """*text* with every credential-bearing component of *source* masked.
+
+    A hostile (too deeply encoded) source is masked whole.
+    """
+    source = source.strip()
+    if is_hostile_encoding(source):
+        return _mask_hostile(text, source)
+    return _mask_pairs(text, _spelled_pairs(_credential_components(source)))
+
+
+def redact_source_echo(text: str, source: str) -> str:
+    """*text* (a message about dependency *source*) with no credential of *source* in it.
+
+    Parser messages repeat the source whole or in part. Every credential-bearing
+    component of the source (userinfo, query and fragment values, in each
+    spelling) is masked wherever it occurs, then any other credential-shaped
+    substring is masked too.
+    """
+    if not text or not source:
+        return redact_secrets(text) if text else text
+    if source in text and not is_hostile_encoding(source.strip()):
+        text = text.replace(source, redact_url_userinfo(source))
+    return redact_secrets(_mask_components(text, source))
+
+
+# Credential components of the sources and ``key=value`` refs declared in this
+# run. Process output masks them as a backstop; the primary guarantee is
+# ``redact_source_echo`` at each echo site. Files keep the declared ref. Git allows ``=`` in a ref, so such
+# a ref installs.
+_PARAMETER_REF_RE = re.compile(r"^([A-Za-z_][\w.-]*)=(.+)$")
+_declared_components: set[tuple[str, str]] = set()
+_declared_hostile: set[str] = set()
+_declared_pairs: list[tuple[str, str]] = []
+
+
+def _declare(components: Iterable[tuple[str, str]]) -> None:
+    before = len(_declared_components)
+    _declared_components.update(components)
+    if len(_declared_components) != before:
+        _declared_pairs[:] = _spelled_pairs(_declared_components)
+
+
+def note_declared_source(source: str | None, *, structural: frozenset[str] = frozenset()) -> None:
+    """Record the credential components of *source* for output masking.
+
+    Userinfo and every query value are recorded, except the values of the
+    *structural* keys the source form defines (Azure Repos ``path``,
+    ``version``; GitLab ``ref_type``), which name a folder or ref and stay
+    readable. The ``#`` fragment is the ref, recorded by ``note_declared_ref``
+    only when it is secret-shaped: a resolved ref prints as written.
+    """
+    source = (source or "").strip()
+    if source and is_hostile_encoding(source):
+        _declared_hostile.add(source)
+        return
+    _declare(
+        (prefix, value)
+        for prefix, value in _credential_components(source.partition("#")[0])
+        if prefix[:-1].lower() not in structural
+    )
+
+
+def note_declared_ref(ref: str | None) -> None:
+    """Record a ``key=value`` *ref* whose value must not reach the output.
+
+    The value is masked when its key names a credential or it is at least
+    ``_MIN_BARE_VALUE`` characters long; ``release=2`` prints as written.
+    """
+    match = _PARAMETER_REF_RE.match(ref or "")
+    if not match:
+        return
+    key, value = match.groups()
+    if len(value) >= _MIN_BARE_VALUE or redact_secrets(f"{key}={value}") != f"{key}={value}":
+        _declare([(f"{key}=", value)])
+
+
+def mask_declared_values(text: str) -> str:
+    """*text* with every recorded credential component masked (output backstop)."""
+    if not (_declared_pairs or _declared_hostile) or not isinstance(text, str) or not text:
+        return text
+    for source in sorted(_declared_hostile, key=len, reverse=True):
+        text = _mask_hostile(text, source)
+    return _mask_pairs(text, _declared_pairs)
+
+
+def forget_declared_values() -> None:
+    """Clear the recorded components (one CLI run is one process)."""
+    _declared_components.clear()
+    _declared_hostile.clear()
+    _declared_pairs.clear()
+
+
+class _MaskingStream:
+    """A text stream that masks recorded credential components on write."""
+
+    def __init__(self, stream: Any) -> None:
+        self._stream = stream
+
+    def write(self, text: Any) -> Any:
+        return self._stream.write(mask_declared_values(text))
+
+    def writelines(self, lines: Iterable[Any]) -> None:
+        self._stream.writelines(mask_declared_values(line) for line in lines)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._stream, name)
+
+
+def mask_process_output() -> None:
+    """Route ``sys.stdout`` and ``sys.stderr`` through the declared-value masker.
+
+    A backstop behind ``redact_source_echo`` at each echo site. It cannot see
+    a value split across writes (for example by line wrapping), the output of
+    a child process such as git, or a stream a library rebuilds around the
+    underlying buffer (an ASCII stream encoding, the Windows console). Costs
+    one check per write while nothing is recorded.
+    """
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        if stream is not None and not isinstance(stream, _MaskingStream):
+            setattr(sys, name, _MaskingStream(stream))
 
 
 def is_credential_key(key: str) -> bool:

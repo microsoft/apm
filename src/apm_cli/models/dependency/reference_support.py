@@ -258,7 +258,7 @@ class WebSourceInManifestError(ValueError):
 class WebSourceUrl:
     """Repository URL, ref and subpath read from a forge web URL."""
 
-    __slots__ = ("raw", "ref", "repo_url", "subpath", "tree_tail")
+    __slots__ = ("raw", "ref", "ref_namespace", "repo_url", "subpath", "tree_tail")
 
     def __init__(
         self,
@@ -267,6 +267,7 @@ class WebSourceUrl:
         ref: str | None = None,
         subpath: str | None = None,
         tree_tail: tuple[str, ...] = (),
+        ref_namespace: str | None = None,
     ) -> None:
         self.raw = raw
         self.repo_url = repo_url
@@ -274,9 +275,11 @@ class WebSourceUrl:
         self.subpath = subpath
         # Decoded segments after the tree marker when the split is ambiguous.
         self.tree_tail = tree_tail
+        # ``refs/heads/`` or ``refs/tags/`` when the URL names the ref kind.
+        self.ref_namespace = ref_namespace
 
     def with_split(self, ref: str, subpath: str | None) -> WebSourceUrl:
-        return WebSourceUrl(self.raw, self.repo_url, ref, subpath)
+        return WebSourceUrl(self.raw, self.repo_url, f"{self.ref_namespace or ''}{ref}", subpath)
 
 
 def source_preview(raw: str) -> str:
@@ -284,14 +287,82 @@ def source_preview(raw: str) -> str:
 
     A pasted URL may carry ``user:token@``; no error message may repeat it.
     """
-    from ...utils.credential_rendering import redact_url_userinfo
+    from ...utils.credential_rendering import redact_source_echo
 
-    text = redact_url_userinfo(raw.strip())
+    text = redact_source_echo(raw.strip(), raw.strip())
     text = "".join(ch if 32 <= ord(ch) <= 126 else "?" for ch in text)
     return text if len(text) <= 160 else f"{text[:157]}..."
 
 
 _preview = source_preview
+
+
+# Shapes ``git check-ref-format`` never accepts that no APM ref grammar uses
+# either (version ranges such as ``*``, ``^1.0`` or ``name@^1.2.0`` keep
+# their meaning): a backslash, ``@{``, ``:`` and a leading ``+`` (either
+# would read as a refspec where a ref is fetched), a leading ``-`` (it would
+# read as an option) and a trailing ``.lock``. ``?`` is refused separately.
+_GIT_INVALID_REF = re.compile(r"\\|@\{")
+
+
+def _git_cannot_name(ref: str) -> bool:
+    """Whether *ref* is a name git can never hold and APM never reads as a range."""
+    return bool(
+        _GIT_INVALID_REF.search(ref)
+        or ":" in ref
+        or ref.startswith(("-", "+"))
+        or ref.endswith(".lock")
+    )
+
+
+def screen_ref(ref: str | None, raw: str) -> None:
+    """Refuse a ref git cannot name; record a ``key=value`` ref for masking.
+
+    A ref git cannot hold and APM never reads as a version range (``?``, a
+    backslash, ``@{``, ``:``, a leading ``+`` or ``-``, a trailing ``.lock``) is refused
+    before any network call, redacted. ``=`` is valid in a git ref, so a
+    ``key=value`` ref installs and is persisted as written; output masks a
+    secret-shaped value.
+    """
+    from ...utils.credential_rendering import note_declared_ref
+
+    if not ref:
+        return
+    note_declared_ref(ref)
+    reject_hostile_encoding(raw)
+    if "?" in ref:
+        raise ValueError(
+            f"'{_preview(raw)}' names a ref that looks like a URL parameter; a '#' "
+            "or 'ref:' value must be a branch, tag or commit."
+        )
+    if _git_cannot_name(ref):
+        raise ValueError(
+            f"'{_preview(raw)}' names a ref that is not a valid git branch, tag or commit name."
+        )
+
+
+def screen_source(raw: str) -> None:
+    """Record *raw*'s credential components for console masking; refuse it if hostile."""
+    from ...utils.credential_rendering import note_declared_source
+
+    note_declared_source(raw, structural=_ADO_QUERY_KEYS | _GITLAB_TREE_QUERY_KEYS)
+    reject_hostile_encoding(raw)
+
+
+def reject_hostile_encoding(raw: str) -> None:
+    """Refuse *raw* when it is percent-encoded deeper than detection reads.
+
+    Credential detection decodes a bounded number of times; text that still
+    changes after that could hide a credential, so it fails closed and the
+    message never shows any part of it.
+    """
+    from ...utils.credential_rendering import is_hostile_encoding
+
+    if is_hostile_encoding(raw.strip()):
+        raise ValueError(
+            "A dependency source is percent-encoded too many times to read safely; "
+            "decode it and try again."
+        )
 
 
 def _refuse(raw: str, reason: str) -> ValueError:
@@ -320,20 +391,32 @@ def _query_pairs(raw: str, query: str, allowed: frozenset[str], form: str) -> di
     return dict(pairs)
 
 
-def _tree_source(raw: str, repo_url: str, tail_raw: list[str], fragment: str) -> WebSourceUrl:
+def _tree_source(
+    raw: str, repo_url: str, tail_raw: list[str], fragment: str, namespace: str | None = None
+) -> WebSourceUrl:
     if fragment:
         raise _refuse(raw, "the ref is given twice (in the tree path and after '#').")
     tail = [_decode_segment(raw, segment) for segment in tail_raw]
     # Refuse a traversal before any ref listing is spent on the URL.
     validate_path_segments("/".join(tail), context="path")
+    source = WebSourceUrl(raw, repo_url, ref_namespace=namespace)
     if len(tail) == 1:
-        return WebSourceUrl(raw, repo_url, ref=tail[0])
+        return source.with_split(tail[0], None)
     # A percent-encoded '/' (%2F) in the ref segment marks the ref boundary.
     if "/" in tail[0]:
-        return WebSourceUrl(raw, repo_url, ref=tail[0], subpath="/".join(tail[1:]))
-    return WebSourceUrl(
-        raw, repo_url, ref=tail[0], subpath="/".join(tail[1:]), tree_tail=tuple(tail)
-    )
+        return source.with_split(tail[0], "/".join(tail[1:]))
+    source.tree_tail = tuple(tail)
+    return source
+
+
+def _gitlab_ref_namespace(raw: str, query: dict[str, str]) -> str | None:
+    """``refs/heads/`` or ``refs/tags/`` from GitLab's ``ref_type``; any other value refuses."""
+    ref_type = query.get("ref_type")
+    if ref_type is None:
+        return None
+    if ref_type not in ("heads", "tags"):
+        raise _refuse(raw, "GitLab 'ref_type' must be 'heads' or 'tags'.")
+    return f"refs/{ref_type}/"
 
 
 def _ado_source(raw: str, parts: urllib.parse.SplitResult, base: str) -> WebSourceUrl:
@@ -385,6 +468,7 @@ def parse_web_source_url(raw: str, *, host_type: str | None = None) -> WebSource
     ``/-/tree/``, an unknown query key or Azure ``version`` prefix).
     """
     stripped = raw.strip()
+    screen_source(stripped)
     parts = _split_web_url(stripped)
     if parts is None or not parts.hostname:
         return None
@@ -405,9 +489,10 @@ def parse_web_source_url(raw: str, *, host_type: str | None = None) -> WebSource
     if "-" in segments and (kind == "gitlab" or "tree" in segments):
         dash = segments.index("-")
         if dash >= 2 and segments[dash + 1 : dash + 2] == ["tree"] and len(segments) > dash + 2:
-            _query_pairs(stripped, parts.query, _GITLAB_TREE_QUERY_KEYS, "GitLab tree")
+            query = _query_pairs(stripped, parts.query, _GITLAB_TREE_QUERY_KEYS, "GitLab tree")
+            namespace = _gitlab_ref_namespace(stripped, query)
             repo_url = f"{base}/{'/'.join(segments[:dash])}"
-            return _tree_source(stripped, repo_url, segments[dash + 2 :], parts.fragment)
+            return _tree_source(stripped, repo_url, segments[dash + 2 :], parts.fragment, namespace)
         if kind == "gitlab":
             raise _refuse(
                 stripped,
@@ -442,7 +527,7 @@ def split_tree_tail(source: WebSourceUrl, ref_names: set[str]) -> WebSourceUrl:
         candidate = "/".join(tail[:end])
         if candidate in ref_names:
             return source.with_split(candidate, "/".join(tail[end:]) or None)
-    if _FULL_SHA_RE.match(tail[0]):
+    if source.ref_namespace is None and _FULL_SHA_RE.match(tail[0]):
         return source.with_split(tail[0], "/".join(tail[1:]) or None)
     raise ValueError(
         f"No branch or tag on the remote matches the ref in '{_preview(source.raw)}'. "

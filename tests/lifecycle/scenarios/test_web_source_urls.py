@@ -24,7 +24,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import pytest
 import yaml
@@ -226,6 +226,12 @@ def _install(world: _World, source: str):
             "release",
         ),
         ("SRC-4-tag-named-like-a-branch", f"'{ADO}?path=/skills/alpha&version=GTstable'", "main"),
+        ("SRC-3-ref-type-tags", f"'{GITLAB}/-/tree/stable/skills/alpha?ref_type=tags'", "main"),
+        (
+            "SRC-3-ref-type-heads",
+            f"'{GITLAB}/-/tree/stable/skills/alpha?ref_type=heads'",
+            "release",
+        ),
         ("SRC-7-branch-with-slash", f"{GITHUB}/tree/release/2/skills/alpha", "release"),
         ("SRC-7-tag", f"{GITHUB}/tree/v1.0/skills/alpha", "main"),
         ("SRC-7-sha", f"{GITHUB}/tree/{{sha}}/skills/alpha", "main"),
@@ -259,6 +265,11 @@ def test_shorthand_installs_the_whole_repository(tmp_path: Path) -> None:
         ("MIS-unknown-ref", f"{GITHUB}/tree/nope/skills/alpha", "No branch or tag on the remote"),
         ("MIS-ado-version", f"'{ADO}?path=/skills/alpha&version=main'", "GB<branch>, GT<tag>"),
         ("MIS-blob", f"{GITHUB}/blob/main/skills/alpha/SKILL.md", "points at one file"),
+        (
+            "MIS-gitlab-ref-type-unknown",
+            f"'{GITLAB}/-/tree/stable/skills/alpha?ref_type=commits'",
+            "'ref_type' must be 'heads' or 'tags'",
+        ),
         (
             "MIS-ado-wrong-namespace",
             f"'{ADO}?path=/skills/alpha&version=GBv1.0'",
@@ -323,6 +334,8 @@ def test_listing_failure_is_reported_and_never_guessed(tmp_path: Path) -> None:
         "https://u:SECRET-TOKEN@github.com/acme/unrouted/tree/main/skills/alpha",
         "https://u:SECRET-TOKEN@github.com/acme/skills-repo/blob/main/skills/alpha/SKILL.md",
         "https://u:SECRET-TOKEN@gitlab.com/acme/sub/skills-repo/-/blob/main/x",
+        "'github.com/acme/skills-repo?token=SECRET-TOKEN'",
+        "'u:SECRET-TOKEN@github.com/acme/skills-repo?sig=SECRET-TOKEN'",
     ],
 )
 def test_url_credentials_are_never_echoed(tmp_path: Path, source: str) -> None:
@@ -488,6 +501,7 @@ def _secret_files(root: Path) -> list[str]:
         ("string-schemeless", "u:SECRET-TOKEN@github.com/acme/skills-repo"),
         ("string-schemeless-port", "SECRET-TOKEN@ghes.corp:8443/acme/skills-repo"),
         ("string-schemeless-no-path", "user:SECRET-TOKEN@host"),
+        ("string-schemeless-query", "github.com/acme/skills-repo?token=SECRET-TOKEN"),
         ("object-web-url", {"git": "https://u:SECRET-TOKEN@github.com/acme/skills-repo/tree/main"}),
         ("object-schemeless", {"git": "SECRET-TOKEN@github.com/acme/skills-repo"}),
     ],
@@ -513,3 +527,292 @@ def test_dependency_credentials_are_redacted_in_output_and_files(
     assert _secret_files(world.project) == [str(manifest)], cell
     assert _secret_files(home) == before, cell
     assert world.remote_calls() == [], cell
+
+
+RED_VALUE = "QWERTY0SECRET9"
+
+
+def _pct(text: str) -> str:
+    return "".join(f"%{ord(ch):02X}" for ch in text)
+
+
+def _layers(text: str, count: int) -> str:
+    for _ in range(count):
+        text = quote(text, safe="")
+    return text
+
+
+_V, _P = RED_VALUE, _pct(RED_VALUE)
+_D = _P.replace("%", "%25")
+# The value raw and percent-encoded at every depth up to seven.
+RED_FORMS = (_V, *(_P.replace("%", "%" + "25" * depth) for depth in range(7)))
+_UNROUTED = "gitlab.com/acme/unrouted/-/tree/main/skills/alpha"
+
+
+@pytest.mark.parametrize(
+    ("cell", "path", "entry"),
+    [
+        ("cli-token", "cli", f"github.com/acme/skills-repo?token={_V}"),
+        ("cli-access-token-pct", "cli", f"github.com/acme/skills-repo?access_token={_P}"),
+        ("cli-private-token-double", "cli", f"github.com/acme/skills-repo?private_token={_D}"),
+        ("cli-password-mixed-case", "cli", f"github.com/acme/skills-repo?PassWord={_V}"),
+        ("cli-sig-https", "cli", f"https://github.com/acme/skills-repo?sig={_V}"),
+        ("cli-fragment", "cli", f"github.com/acme/skills-repo#access_token={_V}"),
+        ("cli-tree-query", "cli", f"{GITHUB}/tree/main/skills/alpha?X-Amz-Signature={_V}"),
+        ("cli-userinfo-and-query", "cli", f"u:{_V}@github.com/acme/skills-repo?apikey={_P}"),
+        ("yml-string-private-token", "yml", f"github.com/acme/skills-repo?private_token={_V}"),
+        ("yml-string-sig-pct", "yml", f"https://github.com/acme/skills-repo?sig={_P}"),
+        ("yml-string-mixed-case", "yml", f"gitlab.com/acme/sub/skills-repo?Token={_D}"),
+        ("yml-dict-access-token", "yml", {"git": f"github.com/acme/skills-repo?access_token={_V}"}),
+        ("yml-dict-password-double", "yml", {"git": f"{GITHUB}.git?password={_D}"}),
+        ("yml-dict-ref-query", "yml", {"git": GITHUB, "ref": f"main?token={_V}"}),
+        ("listing-userinfo", "cli", f"https://u:{_V}@{_UNROUTED}"),
+        ("listing-query", "cli", f"https://{_UNROUTED}?ref_type=heads&code={_P}"),
+        ("cli-x-any-name", "cli", f"github.com/acme/skills-repo?x={_V}"),
+        ("cli-multi-param", "cli", f"github.com/acme/skills-repo?a=1&b={_V}"),
+        ("cli-fragment-k", "cli", f"github.com/acme/skills-repo#k={_V}"),
+        ("cli-encoded-query-mark", "cli", f"github.com/acme/skills-repo%3Ftoken%3D{_V}"),
+        ("cli-encoded-fragment-mark", "cli", f"github.com/acme/skills-repo%23k%3D{_V}"),
+        ("cli-userinfo-password", "cli", f"https://user:{_V}@git.example.invalid/acme/skills-repo"),
+        ("yml-string-x", "yml", f"github.com/acme/skills-repo?x={_V}"),
+        ("yml-string-encoded-query-mark", "yml", f"github.com/acme/skills-repo%3Fsig%3D{_P}"),
+        ("yml-dict-multi-param", "yml", {"git": f"github.com/acme/skills-repo?a=1&sig={_V}"}),
+        ("yml-dict-fragment", "yml", {"git": f"{GITHUB}#k={_V}"}),
+        ("parse-alias", "cli", f"acme/skills-repo@alias?token={_V}"),
+        ("parse-port", "cli", f"git.example.com:99999/acme/skills-repo?token={_V}"),
+        ("cli-encoded-4-layers", "cli", f"github.com/acme/skills-repo{_layers('?token=' + _V, 4)}"),
+        ("cli-encoded-5-layers", "cli", f"github.com/acme/skills-repo{_layers('#k=' + _P, 5)}"),
+        ("cli-tree-4-layers", "cli", f"{GITHUB}/tree/main{_layers('?sig=' + _V, 4)}"),
+        ("yml-string-4-layers", "yml", f"github.com/acme/skills-repo{_layers('?sig=' + _V, 4)}"),
+        ("yml-string-5-layers", "yml", f"github.com/acme/skills-repo{_layers('?x=' + _P, 5)}"),
+        ("yml-dict-ref-4-layers", "yml", {"git": GITHUB, "ref": _layers(f"token={_V}", 4)}),
+        ("cli-backslash-key", "cli", f"github.com/acme/skills-repo?x%5Cq={_V}"),
+        ("yml-string-backslash-key", "yml", f"github.com/acme/skills-repo?x\\1={_V}"),
+    ],
+)
+def test_red_team_source_credentials_never_reach_output(
+    tmp_path: Path, cell: str, path: str, entry: object
+) -> None:
+    """B2 red team: no spelling of the value survives any echo path."""
+    world = _world(tmp_path)
+    if path == "cli":
+        argvs = [["apm", "install", entry]]
+    else:
+        manifest = world.project / "apm.yml"
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        data["dependencies"] = {"apm": [entry]}
+        manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+        argvs = [["apm", "install"], ["apm", "install", "--frozen"], ["apm", "audit", "--ci"]]
+    for argv in argvs:
+        result = world.run(argv)
+        for stream, text in (("stdout", result.stdout), ("stderr", result.stderr)):
+            assert not [form for form in RED_FORMS if form in text], (cell, argv, stream, text)
+            assert RED_VALUE.lower() not in text.lower(), (cell, argv, stream, text)
+            assert "Traceback" not in text and "bad escape" not in text, (cell, stream, text)
+    # The CLI never writes the value into the manifest; no path writes it to the lock.
+    for name in ("apm.yml", "apm.lock.yaml") if path == "cli" else ("apm.lock.yaml",):
+        written = world.project / name
+        content = written.read_text(encoding="utf-8") if written.exists() else ""
+        assert not [form for form in RED_FORMS if form in content], (cell, name, content)
+
+
+EXISTING_REF = "token=EXISTINGREF0SECRET"
+
+
+@pytest.mark.parametrize("path", ["cli", "yml"])
+def test_existing_key_value_ref_installs_with_its_value_masked_in_output(
+    tmp_path: Path, path: str
+) -> None:
+    """``=`` is valid in a git ref: a real ``token=...`` branch installs.
+
+    The lock and apm.yml keep the declared ref; console lines mask its value.
+    """
+    world = _world(tmp_path)
+    origin = tmp_path / "skills-repo.git"
+    _git("--git-dir", str(origin), "branch", EXISTING_REF, "release/2")
+    marker = EXISTING_REF.split("=", 1)[1]
+    if path == "cli":
+        argvs = [["apm", "install", f"github.com/acme/skills-repo#{EXISTING_REF}"]]
+    else:
+        manifest = world.project / "apm.yml"
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        data["dependencies"] = {"apm": [{"git": GITHUB, "ref": EXISTING_REF}]}
+        manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+        argvs = [["apm", "install"]]
+    argvs += [["apm", "install", "--frozen"], ["apm", "audit", "--ci"]]
+    for argv in argvs:
+        result = world.run(argv)
+        assert result.returncode == 0, (argv, result.stdout + result.stderr)
+        assert marker not in result.stdout, (argv, result.stdout)
+        assert marker not in result.stderr, (argv, result.stderr)
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    refs = [dep.get("resolved_ref") for dep in lock["dependencies"] if dep.get("resolved_ref")]
+    assert refs == [EXISTING_REF], lock
+    assert EXISTING_REF in (world.project / "apm.yml").read_text(encoding="utf-8")
+    assert world.deployed(ALPHA) == _skill("alpha", "release")
+
+
+SHORT_VALUE = "ZQ9K7"
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        f"github.com/acme/skills-repo%3Fx%3D{SHORT_VALUE}",
+        f"github.com/acme/skills-repo%3fx%3d{SHORT_VALUE}",
+        f"github.com/acme/skills-repo?x%3D{SHORT_VALUE}",
+        f"github.com/acme/skills-repo%253Fx%253D{SHORT_VALUE}",
+        f"github.com/acme/skills-repo?x={SHORT_VALUE}",
+    ],
+)
+def test_short_source_values_are_masked_in_every_prefix_spelling(
+    tmp_path: Path, entry: str
+) -> None:
+    """A value too short to mask bare is masked after each spelling of its key."""
+    world = _world(tmp_path)
+    result = world.run(["apm", "install", entry, "--verbose"])
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert SHORT_VALUE not in result.stdout, result.stdout
+    assert SHORT_VALUE not in result.stderr, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("cell", "ref", "form"),
+    [
+        ("branch-hash", "release=2", "hash"),
+        ("branch-ref-field", "release=2", "ref"),
+        ("tag-hash", "v=1", "hash"),
+        ("tag-ref-field", "v=1", "ref"),
+    ],
+)
+def test_key_value_refs_install_and_are_recorded_verbatim(
+    tmp_path: Path, cell: str, ref: str, form: str
+) -> None:
+    """``=`` is valid in a git ref (D-REF-EQ): the exact name installs and is recorded."""
+    world = _world(tmp_path)
+    origin = tmp_path / "skills-repo.git"
+    _git("--git-dir", str(origin), "branch", "release=2", "release/2")
+    _git("--git-dir", str(origin), "tag", "v=1", "release/2")
+    if form == "hash":
+        argv = ["apm", "install", f"github.com/acme/skills-repo#{ref}"]
+    else:
+        manifest = world.project / "apm.yml"
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        data["dependencies"] = {"apm": [{"git": GITHUB, "ref": ref}]}
+        manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+        argv = ["apm", "install"]
+    result = world.run(argv)
+    assert result.returncode == 0, (cell, result.stdout + result.stderr)
+    assert ref in result.stdout, (cell, result.stdout)
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    refs = [dep.get("resolved_ref") for dep in lock["dependencies"] if dep.get("resolved_ref")]
+    assert refs == [ref], (cell, lock)
+    assert ref in (world.project / "apm.yml").read_text(encoding="utf-8"), cell
+    assert world.deployed(ALPHA) == _skill("alpha", "release"), cell
+
+
+@pytest.mark.parametrize("ref", ["x?y", "-oops", "main.lock", "a\\b", "top@{1}"])
+def test_refs_git_cannot_name_are_refused_before_any_network_call(tmp_path: Path, ref: str) -> None:
+    """A ref ``git check-ref-format`` rejects is refused at parse: rc 1, zero egress."""
+    world = _world(tmp_path)
+    before = world.snapshot()
+    world.remote_calls()
+    result = world.run(["apm", "install", f"github.com/acme/skills-repo#{ref}"])
+    assert result.returncode == 1, (ref, result.stdout + result.stderr)
+    assert "ref" in result.stderr, (ref, result.stderr)
+    assert world.remote_calls() == [], ref
+    assert changed_paths(before, world.snapshot()) == frozenset()
+
+
+def test_missing_secret_shaped_ref_is_refused_masked_with_nothing_written(
+    tmp_path: Path,
+) -> None:
+    """A pasted ``#token=...`` that names no ref: masked refusal, zero writes.
+
+    The ref never travels inside a URL: only ``ls-remote`` may carry it, as a
+    local filter argument.
+    """
+    world = _world(tmp_path)
+    home = tmp_path / "home"
+    before = world.snapshot()
+    world.git_calls()
+    result = world.run(["apm", "install", f"acme/skills-repo#token={RED_VALUE}", "--verbose"])
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert RED_VALUE not in result.stdout, result.stdout
+    assert RED_VALUE not in result.stderr, result.stderr
+    assert changed_paths(before, world.snapshot()) == frozenset()
+    assert not (world.project / "apm_modules").exists()
+    assert not (world.project / "apm.lock.yaml").exists()
+    assert not [
+        str(path)
+        for path in home.rglob("*")
+        if path.is_file() and RED_VALUE.encode() in path.read_bytes()
+    ]
+    carried = [call for call in world.git_calls() if RED_VALUE in call]
+    assert not [
+        token for call in carried for token in call.split() if "://" in token and RED_VALUE in token
+    ], carried
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        f"{ADO}?path=/skills/alpha&version=GBrelease/2",
+        f"{GITLAB}/-/tree/stable/skills/alpha?ref_type=heads",
+    ],
+)
+def test_structural_query_values_stay_readable_in_verbose_output(
+    tmp_path: Path, source: str
+) -> None:
+    """Folder and ref keys of a source form are not credentials: nothing is masked."""
+    world = _world(tmp_path)
+    result = world.run(["apm", "install", source, "--verbose"])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "********" not in result.stdout, result.stdout
+    assert "********" not in result.stderr, result.stderr
+    assert "skills/alpha" in result.stdout, result.stdout
+    assert world.deployed(ALPHA) == _skill("alpha", "release")
+
+
+REFSPECS = ("main:refs/heads/evil", "+main")
+
+
+@pytest.mark.parametrize("ref", REFSPECS)
+@pytest.mark.parametrize("form", ["cli", "ref-field", "transitive"])
+def test_refspec_shaped_refs_are_refused_before_any_fetch(
+    tmp_path: Path, ref: str, form: str
+) -> None:
+    """A ref that would read as a refspec (``src:dst``, ``+ref``) never reaches git."""
+    world = _world(tmp_path)
+    manifest = world.project / "apm.yml"
+    if form == "transitive":
+        work = tmp_path / "skills-src"
+        _git("checkout", "-q", "-b", "trans", "main", cwd=work)
+        package = {
+            "name": "trans",
+            "version": "1.0.0",
+            "dependencies": {"apm": [f"acme/skills-repo#{ref}"]},
+        }
+        (work / "apm.yml").write_text(yaml.safe_dump(package, sort_keys=False), encoding="utf-8")
+        _git("add", "-A", cwd=work)
+        _git("commit", "-qm", "trans", cwd=work)
+        _git("push", "-q", str(tmp_path / "skills-repo.git"), "trans", cwd=work)
+        argv = ["apm", "install", "github.com/acme/skills-repo#trans"]
+    elif form == "cli":
+        argv = ["apm", "install", f"github.com/acme/skills-repo#{ref}"]
+    else:
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        data["dependencies"] = {"apm": [{"git": GITHUB, "ref": ref}]}
+        manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+        argv = ["apm", "install"]
+    before = manifest.read_text(encoding="utf-8")
+    world.git_calls()
+    result = world.run(argv)
+    assert result.returncode != 0, (form, ref, result.stdout + result.stderr)
+    assert "not a valid git branch, tag or commit name" in result.stdout + result.stderr, (
+        form,
+        result.stdout + result.stderr,
+    )
+    assert not [call for call in world.git_calls() if ref in call], (form, ref)
+    assert manifest.read_text(encoding="utf-8") == before, form
+    assert not (world.project / "apm.lock.yaml").exists(), form

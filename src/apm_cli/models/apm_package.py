@@ -606,21 +606,28 @@ class APMPackage:
                         try:
                             parsed_deps.append(DependencyReference.parse(dep_entry))
                         except ValueError as e:
-                            from ..utils.credential_rendering import redact_url_userinfo
+                            from ..utils.credential_rendering import redact_source_echo
 
-                            shown = redact_url_userinfo(dep_entry)
-                            raise ValueError(f"Invalid {label}APM dependency '{shown}': {e}")  # noqa: B904
+                            shown = redact_source_echo(dep_entry, dep_entry)
+                            reason = redact_source_echo(str(e), dep_entry)
+                            raise ValueError(f"Invalid {label}APM dependency '{shown}': {reason}")  # noqa: B904
                     elif isinstance(dep_entry, dict):
                         try:
                             parsed_deps.append(DependencyReference.parse_from_dict(dep_entry))
                         except ValueError as e:
-                            from ..utils.credential_rendering import redact_url_userinfo
+                            from ..utils.credential_rendering import redact_source_echo
 
+                            strings = [v for v in dep_entry.values() if isinstance(v, str)]
                             shown = {
-                                key: redact_url_userinfo(value) if isinstance(value, str) else value
+                                key: redact_source_echo(value, value)
+                                if isinstance(value, str)
+                                else value
                                 for key, value in dep_entry.items()
                             }
-                            raise ValueError(f"Invalid {label}APM dependency {shown}: {e}")  # noqa: B904
+                            reason = str(e)
+                            for value in strings:
+                                reason = redact_source_echo(reason, value)
+                            raise ValueError(f"Invalid {label}APM dependency {shown}: {reason}")  # noqa: B904
                 parsed[dep_type] = parsed_deps
             elif dep_type == "mcp":
                 parsed_mcp: list = []

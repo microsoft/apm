@@ -229,6 +229,7 @@ def reset_console_singletons() -> None:
 
     from apm_cli.utils import themed_console
     from apm_cli.utils.console import _reset_console
+    from apm_cli.utils.credential_rendering import forget_declared_values
 
     # ``rich._console`` is Rich's process-global default console (the one
     # ``rich.get_console()``/``rich.print`` lazily create). Nulling it forces
@@ -237,6 +238,7 @@ def reset_console_singletons() -> None:
     _reset_console()
     rich._console = None
     themed_console._console = None
+    forget_declared_values()
 
 
 @pytest.fixture(autouse=True)
