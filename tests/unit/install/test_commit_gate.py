@@ -182,6 +182,7 @@ def test_a_target_projection_is_judged_even_without_servers(
         pytest.param({"require": ()}, {}, None, 0, False, id="empty-require"),
         pytest.param({"require": ("acme/needed",)}, {}, ["acme/needed"], 1, False, id="met"),
         pytest.param({"require": ("acme/needed",)}, {}, [], 1, True, id="unmet"),
+        pytest.param({"require": ("acme/needed",)}, {}, [], 1, "warn", id="unmet-warn"),
         pytest.param({}, {"require": ("acme/exec",)}, [], 1, False, id="executables"),
     ],
 )
@@ -192,7 +193,7 @@ def test_the_required_graph_is_built_only_when_policy_requires_something(
     executables: dict,
     graph: list[str] | None,
     built: int,
-    blocked: bool,
+    blocked: bool | str,
 ) -> None:
     from apm_cli.install.errors import PolicyViolationError
     from apm_cli.policy.discovery import PolicyFetchResult
@@ -212,7 +213,7 @@ def test_the_required_graph_is_built_only_when_policy_requires_something(
         return [DependencyReference.parse(name) for name in graph]
 
     policy = ApmPolicy(
-        enforcement="block",
+        enforcement="warn" if blocked == "warn" else "block",
         dependencies=DependencyPolicy(**dependencies),
         executables=ExecutablesPolicy(**executables),
     )
@@ -225,12 +226,19 @@ def test_the_required_graph_is_built_only_when_policy_requires_something(
         else RequiredGraphSubjects((), build)
     )
 
+    logger = Mock()
+
     def preflight() -> object:
         return run_policy_preflight(
-            project_root=tmp_path, apm_deps=apm_deps, logger=Mock(), fetch_result=found
+            project_root=tmp_path, apm_deps=apm_deps, logger=logger, fetch_result=found
         )
 
-    if blocked:
+    if blocked == "warn":
+        # warn still judges require and reports it once, never silently (I7).
+        preflight()
+        warned = [call.kwargs for call in logger.policy_violation.call_args_list]
+        assert [(w["rule"], w["severity"]) for w in warned] == [("required-packages", "warn")]
+    elif blocked:
         with pytest.raises(PolicyViolationError) as refused:
             preflight()
         failed = [check.name for check in refused.value.audit_result.failed_checks]
