@@ -927,8 +927,9 @@ def settle_cross_section_declarations(
 def persist_skill_selector_folders(ctx: Any, dep_key: str, mapping: dict[str, str]) -> None:
     """Rewrite *dep_key*'s apm.yml ``skills:`` from frontmatter names to their folders.
 
-    Only that entry's selectors change; the manifest round-trips through the
-    journaled writer, so the rest of apm.yml keeps its bytes (#5990).
+    Every entry for *dep_key*, in ``dependencies`` and ``devDependencies``,
+    changes; the manifest is published once through the journaled writer, so the
+    rest of apm.yml keeps its bytes (#5990).
     """
     from apm_cli.core.scope import InstallScope, get_manifest_path
     from apm_cli.install.manifest_journal import publish_journaled_manifest
@@ -940,19 +941,17 @@ def persist_skill_selector_folders(ctx: Any, dep_key: str, mapping: dict[str, st
     if not manifest.is_file():
         return
     data = load_manifest_roundtrip(manifest)
-    for entry in (data.get("dependencies") or {}).get("apm") or ():
-        if not isinstance(entry, dict) or not entry.get("skills"):
-            continue
-        try:
-            key = DependencyReference.parse_from_dict(dict(entry)).get_unique_key()
-        except (ValueError, TypeError, AttributeError):
-            continue
-        if key != dep_key:
-            continue
-        skills = [mapping.get(str(name), str(name)) for name in entry["skills"]]
-        if skills == list(entry["skills"]):
-            return
-        entry["skills"] = sorted(dict.fromkeys(skills))
-        if not publish_journaled_manifest(manifest, data):
-            dump_yaml_roundtrip(data, manifest)
-        return
+    changed = False
+    for section in ("dependencies", "devDependencies"):
+        for entry in (data.get(section) or {}).get("apm") or ():
+            if not isinstance(entry, dict) or not entry.get("skills"):
+                continue
+            try:
+                key = DependencyReference.parse_from_dict(dict(entry)).get_unique_key()
+            except (ValueError, TypeError, AttributeError):
+                continue
+            skills = sorted(dict.fromkeys(mapping.get(str(n), str(n)) for n in entry["skills"]))
+            if key == dep_key and skills != sorted(dict.fromkeys(map(str, entry["skills"]))):
+                entry["skills"], changed = skills, True
+    if changed and not publish_journaled_manifest(manifest, data):
+        dump_yaml_roundtrip(data, manifest)

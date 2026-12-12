@@ -36,6 +36,7 @@ class SkillSelectorIndex:
     shared_folders: dict[str, tuple[str, ...]]
     by_frontmatter: dict[str, tuple[DiscoveredSkill, ...]]
     by_key: dict[str, tuple[DiscoveredSkill, ...]]
+    by_folder: dict[str, tuple[DiscoveredSkill, ...]]
 
     def match(self, selector: str) -> tuple[DiscoveredSkill, ...]:
         """The skills a selector names by frontmatter name; none when it is a folder or path."""
@@ -70,9 +71,18 @@ class SkillSelectorIndex:
                 continue
             if selector in self.shared_folders:
                 found[selector] = self.shared_folders[selector]
-            elif len(skills := self.match(selector)) > 1:
+            elif len(skills := self._named(selector)) > 1:
                 found[selector] = tuple(skill.subpath for skill in skills)
         return found
+
+    def _named(self, selector: str) -> tuple[DiscoveredSkill, ...]:
+        """Every skill a selector names: by its exact folder or by its frontmatter name.
+
+        A folder of one skill that case-folds to another's frontmatter name names
+        both, so it is ambiguous rather than a silent pick.
+        """
+        named = (*self.by_folder.get(selector, ()), *self.by_key.get(_name_key(selector), ()))
+        return tuple({skill.subpath: skill for skill in named}.values())
 
     def resolve(self, selector: str) -> str:
         """The token a selector deploys by: a frontmatter name becomes its skill's folder
@@ -149,6 +159,10 @@ def selector_index(package_root: Path) -> SkillSelectorIndex | None:
         },
         by_frontmatter={name: tuple(group) for name, group in by_frontmatter.items()},
         by_key={key: tuple(group) for key, group in by_key.items()},
+        by_folder={
+            name: tuple(s for s in (*found.skills, *found.internal) if s.folder_name == name)
+            for name in {s.folder_name for s in (*found.skills, *found.internal)}
+        },
     )
 
 
