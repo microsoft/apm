@@ -1756,3 +1756,86 @@ def test_a_legacy_lock_child_of_an_unreached_same_repo_parent_is_not_adopted(
     assert mcp.returncode == 1, mcp_text
     assert f"Policy violation: {_REQUIRED} -- {_UNDECLARED}" in mcp_text, mcp_text
     assert _project_files(lifecycle_world) == before, mcp_text
+
+
+# -- R-WIDENED-GATE: install --mcp needs deployment evidence for require (#6018) ------
+# v0.40.1 refused install --mcp in each of these projects: its gate counted only the
+# declared production dependencies. The graph-wide require (#6011) must not admit a lock
+# row with no deployment evidence, nor a root reached only through devDependencies,
+# which audit --ci also refuses. install --frozen on the dev-only shape is a tracked,
+# pre-existing gap (#5991 comment 7641928892) and is not judged here.
+
+_GCARRIER = "lifecycle/t-gcarrier"
+
+
+def _forged_child_row(rows: list[dict], root: dict, world) -> None:
+    rows.append(
+        {
+            "repo_url": _REQUIRED,
+            "resolved_ref": "v1.0.0",
+            "resolved_commit": root["resolved_commit"],
+            "depth": 2,
+            "resolved_by": _GCARRIER,
+            "package_type": "apm_package",
+        }
+    )
+
+
+def _proxy_root_row(rows: list[dict], root: dict, world) -> None:
+    root.pop("resolved_commit", None)
+    root["registry_prefix"] = "artifactory/github"
+    root["content_hash"] = "sha256:" + "0" * 64
+
+
+def _dev_only_root(rows: list[dict], root: dict, world) -> None:
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["devDependencies"] = {"apm": data["dependencies"]["apm"]}
+    data["dependencies"]["apm"] = []
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+
+_NO_EVIDENCE = {
+    # shape: (carrier brings the required package, tamper, judge install --frozen)
+    "forged-child-row": (False, _forged_child_row, True),
+    "proxy-root-row": (True, _proxy_root_row, True),
+    "dev-dependencies-only": (True, _dev_only_root, False),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_NO_EVIDENCE))
+def test_install_mcp_refuses_require_without_deployment_evidence(lifecycle_world, shape) -> None:
+    """Restores v0.40.1: install --mcp refuses with the require violation and writes
+    nothing when the required package has no deployment evidence (a forged child row
+    under the carrier's commit, or a proxy root row with no commit) or is reached only
+    through devDependencies; audit --ci refuses the same project."""
+    carries, tamper, judge_frozen = _NO_EVIDENCE[shape]
+    factory = LocalPackageFactory(lifecycle_world.root / f"r6018-{shape}")
+    package = factory.create(
+        "t-gcarrier", version="1.0.0", dependencies=[f"{_REQUIRED}#v1.0.0"] if carries else []
+    )
+    _skill(factory, package, "t-gcarrier")
+    lifecycle_world.services.publish(_GCARRIER, package.root)
+    _declare_only(lifecycle_world, f"{_GCARRIER}#v1.0.0")
+    seeded = driver.run(lifecycle_world, ["install"])
+    assert seeded.returncode == 0, _text(seeded)
+    lock_path = lifecycle_world.project / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text("utf-8"))
+    rows = lock["dependencies"]
+    root = next(row for row in rows if str(row.get("repo_url")) == _GCARRIER)
+    tamper(rows, root, lifecycle_world)
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+    _require_policy(lifecycle_world, f"6018-evidence-{shape}")
+    before = _project_files(lifecycle_world)
+    audit = driver.run(lifecycle_world, ["audit", "--ci", "--no-fail-fast"])
+    assert audit.returncode == 1, _text(audit)
+    mcp = driver.run(lifecycle_world, list(_INLINE))
+    mcp_text = _text(mcp)
+    assert mcp.returncode == 1, mcp_text
+    assert f"Policy violation: {_REQUIRED} -- {_UNDECLARED}" in mcp_text, mcp_text
+    assert not _configured(lifecycle_world, "p-inline"), mcp_text
+    assert _project_files(lifecycle_world) == before, mcp_text
+    if judge_frozen:
+        frozen = driver.run(lifecycle_world, ["install", "--frozen"])
+        assert frozen.returncode != 0, _text(frozen)
+        assert _project_files(lifecycle_world) == before, _text(frozen)
