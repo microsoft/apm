@@ -9057,3 +9057,24 @@ def test_lens_reads_yaml_only_through_the_shared_loader(new: str) -> None:
     assert {(violation.rule_id, violation.path) for violation in report.violations} == {
         (rule_id, _LENS_YAML)
     }
+
+
+def test_gemini_npm_launcher_argv_routes_through_the_shared_owner() -> None:
+    """#5938: a hand-built Gemini npm argv (Antigravity inherits it) is a bypass."""
+    rule_id = "mutation_writes.mcp_package_launcher"
+    path = "src/apm_cli/adapters/client/gemini.py"
+    source = _source(path)
+    start = source.index('            config["args"] = self._build_non_container_launcher_argv(\n')
+    end = source.index('                launcher_prefix=("-y",),\n            )\n', start)
+    end += len('                launcher_prefix=("-y",),\n            )\n')
+    mutated = (
+        source[:start]
+        + '            config["args"] = ["-y", package_name] + processed_rt + processed_pkg\n'
+        + source[end:]
+    )
+    ast.parse(mutated, filename=path)
+    report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: mutated})
+    assert report.failures == ()
+    assert any(
+        violation.rule_id == rule_id and violation.path == path for violation in report.violations
+    )
