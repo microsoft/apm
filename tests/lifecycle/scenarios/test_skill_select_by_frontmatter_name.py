@@ -576,3 +576,68 @@ def test_two_folders_that_differ_only_in_case_are_refused_with_nothing_written(
     assert "A lockfile cannot record it" in output, output
     assert not (world.project / "apm.lock.yaml").exists()
     assert _snapshot(world) == before
+
+
+def test_a_folder_that_case_folds_to_another_skills_name_is_refused_naming_both(
+    lifecycle_world: World,
+) -> None:
+    """D-SEL-CASE-ASCII: `review` is one skill's folder and, case-folded, another's
+    frontmatter name (`Review`): no silent pick, both paths named, zero writes."""
+    world = lifecycle_world
+    _world(world, {"review": ("alpha", False), "x": ("Review", False)})
+    before = _snapshot(world)
+
+    result = driver.run(world, ("install", _SLUG, "--skill", "review"))
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "--skill 'review' names more than one skill" in output, output
+    assert "skills/review" in output and "skills/x" in output, output
+    assert not (world.project / "apm.lock.yaml").exists()
+    assert _snapshot(world) == before
+    hint = output.split("Select one by its path, for example: --skill ", 1)[1].split()[0]
+    pick = driver.run(world, ("install", _SLUG, "--skill", hint))
+    assert pick.returncode == 0, (pick.stdout, pick.stderr)
+    assert _deployed(world) == [hint.rsplit("/", 1)[-1]]
+
+
+def _entries(world: World, section: str) -> list:
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    return [e for e in (manifest.get(section) or {}).get("apm") or [] if isinstance(e, dict)]
+
+
+def _converges(world: World) -> None:
+    installed = _snapshot(world)
+    for argv in (("install",), ("install", "--frozen"), ("audit", "--ci")):
+        rerun = driver.run(world, argv)
+        assert rerun.returncode == 0, (argv, rerun.stdout, rerun.stderr)
+        assert _snapshot(world) == installed, argv
+
+
+def test_a_dev_dependency_records_the_folder_a_case_variant_names(lifecycle_world: World) -> None:
+    """B1: `--dev --skill Code-Review` records `reviewer` in devDependencies (I1, I2, I3)."""
+    world = lifecycle_world
+    _world(world)
+
+    result = driver.run(world, ("install", _SLUG, "--dev", "--skill", "Code-Review"))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert _deployed(world) == ["reviewer"]
+    (entry,) = _entries(world, "devDependencies")
+    assert entry["skills"] == ["reviewer"], entry
+    _converges(world)
+
+
+def test_every_declaration_of_a_dependency_records_its_folders(lifecycle_world: World) -> None:
+    """B1: a dependency declared in dependencies and devDependencies with frontmatter
+    names: one install rewrites both entries to folders, then converges."""
+    world = lifecycle_world
+    _world(world)
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"] = {"apm": [{"git": _SLUG, "skills": ["Code-Review"]}]}
+    manifest["devDependencies"] = {"apm": [{"git": _SLUG, "skills": ["code-review", "linter"]}]}
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+
+    result = driver.run(world, ("install",))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert [e["skills"] for e in _entries(world, "dependencies")] == [["reviewer"]]
+    assert [e["skills"] for e in _entries(world, "devDependencies")] == [["linter", "reviewer"]]
+    _converges(world)
