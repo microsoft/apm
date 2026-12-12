@@ -1278,9 +1278,7 @@ class GitReferenceResolver:
         self,
         dep_ref: DependencyReference,
         attempt: tuple[str | None, object] | None,
-        *,
-        peek: bool = False,
-    ) -> list[RemoteRef] | None:
+    ) -> list[RemoteRef]:
         """One listing per (repository, endpoint, credential presented) per run; successes only.
 
         The memo is the command's invocation memo, shared by every downloader of
@@ -1351,7 +1349,7 @@ class GitReferenceResolver:
             key_lock = listings.setdefault(("lock", key), threading.Lock())
             free_lock = listings.setdefault(("lock", free_key), threading.Lock())
             # One listing of an origin at a time, in any credential state, so a
-            # lookup that only reads (``peek``) sees one in flight once it ends.
+            # lookup that waits re-reads the memo once the one in flight ends (#6014).
             origin_lock = listings.setdefault(("origin-lock", *origin), threading.RLock())
         cached = cached_answer()
         if cached is not None:
@@ -1364,12 +1362,6 @@ class GitReferenceResolver:
                 cached = listings.get(free_key)
             if cached is not None:
                 return cached
-        if peek:
-            with origin_lock:
-                cached = cached_answer()
-                if cached is None and key != free_key:
-                    cached = listings.get(free_key)
-            return cached
         with origin_lock, key_lock:
             cached = cached_answer()
             if cached is not None:
@@ -1580,7 +1572,7 @@ class GitReferenceResolver:
         from ..utils.git_credential_origin import GitCredentialOriginError
 
         try:
-            listed = self._origin_listing(dep_ref, None)
+            listed = self._memoized_listing(dep_ref, None)
         except (GitCredentialOriginError, NotAGitEndpointError):
             raise
         except Exception:
@@ -1590,25 +1582,6 @@ class GitReferenceResolver:
         if not name or not commit or not re.match(r"^(?:[a-f0-9]{40}|[a-f0-9]{64})$", commit):
             return None
         return name, commit
-
-    def _origin_listing(
-        self,
-        dep_ref: DependencyReference,
-        attempt: tuple[str | None, object] | None,
-    ) -> list[RemoteRef]:
-        """The run's listing of *dep_ref*'s origin for its default branch (#6014).
-
-        The listing presents the dependency's own credential state, as its
-        primary request does (anonymous first only where the host rule says so,
-        public github.com). Before listing, it reads under the memo's
-        per-origin lock any listing of the origin this state may read (its
-        own, or a credential-free one, R86b) that another lookup made or is
-        making, so a file listed first, or still listing, is never listed again.
-        """
-        cached = self._memoized_listing(dep_ref, attempt, peek=True)
-        if cached is not None:
-            return cached
-        return self._memoized_listing(dep_ref, attempt)
 
     def _resolve_shallow(self, dep_ref, ref, temp_dir):
         """Resolve a short name (or the default branch) with a shallow ``clone --branch``."""
