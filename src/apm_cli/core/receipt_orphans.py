@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from apm_cli.core.scope import InstallScope
     from apm_cli.deps.lockfile import LockFile
     from apm_cli.integration.cleanup import CleanupResult
+    from apm_cli.integration.targets import TargetProfile
 
 
 @dataclass(frozen=True)
@@ -76,17 +77,18 @@ def _is_claimed(path: Path, claimed: frozenset[str]) -> bool:
     return any(_spelling(entry) in claimed for entry in (path, *path.parents))
 
 
-def _native_input_prefixes(root: Path) -> tuple[str, ...]:
-    """Spellings of every directory a harness adapter deploys a primitive into (#3188).
+def _native_input_prefixes(root: Path, targets: Iterable[TargetProfile]) -> tuple[str, ...]:
+    """Spellings of every directory *targets*' adapters deploy a primitive into (#3188).
 
-    Derived from each known target's primitive mappings, with and without the
+    Derived from each target's primitive mappings, with and without the
     shared skills root, so legacy per-client skill folders count too. A
     receipted file outside these is never a candidate: there is no
-    hardcoded directory and no recursive sweep.
+    hardcoded directory and no recursive sweep, and a harness this operation
+    does not deploy keeps its files.
     """
-    from apm_cli.integration.targets import KNOWN_TARGETS, apply_legacy_skill_paths
+    from apm_cli.integration.targets import apply_legacy_skill_paths
 
-    profiles = list(KNOWN_TARGETS.values())
+    profiles = list(targets)
     prefixes: set[str] = set()
     for profile in (*profiles, *apply_legacy_skill_paths(profiles)):
         if Path(profile.root_dir).is_absolute():
@@ -131,13 +133,14 @@ def _select(
     session: DeploymentMaterializationSession,
     lockfiles: Iterable[LockFile | None],
     deployed: Iterable[str],
+    targets: Iterable[TargetProfile],
 ) -> tuple[ReceiptOrphan, ...]:
     receipts = session.receipt_hashes()
     if not receipts:
         return ()
     root = session.root
     claimed = _claimed_spellings(root, _claimed_values(lockfiles, deployed))
-    prefixes = _native_input_prefixes(root)
+    prefixes = _native_input_prefixes(root, targets)
     shared = _shared_configs(root)
     orphans: list[ReceiptOrphan] = []
     for physical in sorted(receipts):
@@ -159,6 +162,7 @@ def receipt_orphans(
     scope: InstallScope,
     lockfile: LockFile | None,
     *,
+    targets: Iterable[TargetProfile],
     prior: LockFile | None = None,
     deployed: Iterable[str] = (),
 ) -> tuple[ReceiptOrphan, ...]:
@@ -175,7 +179,7 @@ def receipt_orphans(
     session = _bound_session(deploy_root, scope)
     if session is None:
         return ()
-    return _select(session, (lockfile, prior), deployed)
+    return _select(session, (lockfile, prior), deployed, targets)
 
 
 def remove_receipt_orphans(
@@ -184,6 +188,7 @@ def remove_receipt_orphans(
     lockfile: LockFile | None,
     *,
     diagnostics,
+    targets: Iterable[TargetProfile],
     prior: LockFile | None = None,
     deployed: Iterable[str] = (),
 ) -> CleanupResult:
@@ -206,7 +211,7 @@ def remove_receipt_orphans(
     session = _bound_session(deploy_root, scope) if lockfile is not None else None
     if session is None:
         return CleanupResult(user_scope=user_scope)
-    orphans = _select(session, (lockfile, prior), deployed)
+    orphans = _select(session, (lockfile, prior), deployed, targets)
     if not orphans:
         return CleanupResult(user_scope=user_scope)
     root = session.root

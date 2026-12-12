@@ -1389,6 +1389,15 @@ dependencies:
 """
 
 
+def _claude_targets() -> list:
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    return [KNOWN_TARGETS["claude"]]
+
+
+_CLAUDE = _claude_targets()
+
+
 def _receipted_project(root: Path) -> dict[str, Path]:
     """Deploy and receipt alpha, beta and edited; add an unreceipted identical copy."""
     from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
@@ -1438,18 +1447,20 @@ def test_only_this_installations_held_receipt_authorizes_deleting_an_unclaimed_f
     before = receipt.read_bytes()
 
     # Read-only selection (audit): claimed and unreceipted files are never candidates.
-    assert receipt_orphans(root, InstallScope.PROJECT, lock) == (
+    assert receipt_orphans(root, InstallScope.PROJECT, lock, targets=_CLAUDE) == (
         ReceiptOrphan(".claude/skills/beta/SKILL.md", held=True),
         ReceiptOrphan(".claude/skills/edited/SKILL.md", held=False),
     )
-    assert receipt_orphans(root, InstallScope.PROJECT, None) == ()
+    assert receipt_orphans(root, InstallScope.PROJECT, None, targets=_CLAUDE) == ()
     moved = tmp_path / "moved"
     shutil.copytree(root, moved)
-    assert receipt_orphans(moved, InstallScope.PROJECT, lock) == ()
+    assert receipt_orphans(moved, InstallScope.PROJECT, lock, targets=_CLAUDE) == ()
     assert receipt.read_bytes() == before
 
     diagnostics = DiagnosticCollector()
-    result = remove_receipt_orphans(root, InstallScope.PROJECT, lock, diagnostics=diagnostics)
+    result = remove_receipt_orphans(
+        root, InstallScope.PROJECT, lock, diagnostics=diagnostics, targets=_CLAUDE
+    )
 
     assert result.deleted == [".claude/skills/beta/SKILL.md"]
     assert not paths["beta"].parent.exists()
@@ -1461,6 +1472,6 @@ def test_only_this_installations_held_receipt_authorizes_deleting_an_unclaimed_f
         ".claude/skills/edited/SKILL.md" in messages[0]
         and "Move it aside or restore it" in messages[0]
     )
-    assert receipt_orphans(root, InstallScope.PROJECT, lock) == (
+    assert receipt_orphans(root, InstallScope.PROJECT, lock, targets=_CLAUDE) == (
         ReceiptOrphan(".claude/skills/edited/SKILL.md", held=False),
     )

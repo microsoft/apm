@@ -591,7 +591,10 @@ def prune(ctx, dry_run):
 
         # Receipted files no lock entry claims any more, e.g. after a pull
         # dropped their package (#3188); they go only if the prune succeeds.
-        unclaimed, prior_lockfile = _unclaimed_receipted_files(project_root, lockfile)
+        unclaimed_targets = _harness_targets(project_root, apm_package)
+        unclaimed, prior_lockfile = _unclaimed_receipted_files(
+            project_root, lockfile, unclaimed_targets
+        )
         if (
             not orphaned_packages
             and not missing_orphaned_keys
@@ -835,7 +838,11 @@ def prune(ctx, dry_run):
                 sys.exit(1)
 
         receipt_cleaned = (
-            0 if failed_count else _remove_unclaimed(project_root, lockfile, prior_lockfile, logger)
+            0
+            if failed_count
+            else _remove_unclaimed(
+                project_root, lockfile, prior_lockfile, logger, unclaimed_targets
+            )
         )
 
         _resync_native_plugins(
@@ -905,9 +912,20 @@ def prune(ctx, dry_run):
         _retire_native_registration(registration_token)
 
 
-def _unclaimed_receipted_files(project_root: Path, lockfile: LockFile | None):
+def _harness_targets(project_root: Path, apm_package) -> list:
+    """The harnesses apm.yml deploys; none (keep every file) when they cannot be resolved."""
+    from ..integration.targets import resolve_targets
+
+    explicit = list(apm_package.canonical_targets) or None
+    try:
+        return resolve_targets(project_root, user_scope=False, explicit_target=explicit)
+    except Exception:
+        return []
+
+
+def _unclaimed_receipted_files(project_root: Path, lockfile: LockFile | None, targets):
     """Receipted files no lock entry claims (#3188), and the lock they were judged against."""
-    unclaimed = receipt_orphans(project_root, InstallScope.PROJECT, lockfile)
+    unclaimed = receipt_orphans(project_root, InstallScope.PROJECT, lockfile, targets=targets)
     return unclaimed, copy.deepcopy(lockfile) if unclaimed else None
 
 
@@ -917,7 +935,7 @@ def _preview_unclaimed(logger, unclaimed) -> None:
         logger.dry_run_notice(f"{verb} {orphan.path}: no package in apm.lock.yaml claims it")
 
 
-def _remove_unclaimed(project_root: Path, lockfile, prior, logger) -> int:
+def _remove_unclaimed(project_root: Path, lockfile, prior, logger, targets) -> int:
     """Delete the receipted files a successful prune leaves unclaimed; return how many."""
     return logger.receipt_orphan_cleanup(
         remove_receipt_orphans(
@@ -925,6 +943,7 @@ def _remove_unclaimed(project_root: Path, lockfile, prior, logger) -> int:
             InstallScope.PROJECT,
             lockfile,
             diagnostics=logger.diagnostics,
+            targets=targets,
             prior=prior,
         )
     )

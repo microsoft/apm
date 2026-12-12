@@ -131,6 +131,8 @@ def remove_unclaimed_receipted_files(ctx: InstallContext) -> None:
         or diagnostics.has_critical_security
         or ctx.callback_failures
         or ctx.transitive_failures
+        # An explicit --target narrows the install to some harnesses.
+        or (ctx.target_override is not None and ctx.target_override_source is None)
     ):
         return
     cleanup = remove_receipt_orphans(
@@ -138,6 +140,7 @@ def remove_unclaimed_receipted_files(ctx: InstallContext) -> None:
         ctx.scope or InstallScope.PROJECT,
         LockFile.read(get_lockfile_path(ctx.apm_dir)),
         diagnostics=diagnostics,
+        targets=ctx.targets,
         prior=ctx.existing_lockfile,
         deployed=[value for values in ctx.package_deployed_files.values() for value in values],
     )
