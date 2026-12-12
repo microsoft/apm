@@ -266,7 +266,7 @@
     },
     {
       "id": "git-credential-origin",
-      "decision": "A git command that carries an APM-managed credential talks only to the dependency's host: git never follows a redirect with it (http.followRedirects=false), a move on the same scheme, host and port is retried once with the same credential, and a move to another host fails naming both hosts",
+      "decision": "A git network command talks only to the dependency's host, with or without an APM-managed credential (#6024 D1): git never follows a redirect (http.followRedirects=false on every HTTP(S) network env), a move on the same scheme, host and port is retried once with the same credential (or none), and a move to another host fails naming both hosts",
       "owner": "utils/git_credential_origin.py (moved_on_credential_origin, run_moved_once, run_origin_moved_once, git_remote_refs); utils/git_env.py (_materialize_git_config_snapshot, _NO_REDIRECTS); consumers: deps/clone_engine.py, deps/git_file_transport.py, deps/github_downloader.py, deps/github_downloader_validation.py, cache/git_cache.py, cache/commit_reachability.py, marketplace/ref_resolver.py",
       "selectors": ["src/apm_cli/utils/git_credential_origin.py"],
       "guards": ["transport-platform-git-credential-origin", "transport-platform-git-credential-origin-routing"]
