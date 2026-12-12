@@ -16,6 +16,8 @@ has one) is throttled, so the commit comes from a credentialed git listing.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 import yaml
 
@@ -275,3 +277,47 @@ def test_marketplace_git_credential_is_presented_only_to_its_configured_host(
     ), "the catalog's git endpoint was never asked"
     assert OTHER not in world.services.proxy.hosts_receiving(TOKEN)
     assert result.returncode == 1, _out(result)
+
+
+def test_a_project_moved_to_another_host_refuses_and_its_final_url_installs(
+    lifecycle_world,
+) -> None:
+    """#6024 (AUD D1): with no credential at all, a move to another host is refused
+    naming both hosts and nothing is written; the final URL the refusal asks for installs."""
+    world = lifecycle_world
+    _Repo(world)
+    _project(world, "gitlab")
+    world.env.pop("GITLAB_APM_PAT", None)
+    world.services.script(GITLAB, "/api/v4/", 429)
+    world.services.script(
+        GITLAB,
+        "/",
+        301,
+        {"Location": f"https://{OTHER}/{SLUG}.git/info/refs?service=git-upload-pack"},
+        when=lambda request: "/info/refs" in request.path,
+    )
+    before = sorted(p.name for p in world.project.iterdir())
+
+    refused = driver.run(world, "install --target copilot")
+
+    out = " ".join(_out(refused).split())
+    assert refused.returncode == 1, out
+    match = re.search(r"(\S+) redirected to (\S+); not following\S*.*?Pin the final URL\.", out)
+    assert match, out
+    assert match.group(1) == GITLAB and match.group(2) == OTHER, out
+    assert sorted(p.name for p in world.project.iterdir()) == before
+    assert not (world.project / "apm.lock.yaml").exists()
+    assert not any(
+        e["host"] == OTHER and "/info/refs" in e["path"] for e in world.services.egress_log()
+    ), "the moved-to host was contacted"
+
+    manifest = {
+        "name": "hostscope-consumer",
+        "version": "1.0.0",
+        "dependencies": {"apm": [f"{match.group(2)}/{SLUG}/{FILE}"]},
+    }
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    pinned = driver.run(world, "install --target copilot")
+    assert pinned.returncode == 0, _out(pinned)
+    deployed = world.project / ".github" / "instructions" / "csharp.instructions.md"
+    assert deployed.read_text(encoding="ascii").endswith("# C# rules v1\n")

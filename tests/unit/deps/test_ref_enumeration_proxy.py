@@ -421,3 +421,14 @@ class TestRegistryOnlyLockReplay:
         assert result.resolved_tag == "v1.5.0"
         assert result.resolved_sha == _SHA
         resolver_cls.assert_not_called()
+
+
+def test_a_head_symref_whose_commit_differs_from_the_branch_tip_names_no_default_branch() -> None:
+    from apm_cli.deps.git_remote_ops import default_branch, default_branch_commit
+
+    a, b = "a" * 40, "b" * 40
+    out = f"ref: refs/heads/main\tHEAD\n{a}\tHEAD\n{b}\trefs/heads/main\n"
+    assert default_branch(out) is None
+    assert default_branch_commit(out) is None
+    consistent = f"ref: refs/heads/main\tHEAD\n{a}\tHEAD\n{a}\trefs/heads/main\n"
+    assert default_branch(consistent) == ("main", a)
