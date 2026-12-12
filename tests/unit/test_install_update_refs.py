@@ -458,12 +458,10 @@ class TestForceRefRecheck:
     def test_git_semver_forces_resolve_on_update(self) -> None:
         """Git-source semver dep with a lock row still re-resolves on update.
 
-        A virtual Git subpath is used so the mutable-ref fallback (which skips
-        virtual packages) cannot be what forces the recheck: the same dep with
-        a literal ref is not rechecked.
+        The same dep with a full commit pin is not rechecked while its lock row
+        holds that commit, and is rechecked once the pin moves past it (#5895).
         """
         dep = _recheck_dep(is_local=False, artifactory_prefix=None, ref_kind="semver")
-        dep.is_virtual = True
         locked = LockedDependency(
             repo_url="org/pkg",
             resolved_ref="v1.2.0",
@@ -472,8 +470,10 @@ class TestForceRefRecheck:
         assert dep.source != "registry"
         assert dep.ref_kind == "semver"
         assert should_force_ref_recheck(dep, locked, update_refs=True) is True
-        dep.reference = "stable"
+        dep.reference = "B" * 40
         assert should_force_ref_recheck(dep, locked, update_refs=True) is False
+        dep.reference = "a" * 40
+        assert should_force_ref_recheck(dep, locked, update_refs=True) is True
 
     def test_registry_literal_ref_no_force(self) -> None:
         """Registry dep with a literal ref (e.g. 'stable') is never force-resolved."""
@@ -506,15 +506,56 @@ class TestForceRefRecheck:
 
     @pytest.mark.parametrize(
         "field",
-        [{"is_marketplace": True}, {"marketplace_name": "corp"}, {"is_virtual": True}],
-        ids=["marketplace", "marketplace-resolved", "virtual"],
+        [{"is_marketplace": True}, {"marketplace_name": "corp"}],
+        ids=["marketplace", "marketplace-resolved"],
     )
-    def test_marketplace_and_virtual_refs_keep_their_update_path(self, field) -> None:
-        """Marketplace ranges and virtual packages are re-resolved later in update;
-        fetching them during resolution would pin the stale selection."""
+    def test_marketplace_refs_keep_their_update_path(self, field) -> None:
+        """Marketplace ranges are re-resolved later in update; fetching them
+        during resolution would pin the stale selection."""
         dep = _recheck_dep(is_local=False, artifactory_prefix=None, ref_kind="literal")
         for name, value in field.items():
             setattr(dep, name, value)
+        assert (
+            should_force_ref_recheck(
+                dep,
+                LockedDependency(repo_url="org/pkg", resolved_ref="stable"),
+                update_refs=True,
+            )
+            is False
+        )
+
+    def test_virtual_git_mutable_ref_forces_resolve_on_update(self) -> None:
+        """#5895: a virtual Git package's new commit may add or drop children,
+        so it is fetched during resolution like a whole-repository package."""
+        dep = _recheck_dep(is_local=False, artifactory_prefix=None, ref_kind="literal")
+        dep.is_virtual = True
+        assert (
+            should_force_ref_recheck(
+                dep,
+                LockedDependency(repo_url="org/pkg", resolved_ref="stable"),
+                update_refs=True,
+            )
+            is True
+        )
+
+    def test_virtual_git_full_sha_pin_no_force_on_update(self) -> None:
+        """#5895: a commit-pinned virtual package cannot move, so it is not refetched."""
+        dep = _recheck_dep(is_local=False, artifactory_prefix=None, ref_kind="literal")
+        dep.is_virtual = True
+        dep.reference = "a" * 40
+        assert (
+            should_force_ref_recheck(
+                dep,
+                LockedDependency(repo_url="org/pkg", resolved_ref="a" * 40),
+                update_refs=True,
+            )
+            is False
+        )
+
+    def test_virtual_file_has_no_manifest_to_refetch_on_update(self) -> None:
+        """A single-file virtual package has no apm.yml, so it keeps its update path."""
+        dep = DependencyReference.parse("org/pkg/prompts/review.prompt.md")
+        assert dep.is_virtual_file()
         assert (
             should_force_ref_recheck(
                 dep,
@@ -534,6 +575,19 @@ class TestForceRefRecheck:
                 update_refs=True,
             )
             is False
+        )
+
+    def test_full_sha_pin_moved_past_the_locked_commit_is_rechecked(self) -> None:
+        """A same-repo child inherits its parent's new commit: its old lock row
+        must not hide a manifest that changed between the two commits."""
+        new, old = "a" * 40, "b" * 40
+        assert (
+            should_force_ref_recheck(
+                DependencyReference(repo_url="org/pkg", reference=new),
+                LockedDependency(repo_url="org/pkg", resolved_ref=old, resolved_commit=old),
+                update_refs=True,
+            )
+            is True
         )
 
     def test_git_mutable_ref_no_force_on_plain_install(self) -> None:
