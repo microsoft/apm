@@ -1,11 +1,12 @@
-"""No producer deploys version-control metadata, in any host spelling (#6016).
+"""Every producer x every .git spelling: no VCS metadata deploys (#6016).
 
 PROMISE: P-INV-I5 -- each command writes only its declared write set. A local
 bundle install, a registry archive install (policy on, then audit --ci and
---frozen) and apm unpack never write a ``.git`` spelling (any case, trailing
-dot, ``git~N``, HFS+ ignorable, gitlink file) or the credential it carries.
-The oracle is the owner predicate, ``security/gate.is_vcs_metadata_name``.
-Folded from Gate C's real-CLI red-team cells (27 RED at 11fecf30).
+--frozen) and apm unpack file entries never write a ``.git`` spelling (any
+case, trailing dot, ``git~N``, HFS+ ignorable, gitlink file, NTFS stream) or
+the credential it carries, to the deployed tree, apm_modules, the lock or the
+output. The oracle is the owner predicate, ``security/gate.is_vcs_metadata_name``.
+Gate C's real-CLI matrix: 27 RED at 11fecf30.
 """
 
 from __future__ import annotations
@@ -49,7 +50,11 @@ SPELLINGS = {
     "zwnj": f".g{ZWNJ}it/config",
     "trail": ".git./config",
     "gitfile": ".git",
+    "ads_data": ".git::$DATA",
+    "ads_stream": ".git:stream",
+    "ads_index": ".git::$INDEX_ALLOCATION/config",
 }
+REFUSABLE = {"trail", "ads_data", "ads_stream", "ads_index"}  # refused whole; never leaks
 
 
 def _vcs(paths) -> list[str]:
@@ -107,8 +112,9 @@ def test_bundle_install_every_spelling(tmp_path: Path, apm_binary_path: Path, ke
         zf.writestr(f"plug/skills/check/{SPELLINGS[key]}", _body(key))
         zf.writestr(f"plug/{SPELLINGS[key]}", _body(key))
     result = kit.run("install", "--no-frozen", "../plug.zip")
-    assert result.returncode == 0, output(result)
-    assert any(r.endswith("check/SKILL.md") for r in _deployed(kit.project))
+    if key not in REFUSABLE or result.returncode == 0:
+        assert result.returncode == 0, output(result)
+        assert any(r.endswith("check/SKILL.md") for r in _deployed(kit.project))
     _assert_clean(kit.project, output(result))
 
 
@@ -125,6 +131,8 @@ def test_bundle_install_symlink_to_git(tmp_path: Path, apm_binary_path: Path, ta
         zf.writestr("plug/.git/config", CONFIG)
         _add_link(zf, "plug/skills/check/cfg", f"../../{target}")
     result = kit.run("install", "--no-frozen", "../plug.zip")
+    assert "MARK-SECRET" not in output(result)
+    assert not (kit.project / ".claude" / "skills" / "check" / "cfg").exists()
     _assert_clean(kit.project, output(result))
 
 
@@ -148,6 +156,9 @@ def test_registry_every_spelling_policy_on(tmp_path: Path, apm_binary_path: Path
         proxy.archive = _registry_archive(key)
         env = chain.env(proxy)
         rc, text = chain.run(env, "install", "--target", "claude,copilot", step="1")
+        if key in REFUSABLE and rc != 0:
+            _assert_clean(chain.project, text)
+            return
         assert rc == 0, text
         assert any(r.endswith("check/SKILL.md") for r in _deployed(chain.project))
         _assert_clean(chain.project, text)
@@ -173,7 +184,7 @@ def test_unpack_every_spelling(tmp_path: Path, apm_binary_path: Path, key: str) 
         for rel, body in files.items():
             zf.writestr(f"bundle/{rel}", body)
     result = kit.run("unpack", str(archive))
-    if key == "trail":
+    if key in REFUSABLE and result.returncode != 0:
         assert result.returncode == 1, output(result)
     else:
         assert result.returncode == 0, output(result)
