@@ -156,6 +156,9 @@ def test_no_manifest_anywhere_refuses_nothing(
     """``(None, None)``: ``apm update`` keeps its self-update forward for this case."""
     from apm_cli.commands._helpers import discover_project_manifest
 
+    above = [d / "apm.yml" for d in tmp_path.resolve().parents if (d / "apm.yml").exists()]
+    if above:
+        pytest.skip(f"an apm.yml above the test root ({above[0]}) is correctly refused")
     _home, work = _home_world(tmp_path, monkeypatch)
 
     assert discover_project_manifest(work) == (None, None)
