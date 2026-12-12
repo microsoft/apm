@@ -43,6 +43,29 @@ class _NoAliasSafeDumper(yaml.SafeDumper):
         return True
 
 
+class _QuotedStringDumper(_NoAliasSafeDumper):
+    """Writes every string value quoted; mapping keys stay plain.
+
+    PyYAML resolves plain scalars by YAML 1.1 rules, so it writes ``1e3`` and
+    ``0o17`` unquoted: to PyYAML they are strings. A YAML 1.2 core-schema
+    reader such as js-yaml reads them as numbers. Quoting every string value
+    keeps it a string for both.
+    """
+
+    def represent_str(self, data: str) -> yaml.ScalarNode:
+        return self.represent_scalar("tag:yaml.org,2002:str", data, style="'")
+
+    def represent_mapping(self, tag: str, mapping: Any, flow_style: Any = None) -> yaml.MappingNode:
+        node = super().represent_mapping(tag, mapping, flow_style)
+        for key, _value in node.value:
+            if isinstance(key, yaml.ScalarNode):
+                key.style = None
+        return node
+
+
+_QuotedStringDumper.add_representer(str, _QuotedStringDumper.represent_str)
+
+
 class _BoundedSafeLoader(yaml.SafeLoader):
     """SafeLoader that bounds YAML merge-key (``<<``) expansion.
 
@@ -860,12 +883,18 @@ def dump_yaml(
     write_text_lf(Path(path), text)
 
 
-def yaml_to_str(data: Any, *, sort_keys: bool = False) -> str:
+def yaml_to_str(data: Any, *, sort_keys: bool = False, quote_strings: bool = False) -> str:
     """Serialize data to a YAML string with unicode support.
 
     Use instead of bare ``yaml.dump()`` when building YAML content
-    for later file writes or string returns.
+    for later file writes or string returns. ``quote_strings`` writes every
+    string value quoted, for files a YAML 1.2 reader such as js-yaml loads:
+    it reads plain ``1e3`` or ``0o17`` as a number.
     """
+    if quote_strings:
+        return yaml.dump(
+            data, Dumper=_QuotedStringDumper, **{**_DUMP_DEFAULTS, "sort_keys": sort_keys}
+        )
     return yaml.dump(data, Dumper=_NoAliasSafeDumper, **{**_DUMP_DEFAULTS, "sort_keys": sort_keys})
 
 

@@ -70,6 +70,8 @@
     "HC-COMPILE-01|pi|user": "tests/lifecycle/scenarios/test_harness_conformance.py::test_hc_compile_01[default-root-pi-user]",
     "HC-COMPILE-01|windsurf|project": "tests/lifecycle/scenarios/test_harness_conformance.py::test_hc_compile_01[default-root-windsurf-project]",
     "HC-COMPILE-01|windsurf|user": "tests/lifecycle/scenarios/test_harness_conformance.py::test_hc_compile_01[default-root-windsurf-user]",
+    "HC-DEPLOY-01.agents|gemini|project": "tests/lifecycle/scenarios/test_harness_conformance.py::test_hc_deploy_01_agents[gemini-project]",
+    "HC-DEPLOY-01.agents|gemini|user": "tests/lifecycle/scenarios/test_harness_conformance.py::test_hc_deploy_01_agents[gemini-user]",
     "HC-DEPLOY-01.commands|claude|project": "tests/lifecycle/scenarios/test_harness_conformance.py::test_hc_deploy_01_commands[claude-project]",
     "HC-DEPLOY-01.commands|claude|user": "tests/lifecycle/scenarios/test_harness_conformance.py::test_hc_deploy_01_commands[claude-user]",
     "HC-DEPLOY-01.commands|cursor|project": "tests/lifecycle/scenarios/test_harness_conformance.py::test_hc_deploy_01_commands[cursor-project]",
