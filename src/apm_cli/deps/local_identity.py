@@ -224,6 +224,37 @@ def root_local_dirs(
     return dirs
 
 
+def _lexical_local_spelling(local_path: str) -> str:
+    """*local_path* with separators unified and empty or ``.`` segments dropped.
+
+    Lexical only: no filesystem access, and ``..`` segments are kept as written.
+    A backslash separates only on Windows; on POSIX it is part of a name.
+    """
+    unified = local_path.replace("\\", "/") if os.name == "nt" else local_path
+    anchor = "/" if unified.startswith("/") else ""
+    return anchor + "/".join(part for part in unified.split("/") if part not in ("", "."))
+
+
+def find_duplicate_local_declarations(
+    root_refs: Iterable[DependencyReference],
+) -> list[tuple[str, str]]:
+    """Pairs of different local_path spellings of one directory (#5455).
+
+    Only a trailing separator or a ``.`` segment tells the spellings apart, so
+    the check is lexical and reads nothing from disk. One spelling declared in
+    two sections is not a duplicate.
+    """
+    seen: dict[str, str] = {}
+    duplicates: list[tuple[str, str]] = []
+    for ref in root_refs:
+        if not (ref.is_local and ref.local_path and ref.replacement is None):
+            continue
+        first = seen.setdefault(_lexical_local_spelling(ref.local_path), ref.local_path)
+        if first != ref.local_path:
+            duplicates.append((first, ref.local_path))
+    return duplicates
+
+
 def transitive_local_identity(
     sub_dep: DependencyReference,
     *,
