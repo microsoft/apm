@@ -8,6 +8,7 @@ cut must happen before trailing hyphens are stripped, or a hyphen at position
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -32,9 +33,35 @@ def _skill_dirs(project: Path) -> list[str]:
     return sorted(path.name for path in root.iterdir() if path.is_dir()) if root.exists() else []
 
 
-def test_a_too_long_skill_folder_deploys_under_a_valid_name(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
+_VALID = "a" * 63
+_V0401 = _VALID + "-"
+
+
+# v0.40.1's naming rule (strip, then cut), restored for one install so that the
+# project, its lock and its install records are written by the real CLI exactly
+# as that release wrote them. APM_PREVIOUS_BINARY_PATH runs the release itself.
+_V0401_ENGINE = (
+    "import re, sys\n"
+    "import apm_cli.integration.skill_integrator as owner\n"
+    "def to_hyphen_case(name):\n"
+    "    name = name.split('/')[-1]\n"
+    "    result = name.replace('_', '-').replace(' ', '-')\n"
+    "    result = re.sub(r'([a-z])([A-Z])', r'\\1-\\2', result)\n"
+    "    result = re.sub(r'[^a-z0-9-]', '', result.lower())\n"
+    "    return re.sub(r'-+', '-', result).strip('-')[:64]\n"
+    "owner.to_hyphen_case = to_hyphen_case\n"
+    "from apm_cli.cli import main\n"
+    "sys.argv[0] = 'apm'\n"
+    "main()\n"
+)
+
+
+def _v0401_command() -> tuple[str, ...]:
+    previous = os.environ.get("APM_PREVIOUS_BINARY_PATH")
+    return (previous,) if previous else (sys.executable, "-c", _V0401_ENGINE)
+
+
+def _world(tmp_path: Path, apm_binary_path: Path):
     environment = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
     package = environment.work_root / "long-skill-pkg"
     skill = package / "skills" / _FOLDER
@@ -45,22 +72,34 @@ def test_a_too_long_skill_folder_deploys_under_a_valid_name(
     )
     project = environment.work_root / "consumer"
     project.mkdir()
-    runner = ApmLifecycleRunner((str(apm_binary_path),))
+    runners = {
+        "current": ApmLifecycleRunner((str(apm_binary_path),)),
+        "v0.40.1": ApmLifecycleRunner(_v0401_command()),
+    }
 
-    def run(*args: str) -> str:
-        result = runner.run(
+    def run(*args: str, expected: int = 0, release: str = "current") -> str:
+        result = runners[release].run(
             (*args, "--no-policy"),
             scenario_id="skill-name-truncation",
             cwd=project,
-            env=environment.subprocess_env(),
+            # Wide enough that audit's table never cuts the two 64-character paths
+            # to the same "aaa..." cell.
+            env={**environment.subprocess_env(), "COLUMNS": "240"},
         )
-        text = f"{result.stdout}\n{result.stderr}"
-        assert result.returncode == 0, text
+        text = " ".join(f"{result.stdout}\n{result.stderr}".split())
+        assert result.returncode == expected, text
         return text
 
+    return package, project, run
+
+
+def test_a_too_long_skill_folder_deploys_under_a_valid_name(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    package, project, run = _world(tmp_path, apm_binary_path)
     run("install", str(package), "--target", "claude")
     deployed = _skill_dirs(project)
-    assert deployed == ["a" * 63], deployed
+    assert deployed == [_VALID], deployed
     assert validate_skill_name(deployed[0]) == (True, "")
     lock_bytes = (project / "apm.lock.yaml").read_bytes()
 
@@ -69,3 +108,38 @@ def test_a_too_long_skill_folder_deploys_under_a_valid_name(
     run("install", "--frozen", "--target", "claude")
     assert _skill_dirs(project) == deployed
     assert (project / "apm.lock.yaml").read_bytes() == lock_bytes
+    # The CI gate agrees with --frozen on the truncated name (I3).
+    run("audit", "--ci")
+    assert (project / "apm.lock.yaml").read_bytes() == lock_bytes
+
+
+def test_a_project_deployed_under_the_old_hyphen_name_upgrades_on_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """v0.40.1 deployed the skill as aaa...a-; the next install moves it, leaving no orphan."""
+    package, project, run = _world(tmp_path, apm_binary_path)
+    run("install", str(package), "--target", "claude", release="v0.40.1")
+    lock = project / "apm.lock.yaml"
+    assert _skill_dirs(project) == [_V0401]
+    assert _V0401 in lock.read_text("utf-8")
+    old_lock = lock.read_bytes()
+
+    # --frozen and audit --ci agree: both refuse and name the remedy (I3).
+    frozen = run("install", "--frozen", "--target", "claude", expected=1)
+    assert "Run 'apm install --no-frozen'" in frozen, frozen
+    assert lock.read_bytes() == old_lock
+    assert _skill_dirs(project) == [_V0401]
+    audit = run("audit", "--ci", expected=1)
+    assert "Run 'apm install' to re-sync deployed files with the lockfile." in audit, audit
+    assert lock.read_bytes() == old_lock
+
+    # Both printed remedies converge: the old directory goes, the valid one is deployed.
+    run("install", "--no-frozen", "--target", "claude")
+    assert _skill_dirs(project) == [_VALID]
+    converged = lock.read_bytes()
+    run("install", "--target", "claude")
+    assert _skill_dirs(project) == [_VALID]
+    assert lock.read_bytes() == converged
+    assert _V0401 not in lock.read_text("utf-8")
+    run("audit", "--ci")
+    run("install", "--frozen", "--target", "claude")
