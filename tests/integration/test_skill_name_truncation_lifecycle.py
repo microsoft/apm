@@ -26,6 +26,8 @@ pytestmark = [
 
 # 63 letters, then "-b": the 64th character is the hyphen.
 _FOLDER = "a" * 63 + "-b"
+# Valid at v0.40.1 as 64 letters: a leading "_" must not cost a character.
+_LEADING = "_" + "a" * 64 + "b"
 
 
 def _skill_dirs(project: Path) -> list[str]:
@@ -61,14 +63,14 @@ def _v0401_command() -> tuple[str, ...]:
     return (previous,) if previous else (sys.executable, "-c", _V0401_ENGINE)
 
 
-def _world(tmp_path: Path, apm_binary_path: Path):
+def _world(tmp_path: Path, apm_binary_path: Path, folder: str = _FOLDER):
     environment = IsolatedApmEnvironment.create(tmp_path / "scenario", base_env=dict(os.environ))
     package = environment.work_root / "long-skill-pkg"
-    skill = package / "skills" / _FOLDER
+    skill = package / "skills" / folder
     skill.mkdir(parents=True)
     (package / "apm.yml").write_text("name: long-skill-pkg\nversion: 1.0.0\n", encoding="utf-8")
     (skill / "SKILL.md").write_text(
-        f"---\nname: {_FOLDER}\ndescription: Long name fixture\n---\n\nBody.\n", encoding="utf-8"
+        f"---\nname: {folder}\ndescription: Long name fixture\n---\n\nBody.\n", encoding="utf-8"
     )
     project = environment.work_root / "consumer"
     project.mkdir()
@@ -143,3 +145,20 @@ def test_a_project_deployed_under_the_old_hyphen_name_upgrades_on_install(
     assert _V0401 not in lock.read_text("utf-8")
     run("audit", "--ci")
     run("install", "--frozen", "--target", "claude")
+
+
+def test_a_name_valid_at_v0_40_1_keeps_its_folder_and_lock(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Only the trailing-hyphen class moves: a v0.40.1-valid name deploys unchanged."""
+    package, project, run = _world(tmp_path, apm_binary_path, _LEADING)
+    run("install", str(package), "--target", "claude", release="v0.40.1")
+    lock = project / "apm.lock.yaml"
+    assert _skill_dirs(project) == ["a" * 64]
+    old_lock = lock.read_bytes()
+
+    run("install", "--frozen", "--target", "claude")
+    run("audit", "--ci")
+    run("install", "--target", "claude")
+    assert _skill_dirs(project) == ["a" * 64]
+    assert lock.read_bytes() == old_lock
