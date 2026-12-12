@@ -48,6 +48,8 @@ def _lock(parent: DependencyReference, *, resolved_ref=None, commit=LOCKED) -> L
 def test_the_commit_the_parent_was_fetched_at_wins() -> None:
     parent = _parent(commit=FETCHED.upper())
     assert same_repo_child_reference(parent, _lock(parent)) == FETCHED
+    # #5895: the parent's own later fetch is pinned to its children's commit.
+    assert parent.fetch_commit == FETCHED
 
 
 def test_a_cached_parent_resolves_at_its_lock_row_commit() -> None:

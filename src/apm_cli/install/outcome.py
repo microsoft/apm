@@ -286,12 +286,15 @@ def raise_selected_dependency_failure(ctx: InstallContext) -> NoReturn:
     """Fail before the update plan with each stored resolution diagnostic (#5463).
 
     Drains transitive failures into the run's diagnostics as install does,
-    then renders them through install's barrier; each names its own fix.
+    then renders them through install's barrier; each names its own fix. A
+    failed direct dependency keeps install's direct-failure message.
     """
     ctx.diagnostics = ctx.diagnostics or getattr(ctx.logger, "diagnostics", None)
     if ctx.diagnostics is not None:
         for dep_display, fail_msg in ctx.transitive_failures:
             ctx.diagnostics.error(fail_msg, package=dep_display)
+    if direct_dependency_failed(ctx):
+        raise_direct_dependency_failure(ctx)
     raise_direct_dependency_failure(
         ctx, "One or more dependencies failed to resolve; nothing was changed."
     )
