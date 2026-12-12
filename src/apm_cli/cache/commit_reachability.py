@@ -1155,7 +1155,6 @@ def _branch_and_tag_records(url: str, env, *, probed: bool = False) -> list[tupl
 def _exact_tip(url: str, ref: str, env, *, probed: bool = False) -> str:
     """Resolve *ref* to an exact origin branch or tag with ``git ls-remote``."""
     from ..deps.git_remote_ops import exact_branch_or_tag_sha, refuse_non_branch_ref
-    from ..utils.diagnostics import printable_ascii_text
 
     where = _sanitize_origin(url)
     try:
@@ -1170,16 +1169,7 @@ def _exact_tip(url: str, ref: str, env, *, probed: bool = False) -> str:
         names = {name for _tip, name in records}
         if wanted & names:
             raise CommitNotReachableError(str(exc)) from exc
-        # A name that differs only in case is another ref, never this one (#6015).
-        folded = {_fold_ref_name(name) for name in wanted}
-        variants = sorted(name for name in names if _fold_ref_name(name) in folded)
-        if variants:
-            listed = ", ".join(printable_ascii_text(name) for name in variants)
-            raise _NoSuchRef(
-                f"{exc} The origin has {listed}, which differ only in letter case; "
-                "refs are matched exactly, so spell the ref as the origin does."
-            ) from exc
-        raise _NoSuchRef(str(exc)) from exc
+        raise _NoSuchRef(f"{exc}{case_variant_note(names, ref)}") from exc
 
 
 def _resolved_commit(downloader, dep_ref, resolved) -> tuple[str | None, bool]:
@@ -1324,6 +1314,26 @@ def _fetchable_ref_name(name: str) -> bool:
         bool(short)
         and _UNSAFE_REF_NAME.search(short) is None
         and not any(part.startswith(("-", ".")) for part in short.split("/"))
+    )
+
+
+def case_variant_note(names, ref: str) -> str:
+    """The sentence naming origin refs that match *ref* only in case, or ``""``.
+
+    A name that differs only in case is another ref, never this one (#6015):
+    each such full ref name is listed once, and the ref is never folded.
+    """
+    from ..utils.diagnostics import printable_ascii_text
+
+    wanted = {ref} if ref.startswith("refs/") else {f"refs/heads/{ref}", f"refs/tags/{ref}"}
+    folded = {_fold_ref_name(name) for name in wanted}
+    variants = sorted({n for n in names if n not in wanted and _fold_ref_name(n) in folded})
+    if not variants:
+        return ""
+    listed = ", ".join(printable_ascii_text(name) for name in variants)
+    return (
+        f" The origin has {listed}, which differ only in letter case; "
+        "refs are matched exactly, so spell the ref as the origin does."
     )
 
 

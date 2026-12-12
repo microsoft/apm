@@ -48,16 +48,21 @@ def _world(tmp_path: Path):
         "refs/heads/nwparker/ux-2": shas["lower"],
     }
     (repository.origin / "refs" / "heads" / "main").unlink()
-    (repository.origin / "packed-refs").write_text(
-        "# pack-refs with: peeled \n"
-        + "".join(f"{sha} {name}\n" for name, sha in sorted(refs.items())),
-        encoding="utf-8",
-    )
+    _set_refs(repository.origin, refs)
     env = repositories.url_rewrite_subprocess_env(repository, _URL)
     env.update(APM_PROGRESS="never", APM_DISABLE_UPDATE_CHECK="1", APM_E2E_TESTS="1")
     project = isolated.work_root / "consumer"
     project.mkdir()
-    return env, project, shas
+    return env, project, shas, repository.origin
+
+
+def _set_refs(origin: Path, refs: dict[str, str]) -> None:
+    """Every origin ref, in packed-refs (names may differ only in case)."""
+    (origin / "packed-refs").write_text(
+        "# pack-refs with: peeled \n"
+        + "".join(f"{sha} {name}\n" for name, sha in sorted(refs.items())),
+        encoding="utf-8",
+    )
 
 
 def _declare(project: Path, ref: str) -> None:
@@ -87,7 +92,7 @@ def test_a_pinned_commit_installs_beside_case_colliding_refs(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """The reporter's case: a non-tip commit installs; frozen and audit agree."""
-    env, project, shas = _world(tmp_path)
+    env, project, shas, _origin = _world(tmp_path)
     _declare(project, shas["pinned"])
 
     installed = _apm(apm_binary_path, project, env, "install")
@@ -107,7 +112,7 @@ def test_a_pinned_commit_installs_beside_case_colliding_refs(
 
 def test_each_case_spelling_installs_its_own_commit(tmp_path: Path, apm_binary_path: Path) -> None:
     """C2: nwparker/ux-2 then nwparker/UX-2 each install their own content, no aliasing."""
-    env, project, shas = _world(tmp_path)
+    env, project, shas, _origin = _world(tmp_path)
     skill = project / ".claude" / "skills" / "orca-cli" / "SKILL.md"
 
     for ref, label in (("nwparker/ux-2", "lower"), ("nwparker/UX-2", "upper")):
@@ -122,7 +127,7 @@ def test_each_case_spelling_installs_its_own_commit(tmp_path: Path, apm_binary_p
 
 def test_a_ref_that_matches_only_in_case_is_refused(tmp_path: Path, apm_binary_path: Path) -> None:
     """S3: nwparker/Ux-2 names neither ref; nothing is written."""
-    env, project, _shas = _world(tmp_path)
+    env, project, _shas, _origin = _world(tmp_path)
     _declare(project, "nwparker/Ux-2")
 
     refused = _apm(apm_binary_path, project, env, "install")
@@ -131,3 +136,66 @@ def test_a_ref_that_matches_only_in_case_is_refused(tmp_path: Path, apm_binary_p
     assert refused.returncode == 1, output
     assert not (project / "apm.lock.yaml").exists()
     assert not (project / ".claude" / "skills" / "orca-cli").exists()
+
+
+@pytest.mark.parametrize(
+    ("refs", "ref", "named"),
+    [
+        (
+            {"refs/heads/UX-2": "upper", "refs/heads/ux-2": "lower"},
+            "Ux-2",
+            ("refs/heads/UX-2", "refs/heads/ux-2"),
+        ),
+        (
+            {"refs/heads/rel/X": "upper", "refs/tags/rel/x": "lower"},
+            "REL/x",
+            ("refs/heads/rel/X", "refs/tags/rel/x"),
+        ),
+    ],
+    ids=["S3-branches", "S4-branch-and-tag"],
+)
+def test_a_case_only_match_is_refused_naming_each_ref_once(
+    tmp_path: Path, apm_binary_path: Path, refs: dict, ref: str, named: tuple
+) -> None:
+    """S3/S4: the refusal names every ref that differs only in case, exactly once."""
+    env, project, shas, origin = _world(tmp_path)
+    _set_refs(
+        origin,
+        {"refs/heads/main": shas["base"], **{n: shas[label] for n, label in refs.items()}},
+    )
+    _declare(project, ref)
+
+    refused = _apm(apm_binary_path, project, env, "install")
+
+    output = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode == 1, output
+    for name in named:
+        assert output.count(name) == 1, output
+    assert "differ only in letter case" in output, output
+    assert not (project / "apm.lock.yaml").exists()
+
+
+def test_two_hundred_colliding_pairs_cost_one_reachability_fetch(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Cost (Gate C): 200 case pairs and a non-tip pin admit with exactly one fetch."""
+    env, project, shas, origin = _world(tmp_path)
+    refs = {"refs/heads/main": shas["base"], "refs/heads/keep": shas["upper"]}
+    for i in range(200):
+        refs[f"refs/heads/feature/x{i}-UX"] = shas["base"] if i % 2 else shas["lower"]
+        refs[f"refs/heads/feature/x{i}-ux"] = shas["base"]
+    _set_refs(origin, refs)
+    _declare(project, shas["pinned"])
+    trace = tmp_path / "git-trace.log"
+
+    installed = _apm(apm_binary_path, project, {**env, "GIT_TRACE": str(trace)}, "install")
+
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert _locked_commit(project) == shas["pinned"]
+    fetches = [
+        line
+        for line in trace.read_text(encoding="utf-8", errors="replace").splitlines()
+        if "built-in: git fetch" in line
+    ]
+    assert len(fetches) == 1, fetches
+    assert "--stdin" in fetches[0] and "--no-tags" in fetches[0], fetches
