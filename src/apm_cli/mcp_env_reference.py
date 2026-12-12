@@ -51,6 +51,9 @@ class EnvReference:
     """Spelling of a literal ``$`` in expanded fields."""
     name_pattern: str | None = None
     """Full-match pattern a server name must satisfy."""
+    resolves_argument_references: bool = False
+    """An env reference in a launcher argument is resolved when APM writes the config
+    (the harness expands none there); one that cannot be resolved refuses the write."""
 
     def __post_init__(self) -> None:
         if (self.exec_prefix or self.literal_dollar) and not self.fields:
@@ -66,6 +69,7 @@ class EnvReference:
 _ALL_FIELDS = ("command", "args", "env", "url", "headers")
 _RESOLVES = EnvReference(EnvKind.RESOLVES_AT_INSTALL)
 _NO_REFERENCES = EnvReference(EnvKind.NO_REFERENCES)
+_RESOLVES_EVERYWHERE = EnvReference(EnvKind.RESOLVES_AT_INSTALL, resolves_argument_references=True)
 
 
 def _interpolate(template: str, fields: tuple[str, ...], *, keep_literals: bool) -> EnvReference:
@@ -124,7 +128,9 @@ ENV_REFERENCES: Mapping[tuple[str, str], EnvReference] = {
         # ${VARIABLE_NAME} of antigravity.google/docs/build-plugins is a
         # plugin's user-prompted variable, not the environment). A project
         # file never receives a value resolved from the environment.
-        "antigravity": {"project": _NO_REFERENCES, "user": _RESOLVES},
+        # Its user file expands no reference in any field either, so an argument
+        # reference is resolved like an env value, never written as text (req-mf-013).
+        "antigravity": {"project": _NO_REFERENCES, "user": _RESOLVES_EVERYWHERE},
         "hermes": _both(_RESOLVES),
         "windsurf": _both(_RESOLVES),
         # VS Code's adapter writes ${env:VAR} itself and never uses the shared

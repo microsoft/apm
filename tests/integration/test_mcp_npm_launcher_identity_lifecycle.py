@@ -97,18 +97,19 @@ def _secret_document() -> dict:
     return document
 
 
-# Antigravity expands no references, so its user file carries the resolved value and
-# its project file skips such a server (#5911); both are unchanged from v0.40.2.
+# Antigravity expands no references, so its user file carries the resolved value in
+# env and in the argument (req-mf-013), and its project file skips such a server (#5911).
 _SECRET_ENV = {"gemini": "${API_TOKEN}", "antigravity": _CANARY}
+_SECRET_ARG = {"gemini": "${API_TOKEN}", "antigravity": _CANARY}
 
 
 @pytest.mark.parametrize(("target", "user"), [("gemini", False), ("antigravity", True)])
 def test_a_secret_reference_in_launcher_arguments_is_written_as_before(
     scene: HarnessScene, target: str, user: bool
 ) -> None:
-    """Not a regression: the launcher owner writes a secret-shaped argument and its
-    environment entry byte-for-byte as v0.40.2 did, and the value set in the
-    environment is printed nowhere and inlined nowhere it was not before."""
+    """The launcher owner writes a secret-shaped argument as a reference where the
+    harness expands one and resolved where it expands none, and the value set in
+    the environment is printed nowhere and stays out of the lockfiles."""
     scene.env["API_TOKEN"] = _CANARY
     scene.env["MCP_REGISTRY_URL"] = scene.start_registry(_secret_document())
     scene.write_manifest([_SERVER], user=user)
@@ -119,7 +120,7 @@ def test_a_secret_reference_in_launcher_arguments_is_written_as_before(
     assert _CANARY not in result.stdout + result.stderr, describe(result)
     entry = next(iter(scene.servers(target, user=user).values()))
     assert entry["command"] == "npx", entry
-    assert entry["args"] == ["-y", _PACKAGE, "--token", "${API_TOKEN}"], entry
+    assert entry["args"] == ["-y", _PACKAGE, "--token", _SECRET_ARG[target]], entry
     assert entry["env"] == {"API_TOKEN": _SECRET_ENV[target]}, entry
     lock = (scene.home if user else scene.project) / ".apm" / "apm.lock.yaml"
     project_lock = scene.project / "apm.lock.yaml"
@@ -291,7 +292,8 @@ _UNSET_SHAPES = {
         ],
         {},
     ),
-    # s13: a plain variable set beside an optional plain one left unset: v0.40.2's bytes.
+    # s13: a plain variable set beside an optional plain one left unset: the unset one
+    # is empty, never its {name} template (req-mf-023).
     "s13": (
         [
             {
@@ -348,7 +350,7 @@ _UNSET_EXPECTED = {
     ("s11", "gemini"): ["-y", _PACKAGE, "${api_key}"],
     ("s12", "gemini"): ["-y", _PACKAGE, "--opt", ""],
     ("s12", "antigravity"): ["-y", _PACKAGE, "--opt", ""],
-    ("s13", "gemini"): ["-y", _PACKAGE, "--o13", "A13VAL:{o13}"],
+    ("s13", "gemini"): ["-y", _PACKAGE, "--o13", "A13VAL:"],
     ("s14", "gemini"): ["-y", _PACKAGE, "--o14", "A14VAL:"],
     ("s15", "gemini"): ["-y", _PACKAGE, "--o15", "V15VAL:${p}"],
 }
