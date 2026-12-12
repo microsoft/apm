@@ -375,3 +375,45 @@ def test_a_git_timeout_during_discovery_refuses_under_fetch_failure_default_bloc
         assert "Could not read the project's git remote" in output, output
         assert "'git remote get-url origin' did not finish within 15s" in output, output
     assert_unchanged(before, after)
+
+
+@pytest.mark.parametrize("fetch_failure_default", ["warn", "block"])
+def test_a_remote_less_project_on_git_before_2_30_stays_no_git_remote(
+    tmp_path: Path, apm_binary_path: Path, fetch_failure_default: str
+) -> None:
+    """Old git exits 128 for a missing remote: parity with no_git_remote, never unreadable."""
+    spec = _Outcome(
+        {},
+        blocks=fetch_failure_default == "block",
+        fetch_failure_default=fetch_failure_default,
+        git_remote=False,
+    )
+    project = _Project(tmp_path, apm_binary_path, f"old-git-{fetch_failure_default}", spec)
+    shim = tmp_path / "old-git"
+    shim.mkdir()
+    real_git = shutil.which("git")
+    (shim / "git").write_text(
+        "#!/bin/sh\n"
+        'case " $* " in *" get-url "*)\n'
+        f'  out=$("{real_git}" "$@" 2>/dev/null); rc=$?\n'
+        "  if [ $rc -eq 2 ]; then echo \"fatal: No such remote '$4'\" >&2; exit 128; fi\n"
+        '  [ -n "$out" ] && echo "$out"; exit $rc;;\n'
+        "esac\n"
+        f'exec "{real_git}" "$@"\n',
+        encoding="utf-8",
+    )
+    (shim / "git").chmod(0o755)
+    project.extra_env["PATH"] = os.pathsep.join(
+        (str(shim), project.isolated.subprocess_env().get("PATH", ""))
+    )
+    with local_gitlab_policy_fixture(tmp_path / "certs") as fixture:
+        status = project.run(fixture, "policy", "status", "--json", scenario="status")
+        install = project.run(fixture, "install", "--target", "copilot", scenario="install")
+        project.ensure_lockfile(fixture)
+        audit = project.run(fixture, "audit", "--ci", "--no-drift", scenario="audit")
+
+    assert json.loads(status.stdout)["outcome"] == "no_git_remote", status.stdout
+    for result in (install, audit):
+        output = result.stdout + result.stderr
+        assert "Could not read the project's git remote" not in output, output
+        assert _blocked(result) is spec.blocks, output

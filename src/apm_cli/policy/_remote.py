@@ -111,8 +111,9 @@ def _git(project_root: Path, *args: str, deadline: float) -> str | None:
     if result.returncode == 0:
         return result.stdout.strip()
     stderr = result.stderr or ""
-    # rc 2: no such remote; rc 128 "not a git repository": no work tree.
-    if result.returncode == 2 or "not a git repository" in stderr:
+    # No such remote: rc 2, or rc 128 before git 2.30. rc 128 "not a git
+    # repository": no work tree. Every other failure is an error.
+    if result.returncode == 2 or "No such remote" in stderr or "not a git repository" in stderr:
         return None
     if "detected dubious ownership" in stderr:
         # git matches safe.directory against the path it printed (its realpath).

@@ -171,6 +171,25 @@ def test_git_failures_other_than_no_remote_are_errors(
         _remote._git_remote_origin_url(tmp_path)
 
 
+@pytest.mark.parametrize(
+    ("returncode", "message"),
+    [(2, "error: No such remote 'origin'\n"), (128, "fatal: No such remote 'origin'\n")],
+    ids=["git-2.30+", "git-before-2.30"],
+)
+def test_a_missing_origin_is_no_remote_on_every_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, returncode: int, message: str
+) -> None:
+    """Git before 2.30 exits 128 for a missing remote; that is still no remote."""
+
+    def git(argv, *args, **kwargs):
+        if argv[1:] == ["remote"]:
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return subprocess.CompletedProcess(argv, returncode, "", message)
+
+    monkeypatch.setattr(subprocess, "run", git)
+    _assert_origin(tmp_path, None)
+
+
 @pytest.mark.parametrize("layout", ["not-a-repository", "no-remote"])
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 def test_no_repository_and_no_remote_stay_no_remote_in_any_locale(
