@@ -965,7 +965,10 @@ def _refuse_uninstall_without_evidence(
         return frozenset(claim for claim, _ in refused)
     _cleanup_staged_local_refreshes(staged_refreshes, modules_dir)
     logger.render_summary()
-    _refuse_moved_user_root([claim for claim, _ in refused], logger, user_scope=user_scope)
+    from ...core.deployment_ledger import DeploymentLedgerCodec
+
+    recorded = DeploymentLedgerCodec.cleanup_snapshot(lockfile, cleanup_keys).paths
+    _refuse_moved_user_root(sorted(recorded), logger, user_scope=user_scope)
     logger.error(
         "Uninstall refused: deleting these tracked files needs deployment evidence that "
         "APM wrote them. Nothing was removed; apm.yml and apm.lock.yaml were not changed."

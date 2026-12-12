@@ -229,9 +229,10 @@ def test_an_alias_of_the_default_keeps_the_foreign_link_refusal(scene: HarnessSc
     assert config.is_symlink() and os.readlink(config) == str(destination)
 
 
+@pytest.mark.parametrize("shape", ["full", "skill-named-opencode"])
 @pytest.mark.parametrize("uninstall_under", ["first", "second"])
 def test_an_uninstall_after_xdg_config_home_moved_fails_closed(
-    scene: HarnessScene, uninstall_under: str
+    scene: HarnessScene, uninstall_under: str, shape: str
 ) -> None:
     """AUD X3 (a3): after XDG_CONFIG_HOME moved between installs, uninstall under
     either value stops, writes nothing, names both roots and offers no repair
@@ -242,6 +243,17 @@ def test_an_uninstall_after_xdg_config_home_moved_fails_closed(
     """
     first, second = scene.isolated.root / "xdg-first", scene.isolated.root / "xdg-second"
     package = str(scene.isolated.work_root / "packages" / "demo")
+    if shape == "skill-named-opencode":
+        # No MCP or LSP config, and a recorded path with a nested "opencode" directory.
+        packages = LocalPackageFactory(scene.isolated.work_root / "plain-packages")
+        plain = packages.create("plain", targets=("opencode",))
+        packages.add_agent(plain, "helper", "---\ndescription: Helper\n---\nHelp.\n")
+        packages.add_skill(plain, "opencode", "---\nname: opencode\ndescription: O\n---\nO.\n")
+        dump_yaml(
+            {"name": "user", "version": "1.0.0", "dependencies": {"apm": [str(plain.root)]}},
+            scene.isolated.config_root / "apm.yml",
+        )
+        package = str(plain.root)
     _run(scene, _env(scene, str(first)), "install", "--target", "opencode", "--no-policy")
     _run(scene, _env(scene, str(second)), "install", "--target", "opencode", "--no-policy")
     current, recorded = (first, second) if uninstall_under == "first" else (second, first)
@@ -265,6 +277,7 @@ def test_an_uninstall_after_xdg_config_home_moved_fails_closed(
         "APM cannot repair this automatically yet"
     )
     assert output.count(honest) == 1, output
+    assert output.count("Files deployed under ") == 1, output  # one earlier root, named once
     assert "apm install" not in output, output
     after = {
         path: path.read_bytes()
