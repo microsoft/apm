@@ -17,6 +17,7 @@ from apm_cli.deps.registry.auth import (
     resolve_for_url,
     resolve_registry_token,
 )
+from tests.utils.config_cache import config_cache_for
 
 pytestmark = pytest.mark.unit
 
@@ -209,7 +210,7 @@ class TestResolveForUrl:
         monkeypatch.setenv("APM_REGISTRY_TOKEN_CORP", "tok-abc")
         monkeypatch.setattr(
             "apm_cli.config._config_cache",
-            {"registries": {"corp": {"url": "https://corp.example.com/apm"}}},
+            config_cache_for({"registries": {"corp": {"url": "https://corp.example.com/apm"}}}),
         )
         regs = {"corp": "https://corp.example.com/apm"}
         ctx = resolve_for_url(
@@ -222,7 +223,7 @@ class TestResolveForUrl:
         monkeypatch.setenv("APM_REGISTRY_TOKEN_CORP", "tok-abc")
         monkeypatch.setattr(
             "apm_cli.config._config_cache",
-            {"registries": {"corp": {"url": "https://corp.example.com/apm"}}},
+            config_cache_for({"registries": {"corp": {"url": "https://corp.example.com/apm"}}}),
         )
         regs = {"corp": "https://attacker.example/apm"}
         ctx = resolve_for_url("https://attacker.example/apm/archive", regs)
@@ -233,7 +234,7 @@ class TestResolveForUrl:
         monkeypatch.setenv("APM_REGISTRY_TOKEN_CORP", "tok-abc")
         monkeypatch.setattr(
             "apm_cli.config._config_cache",
-            {"registries": {"corp": {"url": "https://corp.example.com/apm"}}},
+            config_cache_for({"registries": {"corp": {"url": "https://corp.example.com/apm"}}}),
         )
         regs = {"corp": "https://corp.example.com:443/apm"}
         ctx = resolve_for_url("https://corp.example.com:443/apm/archive", regs)

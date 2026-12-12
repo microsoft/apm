@@ -21,6 +21,7 @@ from apm_cli.integration.canvas_integrator import (
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.security.executables import AUTHORIZED_GATE_DISABLED, authorized_exec_map
 from apm_cli.utils.diagnostics import DiagnosticCollector
+from tests.utils.config_cache import config_cache_for
 from tests.utils.deployment_evidence import receipted_evidence
 
 # ---------------------------------------------------------------------------
@@ -42,7 +43,9 @@ def enable_canvas(monkeypatch):
     """Enable the ``canvas`` experimental flag for the test body."""
     import apm_cli.config as _conf
 
-    monkeypatch.setattr(_conf, "_config_cache", {"experimental": {"canvas": True}})
+    monkeypatch.setattr(
+        _conf, "_config_cache", config_cache_for({"experimental": {"canvas": True}})
+    )
 
 
 # ---------------------------------------------------------------------------

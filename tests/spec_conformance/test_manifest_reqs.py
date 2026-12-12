@@ -48,6 +48,7 @@ from tests.spec_conformance._helpers import (
     validate_against,
     waive,
 )
+from tests.utils.config_cache import config_cache_for
 
 pytestmark = pytest.mark.component
 
@@ -496,7 +497,9 @@ def test_consumer_preserves_registry_identity_on_structured_rewrite(monkeypatch)
     from apm_cli.install.package_resolution import merge_structured_entry_into_current_deps
     from apm_cli.models.dependency.reference import DependencyReference
 
-    monkeypatch.setattr(_conf, "_config_cache", {"experimental": {"registries": True}})
+    monkeypatch.setattr(
+        _conf, "_config_cache", config_cache_for({"experimental": {"registries": True}})
+    )
 
     current_deps = [{"id": "acme/demo-pkg", "version": "1.0.0"}]
 

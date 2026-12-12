@@ -12,6 +12,7 @@ import pytest
 from apm_cli.deps.lockfile import LockedDependency, LockFile
 from apm_cli.models.dependency.reference import DependencyReference
 from apm_cli.models.dependency.subsets import skill_subset_filter_tokens
+from tests.utils.config_cache import config_cache_for
 
 pytestmark = pytest.mark.unit
 
@@ -461,7 +462,9 @@ class TestResolvePackageReferencesPreservesRegistryForm:
     def _enable_package_registry(self, monkeypatch):
         import apm_cli.config as _conf
 
-        monkeypatch.setattr(_conf, "_config_cache", {"experimental": {"registries": True}})
+        monkeypatch.setattr(
+            _conf, "_config_cache", config_cache_for({"experimental": {"registries": True}})
+        )
 
     def test_cli_skill_flag_preserves_registry_form(self):
         from unittest.mock import patch
