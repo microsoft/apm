@@ -119,7 +119,7 @@ def _list_key(key: str) -> tuple[str, str] | None:
 
 
 def _unfollowed_redirects(entry) -> bool:
-    """``http[.<url>].followRedirects=false``: git_env's redirect fence (#6024 D1).
+    """Whether *entry* is git_env's redirect fence (#6024 D1), the redirect pin set to false.
 
     The in-process requests follow no redirect either (``max_hops=0``, a move
     falls back to git), so this pin cannot make git's request differ.
