@@ -258,24 +258,11 @@ def _unquote(line: str) -> tuple[str, str] | None:
     return None
 
 
-# Names some file systems resolve to ".git": any case, trailing dots or spaces, 8.3 short names.
-_GIT_DIR_ALIAS = re.compile(r"(?:\.git|git~[0-9]+)[. ]*", re.IGNORECASE | re.ASCII)
-
-
-# Codepoints HFS+ ignores when comparing names (git's is_hfs_dotgit).
-_HFS_IGNORABLE = dict.fromkeys(
-    [0x200C, 0x200D, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x206A, 0x2070), 0xFEFF]
-)
-
-
 def _names_git_dir(name: str) -> bool:
-    """Whether *name* is ``.git`` on any host: NTFS short names and trailing dots/spaces, HFS+ ignorables."""
-    if _GIT_DIR_ALIAS.fullmatch(name) is not None:
-        return True
-    if name.isascii():  # every HFS+ ignorable is non-ASCII
-        return False
-    folded = name.translate(_HFS_IGNORABLE)
-    return folded != name and _GIT_DIR_ALIAS.fullmatch(folded) is not None
+    """Whether *name* is ``.git`` on any host; delegates to the one owner predicate."""
+    from ..security.gate import is_vcs_metadata_name
+
+    return is_vcs_metadata_name(name)
 
 
 class _Attributes:

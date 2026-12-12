@@ -2817,6 +2817,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Update plans compare the resolver's default-branch name with the recorded ref.",
     ),
     MutationCase(
+        guard_id="contracts-tooling-vcs-metadata-membership",
+        rule_id="contracts-tooling-vcs-metadata-membership",
+        path="src/apm_cli/install/phases/local_content.py",
+        old="        if is_vcs_metadata_name(entry.name):\n",
+        new='        if entry.name == ".git":\n',
+        intent="The local package copy excludes .git with its own literal, not the gate predicate.",
+    ),
+    MutationCase(
         guard_id="hooks-integrations-claude-mcp-paths",
         rule_id="mutation_writes.claude_mcp_paths",
         path="src/apm_cli/integration/mcp_integrator.py",
