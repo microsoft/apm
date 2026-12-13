@@ -149,7 +149,7 @@ What gets removed, in order:
    shared entry. Cleanup attempts every owning runtime before exiting nonzero on
    failure. Fix the reported configs, then run `apm install` to reconcile stale
    entries.
-7. Lockfile entries. If no dependencies remain, `apm.lock.yaml` is deleted.
+7. Lockfile entries. If no dependencies remain, `apm.lock.yaml` is kept empty.
 8. After lockfile processing, remove the removed packages' native plugin roots
    (`.agents/plugins/<plugin>/`, or `~/.agents/plugins/<plugin>/` with
    `--global`) and the settings entries APM declared for them. A key you set to
