@@ -314,3 +314,99 @@ def test_an_edited_legacy_copy_the_owner_view_hides_is_preserved(
     again = world.install()
     assert again.returncode == 0, again.stdout + again.stderr
     assert {path: path.read_bytes() for path in files if path.exists()} == settled
+
+
+OTHER_URL = "http://127.0.0.1:8000/other"
+
+
+def _points_at(path: Path, url: str) -> bool:
+    return any(url in json.dumps(entry) for entry in _entries(_load(path)))
+
+
+@pytest.mark.parametrize("edit", ["header", "type", "unedited"])
+@pytest.mark.parametrize("user_scope", [False, True], ids=["project", "user"])
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_redeclare_keeps_an_edited_entry_and_updates_an_unedited_one(
+    tmp_path: Path, apm_binary_path: Path, target: str, user_scope: bool, edit: str
+) -> None:
+    """Re-declaring a server compares the entry with APM's last write first (#4792 v3)."""
+    world = _world(tmp_path, apm_binary_path, target, user_scope)
+    world.declare([_server()])
+    first = world.install()
+    assert first.returncode == 0, first.stdout + first.stderr
+    config = world.config()
+    if edit != "unedited":
+        _edit(config, edit)
+    before = config.read_bytes()
+
+    world.declare([_server(url=OTHER_URL)])
+    result = world.install()
+    output = " ".join((result.stdout + result.stderr).split())
+
+    if edit == "unedited":
+        assert result.returncode == 0, output
+        assert _points_at(config, OTHER_URL), output
+    else:
+        assert result.returncode == 1, output
+        assert "Preserved" in output and NAME in output, output
+        assert config.read_bytes() == before, output
+        assert output.isascii() and "mine" not in output, output
+
+
+@pytest.mark.parametrize("target", ["intellij", "cursor"])
+def test_the_printed_redeclare_remedy_converges(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """The refusal says to reconcile the entry and retry the same command; doing so
+    writes APM's new entry, and a repeat changes no bytes (I2, Step 9)."""
+    world = _world(tmp_path, apm_binary_path, target, False)
+    world.declare([_server()])
+    assert world.install().returncode == 0
+    config = world.config()
+    _edit(config, "header")
+    world.declare([_server(url=OTHER_URL)])
+    refused = world.install()
+    output = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode == 1, output
+    assert "retry the same install command" in output, output
+
+    document = _load(config)
+    servers = document.get("servers") if "servers" in document else document["mcpServers"]
+    servers.pop(NAME)
+    _dump(config, document)
+    fixed = world.install()
+
+    assert fixed.returncode == 0, fixed.stdout + fixed.stderr
+    assert _points_at(config, OTHER_URL), fixed.stdout
+    settled = config.read_bytes()
+    again = world.install()
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert config.read_bytes() == settled
+
+
+def test_an_ide_reformat_of_the_jetbrains_config_is_not_an_edit(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """JetBrains may rewrite mcp.json (indentation, key order) without changing a
+    value APM wrote; a re-declare then updates the entry instead of refusing."""
+    world = _world(tmp_path, apm_binary_path, "intellij", False)
+    world.declare([_server()])
+    assert world.install().returncode == 0
+    config = world.config()
+    document = json.loads(config.read_text(encoding="utf-8"))
+    reordered = {
+        key: dict(reversed(list(value.items()))) if isinstance(value, dict) else value
+        for key, value in reversed(list(document.items()))
+    }
+    reordered["servers"] = {
+        name: dict(reversed(list(entry.items()))) for name, entry in document["servers"].items()
+    }
+    config.write_text(json.dumps(reordered, indent=4) + "\n", encoding="utf-8")
+
+    world.declare([_server(url=OTHER_URL)])
+    result = world.install()
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, output
+    assert "Preserved" not in output, output
+    assert _points_at(config, OTHER_URL), output
