@@ -93,6 +93,11 @@ _ROWS = {
         f'headers: {{Authorization: "Bearer {_VALUE}\\r\\nX: y"}}}}',
         "Invalid header 'Authorization'",
     ),
+    "header-name-control-characters": (
+        '{name: s6, registry: false, transport: http, url: "https://h.example.com/x", '
+        f'headers: {{"X-Key\\r\\nInjected": "Bearer {_VALUE}"}}}}',
+        "Invalid header 'X-Key\\r\\nInjected'",
+    ),
     "dot-dot-command": (
         f'{{name: s5, registry: false, transport: stdio, command: "../bin/tool?key={_VALUE}"}}',
         "Invalid MCP command for 's5'",
