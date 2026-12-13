@@ -213,3 +213,55 @@ def test_a_change_stamped_a_coarse_tick_before_the_precise_start_is_refused(tmp_
         reads, str(source), info, stamped + 2 * read_set.TICK_LAG_NS, frozenset(), False
     )
     assert source.read_bytes() == b"aaaa"
+
+
+@_windows
+def test_a_same_size_twin_renamed_over_with_mtime_restored_misses_by_file_id(tmp_path) -> None:
+    """Car D: read-time stat keys carry the NTFS file ID (st_ino), so a twin with the same
+    size and mtime renamed over the source is a different file, and the record misses."""
+    source = tmp_path / "SKILL.md"
+    source.write_bytes(b"aaaa")
+    before = os.stat(source)
+    time.sleep(0.05)
+    reads = read_set.start()
+    try:
+        source.read_bytes()
+    finally:
+        read_set.stop(reads)
+    later = time.time_ns() + 10 * read_set.RACY_GRAIN_NS
+    shot = read_set.snapshot(reads, later)
+    assert shot["paths"][str(source)]["stat"][1] == before.st_ino != 0
+
+    twin = tmp_path / "twin.md"
+    twin.write_bytes(b"aaaa")
+    os.utime(twin, ns=(before.st_atime_ns, before.st_mtime_ns))
+    os.replace(twin, source)
+
+    assert os.stat(source).st_ino != before.st_ino
+    assert read_set.unchanged(shot, later) == str(source)
+
+
+_NOOP = "No changes -- install state already up to date in 0.4s.\n"
+
+
+@pytest.mark.parametrize(
+    "warning",
+    [
+        "[!] a plugin skill was skipped\n",  # legacy conhost: colorama strips the styling
+        "\x1b[33m[!] a plugin skill was skipped\x1b[0m\n",  # ANSI/VT console: SGR styled
+        "\x1b[1;31m[x] could not integrate a plugin\x1b[0m\n",
+        "\x1b]0;apm\x07[!] a plugin skill was skipped\n",  # any other escape: not understood
+    ],
+    ids=["legacy-conhost", "vt-styled", "vt-error", "osc-escape"],
+)
+def test_a_warned_run_never_records_on_any_windows_console(warning) -> None:
+    """Car D / #6053 A2: a run that printed a warning or error is never recorded as a
+    no-op, whether the console showed it styled (VT) or plain (legacy conhost)."""
+    from apm_cli.install import local_repass_record
+
+    refusal = local_repass_record._output_refusal(_NOOP + warning, "")
+    stderr_refusal = local_repass_record._output_refusal(_NOOP, warning)
+
+    assert refusal.startswith("a warning or error line")
+    assert stderr_refusal.startswith("a warning or error line")
+    assert local_repass_record._output_refusal(_NOOP, "") == ""
