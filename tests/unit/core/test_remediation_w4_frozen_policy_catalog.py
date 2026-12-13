@@ -81,6 +81,8 @@ COMPONENT_ONLY: dict[str, str] = {
     "check tests in tests/unit/policy/test_ci_checks.py",
     "native-mcp-entry-edited": "executed by test_ownership_siblings::"
     "test_audit_reports_a_hand_edited_recorded_mcp_entry",
+    "kept-mcp-claim-stale": "executed by test_native_mcp_collision_lifecycle::"
+    "test_a_stale_kept_claim_is_config_consistency_and_install_converges",
     "kept-mcp-entry-unproven": "executed by test_native_mcp_collision_lifecycle::"
     "test_the_kept_entry_remedy_converges_with_the_receipt_untouched",
     "kept-mcp-entries": "needs a deleted lockfile and an edited MCP entry; covered by "

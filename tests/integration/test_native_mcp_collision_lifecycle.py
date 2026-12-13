@@ -1444,7 +1444,7 @@ def test_frozen_install_and_audit_give_one_verdict_on_a_kept_mcp_entry(
     assert check["message"] == _kept_remedy(scenario), check
     (detail,) = check["details"]
     assert detail.startswith("Kept MCP server 'notes' in "), detail
-    assert detail.endswith(f" ({first})"), detail
+    assert detail.endswith(f" ({first}): APM no longer deploys it there."), detail
     assert "[x] Frozen install refused (kept-mcp-entries): nothing was written." in output
     assert output.count(f"[x] {_kept_remedy(scenario)}") == 1, output
     assert f"    {detail}" in output, output
@@ -1535,12 +1535,12 @@ def test_a_stale_kept_claim_is_config_consistency_and_install_converges(
     del data["mcpServers"]["notes"]
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
-    rc, report = _audit_json(scenario)
+    audit = scenario.audit("--no-fail-fast", "-f", "json")
 
-    failed = _failed(report)
-    assert rc == 1, report
+    failed = _failed(json.loads(audit.stdout))
+    assert audit.returncode == 1, audit.stdout
     assert set(failed) == {"config-consistency"}, failed
-    assert any("run 'apm install'" in line for line in failed["config-consistency"]["details"])
+    assert any("run 'apm install" in line for line in failed["config-consistency"]["details"])
     _success(scenario.install())
     _success(scenario.install("--frozen"))
     assert _audit_json(scenario)[0] == 0
@@ -1678,10 +1678,10 @@ def test_a_declared_collision_stays_under_native_mcp_ownership(
     dump_yaml(document, lock_path)
     scenario.write("claude", _PERSONAL)
 
-    rc, report = _audit_json(scenario)
+    audit = scenario.audit("--no-fail-fast", "-f", "json")
 
-    assert rc == 1, report
-    assert set(_failed(report)) == {"native-mcp-ownership"}, report
+    assert audit.returncode == 1, audit.stdout
+    assert set(_failed(json.loads(audit.stdout))) == {"native-mcp-ownership"}, audit.stdout
 
 
 def test_a_user_s_own_same_named_server_apm_never_claimed_is_left_alone(
@@ -1706,3 +1706,51 @@ def test_a_user_s_own_same_named_server_apm_never_claimed_is_left_alone(
         assert "Kept MCP server" not in result.stdout + result.stderr
     assert rc == 0, report
     assert scenario.path("claude").read_bytes() == personal
+
+
+def test_a_deleted_project_config_makes_the_claim_stale_not_kept(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """A project config is part of the checkout, so its absence means the kept entry is
+    gone: config-consistency with "run 'apm install'". A user-wide config absent here (a
+    fresh HOME) proves nothing, so the claim stays kept."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    _kept_state(scenario, "edited", "claude")
+    scenario.path("claude").unlink()
+
+    audit = scenario.audit("--no-fail-fast", "-f", "json")
+
+    failed = _failed(json.loads(audit.stdout))
+    assert audit.returncode == 1, audit.stdout
+    expected = "kept-mcp-entries" if scenario.user_scope else "config-consistency"
+    assert set(failed) == {expected}, failed
+
+
+def test_a_kept_claim_never_hides_a_real_config_change_of_the_same_server(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """The kept claude entry is reported as kept, and a changed declaration of the same
+    server for codex is still reported by config-consistency: each finding once, and the
+    printed remedies converge in one install."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    _kept_state(scenario, "edited", "claude")
+    scenario.declare([{**_http(_UPDATED), "targets": ["codex"]}])
+
+    audit = scenario.audit("--no-fail-fast", "-f", "json")
+
+    failed = _failed(json.loads(audit.stdout))
+    assert audit.returncode == 1, audit.stdout
+    assert set(failed) == {"kept-mcp-entries", "config-consistency"}, failed
+    assert failed["config-consistency"]["details"] == [
+        "notes: config differs from lockfile baseline"
+    ]
+    assert len(failed["kept-mcp-entries"]["details"]) == 1, failed
+    path = scenario.path("claude")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["mcpServers"]["notes"]
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    _success(scenario.install())
+    _success(scenario.install("--frozen"))
+    assert _audit_json(scenario)[0] == 0

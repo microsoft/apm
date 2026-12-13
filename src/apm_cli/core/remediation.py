@@ -1626,6 +1626,11 @@ NATIVE_MCP_ENTRY_EDITED = _entry(
     "write each removed MCP entry again as APM recorded it",
     before="undo your edit to each entry or remove the entry",
 )
+KEPT_MCP_CLAIM_STALE = _entry(
+    "kept-mcp-claim-stale",
+    "apm install",
+    "update apm.lock.yaml",
+)
 KEPT_MCP_ENTRY_UNPROVEN = _entry(
     "kept-mcp-entry-unproven",
     "apm install",

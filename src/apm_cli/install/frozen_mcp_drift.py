@@ -31,11 +31,14 @@ def frozen_mcp_drift_reasons(
     """
     claims = _claims(current, lockfile, package)
     kept = claims.kept_names if claims is not None else set()
+    masked = (
+        claims.deselection_only(lockfile.mcp_configs or {}, current.configs) if claims else set()
+    )
     reasons = [f"  - {problem.package_key}: {problem.message}" for problem in current.problems]
     consent = current.consent_problems(lockfile)
     for name, message in consent.items():
         reasons.append(f"  - MCP server {name!r} is {message}")
-    for name in sorted(set(diff.changed) - kept):
+    for name in sorted(set(diff.changed) - masked):
         reasons.append(f"  - MCP server {name!r} config differs from apm.lock.yaml")
     for name in sorted(diff.source_only):
         reasons.append(f"  - MCP server {name!r} is missing from apm.lock.yaml")

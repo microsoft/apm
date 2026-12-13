@@ -805,7 +805,8 @@ def _check_config_consistency(
     # Preserve the established diagnostics while sourcing every partition from
     # the canonical symmetric diff.
     kept = claims.kept_names if claims is not None else set()
-    for name in sorted(set(diff.changed) - kept):
+    masked = claims.deselection_only(stored_configs, view.configs) if claims is not None else set()
+    for name in sorted(set(diff.changed) - masked):
         details.append(f"{name}: config differs from lockfile baseline")
 
     provenance = lock.mcp_config_provenance or {}

@@ -48,7 +48,10 @@ class KeptMcpEntry:
     config: str
 
     def detail(self) -> str:
-        return f"Kept MCP server '{self.name}' in {self.config} ({self.runtime})"
+        return remediation.kept_note(
+            f"MCP server '{self.name}' in {self.config} ({self.runtime})",
+            "APM no longer deploys it there",
+        )
 
 
 @dataclass
@@ -58,6 +61,7 @@ class ClaimVerdict:
     kept: list[KeptMcpEntry] = field(default_factory=list)
     stale: list[tuple[str, str]] = field(default_factory=list)
     unreadable: list[tuple[str, str, str, str]] = field(default_factory=list)
+    user_scope: bool = False
 
     @property
     def kept_names(self) -> set[str]:
@@ -66,10 +70,25 @@ class ClaimVerdict:
     def kept_pair(self, name: str, runtime: str) -> bool:
         return any(entry.name == name and entry.runtime == runtime for entry in self.kept)
 
+    def deselection_only(self, stored: Mapping[str, Any], current: Mapping[str, Any]) -> set[str]:
+        """Kept servers whose locked baseline differs from the declaration only in ``targets:``.
+
+        That difference is the deselection itself, already reported as kept; any
+        other change is a real config change and keeps its own finding.
+        """
+        return {
+            name
+            for name in self.kept_names
+            if _without_targets(stored.get(name)) == _without_targets(current.get(name))
+        }
+
     def notes(self) -> list[str]:
         """The stale and unreadable lines ``config-consistency`` and frozen install print."""
+        fix = remediation.KEPT_MCP_CLAIM_STALE
+        if self.user_scope:
+            fix = fix.with_command("apm install -g")
         lines = [
-            f"{name} ({runtime}): no longer in its config; run 'apm install' to update the lockfile"
+            f"{name} ({runtime}): no longer in its config; {fix.clause()}"
             for runtime, name in self.stale
         ]
         lines.extend(
@@ -92,8 +111,14 @@ def declares_runtime(declaration: Any, runtime: str) -> bool:
     """Whether a declaration deploys to *runtime* (no ``targets:`` means every runtime)."""
     if not isinstance(declaration, Mapping):
         return False
-    targets = declaration.get("targets")
+    targets = declaration.get("targets")  # architecture-authority-exempt: dependency-target-subset
     return not isinstance(targets, list) or runtime in targets
+
+
+def _without_targets(declaration: Any) -> Any:
+    if not isinstance(declaration, Mapping):
+        return declaration
+    return {key: value for key, value in declaration.items() if key != "targets"}
 
 
 def claim_verdict(
@@ -102,7 +127,7 @@ def claim_verdict(
     """Partition the lockfile's claims the manifest (*declared*) no longer selects. Read-only."""
     from apm_cli.install.mcp.ownership import shared_destination_peers
 
-    verdict = ClaimVerdict()
+    verdict = ClaimVerdict(user_scope=user_scope)
     for runtime, names in sorted((lock.mcp_target_servers or {}).items()):
         peers = shared_destination_peers(runtime, user_scope=user_scope)
         pending = sorted(
@@ -147,10 +172,17 @@ def _judge(
         config = Path(client.get_config_path()).absolute()
     except Exception:
         _log.debug("No MCP client for %s", runtime, exc_info=True)
+        reason = f"no MCP client for {runtime} in this APM"
+        verdict.unreadable.extend((runtime, name, runtime, reason) for name in names)
         return
     shown = _display(config, project_root)
     if not config.exists():
-        verdict.kept.extend(KeptMcpEntry(name, runtime, shown) for name in names)
+        if not user_scope and config.is_relative_to(project_root.absolute()):
+            # A project file is part of the checkout: absent means the entry is gone.
+            verdict.stale.extend((runtime, name) for name in names)
+        else:
+            # A user-wide file absent from this environment (a CI runner) proves nothing.
+            verdict.kept.extend(KeptMcpEntry(name, runtime, shown) for name in names)
         return
     try:
         entries = MCPConflictDetector(client).server_table()

@@ -85,8 +85,14 @@ def kept_mcp_entries(
     if not details and not claimed_kept:
         return ()
     if claimed_kept:
-        # The lockfile's kept claims: the remedy frozen install prints, byte for byte.
+        # The lockfile's kept claims: the remedy frozen install prints, byte for byte;
+        # findings from this machine's records get their own sentence.
         message = kept_remedy(len(claimed_kept), user_scope=user_scope)
+        if details:
+            message += (
+                f"; {len(details)} more MCP finding(s) from this machine's records -- "
+                f"{remediation.KEPT_MCP_ENTRIES.clause()}"
+            )
         fix = remediation.KEPT_MCP_ENTRY_UNPROVEN
     else:
         message = (
