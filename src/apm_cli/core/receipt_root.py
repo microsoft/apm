@@ -146,14 +146,17 @@ def anchored_proof_file_ok(root: Path, lexical_root: Path, path: Path) -> bool:
     The link check runs on *root* (resolved) joined with the lexical
     remainder: a link below the root is refused whichever spelling recorded it.
     """
-    from apm_cli.utils.path_security import has_symlink_component
+    from apm_cli.utils.path_security import following_user_links, has_symlink_component
 
     rest = root_remainder(path, Path(os.path.abspath(lexical_root)), root)
     if rest is None:
         return False
     anchored = root / rest
-    if has_symlink_component(root, anchored):
-        return False
+    # A proof follows no link, not even one a -g command writes through: a
+    # configured root spelled through the resolved path must not launder one.
+    with following_user_links(()):
+        if has_symlink_component(root, anchored):
+            return False
     metadata = os.lstat(anchored)
     return stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1
 
