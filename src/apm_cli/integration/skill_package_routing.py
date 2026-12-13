@@ -71,23 +71,26 @@ def shadowed_declared_skills(package_info) -> list[str]:
         return []
     root = Path(install_path)
     bundle, declared = root / "skills", root / ".apm" / "skills"
-    if (
-        walks_package(root)
-        or declared.is_symlink()
-        or not declared.is_dir()
-        or SkillIntegrator._skill_source_dir(root) != bundle
-    ):
+    try:
+        if (
+            walks_package(root)
+            or declared.is_symlink()
+            or not declared.is_dir()
+            or SkillIntegrator._skill_source_dir(root) != bundle
+        ):
+            return []
+        deployed = SkillIntegrator._skill_names_in_directory(bundle)
+        return sorted(
+            child.name
+            for child in declared.iterdir()
+            if child.name not in deployed
+            and child.is_dir()
+            and not child.is_symlink()
+            and (child / "SKILL.md").is_file()
+            and not (child / "SKILL.md").is_symlink()
+        )
+    except OSError:  # A diagnostic never fails the install (I7).
         return []
-    deployed = SkillIntegrator._skill_names_in_directory(bundle)
-    return sorted(
-        child.name
-        for child in declared.iterdir()
-        if child.name not in deployed
-        and child.is_dir()
-        and not child.is_symlink()
-        and (child / "SKILL.md").is_file()
-        and not (child / "SKILL.md").is_symlink()
-    )
 
 
 def report_shadowed_declared_skills(package_info, diagnostics, *, package: str) -> None:
