@@ -369,7 +369,7 @@ class MarketplaceSource:
         if k in ("github", "gitlab") and self.owner and self.repo:
             return f"{self.owner}/{self.repo}"
         if k == "url":
-            return redact_url_userinfo(self.url, drop_query=True)
+            return self.url
         if k == "local":
             lp = self.local_path
             home = os.path.expanduser("~")
