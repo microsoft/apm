@@ -678,3 +678,110 @@ def test_an_optional_path_that_never_existed_records_and_hits(tmp_path) -> None:
     assert shot["paths"][str(optional)] == {"kind": "absent"}
     assert read_set.unchanged(shot, issued) == ""
     assert not optional.exists()
+
+
+# -- C1: a followed link's target that changes during the run (#5838 record v3)
+
+
+_FOLLOWING = {
+    "os.stat": lambda p: os.stat(p),
+    "os.path.exists": lambda p: os.path.exists(p),
+    "os.path.isfile": lambda p: os.path.isfile(p),
+    "Path.exists": lambda p: Path(p).exists(),
+    "os.access": lambda p: os.access(p, os.F_OK),
+}
+
+
+@pytest.mark.parametrize("probe", sorted(_FOLLOWING))
+def test_a_followed_link_whose_target_is_deleted_before_the_settle_makes_no_snapshot(
+    tmp_path, probe
+) -> None:
+    target = tmp_path / "real.md"
+    target.write_text("x", encoding="utf-8")
+    link = tmp_path / "alias.md"
+    link.symlink_to(target)
+    _settled(target)
+    reads = _captured(lambda: _FOLLOWING[probe](link))
+    target.unlink()
+
+    with pytest.raises(ValueError, match=r"changed during the run \(deleted\)"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+    assert link.is_symlink() and not target.exists()
+
+
+def test_a_followed_link_whose_target_changes_kind_makes_no_snapshot(tmp_path) -> None:
+    """C1 (AUD): the target must still be there with the type the probe saw."""
+    target = tmp_path / "real"
+    target.write_text("x", encoding="utf-8")
+    link = tmp_path / "alias"
+    link.symlink_to(target)
+    _settled(target)
+    reads = _captured(lambda: os.stat(link))
+    target.unlink()
+    target.mkdir()
+    old = time.time() - 3600
+    os.utime(target, (old, old))  # only the kind tells the change
+
+    with pytest.raises(ValueError, match=r"changed during the run \(kind\)"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+    assert target.is_dir()
+
+
+@pytest.mark.parametrize("probe", ["lstat", "readlink"])
+def test_a_link_only_probe_of_a_link_whose_target_is_gone_still_records(tmp_path, probe) -> None:
+    """C1 control: lstat and readlink never follow, so an absent target is a keyed absence."""
+    target = tmp_path / "real.md"
+    target.write_text("x", encoding="utf-8")
+    link = tmp_path / "alias.md"
+    link.symlink_to(target)
+    _settled(target)
+    reads = _captured(lambda: getattr(os, probe)(link))
+    target.unlink()
+    issued = time.time_ns()
+
+    shot = read_set.snapshot(reads, issued, (), _fine_device(tmp_path), reads.started_ns)
+
+    assert shot["paths"][str(target)] == {"kind": "absent"}
+    assert link.is_symlink()
+
+
+def _cellar(root: Path) -> Path:
+    """A Homebrew-style tree: bin/tool -> ../Cellar/tool/1/bin/tool."""
+    real = root / "Cellar" / "tool" / "1" / "bin" / "tool"
+    real.parent.mkdir(parents=True)
+    real.write_text("#!/bin/sh\n", encoding="utf-8")
+    (root / "bin").mkdir()
+    (root / "bin" / "tool").symlink_to(Path("..") / "Cellar" / "tool" / "1" / "bin" / "tool")
+    return real
+
+
+def test_a_homebrew_style_dotdot_link_in_a_physical_directory_records_and_hits(tmp_path) -> None:
+    """C1 narrowing control: '..' out of a parent whose spelling is its real location
+    resolves lexically exactly as the kernel does, so it keeps the replay."""
+    root = Path(os.path.realpath(tmp_path)) / "brew"
+    root.mkdir()
+    real = _cellar(root)
+    _settled(real)
+    reads = _captured(lambda: os.path.exists(root / "bin" / "tool"))
+    issued = time.time_ns() + 10 * read_set.RACY_GRAIN_NS
+
+    shot = read_set.snapshot(reads, issued, (), _fine_device(root), reads.started_ns)
+
+    assert shot["paths"][str(real)]["kind"] == "file"
+    assert read_set.unchanged(shot, issued) == ""
+    assert real.is_file()
+
+
+def test_a_dotdot_link_reached_through_a_linked_parent_makes_no_snapshot(tmp_path) -> None:
+    """C1: through a linked parent, '..' climbs from the parent's real location."""
+    root = Path(os.path.realpath(tmp_path)) / "brew"
+    root.mkdir()
+    real = _cellar(root)
+    alias = Path(os.path.realpath(tmp_path)) / "alias-root"
+    alias.symlink_to(root)
+    _settled(real)
+    reads = _captured(lambda: os.path.exists(alias / "bin" / "tool"))
+
+    with pytest.raises(ValueError, match=r"climbs with '\.\.'"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(root), reads.started_ns)
+    assert real.is_file()

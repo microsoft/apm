@@ -125,6 +125,11 @@ class ReadSet:
         # is gone at the snapshot was deleted during the run, whatever was noted before.
         self.seen_present: set[str] = set()
         self.seen_objects: list[Any] = []
+        # Of those, the ones a probe FOLLOWED through links (stat, access): their final
+        # target existed then, so it must still exist at the snapshot (C1).
+        # path -> the file type (S_IFMT) the probe saw at the end of the chain, or None
+        # when it only learnt presence (access).
+        self.followed: dict[str, int | None] = {}
 
     def _path(self, path: Any) -> str | None:
         if isinstance(path, int):
@@ -196,11 +201,15 @@ class ReadSet:
         else:
             self.wrote(event, (absolute,))
 
-    def saw(self, path: Any) -> None:
+    def saw(self, path: Any, followed: bool = False, kind: int | None = None) -> None:
         if type(path) is str:
             self.seen_present.add(path)
+            if followed:
+                self.followed[path] = kind
         elif path is not None and type(path) is not int:
             self.seen_objects.append(path)  # named once, in snapshot()
+            if followed:
+                self.followed[_raw(path)] = kind
 
     def doubt(self, reason: str) -> None:
         if len(self.doubts) < 8:
@@ -342,7 +351,8 @@ def _wrap(name: str) -> Any:
             if _ACTIVE and _lstat(_raw(path)) is None:
                 _note_absent(path)  # os.access answers absence without raising (#6053 H3)
         elif _SEEN is not None and not kwargs.get("dir_fd"):
-            _SEEN(path)  # Tb-1: success only (access: True)
+            # Tb-1: success only (access: True, following links unless told not to).
+            _SEEN(path, name == "access" and kwargs.get("follow_symlinks", True))
         return result
 
     _REAL[name] = real
@@ -390,7 +400,8 @@ def _wrap_stat(name: str, real: Any) -> Any:
             _note_absent(path)
             raise
         if _SEEN is not None and dir_fd is None:
-            _SEEN(path)  # Tb-1: success only
+            # Tb-1: success only; a followed stat also keeps the type it saw (C1).
+            _SEEN(path, name == "stat" and follow_symlinks, stat.S_IFMT(result.st_mode))
         return result
 
     return wrapper
@@ -574,6 +585,7 @@ def snapshot(
         _require_still_absent(reads)
     _require_still_present(reads, opened | listed)
     seen = _seen_present(reads)
+    followed = _followed(reads, seen)
     network = _network_check(fs_type)
     code = _code_roots()
     paths: dict[str, Any] = {}
@@ -598,7 +610,7 @@ def snapshot(
         if info is not None and stat.S_ISLNK(info.st_mode):
             if path in opened or path in listed or in_strict:
                 raise ValueError(f"{path} is a link")
-            _key_chain(path, paths, roots)
+            _key_chain(path, paths, roots, followed=path in followed, kind=followed.get(path))
             continue
         # Code under the interpreter's prefix may be hard-linked (uv's cache); it
         # is bound by the build identity and keyed by its stat tuple.
@@ -732,12 +744,40 @@ def _network_check(fs_type: Any) -> Any:
     return check
 
 
-def _key_chain(path: str, paths: dict[str, Any], roots: tuple[str, ...]) -> None:
+def _followed(reads: ReadSet, seen: set[str]) -> dict[str, int | None]:
+    """Followed probes by resolved path (C1), limited to the seen, non-exempt ones."""
+    join, norm, cwd = os.path.join, os.path.normpath, reads.cwd
+    out: dict[str, int | None] = {}
+    for raw, kind in reads.followed.items():
+        path = norm(join(cwd, raw))
+        if path in seen:
+            out[path] = kind if path not in out else (out[path] or kind)
+    return out
+
+
+def _key_chain(
+    path: str,
+    paths: dict[str, Any],
+    roots: tuple[str, ...],
+    *,
+    followed: bool = False,
+    kind: int | None = None,
+) -> None:
     """Key every hop of a probed-only link chain (AUD: lstat type and readlink text);
-    a hop inside the strict zone, or a chain longer than 40, makes no snapshot."""
+    a hop inside the strict zone, or a chain longer than 40, makes no snapshot.
+
+    C1: when a probe *followed* the chain and found its target, a target gone (or of
+    another type) at the snapshot changed during the run. Per hop, a ``..`` in a link
+    target out of a parent whose real location differs from its spelling resolves
+    through that location, not the spelling, so it is refused."""
     hop = path
     for _ in range(40):
         info = _lstat(hop)
+        if followed and hop != path and (info is None or not stat.S_ISLNK(info.st_mode)):
+            if info is None:
+                raise ValueError(f"{hop} changed during the run (deleted)")
+            if kind is not None and stat.S_IFMT(info.st_mode) != kind:
+                raise ValueError(f"{hop} changed during the run (kind)")
         if info is None or not stat.S_ISLNK(info.st_mode):
             if hop not in paths:
                 kind = _kind(info, hop)
@@ -751,6 +791,11 @@ def _key_chain(path: str, paths: dict[str, Any], roots: tuple[str, ...]) -> None
         if hop != path and _strict(hop, roots):
             raise ValueError(f"{hop} is a link")
         target = os.readlink(hop)
+        parent = os.path.dirname(hop)
+        if os.pardir in target.replace("\\", "/").split("/") and (
+            os.path.realpath(parent) != parent
+        ):
+            raise ValueError(f"{hop}: a link target climbs with '..' out of a linked directory")
         paths[hop] = {"kind": "link", "link_to": target}
         hop = os.path.normpath(os.path.join(os.path.dirname(hop), target))
     raise ValueError(f"{path}: link chain too long")
