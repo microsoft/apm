@@ -209,3 +209,26 @@ def _hook_registered(world: World, target: str) -> bool:
         "echo p-parkhook 1.0.1" in path.read_text(encoding="utf-8", errors="replace")
         for path in (world.project / roots[target]).rglob("*.json")
     )
+
+
+def test_unmanaged_files_deny_still_judges_other_files_when_a_bundle_hook_parks(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    """The park's own hook configs count as APM writes; nothing else is exempted."""
+    world = lifecycle_world
+    use_policy(world, "unmanaged-deny")
+    _ok(world, "install", world.packages["p-child"].spec)
+    v1 = _bundle(world, "p-parkhook")
+    _approve_parked(world, v1, "claude")
+    _ok(world, "install", "--target", "claude", v1)
+    (world.project / ".claude" / "notes.md").write_text("mine\n", encoding="utf-8")
+    before = _tree(world.project)
+    v2 = _bundle(world, "p-parkhook", version="1.0.1")
+
+    refused = _apm(world, "install", "--target", "claude", v2)
+
+    text = _text(refused)
+    assert refused.returncode == 1, _evidence(refused)
+    assert ".claude/notes.md" in text, text
+    assert ".claude/settings.json" not in text, text
+    assert _tree(world.project) == before
