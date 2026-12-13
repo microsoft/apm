@@ -58,7 +58,11 @@ def frozen_mcp_drift_reasons(
 
 def _claims(current: Any, lockfile: Any, package: Any) -> Any:
     """The claim verdict at audit's root and scope; raises the kept refusal before any write."""
-    from apm_cli.install.mcp.kept_verdict import claim_verdict, frozen_kept_refusal
+    from apm_cli.install.mcp.kept_verdict import (
+        claim_verdict,
+        frozen_kept_refusal,
+        undecided_servers,
+    )
     from apm_cli.policy.ci_checks import resolve_audit_scope
 
     root = getattr(package, "package_path", None)
@@ -66,7 +70,11 @@ def _claims(current: Any, lockfile: Any, package: Any) -> Any:
         return None
     deploy_root, user_scope, _targets = resolve_audit_scope(Path(root), lockfile)
     claims = claim_verdict(
-        lockfile, current.configs, project_root=deploy_root, user_scope=user_scope
+        lockfile,
+        current.configs,
+        project_root=deploy_root,
+        user_scope=user_scope,
+        undecided=undecided_servers(current, lockfile),
     )
     if (refusal := frozen_kept_refusal(claims, user_scope=user_scope)) is not None:
         raise refusal

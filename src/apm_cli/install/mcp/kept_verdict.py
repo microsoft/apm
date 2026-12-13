@@ -121,10 +121,37 @@ def _without_targets(declaration: Any) -> Any:
     return {key: value for key, value in declaration.items() if key != "targets"}
 
 
+def undecided_servers(view: Any, lock: Any) -> set[str]:
+    """Servers whose declarations this run cannot read: their recorded declarer's source is
+    pending (not downloaded yet) or its manifest has a problem. Never judged as dropped."""
+    blocked_keys = set(getattr(view, "pending_packages", ()) or ()) | {
+        problem.package_key for problem in getattr(view, "problems", ()) or ()
+    }
+    blocked = {
+        dependency.name
+        for key, dependency in (lock.dependencies or {}).items()
+        if key in blocked_keys and dependency.name
+    }
+    undecided = set(view.pending_servers(lock))
+    for server, provenance in (lock.mcp_config_provenance or {}).items():
+        owners = {provenance} if isinstance(provenance, str) else set(provenance or ())
+        if owners & blocked:
+            undecided.add(server)
+    return undecided
+
+
 def claim_verdict(
-    lock: Any, declared: Mapping[str, Any], *, project_root: Path, user_scope: bool
+    lock: Any,
+    declared: Mapping[str, Any],
+    *,
+    project_root: Path,
+    user_scope: bool,
+    undecided: set[str] | frozenset[str] = frozenset(),
 ) -> ClaimVerdict:
-    """Partition the lockfile's claims the manifest (*declared*) no longer selects. Read-only."""
+    """Partition the lockfile's claims the manifest (*declared*) no longer selects. Read-only.
+
+    *undecided* servers (see :func:`undecided_servers`) are never judged.
+    """
     from apm_cli.install.mcp.ownership import shared_destination_peers
 
     verdict = ClaimVerdict(user_scope=user_scope)
@@ -132,7 +159,7 @@ def claim_verdict(
         peers = shared_destination_peers(runtime, user_scope=user_scope)
         pending = sorted(
             name
-            for name in set(names)
+            for name in set(names) - set(undecided)
             if not declares_runtime(declared.get(name), runtime)
             and not any(declares_runtime(declared.get(name), peer) for peer in peers)
         )
