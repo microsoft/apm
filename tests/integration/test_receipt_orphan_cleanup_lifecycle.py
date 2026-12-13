@@ -419,7 +419,10 @@ def test_a_shared_hook_settings_file_is_kept_whole(tmp_path: Path, apm_binary_pa
     assert (world.root / _ALPHA).is_file()
 
 
-def test_a_legacy_harness_path_is_covered(tmp_path: Path, apm_binary_path: Path) -> None:
+@pytest.mark.parametrize("layout", ["kept-legacy", "back-to-default"])
+def test_a_legacy_harness_path_is_covered(
+    tmp_path: Path, apm_binary_path: Path, layout: str
+) -> None:
     """Done-when 11: a receipted file at a legacy per-client skill path is cleaned up."""
     world = _World(tmp_path, apm_binary_path, "alpha", "beta")
     _write(world.root / "apm.yml", _manifest_for("copilot", "alpha", "beta"))
@@ -429,11 +432,14 @@ def test_a_legacy_harness_path_is_covered(tmp_path: Path, apm_binary_path: Path)
     assert legacy_beta.is_file()
     world.pull()
     _write(world.root / "apm.yml", _manifest_for("copilot", "alpha"))
+    if layout == "back-to-default":
+        del world.env["APM_LEGACY_SKILL_PATHS"]
 
     result = world.run("install")
 
     assert not legacy_beta.exists(), _evidence(result)
-    assert (world.root / ".github/skills/alpha/SKILL.md").is_file()
+    alpha_root = ".github/skills" if layout == "kept-legacy" else ".agents/skills"
+    assert (world.root / alpha_root / "alpha/SKILL.md").is_file(), _evidence(result)
 
 
 @pytest.mark.skipif(openssl_executable() is None, reason="openssl CLI not available")
