@@ -283,3 +283,41 @@ def test_source_echo_masks_every_key_spelling_and_survives_backslash_keys() -> N
     assert "abc12" not in redact_source_echo(f"bad '{source}' near repo?x=abc12", source)
     source = "github.com/acme/repo?x%5Cq=abcdef"
     assert "abcdef" not in redact_source_echo(f"bad '{source}' x\\q=abcdef", source)
+
+
+@pytest.mark.parametrize(
+    ("ref", "shown"),
+    [
+        (f"/p.yml?token={_SECRET}", "/p.yml"),
+        (f"p.yml?sig={_SECRET}", "p.yml"),
+        (f"//evil.invalid/p?token={_SECRET}", "//evil.invalid/p"),
+        (f"//u:{_SECRET}@evil.invalid/p", "//evil.invalid/p"),
+        (f"https://u:{_SECRET}@h.invalid/p.yml?token={_SECRET}", "https://h.invalid/p.yml"),
+        ("org/repo", "org/repo"),
+    ],
+)
+def test_a_policy_ref_is_shown_without_user_information_or_query(ref: str, shown: str) -> None:
+    """#5990 R5: relative and scheme-relative refs (a redirect Location) too."""
+    from apm_cli.policy.discovery_support import _redact_policy_ref
+
+    assert _redact_policy_ref(ref) == shown
+
+
+def test_the_credential_collector_reads_apm_credential_vars_only() -> None:
+    from apm_cli.utils.credential_rendering import credential_env_values
+
+    names = (
+        "GITHUB_APM_PAT",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "ADO_APM_PAT",
+        "PROXY_REGISTRY_TOKEN",
+        "APM_MARKETPLACE_TOKEN_CORP",
+        "APM_MARKETPLACE_PASS_CORP",
+        "GITHUB_APM_PAT_ACME",
+        "APM_REGISTRY_TOKEN_CORP",
+    )
+    environ = {name: f"{name}-{_SECRET}" for name in names}
+    environ.update(HOME="/home/someone-long", PATH="/usr/bin:/bin", SHORT_TOKEN="abc1234")
+
+    assert sorted(credential_env_values(environ)) == sorted(environ[name] for name in names)

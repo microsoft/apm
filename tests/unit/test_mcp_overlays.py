@@ -156,9 +156,10 @@ class TestMCPDependencyModel:
             )
         except ValueError as e:
             msg = str(e)
-            assert "command: npx" in msg
-            assert '"-y"' in msg
-            assert '"some-pkg"' in msg
+            assert "Fix:" in msg
+            assert "'command' with 2 additional word(s)" in msg
+            assert "-y" not in msg
+            assert "some-pkg" not in msg
         else:
             pytest.fail("expected ValueError")
 
@@ -223,8 +224,9 @@ class TestMCPDependencyModel:
                 }
             )
         msg = str(exc.value)
-        assert "command: npx" in msg, msg
-        assert 'args: ["-y", "pkg"]' in msg, msg
+        # Tabs count as whitespace; the words are counted, never echoed (#5990).
+        assert "'command' with 2 additional word(s)" in msg, msg
+        assert "pkg" not in msg, msg
 
     def test_validate_stdio_error_does_not_leak_full_command(self):
         """Credential-leak guard: the conversational ``Got:`` line must not echo
@@ -249,12 +251,9 @@ class TestMCPDependencyModel:
                 }
             )
         msg = str(exc.value)
-        assert "command='npx' (2 additional args)" in msg, msg
-        # The ``Got:`` framing must not contain the raw token.
-        got_segment = msg.split("Fix:")[0]
-        assert "ghp_SUPERSECRETTOKENVALUE" not in got_segment, (
-            f"`Got:` framing leaked credential token: {got_segment}"
-        )
+        assert "'command' with 2 additional word(s)" in msg, msg
+        # No part of the error echoes the command's words (#5990).
+        assert "ghp_SUPERSECRETTOKENVALUE" not in msg, msg
 
     def test_validate_stdio_explicit_empty_args_with_spaced_path_ok(self):
         """``args: []`` is a deliberate 'no extra args' signal and must be accepted.
@@ -311,7 +310,7 @@ class TestMCPDependencyModel:
         msg = str(exc.value)
         # Each labeled line on its own row, in this order.
         lines = msg.split("\n")
-        assert len(lines) >= 6, f"expected multi-line format, got: {msg}"
+        assert len(lines) >= 5, f"expected multi-line format, got: {msg}"
         assert lines[0].startswith("'command' contains whitespace"), lines[0]
         assert any(line.lstrip().startswith("Rule:") for line in lines), msg
         assert any(line.lstrip().startswith("Got:") for line in lines), msg
