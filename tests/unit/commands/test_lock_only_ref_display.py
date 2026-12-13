@@ -9,9 +9,7 @@ and commit refs print as written, and a package version still wins.
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from click.testing import CliRunner
@@ -64,10 +62,9 @@ def test_view_and_why_mask_a_lock_only_access_shaped_ref(project: Path):
     package.mkdir(parents=True)
     (package / "apm.yml").write_text("name: kit\nversion: 1.0.0\n", encoding="utf-8")
 
-    with patch.dict(sys.modules, {"rich.console": None, "rich.panel": None}):
-        view = CliRunner().invoke(cli, ["view", "acme/kit"])
+    view = CliRunner().invoke(cli, ["view", "acme/kit"])
     assert view.exit_code == 0, view.output
-    assert "Ref: token=********" in view.output
+    assert "Ref: token=********" in " ".join(view.output.split())
     assert _SECRET not in view.output
 
     why = _why("acme/kit")
