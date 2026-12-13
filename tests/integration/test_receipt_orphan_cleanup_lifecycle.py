@@ -349,7 +349,8 @@ def test_failed_or_narrowed_install_keeps_files_and_receipts(
     elif operation == "dry-run":
         world.run("install", "--dry-run")
     elif operation == "frozen":
-        world.run("install", "--frozen")
+        # Deletes nothing; fails like audit --ci (see the frozen-and-audit cell).
+        assert world.run("install", "--frozen", ok=False).returncode == 1
     elif operation == "lost-lock":
         # No baseline: the install adopts what is deployed and deletes nothing.
         (world.root / "apm.lock.yaml").unlink()
@@ -418,6 +419,28 @@ def test_removing_the_last_dependency_still_cleans_up(
     assert world.tree() == tree
     assert "Cleaned" not in again.stdout, _evidence(again)
     assert world.run("audit", "--ci").returncode == 0
+
+
+def test_an_edited_leftover_after_the_last_dependency_leaves_a_fast_no_op(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Once its edited leftover is kept, the next install is the no-op and names nothing."""
+    world = _installed(tmp_path, apm_binary_path)
+    _write(world.root / "apm.yml", _manifest_for("claude"))
+    lock = yaml.safe_load((world.root / "apm.lock.yaml").read_text(encoding="utf-8"))
+    lock["dependencies"] = []
+    lock["deployments"] = []
+    _write(world.root / "apm.lock.yaml", yaml.safe_dump(lock, sort_keys=False))
+    _write(world.root / _BETA, "My edit.\n")
+    first = world.run("install")
+    assert f"Kept {_BETA}" in first.stdout + first.stderr, _evidence(first)
+    tree = world.tree()
+
+    again = world.run("install")
+
+    assert world.tree() == tree
+    output = again.stdout + again.stderr
+    assert "No changes" in output and _BETA not in output, _evidence(again)
 
 
 def test_a_skipped_update_of_the_survivor_still_cleans_up(

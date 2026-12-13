@@ -182,7 +182,12 @@ def _select(
         return ()
     root = session.root
     lockfiles = [lockfile for lockfile in lockfiles if lockfile is not None]
-    locked = frozenset(key for lockfile in lockfiles for key in lockfile.dependencies)
+    from apm_cli.deps.lockfile import _SELF_KEY
+
+    # The lock's self entry is the project, never a locked package.
+    locked = frozenset(
+        key for lockfile in lockfiles for key in lockfile.dependencies if key != _SELF_KEY
+    )
     # The project's own and local-bundle files follow their own lifecycle.
     project_owned = frozenset().union(*map(DeploymentLedgerCodec.valid_owner_keys, lockfiles))
     project_owned -= locked
