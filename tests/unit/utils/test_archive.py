@@ -9,6 +9,7 @@ import tarfile
 import threading
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -561,3 +562,42 @@ def test_device_and_stream_names_are_refused_on_windows(tmp_path: Path, name: st
     assert isinstance(outcome["error"], ArchiveError), outcome["error"]
     assert not (dest / "a.md").exists()
     assert not os.path.exists(f"{dest / 'a.md'}:x")
+
+
+def test_staged_directory_replaces_the_target_only_on_success(tmp_path: Path) -> None:
+    from apm_cli.utils.archive import staged_directory
+
+    target = tmp_path / "pkg"
+    target.mkdir()
+    (target / "old.md").write_bytes(b"old\n")
+
+    with pytest.raises(ArchiveError), staged_directory(target) as payload:
+        (payload / "new.md").write_bytes(b"new\n")
+        raise ArchiveError("refused")
+    assert [p.name for p in target.iterdir()] == ["old.md"]
+
+    with staged_directory(target) as payload:
+        (payload / "new.md").write_bytes(b"new\n")
+    assert [p.name for p in target.iterdir()] == ["new.md"]
+    assert [p.name for p in tmp_path.iterdir()] == ["pkg"]
+
+
+def test_staged_directory_restores_the_target_when_promotion_fails(tmp_path: Path) -> None:
+    from apm_cli.utils.archive import staged_directory
+
+    target = tmp_path / "pkg"
+    target.mkdir()
+    (target / "old.md").write_bytes(b"old\n")
+    real_replace = os.replace
+
+    def refuse_payload(src: object, dst: object) -> None:
+        if Path(str(src)).name == "payload":
+            raise PermissionError("directory in use")
+        real_replace(src, dst)
+
+    with patch("os.replace", side_effect=refuse_payload), pytest.raises(PermissionError):
+        with staged_directory(target) as payload:
+            (payload / "new.md").write_bytes(b"new\n")
+
+    assert (target / "old.md").read_bytes() == b"old\n"
+    assert [p.name for p in tmp_path.iterdir()] == ["pkg"]
