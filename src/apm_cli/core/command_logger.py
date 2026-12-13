@@ -962,6 +962,14 @@ class InstallLogger(CommandLogger):
             )
             return
 
+        if outcome == "remote_unreadable":
+            _rich_warning(
+                f"Could not read the project's git remote for org policy discovery "
+                f"({err_text}); proceeding without policy enforcement",
+                symbol="warning",
+            )
+            return
+
         if outcome == "empty":
             src = source or "this project"
             _rich_warning(

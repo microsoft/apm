@@ -274,6 +274,13 @@
       "guards": ["install-deployment-request-defaults"]
     },
     {
+      "id": "project-manifest-discovery",
+      "decision": "Project-root discovery for apm update and apm lock never adopts the user's home directory, or anything above it, from a folder below it (#5448); a manifest the stop passed over is refused once, for every caller",
+      "owner": "commands/_helpers.py (discover_project_manifest, refuse_home_manifest); consumers: commands/update.py, commands/lock.py",
+      "selectors": ["src/apm_cli/commands/lock.py", "src/apm_cli/commands/update.py"],
+      "guards": ["install-deployment-project-manifest-discovery"]
+    },
+    {
       "id": "install-command-scope-selection",
       "decision": "Install command scope selection",
       "owner": "commands/install.py (install computes scope once)",
@@ -286,6 +293,13 @@
       "owner": "registry/client.py (resolve_mcp_registry_url)",
       "selectors": ["src/apm_cli/registry/client.py"],
       "guards": ["install-deployment-mcp-registry-resolution"]
+    },
+    {
+      "id": "mcp-registry-source-map",
+      "decision": "Which registry map registry_source policy judges an MCP-only install against: the package pipeline's merged map (apm.yml registries plus apm config), resolved in the policy owner when a caller passes none and the policy requires a registry (#5779)",
+      "owner": "deps/registry/config_loader.py (manifest_effective_registries over models/apm_package.py manifest_registries and resolve_effective_registries); consumer: policy/install_preflight.py run_policy_preflight",
+      "selectors": ["src/apm_cli/deps/registry/config_loader.py"],
+      "guards": ["registry-delegation-mcp-effective-registries"]
     },
     {
       "id": "registry-url-scheme",

@@ -477,9 +477,9 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
     if scope is None:
         scope = InstallScope.PROJECT
 
-    from .phases.targets import reject_undeployable_manifest_targets
+    from .errors import reject_manifest_before_write
 
-    reject_undeployable_manifest_targets(apm_package, logger)  # before any write
+    reject_manifest_before_write(apm_package, logger)
 
     apm_deps = apm_package.get_apm_dependencies()
     dev_apm_deps = apm_package.get_dev_apm_dependencies()

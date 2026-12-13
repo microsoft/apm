@@ -110,7 +110,7 @@ _GIT_CHILD_TOKEN_ENV_PREFIXES = (
     "GITHUB_APM_PAT_",
 )
 _MANAGED_GIT_AUTH_INTENT_ENV = "APM_GIT_MANAGED_AUTH_INTENT"
-_NO_REDIRECTS = ("http.followRedirects", "false")  # a managed credential stays on its origin
+_NO_REDIRECTS = ("http.followRedirects", "false")  # every HTTP(S) git stays on its origin
 _AUTH_HEADER_RE = re.compile(r"(?im)(authorization:\s*)[^\r\n]+")
 _DIAGNOSTIC_GIT_URL_RE = re.compile(r"(?i)\b(?:https?|ssh|git)://[^\s'\"<>]+")
 _URL_USERINFO_RE = re.compile(r"(https?://)[^/@\s]+@")
@@ -1348,8 +1348,9 @@ def _materialize_git_config_snapshot(
     *,
     retain_auth: bool,
     auth_fence: _GitAuthFence | None,
+    http_url: str | None = None,
 ) -> None:
-    """Freeze non-local Git config into process entries for execution."""
+    """Freeze non-local Git config into process entries; an HTTP(S) *http_url* never redirects."""
     env.pop("GIT_CONFIG_PARAMETERS", None)
     env.pop("GIT_CONFIG_COUNT", None)
     for key in tuple(env):
@@ -1358,6 +1359,7 @@ def _materialize_git_config_snapshot(
 
     scope = _http_config_scope(auth_fence.remote_url) if auth_fence is not None else None
     header_key = f"http.{scope}.extraheader" if scope is not None else None
+    redirect_scope = _http_config_scope(http_url) if http_url is not None else None
     pinned = (git_symlink_pin_entry(), *git_line_ending_pin_entries())
     pinned_keys = {key for key, _value in pinned}
     retained: list[tuple[str, str]] = []
@@ -1376,6 +1378,8 @@ def _materialize_git_config_snapshot(
             not retain_auth or not _is_valid_http_extraheader_value(entry.value)
         ):
             continue
+        if redirect_scope and normalized.endswith(".followredirects"):  # any http.<url> scope
+            continue
         if auth_fence is not None:
             if header_key is not None and normalized == header_key.lower():
                 continue
@@ -1383,11 +1387,7 @@ def _materialize_git_config_snapshot(
                 not entry.value.strip() or _is_credential_bearing_http_header(entry.value)
             ):
                 continue
-            if (auth_fence.suppress_helpers and _is_credential_helper_key(normalized)) or (
-                auth_fence.managed_header is not None  # no inherited followRedirects survives
-                and normalized.startswith("http.")
-                and normalized.endswith(".followredirects")
-            ):
+            if auth_fence.suppress_helpers and _is_credential_helper_key(normalized):
                 continue
         retained.append((entry.key, entry.value))
 
@@ -1403,8 +1403,9 @@ def _materialize_git_config_snapshot(
             retained.append((header_key, ""))
         retained.extend((header_key, value) for value in auth_fence.safe_headers)
         if auth_fence.managed_header is not None:
-            scoped = (header_key.removesuffix("extraheader") + "followRedirects", "false")
-            retained.extend(((header_key, auth_fence.managed_header), _NO_REDIRECTS, scoped))
+            retained.append((header_key, auth_fence.managed_header))
+    if redirect_scope is not None:
+        retained.extend((_NO_REDIRECTS, (f"http.{redirect_scope}.followRedirects", "false")))
     retained = list(dict.fromkeys(retained))
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_SYSTEM"] = os.devnull
@@ -1537,6 +1538,7 @@ def git_network_env(
         snapshot,
         retain_auth=retain_auth,
         auth_fence=auth_fence,
+        http_url=transport_url if retain_auth else None,
     )
     if _has_scope_sensitive_network_config(snapshot):
         materialized_url, _materialized_snapshot = _validated_git_url_rewrite_policy(

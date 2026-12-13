@@ -19,6 +19,9 @@ from scripts.architecture_linter.checks.registry_harness_literals import (
 from scripts.architecture_linter.checks.registry_lens_observation import (
     RULES as _LENS_OBSERVATION_RULES,
 )
+from scripts.architecture_linter.checks.registry_mcp_effective_registries import (
+    RULES as _MCP_EFFECTIVE_REGISTRIES_RULES,
+)
 from scripts.architecture_linter.checks.registry_module_ownership import (
     RULES as _MODULE_OWNERSHIP_RULES,
 )
@@ -51,6 +54,7 @@ RULES = (
     + _CONSOLE_STREAM_RULES
     + _HARNESS_LITERAL_RULES
     + _LENS_OBSERVATION_RULES
+    + _MCP_EFFECTIVE_REGISTRIES_RULES
 )
 COLLECTORS = (
     _OWNER_COLLECTORS

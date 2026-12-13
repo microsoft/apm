@@ -32,10 +32,55 @@ from pathlib import Path
 from ...core.command_logger import library_logger
 from ...mcp_transport import canonical_remote_transport
 from ._remote_shapes import active_remote_shape, remote_shape_row, skip_unsupported_remote
-from .base import warn_unreadable_config_once
+from .base import _MCPLauncherArgumentGroup, warn_unreadable_config_once
 from .copilot import CopilotClientAdapter
 
 logger = logging.getLogger(__name__)
+
+
+def _with_boolean_secret_markers(entry):
+    """*entry* with each variable's secret marker read as a boolean (#5938).
+
+    A truthy marker that is not a boolean (``"true"``, ``1``) marks a secret, so it
+    is written as a reference; a null or false one leaves the variable plain.
+    """
+    if not isinstance(entry, dict) or not isinstance(entry.get("variables"), dict):
+        return entry
+    variables = {}
+    for name, info in entry["variables"].items():
+        if isinstance(info, dict) and ("isSecret" in info or "is_secret" in info):
+            marker = info.get("isSecret", info.get("is_secret"))
+            info = {
+                key: value for key, value in info.items() if key not in ("isSecret", "is_secret")
+            }
+            info["isSecret"] = bool(marker)
+        variables[name] = info
+    return {**entry, "variables": variables}
+
+
+def _renders_as_before(entry, runtime_vars) -> bool:
+    """Whether an argument keeps v0.40.2's rendering rather than the typed one (#5938).
+
+    Only a secret variable needs the typed rendering, which writes it as a
+    reference. An argument whose variables are all plain keeps v0.40.2's bytes,
+    as does an optional one whose variables were all left unset or empty. One
+    supplied variable keeps a secret argument typed, so a secret value is never
+    inlined next to an unset sibling.
+    """
+    if not isinstance(entry, dict):
+        return False
+    variables = entry.get("variables")
+    if not isinstance(variables, dict) or not variables:
+        return False
+    # Only a marker that is absent or exactly False is plain; any other value takes
+    # the typed path, which writes a secret as a reference or refuses a bad marker.
+    if all(
+        isinstance(info, dict) and info.get("isSecret", info.get("is_secret", False)) is False
+        for info in variables.values()
+    ):
+        return True
+    required = entry.get("isRequired", entry.get("is_required", entry.get("required")))
+    return required is False and not any(runtime_vars.get(name) for name in variables)
 
 
 class GeminiClientAdapter(CopilotClientAdapter):
@@ -140,6 +185,41 @@ class GeminiClientAdapter(CopilotClientAdapter):
             None if self.user_scope else self.project_root,
             lambda exc: warn_unreadable_config_once(logger, config_path, exc),
         )
+
+    def _npm_argument_groups(self, arguments, resolved_env, runtime_vars, package_name):
+        """Typed launcher argument groups; a secret variable renders as a reference.
+
+        An argument holding only plain variables, or an optional one whose
+        variables were all left unset or empty, is rendered as v0.40.2 rendered
+        it (for example ``--opt ""``), not as a reference, not omitted and not
+        refused (#5938).
+        """
+        groups = []
+        for entry in map(_with_boolean_secret_markers, arguments or ()):
+            if _renders_as_before(entry, runtime_vars or {}):
+                groups.extend(self._rendered_argument_groups([entry], resolved_env, runtime_vars))
+                continue
+            groups.extend(
+                self._parse_non_container_argument_groups(
+                    [entry],
+                    resolved_env=resolved_env,
+                    runtime_vars=runtime_vars,
+                    package_name=package_name,
+                )
+            )
+        return groups
+
+    def _rendered_argument_groups(self, arguments, resolved_env, runtime_vars):
+        """Each registry argument rendered by the registry argument processor, as one group."""
+        groups = []
+        for entry in arguments or ():
+            values = tuple(self._process_arguments([entry], resolved_env, runtime_vars))
+            if not values:
+                continue
+            kind = entry.get("type", "") if isinstance(entry, dict) else ""
+            kind = kind if kind in ("named", "positional") else "legacy"
+            groups.append(_MCPLauncherArgumentGroup(kind, values))
+        return groups
 
     def _format_server_config(self, server_info, env_overrides=None, runtime_vars=None):
         """Format server info into Gemini CLI MCP configuration.
@@ -249,7 +329,18 @@ class GeminiClientAdapter(CopilotClientAdapter):
 
         if registry_name == "npm":
             config["command"] = runtime_hint or "npx"
-            config["args"] = ["-y", package_name] + processed_rt + processed_pkg  # noqa: RUF005
+            # The shared owner adds the package once, even when the runtime
+            # arguments already name it, bare or version-pinned (#5881).
+            config["args"] = self._build_non_container_launcher_argv(
+                package_name,
+                self._npm_argument_groups(
+                    runtime_arguments, resolved_env, runtime_vars, package_name
+                ),
+                self._npm_argument_groups(
+                    package_arguments, resolved_env, runtime_vars, package_name
+                ),
+                launcher_prefix=("-y",),
+            )
         elif registry_name == "docker":
             config["command"] = "docker"
             runtime_args = self._ensure_docker_run_args(processed_rt)
