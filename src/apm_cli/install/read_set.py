@@ -116,6 +116,9 @@ class ReadSet:
             os.path.normcase(os.path.join(os.path.abspath(p), "")) for p in transient
         )
         self.journaled: set[str] = set()
+        # Windows: a transient file's bytes before the run's first write to it, so a
+        # write that leaves them unchanged (git's empty config) reads as unchanged.
+        self.before: dict[str, bytes | None] = {}
 
     def _path(self, path: Any) -> str | None:
         if isinstance(path, int):
@@ -139,6 +142,9 @@ class ReadSet:
             if path is None or not self._is_transient(path):
                 self.doubt(f"{event} {path}"[:160])
                 return
+        for path in named:
+            if path is not None and _WINDOWS and path not in self.before:
+                self.before[path] = _small_bytes(path)
         self.journaled.update(p for p in named if p is not None)
 
     def in_rmtree(self) -> bool:
@@ -403,6 +409,23 @@ def _lstat(path: str) -> os.stat_result | None:
         return None
 
 
+_SMALL = 65536
+
+
+def _small_bytes(path: str) -> bytes | None:
+    """A small regular file's bytes, else None (absent, large, a link or special)."""
+    info = _lstat(path)
+    if info is None or not stat.S_ISREG(info.st_mode) or info.st_size > _SMALL:
+        return None
+    if getattr(info, "st_file_attributes", 0) & _REPARSE_POINT:
+        return None
+    try:
+        with open(path, "rb") as handle:
+            return handle.read(_SMALL + 1)
+    except OSError:
+        return None
+
+
 def _digest(path: str, info: os.stat_result) -> str:
     """sha256 of a regular file, opened no-follow and judged again on the open file."""
     flags = (
@@ -451,6 +474,7 @@ def _entries(path: str, strict: bool) -> list[list[str]]:
 
 
 def _strict(path: str, roots: tuple[str, ...]) -> bool:
+    path = os.path.normcase(path)
     return any(path == root[:-1] or path.startswith(root) for root in roots)
 
 
@@ -462,11 +486,16 @@ def snapshot(reads: ReadSet, issued_ns: int, strict: tuple[str, ...] = ()) -> di
     ``/var``, a symlinked dotfile): it is keyed by its lstat type and target,
     never followed.
     """
-    roots = tuple(os.path.join(os.path.abspath(root), "") for root in strict)
+    roots = tuple(os.path.normcase(os.path.join(os.path.abspath(root), "")) for root in strict)
     if reads.doubts:
         raise ValueError(" ; ".join(reads.doubts[:3]))
+    kept: set[str] = set()
     for path in sorted(reads.journaled):
         if _lstat(path) is not None:
+            before = reads.before.get(path)
+            if before is not None and _small_bytes(path) == before:
+                kept.add(path)  # rewritten with the bytes it held: a read, keyed below
+                continue
             raise ValueError(f"left {path}")  # a journal write that stayed is a change
     reads.probed.update(_raw(path) for path in {id(o): o for o in reads.probed_objects}.values())
     opened, probed, listed = (
@@ -475,6 +504,7 @@ def snapshot(reads: ReadSet, issued_ns: int, strict: tuple[str, ...] = ()) -> di
     for path in opened | probed | listed:
         if path == "/proc" or path.startswith("/proc/"):
             raise ValueError(f"read {path}")  # opaque per-process state (AUD E2)
+    opened |= kept
     code = _code_roots()
     paths: dict[str, Any] = {}
     for path in sorted(opened | probed | listed):
