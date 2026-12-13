@@ -70,23 +70,3 @@ def test_l5_preview_masks_the_original_and_compiled_command(
     # R2: the verbose parameter line and the re-run hint name the parameter only.
     assert "token" in result.output, result.output
     assert "--param 'token=[REDACTED]'" in result.output, result.output
-
-
-def test_r3_the_runtime_lines_mask_command_args_and_env_values() -> None:
-    from apm_cli.output.script_formatters import ScriptExecutionFormatter
-
-    formatter = ScriptExecutionFormatter(use_color=False)
-
-    lines = [
-        *formatter.format_script_header("start", {"token": S}),
-        *formatter.format_runtime_execution("codex", f"API_KEY={S} codex exec --token {S}", 10),
-        *formatter.format_subprocess_details(["codex", "exec", "--token", S], 10),
-        *formatter.format_environment_setup("codex", [f"API_KEY={S}"]),
-    ]
-    text = "\n".join(lines)
-
-    assert S not in text, text
-    assert "  - token" in lines, lines
-    assert "|- Command: API_KEY=[REDACTED] codex [REDACTED] --token [REDACTED]" in lines, lines
-    assert "|- Args: codex [REDACTED] --token [REDACTED]" in lines, lines
-    assert "+- API_KEY: configured" in lines, lines

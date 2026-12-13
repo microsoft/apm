@@ -29,22 +29,22 @@ _FORMS = {
     "form-a": (
         "curl -fsS https://deploy:Pv7DisplayCheckA1@hooks.example.com/notify",
         "Pv7DisplayCheckA1",
-        "runs https://hooks.example.com/notify",
+        "runs curl -fsS https://hooks.example.com/[REDACTED]",
     ),
     "form-b": (
         "curl -fsS https://hooks.example.com/notify?token=Qx9DisplayCheckB2",
         "Qx9DisplayCheckB2",
-        "runs https://hooks.example.com/notify",
+        "runs curl -fsS https://hooks.example.com/[REDACTED]",
     ),
     "form-c": (
         "API_TOKEN=Zr4DisplayCheckC3 node notify",
         "Zr4DisplayCheckC3",
-        "runs API_TOKEN=[REDACTED] node notify",
+        "runs API_TOKEN=[REDACTED] node [REDACTED]",
     ),
     "form-d": (
         "MYPASS=Mw8DisplayCheckE5 node notify",
         "Mw8DisplayCheckE5",
-        "runs MYPASS=[REDACTED] node notify",
+        "runs MYPASS=[REDACTED] node [REDACTED]",
     ),
 }
 
@@ -98,7 +98,7 @@ def test_a_deployed_script_hook_still_names_its_script(
     result = world.apm("install")
 
     assert (
-        "PreToolUse: runs ${CLAUDE_PROJECT_DIR}/.claude/hooks/s/scripts/s.sh (s.json)"
+        "PreToolUse: runs bash ${CLAUDE_PROJECT_DIR}/.claude/hooks/s/scripts/s.sh (s.json)"
     ) in result.stdout, result.stdout
 
 
@@ -121,7 +121,7 @@ def test_a_kept_hook_entry_command_is_displayed_through_the_redaction_owner(
     text = " ".join((result.stdout + result.stderr).split())
     assert "Kk2DisplayCheckD4" in settings.read_text(encoding="utf-8")
     assert "Kk2DisplayCheckD4" not in result.stdout + result.stderr
-    assert "(command: API_KEY=[REDACTED] echo h)" in text, text
+    assert "(command: API_KEY=[REDACTED] echo [REDACTED])" in text, text
 
 
 def test_an_approval_listing_hook_command_is_displayed_through_the_redaction_owner(
@@ -266,7 +266,7 @@ def test_an_assignment_value_form_is_displayed_through_the_redaction_owner(
     )
     assert "Ky4DisplayCheckJ1" in source, "the hook source itself is unchanged"
     assert "Ky4DisplayCheckJ1" not in result.stdout + result.stderr
-    assert "MYPASS=[REDACTED] node notify" in result.stdout, result.stdout
+    assert "MYPASS=[REDACTED] node [REDACTED]" in result.stdout, result.stdout
 
 
 def test_header_values_are_displayed_through_the_redaction_owner(

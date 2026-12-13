@@ -298,3 +298,23 @@ def test_the_word_the_cap_cuts_never_shows(tail: str) -> None:
     assert printed.endswith(f"{R} (truncated)"), printed[-80:]
     assert cut.split()[-1] not in printed.split()
     assert S not in printed
+
+
+def test_r3_the_runtime_lines_mask_command_args_and_env_values() -> None:
+    from apm_cli.output.script_formatters import ScriptExecutionFormatter
+
+    formatter = ScriptExecutionFormatter(use_color=False)
+
+    lines = [
+        *formatter.format_script_header("start", {"token": S}),
+        *formatter.format_runtime_execution("codex", f"API_KEY={S} codex exec --token {S}", 10),
+        *formatter.format_subprocess_details(["codex", "exec", "--token", S], 10),
+        *formatter.format_environment_setup("codex", [f"API_KEY={S}"]),
+    ]
+    text = "\n".join(lines)
+
+    assert S not in text, text
+    assert "  - token" in lines, lines
+    assert "|- Command: API_KEY=[REDACTED] codex [REDACTED] --token [REDACTED]" in lines, lines
+    assert "|- Args: codex [REDACTED] --token [REDACTED]" in lines, lines
+    assert "+- API_KEY: configured" in lines, lines

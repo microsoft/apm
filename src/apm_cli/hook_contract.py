@@ -352,8 +352,8 @@ def display_hook_document(document: object) -> str:
             return [shown(item, masked) for item in value]
         if not isinstance(value, str):
             return value
-        if masked and not _PURE_REFERENCE_RE.match(value.strip()):
-            return REDACTED
+        if masked:  # a pure reference names another value; it is shown as written
+            return value.strip() if _PURE_REFERENCE_RE.match(value.strip()) else REDACTED
         return display_hook_command(value)
 
     def argument_words(words: list | tuple) -> list[str]:
