@@ -119,7 +119,7 @@ def run_service_integrations(  # noqa: PLR0913
         claude_native_keys=claude_native_keys,
     )
     prepared_lsp.require_capable_target()
-    if judge_unmanaged_files and False:  # MUTANT: the services-only path is never judged
+    if judge_unmanaged_files:
         from apm_cli.install.config_writes import refuse_unmanaged_service_writes
 
         refuse_unmanaged_service_writes(
