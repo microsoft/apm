@@ -1876,6 +1876,12 @@ AGENT_SOURCE_UNREADABLE = _entry(
     "deploy the agent",
     before="fix the file permissions",
 )
+AGENT_SOURCE_NOT_UTF8 = _entry(
+    "agent-source-not-utf8",
+    "apm install",
+    "deploy the agent",
+    before="re-save it as UTF-8",
+)
 AGENT_SOURCE_ASSET_SKIPPED = _entry(
     "agent-source-asset-skipped",
     "apm install",

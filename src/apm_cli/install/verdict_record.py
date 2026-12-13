@@ -17,20 +17,32 @@ Imports stay light on purpose: the hit runs before the CLI is imported.
 
 from __future__ import annotations
 
-import functools
 import hashlib
 import hmac
 import json
 import os
 import re
-import stat
 import sys
-import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+
+from apm_cli.install import verdict_core as _core
+
+# The record primitives' owner is install/verdict_core.py; these names stay
+# importable here for the record's split-out modules.
+_Digest = _core.Digest
+_Tee = _core.Tee
+_build_identity = _core.build_identity
+_compute_build_identity = _core.compute_build_identity
+_installed_record = _core.installed_record
+_read_nofollow = _core.read_nofollow
+_tree = _core.tree
+_walk_files = _core.walk_files
+reset_build_identity = _core.reset_build_identity
+FROZEN_MANIFEST = _core.FROZEN_MANIFEST
 
 RECORD_VERSION = 3
 # A record's provenance (W3d A5): "proven" when the engine proved the recorded run a
@@ -398,82 +410,10 @@ def _record_path(root: Path) -> Path:
     return _apm_home() / RECORDS_DIR / f"{key}.json"
 
 
-def _read_nofollow(path: Path | str) -> bytes | None:
-    """Bytes of a regular file opened no-follow, non-blocking, judged by fstat; None if absent."""
-    flags = (
-        os.O_RDONLY
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_NONBLOCK", 0)
-        | getattr(os, "O_BINARY", 0)
-    )
-    try:
-        fd = os.open(path, flags)
-    except FileNotFoundError:
-        return None
-    with os.fdopen(fd, "rb") as handle:
-        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-            raise OSError(f"not a regular file: {path}")
-        if os.name == "nt" and os.path.islink(path):
-            raise OSError(f"linked file: {path}")
-        return handle.read()
-
-
 def _key(*, create: bool) -> bytes | None:
     from apm_cli.install import verdict_key
 
     return verdict_key.load(_apm_home() / KEY_FILE, create=create)
-
-
-class _Digest:
-    """Length-prefixed HMAC over tagged inputs (QL C7)."""
-
-    def __init__(self, key: bytes) -> None:
-        self._key = key
-        self._mac = hmac.new(key, digestmod=hashlib.sha256)
-        self.tags: list[tuple[str, str]] = []
-
-    def put(self, tag: str, data: bytes) -> None:
-        encoded = tag.encode("utf-8", "surrogateescape")
-        self._mac.update(len(encoded).to_bytes(4, "little") + encoded)
-        self._mac.update(len(data).to_bytes(8, "little") + data)
-        # Keyed per-input digests (diagnostics only): a secret value never leaves unkeyed.
-        self.tags.append((tag, hmac.new(self._key, data, hashlib.sha256).hexdigest()[:16]))
-
-    def file(self, tag: str, path: Path | str) -> None:
-        data = _read_nofollow(path)
-        self.put(tag, b"\x00absent" if data is None else b"\x01" + data)
-
-    def hexdigest(self) -> str:
-        return self._mac.hexdigest()
-
-
-def _tree(
-    base: str, skip: tuple[str, ...] = ()
-) -> Iterator[tuple[str, list[os.DirEntry[str]], list[str]]]:
-    """Pre-order walk in sorted order: (rel dir, non-directory entries, subdir names).
-
-    Directory entries carry their type, so no file is stat'ed twice; a symlink
-    (to a file or a directory) is a non-directory entry and is never followed.
-    """
-    stack = [("", base)]
-    while stack:
-        rel, path = stack.pop()
-        try:
-            with os.scandir(path) as scan:
-                entries = sorted(scan, key=lambda entry: entry.name)
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-        files = [entry for entry in entries if not entry.is_dir(follow_symlinks=False)]
-        dirs = [e.name for e in entries if e.is_dir(follow_symlinks=False) and e.name not in skip]
-        yield rel, files, dirs
-        for name in reversed(dirs):
-            stack.append((f"{rel}/{name}" if rel else name, os.path.join(path, name)))
-
-
-def _walk_files(base: Path, skip: tuple[str, ...] = ()) -> Iterator[Path]:
-    for _rel, files, _dirs in _tree(str(base), skip):
-        for entry in files:
-            yield Path(entry.path)
 
 
 def _owner_surfaces(root: Path) -> list[str]:
@@ -597,72 +537,6 @@ def _policy_identity(root: Path) -> Any:
 
     with reuse_remote_reads():  # this run already read the remote
         return remote_identity(root)
-
-
-_IDENTITY_LOCK = threading.Lock()  # the resolve pool waits for one tree walk
-
-
-def _build_identity() -> bytes:
-    """:func:`_compute_build_identity`, computed once per process (#5838)."""
-    frozen = getattr(sys, "frozen", False)
-    with _IDENTITY_LOCK:
-        return _identity_of(sys.executable if frozen else sys.modules["apm_cli"].__file__ or "")
-
-
-_identity_of = functools.cache(lambda _key: _compute_build_identity())  # key -> identity
-reset_build_identity = _identity_of.cache_clear  # for tests that edit the APM tree in-process
-
-
-def _compute_build_identity() -> bytes:
-    """The running APM implementation (W3d A3): changes with any APM code change.
-
-    A frozen binary's own stat; an installed (non-editable) distribution's RECORD,
-    which holds every installed file's hash; otherwise (an editable install or a
-    source tree) the content of every file of the package. Never the version alone:
-    when none can be read, this raises and neither a record nor a replay proceeds.
-    """
-    if getattr(sys, "frozen", False):
-        path = os.path.realpath(sys.executable)
-        info = os.stat(path)
-        return f"frozen|{path}|{info.st_size}|{info.st_mtime_ns}".encode("utf-8", "surrogateescape")
-    package = os.path.dirname(os.path.realpath(sys.modules["apm_cli"].__file__ or ""))
-    record = _installed_record(package)
-    if record is not None:
-        return b"installed|" + hashlib.sha256(record).hexdigest().encode()
-    digest = hashlib.sha256()
-
-    def refuse(error: OSError) -> None:
-        raise error
-
-    for here, dirs, files in os.walk(package, onerror=refuse):
-        dirs[:] = sorted(name for name in dirs if name != "__pycache__")
-        for name in sorted(files):
-            data = _read_nofollow(os.path.join(here, name))
-            if data is None:
-                raise ValueError("the APM source tree cannot be read")
-            rel = os.path.relpath(os.path.join(here, name), package)
-            digest.update(f"{rel}\x00{len(data)}\x00".encode("utf-8", "surrogateescape"))
-            digest.update(data)
-    return f"source|{package}|{digest.hexdigest()}".encode("utf-8", "surrogateescape")
-
-
-def _installed_record(package: str) -> bytes | None:
-    """The RECORD of the non-editable distribution that installed *package*, if any."""
-    site = os.path.dirname(package)
-    try:
-        names = [
-            n for n in os.listdir(site) if n.startswith("apm_cli-") and n.endswith(".dist-info")
-        ]
-    except OSError:
-        return None
-    if len(names) != 1:
-        return None
-    dist = os.path.join(site, names[0])
-    direct = _read_nofollow(os.path.join(dist, "direct_url.json")) or b""
-    record = _read_nofollow(os.path.join(dist, "RECORD"))
-    if b'"editable":true' in direct.replace(b" ", b"") or record is None:
-        return None  # an editable install's files are the source tree: stat them
-    return record if b"apm_cli/__init__.py," in record else None
 
 
 def _names(value: Any) -> bool:
@@ -907,21 +781,6 @@ def _print_hit(started: float, stdout_text: str, stderr_text: str) -> bool:
     return True
 
 
-class _Tee:
-    """The shown stream, plus what was shown: a verified no-op's exact output."""
-
-    def __init__(self, stream: Any) -> None:
-        self.stream = stream
-        self.parts: list[str] = []
-
-    def write(self, text: str) -> int:
-        self.parts.append(text)
-        return self.stream.write(text)
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self.stream, name)
-
-
 _ACTIVE: list[_Tee] = []
 _UNKNOWN: list[str] = []
 
@@ -980,13 +839,13 @@ def recording(argv: list[str]) -> Iterator[None]:
 
 def _settle(argv: list[str], entry: Any, out: _Tee, err: _Tee, code: object) -> None:
     """Write what this run proved, attested or recorded (install/verdict_write.py)."""
-    from apm_cli.install.verdict_write import _record_locked, _unsettled_line, unsettled_message
+    from apm_cli.install.verdict_write import _record_locked, unsettled_line, unsettled_message
 
     if code == 0 and _ATTESTED_INSTALL and not _VERIFIED_NOOP:
         # No output is recorded, so an unknown no-op form does not matter:
         # every attested hit renders its output live.
         text = "".join(out.parts) + "".join(err.parts)
-        unsettled = _unsettled_line(text) or unsettled_message()
+        unsettled = unsettled_line(text) or unsettled_message()
         if unsettled is None:
             _record_locked(argv, entry, out, err, attested=True)
         else:

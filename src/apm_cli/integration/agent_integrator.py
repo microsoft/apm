@@ -155,11 +155,14 @@ class AgentIntegrator(BaseIntegrator):
         classification: AgentSourceClassification,
         diagnostics: DiagnosticCollector | None,
         package_name: str,
+        source: Path,
     ) -> None:
         if classification.warning and diagnostics is not None:
-            diagnostics.warn(
-                message=classification.warning,
-                package=printable_ascii_text(package_name),
+            # Each target's pass rediscovers the file; the user reads it once (I9).
+            diagnostics.warn_once(
+                classification.warning,
+                printable_ascii_text(package_name),
+                key=str(source.resolve()),
             )
 
     def find_agent_files(
@@ -186,7 +189,7 @@ class AgentIntegrator(BaseIntegrator):
         # fallback; declarations inside the file still route through the owner.
         for candidate in self.find_files_by_glob(package_path, "*.agent.md"):
             classification = classify_agent_source_file(candidate, package_path)
-            self._warn_agent_classification(classification, diagnostics, package_name)
+            self._warn_agent_classification(classification, diagnostics, package_name, candidate)
             if classification.kind is PrimitiveKind.AGENT:
                 files.append(candidate)
         # Recursive search in .apm/agents/; the classification owner decides
@@ -196,8 +199,12 @@ class AgentIntegrator(BaseIntegrator):
             candidates = [f for f in self.find_files_by_glob(apm_agents, "**/*") if f.is_file()]
             authorized = set(self.filter_authorized_files(candidates, source_plan))
             for candidate in candidates:
-                classification = classify_agent_source_file(candidate, apm_agents)
-                self._warn_agent_classification(classification, diagnostics, package_name)
+                classification = classify_agent_source_file(
+                    candidate, apm_agents, display_root=package_path
+                )
+                self._warn_agent_classification(
+                    classification, diagnostics, package_name, candidate
+                )
                 if (
                     classification.kind is PrimitiveKind.AGENT
                     and candidate in authorized

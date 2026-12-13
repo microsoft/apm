@@ -17,7 +17,16 @@ over the 9 pre-installed ones, a reinstall of all 23, and the raw comparator
 sample starts from a fresh setup. The summary adds a deployed-output oracle
 (digest of `~/.config/opencode/skills` and the user lockfile, skill and file
 counts) that must be equal on base and new, or the run fails, and the
-install/copy CPU ratio.
+install/copy CPU ratio. `install-g-23-plugins-replay` times the user's third
+identical re-pass: its setup runs one untimed re-pass under the timed
+environment first, and the `-claude-churn` and `-home-churn` variants change
+the home between that re-pass and the timed one. Traced journeys count each
+sample's fast-path outcome (`hit`, `miss (...)`, `recorded`, or `untraced`
+when the record did not engage) per side in the summary's engagement table.
+On main today no verified-state record serves local plugins (a record never
+proves a local package, W3d R3), so these journeys read `untraced` on every
+sample and their timing is a plain re-pass. They are expected to engage once a
+later change (#6053) makes local packages provable.
 
 ## Verdict method for an overhead bar
 
