@@ -640,7 +640,7 @@ def should_force_ref_recheck(
             # fetched, so this moves the update fetch earlier rather than adding
             # one.
             return not is_full_revision_pin(dep_ref.reference) or (
-                dep_ref.is_virtual and _pin_moved_past_lock(dep_ref.reference, locked_dep)
+                False
             )
         return False
     if detect_ref_change(dep_ref, locked_dep, update_refs=False):
