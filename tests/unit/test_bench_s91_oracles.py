@@ -10,11 +10,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from tests.benchmarks import ci_bench
+from tests.benchmarks import ci_bench, journeys
+
+_PRINT_RESOLVE = "import os; print(os.environ.get('APM_RESOLVE_PARALLEL'))"
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-PERF-count-budgets")]
 
@@ -152,6 +157,20 @@ def test_abab_counts_each_sides_work_once_untimed(tmp_path, monkeypatch) -> None
     counted = [c for c in calls if "--count-fs" in c]
     assert [c[c.index("--apm") + 1] for c in counted] == ["b", "n"]
     assert [Path(c[c.index("--out") + 1]).name for c in counted] == ["counts-base", "counts-new"]
+    assert all("--serial-resolve" in c for c in counted)
     # One work path for both sides: path-keyed store records then shard alike.
     assert len({c[c.index("--work") + 1] for c in counted}) == 1
     assert len(calls) - len(counted) == 4  # the timed pairs never load the fs counters
+
+
+def test_a_serial_resolve_context_runs_the_resolver_sequentially(tmp_path) -> None:
+    fixture = journeys.Fixture(name="tree-10", template=tmp_path, roots=(".",))
+    world = SimpleNamespace(env=dict(os.environ))
+    ctx = journeys.Context(fixture, world, [], tmp_path)
+    ctx.serial_resolve = True
+    probe = journeys.Exec([sys.executable, "-c", _PRINT_RESOLVE])
+
+    code, out, _cpu = ctx.timed_run(probe, tmp_path)
+
+    assert code == 0
+    assert out.split()[0] == "1"

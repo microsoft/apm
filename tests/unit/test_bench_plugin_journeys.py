@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -269,6 +270,9 @@ class _SetupCtx(journeys.Context):
     def timed_run(self, argv, _cwd):
         self.calls.append(("timed", len(argv) - 4))
         self.recorded_home = _home_state(self.work / "home")  # what the recording run saw
+        home = self.work / "home"
+        newest = max((p.stat().st_mtime for p in home.rglob("*")), default=0.0)
+        self.settled_s = time.time() - newest  # how long the last setup write had settled
         return self.timed_code, self.timed_tail, 0.0
 
     timed_tail = "boom"
@@ -306,6 +310,23 @@ def test_the_replay_setup_keeps_its_recording_runs_outcome(tmp_path, tail, recor
 
     assert (tmp_path / "home" / ".config" / "opencode").is_dir()
     assert ctx.recording == recording
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        journeys._setup_plugins_replay,
+        lambda ctx: journeys._setup_plugins_replay_churned(ctx, journeys._home_churn),
+    ],
+    ids=["replay", "churned"],
+)
+def test_the_recording_run_starts_after_every_setup_write_settled(tmp_path, setup) -> None:
+    ctx = _SetupCtx(tmp_path)
+
+    setup(ctx)
+
+    assert (tmp_path / "home" / ".config" / "opencode").is_dir()
+    assert ctx.settled_s > 2.0  # past the record's 2 s racy grain
 
 
 def test_a_failed_recording_run_fails_the_replay_setup(tmp_path) -> None:

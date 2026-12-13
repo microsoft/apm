@@ -119,6 +119,9 @@ COUNTS_RUN = "counts-"
 def _count_work(args: argparse.Namespace, apms: dict, out: Path) -> int:
     """One untimed run per side with every file-system counter on (S91).
 
+    The resolve runs sequentially: the parallel resolve's workers race on a few
+    memos, which moves counts by a few calls between runs of one build (#5838).
+
     The counters wrap stat, lstat, scandir and realpath and audit every open, so
     this run's timings are never compared; its counts are deterministic work.
     """
@@ -146,6 +149,7 @@ def _count_work(args: argparse.Namespace, apms: dict, out: Path) -> int:
                 "1",
                 "--counts",
                 "--count-fs",
+                "--serial-resolve",
                 "--max-load",
                 "1000000",
                 "--load-wait-min",

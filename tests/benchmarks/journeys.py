@@ -521,6 +521,8 @@ class Context:
 
     spawn_log: Path | None = None
     count_fs: bool = False
+    # The resolver's sequential parity path: work counts repeat exactly (S91, #5838).
+    serial_resolve: bool = False
     # Setup reuse: the installed state survives a no-op sample, and the
     # committed lockfiles are captured once per fixture (generation is seeded).
     is_installed: bool = False
@@ -558,6 +560,8 @@ class Context:
             env["PYTHONPATH"] = str(_SPAWN_COUNTER_DIR)
             if self.count_fs:
                 env["APM_PERF_COUNT_FS"] = "1"
+        if self.serial_resolve:
+            env["APM_RESOLVE_PARALLEL"] = "1"
         full = list(argv) if isinstance(argv, Exec) else [*self.apm, *argv]
         with (
             tempfile.TemporaryFile() as out,
@@ -971,10 +975,17 @@ def _home_churn(ctx: Context) -> None:
     (_home(ctx) / ".lesshst").write_text("x\n", encoding="utf-8")
 
 
+# The verified-state record keys a file written within its racy grain (2 s) of the
+# record by its bytes and re-hashes it on every hit; how many fall in that window
+# depends on runner timing. The setup waits past it, so the hit path is settled.
+_RACY_SETTLE_S = 2.5
+
+
 def _setup_plugins_replay_churned(ctx: Context, churn: Callable[[Context], None]) -> None:
     """A Claude user's third re-pass, with what changed in the home since the second."""
     _setup_plugins(ctx, repass=True)
     _claude_user(ctx)
+    time.sleep(_RACY_SETTLE_S)
     _record_re_pass(ctx)
     _claude_churn(ctx)
     churn(ctx)
@@ -983,6 +994,7 @@ def _setup_plugins_replay_churned(ctx: Context, churn: Callable[[Context], None]
 def _setup_plugins_replay(ctx: Context) -> None:
     """The re-pass state after one untimed identical re-pass: the user's third run."""
     _setup_plugins(ctx, repass=True)
+    time.sleep(_RACY_SETTLE_S)
     _record_re_pass(ctx)
 
 
@@ -1523,6 +1535,7 @@ def run(args: argparse.Namespace) -> dict:
             if args.counts:
                 ctx.spawn_log = ctx.work / "spawns.jsonl"
                 ctx.count_fs = args.count_fs
+            ctx.serial_resolve = args.serial_resolve
             ctx.fresh_project()
             for rtt_index, rtt in enumerate(rtts):
                 world.rtt_ms = rtt
@@ -1861,6 +1874,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="with --counts, also count files written, lockfile reads, realpath/stat "
         "calls and hashing (adds CPU: counts only, never compare its timings)",
+    )
+    run_parser.add_argument(
+        "--serial-resolve",
+        action="store_true",
+        help="resolve sequentially (APM_RESOLVE_PARALLEL=1) so work counts repeat exactly; "
+        "the parallel resolve moves them by a few calls (#5838). Never for timed claims",
     )
     run_parser.add_argument(
         "--preset",
