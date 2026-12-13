@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import re
@@ -184,11 +185,15 @@ def is_hook_module_type_metadata(document: object) -> bool:
     )
 
 
+# Matchers that select every tool or event, so a target without matchers can drop them.
+MATCH_ALL_MATCHERS = (None, "", "*", ".*")
+
+
 def _cursor_matcher(matcher: str | None, event: str, *, foreign: bool) -> str | None:
     """Translate only explicitly representable Claude tool-name alternatives."""
     if matcher is not None and not isinstance(matcher, str):
         raise HookContractError("Cursor matcher must be a string")
-    if not foreign or matcher in (None, "", "*", ".*"):
+    if not foreign or matcher in MATCH_ALL_MATCHERS:
         return matcher
     if event not in {"preToolUse", "postToolUse"}:
         raise HookContractError("Claude event matcher has no verified Cursor equivalent")
@@ -781,6 +786,50 @@ def representable_hooks(
     return result, dropped
 
 
+def _warn_skipped_copilot_group(package: str, hook_file: str, event: str, matcher: object) -> None:
+    from apm_cli.utils.console import _rich_warning
+
+    _rich_warning(
+        f"Hook group skipped for Copilot only: package '{printable_ascii_text(package)}' "
+        f"({printable_ascii_text(hook_file)}) {printable_ascii_text(event)} matcher "
+        f"'{printable_ascii_text(str(matcher))}' has no Copilot equivalent, because Copilot "
+        "hook entries take no matcher. Claude and other targets keep it.",
+        symbol="warning",
+    )
+
+
+def to_copilot_hook_entries(
+    entries: list, event: str, warn_for: tuple[str, str] | None = None
+) -> list:
+    """Render one event's entries in Copilot's flat per-entry shape (#6061).
+
+    Copilot CLI skips an entry that wraps its handlers in a ``hooks`` group.
+    A group with no matcher or a match-all matcher becomes one flat entry per
+    handler (``timeout`` -> ``timeoutSec``); a group with any other matcher
+    is skipped for Copilot only, with one warning per group. An entry that
+    is already flat is kept as written.
+    """
+    flat: list = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+            flat.append(copy.deepcopy(entry))
+            continue
+        matcher = entry.get("matcher")
+        if matcher not in MATCH_ALL_MATCHERS:
+            if warn_for is not None:
+                _warn_skipped_copilot_group(*warn_for, event, matcher)
+            continue
+        for handler in entry["hooks"]:
+            rendered = copy.deepcopy(handler)
+            if isinstance(rendered, dict):
+                if "timeout" in rendered and "timeoutSec" not in rendered:
+                    rendered["timeoutSec"] = rendered.pop("timeout")
+                if "_apm_source" in entry:
+                    rendered.setdefault("_apm_source", entry["_apm_source"])
+            flat.append(rendered)
+    return flat
+
+
 def validate_copilot_payload(payload: dict) -> list[str]:
     """Return native payload shape errors before any filesystem mutation."""
     errors: list[str] = []
@@ -797,12 +846,10 @@ def validate_copilot_payload(payload: dict) -> list[str]:
             if not isinstance(entry, dict):
                 errors.append(f"hook event {event!r} entry {index} must be an object")
                 continue
-            handlers = entry.get("hooks")
-            if handlers is not None and (
-                not isinstance(handlers, list)
-                or not all(isinstance(handler, dict) for handler in handlers)
-            ):
-                errors.append(f"hook event {event!r} entry {index} handlers must be objects")
+            if "hooks" in entry:
+                errors.append(
+                    f"hook event {event!r} entry {index} must be a flat handler, not a hooks group"
+                )
     return errors
 
 

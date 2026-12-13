@@ -72,6 +72,7 @@ from apm_cli.integration.hook_native_formats import (
     _to_gemini_hook_entries,
     representable_hooks,
     require_claude_native_events,
+    to_copilot_hook_entries,
     validate_copilot_payload,
 )
 from apm_cli.integration.hook_ownership import (
@@ -1091,6 +1092,12 @@ class HookIntegrator(BaseIntegrator):
                 renamed_hooks = {}
                 for raw_event_name, entries in hooks.items():
                     event_name = event_map.get(raw_event_name, raw_event_name)
+                    if isinstance(entries, list) and entries:
+                        warn_for = (package_name, hook_file.name)
+                        if not (
+                            entries := to_copilot_hook_entries(entries, raw_event_name, warn_for)
+                        ):
+                            continue
                     if event_name in renamed_hooks and isinstance(renamed_hooks[event_name], list):
                         if isinstance(entries, list):
                             renamed_hooks[event_name].extend(entries)
