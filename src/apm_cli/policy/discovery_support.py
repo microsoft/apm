@@ -98,7 +98,13 @@ def _redact_policy_ref(ref: str) -> str:
     prefix = "url:" if ref.startswith("url:") else ""
     bare_ref = ref.removeprefix(prefix)
     if not bare_ref.startswith(("http://", "https://")):
-        return ref
+        # A relative or scheme-relative ref (a redirect Location) keeps its
+        # path only: no user information, query or fragment (#5990).
+        path_only = bare_ref.split("#", 1)[0].split("?", 1)[0]
+        if path_only.startswith("//") and "@" in path_only.split("/", 3)[2]:
+            host_and_rest = path_only[2:].split("@", 1)[1]
+            path_only = f"//{host_and_rest}"
+        return f"{prefix}{path_only}"
 
     try:
         parts = urlsplit(bare_ref)
