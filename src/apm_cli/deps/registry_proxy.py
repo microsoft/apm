@@ -39,7 +39,7 @@ import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 from apm_cli.core.deprecations import deprecation_message
 
@@ -111,6 +111,9 @@ class RegistryConfig:
     enforce_only:
         When ``True``, direct VCS downloads are blocked -- only the proxy
         may serve packages.
+    port:
+        The port *url* names, or ``None`` for the scheme's default port.
+        Requests go to :attr:`authority`, never to *host* alone.
     """
 
     url: str
@@ -119,6 +122,7 @@ class RegistryConfig:
     scheme: str
     token: str | None
     enforce_only: bool
+    port: int | None = None
 
     # -- factory ------------------------------------------------------------
 
@@ -152,8 +156,14 @@ class RegistryConfig:
             return None
         host = parsed.hostname
         prefix = parsed.path.strip("/")
+        try:
+            port = parsed.port
+        except ValueError:
+            return None
         if not host or not prefix:
             return None
+        if port == _DEFAULT_PORTS[parsed.scheme]:
+            port = None
 
         token = os.environ.get("PROXY_REGISTRY_TOKEN") or _read_deprecated_token()
 
@@ -173,9 +183,15 @@ class RegistryConfig:
             scheme=parsed.scheme,
             token=token,
             enforce_only=enforce_only,
+            port=port,
         )
 
     # -- helpers ------------------------------------------------------------
+
+    @property
+    def authority(self) -> str:
+        """``host[:port]`` of the configured origin: what every request URL names."""
+        return proxy_authority(self.host, self.port)
 
     def get_headers(self) -> dict:
         """Return HTTP headers for authenticating against this registry."""
@@ -184,10 +200,12 @@ class RegistryConfig:
         return {}
 
     def serves(self, scheme: str, host: str) -> bool:
-        """Return whether ``scheme://host`` is this registry's own origin."""
-        return (scheme or "").lower() == self.scheme.lower() and (
-            host or ""
-        ).lower() == self.host.lower()
+        """Return whether ``scheme://host`` is this registry's own origin.
+
+        *host* is a request authority (``host[:port]``); scheme, host name
+        and effective port must all match the configured origin.
+        """
+        return proxy_origin(scheme, host) == proxy_origin(self.scheme, self.authority)
 
     def headers_for(self, scheme: str, host: str) -> dict:
         """Return registry auth headers only for this registry's own origin.
@@ -195,7 +213,7 @@ class RegistryConfig:
         A dependency may name any Artifactory-style host (explicit FQDN form
         or a lockfile ``host`` field); the registry token is scoped to the
         configured ``PROXY_REGISTRY_URL`` origin and is never attached to a
-        request for a different scheme or host.
+        request for a different scheme, host or port.
         """
         if not self.serves(scheme, host):
             return {}
@@ -261,6 +279,39 @@ class RegistryConfig:
             if dep.registry_prefix and not dep.content_hash:
                 missing.append(dep)
         return missing
+
+
+# ---------------------------------------------------------------------------
+# Proxy origin: the one rule for where a proxy request goes
+# ---------------------------------------------------------------------------
+
+
+_DEFAULT_PORTS = {"https": 443, "http": 80}
+
+
+def proxy_authority(host: str, port: int | None) -> str:
+    """``host[:port]`` for a request URL; an IPv6 literal is bracketed."""
+    named = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    return named if port is None else f"{named}:{port}"
+
+
+def proxy_origin(scheme: str, authority: str) -> tuple[str, str, int] | None:
+    """``(scheme, host, effective port)`` of ``scheme://authority``, lowercased.
+
+    The default port is filled in, so ``h`` and ``h:443`` are one https
+    origin. ``None`` for an unknown scheme or an unparsable authority.
+    """
+    scheme = (scheme or "").lower()
+    if scheme not in _DEFAULT_PORTS or not authority:
+        return None
+    try:
+        parts = urlsplit(f"{scheme}://{authority}")
+        port = parts.port
+    except ValueError:
+        return None
+    if not parts.hostname or parts.username is not None or parts.path:
+        return None
+    return scheme, parts.hostname.lower(), 0  # MUTANT: port dropped
 
 
 # ---------------------------------------------------------------------------

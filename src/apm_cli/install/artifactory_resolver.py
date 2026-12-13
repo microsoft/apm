@@ -146,6 +146,9 @@ def _proxy_probe_headers(
     dep_ref: DependencyReference,
     auth_resolver,
     is_mode_1: bool,
+    *,
+    scheme: str,
+    host: str,
 ) -> dict[str, str]:
     """Build the HEAD-probe headers for the right authentication audience.
 
@@ -162,12 +165,12 @@ def _proxy_probe_headers(
         if ctx and getattr(ctx, "token", None):
             headers.update(AuthResolver.bearer_headers(ctx.token))
         return headers
-    # Mode 2: proxy-scoped token only.
+    # Mode 2: proxy-scoped token only, and only for the probed origin.
     from ..deps.registry_proxy import RegistryConfig
 
     cfg = RegistryConfig.from_env()
     if cfg is not None:
-        headers.update(cfg.get_headers())
+        headers.update(cfg.headers_for(scheme, host))
     return headers
 
 
@@ -221,7 +224,7 @@ def _resolve_artifactory_boundary(
         # Single candidate -- the parse-time dep_ref is already definitive.
         return dep_ref
 
-    headers = _proxy_probe_headers(dep_ref, auth_resolver, is_mode_1)
+    headers = _proxy_probe_headers(dep_ref, auth_resolver, is_mode_1, scheme=scheme, host=host)
     verify = True
 
     ref = dep_ref.reference or "main"

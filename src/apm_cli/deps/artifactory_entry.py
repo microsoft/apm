@@ -85,7 +85,7 @@ class ArtifactoryRegistryClient:
         back to downloading the full archive.
         """
         return _fetch_entry(
-            host=self._config.host,
+            host=self._config.authority,
             prefix=self._config.prefix,
             owner=owner,
             repo=repo,
