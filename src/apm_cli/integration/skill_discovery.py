@@ -276,11 +276,15 @@ class SkillDiscovery:
         """What ``--skill`` may name beyond the implicit set's folder names.
 
         Only skills a selection alone can install: same-name conflict members
-        and shadowed copies by exact path, internal skills by folder name or
-        path. Implicit skills keep their folder names only.
+        and shadowed copies by exact path, skills the default set leaves out
+        and internal skills by folder name or path. Implicit skills keep their
+        folder names only.
         """
         names = {skill.subpath for group in self.conflicts for skill in group}
         names.update(shadow.copy.subpath for shadow in self.shadowed)
+        names.update(
+            name for skill in self.left_out() for name in (skill.folder_name, skill.subpath)
+        )
         names.update(name for skill in self.internal for name in (skill.folder_name, skill.subpath))
         return names
 
@@ -308,7 +312,7 @@ class SkillDiscovery:
     def shared_name_messages(self, install_spec: str | None = None) -> list[str]:
         """One line per frontmatter ``name`` two installed skills share: both install by folder."""
         grouped: dict[str, list[DiscoveredSkill]] = {}
-        for skill in self.skills if self.default is None else ():
+        for skill in self.resolve(None):
             if skill.frontmatter_name:
                 grouped.setdefault(skill.frontmatter_name.lower(), []).append(skill)
         messages = []
@@ -330,7 +334,10 @@ class SkillDiscovery:
         """One line per skill whose later copies differ: the first installs, the others are named."""
         selected = set(tokens or ())
         grouped: dict[str, list[ShadowedSkill]] = {}
-        for shadow in self.shadowed if tokens is not None or self.default is None else ():
+        default = {skill.subpath for skill in self.default or ()}
+        for shadow in self.shadowed:
+            if tokens is None and self.default is not None and shadow.kept.subpath not in default:
+                continue  # the default set chose another copy of this name
             if shadow.differs:
                 grouped.setdefault(shadow.kept.subpath, []).append(shadow)
         messages = []
@@ -721,22 +728,24 @@ def package_skills(root: Path, package_info: Any = None) -> SkillDiscovery:
 def _with_default(root: Path, found: SkillDiscovery) -> SkillDiscovery:
     """*found* with the set that installs without ``--skill`` (0.40.3 rollback of #5990 item 4).
 
-    A repository with a root ``SKILL.md`` or ``skills/<name>/`` folders
-    installs exactly those, chosen before same-name handling, so a nested or
-    agent-folder copy never adds to or replaces them. Other repositories
-    follow :data:`INSTALL_ALL_FOUND_WITHOUT_SKILLS_FOLDER`.
+    A repository with ``skills/<name>/`` folders installs exactly the ones
+    the walk found there, chosen before same-name handling, so a nested or
+    agent-folder copy never adds to or replaces them; an internal skill
+    still installs only when named. Other repositories follow
+    :data:`INSTALL_ALL_FOUND_WITHOUT_SKILLS_FOLDER`.
     """
     from dataclasses import replace
 
-    base = Path(root)
-    legacy = legacy_subpaths(base)
-    if not legacy:
-        return found if INSTALL_ALL_FOUND_WITHOUT_SKILLS_FOLDER else replace(found, default=())
-    try:
-        default = tuple(_replayed(base, name, subpath) for name, subpath in legacy.items())
-    except SkillReplayError as exc:
-        raise SkillDiscoveryError(str(exc).replace("Recorded skill", "Skill", 1)) from exc
-    return replace(found, default=default)
+    internal = {id(skill) for skill in found.internal}
+    walked = {
+        skill.subpath: skill for skill in found.path_selectable() if id(skill) not in internal
+    }
+    default = tuple(
+        walked[subpath] for subpath in legacy_subpaths(Path(root)).values() if subpath in walked
+    )
+    if default:
+        return replace(found, default=default)
+    return found if INSTALL_ALL_FOUND_WITHOUT_SKILLS_FOLDER else replace(found, default=())
 
 
 def _with_update_remedy(exc: SkillReplayError, root: Path) -> SkillReplayError:

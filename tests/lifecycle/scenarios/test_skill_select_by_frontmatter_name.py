@@ -561,9 +561,9 @@ def _case_sensitive(root) -> bool:
 def test_two_folders_that_differ_only_in_case_are_refused_with_nothing_written(
     lifecycle_world: World,
 ) -> None:
-    """D-SEL-ALIAS on a case-sensitive file system: `--skill Review` matches the folder
-    exactly, and a lock cannot record two folders that differ only in case, so the
-    install is refused before any write (discovery owner, #6005)."""
+    """D-SEL-ALIAS on a case-sensitive file system: two folders that differ only in
+    case make `--skill Review` ambiguous, so the install is refused naming both
+    folders before any write (discovery owner, #6005)."""
     world = lifecycle_world
     if not _case_sensitive(world.project.parent):
         pytest.skip("needs a case-sensitive file system")
@@ -573,7 +573,7 @@ def test_two_folders_that_differ_only_in_case_are_refused_with_nothing_written(
     result = driver.run(world, ("install", _SLUG, "--skill", "Review"))
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
-    assert "A lockfile cannot record it" in output, output
+    assert "skills/Review, skills/review" in output, output
     assert not (world.project / "apm.lock.yaml").exists()
     assert _snapshot(world) == before
 

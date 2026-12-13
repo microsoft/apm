@@ -287,7 +287,7 @@ def test_a_nested_same_name_copy_never_blocks_the_skills_folder_skill(
         assert result.returncode == 0, f"{args}: {result.stdout}{result.stderr}"
         assert world.deployed_skills() == {"foo"}, args
         assert _foo_source(world.project / ".claude" / "skills").endswith("v2\n"), args
-        assert world.row()["resolved_commit"] == moved, args
+        assert world.row()["resolved_commit"] == moved.sha, args
         assert "skill_paths" not in world.row(), args
 
 
