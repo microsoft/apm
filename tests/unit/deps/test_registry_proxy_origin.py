@@ -106,3 +106,112 @@ def test_a_single_file_fetch_keeps_the_port(locked: bool) -> None:
     assert content == b"name: pkg\nversion: 1.0.0\n"
     assert proxy.origins() == {("https", "art.example.com", 8081)}, proxy.origins()
     assert all(headers == BEARER for *_origin, headers in proxy.requests), proxy.requests
+
+
+def _probe(url: str, ok_repo: str) -> tuple[list[tuple[tuple, dict]], DependencyReference, tuple]:
+    """Resolve the boundary of an explicit proxy path; record every HEAD probe."""
+    from urllib.parse import urlsplit
+
+    from apm_cli.install.artifactory_resolver import _resolve_artifactory_boundary
+
+    seen: list[tuple[tuple, dict]] = []
+
+    def head(target, headers=None, **_kwargs):
+        parts = urlsplit(target)
+        seen.append(((parts.scheme, parts.hostname, parts.port), dict(headers or {})))
+        resp = MagicMock()
+        resp.status_code = 200 if f"/{ok_repo}/" in parts.path else 404
+        return resp
+
+    auth = MagicMock()
+    auth.resolve_for_dep.return_value = MagicMock(token="own-origin-token")
+    package = "h.corp/artifactory/api/owner/repo/skills/x"
+    with (
+        patch.dict(os.environ, {**env(url), "PROXY_REGISTRY_ONLY": ""}, clear=True),
+        patch("apm_cli.install.artifactory_resolver._head_probe", side_effect=head),
+    ):
+        dep = DependencyReference.parse(package)
+        resolved = _resolve_artifactory_boundary(package, auth, dep_ref=dep)
+        target = ArtifactoryRouter.explicit_target(resolved)
+    return seen, resolved, target
+
+
+@pytest.mark.parametrize(
+    ("url", "origin", "sent"),
+    [
+        ("https://h.corp:8081/artifactory/api", ("https", "h.corp", 8081), BEARER),
+        ("http://h.corp/artifactory/api", ("http", "h.corp", None), {}),
+    ],
+    ids=["other-port", "http"],
+)
+def test_a_dependency_routed_to_the_proxy_never_carries_its_own_credential(
+    url: str, origin: tuple, sent: dict
+) -> None:
+    """An explicit h.corp path routed to the configured proxy gets only the proxy's token."""
+    seen, _resolved, _target = _probe(url, "owner/repo/skills")
+
+    assert seen, "the boundary was probed"
+    assert {probed for probed, _headers in seen} == {origin}, seen
+    for _probed, headers in seen:
+        assert "own-origin-token" not in str(headers), headers
+        assert {k: v for k, v in headers.items() if k == "Authorization"} == sent, headers
+
+
+def test_a_probed_boundary_keeps_the_dependency_host_and_reaches_the_proxy_port() -> None:
+    """A changed boundary rebuilds the ref with its own host, so it still routes to :8081."""
+    _seen, resolved, target = _probe("https://h.corp:8081/artifactory/api", "owner/repo/skills")
+
+    assert (resolved.host, resolved.port, resolved.repo_url) == (
+        "h.corp",
+        None,
+        "owner/repo/skills",
+    ), resolved
+    assert target == ("h.corp:8081", "artifactory/api", "https")
+
+
+@pytest.mark.parametrize(
+    ("port", "expected"),
+    [
+        (None, ("art.example.com:8081", "artifactory/github", "https")),
+        (8081, ("art.example.com:8081", "artifactory/github", "https")),
+        (9090, ("art.example.com:9090", "artifactory/github", "https")),
+    ],
+    ids=["locked-row", "same-port", "other-port"],
+)
+def test_only_a_dependency_naming_the_proxy_port_is_routed_to_the_proxy(
+    port: int | None, expected: tuple
+) -> None:
+    dep = DependencyReference(
+        repo_url="owner/pkg",
+        host="art.example.com",
+        port=port,
+        artifactory_prefix="artifactory/github",
+        reference="1.0.0",
+    )
+    with patch.dict(os.environ, env(), clear=True):
+        target = ArtifactoryRouter.explicit_target(dep)
+
+    assert target == expected
+
+
+def test_a_shorthand_probe_sends_the_proxy_token_to_the_proxy_origin_only() -> None:
+    from apm_cli.install.artifactory_resolver import _proxy_probe_headers
+
+    dep = DependencyReference(repo_url="owner/pkg", reference="1.0.0")
+    auth = MagicMock()
+    auth.resolve_for_dep.return_value = MagicMock(token="own-origin-token")
+    with patch.dict(os.environ, env(), clear=True):
+        proxy = _proxy_probe_headers(dep, auth, False, scheme="https", host="art.example.com:8081")
+        other = _proxy_probe_headers(dep, auth, False, scheme="https", host="other.example:8081")
+
+    assert proxy.get("Authorization") == BEARER["Authorization"]
+    assert "Authorization" not in other, other
+
+
+@pytest.mark.parametrize("authority", ["art.example.com:0", "art%2eexample.com"])
+def test_the_proxy_origin_follows_the_one_origin_rule(authority: str) -> None:
+    """Port 0 is not the default port, and a percent-encoded host never matches."""
+    with patch.dict(os.environ, env("https://art.example.com/artifactory/github"), clear=True):
+        cfg = RegistryConfig.from_env()
+
+    assert cfg.headers_for("https", authority) == {}

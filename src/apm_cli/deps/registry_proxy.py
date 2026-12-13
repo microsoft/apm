@@ -39,11 +39,12 @@ import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
-from urllib.parse import urlparse, urlsplit
+from urllib.parse import urlparse
 
 from apm_cli.core.deprecations import deprecation_message
 
 from ..utils.credential_rendering import redact_url_userinfo
+from ..utils.http_credentials import default_port, origin_key
 
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockedDependency
@@ -156,14 +157,10 @@ class RegistryConfig:
             return None
         host = parsed.hostname
         prefix = parsed.path.strip("/")
-        try:
-            port = parsed.port
-        except ValueError:
+        origin = origin_key(url)
+        if not host or not prefix or origin is None:
             return None
-        if not host or not prefix:
-            return None
-        if port == _DEFAULT_PORTS[parsed.scheme]:
-            port = None
+        port = None if origin[2] == default_port(parsed.scheme) else origin[2]
 
         token = os.environ.get("PROXY_REGISTRY_TOKEN") or _read_deprecated_token()
 
@@ -286,9 +283,6 @@ class RegistryConfig:
 # ---------------------------------------------------------------------------
 
 
-_DEFAULT_PORTS = {"https": 443, "http": 80}
-
-
 def proxy_authority(host: str, port: int | None) -> str:
     """``host[:port]`` for a request URL; an IPv6 literal is bracketed."""
     named = f"[{host}]" if ":" in host and not host.startswith("[") else host
@@ -296,22 +290,15 @@ def proxy_authority(host: str, port: int | None) -> str:
 
 
 def proxy_origin(scheme: str, authority: str) -> tuple[str, str, int] | None:
-    """``(scheme, host, effective port)`` of ``scheme://authority``, lowercased.
+    """``(scheme, host, effective port)`` of a request to ``scheme://authority``.
 
-    The default port is filled in, so ``h`` and ``h:443`` are one https
-    origin. ``None`` for an unknown scheme or an unparsable authority.
+    Delegates to the one origin rule (:func:`apm_cli.utils.http_credentials.origin_key`):
+    ``h`` and ``h:443`` are one https origin. ``None`` for an unknown scheme,
+    or an authority that carries userinfo, a path or an unparsable host or port.
     """
-    scheme = (scheme or "").lower()
-    if scheme not in _DEFAULT_PORTS or not authority:
+    if not authority or any(mark in authority for mark in "@/?#"):
         return None
-    try:
-        parts = urlsplit(f"{scheme}://{authority}")
-        port = parts.port
-    except ValueError:
-        return None
-    if not parts.hostname or parts.username is not None or parts.path:
-        return None
-    return scheme, parts.hostname.lower(), port or _DEFAULT_PORTS[scheme]
+    return origin_key(f"{scheme}://{authority}")
 
 
 # ---------------------------------------------------------------------------
