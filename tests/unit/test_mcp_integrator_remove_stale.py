@@ -831,3 +831,58 @@ class TestRemoveStaleUnrecordedClaim:
         with pytest.raises(RequiredIntegrationError, match="Preserved MCP connection"):
             self._remove("claude", config, project_root=tmp_path, home=tmp_path)
         assert config.read_bytes() == before
+
+
+class TestRemoveStaleIntelliJObsoleteConfig:
+    """The obsolete JetBrains config is proven on its own bytes (#4792)."""
+
+    def _remove(self, tmp_path, canonical_entry, legacy_entry):
+        import json
+
+        from apm_cli.integration.mcp_integrator import MCPIntegrator
+
+        canonical = tmp_path / "canonical" / "mcp.json"
+        legacy = tmp_path / "legacy" / "mcp.json"
+        for path, entry in ((canonical, canonical_entry), (legacy, legacy_entry)):
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({"servers": {"srv": entry}}), encoding="utf-8")
+        with (
+            patch(
+                "apm_cli.adapters.client.intellij.IntelliJClientAdapter.get_config_path",
+                return_value=str(canonical),
+            ),
+            patch(
+                "apm_cli.adapters.client.intellij.IntelliJClientAdapter.get_legacy_config_path",
+                return_value=str(legacy),
+            ),
+            patch("pathlib.Path.home", return_value=tmp_path),
+        ):
+            baseline = owned_baseline("intellij", {"srv"})
+            legacy_before = legacy.read_bytes()
+            try:
+                MCPIntegrator.remove_stale({"srv"}, runtime="intellij", **baseline)
+            finally:
+                outcome = (
+                    json.loads(canonical.read_text(encoding="utf-8"))["servers"],
+                    legacy.read_bytes(),
+                    legacy_before,
+                )
+        return outcome
+
+    def test_an_edited_obsolete_entry_is_preserved(self, tmp_path):
+        from apm_cli.install.errors import RequiredIntegrationError
+
+        written = {"command": "node", "args": ["srv.js"]}
+        edited = {**written, "env": {"TOKEN": "mine"}}
+        outcome = None
+        with pytest.raises(RequiredIntegrationError, match="Preserved MCP connection"):
+            outcome = self._remove(tmp_path, written, edited)
+        legacy = tmp_path / "legacy" / "mcp.json"
+        assert outcome is None
+        assert '"TOKEN"' in legacy.read_text(encoding="utf-8")
+
+    def test_an_unedited_obsolete_entry_is_removed_with_the_canonical_one(self, tmp_path):
+        written = {"command": "node", "args": ["srv.js"]}
+        canonical, _, _ = self._remove(tmp_path, written, written)
+        assert "srv" not in canonical
+        assert '"srv"' not in (tmp_path / "legacy" / "mcp.json").read_text(encoding="utf-8")

@@ -302,6 +302,33 @@ class TestRemoveStaleV2(unittest.TestCase):
 
         self.assertEqual(mcp, {"servers": {}})
 
+    def test_an_edited_v1_entry_in_a_v2_file_is_preserved(self):
+        """The v2 view hides a top-level v1 entry; it is proven on its own bytes (#4792)."""
+        from apm_cli.factory import ClientFactory
+        from apm_cli.install.errors import RequiredIntegrationError
+        from apm_cli.install.mcp.fingerprint import managed_fingerprint_of
+        from apm_cli.integration.mcp_integrator import MCPIntegrator
+
+        written = {"type": "local", "command": ["node", "srv.js"]}
+        client = ClientFactory.create_client("opencode", project_root=self.root)
+        recorded = managed_fingerprint_of(client, client.managed_server_config(written))
+        edited = {**written, "environment": {"TOKEN": "mine"}}
+        self.config_path.write_text(
+            json.dumps({"mcp": {"pkg": edited, "servers": {}}}), encoding="utf-8"
+        )
+        before = self.config_path.read_bytes()
+
+        with self.assertRaisesRegex(RequiredIntegrationError, "Preserved MCP connection"):
+            MCPIntegrator.remove_stale(
+                {"pkg"},
+                runtime="opencode",
+                project_root=self.root,
+                stored_configs={"pkg": {"name": "pkg"}},
+                native_hashes={"opencode": {"pkg": recorded}},
+            )
+
+        self.assertEqual(self.config_path.read_bytes(), before)
+
     def test_stale_name_never_removes_the_servers_map(self):
         self.config_path.write_text(
             json.dumps({"mcp": {"servers": {"servers": {"type": "local"}}}}), encoding="utf-8"

@@ -86,12 +86,18 @@ def unrecorded_mcp_claims(
     APM 0.25.0 to 0.34.x recorded a registry server's claim without a native
     fingerprint, and a registry declaration cannot re-render the entry offline,
     so nothing proves the entry is APM's unchanged write. Such a claim is kept
-    and reported, never removed. Claude Code, Codex and project Copilot (which
-    shares Claude's ``.mcp.json``) already refused this shape in v0.40.2 and
-    keep refusing it.
+    and reported, never removed. Runtimes whose cleanup already ran this owner
+    in v0.40.2 refused this shape and keep refusing it: Claude Code, Codex,
+    project Copilot (which shares Claude's ``.mcp.json``) and every registry
+    ``mcp_json`` target (Pi).
     """
-    if runtime in ("claude", "codex") or (
-        runtime == "copilot" and not getattr(client, "user_scope", False)
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    profile = KNOWN_TARGETS.get(runtime)
+    if (
+        runtime in ("claude", "codex")
+        or (runtime == "copilot" and not getattr(client, "user_scope", False))
+        or (profile is not None and profile.mcp_json is not None)
     ):
         return set()
     hashes = native_hashes or {}
@@ -110,6 +116,7 @@ def keep_unrecorded_mcp_claims(
     native_hashes: dict[str, str] | None,
     *,
     text: str | None = None,
+    path: str | None = None,
 ) -> set[str]:
     """Report each unrecorded claim whose entry is still configured; return them all.
 
@@ -127,7 +134,7 @@ def keep_unrecorded_mcp_claims(
     if not kept:
         return kept
     existing = _existing_servers(client, text)
-    path = printable_ascii_text(str(client.peek_config_path()))
+    path = printable_ascii_text(path or str(client.peek_config_path()))
     for name in sorted(kept):
         if _native_config_key(client, name, stored_config=stored_configs.get(name)) in existing:
             _rich_warning(

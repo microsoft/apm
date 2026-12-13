@@ -24,6 +24,7 @@ from typing import Any
 import pytest
 import yaml
 
+from apm_cli.adapters.client._remote_shapes import harness_label
 from tests.integration._harness_output_kit import (
     HarnessScene,
     describe,
@@ -31,7 +32,13 @@ from tests.integration._harness_output_kit import (
     registry_document,
     warning_segments,
 )
-from tests.integration.test_mcp_stale_removal_ownership_lifecycle import CONFIGS, _dump, _load
+from tests.integration.test_mcp_stale_removal_ownership_lifecycle import (
+    IDE_TARGETS,
+    TARGETS,
+    _dump,
+    _load,
+    config_path,
+)
 
 pytestmark = [
     pytest.mark.integration,
@@ -44,17 +51,6 @@ REGISTRY_NAME = "io.github.apm-fixture/legacy-notes"
 KEY = "legacy-notes"
 URL = "https://mcp.example.invalid/notes"
 TOKEN = "personal-token-value"
-HARNESS = {
-    "antigravity": "Antigravity",
-    "copilot": "Copilot",
-    "cursor": "Cursor",
-    "gemini": "Gemini",
-    "hermes": "Hermes",
-    "kiro": "Kiro",
-    "opencode": "OpenCode",
-    "pi": "Pi",
-    "windsurf": "Windsurf",
-}
 # The MCP rows a real ``apm install --target cursor`` by APM 0.29.0 wrote for a
 # registry server (captured from /usr/local/bin/apm 0.29.0 against a local
 # registry). ``content_hash: null`` is the missing baseline.
@@ -73,18 +69,20 @@ mcp_configs:
   io.github.apm-fixture/legacy-notes:
     name: io.github.apm-fixture/legacy-notes
 """
-KEPT = [
-    (target, user)
-    for target in sorted(HARNESS)
-    for user in (False, True)
-    if not (target == "copilot" and not user)
-]
+# Runtimes whose cleanup already ran the owner in v0.40.2 refused this shape
+# there and still do: Claude, Codex, project Copilot and the registry mcp_json
+# target Pi. Every other MCP-writing runtime takes ruling A.
 REFUSING = [
     ("claude", False),
     ("claude", True),
     ("codex", False),
     ("codex", True),
     ("copilot", False),
+    ("pi", False),
+    ("pi", True),
+]
+KEPT = [
+    (target, user) for target in TARGETS for user in (False, True) if (target, user) not in REFUSING
 ]
 
 
@@ -102,15 +100,14 @@ class _Legacy:
 
     def __init__(self, scene: HarnessScene, target: str, user: bool) -> None:
         self.scene, self.target, self.user = scene, target, user
-        self.anchor = "cursor" if target == "codex" else "codex"
+        self.anchor = "cursor" if target in ("codex", *IDE_TARGETS) else "codex"
         self.url = scene.start_registry(
             registry_document(REGISTRY_NAME, URL, transport="streamable-http")
         )
 
     @property
     def config(self) -> Path:
-        where, relative = CONFIGS[self.target][self.user].split(":", 1)
-        return (self.scene.home if where == "h" else self.scene.project) / relative
+        return config_path(self.scene.isolated, self.scene.project, self.target, self.user)
 
     @property
     def lock(self) -> Path:
@@ -118,9 +115,11 @@ class _Legacy:
 
     def declare(self, targets: list[str] | None) -> None:
         servers = [] if targets is None else [{"name": REGISTRY_NAME, "registry": self.url}]
-        if targets:
+        # A server's ``targets:`` cannot name an IDE; it then reaches every --target.
+        if targets and not IDE_TARGETS.intersection(targets):
             servers[0]["targets"] = targets
-        self.scene.write_manifest(servers, user=self.user, targets=[self.target, self.anchor])
+        targets = [t for t in (self.target, self.anchor) if t not in IDE_TARGETS]
+        self.scene.write_manifest(servers, user=self.user, targets=targets)
 
     def install(self, *extra: str) -> Any:
         return self.scene.install(f"{self.target},{self.anchor}", user=self.user, extra=extra)
@@ -208,12 +207,13 @@ def test_a_legacy_claim_keeps_the_entry_warns_once_and_retires(
 
     assert result.returncode == 0, describe(result)
     assert legacy.config.read_bytes() == before, describe(result)
-    (line,) = _kept_lines(result)
+    (line,) = [k for k in _kept_lines(result) if harness_label(target) in k]
     assert f"Kept MCP server '{REGISTRY_NAME}'" in line, line
-    assert f"still configured for {HARNESS[target]}" in line, line
+    assert f"still configured for {harness_label(target)}" in line, line
     assert legacy.config.name in line and legacy.config.parent.name in line, line
     assert URL not in output and TOKEN not in output, output
     assert "Preserved MCP connection" not in output, output
+    assert "stale MCP server" not in output, output
     assert not legacy.claimed(), legacy.lock.read_text(encoding="utf-8")
 
     lock = legacy.lock.read_bytes()
@@ -350,3 +350,64 @@ def test_frozen_keeps_the_legacy_lock_and_the_entry_untouched(scene: HarnessScen
     assert not _kept_lines(result), describe(result)
     assert legacy.lock.read_bytes() == lock, describe(result)
     assert legacy.config.read_bytes() == config, describe(result)
+
+
+def _null_baselines(lock: Path) -> None:
+    document = yaml.safe_load(lock.read_text(encoding="utf-8"))
+    for row in document.get("deployments") or []:
+        if row.get("target") == "mcp":
+            row["content_hash"] = None
+    lock.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["unedited", "edited"])
+@pytest.mark.parametrize("operation", ["deselect", "stale", "update", "uninstall"])
+def test_a_kept_entry_stays_kept_and_silent_on_every_later_install(
+    scene: HarnessScene, operation: str, edited: bool
+) -> None:
+    """Every store the owner reads forgets the kept claim, receipts included (I2, I9)."""
+    legacy = _Legacy(scene, "cursor", False)
+    if operation == "uninstall":
+        package = scene.isolated.package_root / "legacy-pkg"
+        package.mkdir(parents=True)
+        (package / "apm.yml").write_text(
+            yaml.safe_dump(
+                {
+                    "name": "legacy-pkg",
+                    "version": "1.0.0",
+                    "dependencies": {"mcp": [{"name": REGISTRY_NAME, "registry": legacy.url}]},
+                }
+            ),
+            encoding="utf-8",
+        )
+        scene.write_manifest([], user=False, targets=["cursor", "codex"])
+        manifest = yaml.safe_load((scene.project / "apm.yml").read_text(encoding="utf-8"))
+        manifest["dependencies"]["apm"] = [str(package)]
+        (scene.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+        first = legacy.install()
+        assert first.returncode == 0, describe(first)
+        assert legacy.entries(), describe(first)
+        _null_baselines(legacy.lock)
+    else:
+        legacy.install_legacy(deselect=operation == "deselect")
+    if edited:
+        legacy.edit()
+    entry = legacy.config.read_bytes()
+
+    if operation == "uninstall":
+        result = scene.run("uninstall", str(package))
+    else:
+        legacy.retire("deselect" if operation == "deselect" else "stale")
+        result = scene.run("update", "--yes") if operation == "update" else legacy.install()
+    assert result.returncode == 0, describe(result)
+    assert len(_kept_lines(result)) == 1, describe(result)
+    assert legacy.config.read_bytes() == entry, describe(result)
+
+    lock = legacy.lock.read_bytes()
+    for _ in range(2):
+        again = legacy.install()
+        output = flat(again.stdout + again.stderr)
+        assert again.returncode == 0, describe(again)
+        assert not _kept_lines(again) and "stale MCP server" not in output, output
+        assert legacy.config.read_bytes() == entry, output
+        assert legacy.lock.read_bytes() == lock, output

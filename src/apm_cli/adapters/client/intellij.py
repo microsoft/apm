@@ -366,12 +366,13 @@ class IntelliJClientAdapter(CopilotClientAdapter):
         return set(migrated)
 
     def remove_managed_servers(
-        self, owned_names: set[str], verify: Callable[[str], set[str]] | None = None
+        self, owned_names: set[str], verify: Callable[..., set[str]] | None = None
     ) -> set[str]:
         """Remove only provenance-owned names from canonical and obsolete config.
 
-        *verify* is the ownership owner's check on the canonical text read here
-        (#4792): it returns the removable keys or refuses, at no extra I/O.
+        *verify* is the ownership owner's check on each text read here (#4792):
+        it returns the removable keys or refuses, at no extra I/O. The obsolete
+        file is proven on its own bytes, so an entry edited there is kept.
         """
         canonical_path = Path(self.get_config_path())
         legacy_path_value = self.get_legacy_config_path()
@@ -383,7 +384,11 @@ class IntelliJClientAdapter(CopilotClientAdapter):
         # Without a canonical file there is nothing to prove; an obsolete-only entry stays.
         proven = set() if raw is None else set(verify(raw)) if verify else set()
         names = set(owned_names) if verify is None else proven
-        legacy = self._read_config(legacy_path) if legacy_path is not None else {}
+        legacy_raw = self._read_text(legacy_path) if legacy_path is not None else None
+        legacy = {} if legacy_raw is None else self._parse_config(legacy_raw, legacy_path)
+        legacy_names = names
+        if verify is not None and names and legacy_raw is not None:
+            legacy_names = names & set(verify(legacy_raw, str(legacy_path)))
         canonical_updated, canonical_removed = _config_without_servers(
             canonical,
             names,
@@ -391,7 +396,7 @@ class IntelliJClientAdapter(CopilotClientAdapter):
         )
         legacy_updated, legacy_removed = _config_without_servers(
             legacy,
-            names,
+            legacy_names,
             self.mcp_servers_key,
         )
 

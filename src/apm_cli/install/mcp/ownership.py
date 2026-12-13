@@ -606,16 +606,23 @@ def require_removable_mcp_connections(
     native_hashes: dict[str, str] | None = None,
     *,
     text: str | None = None,
+    path: str | None = None,
 ) -> set[str]:
-    """Refuse removal when recorded names do not prove unchanged native content."""
+    """Refuse removal when recorded names do not prove unchanged native content.
+
+    *path* names the file *text* was read from when it is not the client's
+    canonical config (an obsolete JetBrains file).
+    """
     from apm_cli.install.errors import RequiredIntegrationError
     from apm_cli.install.mcp.removal_proof import mcp_removal_conflicts
+    from apm_cli.utils.diagnostics import printable_ascii_text
 
     conflicts = mcp_removal_conflicts(client, names, stored_configs, native_hashes, text=text)
     if conflicts:
+        shown = printable_ascii_text(path or str(client.get_config_path()))
         raise RequiredIntegrationError(
             f"Preserved MCP connection(s) {', '.join(conflicts)} in "
-            f"{client.target_name} config ({client.get_config_path()}): "
+            f"{client.target_name} config ({shown}): "
             "the native connection differs from its managed baseline or the baseline "
             "cannot be verified. Reconcile these connections manually (rename or remove "
             "only the entries you intend to retire), then retry the same command. "

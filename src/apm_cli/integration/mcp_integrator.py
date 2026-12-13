@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import builtins
 import copy
+import json
 import logging
 import re
 import warnings
@@ -260,6 +261,12 @@ def _clean_json_mcp_config(
                 for n in stale_names
                 if n in servers and n not in nested and n not in nested_settings
             ]
+            if removed and verify is not None:
+                # The owner's view of this layout lists only the nested servers, so
+                # the top-level entries are proven on their own bytes (#4792).
+                legacy = {servers_key: {n: servers[n] for n in removed}}
+                proven = verify(json.dumps(legacy))
+                removed = [n for n in removed if n in proven]
         for name in removed:
             del servers[name]
         if nested:
@@ -507,6 +514,7 @@ def _clean_registry_mcp_json_configs(
     logger,
     *,
     fail_on_write_error: bool = False,
+    kept: builtins.dict[str, builtins.set] | None = None,
 ) -> bool:
     """Clean registry-declared JSON ``mcpServers`` targets (``TargetProfile.mcp_json``).
 
@@ -534,7 +542,14 @@ def _clean_registry_mcp_json_configs(
             use_rich=True,
             fail_on_write_error=fail_on_write_error,
             delete_emptied=True,
-            verify=_owner_check(declared, client, stale_names, stored_configs, native_hashes),
+            verify=_owner_check(
+                declared,
+                client,
+                stale_names,
+                stored_configs,
+                native_hashes,
+                None if kept is None else kept.setdefault(declared, builtins.set()),
+            ),
         )
     return True
 
@@ -558,16 +573,16 @@ def _owner_check(
     from apm_cli.install.mcp.ownership import require_removable_mcp_connections
     from apm_cli.install.mcp.removal_proof import keep_unrecorded_mcp_claims
 
-    def verify(text: str) -> builtins.set:
+    def verify(text: str, path: str | None = None) -> builtins.set:
         configs = stored_configs or {}
         hashes = (native_hashes or {}).get(runtime)
         unrecorded = keep_unrecorded_mcp_claims(
-            runtime, client, stale_names, configs, hashes, text=text
+            runtime, client, stale_names, configs, hashes, text=text, path=path
         )
         if kept is not None:
             kept.update(unrecorded)
         return require_removable_mcp_connections(
-            client, stale_names - unrecorded, configs, hashes, text=text
+            client, stale_names - unrecorded, configs, hashes, text=text, path=path
         )
 
     return verify
@@ -1106,8 +1121,13 @@ class MCPIntegrator:
         project_root_path = Path(project_root) if project_root is not None else Path.cwd()
 
         # Per-runtime cleanup -- each helper reads, diffs, writes, and logs.
+        kept_by_runtime: builtins.dict[str, builtins.set] = {}
+
         def owner(rt: str, client: Any) -> Callable[[str], builtins.set]:
-            return _owner_check(rt, client, stale_names, stored_configs, native_hashes, kept)
+            runtime_kept = kept_by_runtime.setdefault(rt, builtins.set())
+            return _owner_check(
+                rt, client, stale_names, stored_configs, native_hashes, runtime_kept
+            )
 
         if "vscode" in target_runtimes:
             vscode_client = ClientFactory.create_client(
@@ -1271,6 +1291,7 @@ class MCPIntegrator:
             native_hashes,
             logger,
             fail_on_write_error=fail_on_write_error,
+            kept=kept_by_runtime,
         ):
             return
 
@@ -1423,9 +1444,19 @@ class MCPIntegrator:
                 verify=owner("claude", user_client),
             )
 
-        from apm_cli.install.mcp.write_receipts import forget_removed_mcp_writes
+        from apm_cli.install.mcp.write_receipts import (
+            forget_mcp_writes,
+            forget_removed_mcp_writes,
+        )
 
         forget_removed_mcp_writes(project_root_path, user_scope=clean_user_scope)
+        if any(kept_by_runtime.values()):
+            # Kept entries are the user's now: no receipt may retire them later.
+            forget_mcp_writes(
+                project_root_path, user_scope=clean_user_scope, dropped=kept_by_runtime
+            )
+            if kept is not None:
+                kept.update(*kept_by_runtime.values())
 
     # ------------------------------------------------------------------
     # Lockfile persistence

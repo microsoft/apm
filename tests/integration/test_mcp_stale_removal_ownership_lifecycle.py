@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +26,7 @@ import pytest
 import tomlkit
 import yaml
 
+from apm_cli.factory import ClientFactory
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
@@ -37,7 +39,8 @@ pytestmark = [
 
 URL = "http://127.0.0.1:8000/company"
 NAME = "notes"
-# Where each target writes the server, relative to the project (p) or HOME (h).
+# Where each target writes the server, relative to the project (p), HOME (h) or
+# the platform config root (c: XDG_CONFIG_HOME, LOCALAPPDATA on Windows).
 CONFIGS: dict[str, tuple[str, str]] = {
     "antigravity": ("p:.agents/mcp_config.json", "h:.gemini/config/mcp_config.json"),
     "claude": ("p:.mcp.json", "h:.claude.json"),
@@ -46,11 +49,25 @@ CONFIGS: dict[str, tuple[str, str]] = {
     "cursor": ("p:.cursor/mcp.json", "h:.cursor/mcp.json"),
     "gemini": ("p:.gemini/settings.json", "h:.gemini/settings.json"),
     "hermes": ("h:.hermes/config.yaml", "h:.hermes/config.yaml"),
+    # JetBrains has one config under the platform config root (c:); an IDE
+    # target never enters apm.yml.
+    "intellij": ("c:github-copilot/intellij/mcp.json", "c:github-copilot/intellij/mcp.json"),
     "kiro": ("p:.kiro/settings/mcp.json", "h:.kiro/settings/mcp.json"),
     "opencode": ("p:opencode.json", "h:.config/opencode/opencode.json"),
     "pi": ("p:.pi/mcp.json", "h:.pi/agent/mcp.json"),
     "windsurf": ("h:.codeium/windsurf/mcp_config.json", "h:.codeium/windsurf/mcp_config.json"),
 }
+
+
+def config_path(isolated: IsolatedApmEnvironment, project: Path, target: str, user: bool) -> Path:
+    """Where *target* writes its MCP config at project or user scope."""
+    where, relative = CONFIGS[target][user].split(":", 1)
+    roots = {
+        "p": project,
+        "h": isolated.home,
+        "c": isolated.root / ("local-app-data" if sys.platform == "win32" else "xdg-config"),
+    }
+    return roots[where] / relative
 
 
 @dataclass
@@ -65,8 +82,7 @@ class _World:
     env: dict[str, str]
 
     def config(self) -> Path:
-        where, relative = CONFIGS[self.target][self.user_scope].split(":", 1)
-        return (self.isolated.home if where == "h" else self.project) / relative
+        return config_path(self.isolated, self.project, self.target, self.user_scope)
 
     def declare(self, servers: list[dict[str, Any]]) -> None:
         manifest = yaml.safe_load((self.root / "apm.yml").read_text(encoding="utf-8"))
@@ -94,8 +110,9 @@ def _world(tmp_path: Path, apm_binary_path: Path, target: str, user_scope: bool)
     root = isolated.config_root if user_scope else project
     root.mkdir(parents=True, exist_ok=True)
     anchor = "claude" if target == "codex" else "codex"
+    targets = [t for t in (target, anchor) if t not in IDE_TARGETS]
     (root / "apm.yml").write_text(
-        yaml.safe_dump({"name": "consumer", "version": "1.0.0", "targets": [target, anchor]}),
+        yaml.safe_dump({"name": "consumer", "version": "1.0.0", "targets": targets}),
         encoding="utf-8",
     )
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
@@ -159,7 +176,11 @@ def _retire(world: _World, mode: str) -> None:
         world.declare([_server(targets=[world.anchor])])
 
 
-TARGETS = sorted(CONFIGS)
+IDE_TARGETS = frozenset({"intellij"})
+# Every runtime that writes MCP config, from the client catalog. ``vscode`` is a
+# deprecated alias that ``--target`` folds into copilot (#3866); its branch is
+# covered by unit cells.
+TARGETS = sorted(ClientFactory.supported_clients() - {"vscode"})
 
 
 @pytest.mark.parametrize("edit", ["header", "type", "unedited"])
@@ -212,3 +233,84 @@ def test_an_env_resolved_windsurf_entry_is_removed_without_a_false_conflict(
     assert result.returncode == 0, output
     assert "Preserved MCP connection" not in output, output
     assert not _has_server(config), output
+
+
+CONFIGS_OBSOLETE = "github-copilot/intellij/mcp.json"
+
+
+def _jetbrains_obsolete_config(world: _World) -> Path:
+    """The data-root file older APM releases wrote JetBrains servers to."""
+    if sys.platform == "darwin":
+        return world.isolated.home / "Library" / "Application Support" / CONFIGS_OBSOLETE
+    return world.isolated.root / "xdg-data" / CONFIGS_OBSOLETE
+
+
+def _seed_edited_legacy_copy(world: _World) -> Path:
+    if world.target == "intellij":
+        legacy = _jetbrains_obsolete_config(world)
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        document = _load(world.config())
+        (entry,) = list(_entries(document))
+        entry["headers"] = {"X-Personal-Token": "mine"}
+        _dump(legacy, document)
+        return legacy
+    # OpenCode: the file moved to the v2 layout around APM's v1 `mcp.notes` entry.
+    config = world.config()
+    document = _load(config)
+    document["mcp"][NAME]["headers"] = {"X-Personal-Token": "mine"}
+    document["mcp"]["servers"] = {}
+    _dump(config, document)
+    return config
+
+
+def _drop_by_hand(path: Path) -> None:
+    document = _load(path)
+    servers = document["servers"] if "servers" in document else document["mcp"]
+    servers.pop(NAME)
+    _dump(path, document)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="JetBrains has no obsolete config on Windows")
+@pytest.mark.parametrize("target", ["intellij", "opencode"])
+def test_an_edited_legacy_copy_the_owner_view_hides_is_preserved(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """A JetBrains obsolete-file entry or an OpenCode v1 entry in a v2 file is proven on
+    its own bytes by the same owner as the canonical entry (#4792 threads T1/T2)."""
+    world = _world(tmp_path, apm_binary_path, target, False)
+    world.declare([_server()])
+    assert world.install().returncode == 0
+    legacy = _seed_edited_legacy_copy(world)
+    files = sorted({world.config(), legacy})
+    before = {path: path.read_bytes() for path in files}
+
+    world.declare([])
+    result = world.install()
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 1, output
+    lines = [line for line in output.splitlines() if "Preserved MCP connection(s)" in line]
+    (line,) = lines
+    assert f"{NAME} in {target} config ({legacy})" in " ".join(output.split()), output
+    assert output.isascii() and "mine" not in output, output
+    assert {path: path.read_bytes() for path in files} == before, line
+
+    environment = world.isolated.subprocess_env(
+        overrides={"CLAUDE_CONFIG_DIR": "", "CODEX_HOME": str(world.isolated.home / ".codex")}
+    )
+    for argv in (
+        ("install", "--frozen", "--target", f"{target},{world.anchor}", "--no-policy"),
+        ("audit", "--ci"),
+    ):
+        check = world.runner.run(argv, cwd=world.project, env=environment, scenario_id="x")
+        assert check.returncode == 1, check.stdout + check.stderr
+    assert {path: path.read_bytes() for path in files} == before
+
+    _drop_by_hand(legacy)
+    fixed = world.install()
+    assert fixed.returncode == 0, fixed.stdout + fixed.stderr
+    assert not any(_has_server(path) for path in files), fixed.stdout
+    settled = {path: path.read_bytes() for path in files if path.exists()}
+    again = world.install()
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert {path: path.read_bytes() for path in files if path.exists()} == settled
