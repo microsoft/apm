@@ -24,6 +24,7 @@ from ..core.deployment_ledger import DEPLOYMENT_OWNER_REMEDIATION
 from ..core.remediation import DEPLOYED_FILES_MISSING, LOCKFILE_MISSING, ORPHANED_PACKAGES
 from ..deps.lockfile import _SELF_KEY, LEGACY_LOCKFILE_NAME, LOCKFILE_NAME
 from .models import CheckResult, CIAuditResult
+from .shared_mcp_audit import check_shared_mcp_entries as _shared_mcp_checks
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -1950,6 +1951,7 @@ def run_baseline_checks(
         or any(
             _run(check) for check in _kept_mcp_entries(deployment_root, lock, user_scope=user_scope)
         )
+        or any(map(_run, _shared_mcp_checks(project_root, lock, resolved_targets, user_scope)))
     ):
         return result
 

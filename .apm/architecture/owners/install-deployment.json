@@ -56,7 +56,8 @@
         "src/apm_cli/install/mcp/retirement.py",
         "src/apm_cli/install/mcp/write_receipts.py",
         "src/apm_cli/integration/config_file_provenance.py",
-        "src/apm_cli/integration/user_config_reader.py"
+        "src/apm_cli/integration/user_config_reader.py",
+        "src/apm_cli/policy/shared_mcp_audit.py"
       ],
       "guards": [
         "install-deployment-mcp-ownership-migration",

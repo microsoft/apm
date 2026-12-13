@@ -81,6 +81,11 @@ COMPONENT_ONLY: dict[str, str] = {
     "check tests in tests/unit/policy/test_ci_checks.py",
     "native-mcp-entry-edited": "executed by test_ownership_siblings::"
     "test_audit_reports_a_hand_edited_recorded_mcp_entry",
+    "shared-mcp-entry-missing": "executed by test_shared_user_mcp_audit_lifecycle::"
+    "test_a_project_audit_reports_its_entry_another_project_removed (runs the remedy)",
+    "shared-mcp-config-unusable": "the reported state is a malformed user-wide MCP config; "
+    "test_shared_user_mcp_audit_lifecycle::test_a_project_audit_reports_an_unusable_shared_config "
+    "pins the unusable row",
     "kept-mcp-entries": "needs a deleted lockfile and an edited MCP entry; covered by "
     "tests/lifecycle/scenarios/test_mcp_write_receipts.py and the audit --ci kept-mcp-entries "
     "check test in tests/unit/install/test_mcp_write_receipts.py",
