@@ -670,7 +670,11 @@ def check_mcp_ownership_migration(provider: FactsProvider) -> tuple[Violation, .
             "require_removable_mcp_connections",
             "mcp_removal_conflicts",
         ),
-        (_MCP_OWNERSHIP_OWNER, "mcp_removal_conflicts", "compare_native_mcp_connection"),
+        (
+            "src/apm_cli/install/mcp/removal_proof.py",
+            "mcp_removal_conflicts",
+            "compare_native_mcp_connection",
+        ),
         (
             "src/apm_cli/integration/mcp_integrator.py",
             "remove_stale",

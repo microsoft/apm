@@ -85,7 +85,7 @@ def _removal_findings(path: str, scope: str, nodes: tuple[ast.AST, ...]) -> list
                     path,
                     f"{scope or '<module>'} calls {name} (line {node.lineno}) without "
                     "verify=_owner_check(...): an MCP removal must be proven by the "
-                    "ownership owner (install/mcp/ownership.py)",
+                    "ownership owner (install/mcp/removal_proof.py)",
                 )
             )
         if name == _EXACT_KEY_REMOVER and (path, scope) not in _EXACT_KEY_SITES:
