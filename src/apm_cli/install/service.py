@@ -376,14 +376,14 @@ class InstallService:
     @staticmethod
     def _run_pipeline(request: InstallRequest) -> InstallResult:
         """Invoke the install pipeline for *request*."""
-        # Local import keeps service module import-cheap and matches the
-        # existing pipeline's lazy-import discipline.
+        # Lazy imports; new local skills-only plugins apply in one pass, else None (#5838).
         try:
+            from apm_cli.install import local_plugin_apply
             from apm_cli.install.pipeline import run_install_pipeline
         except ImportError as e:  # pragma: no cover -- defensive
             raise InstallNotAvailableError(f"APM dependency system not available: {e}") from e
 
-        return run_install_pipeline(
+        return local_plugin_apply.apply(request) or run_install_pipeline(
             request.apm_package,
             update_refs=request.update_refs,
             frozen=request.frozen,
