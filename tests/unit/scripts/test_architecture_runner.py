@@ -734,6 +734,8 @@ install-deployment-prospective-dry-run-plan
 install-deployment-install-entry-routing
 install-deployment-replay-allowlists
 install-deployment-verdict-core-owner
+install-deployment-user-link-roots-from-catalog
+install-deployment-link-creation-sites
 install-deployment-install-commit-order
 install-deployment-install-transactional-pipeline
 install-deployment-deploy-write-seam

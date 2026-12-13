@@ -783,3 +783,29 @@ def test_an_alias_spelling_of_a_linked_home_entry_is_still_a_link(
 
     assert (alias, exact) == (True, True)
     assert (home / ".CONFIG" / "opencode").is_dir()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_a_link_apm_creates_at_a_probed_name_is_then_judged_a_link(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AUD D0a-1: a cached "absent" never outlives a link APM itself creates at that
+    name in the same command (release_held drops the probe before every link)."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.utils import path_security
+    from apm_cli.utils.file_ops import robust_copy_entry
+
+    linked = tmp_path / "linked-copilot"
+    linked.mkdir()
+    source_link = tmp_path / "staged-link"
+    source_link.symlink_to(linked, target_is_directory=True)
+    copilot = home / ".copilot"
+    monkeypatch.setenv("HOME", str(home))
+    with invocation_scope(), following_user_links([copilot]):
+        before = path_security._named_link(str(copilot))
+        robust_copy_entry(source_link, copilot)
+        after = path_security._names_link(str(copilot))
+
+    assert before is None
+    assert after is True
+    assert copilot.is_symlink()
