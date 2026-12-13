@@ -46,6 +46,22 @@ def parse_key(yaml_str: str) -> tuple[object, str]:
     return (yaml_io.load_machine_yaml_str, yaml_str)
 
 
+def parsed_lockfile_view(yaml_str: str) -> object:
+    """The memoized parse of *yaml_str*, shared: callers only compare it, never mutate it."""
+    from ..utils import yaml_io
+
+    key = parse_key(yaml_str)
+    with _parsed_texts_lock:
+        parsed = _parsed_texts.get(key, _parsed_texts)
+    if parsed is _parsed_texts:
+        parsed = yaml_io.load_machine_yaml_str(yaml_str)
+        with _parsed_texts_lock:
+            _parsed_texts[key] = parsed
+            while len(_parsed_texts) > _PARSED_TEXT_LIMIT:
+                _parsed_texts.popitem(last=False)
+    return parsed
+
+
 def parse_lockfile_text(yaml_str: str) -> object:
     """Return a private copy of the bounded YAML parse of *yaml_str*.
 

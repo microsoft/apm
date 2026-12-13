@@ -44,6 +44,44 @@ class ServiceIntegrationResult:
     target_decision: EffectiveTargetDecision | None
 
 
+def _only_sealed_skills_plugins(
+    apm_package: Any,
+    mcp_deps: list[Any],
+    lock_path: Path,
+    existing_lock: LockFile | None,
+    old_mcp_servers: set[str],
+    old_mcp_configs: dict[str, Any],
+) -> bool:
+    """Research oracle (#5838 L1 car 5): no service can be declared or retired.
+
+    The root declares no MCP or LSP server, the lockfile records none, and every
+    locked dependency is an image sealed this command: only a skills-only plugin
+    (no ``.mcp.json``, ``.lsp.json`` or component keys) is ever sealed.
+    """
+    import os
+
+    from apm_cli.deps.lockfile import LockFile
+    from apm_cli.utils.sealed_probe import loaded_sealed_files
+
+    registry = loaded_sealed_files()
+    if os.environ.get("APM_RESEARCH_CAR5_OFF") == "1":
+        return False
+    if registry is None or mcp_deps or old_mcp_servers or old_mcp_configs:
+        return False
+    if apm_package.get_lsp_dependencies():
+        return False
+    if existing_lock is not None and (
+        existing_lock.mcp_servers or existing_lock.lsp_servers or existing_lock.mcp_configs
+    ):
+        return False
+    staged = LockFile.read(lock_path)
+    if staged is None or staged.mcp_servers or staged.lsp_servers or staged.mcp_configs:
+        return False
+    with registry._LOCK:
+        sealed_keys = {key for key, _token in registry._SEALS.values()}
+    return bool(staged.dependencies) and set(staged.dependencies) <= sealed_keys
+
+
 def run_service_integrations(  # noqa: PLR0913
     ctx: ServiceCommandContext,
     *,
@@ -69,6 +107,10 @@ def run_service_integrations(  # noqa: PLR0913
     from apm_cli.install.lsp import run_lsp_integration
     from apm_cli.install.mcp import run_mcp_integration
 
+    if _only_sealed_skills_plugins(
+        apm_package, mcp_deps, lock_path, existing_lock, old_mcp_servers, old_mcp_configs
+    ):
+        return ServiceIntegrationResult(0, 0, target_decision)
     should_install_mcp = ctx.install_mode != InstallMode.APM
     should_install_lsp = ctx.install_mode is InstallMode.ALL
     lsp_deps = apm_package.get_lsp_dependencies()

@@ -46,13 +46,21 @@ def holds_document(current: str | None, plain: object, parsed_current: object = 
     ``same_document`` for a document not yet emitted: the comparison skips the
     dump and re-parse of the new side (#4939).
     """
-    from ..utils.yaml_io import load_yaml_str
+    from .lockfile_container import parsed_lockfile_view
 
     try:
         if parsed_current is None:
             if current is None:
                 return False
-            parsed_current = load_yaml_str(current)
+            # The lockfile reader's own parse of this exact text, read before (#5838 car 5).
+            import os
+
+            if os.environ.get("APM_RESEARCH_CAR5_OFF") == "1":
+                from ..utils.yaml_io import load_yaml_str
+
+                parsed_current = load_yaml_str(current)
+            else:
+                parsed_current = parsed_lockfile_view(current)
         return parsed_current == plain
     except (UnicodeError, yaml.YAMLError, ValueError):
         return False
