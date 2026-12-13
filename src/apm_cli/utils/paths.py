@@ -129,6 +129,19 @@ def _resolved_home() -> Path | None:
         return None
 
 
+def is_user_home(path: Path) -> bool:
+    """Whether *path* is the user's HOME: the user scope's synthetic local package root.
+
+    HOME's own top level is never package content; only its APM source
+    subdirectories are (#830). The one predicate every content scanner asks.
+    """
+    home = _resolved_home()
+    try:
+        return home is not None and resolve_path(path) == home
+    except (OSError, RuntimeError):
+        return False
+
+
 def repository_root(base: Path) -> Path | None:
     """The repository holding *base*, or ``None`` (#5418).
 

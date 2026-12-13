@@ -24,10 +24,14 @@ from apm_cli.utils.path_security import (
     ensure_path_within_resolved,
     has_symlink_component,
 )
-from apm_cli.utils.paths import portable_relpath, portable_relpaths, relative_to
+from apm_cli.utils.paths import is_user_home, portable_relpath, portable_relpaths, relative_to
 
 if TYPE_CHECKING:
     from apm_cli.utils.diagnostics import DiagnosticCollector
+
+# Primitive files a package may keep at its root (not under .apm/): the package
+# root's direct matches. HOME's own top level is never a package root (is_user_home).
+DIRECT_SOURCE_PATTERNS = {"prompts": "*.prompt.md", "agents": "*.agent.md"}
 
 
 def _is_safe_source_path(
@@ -220,18 +224,21 @@ class DeployableSourcePlan:
         def add_direct_matching_files(
             root: Path, pattern: str, on_symlink: Callable[[Path], None] | None = None
         ) -> None:
-            if not source_directory(root, on_symlink):
+            # HOME's own top level is never content (one predicate: is_user_home).
+            if is_user_home(root) or not source_directory(root, on_symlink):
                 return
             for path in root.iterdir():
                 if path.match(pattern):
                     add_file(path, on_symlink)
 
         if "prompts" in target_primitives or "commands" in target_primitives:
-            add_direct_matching_files(source_root, "*.prompt.md")
+            add_direct_matching_files(source_root, DIRECT_SOURCE_PATTERNS["prompts"])
             add_matching_files(source_root / ".apm" / "prompts", "*.prompt.md")
 
         if "agents" in target_primitives:
-            add_direct_matching_files(source_root, "*.agent.md", warn_agent_symlink)
+            add_direct_matching_files(
+                source_root, DIRECT_SOURCE_PATTERNS["agents"], warn_agent_symlink
+            )
             add_matching_files(source_root / ".apm" / "agents", "*.md", warn_agent_symlink)
 
         if "instructions" in target_primitives:
