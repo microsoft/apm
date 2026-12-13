@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import statistics
 import sys
 from pathlib import Path
@@ -104,7 +105,52 @@ def abab(args: argparse.Namespace) -> int:
                     str(out / "runs" / f"{side}-{pair:02d}"),
                 ]
             )
+    if getattr(args, "work_counts", False):
+        failed |= _count_work(args, apms, out)
     return 1 if failed else 0
+
+
+# The untimed work-count run's directory prefix (``runs/counts-<side>``): never a pair.
+COUNTS_RUN = "counts-"
+
+
+def _count_work(args: argparse.Namespace, apms: dict, out: Path) -> int:
+    """One untimed run per side with every file-system counter on (S91).
+
+    The counters wrap stat, lstat, scandir and realpath and audit every open, so
+    this run's timings are never compared; its counts are deterministic work.
+    """
+    failed = 0
+    for side in SIDES:
+        print(f"[>] work counts side {side}", flush=True)
+        failed |= journeys.main(
+            [
+                "run",
+                "--apm",
+                apms[side],
+                "--fixtures",
+                args.fixtures,
+                "--journeys",
+                args.journeys,
+                "--rtt",
+                args.rtt,
+                "--rtt-journeys",
+                args.journeys,
+                "--runs",
+                "1",
+                "--counts",
+                "--count-fs",
+                "--max-load",
+                "1000000",
+                "--load-wait-min",
+                "0",
+                "--work",
+                str(out / "work" / f"{COUNTS_RUN}{side}"),
+                "--out",
+                str(out / "runs" / f"{COUNTS_RUN}{side}"),
+            ]
+        )
+    return failed
 
 
 def _shard_of(path: Path, root: Path) -> str:
@@ -146,15 +192,30 @@ def _median(values: list[float]) -> float | None:
     return round(statistics.median(values), 4) if values else None
 
 
-def _paired(sides: dict, metric) -> float | None:
-    """Median of the per-pair new/base ratios of *metric*."""
+def _ratios(sides: dict, metric) -> list[float]:
+    """The per-pair new/base ratios of *metric*, pairs keyed by (runner shard, pair)."""
     base_by_pair = {p: metric(r) for p, r in sides.get("base", [])}
-    ratios = [
+    return [
         new / base_by_pair[p]
         for p, r in sides.get("new", [])
         if (new := metric(r)) is not None and base_by_pair.get(p)
     ]
-    return _median(ratios)
+
+
+def _paired(sides: dict, metric) -> float | None:
+    """Median of the per-pair new/base ratios of *metric*."""
+    return _median(_ratios(sides, metric))
+
+
+def band(ratios: list[float]) -> tuple[float, float] | None:
+    """The 95% order-statistic band of the median (scripts/perf/README.md, step 5)."""
+    ordered = sorted(ratios)
+    n = len(ordered)
+    if n == 0:
+        return None
+    lo = max(0, math.floor(n / 2 - 1.96 * math.sqrt(n) / 2))
+    hi = min(n - 1, math.ceil(n / 2 + 1.96 * math.sqrt(n) / 2) - 1)
+    return round(ordered[lo], 4), round(ordered[hi], 4)
 
 
 def summarize(root: Path) -> list[dict]:
@@ -181,6 +242,8 @@ def summarize(root: Path) -> list[dict]:
                 "modules": last.get("modules"),
             }
         row["paired_new_over_base"] = _paired(sides, _cpu)
+        row["paired_band"] = band(_ratios(sides, _cpu))
+        row["paired_n"] = len(_ratios(sides, _cpu))
         row["paired_wall_new_over_base"] = _paired(sides, _wall)
         if any("oracle" in r for side in sides.values() for _, r in side):
             row["oracle"] = _oracle(sides)
@@ -245,6 +308,7 @@ def render(rows: list[dict], meta: dict) -> str:
         f"base `{meta.get('base', '?')}` -> new `{meta.get('new', '?')}`; "
         f"{meta.get('shards', '?')} runners x {meta.get('pairs', '?')} interleaved pairs. "
         "Wall is modeled-RTT wall: evidence for network-bound journeys only.",
+        *_render_instrument(meta.get("instrument")),
         "",
         "| fixture | journey | rtt ms | base CPU p50 s | new CPU p50 s | speedup x | "
         "CPU removed | paired new/base | wall p50 s base->new | paired wall | "
@@ -272,7 +336,157 @@ def render(rows: list[dict], meta: dict) -> str:
             f"| {b['samples']}/{n['samples']} | {b['errors']}/{n['errors']} |"
         )
     lines += _render_oracles(rows) + _render_comparators(rows) + _render_engagement(rows)
+    lines += _render_work_counts(meta.get("work_counts") or [])
     return "\n".join(lines) + "\n"
+
+
+# -- S91: the instrument's resolution and deterministic work --------------------
+
+DEFAULT_WINDOW = (0.98, 1.02)
+
+
+def instrument(rows: list[dict], control: str | None, window: tuple[float, float]) -> dict:
+    """The negative control's paired p50 and band; VOID when its p50 leaves *window*.
+
+    A pre-registered bar is usable only after the instrument shows, on a journey
+    the change cannot affect, that it reads base == new within the window (S91).
+    """
+    if not control:
+        return {"control": None, "verdict": "UNCONTROLLED"}
+    cells = [r for r in rows if r["journey"] == control]
+    p50 = cells[0]["paired_new_over_base"] if len(cells) == 1 else None
+    result = {
+        "control": control,
+        "window": list(window),
+        "p50": p50,
+        "band": cells[0]["paired_band"] if len(cells) == 1 else None,
+        "n": cells[0]["paired_n"] if len(cells) == 1 else 0,
+    }
+    if len(cells) != 1:
+        result["verdict"] = "VOID"
+        result["reason"] = f"control journey {control!r} has {len(cells)} cells, not 1"
+    elif p50 is None or not window[0] <= p50 <= window[1]:
+        result["verdict"] = "VOID"
+        result["reason"] = f"control p50 {p50} outside [{window[0]}, {window[1]}]"
+    else:
+        result["verdict"] = "VALID"
+    return result
+
+
+def _render_instrument(result: dict | None) -> list[str]:
+    if not result:
+        return []
+    lines = ["", "### Instrument resolution (negative control, S91)", ""]
+    if result["control"] is None:
+        return [
+            *lines,
+            "No negative control named (`CONTROL`): this run cannot carry a pre-registered "
+            "bar (S91).",
+            "",
+            "**Verdict: UNCONTROLLED (instrument)**",
+        ]
+    band_ = result["band"]
+    band_text = "-" if band_ is None else f"[{band_[0]:.3f}, {band_[1]:.3f}]"
+    p50 = result["p50"]
+    lo, hi = result["window"]
+    lines += [
+        "| control | paired new/base p50 | 95% band (resolution) | pairs | window |",
+        "|---|---|---|---|---|",
+        f"| {result['control']} | {'-' if p50 is None else f'{p50:.3f}'} | {band_text} "
+        f"| {result['n']} | [{lo:.3f}, {hi:.3f}] |",
+        "",
+    ]
+    if result["verdict"] == "VOID":
+        lines.append(f"**Verdict: VOID (instrument)**: {result['reason']}")
+    else:
+        lines.append(
+            f"**Verdict: instrument VALID**: resolution {band_text} on {result['n']} pairs"
+        )
+    return lines
+
+
+_WORK_KEYS = (
+    "stat_calls",
+    "lstat_calls",
+    "scandir_calls",
+    "realpath_calls",
+    "open_reads",
+    "files_written",
+    "lockfile_reads",
+)
+
+
+def _work(record: dict) -> dict | None:
+    """One counted run's work: file-system counters plus spawns (None on error)."""
+    if record.get("error"):
+        return None
+    fs = record.get("fs") or {}
+    work = {key: int(fs.get(key, 0)) for key in _WORK_KEYS}
+    work["spawns"] = _total(record.get("spawns")) or 0
+    return work
+
+
+def work_counts(root: Path) -> list[dict]:
+    """Per cell: each side's counted work per runner, and whether new <= base on every key."""
+    cells: dict = {}
+    for path in sorted(root.rglob("journeys-*.json")):
+        run_dir = path.parent.name
+        if not run_dir.startswith(COUNTS_RUN):
+            continue
+        side = run_dir[len(COUNTS_RUN) :]
+        if side not in SIDES:
+            continue
+        shard = _shard_of(path, root)
+        for record in json.loads(path.read_text(encoding="utf-8"))["results"]:
+            key = (record["fixture"], record["journey"], record["rtt_ms"])
+            cells.setdefault(key, {}).setdefault(side, {})[shard] = _work(record)
+    rows = []
+    for (fixture, journey, rtt), sides in sorted(cells.items()):
+        shards = sorted(set(sides.get("base", {})) & set(sides.get("new", {})))
+        pairs = [(sides["base"][s], sides["new"][s]) for s in shards]
+        complete = bool(pairs) and all(b is not None and n is not None for b, n in pairs)
+        row = {"fixture": fixture, "journey": journey, "rtt_ms": rtt, "runners": len(shards)}
+        if not complete:
+            row.update(new_le_base=None, deltas={}, deterministic=False)
+            rows.append(row)
+            continue
+        keys = sorted({k for b, n in pairs for k in (*b, *n)})
+        deltas = {k: [n.get(k, 0) - b.get(k, 0) for b, n in pairs] for k in keys}
+        row["new_le_base"] = all(d <= 0 for ds in deltas.values() for d in ds)
+        row["deltas"] = {k: int(statistics.median(ds)) for k, ds in deltas.items() if any(ds)}
+        row["deterministic"] = all(
+            len({json.dumps(side[s], sort_keys=True) for s in shards}) == 1
+            for side in (sides["base"], sides["new"])
+        )
+        row["base"] = pairs[0][0]
+        rows.append(row)
+    return rows
+
+
+def _render_work_counts(rows: list[dict]) -> list[str]:
+    if not rows:
+        return []
+    lines = [
+        "",
+        "### Deterministic work counts (untimed run per side, every runner)",
+        "",
+        "| fixture | journey | counts new <= base | deltas new-base (median over runners) "
+        "| same on every runner | base stat/lstat/scandir/open |",
+        "|---|---|---|---|---|---|",
+    ]
+    for row in rows:
+        verdict = {True: "yes", False: "NO", None: "n/a (a run failed)"}[row["new_le_base"]]
+        deltas = "; ".join(f"{k} {v:+d}" for k, v in row["deltas"].items()) or "equal"
+        base = row.get("base") or {}
+        work = "/".join(
+            str(base.get(k, "-"))
+            for k in ("stat_calls", "lstat_calls", "scandir_calls", "open_reads")
+        )
+        lines.append(
+            f"| {row['fixture']} | {row['journey']} | {verdict} | {deltas} "
+            f"| {'yes' if row['deterministic'] else 'NO'} | {work} |"
+        )
+    return lines
 
 
 def _oracle_cell(oracles: list[dict], key: str) -> str:
@@ -362,12 +576,17 @@ def _render_comparators(rows: list[dict]) -> list[str]:
 def report(args: argparse.Namespace) -> int:
     rows = summarize(Path(args.root))
     meta = {"base": args.base, "new": args.new, "shards": args.shards, "pairs": args.pairs}
+    window_text = getattr(args, "control_window", None) or ",".join(map(str, DEFAULT_WINDOW))
+    window = tuple(float(x) for x in window_text.split(","))
+    meta["instrument"] = instrument(rows, getattr(args, "control", None), window)
+    meta["work_counts"] = work_counts(Path(args.root))
     print(render(rows, meta), end="")
     if args.json:
         Path(args.json).write_text(
             json.dumps({"meta": meta, "rows": rows}, indent=2) + "\n", encoding="utf-8"
         )
-    return 1 if not rows or any(_incomplete(r, args) for r in rows) else 0
+    void = meta["instrument"]["verdict"] == "VOID"
+    return 1 if void or not rows or any(_incomplete(r, args) for r in rows) else 0
 
 
 def _incomplete(row: dict, args: argparse.Namespace) -> bool:
@@ -399,6 +618,12 @@ def main(argv: list[str] | None = None) -> int:
     run_parser.add_argument(
         "--profile", action="store_true", help="one cProfile run per cell on the new side"
     )
+    run_parser.add_argument(
+        "--no-work-counts",
+        dest="work_counts",
+        action="store_false",
+        help="skip the untimed file-system work-count run per side",
+    )
     rep = sub.add_parser("report", help="merge shard JSON into a markdown table")
     rep.add_argument("root")
     rep.add_argument("--json", default=None)
@@ -406,6 +631,14 @@ def main(argv: list[str] | None = None) -> int:
     rep.add_argument("--new", default="?")
     rep.add_argument("--shards", default="?")
     rep.add_argument("--pairs", default="?")
+    rep.add_argument(
+        "--control", default=None, help="the negative-control journey (instrument resolution)"
+    )
+    rep.add_argument(
+        "--control-window",
+        default=",".join(str(x) for x in DEFAULT_WINDOW),
+        help="lo,hi: the control's paired p50 outside it makes the run VOID",
+    )
     args = parser.parse_args(argv)
     return abab(args) if args.command == "abab" else report(args)
 

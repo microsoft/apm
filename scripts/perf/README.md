@@ -32,6 +32,24 @@ tallies its untimed recording run (`recording run: recorded (...)` or
 the plugin journeys give the isolated HOME the runner profile's DACL (the user,
 SYSTEM and Administrators), as a real user's home has, and reset it afterwards.
 
+## Instrument resolution and work counts (S91)
+
+A pre-registration names its negative control before its bar is used: a journey
+the change cannot affect (`copy-14-plugins`, a plain Python copy, is the usual
+one). Pass it as `CONTROL`, the 9th argument of `bench_ci.sh request` (`WINDOW`,
+the 10th, defaults to `0.98,1.02`). The summary opens with the control's paired
+new/base p50 and its 95% band (the method below): that band is the instrument's
+resolution. A control p50 outside the window prints `Verdict: VOID (instrument)`
+and fails the report; a run without a control prints `UNCONTROLLED`, and cannot
+carry a pre-registered bar.
+
+Every run also counts each side's work once per runner, untimed, with the
+file-system counters on (`stat`, `lstat`, `scandir`, `realpath`, file opens for
+reading and writing, lockfile reads, spawns). The work-counts table reads
+`counts new <= base` per journey with the deltas, and `same on every runner`
+flags counts that are not deterministic. The timed pairs never load these
+counters.
+
 ## Verdict method for an overhead bar
 
 Use this method whenever a PR claims a performance bar (for example "full-path

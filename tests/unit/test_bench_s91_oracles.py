@@ -1,0 +1,148 @@
+"""S91: a bench run shows its instrument's resolution and each side's deterministic work.
+
+A pre-registered bar is only usable once a negative-control journey (one the change
+cannot affect) reads base == new within a window; otherwise the run is VOID. Each
+side's file-system work is counted once, untimed, so "new does no more work" is
+checked by counts, not by CPU noise.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+import pytest
+
+from tests.benchmarks import ci_bench
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-PERF-count-budgets")]
+
+
+def _cell(root: Path, run_dir: str, shard: int, journey: str, cpu: float, fs=None) -> None:
+    record = {
+        "fixture": "tree-10",
+        "journey": journey,
+        "rtt_ms": 0.0,
+        "cpu_p50_s": cpu,
+        "error": "",
+        "traffic": {},
+        "samples": [{"cpu_s": cpu, "returncode": 0}],
+        **({"fs": fs, "spawns": {"git": 1}} if fs is not None else {}),
+    }
+    path = root / f"shard-{shard}" / "runs" / run_dir / f"journeys-{journey}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    existing = json.loads(path.read_text(encoding="utf-8"))["results"] if path.exists() else []
+    path.write_text(json.dumps({"results": [*existing, record]}), encoding="utf-8")
+
+
+def _report(root: Path, capsys, *extra: str) -> tuple[int, str]:
+    rc = ci_bench.main(["report", str(root), "--shards", "3", "--pairs", "1", *extra])
+    return rc, capsys.readouterr().out
+
+
+def _pairs(root: Path, journey: str, new_over_base: float) -> None:
+    for shard in (1, 2, 3):
+        _cell(root, "base-00", shard, journey, 1.0)
+        _cell(root, "new-00", shard, journey, new_over_base)
+
+
+def test_a_control_inside_its_window_shows_the_instruments_resolution(tmp_path, capsys) -> None:
+    _pairs(tmp_path, "copy-14-plugins", 1.01)
+    _pairs(tmp_path, "install-g-23-plugins-repass", 0.5)
+
+    rc, out = _report(tmp_path, capsys, "--control", "copy-14-plugins")
+
+    assert rc == 0
+    assert "| copy-14-plugins | 1.010 | [1.010, 1.010] | 3 | [0.980, 1.020] |" in out
+    assert "**Verdict: instrument VALID**: resolution [1.010, 1.010] on 3 pairs" in out
+
+
+@pytest.mark.parametrize(
+    ("ratio", "control", "reason"),
+    [
+        (1.03, "copy-14-plugins", "control p50 1.03 outside [0.98, 1.02]"),
+        (0.95, "copy-14-plugins", "control p50 0.95 outside [0.98, 1.02]"),
+        (1.0, "install-noop", "control journey 'install-noop' has 0 cells, not 1"),
+    ],
+    ids=["noisy-up", "noisy-down", "missing"],
+)
+def test_a_control_outside_its_window_voids_the_run(tmp_path, capsys, ratio, control, reason):
+    _pairs(tmp_path, "copy-14-plugins", ratio)
+
+    rc, out = _report(tmp_path, capsys, "--control", control)
+
+    assert rc == 1
+    assert f"**Verdict: VOID (instrument)**: {reason}" in out
+
+
+def test_a_run_without_a_control_says_it_cannot_carry_a_bar(tmp_path, capsys) -> None:
+    _pairs(tmp_path, "copy-14-plugins", 1.0)
+
+    rc, out = _report(tmp_path, capsys)
+
+    assert rc == 0
+    assert "**Verdict: UNCONTROLLED (instrument)**" in out
+
+
+def test_the_band_takes_the_readme_order_statistic_ranks() -> None:
+    assert ci_bench.band([9, 1, 8, 2, 7, 3, 6, 4, 5]) == (2, 8)
+    assert ci_bench.band([1.0]) == (1.0, 1.0)
+    assert ci_bench.band([]) is None
+
+
+_FS = {"stat_calls": 100, "lstat_calls": 40, "scandir_calls": 7, "open_reads": 30}
+
+
+@pytest.mark.parametrize(
+    ("new_fs", "verdict", "deltas", "same"),
+    [
+        (_FS, "yes", "equal", "yes"),
+        ({**_FS, "stat_calls": 80}, "yes", "stat_calls -20", "yes"),
+        ({**_FS, "scandir_calls": 9}, "NO", "scandir_calls +2", "yes"),
+    ],
+    ids=["equal", "less", "more"],
+)
+def test_the_work_counts_compare_new_with_base(tmp_path, capsys, new_fs, verdict, deltas, same):
+    for shard in (1, 2, 3):
+        _cell(tmp_path, "counts-base", shard, "install-g-23-plugins-repass", 9.0, fs=_FS)
+        _cell(tmp_path, "counts-new", shard, "install-g-23-plugins-repass", 9.0, fs=new_fs)
+
+    _rc, out = _report(tmp_path, capsys)
+
+    assert f"| tree-10 | install-g-23-plugins-repass | {verdict} | {deltas} | {same} |" in out
+    assert "| 100/40/7/30 |" in out
+
+
+def test_work_that_differs_between_runners_is_not_deterministic(tmp_path, capsys) -> None:
+    for shard, stats in ((1, 100), (2, 100), (3, 101)):
+        fs = {**_FS, "stat_calls": stats}
+        _cell(tmp_path, "counts-base", shard, "install-g-23-plugins-repass", 9.0, fs=fs)
+        _cell(tmp_path, "counts-new", shard, "install-g-23-plugins-repass", 9.0, fs=fs)
+
+    _rc, out = _report(tmp_path, capsys)
+
+    assert "| tree-10 | install-g-23-plugins-repass | yes | equal | NO |" in out
+
+
+def test_abab_counts_each_sides_work_once_untimed(tmp_path, monkeypatch) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(ci_bench.journeys, "main", lambda argv: calls.append(argv) or 0)
+    args = argparse.Namespace(
+        base_apm="b",
+        new_apm="n",
+        pairs=2,
+        fixtures="tree-10",
+        journeys="copy-14-plugins",
+        rtt="0",
+        out=str(tmp_path),
+        profile=False,
+        work_counts=True,
+    )
+
+    assert ci_bench.abab(args) == 0
+
+    counted = [c for c in calls if "--count-fs" in c]
+    assert [c[c.index("--apm") + 1] for c in counted] == ["b", "n"]
+    assert [Path(c[c.index("--out") + 1]).name for c in counted] == ["counts-base", "counts-new"]
+    assert len(calls) - len(counted) == 4  # the timed pairs never load the fs counters
