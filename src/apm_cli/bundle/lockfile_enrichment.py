@@ -180,7 +180,6 @@ _AUTHOR_INSTALL_STATE_KEYS = (
     "mcp_configs",
     "mcp_omissions",
     "mcp_target_servers",
-    "mcp_kept_servers",
     "mcp_config_provenance",
     "lsp_servers",
     "lsp_configs",

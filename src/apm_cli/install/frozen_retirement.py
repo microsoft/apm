@@ -267,21 +267,6 @@ def refuse_frozen_retirements(
     refuse_withdrawn_bundle_lsp(request, committed, lockfile_dir)
     if (error := deployed_vcs_metadata_error(committed, request.scope)) is not None:
         raise error
-    if (error := _kept_mcp_refusal(request, committed, lockfile_dir)) is not None:
-        raise error
-
-
-def _kept_mcp_refusal(
-    request: InstallRequest, committed: LockFile, lockfile_dir: Path
-) -> Exception | None:
-    """Audit's kept-mcp-entries verdict at audit's root, refused before any write (#4864 I3)."""
-    from apm_cli.install.mcp.kept_verdict import frozen_kept_refusal
-    from apm_cli.policy.ci_checks import resolve_audit_scope
-
-    if not getattr(committed, "mcp_kept_servers", None):
-        return None  # nothing kept: no scope resolution, no config reads
-    deploy_root, user_scope, _targets = resolve_audit_scope(lockfile_dir, committed)
-    return frozen_kept_refusal(committed, project_root=deploy_root, user_scope=user_scope)
 
 
 def frozen_missing_files_error(

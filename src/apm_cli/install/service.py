@@ -806,7 +806,7 @@ class InstallService:
         )
         pending = current.pending_servers(lockfile) if allow_pending else frozenset()
         diff = current.diff(lockfile.mcp_configs)
-        return frozen_mcp_drift_reasons(current, lockfile, diff, pending)
+        return frozen_mcp_drift_reasons(current, lockfile, diff, pending, package)
 
     @staticmethod
     def enforce_hydrated_mcp(

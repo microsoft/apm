@@ -36,7 +36,6 @@ from apm_cli.deps.lockfile import (
     installed_apm_version,
 )
 from apm_cli.deps.lockfile_write_authority import lockfile_exists
-from apm_cli.deps.mcp_kept_claims import normalized as normalized_kept_claims
 from apm_cli.integration.mcp_config_view import (
     _collect_transitive_compat,
     _deduplicate,
@@ -1475,7 +1474,6 @@ class MCPIntegrator:
         logger: CommandLogger | None = None,
         fail_on_write_error: bool = False,
         stamp_version: bool = False,
-        add_kept_servers: builtins.dict[str, builtins.set] | None = None,
     ) -> None:
         """Update the lockfile with the current set of APM-managed MCP server names.
 
@@ -1544,10 +1542,6 @@ class MCPIntegrator:
                 )
             if mcp_config_provenance is not None:
                 lockfile.mcp_config_provenance = mcp_config_provenance
-            if add_kept_servers:  # a refused deselection's kept claims (#4864 D1)
-                for target, names in add_kept_servers.items():
-                    lockfile.mcp_kept_servers.setdefault(target, []).extend(sorted(names))
-                lockfile.mcp_kept_servers = normalized_kept_claims(lockfile.mcp_kept_servers)
             # Invariant: provenance only carries entries that still have a live
             # config. Prune dangling keys unconditionally so a caller that
             # rewrites mcp_configs without an explicit provenance argument (e.g.

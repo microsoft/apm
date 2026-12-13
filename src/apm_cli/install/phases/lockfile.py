@@ -807,11 +807,11 @@ class LockfileBuilder:
     def _preserve_existing_mcp_state(self, lockfile: LockFile) -> None:
         """Keep MCP fields until MCPIntegrator reconciles them later in install."""
         if self.ctx.existing_lockfile:
-            from apm_cli.deps.mcp_kept_claims import carry_mcp_lock_state
-
+            # MCPIntegrator.update_lockfile runs after this phase and reconciles
+            # these carried-forward fields against the current manifest.
             lockfile.mcp_servers = list(self.ctx.existing_lockfile.mcp_servers)
             lockfile.mcp_configs = copy.deepcopy(self.ctx.existing_lockfile.mcp_configs)
-            carry_mcp_lock_state(lockfile, self.ctx.existing_lockfile)
+            lockfile.mcp_omissions = copy.deepcopy(self.ctx.existing_lockfile.mcp_omissions)
             lockfile.mcp_config_provenance = copy.deepcopy(
                 self.ctx.existing_lockfile.mcp_config_provenance
             )

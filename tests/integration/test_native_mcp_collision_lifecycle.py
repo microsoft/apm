@@ -401,7 +401,9 @@ def test_package_uninstall_preserves_user_modified_connection(
     apm_binary_path: Path,
     target: str,
 ) -> None:
-    """Package removal cannot delete a user's edited connection under an old claim."""
+    """Package removal cannot delete a user's edited connection under an old claim; it
+    keeps the #4792 "reconcile manually" step (not install's kept remedy, #4864 R), and
+    following it converges."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     package = LocalPackageFactory(scenario.isolated.work_root / "packages").create(
         "notes-package", mcp_dependencies=(_http(),)
@@ -410,9 +412,14 @@ def test_package_uninstall_preserves_user_modified_connection(
     scenario.write(target, "http://127.0.0.1:9/personal")
     before = scenario.path(target).read_bytes()
     result = scenario.run("uninstall", str(package.root))
-    assert result.returncode != 0, result.stdout + result.stderr
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode != 0, output
+    assert "Reconcile these connections manually" in output, output
+    assert "confirm no kept MCP entry remains" not in output, output
     assert scenario.path(target).read_bytes() == before
     assert scenario.lock().mcp_target_servers == {target: ["notes"]}
+    scenario.path(target).unlink()
+    _success(scenario.run("uninstall", str(package.root)))
 
 
 @pytest.mark.parametrize("target", ["claude", "codex"])
@@ -1355,7 +1362,7 @@ def test_a_lockless_restart_never_retires_a_refused_deselection_s_leftover(
     assert "Removed 1 stale MCP server" not in output, output
 
 
-# -- #4864 I3: install --frozen adopts audit --ci's verdict on kept MCP state --
+# -- #4864 I3 (record v10): frozen install and audit give one verdict on kept MCP claims --
 
 _PERSONAL = "http://127.0.0.1:9/personal"
 _KEPT_REMEDY = (
@@ -1363,20 +1370,35 @@ _KEPT_REMEDY = (
     "its server for that runtime in apm.yml again, then run 'apm install' to confirm no "
     "kept MCP entry remains"
 )
-_KEPT_REASON = {
-    "edited": "edited after APM wrote it",
-    "unreceipted": "APM has no record of writing it",
-    "other-installation": "recorded by another APM installation (",
-}
 _FOREIGN_INSTALLATION = "0123456789abcdef0123456789abcdef"
 
 
+def _kept_remedy(scenario: _Scenario) -> str:
+    return (
+        _KEPT_REMEDY.replace("'apm install'", "'apm install -g'")
+        if scenario.user_scope
+        else _KEPT_REMEDY
+    )
+
+
 def _kept_state(scenario: _Scenario, kept: str, first: str) -> str:
-    """Refuse a deselection on *first* (the user edited the entry), then make the kept
-    entry's evidence *kept*: this installation's receipt, none, or another
-    installation's. Returns the runtime the server moved to."""
+    """``targets:`` drops *first*, whose entry the user edited: the refusal keeps the lock's
+    claim on *first* (#4792). Then this machine's evidence is made *kept*: this
+    installation's receipt, none, or another installation's. Returns the other runtime."""
     second = "claude" if first == "codex" else "codex"
-    _refuse_deselection(scenario, {"url": _PERSONAL}, first=first, second=second)
+    pair = ",".join(sorted({first, second}))
+    manifest = load_yaml(scenario.root / "apm.yml")
+    manifest["targets"] = sorted({first, second})
+    dump_yaml(manifest, scenario.root / "apm.yml")
+    scenario.declare([_http()])
+    _success(scenario.install(targets=pair))
+    scenario.edit(first, "notes", {**scenario.servers(first)["notes"], "url": _PERSONAL})
+    scenario.declare([{**_http(), "targets": [second]}])
+    refused = scenario.install(targets=pair)
+    output = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode == 1, output
+    assert "Preserved MCP connection(s) notes" in output, output
+    assert scenario.lock().mcp_target_servers == {first: ["notes"], second: ["notes"]}
     if kept == "unreceipted":
         shutil.rmtree(scenario.isolated.config_root / "deployment-receipts" / "mcp")
     elif kept == "other-installation":
@@ -1390,6 +1412,10 @@ def _audit_json(scenario: _Scenario) -> tuple[int, dict]:
     return result.returncode, json.loads(result.stdout)
 
 
+def _failed(report: dict) -> dict[str, dict]:
+    return {check["name"]: check for check in report["checks"] if not check["passed"]}
+
+
 @pytest.mark.parametrize("first", ["claude", "cursor", "codex"])
 @pytest.mark.parametrize("kept", ["edited", "unreceipted", "other-installation"])
 def test_frozen_install_and_audit_give_one_verdict_on_a_kept_mcp_entry(
@@ -1398,9 +1424,9 @@ def test_frozen_install_and_audit_give_one_verdict_on_a_kept_mcp_entry(
     kept: str,
     first: str,
 ) -> None:
-    """On the same kept state both commands exit 1 under kept-mcp-entries alone, with
-    the same remedy and detail, naming the entry without its values; frozen refuses
-    before any write and deletes nothing."""
+    """On the same kept claim both commands exit 1 under kept-mcp-entries alone (the
+    edited entry would also be native-mcp-drift), with the same remedy and detail,
+    naming the entry without its values; frozen refuses before any write."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     pair = sorted({first, _kept_state(scenario, kept, first)})
     before = {target: scenario.path(target).read_bytes() for target in pair}
@@ -1410,22 +1436,17 @@ def test_frozen_install_and_audit_give_one_verdict_on_a_kept_mcp_entry(
     rc, report = _audit_json(scenario)
 
     output = frozen.stdout + frozen.stderr
-    failed = {check["name"]: check for check in report["checks"] if not check["passed"]}
+    failed = _failed(report)
     assert frozen.returncode == 1, output
     assert rc == 1, report
     assert set(failed) == {"kept-mcp-entries"}, failed
     check = failed["kept-mcp-entries"]
-    remedy = (
-        _KEPT_REMEDY.replace("'apm install'", "'apm install -g'")
-        if scenario.user_scope
-        else _KEPT_REMEDY
-    )
-    assert check["message"] == remedy, check
+    assert check["message"] == _kept_remedy(scenario), check
     (detail,) = check["details"]
     assert detail.startswith("Kept MCP server 'notes' in "), detail
-    assert f"({first}): {_KEPT_REASON[kept]}" in detail, detail
+    assert detail.endswith(f" ({first})"), detail
     assert "[x] Frozen install refused (kept-mcp-entries): nothing was written." in output
-    assert output.count(f"[x] {remedy}") == 1, output
+    assert output.count(f"[x] {_kept_remedy(scenario)}") == 1, output
     assert f"    {detail}" in output, output
     assert "All servers up to date" not in output and "No changes" not in output, output
     assert "--no-frozen" not in output and "repeat 'apm install'" not in output, output
@@ -1440,18 +1461,17 @@ def test_the_kept_entry_remedy_converges_with_the_receipt_untouched(
     apm_binary_path: Path,
     kept: str,
 ) -> None:
-    """Executing the printed remedy (remove the entry from its file, then install)
-    brings install, frozen install and audit --ci to exit 0 with nothing further
-    printed about it, and the MCP write receipt stays byte-identical."""
+    """Executing the printed remedy (remove the entry from its file, then install) brings
+    install, frozen install and audit --ci to exit 0 with nothing further printed about
+    it. Another installation's evidence stays byte-identical (set aside, never deleted);
+    for the edited entry this installation prunes only its own row for it (#4864 D2)."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     _kept_state(scenario, kept, "claude")
     receipts = scenario.isolated.config_root / "deployment-receipts" / "mcp"
     evidence = {path: path.read_bytes() for path in sorted(receipts.rglob("*")) if path.is_file()}
-    servers = scenario.servers("claude")
-    del servers["notes"]
     path = scenario.path("claude")
     data = json.loads(path.read_text(encoding="utf-8"))
-    data["mcpServers"] = servers
+    del data["mcpServers"]["notes"]
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
     for args in ((), ("--frozen",)):
@@ -1461,35 +1481,27 @@ def test_the_kept_entry_remedy_converges_with_the_receipt_untouched(
         assert "kept MCP entr" not in output and "Kept MCP server" not in output, output
     rc, report = _audit_json(scenario)
     assert rc == 0, report
-    resolved = load_yaml(scenario.root / "apm.lock.yaml")
-    assert "mcp_kept_servers" not in resolved
-    fresh = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
-    dump_yaml(load_yaml(scenario.root / "apm.yml"), fresh.root / "apm.yml")
-    assert fresh.install().returncode == 0
-    assert resolved == load_yaml(fresh.root / "apm.lock.yaml")
+    assert scenario.lock().mcp_target_servers == {"codex": ["notes"]}
     after = {
         path: (path if path.exists() else path.with_name(f"{path.name}.superseded")).read_bytes()
         for path in evidence
     }
     assert all(path.exists() for path in evidence) or kept == "other-installation"
-    assert "notes" not in scenario.servers("claude")
     if kept != "edited":
         assert after == evidence
         return
-    # This installation prunes only its own row for the entry the user removed (#4864 D2).
     for path, raw in evidence.items():
         receipt, now = json.loads(raw), json.loads(after[path])
         rest = [row for row in receipt["writes"] if row["runtime"] != "claude"]
         assert now == {**receipt, "writes": rest}, path
-        assert not [row for row in now["writes"] if row["runtime"] == "claude"], path
 
 
 def test_a_kept_entry_is_never_pruned_from_the_receipt_while_it_is_present(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,
 ) -> None:
-    """While the edited kept entry stays in its file, a complete install keeps this
-    installation's receipt and the lock's kept claim byte-identical (#4864 D2)."""
+    """While the edited kept entry stays in its file, install keeps this installation's
+    receipt and the lockfile byte-identical, and names only the approved remedy."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     _kept_state(scenario, "edited", "claude")
     receipts = scenario.isolated.config_root / "deployment-receipts" / "mcp"
@@ -1498,35 +1510,178 @@ def test_a_kept_entry_is_never_pruned_from_the_receipt_while_it_is_present(
     populated = lock_path.read_bytes()
 
     result = scenario.install()
-    rerun = scenario.install()
 
-    output = result.stdout + result.stderr
-    assert "Kept MCP server 'notes'" in output, output
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 1, output
+    assert "Preserved MCP connection(s) notes" in output, output
     assert "confirm no kept MCP entry remains" in output, output
-    assert rerun.stdout.count("Kept MCP server 'notes'") <= 1, rerun.stdout
+    assert "Reconcile these connections manually" not in output, output
+    assert "--no-frozen" not in output and "repeat 'apm install'" not in output, output
     assert {path: path.read_bytes() for path in evidence} == evidence
     assert lock_path.read_bytes() == populated
-    assert load_yaml(lock_path)["mcp_kept_servers"] == {"claude": ["notes"]}
+
+
+def test_a_stale_kept_claim_is_config_consistency_and_install_converges(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """The user removed the kept entry but never ran install: the config is readable and
+    the entry is gone, so the lock is only stale. Audit reports config-consistency with
+    "run 'apm install'", never kept-mcp-entries, and running it converges."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    _kept_state(scenario, "edited", "claude")
+    path = scenario.path("claude")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["mcpServers"]["notes"]
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    rc, report = _audit_json(scenario)
+
+    failed = _failed(report)
+    assert rc == 1, report
+    assert set(failed) == {"config-consistency"}, failed
+    assert any("run 'apm install'" in line for line in failed["config-consistency"]["details"])
+    _success(scenario.install())
+    _success(scenario.install("--frozen"))
+    assert _audit_json(scenario)[0] == 0
+
+
+def test_a_malformed_native_config_gets_its_own_diagnosis_and_no_removal_remedy(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """A kept claim whose native config cannot be parsed is never kept-mcp-entries: both
+    commands exit 1 naming the unreadable file, with no entry-removal remedy."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    _kept_state(scenario, "edited", "claude")
+    scenario.path("claude").write_text('{"mcpServers": {', encoding="utf-8")
+
+    frozen = scenario.install("--frozen")
+    rc, report = _audit_json(scenario)
+
+    output = frozen.stdout + frozen.stderr
+    reported = json.dumps(report)
+    assert frozen.returncode == 1, output
+    assert rc == 1, report
+    assert "kept-mcp-entries" not in _failed(report), report
+    diagnosis = f"notes (claude): cannot read {scenario.path('claude').name}"
+    assert diagnosis in output, output
+    assert diagnosis in reported, report
+    assert "remove each from its file" not in output + reported
+
+
+def test_a_shared_mcp_json_handed_from_claude_to_copilot_is_not_kept(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """claude and copilot share the project .mcp.json: moving ``targets:`` from claude to
+    copilot leaves the same key claimed by a surviving runtime, so it is never kept.
+    The two share a file only at project scope."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    if scenario.user_scope:
+        pytest.skip("claude and copilot share a native MCP file only at project scope")
+    manifest = load_yaml(scenario.root / "apm.yml")
+    manifest["targets"] = ["claude", "copilot"]
+    dump_yaml(manifest, scenario.root / "apm.yml")
+    scenario.declare([{**_http(), "targets": ["claude"]}])
+    _success(scenario.install(targets="claude,copilot"))
+    scenario.declare([{**_http(), "targets": ["copilot"]}])
+
+    before_install = _audit_json(scenario)[1]
+    results = [
+        scenario.install(targets="claude,copilot"),
+        scenario.install("--frozen", targets="claude,copilot"),
+    ]
+    rc, report = _audit_json(scenario)
+
+    assert "kept-mcp-entries" not in _failed(before_install), before_install
+    for result in results:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "Kept MCP server" not in result.stdout + result.stderr
+    assert rc == 0, report
+    assert "notes" in scenario.servers("claude")
+
+
+def test_a_dropped_claim_is_invisible_without_this_machine_s_records(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """Pinned limit (record v10 I3.4): the declaration changed as the server moved to a
+    new runtime, so the refusal dropped the claim. Without this machine's records (a CI
+    runner) neither command reports kept-mcp-entries, and the entry stays untouched."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    _refuse_deselection(scenario, {"url": _PERSONAL})
+    kept = scenario.servers("claude")["notes"]
+    shutil.rmtree(scenario.isolated.config_root / "deployment-receipts" / "mcp")
+
+    frozen = scenario.install("--frozen")
+    rc, report = _audit_json(scenario)
+
+    assert frozen.returncode == 0, frozen.stdout + frozen.stderr
+    assert rc == 0, report
+    assert scenario.servers("claude")["notes"] == kept
+
+
+def test_a_ci_runner_without_records_reaches_the_same_kept_verdict(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """CI shape: no write receipts, and at user scope a fresh HOME without the user-wide
+    config. The lockfile's claim alone is the finding: both commands exit 1 under
+    kept-mcp-entries with the same remedy. Running it where the entry lives (removed,
+    then install) drops the claim, and the CI shape then passes."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    user_scope = scenario.user_scope
+    _kept_state(scenario, "edited", "claude")
+    shutil.rmtree(scenario.isolated.config_root / "deployment-receipts")
+    local = scenario.path("claude").read_bytes()
+    if user_scope:
+        scenario.path("claude").unlink()
+
+    frozen = scenario.install("--frozen")
+    rc, report = _audit_json(scenario)
+
+    output = frozen.stdout + frozen.stderr
+    assert frozen.returncode == 1, output
+    assert rc == 1, report
+    assert set(_failed(report)) == {"kept-mcp-entries"}, report
+    assert _failed(report)["kept-mcp-entries"]["message"] == _kept_remedy(scenario)
+    assert output.count(f"[x] {_kept_remedy(scenario)}") == 1, output
+    path = scenario.path("claude")
+    data = json.loads(local)
+    del data["mcpServers"]["notes"]
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    _success(scenario.install())
+    assert scenario.lock().mcp_target_servers == {"codex": ["notes"]}
+    if user_scope:
+        path.unlink()
+    _success(scenario.install("--frozen"))
+    assert _audit_json(scenario)[0] == 0
 
 
 def test_a_declared_collision_stays_under_native_mcp_ownership(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,
 ) -> None:
-    """A kept claim whose locked declaration targets that runtime again is a collision:
-    audit reports it under native-mcp-ownership alone, exit 1."""
+    """A differing same-name entry on a runtime the locked declaration targets but the lock
+    does not claim is a real collision: native-mcp-ownership alone, exit 1."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
-    _kept_state(scenario, "edited", "claude")
+    manifest = load_yaml(scenario.root / "apm.yml")
+    manifest["targets"] = ["claude", "codex"]
+    dump_yaml(manifest, scenario.root / "apm.yml")
+    scenario.declare([{**_http(), "targets": ["codex"]}])
+    _success(scenario.install())
+    scenario.declare([_http()])
     lock_path = scenario.root / "apm.lock.yaml"
-    lock = scenario.lock()
-    lock.mcp_configs["notes"]["targets"] = ["claude", "codex"]
-    lock.write(lock_path)
+    document = load_yaml(lock_path)
+    document["mcp_configs"]["notes"].pop("targets", None)
+    dump_yaml(document, lock_path)
+    scenario.write("claude", _PERSONAL)
 
     rc, report = _audit_json(scenario)
 
-    failed = {check["name"] for check in report["checks"] if not check["passed"]}
     assert rc == 1, report
-    assert failed == {"native-mcp-ownership"}, report
+    assert set(_failed(report)) == {"native-mcp-ownership"}, report
 
 
 def test_a_user_s_own_same_named_server_apm_never_claimed_is_left_alone(
@@ -1551,4 +1706,3 @@ def test_a_user_s_own_same_named_server_apm_never_claimed_is_left_alone(
         assert "Kept MCP server" not in result.stdout + result.stderr
     assert rc == 0, report
     assert scenario.path("claude").read_bytes() == personal
-    assert "mcp_kept_servers" not in load_yaml(scenario.root / "apm.lock.yaml")

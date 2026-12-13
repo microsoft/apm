@@ -57,6 +57,7 @@ def stale_claim_remover(
     baselines: tuple[dict, dict],
 ) -> Callable[[builtins.set, str | None, str | None], None]:
     """Return the ``remove`` step: retire stale claims against their recorded baselines."""
+    from apm_cli.install.errors import RequiredIntegrationError
     from apm_cli.integration.mcp_integrator import MCPIntegrator
 
     project_root, user_scope, scope = destination
@@ -64,21 +65,40 @@ def stale_claim_remover(
 
     def remove(names: builtins.set, runtime: str | None, exclude: str | None) -> None:
         kept: builtins.set = set()
-        MCPIntegrator.remove_stale(
-            names,
-            runtime,
-            exclude,
-            project_root=project_root,
-            user_scope=user_scope,
-            scope=scope,
-            fail_on_write_error=True,
-            stored_configs=stored_configs,
-            native_hashes=native_hashes,
-            kept=kept,
-        )
+        try:
+            MCPIntegrator.remove_stale(
+                names,
+                runtime,
+                exclude,
+                project_root=project_root,
+                user_scope=user_scope,
+                scope=scope,
+                fail_on_write_error=True,
+                stored_configs=stored_configs,
+                native_hashes=native_hashes,
+                kept=kept,
+            )
+        except RequiredIntegrationError as exc:
+            raise _kept_refusal(exc, user_scope=user_scope) from exc
         logger.record_mcp_removed(names - kept)
 
     return remove
+
+
+def _kept_refusal(error: Exception, *, user_scope: bool) -> Exception:
+    """An install's refused retirement keeps a claim the manifest no longer selects: name
+    the one kept-mcp-entries remedy frozen install and audit print (#4864 R)."""
+    from apm_cli.core import remediation
+    from apm_cli.install.errors import RequiredIntegrationError
+    from apm_cli.install.mcp.ownership import RECONCILE_MANUALLY
+
+    fix = remediation.KEPT_MCP_ENTRY_UNPROVEN
+    if user_scope:
+        fix = fix.with_command("apm install -g")
+    message = str(error)
+    if RECONCILE_MANUALLY not in message:
+        return error
+    return RequiredIntegrationError(message.replace(RECONCILE_MANUALLY, fix.sentence()))
 
 
 def record_refused_retirement(
@@ -170,7 +190,6 @@ def record_refused_retirement(
         logger=logger,
         fail_on_write_error=True,
         stamp_version=stamp_version,
-        add_kept_servers=dropped,
     )
     return dropped
 

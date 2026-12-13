@@ -43,7 +43,6 @@ TOP_LEVEL_FIELDS: Mapping[str, str] = MappingProxyType(
         "mcp_configs": _F,  # nested server configs are re-emitted as parsed
         "mcp_omissions": _A,
         "mcp_target_servers": _A,
-        "mcp_kept_servers": _A,  # a refused deselection's kept claims (#4864)
         "mcp_config_provenance": _A,
         "lsp_servers": _A,
         "lsp_configs": _A,
