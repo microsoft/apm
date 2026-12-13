@@ -301,8 +301,6 @@ def raise_selected_dependency_failure(ctx: InstallContext) -> NoReturn:
     if ctx.diagnostics is not None:
         for dep_display, fail_msg in ctx.transitive_failures:
             ctx.diagnostics.error(fail_msg, package=dep_display)
-    if _direct_virtual_subdirectory_failed(ctx):
-        raise_direct_dependency_failure(ctx)
     raise_direct_dependency_failure(
         ctx, "One or more dependencies failed to resolve; nothing was changed."
     )
