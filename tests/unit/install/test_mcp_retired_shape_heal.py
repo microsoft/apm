@@ -159,9 +159,10 @@ def test_every_runtime_with_retired_shapes_compares_native_content(
         if remote_shape_of(ClientFactory.create_client(runtime, project_root=tmp_path)).retired
     ]
     assert "hermes" in healing
-    for runtime in healing:
-        client = ClientFactory.create_client(runtime, project_root=tmp_path)
-        assert client.compares_native_connections is True, runtime
+    from apm_cli.install.mcp.ownership import native_comparison_clients
+
+    compared = native_comparison_clients(healing, project_root=tmp_path, user_scope=False)
+    assert set(compared) == set(healing)
 
 
 def test_self_defined_vscode_streamable_alias_heals_without_fingerprint(tmp_path: Path) -> None:

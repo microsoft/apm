@@ -62,6 +62,7 @@
       "guards": [
         "install-deployment-mcp-ownership-migration",
         "install-deployment-mcp-native-comparison",
+        "install-deployment-mcp-native-comparison-closed",
         "install-deployment-mcp-removal-ownership",
         "install-deployment-user-config-parse-aliases",
         "install-deployment-user-config-parse-audit",
