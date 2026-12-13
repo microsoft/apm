@@ -100,6 +100,7 @@ _SESSION_HOME_ROOTS = tuple(os.environ.get(key) for key in ("HOME", "USERPROFILE
 # a blocked helper stalls each `git credential fill` until its timeout and
 # outlives the killed git (#5474). See tests/utils/credential_helpers.py.
 from tests.utils import credential_helpers as _credential_helpers  # noqa: E402
+from tests.utils import gh_cli_guard as _gh_cli_guard  # noqa: E402
 
 _credential_helpers.isolate_git_credential_helpers(Path(tempfile.mkdtemp(prefix="apm-test-git-")))
 
@@ -400,6 +401,31 @@ def _restore_executable_caches():
         os.environ[git_env._NO_CWD_SEARCH] = cwd_search
 
 
+_UNIT_TESTS = Path(__file__).resolve().parent / "unit"
+# Taken at import, before any test edits PATH: the gh executables unit tests must not run.
+_REAL_GH = _gh_cli_guard.real_gh_executables(os.environ.get("PATH"))
+_EMPTY_GH_CONFIG = Path(tempfile.mkdtemp(prefix="apm-test-gh-"))
+
+
+@pytest.fixture(autouse=True)
+def _unit_tests_never_reach_the_host_gh(request: pytest.FixtureRequest):
+    """Keep unit tests off the host's gh CLI and GitHub tokens (tests/utils/gh_cli_guard.py).
+
+    A private MonkeyPatch, not the ``monkeypatch`` fixture: requesting that here
+    would change when a test's own patches are undone relative to its fixtures.
+    """
+    if not Path(request.node.path).is_relative_to(_UNIT_TESTS) or request.node.get_closest_marker(
+        _gh_cli_guard.OPT_OUT_MARKER
+    ):
+        yield
+        return
+    with (
+        pytest.MonkeyPatch.context() as patches,
+        _gh_cli_guard.host_gh_refused(patches, _REAL_GH, _EMPTY_GH_CONFIG),
+    ):
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _isolate_discovery_state():
     """Clear process-scoped discovery cache + perf counters between tests.
@@ -570,10 +596,16 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     The CLI imports each verb's module on first dispatch; loading the command
     tree here keeps tests that patch a source module and then invoke a verb
     from leaving that verb's module bound to the mock.
+
+    GitPython is loaded here too. Its import runs ``git version``, so a first
+    import inside a test that clears ``os.environ`` finds no git on Windows
+    (there is no default search path) and fails with "Bad git executable",
+    depending on which test reaches GitPython first in the worker.
     """
     import importlib
 
     import click
+    import git  # noqa: F401
 
     from apm_cli.cli import cli
 
