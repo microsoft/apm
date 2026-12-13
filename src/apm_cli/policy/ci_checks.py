@@ -957,11 +957,8 @@ def _kept_mcp_entries(
 
     Empty when nothing was kept, so audit output is unchanged for every other project.
     """
-    from ..install.mcp.write_receipts import (
-        kept_mcp_writes,
-        unclaimed_mcp_writes,
-        unusable_mcp_evidence,
-    )
+    from ..install.mcp.unowned_writes import unclaimed_mcp_writes
+    from ..install.mcp.write_receipts import kept_mcp_writes, unusable_mcp_evidence
 
     kept = kept_mcp_writes(
         project_root, user_scope=user_scope, managed=lock.mcp_servers, configs=lock.mcp_configs
