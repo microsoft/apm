@@ -10,7 +10,15 @@ Outside an install both record nothing.
 
 from __future__ import annotations
 
+import os
+import stat
 from pathlib import Path
+from typing import Any
+
+from ...utils.diagnostics import printable_ascii_text
+
+# Config paths already warned about in this process: one warning per file.
+_RESTRICT_WARNED: set[str] = set()
 
 
 def journal_config_write(config_path: Path, text: str, *, lf: bool = False) -> None:
@@ -40,3 +48,62 @@ def journal_config_written(config_path: Path) -> None:
     from ...integration.write_seam import record_after_write
 
     record_after_write(config_path, follow=True)
+
+
+def note_resolved_value(adapter: Any, value: str) -> None:
+    """Record that *adapter* resolved *value* from the environment or a prompt (#5822)."""
+    if value:
+        adapter.__dict__.setdefault("_resolved_env_values", set()).add(value)
+
+
+def stores_resolved_value(adapter: Any, text: str) -> bool:
+    """Whether config *text* holds a value *adapter* resolved, not only references."""
+    return any(value in text for value in adapter.__dict__.get("_resolved_env_values", ()))
+
+
+def restrict_config_after_resolved_write(config_path: Path) -> None:
+    """Drop group and other permission bits from a config that now holds a resolved value.
+
+    The single owner for #5822. Only a regular file the user owns changes: a
+    symlink, another user's file and any non-regular file are left as they
+    are, and another user's file is named in a warning instead. Each file is
+    named once per process. Windows permissions are out of scope.
+    """
+    if os.name == "nt":
+        return
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(config_path, flags)
+    except OSError:
+        return  # gone, unreadable, or a symlink (O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        mode = stat.S_IMODE(info.st_mode)
+        if not stat.S_ISREG(info.st_mode) or not mode & 0o077:
+            return
+        if info.st_uid != os.geteuid():
+            _warn_once(
+                config_path,
+                f"{printable_ascii_text(str(config_path))} holds a resolved environment value "
+                f"and other users can read it (mode {mode:o}); it is not your file, so APM left "
+                "its permissions unchanged",
+            )
+            return
+        os.fchmod(fd, mode & ~0o077)
+    finally:
+        os.close(fd)
+    _warn_once(
+        config_path,
+        f"{printable_ascii_text(str(config_path))} holds a resolved environment value; APM "
+        f"removed group and other permissions (mode {mode:o} -> {mode & ~0o077:o})",
+    )
+
+
+def _warn_once(config_path: Path, message: str) -> None:
+    key = str(config_path)
+    if key in _RESTRICT_WARNED:
+        return
+    _RESTRICT_WARNED.add(key)
+    from ...core.command_logger import library_logger
+
+    library_logger().warning(message)

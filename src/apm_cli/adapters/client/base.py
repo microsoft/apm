@@ -17,7 +17,13 @@ from ...utils.atomic_io import umask_file_mode
 from ...utils.diagnostics import printable_ascii_text
 from ...utils.json_config import json_config_text, write_json_config
 from ...utils.path_security import has_symlink_component, user_config_crosses_link
-from .config_journal import journal_config_write, journal_config_written
+from .config_journal import (
+    journal_config_write,
+    journal_config_written,
+    note_resolved_value,
+    restrict_config_after_resolved_write,
+    stores_resolved_value,
+)
 from .fingerprint_final import FinalFingerprint
 
 _INPUT_VAR_RE = re.compile(r"\$\{input:([^}]+)\}")
@@ -713,10 +719,8 @@ class MCPClientAdapter(FinalFingerprint, ABC):
         if self._is_linked_project_config(config_path):
             raise OSError(symlinked_mcp_config_refusal(config_path))
         trailing_newline = self.json_config_trailing_newline
-        journal_config_write(
-            config_path,
-            json_config_text(config_path, config, default_trailing_newline=trailing_newline),
-        )
+        text = json_config_text(config_path, config, default_trailing_newline=trailing_newline)
+        journal_config_write(config_path, text)
         from ...integration.config_file_provenance import recorded_install_write
 
         project = shared and self._is_project_config_path(config_path)
@@ -730,6 +734,8 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             )
         if not project:
             os.chmod(config_path, 0o600)
+        elif stores_resolved_value(self, text):
+            restrict_config_after_resolved_write(config_path)
         journal_config_written(config_path)
 
     @abstractmethod
@@ -1652,6 +1658,7 @@ class MCPClientAdapter(FinalFingerprint, ABC):
 
             if value and value.strip():
                 resolved[name] = value
+                note_resolved_value(self, value)
             elif name in self._DEFAULT_GITHUB_ENV and (
                 name in empty_value_vars or not required or skip_prompting
             ):
@@ -1696,6 +1703,7 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             env_value = env_overrides.get(env_name) or os.getenv(env_name)
             if not env_value and not skip_prompting:
                 env_value = Prompt.ask(f"Enter value for {env_name}", password=True)
+            note_resolved_value(self, env_value)
             return env_value if env_value else match.group(0)
 
         return _ENV_PLACEHOLDER_RE.sub(_replace, value)
