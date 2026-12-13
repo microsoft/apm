@@ -115,7 +115,10 @@ def test_the_work_counts_compare_new_with_base(tmp_path, capsys, new_fs, verdict
 
     _rc, out = _report(tmp_path, capsys)
 
-    assert f"| tree-10 | install-g-23-plugins-repass | {verdict} | {deltas} | {same} |" in out
+    assert (
+        f"| tree-10 | install-g-23-plugins-repass | {verdict} (3 runners) | {deltas} | {same} |"
+        in out
+    )
     assert "| 100/40/7/30 |" in out
 
 
@@ -134,7 +137,7 @@ def test_a_count_delta_within_the_runner_spread_is_no_work_change(
     _rc, out = _report(tmp_path, capsys)
 
     spread = max(max(new_stats) - min(new_stats), 1)
-    assert f"| tree-10 | j | {verdict} | {deltas} | stat_calls {spread} |" in out
+    assert f"| tree-10 | j | {verdict} (3 runners) | {deltas} | stat_calls {spread} |" in out
 
 
 def test_abab_counts_each_sides_work_once_untimed(tmp_path, monkeypatch) -> None:
@@ -174,3 +177,55 @@ def test_a_serial_resolve_context_runs_the_resolver_sequentially(tmp_path) -> No
 
     assert code == 0
     assert out.split()[0] == "1"
+
+
+def test_a_runner_that_counted_one_side_gives_no_verdict(tmp_path, capsys) -> None:
+    for shard in (1, 2, 3):
+        _cell(tmp_path, "counts-base", shard, "j", 9.0, fs=_FS)
+    for shard in (1, 2):
+        _cell(tmp_path, "counts-new", shard, "j", 9.0, fs=_FS)
+
+    _rc, out = _report(tmp_path, capsys)
+
+    assert "| tree-10 | j | n/a (a run failed or a runner lacks a side) |" in out
+
+
+def test_a_control_present_in_two_fixtures_voids_the_run(tmp_path, capsys) -> None:
+    _pairs(tmp_path, "copy-14-plugins", 1.0)
+    for shard in (1, 2, 3):
+        for run_dir in ("base-00", "new-00"):
+            path = tmp_path / f"shard-{shard}" / "runs" / run_dir / "journeys-copy-14-plugins.json"
+            report = json.loads(path.read_text(encoding="utf-8"))
+            report["results"].append({**report["results"][0], "fixture": "tree-50"})
+            path.write_text(json.dumps(report), encoding="utf-8")
+
+    rc, out = _report(tmp_path, capsys, "--control", "copy-14-plugins")
+
+    assert rc == 1
+    assert "control journey 'copy-14-plugins' has 2 cells, not 1" in out
+
+
+def test_hashed_bytes_is_never_compared_work(tmp_path, capsys) -> None:
+    for shard in (1, 2, 3):
+        _cell(tmp_path, "counts-base", shard, "j", 9.0, fs={**_FS, "hashed_bytes": 1000})
+        _cell(tmp_path, "counts-new", shard, "j", 9.0, fs={**_FS, "hashed_bytes": 999})
+
+    _rc, out = _report(tmp_path, capsys)
+
+    assert "hashed_bytes" not in ci_bench._WORK_KEYS
+    assert "| tree-10 | j | yes (3 runners) | equal | exact |" in out
+
+
+def test_setup_and_counted_runs_share_one_env_under_serial_resolve(tmp_path) -> None:
+    fixture = journeys.Fixture(name="tree-10", template=tmp_path, roots=(".",))
+    world = SimpleNamespace(
+        env={k: v for k, v in os.environ.items() if k != "APM_RESOLVE_PARALLEL"}
+    )
+    ctx = journeys.Context(fixture, world, [sys.executable, "-c", _PRINT_RESOLVE], tmp_path)
+    ctx.serial_resolve = True
+
+    setup = ctx.run([], tmp_path)  # what the replay setup's recording runs get
+    _code, timed, _cpu = ctx.timed_run([], tmp_path)  # what the counted run gets
+
+    assert setup.returncode == 0
+    assert setup.stdout.split()[0] == timed.split()[0] == "1"

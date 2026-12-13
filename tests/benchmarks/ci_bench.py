@@ -416,6 +416,8 @@ def _render_instrument(result: dict | None) -> list[str]:
     return lines
 
 
+# Compared work. hashed_bytes is never one: hashed strings embed the base/new
+# checkout path, so it measures path length, not work.
 _WORK_KEYS = (
     "stat_calls",
     "lstat_calls",
@@ -424,6 +426,7 @@ _WORK_KEYS = (
     "open_reads",
     "files_written",
     "lockfile_reads",
+    "hash_objects",
 )
 
 
@@ -454,8 +457,13 @@ def work_counts(root: Path) -> list[dict]:
     rows = []
     for (fixture, journey, rtt), sides in sorted(cells.items()):
         shards = sorted(set(sides.get("base", {})) & set(sides.get("new", {})))
+        every = set(sides.get("base", {})) | set(sides.get("new", {}))
         pairs = [(sides["base"][s], sides["new"][s]) for s in shards]
-        complete = bool(pairs) and all(b is not None and n is not None for b, n in pairs)
+        complete = (
+            bool(pairs)
+            and set(shards) == every  # a runner that counted one side only: no verdict
+            and all(b is not None and n is not None for b, n in pairs)
+        )
         row = {"fixture": fixture, "journey": journey, "rtt_ms": rtt, "runners": len(shards)}
         if not complete:
             row.update(new_le_base=None, deltas={}, deterministic=False)
@@ -495,7 +503,11 @@ def _render_work_counts(rows: list[dict]) -> list[str]:
         "|---|---|---|---|---|---|",
     ]
     for row in rows:
-        verdict = {True: "yes", False: "NO", None: "n/a (a run failed)"}[row["new_le_base"]]
+        verdict = {
+            True: f"yes ({row['runners']} runners)",
+            False: f"NO ({row['runners']} runners)",
+            None: "n/a (a run failed or a runner lacks a side)",
+        }[row["new_le_base"]]
         deltas = "; ".join(f"{k} {v:+d}" for k, v in row["deltas"].items()) or "equal"
         base = row.get("base") or {}
         work = "/".join(
