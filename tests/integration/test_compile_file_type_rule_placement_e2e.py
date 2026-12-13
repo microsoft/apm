@@ -1,9 +1,11 @@
-"""File-type rules in a compiled AGENTS.md: headed, in the narrowest covering folder.
+"""File-type rules in a compiled AGENTS.md: headed once, in a covering folder.
 
 PROMISE: AGENTS.md has no file-type scoping, so ``apm compile`` writes each
-``applyTo`` instruction under a ``## Files matching `<pattern>``` heading in the
-AGENTS.md of the narrowest folder holding every matching file, and nowhere else
-(docs reference/cli/compile.md; #5393 closed by design: portability first).
+``applyTo`` instruction once, under a ``## Files matching `<pattern>``` heading,
+in the AGENTS.md of the folder its placement optimizer picks to cover every
+matching file, and nowhere else (docs reference/cli/compile.md; #5393 closed by
+design: portability first). These patterns are concentrated, so the optimizer
+picks their closest common folder; ``**/*.md`` spans the tree and goes to the root.
 Runs the installed CLI. The heading is also how ``claude_agents_md`` reads a
 compiled AGENTS.md back (``_section_carries_block``), so writer and reader must agree.
 """
@@ -45,16 +47,17 @@ def _sentinel(name: str) -> str:
     return f"FILE-TYPE-RULE-{name} applies only to matching files."
 
 
-def _sections(agents_md: Path) -> dict[str, str]:
-    """Each rule sentinel in *agents_md* mapped to the heading it sits under."""
-    found: dict[str, str] = {}
+def _sections(agents_md: Path) -> list[tuple[str, str]]:
+    """Every rule sentinel occurrence in *agents_md*, with the heading it sits under.
+
+    A list, not a map: a rule repeated under a second heading must stay visible.
+    """
+    found: list[tuple[str, str]] = []
     heading = ""
     for line in agents_md.read_text(encoding="utf-8").splitlines():
         if line.startswith("## "):
             heading = line
-        for name in RULES:
-            if _sentinel(name) in line:
-                found[name] = heading
+        found += [(name, heading) for name in RULES if _sentinel(name) in line]
     return found
 
 
@@ -97,7 +100,7 @@ def test_each_file_type_rule_is_headed_and_placed_in_its_narrowest_folder(
     placed: dict[str, list[tuple[str, str]]] = {name: [] for name in RULES}
     for agents_md in sorted(project.rglob("AGENTS.md")):
         folder = agents_md.parent.relative_to(project).as_posix()
-        for name, heading in _sections(agents_md).items():
+        for name, heading in _sections(agents_md):
             placed[name].append((folder, heading))
     assert placed == {
         name: [(folder, f"## Files matching `{pattern}`")]

@@ -36,8 +36,10 @@ not import `@AGENTS.md`, compile warns, because Claude Code does not load
 
 `AGENTS.md` has no file-type scoping. Compile writes each file-type
 instruction (for example `applyTo: "**/*.py"`) under a
-``## Files matching `**/*.py` `` heading, in the `AGENTS.md` of the narrowest
-folder that holds every matching file. Copilot reads both `AGENTS.md` and
+``## Files matching `**/*.py` `` heading, in the `AGENTS.md` of a folder its
+placement optimizer picks to cover every matching file, usually their closest
+common folder. A pattern whose files spread across most of the project, or that
+matches no file, goes to the root `AGENTS.md`. Copilot reads both `AGENTS.md` and
 `.github/instructions/`, so in a project that also targets Copilot it can see
 the same instruction twice. Compile keeps it in `AGENTS.md` so every harness
 that reads `AGENTS.md` gets it.
