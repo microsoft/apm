@@ -333,8 +333,38 @@ class IntelliJClientAdapter(CopilotClientAdapter):
         updated[self.mcp_servers_key] = servers
         self._write_config(Path(self.get_config_path()), updated)
 
-    def migrate_legacy_managed_servers(self, owned_names: set[str]) -> set[str]:
-        """Project only provenance-owned legacy entries into canonical config."""
+    def obsolete_copies(self) -> tuple[str, str, set[str], set[str]] | None:
+        """The obsolete file's text, path and server names, and the canonical names.
+
+        Read-only, for ``apm audit`` (#4792): ``None`` when there is no usable
+        obsolete file. An unusable canonical file holds no names.
+        """
+        legacy_path_value = self.get_legacy_config_path()
+        if legacy_path_value is None:
+            return None
+        legacy_path = Path(legacy_path_value)
+        try:
+            raw = self._read_text(legacy_path)
+            if raw is None:
+                return None
+            legacy = self._parse_config(raw, legacy_path)
+            present = set(self._server_table(legacy, legacy_path))
+        except IntelliJConfigError:
+            return None
+        servers = self.get_current_config().get(self.mcp_servers_key)
+        canonical_names = set(servers) if isinstance(servers, dict) else set()
+        return raw, str(legacy_path), present, canonical_names
+
+    def migrate_legacy_managed_servers(
+        self, owned_names: set[str], verify: Callable[..., set[str]] | None = None
+    ) -> set[str]:
+        """Project only provenance-owned legacy entries into canonical config.
+
+        *verify* is the ownership owner's migration check (#4792): it proves
+        each obsolete copy on the text read here before either file is
+        written, returns the copies that may move and refuses the rest. A
+        copy it keeps stays byte-identical in both files.
+        """
         if not owned_names:
             return set()
         legacy_path_value = self.get_legacy_config_path()
@@ -342,11 +372,12 @@ class IntelliJClientAdapter(CopilotClientAdapter):
             return set()
         canonical_path = Path(self.get_config_path())
         legacy_path = Path(legacy_path_value)
-        if not legacy_path.exists():
+        legacy_raw = self._read_text(legacy_path)
+        if legacy_raw is None:
             return set()
 
         canonical = self._read_config(canonical_path)
-        legacy = self._read_config(legacy_path)
+        legacy = self._parse_config(legacy_raw, legacy_path)
         legacy_servers = self._server_table(legacy, legacy_path)
         migrated = set(legacy_servers)
         migrated.intersection_update(owned_names)
@@ -354,6 +385,15 @@ class IntelliJClientAdapter(CopilotClientAdapter):
             return set()
 
         canonical_servers = self._server_table(canonical, canonical_path)
+        if verify is not None:
+            migrated &= verify(
+                legacy_raw,
+                str(legacy_path),
+                present=set(migrated),
+                canonical_names=set(canonical_servers),
+            )
+            if not migrated:
+                return set()
         for name in sorted(migrated):
             if name not in canonical_servers:
                 canonical_servers[name] = legacy_servers[name]

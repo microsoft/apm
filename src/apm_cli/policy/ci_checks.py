@@ -950,6 +950,27 @@ def _edited_native_mcp_entries(
     return (check,)
 
 
+def _obsolete_mcp_copies(project_root: Path, lock: LockFile) -> tuple[CheckResult, ...]:
+    """Name the obsolete JetBrains copies a migration keeps; fail where it refuses (#4792).
+
+    Read from the lockfile's JetBrains claims, as install migrates them: JetBrains
+    is an MCP-only runtime, not a recorded file target. Empty when there is no
+    obsolete copy to report, so audit output is unchanged for every other project.
+    """
+    from ..install.mcp.removal_proof import obsolete_mcp_copy_findings
+
+    notes, refusal = obsolete_mcp_copy_findings(lock, project_root=project_root)
+    if refusal is None and not notes:
+        return ()
+    check = CheckResult(
+        name="obsolete-mcp-copies",
+        passed=refusal is None,
+        message=refusal or f"{len(notes)} obsolete JetBrains MCP cop(ies) kept",
+        notes=tuple(notes),
+    )
+    return (check,)
+
+
 def _kept_mcp_entries(
     project_root: Path, lock: LockFile, *, user_scope: bool, lockless: bool = False
 ) -> tuple[CheckResult, ...]:
@@ -1950,6 +1971,8 @@ def run_baseline_checks(
         or any(
             _run(check) for check in _kept_mcp_entries(deployment_root, lock, user_scope=user_scope)
         )
+        # 7e: obsolete JetBrains copies a migration keeps or refuses (#4792)
+        or any(_run(check) for check in _obsolete_mcp_copies(project_root, lock))
     ):
         return result
 

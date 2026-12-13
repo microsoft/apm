@@ -6,9 +6,11 @@ directly and deleted entries the user had edited. This guard scans every
 product module, not a list of known callers:
 
 * a config cleaner (``_clean_json_mcp_config`` and its TOML, Hermes and Claude
-  twins, and the IntelliJ adapter's ``remove_managed_servers``) is called only
-  with ``verify=`` bound to the owner check (``_owner_check`` or the
-  ``remove_stale`` local ``owner``), except inside the exact-key remover;
+  twins, the IntelliJ adapter's ``remove_managed_servers`` and the legacy
+  migrators ``migrate_legacy_managed_servers``) is called only with ``verify=``
+  bound to the owner check (``_owner_check``, the ``remove_stale`` local
+  ``owner`` or ``migration_owner_check``), except inside the exact-key remover
+  and at a site that hands it only names it already proved;
 * the exact-key remover ``_remove_native_entry`` is called only from its
   owner-gated sites, each of which proves the entry before removing it;
 * no remover is handed around by reference, so a caller cannot reach one
@@ -32,11 +34,12 @@ _CLEANERS = frozenset(
         "_clean_hermes_mcp_config",
         "_clean_json_mcp_config",
         "_clean_toml_mcp_config",
+        "migrate_legacy_managed_servers",
         "remove_managed_servers",
     }
 )
 _EXACT_KEY_REMOVER = "_remove_native_entry"
-_OWNER_CHECKS = frozenset({"_owner_check", "owner"})
+_OWNER_CHECKS = frozenset({"_owner_check", "migration_owner_check", "owner"})
 # The exact-key remover runs a cleaner on a key its caller already proved.
 _UNVERIFIED_CLEANER_SITES = frozenset(
     {("src/apm_cli/integration/mcp_install_support.py", "_remove_native_entry")}
@@ -48,6 +51,11 @@ _EXACT_KEY_SITES = frozenset(
         ("src/apm_cli/install/mcp/write_receipts.py", "McpWriteReceipts.retire_undeclared"),
     }
 )
+# Sites that prove each name with the comparator first and hand the cleaner only
+# that set, named here: the Codex migration takes its verified names (#4792).
+_PROVEN_NAME_SITES = {
+    ("src/apm_cli/integration/mcp_integrator_install.py", "run_mcp_install"): "verified_names",
+}
 _REMOVERS = _CLEANERS | {_EXACT_KEY_REMOVER}
 
 
@@ -68,6 +76,12 @@ def _owner_verified(node: ast.Call) -> bool:
     return False
 
 
+def _proven_names(node: ast.Call, path: str, scope: str) -> bool:
+    proven = _PROVEN_NAME_SITES.get((path, scope))
+    first = node.args[0] if node.args else None
+    return proven is not None and isinstance(first, ast.Name) and first.id == proven
+
+
 def _removal_findings(path: str, scope: str, nodes: tuple[ast.AST, ...]) -> list[Violation]:
     findings: list[Violation] = []
     called: set[int] = set()
@@ -77,7 +91,9 @@ def _removal_findings(path: str, scope: str, nodes: tuple[ast.AST, ...]) -> list
         name = _callee(node)
         called.add(id(node.func))
         if name in _CLEANERS and not (
-            _owner_verified(node) or (path, scope) in _UNVERIFIED_CLEANER_SITES
+            _owner_verified(node)
+            or (path, scope) in _UNVERIFIED_CLEANER_SITES
+            or _proven_names(node, path, scope)
         ):
             findings.append(
                 _summary(

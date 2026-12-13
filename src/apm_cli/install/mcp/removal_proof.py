@@ -6,6 +6,7 @@ comparator and the refusing wrapper ``require_removable_mcp_connections``.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -148,3 +149,128 @@ def keep_unrecorded_mcp_claims(
                 symbol="warning",
             )
     return kept
+
+
+def judge_obsolete_mcp_copies(
+    runtime: str,
+    client: Any,
+    names: set[str],
+    stored_configs: dict[str, dict],
+    native_hashes: dict[str, str] | None,
+    *,
+    text: str,
+    canonical_names: set[str],
+) -> tuple[set[str], list[str], list[str]]:
+    """The verdict on each claimed copy in an obsolete config file: ``(movable, kept, refused)``.
+
+    The one decision an obsolete-file migration and ``apm audit`` read (#4792).
+    A copy that proves APM's unchanged write is movable. Any other copy stays
+    byte-identical where it is: kept and named (exit 0) when the canonical
+    file already holds the name, refused before any write (exit 1) when it
+    does not, since moving it would silently replace what the IDE reads.
+    """
+    if not names:
+        return set(), [], []
+    unproven = set(mcp_removal_conflicts(client, names, stored_configs, native_hashes, text=text))
+    unproven |= unrecorded_mcp_claims(runtime, client, names, stored_configs, native_hashes)
+    kept = sorted(unproven & canonical_names)
+    refused = sorted(unproven - canonical_names)
+    return names - unproven, kept, refused
+
+
+def obsolete_copy_note(name: str, obsolete: str, canonical: str) -> str:
+    """The kept line for a copy only the obsolete file holds unchanged by APM."""
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    return kept_note(
+        f"MCP server '{printable_ascii_text(name)}' in {obsolete}",
+        "the IDE no longer reads this file",
+        f"Move your edits into {canonical} or delete it from {obsolete}.",
+    )
+
+
+def obsolete_copy_refusal(names: list[str], obsolete: str, canonical: str) -> str:
+    """The refusal for copies whose move would replace what the IDE reads."""
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    shown = ", ".join(printable_ascii_text(name) for name in names)
+    return (
+        f"Preserved MCP connection(s) {shown} in {obsolete}: the IDE no longer reads "
+        "this file, and the entry differs from what APM wrote, so APM did not move it "
+        f"to {canonical}. Move your edits into {canonical} or delete it from "
+        f"{obsolete}, then retry the same command."
+    )
+
+
+def migration_owner_check(
+    runtime: str,
+    client: Any,
+    names: set[str],
+    stored_configs: dict[str, dict],
+    native_hashes: dict[str, str] | None,
+) -> Callable[..., set[str]]:
+    """The ownership owner's check an obsolete-file migration runs before any write (#4792).
+
+    The migrator hands it the obsolete text it read, the claimed names in it
+    and the names the canonical file holds; it returns the copies that may
+    move. A refused copy raises before the migrator writes either file.
+    """
+
+    def verify(text: str, path: str, *, present: set[str], canonical_names: set[str]) -> set[str]:
+        from apm_cli.install.errors import RequiredIntegrationError
+        from apm_cli.utils.console import _rich_warning
+        from apm_cli.utils.diagnostics import printable_ascii_text
+
+        movable, kept, refused = judge_obsolete_mcp_copies(
+            runtime,
+            client,
+            set(names) & present,
+            stored_configs,
+            native_hashes,
+            text=text,
+            canonical_names=canonical_names,
+        )
+        obsolete = printable_ascii_text(path)
+        canonical = printable_ascii_text(str(client.get_config_path()))
+        if refused:
+            raise RequiredIntegrationError(obsolete_copy_refusal(refused, obsolete, canonical))
+        for name in kept:
+            _rich_warning(obsolete_copy_note(name, obsolete, canonical), symbol="warning")
+        return movable
+
+    return verify
+
+
+def obsolete_mcp_copy_findings(lockfile: Any, *, project_root: Any) -> tuple[list[str], str | None]:
+    """``apm audit``'s read of the obsolete JetBrains file: ``(kept notes, refusal)``.
+
+    The same verdict a migration reaches (:func:`judge_obsolete_mcp_copies`),
+    read-only, so ``install``, ``install --frozen`` and ``audit --ci`` agree.
+    """
+    from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+    from apm_cli.factory import ClientFactory
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    names = set((lockfile.mcp_target_servers or {}).get("intellij", ()))
+    if not names:
+        return [], None
+    client = ClientFactory.create_client("intellij", project_root=project_root, user_scope=True)
+    copies = client.obsolete_copies()
+    if copies is None:
+        return [], None
+    text, path, present, canonical_names = copies
+    _movable, kept, refused = judge_obsolete_mcp_copies(
+        "intellij",
+        client,
+        names & present,
+        lockfile.mcp_configs or {},
+        DeploymentLedgerCodec.mcp_native_hashes(lockfile).get("intellij"),
+        text=text,
+        canonical_names=canonical_names,
+    )
+    obsolete = printable_ascii_text(path)
+    canonical = printable_ascii_text(str(client.get_config_path()))
+    notes = [obsolete_copy_note(name, obsolete, canonical) for name in kept]
+    refusal = obsolete_copy_refusal(refused, obsolete, canonical) if refused else None
+    return notes, refusal
