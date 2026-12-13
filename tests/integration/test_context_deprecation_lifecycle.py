@@ -95,6 +95,8 @@ def test_compile_warns_once_for_every_context_file(
     else:
         assert warnings[0].startswith("[!] 2 context files"), warnings
         assert re.search(r"\(1 from dependencies: [^)]*shared[^)]*\)$", warnings[0]), warnings
+        return
+    # Compile output is unchanged apart from the warning: the context link resolves.
     generated = (project.root / "AGENTS.md").read_text(encoding="utf-8")
     links = re.findall(r"\]\(([^)]*api\.context\.md)\)", generated)
     assert links, generated

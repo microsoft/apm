@@ -70,7 +70,12 @@ def note_planned_context_files(plan: list) -> list:
         )
         for folder in (".apm", ".github"):
             for pattern in DEPENDENCY_PRIMITIVE_PATTERNS["context"]:
-                note_context_files(sorted((root / folder).glob(pattern)), dependency=dependency)
+                # Only an existing context/ or memory/ folder is listed: the
+                # package root itself (HOME at -g) is probed, never listed.
+                directory, _, glob = pattern.rpartition("/")
+                found = root / folder / directory
+                if found.is_dir():
+                    note_context_files(sorted(found.glob(glob)), dependency=dependency)
     return plan
 
 
