@@ -271,6 +271,16 @@ def _sha256_or_none(path: Path) -> str | None:
         return None
 
 
+def _is_user_home(path: Path) -> bool:
+    """Whether *path* is the user's HOME (as the link resolver narrows it, #830)."""
+    from apm_cli.utils.realpath import resolve_path
+
+    try:
+        return resolve_path(path) == resolve_path(Path.home())
+    except (OSError, RuntimeError):
+        return False
+
+
 class BaseIntegrator:
     """Shared infrastructure for file-level integrators.
 
@@ -1704,7 +1714,9 @@ class BaseIntegrator:
         results: list[Path] = []
         seen: set = set()
 
-        dirs = [package_path]
+        # The user scope's synthetic local package is HOME: only its APM source
+        # subdirectories are content, never HOME's own top level (#830, #5838).
+        dirs = [] if _is_user_home(package_path) else [package_path]
         if subdirs:
             dirs.extend(package_path / s for s in subdirs)
 
