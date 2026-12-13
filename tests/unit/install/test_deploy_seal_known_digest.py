@@ -105,3 +105,26 @@ def test_a_file_written_from_memory_is_staged_without_reading_it_back(tmp_path: 
 
     assert f"sha256:{staged}" == expected
     assert forgotten is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_the_deploy_store_commits_a_memory_write_without_reading_it_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.cache.deploy_store import DeployStore, commit_staged
+    from apm_cli.install.phases.lockfile_deploy_records import stage_deployed_path
+
+    monkeypatch.setenv("APM_CACHE_DIR", str(tmp_path / "cache"))
+    target = tmp_path / "ref.md"
+    with invocation_scope():
+        write_seam.write_text_lf(target, "# Ref\n\u2014 body\n")
+        digest = stage_deployed_path(target)
+        target.chmod(0)  # unreadable: a read-back would store nothing
+        try:
+            stored = commit_staged()
+        finally:
+            target.chmod(0o644)
+
+    store = DeployStore.open_default()
+    assert stored == 1
+    assert store is not None and store.get(digest) == target.read_bytes()

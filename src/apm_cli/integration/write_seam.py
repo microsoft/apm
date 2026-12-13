@@ -310,7 +310,7 @@ def _copy2_bytes(source: Path, destination: Path, data: bytes) -> Path:
     return copied
 
 
-# Path -> (canonical digest, raw sha256, ascii) of bytes a seam writer held, per command:
+# Path -> (canonical digest, raw sha256, ascii, bytes) a seam writer held, per command:
 # a deployed file this command wrote from memory is never read back to be hashed (#5838 L1).
 _WRITTEN = "write-seam-written"
 
@@ -332,11 +332,11 @@ def _remember_written(path: Path, data: bytes, *, raw: str | None = None) -> Non
         return
     raw = raw or hashlib.sha256(data).hexdigest()
     canonical = raw if b"\r" not in data else canonical_digest(data)
-    written[os.path.abspath(path)] = (canonical, raw, data.isascii())
+    written[os.path.abspath(path)] = (canonical, raw, data.isascii(), data)
 
 
-def written_digests(path: str | os.PathLike[str]) -> tuple[str, str, bool] | None:
-    """``(canonical digest, raw sha256, ascii)`` of the bytes this command last wrote at *path*.
+def written_digests(path: str | os.PathLike[str]) -> tuple[str, str, bool, bytes] | None:
+    """``(canonical digest, raw sha256, ascii, bytes)`` this command last wrote at *path*.
 
     Only a seam writer that held the bytes records them; any later write through
     the seam forgets them. None: read the file.
