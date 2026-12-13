@@ -878,17 +878,21 @@ def _assert_intel_installs_nothing_from_source(workflow: dict) -> None:
     assert "shasum -a 256 -c -" in intel_shells and "sudo installer -pkg fish.pkg" in intel_shells
     assert len(shells["env"]["FISH_PKG_SHA256"]) == 64
     assert "R-INTEL-SHELL-WAIVER" in intel_shells and "::warning::" in intel_shells
+    assert "brew install" not in intel_shells, "Intel installs no Homebrew formula"
 
 
 def test_macos_intel_installs_nothing_from_source() -> None:
     _assert_intel_installs_nothing_from_source(_workflow())
 
 
-@pytest.mark.parametrize("mutation", ["brew-fish", "no-checksum", "brew-upx"])
+@pytest.mark.parametrize("mutation", ["brew-fish", "no-checksum", "brew-upx", "brew-bash"])
 def test_macos_intel_source_build_drift_is_rejected(mutation: str) -> None:
     workflow = deepcopy(_workflow())
     job = workflow_job(workflow, "build-and-validate-macos-intel")
-    if mutation == "brew-upx":
+    if mutation == "brew-bash":
+        step = workflow_step(job, "Install Unix shell startup test runtimes")
+        step["run"] += "brew install bash\n"
+    elif mutation == "brew-upx":
         step = workflow_step(job, "Install UPX")
         step["run"] = step["run"].replace('echo "[i] UPX', 'brew install upx\n  echo "[i] UPX')
     else:

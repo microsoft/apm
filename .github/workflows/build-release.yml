@@ -514,14 +514,10 @@ jobs:
           sudo installer -pkg fish.pkg -target /
           rm -f fish.pkg
           /usr/local/bin/fish --version
-          # Modern bash builds from source on Intel: allow 15 min and upgrade
-          # nothing else. Without it the bash-modern startup cases do not run
-          # on x86_64; arm64 still runs them (R-INTEL-SHELL-WAIVER).
-          if ! HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 \
-              perl -e 'alarm shift; exec @ARGV' 900 brew install bash \
-              || [ ! -x /usr/local/bin/bash ]; then
-            echo "::warning::macOS x86_64: modern bash unavailable; bash-modern shell startup cases skip here and run on macOS arm64 (R-INTEL-SHELL-WAIVER)."
-          fi
+          # Modern bash would build from source on Intel, so it is not
+          # installed: the bash-modern startup cases skip on x86_64 and run on
+          # macOS arm64 (R-INTEL-SHELL-WAIVER).
+          echo "::warning::macOS x86_64: modern bash not installed (no Homebrew bottle); bash-modern shell startup cases skip here and run on macOS arm64 (R-INTEL-SHELL-WAIVER)."
 
       - &macos-uv
         name: Install uv
