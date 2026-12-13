@@ -137,14 +137,15 @@ def kept_claims(lock: Any) -> dict[str, set[str]]:
         runtime: {
             name
             for name in names
-            if name not in claimed.get(runtime, ()) and not _targets(configs.get(name), runtime)
+            if name not in claimed.get(runtime, ())
+            and not declares_runtime(configs.get(name), runtime)
         }
         for runtime, names in (getattr(lock, "mcp_kept_servers", None) or {}).items()
     }
     return {runtime: names for runtime, names in kept.items() if names}
 
 
-def _targets(declaration: Any, runtime: str) -> bool:
+def declares_runtime(declaration: Any, runtime: str) -> bool:
     """Whether the locked declaration deploys to *runtime* (no ``targets:`` means every one)."""
     if not isinstance(declaration, dict):
         return False

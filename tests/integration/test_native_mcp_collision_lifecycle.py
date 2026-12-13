@@ -1291,11 +1291,11 @@ def test_a_refused_deselection_keeps_and_reports_an_entry_apm_did_not_write_last
     assert scenario.servers("claude")["notes"] == kept
     assert scenario.path("codex").read_bytes() == codex_before
     assert "Kept MCP server 'notes'" in output, output
+    assert "confirm no kept MCP entry remains" in output, output
     audit = scenario.audit("--no-fail-fast")
     reported = " ".join((audit.stdout + audit.stderr).split())
     assert audit.returncode != 0, reported
-    assert "cannot confirm it is the entry APM wrote" in reported, reported
-    assert "(claude)" in reported, reported
+    assert "Kept MCP server 'notes' in .mcp.json (claude): edited after APM wrote it" in reported
 
 
 @pytest.mark.parametrize(
@@ -1476,3 +1476,69 @@ def test_the_kept_entry_remedy_converges_with_the_receipt_untouched(
         rest = [row for row in receipt["writes"] if row["runtime"] != "claude"]
         assert now == {**receipt, "writes": rest}, path
         assert not [row for row in now["writes"] if row["runtime"] == "claude"], path
+
+
+def test_a_kept_entry_is_never_pruned_from_the_receipt_while_it_is_present(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """While the edited kept entry stays in its file, a complete install keeps this
+    installation's receipt and the lock's kept claim byte-identical (#4864 D2)."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    _kept_state(scenario, "edited", "claude")
+    receipts = scenario.isolated.config_root / "deployment-receipts" / "mcp"
+    evidence = {path: path.read_bytes() for path in sorted(receipts.rglob("*")) if path.is_file()}
+    kept_claims = scenario.lock().mcp_kept_servers
+
+    result = scenario.install()
+
+    output = result.stdout + result.stderr
+    assert "Kept MCP server 'notes'" in output, output
+    assert "confirm no kept MCP entry remains" in output, output
+    assert {path: path.read_bytes() for path in evidence} == evidence
+    assert scenario.lock().mcp_kept_servers == kept_claims == {"claude": ["notes"]}
+
+
+def test_a_declared_collision_stays_under_native_mcp_ownership(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """A kept claim whose locked declaration targets that runtime again is a collision:
+    audit reports it under native-mcp-ownership alone, exit 1."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    _kept_state(scenario, "edited", "claude")
+    lock_path = scenario.root / "apm.lock.yaml"
+    lock = scenario.lock()
+    lock.mcp_configs["notes"]["targets"] = ["claude", "codex"]
+    lock.write(lock_path)
+
+    rc, report = _audit_json(scenario)
+
+    failed = {check["name"] for check in report["checks"] if not check["passed"]}
+    assert rc == 1, report
+    assert failed == {"native-mcp-ownership"}, report
+
+
+def test_a_user_s_own_same_named_server_apm_never_claimed_is_left_alone(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """The user's own ``notes`` on claude, which no declaration targets and APM never
+    claimed, passes install, frozen install and audit --ci untouched (#4864 I3)."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    manifest = load_yaml(scenario.root / "apm.yml")
+    manifest["targets"] = ["claude", "codex"]
+    dump_yaml(manifest, scenario.root / "apm.yml")
+    scenario.write("claude", _PERSONAL)
+    personal = scenario.path("claude").read_bytes()
+    scenario.declare([{**_http(), "targets": ["codex"]}])
+
+    results = [scenario.install(), scenario.install("--frozen")]
+    rc, report = _audit_json(scenario)
+
+    for result in results:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "Kept MCP server" not in result.stdout + result.stderr
+    assert rc == 0, report
+    assert scenario.path("claude").read_bytes() == personal
+    assert scenario.lock().mcp_kept_servers == {}

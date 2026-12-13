@@ -95,13 +95,12 @@ def differing_unrecorded_native_mcp_entries(
     holds a same-name entry that differs from the declaration. ``apm audit
     --ci`` reads this so it reaches the same verdict as ``--frozen`` (#4477).
     """
-    from apm_cli.install.mcp.kept_verdict import kept_claims
+    from apm_cli.install.mcp.kept_verdict import declares_runtime
     from apm_cli.install.mcp.ownership import (
         migrate_legacy_project_target_servers,
         native_comparison_clients,
     )
 
-    kept = kept_claims(lockfile)  # reported under kept-mcp-entries instead (#4864 I3)
     ownership = {
         runtime: set(names) for runtime, names in (lockfile.mcp_target_servers or {}).items()
     }
@@ -121,10 +120,12 @@ def differing_unrecorded_native_mcp_entries(
     )
     pairs: list[tuple[str, str]] = []
     for runtime in sorted(clients):
-        recorded = ownership.get(runtime, set()) | kept.get(runtime, set())
+        recorded = ownership.get(runtime, set())
         for name, stored in sorted((lockfile.mcp_configs or {}).items()):
             if name in recorded or not isinstance(stored, dict):
                 continue
+            if not declares_runtime(stored, runtime):
+                continue  # never written there: a kept entry or the user's own (#4864 I3)
             if stored.get("registry") is not False:
                 continue
             if not native_mcp_entry_present(

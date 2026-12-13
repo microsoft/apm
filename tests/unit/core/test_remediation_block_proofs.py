@@ -156,6 +156,7 @@ def test_no_remediation_advertises_a_policy_bypass(remediation_id: str) -> None:
 _KEPT_LINE_ALLOWED = {
     "adapters/client/opencode.py": "an OpenCode config entry, not a file",
     "core/command_logger.py": "kept packages under --frozen, not a file",
+    "install/mcp/kept_verdict.py": "an MCP server entry, not a file",
     "install/mcp/retired_destinations.py": "an MCP server entry, not a file",
     "install/mcp/write_receipts.py": "an MCP server entry, not a file",
     "marketplace/reconcile.py": "kept marketplaces, not a file",
