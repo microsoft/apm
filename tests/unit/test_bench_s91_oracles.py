@@ -152,4 +152,6 @@ def test_abab_counts_each_sides_work_once_untimed(tmp_path, monkeypatch) -> None
     counted = [c for c in calls if "--count-fs" in c]
     assert [c[c.index("--apm") + 1] for c in counted] == ["b", "n"]
     assert [Path(c[c.index("--out") + 1]).name for c in counted] == ["counts-base", "counts-new"]
+    # One work path for both sides: path-keyed store records then shard alike.
+    assert len({c[c.index("--work") + 1] for c in counted}) == 1
     assert len(calls) - len(counted) == 4  # the timed pairs never load the fs counters

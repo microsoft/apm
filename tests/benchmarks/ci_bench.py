@@ -31,8 +31,10 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import shutil
 import statistics
 import sys
+import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -121,8 +123,12 @@ def _count_work(args: argparse.Namespace, apms: dict, out: Path) -> int:
     this run's timings are never compared; its counts are deterministic work.
     """
     failed = 0
+    # One absolute path for both sides and every runner: local-package keys hash the
+    # source path, so a different work dir walks a different set of store shards.
+    work = Path(tempfile.gettempdir()) / "apm-bench-work-counts"
     for side in SIDES:
         print(f"[>] work counts side {side}", flush=True)
+        shutil.rmtree(work, ignore_errors=True)
         failed |= journeys.main(
             [
                 "run",
@@ -145,11 +151,12 @@ def _count_work(args: argparse.Namespace, apms: dict, out: Path) -> int:
                 "--load-wait-min",
                 "0",
                 "--work",
-                str(out / "work" / f"{COUNTS_RUN}{side}"),
+                str(work),
                 "--out",
                 str(out / "runs" / f"{COUNTS_RUN}{side}"),
             ]
         )
+    shutil.rmtree(work, ignore_errors=True)
     return failed
 
 
