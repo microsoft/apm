@@ -304,3 +304,16 @@ def test_a_report_without_fast_path_traces_has_no_engagement_table(tmp_path, cap
     out = capsys.readouterr().out
 
     assert "engagement" not in out
+
+
+def test_the_churned_replay_setup_changes_the_home_after_recording(tmp_path) -> None:
+    ctx = _SetupCtx(tmp_path)
+
+    journeys._setup_plugins_replay_churned(ctx, journeys._home_churn)
+
+    home = tmp_path / "home"
+    assert ctx.calls == [("checked", 9), ("checked", 14), ("timed", 23)]
+    assert (home / ".claude.json").read_text(encoding="utf-8") == '{"numStartups": 2}'
+    session = home / ".claude" / "projects" / "p" / "session.jsonl"
+    assert session.read_text(encoding="utf-8").count("turn") == 2
+    assert (home / ".lesshst").is_file()

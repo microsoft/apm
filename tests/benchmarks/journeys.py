@@ -105,6 +105,8 @@ PLUGIN_JOURNEYS = (
     "install-g-14-plugins",
     "install-g-23-plugins-repass",
     "install-g-23-plugins-replay",
+    "install-g-23-plugins-replay-claude-churn",
+    "install-g-23-plugins-replay-home-churn",
     "copy-14-plugins",
 )
 ALL_JOURNEYS = BOOT_JOURNEYS + NETWORK_JOURNEYS + LOCAL_JOURNEYS + PLUGIN_JOURNEYS
@@ -880,9 +882,44 @@ def _setup_plugins(ctx: Context, *, repass: bool = False) -> None:
         ctx.checked(*_plugin_install(ctx, plugins.new))
 
 
+def _claude_user(ctx: Context) -> None:
+    """A Claude user's home: session logs under ~/.claude and ~/.claude.json."""
+    home = _home(ctx)
+    sessions = home / ".claude" / "projects" / "p"
+    sessions.mkdir(parents=True, exist_ok=True)
+    (sessions / "session.jsonl").write_text('{"turn": 1}\n', encoding="utf-8")
+    (home / ".claude.json").write_text('{"numStartups": 1}', encoding="utf-8")
+
+
+def _claude_churn(ctx: Context) -> None:
+    """What Claude writes between two installs: a session line, a settings rewrite."""
+    home = _home(ctx)
+    with (home / ".claude" / "projects" / "p" / "session.jsonl").open("a", encoding="utf-8") as log:
+        log.write('{"turn": 2}\n')
+    (home / ".claude.json").write_text('{"numStartups": 2}', encoding="utf-8")
+
+
+def _home_churn(ctx: Context) -> None:
+    """A new top-level home entry between two installs (a shell or app dotfile)."""
+    (_home(ctx) / ".lesshst").write_text("x\n", encoding="utf-8")
+
+
+def _setup_plugins_replay_churned(ctx: Context, churn: Callable[[Context], None]) -> None:
+    """A Claude user's third re-pass, with what changed in the home since the second."""
+    _setup_plugins(ctx, repass=True)
+    _claude_user(ctx)
+    _record_re_pass(ctx)
+    _claude_churn(ctx)
+    churn(ctx)
+
+
 def _setup_plugins_replay(ctx: Context) -> None:
     """The re-pass state after one untimed identical re-pass: the user's third run."""
     _setup_plugins(ctx, repass=True)
+    _record_re_pass(ctx)
+
+
+def _record_re_pass(ctx: Context) -> None:
     plugins = ctx.plugins
     # The timed run's own environment (spawn counter included): a user re-runs
     # the same command in the same shell.
@@ -975,6 +1012,20 @@ def _plugin_journeys() -> tuple[Journey, ...]:
         Journey(
             "install-g-23-plugins-replay",
             _setup_plugins_replay,
+            lambda c: [_plugin_install(c, (*c.plugins.pre, *c.plugins.new))],
+            (*_PLUGIN_ENV, *_REPLAY_TRACE),
+            _plugin_oracle,
+        ),
+        Journey(
+            "install-g-23-plugins-replay-claude-churn",
+            lambda c: _setup_plugins_replay_churned(c, lambda _c: None),
+            lambda c: [_plugin_install(c, (*c.plugins.pre, *c.plugins.new))],
+            (*_PLUGIN_ENV, *_REPLAY_TRACE),
+            _plugin_oracle,
+        ),
+        Journey(
+            "install-g-23-plugins-replay-home-churn",
+            lambda c: _setup_plugins_replay_churned(c, _home_churn),
             lambda c: [_plugin_install(c, (*c.plugins.pre, *c.plugins.new))],
             (*_PLUGIN_ENV, *_REPLAY_TRACE),
             _plugin_oracle,
