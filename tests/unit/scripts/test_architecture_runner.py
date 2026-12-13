@@ -732,6 +732,7 @@ install-deployment-policy-violation-subjects
 install-deployment-primitive-classification
 install-deployment-prospective-dry-run-plan
 install-deployment-install-entry-routing
+install-deployment-replay-allowlists
 install-deployment-verdict-core-owner
 install-deployment-verdict-output-judge
 install-deployment-user-scope-source-root

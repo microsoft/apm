@@ -1,0 +1,480 @@
+"""RESEARCH (#5838 L3): the local re-pass record replays only an unchanged re-pass.
+
+S93: one input-mutation cell per input the full path reads. Each mutates a world
+holding a fresh record, asserts the next run falls through (a miss), and that its
+output and resulting state are byte-identical to the full path's on a twin world
+with the same mutation and the fast path killed.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import random
+import re
+import shutil
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+from tests.fixtures.perf.offline import isolated_environment
+from tests.fixtures.perf.plugins import _plugin
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.promise("P-PERF-count-budgets"),
+    pytest.mark.skipif(os.name != "posix", reason="the local re-pass record is POSIX only"),
+]
+
+_TRACE = "[i] verdict record: "
+_ELAPSED = re.compile(r"in \d+\.\ds\.")
+
+
+def tree_digest(root: Path) -> tuple[str, int]:
+    """sha256 over the relative POSIX path and bytes of every file, plus the count."""
+    digest = hashlib.sha256()
+    files = sorted((p.relative_to(root).as_posix(), p) for p in root.rglob("*") if p.is_file())
+    for rel, path in files:
+        data = path.read_bytes()
+        digest.update(f"{rel}\0{len(data)}\0".encode())
+        digest.update(data)
+    return digest.hexdigest()[:16], len(files)
+
+
+_APM: list[str] = []
+
+
+@pytest.fixture(autouse=True)
+def _cli(apm_binary_path: Path) -> None:
+    """Every world runs the CLI the integration suite resolves."""
+    _APM[:] = [str(apm_binary_path)]
+
+
+def _apm() -> list[str]:
+    return list(_APM)
+
+
+class _World:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.isolated, env = isolated_environment(root / "env")
+        self.env = {**env, "APM_GITHUB_AUTH_FIRST": "0", "APM_INSTALL_FAST_PATH": "verdict"}
+        self.home = self.isolated.home
+        rng = random.Random(5838)  # noqa: S311 - a deterministic fixture
+        self.plugins = []
+        for index in range(2):
+            plugin = root / "src" / f"np{index:02d}"
+            _plugin(plugin, f"np{index:02d}", [1, 2], rng)
+            self.plugins.append(plugin)
+        (self.home / ".config" / "opencode").mkdir(parents=True)
+        # A Claude user's churning settings file and an unrelated document.
+        (self.home / ".claude.json").write_text("{}", encoding="utf-8")
+        (self.home / "Documents").mkdir()
+        (self.home / "Documents" / "notes.txt").write_text("a\n", encoding="utf-8")
+        self.argv = ["install", "-g", "--target", "opencode", *map(str, self.plugins)]
+
+    @property
+    def skills(self) -> Path:
+        return self.home / ".config" / "opencode" / "skills"
+
+    def install(self, *, kill: bool = False, umask: int = 0o022) -> subprocess.CompletedProcess:
+        env = {**self.env, "APM_INSTALL_FAST_PATH": "0"} if kill else self.env
+        return subprocess.run(
+            [*_apm(), *self.argv],
+            cwd=self.home,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+            preexec_fn=lambda: os.umask(umask),
+        )
+
+    def record(self) -> Path:
+        (path,) = (self.isolated.config_root / "verdicts").glob("repass-*.rec")
+        return path
+
+    def state(self) -> tuple[str, str, str]:
+        """Deployed tree, lockfile and APM home package images, root-normalized."""
+        lock = (self.isolated.config_root / "apm.lock.yaml").read_text(encoding="utf-8")
+        lock = lock.replace(str(self.root), "<root>").replace(self.root.as_posix(), "<root>")
+        modules = self.isolated.config_root / "apm_modules"
+        modes = sorted(
+            (p.relative_to(self.skills).as_posix(), p.stat().st_mode)
+            for p in self.skills.rglob("*")
+        )
+        return (
+            tree_digest(self.skills)[0] + hashlib.sha256(repr(modes).encode()).hexdigest()[:8],
+            hashlib.sha256(lock.encode()).hexdigest()[:16],
+            tree_digest(modules)[0] if modules.is_dir() else "-",
+        )
+
+
+def _trace(result: subprocess.CompletedProcess) -> list[str]:
+    return [line[len(_TRACE) :] for line in result.stderr.splitlines() if line.startswith(_TRACE)]
+
+
+def _out(result: subprocess.CompletedProcess, world: _World) -> str:
+    text = result.stdout.replace(str(world.root), "<root>").replace(world.root.as_posix(), "<root>")
+    return _ELAPSED.sub("in Xs.", text)
+
+
+def _recorded(root: Path) -> _World:
+    world = _World(root)
+    for expected in (None, "recorded"):
+        result = world.install()
+        assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
+        if expected:
+            assert any(t.startswith(expected) for t in _trace(result)), result.stderr[-2000:]
+    return world
+
+
+def test_an_unchanged_re_pass_replays_the_recorded_output_and_writes_nothing(tmp_path) -> None:
+    world = _recorded(tmp_path / "w")
+    recorded = world.install(kill=True)
+    before = world.state()
+    files = {p: p.stat().st_mtime_ns for p in world.home.rglob("*") if p.is_file()}
+
+    hit = world.install()
+
+    assert hit.returncode == 0
+    assert _trace(hit) == ["hit"]
+    assert _out(hit, world) == _out(recorded, world)
+    assert world.state() == before
+    assert {p: p.stat().st_mtime_ns for p in world.home.rglob("*") if p.is_file()} == files
+
+
+def _edit_source(w: _World) -> None:
+    path = w.plugins[0] / "skills" / "np00-s0" / "SKILL.md"
+    path.write_text(path.read_text(encoding="utf-8") + "\nmore\n", encoding="utf-8")
+
+
+def _add_source(w: _World) -> None:
+    (w.plugins[1] / "skills" / "np01-s1" / "references" / "extra.md").write_text("x\n")
+
+
+def _drop_source(w: _World) -> None:
+    (w.plugins[1] / "skills" / "np01-s1" / "references" / "ref0.md").unlink()
+
+
+def _edit_deployed(w: _World) -> None:
+    (w.skills / "np00-s0" / "SKILL.md").write_text("user edit\n", encoding="utf-8")
+
+
+def _drop_deployed(w: _World) -> None:
+    (w.skills / "np01-s0" / "SKILL.md").unlink()
+
+
+def _foreign_file(w: _World) -> None:
+    (w.skills / "np00-s0" / "foreign.md").write_text("foreign\n", encoding="utf-8")
+
+
+def _foreign_skill(w: _World) -> None:
+    (w.skills / "mine").mkdir()
+    (w.skills / "mine" / "SKILL.md").write_text("---\nname: mine\n---\n", encoding="utf-8")
+
+
+def _edit_image(w: _World) -> None:
+    image = next((w.isolated.config_root / "apm_modules").rglob("SKILL.md"))
+    image.write_text("tampered\n", encoding="utf-8")
+
+
+def _edit_lock(w: _World) -> None:
+    lock = w.isolated.config_root / "apm.lock.yaml"
+    lock.write_text(lock.read_text(encoding="utf-8").replace("1.0.0", "1.0.1", 1), encoding="utf-8")
+
+
+def _edit_manifest(w: _World) -> None:
+    manifest = w.isolated.config_root / "apm.yml"
+    manifest.write_text(manifest.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+
+
+def _edit_config(w: _World) -> None:
+    (w.isolated.config_root / "config.json").write_text(json.dumps({"auto_integrate": True}))
+
+
+def _new_target_root(w: _World) -> None:
+    (w.home / ".claude").mkdir()
+
+
+def _env_change(w: _World) -> None:
+    w.env["APM_VERBOSE"] = "1"
+
+
+def _policy_cache(w: _World) -> None:
+    cache = Path(w.env["APM_CACHE_DIR"]) if "APM_CACHE_DIR" in w.env else w.isolated.cache_root
+    (cache / "policy_v1").mkdir(parents=True, exist_ok=True)
+    (cache / "policy_v1" / "x.json").write_text("{}")
+
+
+def _plugin_manifest(w: _World) -> None:
+    path = w.plugins[0] / ".claude-plugin" / "plugin.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**data, "version": "1.0.1"}), encoding="utf-8")
+
+
+def _reorder_paths(w: _World) -> None:
+    w.argv = [*w.argv[:4], *reversed(w.argv[4:])]
+
+
+def _target_spelling(w: _World) -> None:
+    w.argv = ["install", "--global", "--target=opencode", *w.argv[4:]]
+
+
+def _source_symlink(w: _World) -> None:
+    path = w.plugins[0] / "skills" / "np00-s0" / "SKILL.md"
+    twin = w.root / "outside-SKILL.md"
+    twin.write_bytes(path.read_bytes())
+    path.unlink()
+    path.symlink_to(twin)
+
+
+def _exec_bit(w: _World) -> None:
+    path = w.plugins[1] / "skills" / "np01-s1" / "SKILL.md"
+    path.chmod(path.stat().st_mode | 0o100)
+
+
+def _hard_link(w: _World) -> None:
+    os.link(w.plugins[0] / "skills" / "np00-s1" / "SKILL.md", w.root / "linked-SKILL.md")
+
+
+def _fifo_in_source(w: _World) -> None:
+    os.mkfifo(w.plugins[0] / "skills" / "np00-s0" / "references" / "pipe.md")
+
+
+def _key_world_readable(w: _World) -> None:
+    (w.isolated.config_root / "verdict.key").chmod(0o644)
+
+
+def _tampered_record(w: _World) -> None:
+    path = w.record()
+    data = bytearray(path.read_bytes())
+    data[-2] ^= 0x01
+    path.write_bytes(bytes(data))
+
+
+MUTATIONS = {
+    f.__name__.lstrip("_"): f
+    for f in (
+        _add_source,
+        _drop_deployed,
+        _drop_source,
+        _edit_config,
+        _edit_deployed,
+        _edit_image,
+        _edit_lock,
+        _edit_manifest,
+        _edit_source,
+        _env_change,
+        _exec_bit,
+        _fifo_in_source,
+        _hard_link,
+        _key_world_readable,
+        _reorder_paths,
+        _source_symlink,
+        _tampered_record,
+        _target_spelling,
+        _foreign_file,
+        _foreign_skill,
+        _new_target_root,
+        _plugin_manifest,
+    )
+}
+
+
+def _unrelated_home_file(w: _World) -> None:
+    (w.home / "Documents" / "notes.txt").write_text("b\n", encoding="utf-8")
+
+
+def _claude_json_churn(w: _World) -> None:
+    (w.home / ".claude.json").write_text(json.dumps({"numStartups": 7}), encoding="utf-8")
+
+
+# Drift OUTSIDE the recorded read set: the full path never reads it, so the
+# record still serves, and its output and state equal the full path's.
+OUTSIDE = {
+    f.__name__.lstrip("_"): f for f in (_claude_json_churn, _policy_cache, _unrelated_home_file)
+}
+
+
+@pytest.mark.parametrize("mutation", sorted(MUTATIONS))
+def test_every_input_mutation_falls_through_to_the_full_path(tmp_path, mutation) -> None:
+    world, twin = _recorded(tmp_path / "w"), _recorded(tmp_path / "t")
+    MUTATIONS[mutation](world)
+    MUTATIONS[mutation](twin)
+
+    fell = world.install()
+    full = twin.install(kill=True)
+
+    assert not any(line == "hit" for line in _trace(fell)), fell.stderr[-2000:]
+    assert fell.returncode == full.returncode
+    assert _out(fell, world) == _out(full, twin)
+    if full.returncode == 0:
+        assert world.state() == twin.state()
+
+
+@pytest.mark.parametrize("drift", sorted(OUTSIDE))
+def test_drift_outside_the_read_set_still_replays_the_full_paths_result(tmp_path, drift) -> None:
+    world, twin = _recorded(tmp_path / "w"), _recorded(tmp_path / "t")
+    OUTSIDE[drift](world)
+    OUTSIDE[drift](twin)
+
+    hit = world.install()
+    full = twin.install(kill=True)
+
+    assert _trace(hit) == ["hit"], hit.stderr[-2000:]
+    assert hit.returncode == full.returncode == 0
+    assert _out(hit, world) == _out(full, twin)
+    assert world.state() == twin.state()
+
+
+def test_a_record_copied_from_another_home_does_not_replay(tmp_path) -> None:
+    mine, theirs = _recorded(tmp_path / "mine"), _recorded(tmp_path / "theirs")
+    mine.record().write_bytes(theirs.record().read_bytes())
+
+    result = mine.install()
+
+    assert result.returncode == 0
+    assert "hit" not in _trace(result)
+    assert mine.record().read_bytes() != theirs.record().read_bytes()
+
+
+def test_concurrent_identical_re_passes_print_the_same_and_change_nothing(tmp_path) -> None:
+    world = _recorded(tmp_path / "w")
+    recorded = _out(world.install(kill=True), world)
+    before = world.state()
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda _: world.install(), range(2)))
+
+    assert [r.returncode for r in results] == [0, 0]
+    assert world.state() == before
+    # A hit never prints a diagnostic of its own (a busy lock is a silent miss).
+    assert all(_out(r, world) == recorded for r in results if _trace(r) == ["hit"])
+
+
+def test_a_different_umask_falls_through_with_the_full_paths_modes(tmp_path) -> None:
+    world, twin = _recorded(tmp_path / "w"), _recorded(tmp_path / "t")
+    for w in (world, twin):
+        shutil.rmtree(w.skills / "np00-s0")  # so the run creates files under the new umask
+
+    fell = world.install(umask=0o077)
+    full = twin.install(kill=True, umask=0o077)
+
+    assert "hit" not in _trace(fell)
+    assert fell.returncode == full.returncode == 0
+    assert _out(fell, world) == _out(full, twin)
+    assert world.state() == twin.state()
+
+
+# A sitecustomize for the recording run: another writer appends to one source file
+# when _settle starts, after the engine read it (#6053 thread a, Gate B's probe).
+_CONCURRENT_EDIT = """
+import importlib.abc, importlib.util, os, sys
+
+FLAG, EDIT = os.environ["REPASS_EDIT_FLAG"], os.environ["REPASS_EDIT_FILE"]
+
+
+def _edit():
+    from apm_cli.install import read_set
+
+    saved = list(read_set._ACTIVE)
+    read_set._ACTIVE.clear()
+    read_set._bind(None)
+    try:
+        os.unlink(FLAG)
+        with open(EDIT, "a", encoding="utf-8") as handle:
+            handle.write("\\nconcurrent edit\\n")
+    finally:
+        read_set._ACTIVE.extend(saved)
+        read_set._bind(saved[-1] if saved else None)
+
+
+class _Loader(importlib.abc.Loader):
+    def __init__(self, inner):
+        self.inner = inner
+
+    def create_module(self, spec):
+        return self.inner.create_module(spec)
+
+    def exec_module(self, module):
+        self.inner.exec_module(module)
+        real = module._settle
+
+        def settle(*args, **kwargs):
+            if os.path.exists(FLAG):
+                _edit()
+            return real(*args, **kwargs)
+
+        module._settle = settle
+
+
+class _Finder(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path, target=None):
+        if name != "apm_cli.install.local_repass_record":
+            return None
+        sys.meta_path.remove(self)
+        try:
+            spec = importlib.util.find_spec(name)
+        finally:
+            sys.meta_path.insert(0, self)
+        if spec is not None:
+            spec.loader = _Loader(spec.loader)
+        return spec
+
+
+sys.meta_path.insert(0, _Finder())
+"""
+
+
+def test_a_concurrent_source_edit_before_settle_is_never_replayed_as_a_no_op(tmp_path) -> None:
+    """#6053 (a), Gate B: a source edited after the engine read it and before the
+    recording run settles is never recorded with that run's no-op result; the next
+    run takes the full path and deploys the edit."""
+    world = _World(tmp_path / "w")
+    edit = world.plugins[0] / "skills" / "np00-s0" / "SKILL.md"
+    flag = tmp_path / "flag"
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "sitecustomize.py").write_text(_CONCURRENT_EDIT, encoding="utf-8")
+    first = world.install()
+    assert first.returncode == 0, first.stderr[-1500:]
+    world.env = {
+        **world.env,
+        "PYTHONPATH": str(site),
+        "REPASS_EDIT_FLAG": str(flag),
+        "REPASS_EDIT_FILE": str(edit),
+    }
+    flag.write_text("x", encoding="utf-8")
+    second = world.install()  # the no-op run that would record; the edit lands at _settle
+    assert second.returncode == 0, second.stderr[-1500:]
+    assert not flag.exists()
+    assert not any(t.startswith("recorded") for t in _trace(second)), _trace(second)
+
+    third = world.install()
+
+    assert third.returncode == 0, third.stderr[-1500:]
+    assert "hit" not in _trace(third), _trace(third)
+    deployed = world.skills / "np00-s0" / "SKILL.md"
+    assert deployed.read_text(encoding="utf-8") == edit.read_text(encoding="utf-8")
+
+
+def test_a_dangling_target_root_link_that_becomes_valid_misses(tmp_path) -> None:
+    """#6053 (b) regression trap, Gate B: a target root linked to a missing directory
+    is keyed through its chain; once the directory exists the record no longer holds."""
+    world = _World(tmp_path / "w")
+    real = world.home / "claude-real"
+    (world.home / ".claude").symlink_to(real)
+    for _ in range(2):
+        world.install()
+    recorded = world.install()
+    real.mkdir()
+
+    after = world.install()
+
+    assert recorded.returncode == 0 and after.returncode == 0, after.stderr[-1500:]
+    assert real.is_dir()
+    assert "hit" not in _trace(after), _trace(after)

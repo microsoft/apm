@@ -3703,6 +3703,17 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A second caller reuses a remote read outside the record's no-op render.",
     ),
     MutationCase(
+        guard_id="install-deployment-replay-allowlists",
+        rule_id="install-deployment-replay-allowlists",
+        path="src/apm_cli/install/static_notices.py",
+        old='    "unsupported_user_scope": _unsupported_user_scope,\n',
+        new=(
+            '    "unsupported_user_scope": _unsupported_user_scope,\n'
+            '    "any_warning": _unsupported_user_scope,\n'
+        ),
+        intent="A second replayable notice joins the closed list without its guard and cells.",
+    ),
+    MutationCase(
         guard_id="install-deployment-request-defaults",
         rule_id="install-deployment-request-defaults",
         path="src/apm_cli/install/request.py",
@@ -7513,7 +7524,7 @@ def test_version_rendering_guard_rejects_dropped_lazy_delegation() -> None:
     path = "src/apm_cli/entrypoint.py"
     source = _source(path)
     old = (
-        "with verdict_record.recording(argv):\n"
+        "with verdict_record.recording(argv), local_repass_record.recording(argv):\n"
         "        # Imported inside the record: TLS startup reads its settings at import, so\n"
         "        # the entry state precedes it and the reads are logged.\n"
         "        from apm_cli.cli import main as cli_main\n\n"

@@ -838,13 +838,13 @@ def recording(argv: list[str]) -> Iterator[None]:
 
 def _settle(argv: list[str], entry: Any, out: _Tee, err: _Tee, code: object) -> None:
     """Write what this run proved, attested or recorded (install/verdict_write.py)."""
-    from apm_cli.install.verdict_write import _record_locked, _unsettled_line, unsettled_message
+    from apm_cli.install.verdict_write import _record_locked, unsettled_line, unsettled_message
 
     if code == 0 and _ATTESTED_INSTALL and not _VERIFIED_NOOP:
         # No output is recorded, so an unknown no-op form does not matter:
         # every attested hit renders its output live.
         text = "".join(out.parts) + "".join(err.parts)
-        unsettled = _unsettled_line(text) or unsettled_message()
+        unsettled = unsettled_line(text) or unsettled_message()
         if unsettled is None:
             _record_locked(argv, entry, out, err, attested=True)
         else:
