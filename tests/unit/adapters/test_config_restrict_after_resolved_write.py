@@ -93,6 +93,28 @@ def test_a_resolved_value_is_never_written_into_a_file_others_can_read(
     assert len(warnings) == 1 and "644 -> 600" in warnings[0] and str(path) in warnings[0]
 
 
+def test_a_hermes_config_is_never_written_into_while_others_can_read_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apm_cli.adapters.client.hermes import HermesClientAdapter
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    path = Path(HermesClientAdapter(user_scope=True).get_config_path())
+    path.parent.mkdir(parents=True)
+    path.write_text("model: x\n", encoding="utf-8")
+    path.chmod(0o644)
+    staged = _staged_modes(monkeypatch, path.parent)
+    written = HermesClientAdapter(user_scope=True).update_config(
+        {"s": {"command": "npx", "env": {"TOKEN": "resolved-pat"}}}
+    )
+    monkeypatch.undo()
+    assert written is True
+    assert "resolved-pat" in path.read_text(encoding="utf-8")
+    assert staged and all(not mode & 0o077 for mode in staged), staged
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
 def test_a_file_already_holding_the_value_is_tightened_in_place(
     tmp_path: Path, warnings: list[str]
 ) -> None:

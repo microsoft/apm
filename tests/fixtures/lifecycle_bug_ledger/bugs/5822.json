@@ -18,6 +18,7 @@
     "tests/integration/test_mcp_env_var_copilot_e2e.py::TestMcpEnvVarHeadersCursor::test_a_config_holding_a_resolved_value_loses_group_and_other_access",
     "tests/unit/adapters/test_config_restrict_after_resolved_write.py::test_a_symlink_and_its_target_are_untouched",
     "tests/unit/adapters/test_config_restrict_after_resolved_write.py::test_another_users_file_is_named_once_not_changed",
-    "tests/unit/adapters/test_config_restrict_after_resolved_write.py::test_a_resolved_value_is_never_written_into_a_file_others_can_read"
+    "tests/unit/adapters/test_config_restrict_after_resolved_write.py::test_a_resolved_value_is_never_written_into_a_file_others_can_read",
+    "tests/unit/adapters/test_config_restrict_after_resolved_write.py::test_a_hermes_config_is_never_written_into_while_others_can_read_it"
   ]
 }
