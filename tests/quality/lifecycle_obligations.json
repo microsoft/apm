@@ -21437,7 +21437,7 @@
    "lane": "T-3",
    "status": "required",
    "strength": "e2e",
-   "witness": "tests/lifecycle/scenarios/test_user_scope.py::test_approved_executables_deploy_under_home"
+   "witness": "tests/lifecycle/scenarios/test_mcp_write_receipts.py::test_a_second_apm_home_that_never_wrote_the_entry_leaves_it_byte_identical"
   },
   "pair|PRIM=mcp|SELECT=on": {
    "family": "pair",
