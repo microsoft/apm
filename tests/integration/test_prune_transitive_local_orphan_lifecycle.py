@@ -1138,3 +1138,43 @@ def test_prune_rekeys_an_alias_survivor_and_drops_anchors_nothing_needs(
     assert (world.project / "apm.lock.yaml").read_bytes() == lock_bytes
     world.apm("install", "--frozen")
     assert (world.project / "apm.lock.yaml").read_bytes() == lock_bytes
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        pytest.param({"alias": "tools"}, id="promoted-with-alias"),
+        pytest.param({"skills": ["f-skill"]}, id="narrower-selection"),
+    ],
+)
+def test_prune_keeps_the_chain_when_install_would_record_the_survivor_differently(
+    tmp_path: Path, apm_binary_path: Path, declaration: dict
+) -> None:
+    """A re-key moves a survivor only to the row install would record (#5435).
+
+    apm.yml now declares f directly but with an alias or a skill selection its
+    lock row does not carry (req-mf-025, req-rs-018). Prune cannot record what
+    install would, so it keeps the fail-closed path: e's chain stays, named,
+    and f's row is unchanged; the next install records the declaration.
+    """
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    vendor = world.project / "vendor"
+    for name, deps in (("f", ()), ("e", ("../f",)), ("d", ("../e",))):
+        _skill_package(vendor / name, name, deps)
+    _manifest(world, ["./vendor/d"])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    before = {key: dict(row) for key, row in _rows(world).items()}
+    (f_key,) = [key for key in before if key.endswith("/f")]
+    _manifest(world, [{"path": "./vendor/f", **declaration}])
+
+    pruned = _output(world.apm("prune"))
+
+    rows = _rows(world)
+    assert "Retained _local/e:" in pruned, pruned
+    assert {"_local/e", f_key} <= set(rows), sorted(rows)
+    assert rows[f_key] == before[f_key], rows[f_key]
+    assert (world.project / _F_SKILL / "SKILL.md").is_file()
+    lock_bytes = (world.project / "apm.lock.yaml").read_bytes()
+    world.apm("prune")
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock_bytes
