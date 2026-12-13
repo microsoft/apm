@@ -170,6 +170,7 @@ def record_refused_retirement(
         logger=logger,
         fail_on_write_error=True,
         stamp_version=stamp_version,
+        add_kept_servers=dropped,
     )
     return dropped
 

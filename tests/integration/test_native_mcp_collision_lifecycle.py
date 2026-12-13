@@ -1415,12 +1415,17 @@ def test_frozen_install_and_audit_give_one_verdict_on_a_kept_mcp_entry(
     assert rc == 1, report
     assert set(failed) == {"kept-mcp-entries"}, failed
     check = failed["kept-mcp-entries"]
-    assert check["message"] == _KEPT_REMEDY, check
+    remedy = (
+        _KEPT_REMEDY.replace("'apm install'", "'apm install -g'")
+        if scenario.user_scope
+        else _KEPT_REMEDY
+    )
+    assert check["message"] == remedy, check
     (detail,) = check["details"]
     assert detail.startswith("Kept MCP server 'notes' in "), detail
     assert f"({first}): {_KEPT_REASON[kept]}" in detail, detail
     assert "[x] Frozen install refused (kept-mcp-entries): nothing was written." in output
-    assert output.count(f"[x] {_KEPT_REMEDY}") == 1, output
+    assert output.count(f"[x] {remedy}") == 1, output
     assert f"    {detail}" in output, output
     assert "All servers up to date" not in output and "No changes" not in output, output
     assert "--no-frozen" not in output and "repeat 'apm install'" not in output, output
@@ -1460,6 +1465,14 @@ def test_the_kept_entry_remedy_converges_with_the_receipt_untouched(
         path: (path if path.exists() else path.with_name(f"{path.name}.superseded")).read_bytes()
         for path in evidence
     }
-    assert after == evidence
     assert all(path.exists() for path in evidence) or kept == "other-installation"
     assert "notes" not in scenario.servers("claude")
+    if kept != "edited":
+        assert after == evidence
+        return
+    # This installation prunes only its own row for the entry the user removed (#4864 D2).
+    for path, raw in evidence.items():
+        receipt, now = json.loads(raw), json.loads(after[path])
+        rest = [row for row in receipt["writes"] if row["runtime"] != "claude"]
+        assert now == {**receipt, "writes": rest}, path
+        assert not [row for row in now["writes"] if row["runtime"] == "claude"], path

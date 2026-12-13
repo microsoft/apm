@@ -1626,6 +1626,12 @@ NATIVE_MCP_ENTRY_EDITED = _entry(
     "write each removed MCP entry again as APM recorded it",
     before="undo your edit to each entry or remove the entry",
 )
+KEPT_MCP_ENTRY_UNPROVEN = _entry(
+    "kept-mcp-entry-unproven",
+    "apm install",
+    "confirm no kept MCP entry remains",
+    before="remove each from its file, or declare its server for that runtime in apm.yml again",
+)
 KEPT_MCP_ENTRIES = _entry(
     "kept-mcp-entries",
     "apm install",

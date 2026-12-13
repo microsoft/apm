@@ -253,8 +253,9 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
             aside = _supersede_other_installation(project_root, user_scope=user_scope)
             if aside is None:
                 raise
+        writer = "another APM installation" if user_scope else "another checkout of this project"
         logger.warning(
-            f"Set aside MCP write evidence another checkout of this project wrote: {aside}. "
+            f"Set aside MCP write evidence {writer} wrote: {aside}. "
             "APM no longer manages the MCP entries it lists; "
             "remove any you no longer want from your MCP config."
         )

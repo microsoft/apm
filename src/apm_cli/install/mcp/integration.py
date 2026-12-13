@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from apm_cli.deps.lockfile_write_authority import lockfile_exists
-from apm_cli.install.mcp.unowned_writes import mark_unowned_mcp_writes, retire_unowned_mcp_writes
+from apm_cli.install.mcp.kept_verdict import retire_and_settle
+from apm_cli.install.mcp.unowned_writes import mark_unowned_mcp_writes
 from apm_cli.install.mcp.write_receipts import retire_undeclared_mcp_writes
 
 if TYPE_CHECKING:
@@ -988,7 +989,7 @@ def run_mcp_integration(  # noqa: PLR0913
             target_decision=target_decision,
         )
         if pre_install_lock is not None and not frozen and runtime is None and not targeted:
-            retire_unowned_mcp_writes(lock_path, configs, project_root, user_scope, exclude, logger)
+            retire_and_settle(lock_path, configs, project_root, user_scope, exclude, logger)
 
     if prepared.omission_view is not None and lockfile_exists(lock_path):
         lockfile = LockFile.read(lock_path)

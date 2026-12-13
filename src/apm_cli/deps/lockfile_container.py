@@ -172,6 +172,7 @@ def validate_lockfile_container(data: object) -> dict[str, Any]:
     mapping_fields = (
         "mcp_configs",
         "mcp_target_servers",
+        "mcp_kept_servers",
         "mcp_config_provenance",
         "mcp_omissions",
         "lsp_configs",
@@ -198,7 +199,7 @@ def validate_lockfile_container(data: object) -> dict[str, Any]:
             "MCP omission evidence has invalid server names; selection is unknown. "
             "Restore a known-good lockfile and repeat the intended install selection"
         )
-    for field_name in ("mcp_target_servers", "lsp_target_servers"):
+    for field_name in ("mcp_target_servers", "mcp_kept_servers", "lsp_target_servers"):
         for target, servers in (data.get(field_name) or {}).items():
             if not isinstance(target, str) or not target or not isinstance(servers, list):
                 raise LockfileFormatError(

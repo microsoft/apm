@@ -69,6 +69,7 @@ from .lockfile_support import (  # noqa: F401
     recorded_generator,
 )
 from .lockfile_version_remedy import with_version_remedy
+from .mcp_kept_claims import kept_claims_row, load_kept_claims
 
 logger = logging.getLogger(__name__)
 
@@ -1082,6 +1083,7 @@ class LockFile:
     mcp_servers: list[str] = field(default_factory=list)
     mcp_configs: dict[str, dict] = field(default_factory=dict)
     mcp_target_servers: dict[str, list[str]] = field(default_factory=dict)
+    mcp_kept_servers: dict[str, list[str]] = field(default_factory=dict)  # #4864 D1
     # Provenance for transitively-contributed MCP servers: name -> declaring
     # package identity. Only servers NOT declared in the root manifest's mcp:
     # block appear here (absent == direct, mirroring the dependency-side
@@ -1468,6 +1470,7 @@ class LockFile:
                     target: sorted(servers)
                     for target, servers in sorted(self.mcp_target_servers.items())
                 }
+            data.update(kept_claims_row(self))
             if self.mcp_config_provenance:
                 data["mcp_config_provenance"] = _normalized_mcp_provenance(
                     self.mcp_config_provenance
@@ -1589,6 +1592,7 @@ class LockFile:
             for target, servers in (data.get("mcp_target_servers") or {}).items()
         }
         lock._mcp_target_servers_present = "mcp_target_servers" in data
+        lock.mcp_kept_servers = load_kept_claims(data)
         lock.mcp_config_provenance = dict(data.get("mcp_config_provenance") or {})
         lock.lsp_servers = list(data.get("lsp_servers", []))
         lock.lsp_configs = dict(data.get("lsp_configs") or {})
@@ -1957,6 +1961,7 @@ class LockFile:
             return False
         if (
             self.mcp_target_servers != other.mcp_target_servers
+            or kept_claims_row(self) != kept_claims_row(other)
             or records_mcp_target_servers(self) != records_mcp_target_servers(other)
             or dict(self.deployment_ledger.records) != dict(other.deployment_ledger.records)
         ):
