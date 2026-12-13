@@ -596,14 +596,15 @@ def test_prune_promotes_a_survivor_apm_yml_now_declares(
     _assert_prune_converged(world)
 
 
-def test_prune_reparents_a_legacy_keyed_survivor_whose_parent_goes(
+def test_prune_rekeys_a_legacy_keyed_survivor_apm_yml_now_declares(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """#5435: a lock written before #5418 keys transitive rows by absolute path.
 
-    With HOME at the source root, install writes that legacy form. Dropping d
-    leaves f reachable only through a -> sub/z -> ../../f; prune removes d and
-    e and keeps f under z, and the lock converges with no row lost.
+    With HOME at the source root, install writes that legacy form. apm.yml then
+    drops d and declares f itself (a -> sub/z -> ../../f still needs it too):
+    prune removes d and e and re-keys f from its absolute identity to the
+    direct row install records, and the lock converges with no row lost.
     """
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     root = world.project.parent / "src-root"
@@ -625,14 +626,15 @@ def test_prune_reparents_a_legacy_keyed_survivor_whose_parent_goes(
     assert installed.returncode == 0, installed.stdout + installed.stderr
     f_anchor = _row_named(world, "f")[1]["anchored_local_path"]
     assert Path(f_anchor).is_absolute(), f_anchor
-    _manifest(world, ["../packages/a"])
+    _manifest(world, ["../packages/a", "../packages/f"])
 
     pruned = _output(world.apm("prune"))
 
     assert "Retained" not in pruned, pruned
     names = {row.get("name") for row in _rows(world).values()}
     assert names == {"a", "z", "f"}, sorted(names)
-    assert _row_named(world, "f")[1]["local_path"] == "../../f"
+    f_row = _row_named(world, "f")[1]
+    assert (f_row["local_path"], f_row.get("resolved_by")) == ("../packages/f", None), f_row
     assert (app / _F_SKILL / "SKILL.md").is_file()
     assert not (app / _E_SKILL).exists()
     _assert_prune_converged(world, no_frozen=False)

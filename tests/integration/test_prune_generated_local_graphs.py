@@ -28,7 +28,6 @@ from click.testing import CliRunner
 from apm_cli.cli import cli
 from apm_cli.models.apm_package import clear_apm_yml_cache
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
-from tests.lifecycle.known import KnownFailure
 
 pytestmark = [
     pytest.mark.integration,
@@ -220,9 +219,11 @@ class _Exempt:
     """Rows the convergence oracle skips, each for a stated reason."""
 
     rows: frozenset[str]  # named fail-closed keeps; a hand-dropped root (#3668)
-    rekeyed: frozenset[str]  # promoted or alias-spelled survivors: install re-keys (#5435)
-    # Rows beneath either: install moves their parent, depth and dev status
-    # (or drops them) when it drops or re-keys the row above.
+    # Promoted or alias-spelled survivors: prune re-keys them as install does
+    # (#5435); compared like every other row, and alone by the companion cell.
+    rekeyed: frozenset[str]
+    # Rows beneath a kept row: install moves their parent, depth and dev
+    # status (or drops them) when it drops the row above.
     beneath: frozenset[str]
     unchanged: bool = False  # prune left the lockfile bytes as they were
 
@@ -240,7 +241,7 @@ def _recorded_under(rows: dict, exempt: _Exempt) -> set[str]:
     recorded under it moves when install drops that row.
     """
     by_url = {row["repo_url"]: name for name, row in rows.items()}
-    under = set(exempt.rows | exempt.rekeyed)
+    under = set(exempt.rows)
     grew = True
     while grew:
         grew = False
@@ -300,7 +301,7 @@ def _converges(seed: int, project: Path, exempt: _Exempt, *, rekeyed: bool, tall
     if rekeyed:
         tally["compared"] = tally.get("compared", 0) + len(exempt.rekeyed)
         return _rekey_verdict(seed, settled, after, set(exempt.rekeyed))
-    skipped = exempt.rows | exempt.rekeyed | exempt.beneath | _recorded_under(settled, exempt)
+    skipped = exempt.rows | exempt.beneath | _recorded_under(settled, exempt)
     names = (set(settled) | set(after)) - skipped
     tally["compared"] = tally.get("compared", 0) + len(names)
     drift = _drift(settled, after, names)
@@ -376,16 +377,16 @@ def _check_seed(
     if verdict is not None:
         return verdict, removed
     # A fail-closed keep is named; a hand-dropped root another package still
-    # declares stays direct until install records it (#3668); a promoted or
-    # alias-spelled survivor is re-keyed only by install (#5435, checked by the
-    # companion cell below). Every other row is compared on every field.
+    # declares stays direct until install records it (#3668). A promoted or
+    # alias-spelled survivor is re-keyed by prune as install does (#5435). Every
+    # other row is compared on every field.
     rows = frozenset(named | ({dropped} if dropped in needed else set()))
     rekeyed_rows = frozenset(({promoted} if promoted else set()) | (graph.aliased & needed))
-    beneath = set().union(*(_descendants(graph, name) for name in rows | rekeyed_rows))
+    beneath = set().union(*(_descendants(graph, name) for name in rows))
     exempt = _Exempt(
         rows=rows,
         rekeyed=rekeyed_rows,
-        beneath=frozenset(beneath - rows - rekeyed_rows),
+        beneath=frozenset(beneath - rows),
         unchanged=lock_before == (project / "apm.lock.yaml").read_bytes(),
     )
     tally = {} if tally is None else tally
@@ -447,19 +448,11 @@ def test_prune_never_deletes_a_declared_package_on_generated_graphs(
     assert tally.get("compared", 0) * 5 >= tally.get("rows", 0) * 2, tally
 
 
-_REKEYED = KnownFailure(
-    "#5435",
-    "prune keeps a promoted or alias-spelled survivor's row that install re-keys",
-    r"install re-keyed",
-)
-
-
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
-@_REKEYED.mark()
 def test_prune_converges_on_graphs_install_rekeys(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The rows the main cell exempts as #5435's: a fresh resolve keeps prune's record.
+    """Promoted and alias-spelled survivors (#5435): a fresh resolve keeps prune's record.
 
     Any other failure is reported without the signature, so it fails the cell.
     """
