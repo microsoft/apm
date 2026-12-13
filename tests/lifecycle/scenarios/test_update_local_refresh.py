@@ -401,6 +401,7 @@ def test_update_dry_run_runs_no_lifecycle_script(lifecycle_world: World, source:
     applied = driver.run(world, ["update", "--yes"])
 
     _assert_ok(applied, "update --yes")
+    # The real update runs every script exactly as before: all four events, in
+    # order, once each, and never the dependency's own.
     fired = marker.read_text(encoding="utf-8").split()
-    assert "pre-update" in fired and "post-update" in fired, _text(applied)
-    assert not [event for event in fired if event.startswith("dep-")], fired
+    assert fired == ["pre-update", "pre-install", "post-install", "post-update"], _text(applied)
