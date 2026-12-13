@@ -29,7 +29,7 @@ from apm_cli.install.phases.lockfile_cache_pins import (
 from apm_cli.install.phases.lockfile_commit_guard import fail_install_on_refusal as _refused
 from apm_cli.install.phases.lockfile_commit_guard import refuse_throttle_unresolved_rows
 from apm_cli.install.phases.lockfile_deploy_records import (
-    stage_deployed_file,
+    stage_deployed_path,
     stage_instruction_records,
     stage_package_records,
 )
@@ -81,11 +81,10 @@ def compute_deployed_hashes(rel_paths, project_root: Path) -> dict:
         else:
             _full = project_root / _rel
         if _full.is_file() and not _full.is_symlink():
-            try:
-                data = _full.read_bytes()
-            except OSError:
+            digest = stage_deployed_path(_full)  # None: unreadable
+            if digest is None:
                 continue
-            out[_rel] = f"sha256:{stage_deployed_file(_full, data)}"
+            out[_rel] = f"sha256:{digest}"
     return out
 
 

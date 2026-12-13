@@ -490,7 +490,7 @@ class SkillIntegrator(BaseIntegrator):
 
         from apm_cli.integration.skill_bytecode import prune_deployed_skill_caches
         from apm_cli.integration.skill_support import tree_file_hashes
-        from apm_cli.utils.content_hash import compute_file_hash
+        from apm_cli.integration.write_seam import deployed_file_hash
 
         def entry(path: Path) -> str:
             return self._skill_path_entry(path, project_root)
@@ -557,7 +557,7 @@ class SkillIntegrator(BaseIntegrator):
             if self.link_resolver is None:
                 self._skill_can_complete = False
             self._resolve_markdown_links_in_skill_bundle(source, destination, copied)
-        written_hashes = {entry(path): compute_file_hash(path) for path in copied}
+        written_hashes = {entry(path): deployed_file_hash(path) for path in copied}
         if any(before.get(key) != digest for key, digest in written_hashes.items()):
             self._skill_changed_dirs.add(destination)
         if session is not None and written:

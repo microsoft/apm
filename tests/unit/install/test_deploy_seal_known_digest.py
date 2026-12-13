@@ -83,3 +83,25 @@ def test_a_seal_takes_the_written_digest_for_a_regular_file_only(tmp_path: Path)
     assert file_state == {"file": claimed, "mode": path_state(target)["mode"]}
     assert dir_state == path_state(folder)
     assert os.path.isdir(folder)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_a_file_written_from_memory_is_staged_without_reading_it_back(tmp_path: Path) -> None:
+    from apm_cli.install.phases.lockfile_deploy_records import stage_deployed_path
+    from apm_cli.utils.content_hash import compute_file_hash
+
+    target = tmp_path / "SKILL.md"
+    with invocation_scope():
+        write_seam.write_text_lf(target, "line\r\n\u2014 dash\n")
+        expected = compute_file_hash(target)
+        target.chmod(0)  # unreadable: a read-back would fail
+        try:
+            staged = stage_deployed_path(target)
+        finally:
+            target.chmod(0o644)
+        write_seam.copyfile(tmp_path / "SKILL.md", tmp_path / "copy.md")
+        write_seam.copyfile(tmp_path / "copy.md", target)  # a write without bytes in hand
+        forgotten = write_seam.written_digests(target)
+
+    assert f"sha256:{staged}" == expected
+    assert forgotten is None
