@@ -110,7 +110,7 @@ def _seal_fresh_image(
     for the source, and every deployable member (the raw payload and each
     ``.apm/skills`` copy normalization writes) is bound to the digest of the
     bytes the scan read, so integrate takes the image without a second walk and
-    each reader verifies the bytes it deploys. Only a skills-only plugin whose
+    each reader takes those bytes from memory. Only a skills-only plugin whose
     manifest names itself, at a destination nothing occupies yet, is sealed.
     """
     import json
@@ -133,12 +133,16 @@ def _seal_fresh_image(
     synthesized, receipt, copies = expected_skills_only_normalization(
         source, source_json, scan.payload
     )
+    # Every reader (copy, scanner, preflight) takes the bytes this one read verified:
+    # served from memory, never read back or hashed again (AUD rulings 2 and 7).
     members = dict(scan.file_digests)
+    served = {"apm.yml": synthesized, _SKILL_SOURCES: receipt, **scan.kept}
     for path, member in copies.items():
         members[member] = scan.file_digests[path]
+        served[member] = scan.kept[path]
     return sealed_files.seal_image(
         destination,
-        {"apm.yml": synthesized, _SKILL_SOURCES: receipt},
+        served,
         members,
         owner=dep_ref.get_display_name(),
         key=dep_key,

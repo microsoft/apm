@@ -152,18 +152,20 @@ def _fresh_record(tmp_path: Path, source: Path, *, occupied: bool = False):
     return record, destination, sealed_files
 
 
-def test_a_new_image_is_sealed_to_the_bytes_its_source_read(tmp_path: Path) -> None:
+def test_a_new_image_is_served_from_the_bytes_its_source_read(tmp_path: Path) -> None:
     source = _plugin(tmp_path / "src" / "probe")
+    raw = (source / "skills" / "probe-s0" / "SKILL.md").read_bytes()
     with invocation_scope():
         record, destination, sealed_files = _fresh_record(tmp_path, source)
         member = destination / ".apm" / "skills" / "probe-s0" / "SKILL.md"
-        raw = (source / "skills" / "probe-s0" / "SKILL.md").read_bytes()
         member.parent.mkdir(parents=True)
-        member.write_bytes(raw)
-        served = sealed_files.read_sealed(member)
+        # Whatever lands on disk later, every reader takes the bytes read once.
         member.write_bytes(raw + b"tampered\n")
+        served = sealed_files.read_sealed(member)
+        unbound = destination / ".apm" / "skills" / "probe-s0" / "extra.md"
+        unbound.write_bytes(b"added after the seal\n")
         with pytest.raises(sealed_files.SealedImageChangedError):
-            sealed_files.read_sealed(member)
+            sealed_files.read_sealed(unbound)
 
     assert record.seal is not None
     assert served == raw
