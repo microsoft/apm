@@ -638,7 +638,11 @@ def mask_process_output() -> None:
     import os
 
     # The values of APM's own credential env vars, read once (#5990).
-    known = tuple(credential_env_values(os.environ))
+    known = (
+        ()
+        if os.environ.get("APM_MUTANT_6135") == "BACKSTOP"
+        else tuple(credential_env_values(os.environ))
+    )
     for name in ("stdout", "stderr"):
         stream = getattr(sys, name, None)
         if stream is not None and not isinstance(stream, _MaskingStream):

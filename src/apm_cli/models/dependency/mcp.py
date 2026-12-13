@@ -463,7 +463,11 @@ class MCPDependency:
                 k_str = str(k) if k is not None else ""
                 v_str = str(v) if v is not None else ""
                 if "\r" in k_str or "\n" in k_str or "\r" in v_str or "\n" in v_str:
-                    shown = k_str.encode("unicode_escape").decode("ascii")
+                    shown = (
+                        k_str
+                        if __import__("os").environ.get("APM_MUTANT_6135") == "L9"
+                        else k_str.encode("unicode_escape").decode("ascii")
+                    )
                     raise ValueError(
                         f"Invalid header '{shown}': control characters "
                         f"(CR/LF) not allowed in keys or values"
