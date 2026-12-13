@@ -1461,6 +1461,12 @@ def test_the_kept_entry_remedy_converges_with_the_receipt_untouched(
         assert "kept MCP entr" not in output and "Kept MCP server" not in output, output
     rc, report = _audit_json(scenario)
     assert rc == 0, report
+    resolved = load_yaml(scenario.root / "apm.lock.yaml")
+    assert "mcp_kept_servers" not in resolved
+    fresh = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    dump_yaml(load_yaml(scenario.root / "apm.yml"), fresh.root / "apm.yml")
+    assert fresh.install().returncode == 0
+    assert resolved == load_yaml(fresh.root / "apm.lock.yaml")
     after = {
         path: (path if path.exists() else path.with_name(f"{path.name}.superseded")).read_bytes()
         for path in evidence
@@ -1488,15 +1494,19 @@ def test_a_kept_entry_is_never_pruned_from_the_receipt_while_it_is_present(
     _kept_state(scenario, "edited", "claude")
     receipts = scenario.isolated.config_root / "deployment-receipts" / "mcp"
     evidence = {path: path.read_bytes() for path in sorted(receipts.rglob("*")) if path.is_file()}
-    kept_claims = scenario.lock().mcp_kept_servers
+    lock_path = scenario.root / "apm.lock.yaml"
+    populated = lock_path.read_bytes()
 
     result = scenario.install()
+    rerun = scenario.install()
 
     output = result.stdout + result.stderr
     assert "Kept MCP server 'notes'" in output, output
     assert "confirm no kept MCP entry remains" in output, output
+    assert rerun.stdout.count("Kept MCP server 'notes'") <= 1, rerun.stdout
     assert {path: path.read_bytes() for path in evidence} == evidence
-    assert scenario.lock().mcp_kept_servers == kept_claims == {"claude": ["notes"]}
+    assert lock_path.read_bytes() == populated
+    assert load_yaml(lock_path)["mcp_kept_servers"] == {"claude": ["notes"]}
 
 
 def test_a_declared_collision_stays_under_native_mcp_ownership(
@@ -1541,4 +1551,4 @@ def test_a_user_s_own_same_named_server_apm_never_claimed_is_left_alone(
         assert "Kept MCP server" not in result.stdout + result.stderr
     assert rc == 0, report
     assert scenario.path("claude").read_bytes() == personal
-    assert scenario.lock().mcp_kept_servers == {}
+    assert "mcp_kept_servers" not in load_yaml(scenario.root / "apm.lock.yaml")
