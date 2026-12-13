@@ -284,7 +284,12 @@ def _check_credential_value_rendering(provider: FactsProvider) -> tuple[Violatio
 _HOOK_DISPLAY_RULE_ID = "transport-platform-hook-command-display"
 _HOOK_DISPLAY_OWNER = "src/apm_cli/hook_contract.py"
 _HOOK_DISPLAY_FUNCTION = "display_hook_command"
-_HOOK_DISPLAY_STEPS = ("redact_embedded_urls", "redact_secrets", "printable_ascii_text")
+_HOOK_DISPLAY_STEPS = (
+    "redact_embedded_urls",
+    "redact_command_line",
+    "redact_secrets",
+    "printable_ascii_text",
+)
 # What reading hook command text looks like: the command keys or a command walker.
 _HOOK_COMMAND_NAMES = frozenset({"HOOK_COMMAND_KEYS", "_HOOK_COMMAND_KEYS"})
 _HOOK_COMMAND_READERS = frozenset(

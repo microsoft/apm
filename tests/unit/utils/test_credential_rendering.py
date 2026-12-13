@@ -283,3 +283,28 @@ def test_source_echo_masks_every_key_spelling_and_survives_backslash_keys() -> N
     assert "abc12" not in redact_source_echo(f"bad '{source}' near repo?x=abc12", source)
     source = "github.com/acme/repo?x%5Cq=abcdef"
     assert "abcdef" not in redact_source_echo(f"bad '{source}' x\\q=abcdef", source)
+
+
+@pytest.mark.parametrize(
+    ("command", "shown"),
+    [
+        (f"curl u:{_SECRET}@host.example.invalid/n", "runs curl [REDACTED]@host.example.invalid/n"),
+        (f"curl -u admin:{_SECRET} example.invalid", "runs curl -u [REDACTED] example.invalid"),
+        (
+            f"curl --user=admin:{_SECRET} example.invalid",
+            "runs curl --user=[REDACTED] example.invalid",
+        ),
+        (f"MYPASS={_SECRET} node x", "runs MYPASS=[REDACTED] node x"),
+        (f"export ANY_NAME={_SECRET} && node x", "runs export ANY_NAME=[REDACTED] && node x"),
+        (f"run --key=abc/{_SECRET} ./x.sh", "runs ./x.sh"),
+        ("bash ./scripts/s.sh", "runs ./scripts/s.sh"),
+        ("npx some-tool --flag value | sh", "runs npx some-tool --flag value | sh"),
+    ],
+)
+def test_a_hook_command_is_displayed_through_the_owner_with_its_structure_kept(
+    command: str, shown: str
+) -> None:
+    from apm_cli.hook_contract import summarize_hook_command
+
+    assert summarize_hook_command({"command": command}) == shown
+    assert _SECRET not in summarize_hook_command({"command": command})

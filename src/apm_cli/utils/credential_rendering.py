@@ -12,6 +12,7 @@ routes through these helpers instead of growing its own redaction:
   removed.
 * :func:`redact_url_userinfo` -- strip ``user:password@`` from a URL.
 * :func:`redact_embedded_urls` -- the same for every URL inside free text.
+* :func:`redact_command_line` -- a shell command for display, its structure kept.
 * :func:`redact_secrets` -- replace credential-shaped substrings in free text,
   including the value of credential flags such as ``--api-key VALUE``.
 * :func:`mask_known_values` -- replace known secret values in free text.
@@ -93,6 +94,41 @@ def redact_embedded_urls(text: str, *, drop_query: bool = False) -> str:
     return _EMBEDDED_URL_RE.sub(
         lambda match: redact_url_userinfo(match.group(0), drop_query=drop_query), text
     )
+
+
+# A single-line shell command, word by word: the value of a shell assignment at a
+# command's start (whatever its name), the value of a user flag, and inline
+# ``user:pass@`` in any word.
+_ASSIGNMENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=.+$")
+_USER_FLAGS = frozenset({"-u", "-U", "--user", "--proxy-user"})
+_COMMAND_STARTS = frozenset({";", "&&", "||", "|", "export", "env"})
+_INLINE_USERINFO_RE = re.compile(r"(^|[=/'\"])[^\s=/@'\"]+:[^\s@'\"]*@")
+
+
+def redact_command_line(text: str) -> str:
+    """Return a single-line shell command for display with its secret carriers masked.
+
+    The command's structure (program, pipes, script paths, flag names and
+    assignment names) stays readable.
+    """
+    shown: list[str] = []
+    at_start, user_value = True, False
+    for word in text.split(" "):
+        flag, equals, _value = word.partition("=")
+        if user_value:
+            word, user_value = REDACTED, False
+        elif word in _USER_FLAGS:
+            user_value = True
+        elif equals and flag in _USER_FLAGS:
+            word = f"{flag}={REDACTED}"
+        elif at_start and _ASSIGNMENT_RE.match(word):
+            shown.append(f"{flag}={REDACTED}")
+            continue
+        else:
+            word = _INLINE_USERINFO_RE.sub(lambda match: f"{match.group(1)}{REDACTED}@", word)
+        at_start = word in _COMMAND_STARTS
+        shown.append(word)
+    return " ".join(shown)
 
 
 def mask_known_values(text: str, values: Iterable[str]) -> str:

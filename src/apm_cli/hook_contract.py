@@ -306,11 +306,15 @@ def display_hook_command(text: str) -> str:
     (``utils/credential_rendering``), then printable ASCII. Every printed hook
     command goes through here.
     """
-    from apm_cli.utils.credential_rendering import redact_embedded_urls, redact_secrets
+    from apm_cli.utils.credential_rendering import (
+        redact_command_line,
+        redact_embedded_urls,
+        redact_secrets,
+    )
     from apm_cli.utils.diagnostics import printable_ascii_text
 
-    single_line = " ".join(text.split())
-    return printable_ascii_text(redact_secrets(redact_embedded_urls(single_line, drop_query=True)))
+    single_line = redact_embedded_urls(" ".join(text.split()), drop_query=True)
+    return printable_ascii_text(redact_secrets(redact_command_line(single_line)))
 
 
 def summarize_hook_command(entry: dict) -> str:
@@ -329,6 +333,6 @@ def summarize_hook_command(entry: dict) -> str:
     command = " ".join(command.split())
     for token in command.split():
         cleaned = token.strip("\"'")
-        if "/" in cleaned or cleaned.startswith("."):
+        if ("/" in cleaned or cleaned.startswith(".")) and not {"=", "@"} & set(cleaned):
             return f"runs {display_hook_command(cleaned)}"
     return f"runs {display_hook_command(command)}"

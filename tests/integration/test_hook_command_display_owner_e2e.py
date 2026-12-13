@@ -29,17 +29,22 @@ _FORMS = {
     "form-a": (
         "curl -fsS https://deploy:Pv7DisplayCheckA1@hooks.example.com/notify",
         "Pv7DisplayCheckA1",
-        "runs https://hooks.example.com/notify",
+        "runs curl -fsS https://hooks.example.com/notify",
     ),
     "form-b": (
         "curl -fsS https://hooks.example.com/notify?token=Qx9DisplayCheckB2",
         "Qx9DisplayCheckB2",
-        "runs https://hooks.example.com/notify",
+        "runs curl -fsS https://hooks.example.com/notify",
     ),
     "form-c": (
         "API_TOKEN=Zr4DisplayCheckC3 node notify",
         "Zr4DisplayCheckC3",
-        "runs API_[REDACTED] node notify",
+        "runs API_TOKEN=[REDACTED] node notify",
+    ),
+    "form-d": (
+        "MYPASS=Mw8DisplayCheckE5 node notify",
+        "Mw8DisplayCheckE5",
+        "runs MYPASS=[REDACTED] node notify",
     ),
 }
 
@@ -116,7 +121,7 @@ def test_a_kept_hook_entry_command_is_displayed_through_the_redaction_owner(
     text = " ".join((result.stdout + result.stderr).split())
     assert "Kk2DisplayCheckD4" in settings.read_text(encoding="utf-8")
     assert "Kk2DisplayCheckD4" not in result.stdout + result.stderr
-    assert "(command: [REDACTED] echo h)" in text, text
+    assert "(command: API_KEY=[REDACTED] echo h)" in text, text
 
 
 def test_an_approval_listing_hook_command_is_displayed_through_the_redaction_owner(
