@@ -85,8 +85,8 @@ class ReadSet:
         self.listed: set[str] = set()
         self.cwd = os.getcwd()
         self.started_ns = time.time_ns()
-        # Set while shutil.rmtree runs: its fd-relative events belong to that tree.
-        self.rmtree: str | None = None
+        # Per thread, while shutil.rmtree runs: its fd-relative events belong to that tree.
+        self._rmtree = threading.local()
         self.doubts: list[str] = []
         self._ignore = tuple(os.path.abspath(path) for path in ignore)
         # Journal directories a no-op may write through, if it leaves nothing there.
@@ -117,6 +117,9 @@ class ReadSet:
                 return
         self.journaled.update(p for p in named if p is not None)
 
+    def in_rmtree(self) -> bool:
+        return getattr(self._rmtree, "depth", 0) > 0
+
     def _is_transient(self, path: str) -> bool:
         return any(path.startswith(root) or path == root[:-1] for root in self._transient)
 
@@ -127,7 +130,7 @@ class ReadSet:
         if isinstance(path, int):
             return  # by fd: covered by the open that made the fd
         if dir_fd not in (None, -1):
-            if self.rmtree is None:
+            if not self.in_rmtree():
                 self.doubt(f"{event} relative to a directory fd")
             return  # inside shutil.rmtree: judged by the tree's own path
         absolute = self._path(path)
@@ -172,7 +175,7 @@ class ReadSet:
 
     def listing(self, path: Any) -> None:
         if isinstance(path, int):
-            if self.rmtree is None:
+            if not self.in_rmtree():
                 self.doubt("listed a directory by fd")
             return
         absolute = self._path(self.cwd if path is None else path)
@@ -239,16 +242,17 @@ def _wrap(name: str) -> Any:
 
 def _rmtree(path: Any, *args: Any, **kwargs: Any) -> Any:
     reads = _ACTIVE[-1] if _ACTIVE else None
-    if reads is None or reads.rmtree is not None:
+    if reads is None:
         return _REAL["rmtree"](path, *args, **kwargs)
     absolute = reads._path(path)
     if absolute is not None and _lstat(absolute) is not None:
         reads.wrote("shutil.rmtree", (absolute,))
-    reads.rmtree = absolute or "?"
+    local = reads._rmtree
+    local.depth = getattr(local, "depth", 0) + 1
     try:
         return _REAL["rmtree"](path, *args, **kwargs)
     finally:
-        reads.rmtree = None
+        local.depth -= 1
 
 
 def start(ignore: tuple[str, ...] = (), transient: tuple[str, ...] = ()) -> ReadSet | None:

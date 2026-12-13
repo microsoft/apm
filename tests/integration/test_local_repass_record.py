@@ -62,6 +62,10 @@ class _World:
             _plugin(plugin, f"np{index:02d}", [1, 2], rng)
             self.plugins.append(plugin)
         (self.home / ".config" / "opencode").mkdir(parents=True)
+        # A Claude user's churning settings file and an unrelated document.
+        (self.home / ".claude.json").write_text("{}", encoding="utf-8")
+        (self.home / "Documents").mkdir()
+        (self.home / "Documents" / "notes.txt").write_text("a\n", encoding="utf-8")
 
     @property
     def skills(self) -> Path:
@@ -212,8 +216,22 @@ MUTATIONS = {
         _foreign_skill,
         _new_target_root,
         _plugin_manifest,
-        _policy_cache,
     )
+}
+
+
+def _unrelated_home_file(w: _World) -> None:
+    (w.home / "Documents" / "notes.txt").write_text("b\n", encoding="utf-8")
+
+
+def _claude_json_churn(w: _World) -> None:
+    (w.home / ".claude.json").write_text(json.dumps({"numStartups": 7}), encoding="utf-8")
+
+
+# Drift OUTSIDE the recorded read set: the full path never reads it, so the
+# record still serves, and its output and state equal the full path's.
+OUTSIDE = {
+    f.__name__.lstrip("_"): f for f in (_claude_json_churn, _policy_cache, _unrelated_home_file)
 }
 
 
@@ -231,3 +249,18 @@ def test_every_input_mutation_falls_through_to_the_full_path(tmp_path, mutation)
     assert _out(fell, world) == _out(full, twin)
     if full.returncode == 0:
         assert world.state() == twin.state()
+
+
+@pytest.mark.parametrize("drift", sorted(OUTSIDE))
+def test_drift_outside_the_read_set_still_replays_the_full_paths_result(tmp_path, drift) -> None:
+    world, twin = _recorded(tmp_path / "w"), _recorded(tmp_path / "t")
+    OUTSIDE[drift](world)
+    OUTSIDE[drift](twin)
+
+    hit = world.install()
+    full = twin.install(kill=True)
+
+    assert _trace(hit) == ["hit"], hit.stderr[-2000:]
+    assert hit.returncode == full.returncode == 0
+    assert _out(hit, world) == _out(full, twin)
+    assert world.state() == twin.state()
