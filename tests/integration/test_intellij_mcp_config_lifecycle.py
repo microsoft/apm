@@ -376,6 +376,68 @@ def test_every_printed_obsolete_copy_remedy_converges(
         assert output.isascii(), output
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no obsolete JetBrains path")
+def test_a_stale_recorded_claim_edited_only_in_the_obsolete_file_is_kept(
+    tmp_path: Path,
+    apm_binary_path: Path,
+) -> None:
+    """#4792: retiring a recorded claim never touches an edited copy only the obsolete file holds.
+
+    The canonical file is gone, so nothing is removed and nothing is refused:
+    the install ships (rc0) and the obsolete bytes are kept.
+    """
+    isolated = _create_environment(tmp_path, "stale-obsolete-only")
+    project = isolated.work_root / "consumer"
+    project.mkdir()
+    dump_yaml({"name": "intellij-stale-obsolete", "version": "1.0.0"}, project / "apm.yml")
+    environment = isolated.subprocess_env(overrides={"APM_NON_INTERACTIVE": "1", "COLUMNS": "400"})
+    canonical, legacy, _data_path = _intellij_paths(isolated)
+    assert legacy is not None
+    runner = _runner(apm_binary_path)
+    runner.run_sequence(
+        (
+            (
+                "install",
+                "--mcp",
+                "direct-server",
+                "--transport",
+                "http",
+                "--url",
+                _SERVER_URL,
+                "--target",
+                "intellij",
+                "--no-policy",
+            ),
+        ),
+        expected_returncodes=(0,),
+        scenario_id="intellij-stale-obsolete-seed",
+        cwd=project,
+        env=environment,
+    )
+    canonical.unlink()
+    edited = _json_bytes(
+        {"servers": {"direct-server": _server("https://edited.example.invalid/mcp")}}
+    )
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_bytes(edited)
+    manifest = load_yaml(project / "apm.yml")
+    manifest.get("dependencies", {}).pop("mcp", None)
+    dump_yaml(manifest, project / "apm.yml")
+
+    (result,) = runner.run_sequence(
+        (("install", "--target", "intellij", "--no-policy"),),
+        expected_returncodes=(0,),
+        scenario_id="intellij-stale-obsolete",
+        cwd=project,
+        env=environment,
+    )
+
+    output = result.stdout + result.stderr
+    assert legacy.read_bytes() == edited, output
+    assert not canonical.exists(), output
+    assert "Preserved" not in output and output.isascii(), output
+
+
 def test_transitive_package_migrates_owned_entries_and_cleans_by_provenance(
     tmp_path: Path,
     apm_binary_path: Path,
