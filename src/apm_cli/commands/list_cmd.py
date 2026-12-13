@@ -91,13 +91,11 @@ def _context_defaults(ctx: dict, cwd: Path, targets: list[str]) -> dict:
     }
 
 
-def _is_folder_arg(name: str | None, cwd: Path) -> bool:
-    """Recognize explicit path spellings and existing relative directories."""
+def _is_folder_arg(name: str | None) -> bool:
+    """``apm list FOLDER``: a path spelled as one (``~``, ``.``, ``/`` or a separator)."""
     if not name:
         return False
-    if name.startswith(("~", ".", "/", os.sep)) or os.path.isabs(name):
-        return True
-    return ("/" in name or os.sep in name) and (cwd / name).is_dir()
+    return name.startswith(("~", ".", "/", os.sep)) or os.path.isabs(name)
 
 
 def _folder_path(name: str, cwd: Path) -> str:
@@ -227,7 +225,7 @@ def _run(name: str | None, targets: list[str], global_: bool, as_json: bool, ver
     raw_home = os.path.expanduser("~")
     home = Path(os.path.realpath(raw_home))
     ci = is_ci()
-    folder = _folder_path(name, cwd) if _is_folder_arg(name, cwd) else None
+    folder = _folder_path(name, cwd) if _is_folder_arg(name) else None
     name = None if folder else name
     # Text -t filters every copy by folder; JSON -t keeps the schema-1 reader selection.
     read_targets = targets if as_json else []
