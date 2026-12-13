@@ -18,18 +18,22 @@ from typing import Any
 _NOTED: dict[str, str | None] = {}
 _DEPENDENCY_SOURCE = "dependency:"
 _SCHEDULED = "apm.context-deprecation-scheduled"
+# The commands that warn. Neither writes JSON to stdout. Every other command
+# (``audit`` replays an install in scratch space) records nothing.
+_WARNING_COMMANDS = frozenset({"compile", "install"})
 
 
 def note_context_files(paths: Iterable[Path], *, dependency: str | None = None) -> None:
     """Record context files a command's discovery found; a file noted twice counts once.
 
-    Only a running command records them: its first note schedules the one
-    warning for when the command ends.
+    Only a running ``apm install`` or ``apm compile`` records them: its first
+    note schedules the one warning for when the command ends, whatever its exit
+    status.
     """
     import click
 
     command = click.get_current_context(silent=True)
-    if command is None:
+    if command is None or command.info_name not in _WARNING_COMMANDS:
         return
     for path in paths:
         _NOTED.setdefault(os.path.abspath(path), dependency)
