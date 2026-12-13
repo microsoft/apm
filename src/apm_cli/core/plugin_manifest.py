@@ -534,10 +534,11 @@ def _note_unread_manifests(
 ) -> None:
     """Name each existing manifest this pack writes that differs from ``apm.yml`` (#5737).
 
-    Only one the bundle would have read before *source* is named: the bundle
-    manifest now comes from ``apm.yml``, so its custom fields no longer reach it.
+    Only one the bundle would have read before *source* is named, together with
+    where the bundle manifest now comes from: *source*, else ``apm.yml``.
     """
     from ..utils.helpers import plugin_json_candidates
+    from ..utils.paths import portable_relpath
 
     for candidate in plugin_json_candidates(project_root):
         if candidate == source:
@@ -554,10 +555,17 @@ def _note_unread_manifests(
             current = None
         if current != expected:
             rel = PLUGIN_ECOSYSTEM_PATHS[ecosystem]
-            _info_msg = (
-                f"{rel} differs from apm.yml; the bundle manifest comes from apm.yml. "
-                "Move custom fields to a root plugin.json to keep them."
-            )
+            if source is None:
+                _info_msg = (
+                    f"{rel} differs from apm.yml; the bundle manifest comes from apm.yml. "
+                    "Move custom fields to a root plugin.json to keep them."
+                )
+            else:
+                # An authored manifest at a path this pack does not write wins.
+                _info_msg = (
+                    f"{rel} differs from apm.yml; the bundle manifest comes from "
+                    f"{portable_relpath(source, project_root)}."
+                )
             _emit("info", _info_msg, logger, "info")
 
 
