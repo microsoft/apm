@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -112,3 +114,84 @@ def test_a_read_through_proc_self_cwd_makes_no_snapshot(tmp_path, monkeypatch) -
     assert (tmp_path / "keyed.md").read_text(encoding="utf-8") == "x"
     with pytest.raises(ValueError, match=r"read /proc/self/cwd/keyed\.md"):
         read_set.snapshot(reads, time.time_ns())
+
+
+def _ipv6_probe() -> None:
+    sock = socket.socket(socket.AF_INET6)
+    sock.bind(("::1", 0))
+    sock.close()
+
+
+def _connect(family: int, address: tuple) -> None:
+    sock = socket.socket(family)
+    with contextlib.suppress(OSError):
+        sock.connect(address)
+    sock.close()
+
+
+@pytest.mark.skipif(not socket.has_ipv6, reason="needs IPv6 loopback")
+def test_only_the_exact_ipv6_capability_probe_is_a_replayable_socket(tmp_path) -> None:
+    probe = _captured(_ipv6_probe)
+    v6 = _captured(lambda: _connect(socket.AF_INET6, ("::1", 9)))
+    v4 = _captured(lambda: _connect(socket.AF_INET, ("127.0.0.1", 9)))
+    other_bind = _captured(lambda: socket.socket(socket.AF_INET).bind(("127.0.0.1", 0)))
+
+    assert read_set.snapshot(probe, time.time_ns())["paths"] is not None
+    for reads in (v6, v4, other_bind):
+        with pytest.raises(ValueError, match=r"socket"):
+            read_set.snapshot(reads, time.time_ns())
+
+
+def test_a_retargeted_alias_misses(tmp_path) -> None:
+    (tmp_path / "real1").mkdir()
+    (tmp_path / "real2").mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to("real1")
+    reads = _captured(lambda: os.path.realpath(alias / "x"))
+    later = time.time_ns() + 10 * read_set.RACY_GRAIN_NS
+
+    shot = read_set.snapshot(reads, later)
+    assert read_set.unchanged(shot, later) == ""
+    alias.unlink()
+    alias.symlink_to("real2")
+
+    assert shot["paths"][str(alias)] == {"kind": "link", "link_to": "real1"}
+    assert read_set.unchanged(shot, later) == str(alias)
+
+
+def test_a_two_hop_chain_with_its_inner_hop_retargeted_misses(tmp_path) -> None:
+    (tmp_path / "real1").mkdir()
+    (tmp_path / "real2").mkdir()
+    (tmp_path / "inner").symlink_to("real1")
+    (tmp_path / "outer").symlink_to("inner")
+    reads = _captured(lambda: os.lstat(tmp_path / "outer"))
+    later = time.time_ns() + 10 * read_set.RACY_GRAIN_NS
+
+    shot = read_set.snapshot(reads, later)
+    (tmp_path / "inner").unlink()
+    (tmp_path / "inner").symlink_to("real2")
+
+    assert (tmp_path / "outer").is_symlink()
+    assert shot["paths"][str(tmp_path / "inner")]["link_to"] == "real1"
+    assert read_set.unchanged(shot, later) == str(tmp_path / "inner")
+
+
+def test_an_empty_read_set_never_records(tmp_path, monkeypatch) -> None:
+    home = tmp_path / "apm-home"
+    home.mkdir(mode=0o700)
+    source = tmp_path / "plugin"
+    source.mkdir()
+    monkeypatch.setenv("APM_HOME", str(home))
+    user = tmp_path / "user"
+    (user / ".cache" / "apm").mkdir(parents=True)
+    (user / ".cache" / "apm" / "last_version_check").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(user))
+    argv = ["install", "-g", str(source)]
+    stdout = "[i] No changes -- install state already up to date in 0.4s.\n"
+
+    local_repass_record._settle(
+        argv, (dict(os.environ), b"p"), read_set.ReadSet(), time.time(), stdout, "", 0
+    )
+
+    # Every other record condition holds: only the declared-input check refuses it.
+    assert not (home / "verdicts").exists()

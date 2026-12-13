@@ -28,6 +28,8 @@ import threading
 import time
 from typing import Any
 
+from apm_cli.install.static_notices import socket_probe
+
 # File times can trail the clock (coarse kernel clocks; 2 s on FAT).
 RACY_GRAIN_NS = 2_000_000_000
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
@@ -64,7 +66,6 @@ _OPAQUE_EVENTS = frozenset(
         "os.startfile",
         "os.system",
         "pty.spawn",
-        "socket.bind",
         "socket.connect",
         "socket.getaddrinfo",
         "socket.gethostbyname",
@@ -83,6 +84,8 @@ class ReadSet:
         self.opened: set[str] = set()
         self.probed: set[str] = set()
         self.probed_objects: list[Any] = []
+        self.sockets = 0
+        self.probe_binds = 0
         self.listed: set[str] = set()
         self.cwd = os.getcwd()
         self.started_ns = time.time_ns()
@@ -110,6 +113,8 @@ class ReadSet:
     def wrote(self, event: str, paths: tuple) -> None:
         """A write event: journal paths are judged at snapshot(); anything else is a doubt."""
         named = [self._path(p) for p in paths if not isinstance(p, int)]
+        if named and all(p is not None and _bytecode_cache(p) for p in named):
+            return  # the interpreter caching compiled code: not install state
         if not named and all(isinstance(p, int) for p in paths):
             return  # by fd: covered by the open that made the fd
         for path in named:
@@ -213,6 +218,9 @@ def _bytecode_cache(path: str) -> bool:
 
 
 _ACTIVE: list[ReadSet] = []
+# The active read set's probe recorders, read by the stat wrappers (None: inactive).
+_ADD: Any = None
+_APPEND: Any = None
 _LOCK = threading.Lock()
 _HOOKED: list[bool] = []
 _REAL: dict[str, Any] = {}
@@ -220,7 +228,7 @@ _REAL: dict[str, Any] = {}
 
 _HANDLED = frozenset(
     {"open", "os.listdir", "os.scandir", "os.mkdir", "os.remove", "os.rmdir", "os.chmod"}
-    | {"socket.bind", "os.chdir"}
+    | {"socket.__new__", "socket.bind", "os.chdir"}
     | _WRITE_EVENTS
     | _OPAQUE_EVENTS
 )
@@ -237,8 +245,14 @@ def _hook(event: str, args: tuple) -> None:
         reads.listing(args[0] if args else None)
     elif event in ("os.mkdir", "os.remove", "os.rmdir", "os.chmod"):
         reads.changed(event, args)
-    elif event == "socket.bind" and _loopback_probe(args):
-        pass  # urllib3's IPv6 capability probe at import: port 0, never connects
+    elif event == "socket.__new__":
+        reads.sockets += 1
+    elif event == "socket.bind":
+        sock = args[0] if args else None
+        if socket_probe(getattr(sock, "family", -1), args[1] if len(args) > 1 else None):
+            reads.probe_binds += 1
+        else:
+            reads.doubt(f"socket.bind {args[1:2]!r}"[:160])
     elif event in _WRITE_EVENTS:
         paths = args[:2] if event in ("os.rename", "os.link", "os.symlink") else args[:1]
         reads.wrote(event, paths)
@@ -248,27 +262,19 @@ def _hook(event: str, args: tuple) -> None:
         reads.doubt("changed directory")
 
 
-def _loopback_probe(args: tuple) -> bool:
-    address = args[1] if len(args) > 1 else None
-    return (
-        isinstance(address, tuple)
-        and len(address) >= 2
-        and address[0] in ("::1", "127.0.0.1")
-        and address[1] == 0
-    )
-
-
 def _wrap(name: str) -> Any:
     real = getattr(os, name)
 
     def wrapper(path: Any, *args: Any, **kwargs: Any) -> Any:
-        if _ACTIVE:
+        # The hottest path of a recording run (tens of thousands of calls): one global
+        # read when inactive; a bound method call when active.
+        if _ADD is not None:
             if kwargs and kwargs.get("dir_fd") is not None:
                 _ACTIVE[-1].doubt(f"{name} relative to a directory fd")
             elif type(path) is str:
-                _ACTIVE[-1].probed.add(path)
-            elif not isinstance(path, int):
-                _ACTIVE[-1].probed_objects.append(path)  # named once, in snapshot()
+                _ADD(path)
+            elif type(path) is not int:
+                _APPEND(path)  # named once, in snapshot()
         return real(path, *args, **kwargs)
 
     _REAL[name] = real
@@ -306,7 +312,14 @@ def start(ignore: tuple[str, ...] = (), transient: tuple[str, ...] = ()) -> Read
             _REAL["rmtree"] = shutil.rmtree
             shutil.rmtree = _rmtree
         _ACTIVE.append(reads)
+        _bind(reads)
     return reads
+
+
+def _bind(reads: ReadSet | None) -> None:
+    global _ADD, _APPEND
+    _ADD = None if reads is None else reads.probed.add
+    _APPEND = None if reads is None else reads.probed_objects.append
 
 
 def stop(reads: ReadSet | None) -> None:
@@ -314,6 +327,7 @@ def stop(reads: ReadSet | None) -> None:
     with _LOCK:
         if reads is not None and reads in _ACTIVE:
             _ACTIVE.remove(reads)
+        _bind(_ACTIVE[-1] if _ACTIVE else None)
         if not _ACTIVE:
             for name, real in _REAL.items():
                 setattr(shutil if name == "rmtree" else os, name, real)
@@ -366,18 +380,19 @@ def _kind(info: os.stat_result | None, path: str, *, allow_links: bool = False) 
     return "file"
 
 
-def _entries(path: str, strict: bool) -> list[list[str]]:
-    """Names and lstat types; a link is listed as one, except inside the strict zone (C3)."""
+def _entries(path: str, strict: bool) -> str:
+    """Names with their lstat type (``d``, ``f`` or ``l``), ``/``-joined (no name holds
+    ``/``); a link is listed as one, except inside the strict zone (C3)."""
     rows = []
     with os.scandir(path) as scan:
         for entry in scan:
             if entry.is_symlink():
                 if strict:
                     raise ValueError(f"{entry.path} is a link")
-                rows.append([entry.name, "link"])
-                continue
-            rows.append([entry.name, "dir" if entry.is_dir(follow_symlinks=False) else "file"])
-    return sorted(rows)
+                rows.append("l" + entry.name)
+            else:
+                rows.append(("d" if entry.is_dir(follow_symlinks=False) else "f") + entry.name)
+    return "/".join(sorted(rows))
 
 
 def _strict(path: str, roots: tuple[str, ...]) -> bool:
@@ -395,6 +410,9 @@ def snapshot(reads: ReadSet, issued_ns: int, strict: tuple[str, ...] = ()) -> di
     roots = tuple(os.path.join(os.path.abspath(root), "") for root in strict)
     if reads.doubts:
         raise ValueError(" ; ".join(reads.doubts[:3]))
+    if reads.sockets and (reads.sockets, reads.probe_binds) != (1, 1):
+        # Only the one allowlisted probe socket (static_notices.LOOPBACK_PROBES).
+        raise ValueError(f"{reads.sockets} socket(s), {reads.probe_binds} probe bind(s)")
     for path in sorted(reads.journaled):
         if _lstat(path) is not None:
             raise ValueError(f"left {path}")  # a journal write that stayed is a change
@@ -407,14 +425,18 @@ def snapshot(reads: ReadSet, issued_ns: int, strict: tuple[str, ...] = ()) -> di
             raise ValueError(f"read {path}")  # opaque per-process state (AUD E2)
     code = _code_roots()
     paths: dict[str, Any] = {}
+    code_paths: list[str] = []
     for path in sorted(opened | probed | listed):
         info = _lstat(path)
         is_code = path.startswith(code)
+        if is_code and path not in listed and (info is None or stat.S_ISREG(info.st_mode)):
+            code_paths.append(path)  # bound by the build identity: one stat digest for all
+            continue
         in_strict = _strict(path, roots)
         if info is not None and stat.S_ISLNK(info.st_mode):
             if path in opened or path in listed or in_strict:
                 raise ValueError(f"{path} is a link")
-            paths[path] = {"kind": "link", "link_to": os.readlink(path)}
+            _key_chain(path, paths, roots)
             continue
         # Code under the interpreter's prefix may be hard-linked (uv's cache); it
         # is bound by the build identity and keyed by its stat tuple.
@@ -432,7 +454,45 @@ def snapshot(reads: ReadSet, issued_ns: int, strict: tuple[str, ...] = ()) -> di
         if kind == "dir" and path in listed:
             row["entries"] = _entries(path, in_strict)
         paths[path] = row
-    return {"cwd": reads.cwd, "paths": paths}
+    return {
+        "cwd": reads.cwd,
+        "paths": paths,
+        "code": code_paths,
+        "code_stat": _code_stat(code_paths),
+    }
+
+
+def _key_chain(path: str, paths: dict[str, Any], roots: tuple[str, ...]) -> None:
+    """Key every hop of a probed-only link chain (AUD: lstat type and readlink text);
+    a hop inside the strict zone, or a chain longer than 40, makes no snapshot."""
+    hop = path
+    for _ in range(40):
+        info = _lstat(hop)
+        if info is None or not stat.S_ISLNK(info.st_mode):
+            if hop not in paths:
+                kind = _kind(info, hop)
+                row: dict[str, Any] = {"kind": kind}
+                if info is not None:
+                    row["mode"] = stat.S_IMODE(info.st_mode)
+                if kind == "file":
+                    row["stat"] = _tuple(info)
+                paths[hop] = row
+            return
+        if hop != path and _strict(hop, roots):
+            raise ValueError(f"{hop} is a link")
+        target = os.readlink(hop)
+        paths[hop] = {"kind": "link", "link_to": target}
+        hop = os.path.normpath(os.path.join(os.path.dirname(hop), target))
+    raise ValueError(f"{path}: link chain too long")
+
+
+def _code_stat(paths: list[str]) -> str:
+    """One digest over the lstat tuple (or absence) of every interpreter-code path."""
+    digest = hashlib.sha256()
+    for path in paths:
+        info = _lstat(path)
+        digest.update(f"{path}\0{_tuple(info) if info is not None else '-'}\0".encode())
+    return digest.hexdigest()
 
 
 def unchanged(shot: dict, issued_ns: int) -> str:
@@ -442,6 +502,8 @@ def unchanged(shot: dict, issued_ns: int) -> str:
     for path, row in (shot.get("paths") or {}).items():
         if _differs(path, row, issued_ns):
             return path
+    if _code_stat(list(shot.get("code") or ())) != shot.get("code_stat"):
+        return "interpreter code"
     return ""
 
 

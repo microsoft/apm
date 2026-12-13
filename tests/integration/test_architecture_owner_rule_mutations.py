@@ -3687,6 +3687,17 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A second caller reuses a remote read outside the record's no-op render.",
     ),
     MutationCase(
+        guard_id="install-deployment-replay-allowlists",
+        rule_id="install-deployment-replay-allowlists",
+        path="src/apm_cli/install/static_notices.py",
+        old='    "unsupported_user_scope": _unsupported_user_scope,\n',
+        new=(
+            '    "unsupported_user_scope": _unsupported_user_scope,\n'
+            '    "any_warning": _unsupported_user_scope,\n'
+        ),
+        intent="A second replayable notice joins the closed list without its guard and cells.",
+    ),
+    MutationCase(
         guard_id="install-deployment-request-defaults",
         rule_id="install-deployment-request-defaults",
         path="src/apm_cli/install/request.py",

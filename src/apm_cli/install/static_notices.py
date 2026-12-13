@@ -1,4 +1,9 @@
-"""The closed list of static notices a replayed no-op may repeat (#5838 L3, AUD Q1).
+"""The closed lists of what a replayed no-op may contain (#5838 L3, AUD Q1 and C2).
+
+Two lists, one module, both behind the install-deployment-replay-allowlists guard:
+the static notices below, and the one socket a recording run may open
+(:data:`LOOPBACK_PROBES`).
+
 
 A verified-state record never replays a warning, except a line produced by a
 function on this list: a PURE function (no I/O, environment or clock) of inputs
@@ -49,3 +54,19 @@ def allowed_line(line: str) -> bool:
         if stripped == f"[!] {text}" and ALLOWED[name](*args) == text:
             return True
     return False
+
+
+# urllib3's import-time IPv6 capability probe: one AF_INET6 socket bound to
+# ('::1', 0) and closed, never connected (AUD C2 exception, exact match only).
+LOOPBACK_PROBES = frozenset({("::1", 0)})
+
+
+def socket_probe(family: int, address: Any) -> bool:
+    """Whether a bind is exactly the allowlisted IPv6 capability probe."""
+    import socket
+
+    return (
+        family == socket.AF_INET6
+        and isinstance(address, tuple)
+        and tuple(address[:2]) in LOOPBACK_PROBES
+    )

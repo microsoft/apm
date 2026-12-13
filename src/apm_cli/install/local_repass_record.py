@@ -327,9 +327,9 @@ def _settle(
             raise ValueError("elapsed")
         issued = time.time_ns()
         _target, sources = parse(argv) or (None, [])
-        shot = read_set.snapshot(
-            reads, issued, (*sources, str(vr._apm_home()))
-        )  # C2/C3: raises on a write, spawn, link or special file
+        # C2/C3: raises on a write, spawn, link or special file.
+        shot = read_set.snapshot(reads, issued, (*sources, str(vr._apm_home())))
+        _require_declared_inputs(shot, sources)
         key = _key(create=True)
         if key is None:
             raise ValueError("no private key")
@@ -357,6 +357,20 @@ def _settle(
         _trace(f"recorded ({len(shot['paths'])} paths, {len(body)} bytes, {spent:.3f}s)")
     except Exception as exc:  # no record; the run's own result stands (C5)
         _trace(f"no record ({exc if isinstance(exc, ValueError) else type(exc).__name__})")
+
+
+def _require_declared_inputs(shot: dict, sources: list[str]) -> None:
+    """Fail closed: a read set that misses the run's own declared inputs proves nothing.
+
+    Every recording run reads the user lockfile and probes each requested source
+    directory; a capture that saw neither (an empty or broken read set) would key
+    a record that replays over any change.
+    """
+    keyed = shot.get("paths") or {}
+    declared = [str(vr._apm_home() / "apm.lock.yaml"), *(os.path.abspath(p) for p in sources)]
+    missing = [path for path in declared if path not in keyed]
+    if missing:
+        raise ValueError(f"read set misses a declared input: {missing[0]}")
 
 
 def _write(path: Path, mac: bytes, body: bytes) -> None:

@@ -171,7 +171,7 @@
         "src/apm_cli/install/verdict_write.py",
         "src/apm_cli/integration/mcp_install_summary.py"
       ],
-      "guards": ["install-deployment-install-entry-routing"]
+      "guards": ["install-deployment-install-entry-routing", "install-deployment-replay-allowlists"]
     },
     {
       "id": "install-commit-order",
