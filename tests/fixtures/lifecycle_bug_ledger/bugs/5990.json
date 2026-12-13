@@ -35,6 +35,11 @@
     "tests/integration/test_hook_command_display_owner_e2e.py::test_a_deployed_hook_command_is_displayed_through_the_redaction_owner",
     "tests/integration/test_hook_command_display_owner_e2e.py::test_a_deployed_script_hook_still_names_its_script",
     "tests/integration/test_hook_command_display_owner_e2e.py::test_a_kept_hook_entry_command_is_displayed_through_the_redaction_owner",
-    "tests/integration/test_hook_command_display_owner_e2e.py::test_an_approval_listing_hook_command_is_displayed_through_the_redaction_owner"
+    "tests/integration/test_hook_command_display_owner_e2e.py::test_an_approval_listing_hook_command_is_displayed_through_the_redaction_owner",
+    "tests/integration/test_hook_command_display_owner_e2e.py::test_the_verbose_hook_document_is_displayed_through_the_redaction_owner",
+    "tests/integration/test_hook_command_display_owner_e2e.py::test_every_value_of_a_verbose_hook_document_is_displayed_through_the_owner",
+    "tests/integration/test_hook_command_display_owner_e2e.py::test_known_value_shapes_are_displayed_through_the_redaction_owner",
+    "tests/integration/test_hook_command_display_owner_e2e.py::test_an_assignment_value_form_is_displayed_through_the_redaction_owner",
+    "tests/integration/test_hook_command_display_owner_e2e.py::test_header_values_are_displayed_through_the_redaction_owner"
   ]
 }
