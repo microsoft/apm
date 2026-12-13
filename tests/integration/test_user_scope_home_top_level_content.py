@@ -151,6 +151,8 @@ def test_a_hooks_folder_at_the_home_top_level_is_not_integrated(
 
     _install(apm_binary_path, home)
 
+    settings = (home / ".claude" / "settings.json").read_text(encoding="utf-8")
+    assert "apm-hooks-folder" in settings and "top-level-hooks-folder" not in settings
     assert _mentions(home, "top-level-hooks-folder") == []
     assert _mentions(home, "apm-hooks-folder"), "a hook under ~/.apm/hooks/ still integrates"
 
