@@ -568,6 +568,15 @@ class BaseIntegrator:
         without deleting or inventorying destination siblings. *package* is the
         owning dependency key used to attribute refusal diagnostics.
         """
+        if not unchanged and not os.path.lexists(destination):
+            fresh = self._copy_fresh_directory(
+                source, destination, ignore, path_entry, write_allowed
+            )
+            if fresh is not None:
+                if on_member_written is not None:
+                    for target_file in fresh:
+                        on_member_written(target_file)
+                return fresh
 
         copied: list[Path] = []
         destination_existed = destination.exists()
@@ -657,6 +666,16 @@ class BaseIntegrator:
                 if on_member_written is not None:
                     on_member_written(target_file)
         return copied
+
+    def _copy_fresh_directory(self, source, destination, ignore, path_entry, write_allowed):
+        """A new directory built in one pass from verified bytes (#5838 L1), or None."""
+        from apm_cli.integration.fresh_tree import build_fresh_directory, served_members
+
+        if write_seam.planning_active():
+            return None
+        listing = self.admitted_source_listing(source, ignore)
+        members = served_members(listing, source, path_entry, destination, write_allowed)
+        return None if members is None else build_fresh_directory(destination, members)
 
     @staticmethod
     def is_content_identical_to_source(

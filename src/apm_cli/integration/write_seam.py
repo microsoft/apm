@@ -38,7 +38,7 @@ _ABSENT, _DIR = "absent", "dir"
 
 _recorder: Recorder | None = None
 # Notified after each write completes: the journal seals what APM wrote (#4863).
-_after: Callable[[Path, str | None], None] | None = None
+_after: Callable[[Path, Any], None] | None = None
 # The listening journal's token, so the config file records can name it (#5051).
 _journal: str | None = None
 _planning = False
@@ -68,7 +68,7 @@ def planning() -> Iterator[None]:
 
 def listen(
     recorder: Recorder,
-    after: Callable[[Path, str | None], None] | None = None,
+    after: Callable[[Path, Any], None] | None = None,
     journal: str | None = None,
 ) -> None:
     """Route every deploy write through *recorder*, and each finished one through *after*.
@@ -86,6 +86,11 @@ def stop_listening(recorder: Recorder) -> None:
     with _guard:
         if _recorder == recorder:
             _recorder, _after, _journal = None, None, None
+
+
+def planning_active() -> bool:
+    """Whether install is planning its writes (nothing may be written)."""
+    return _planning
 
 
 def active_journal() -> str | None:
@@ -156,7 +161,7 @@ def record_before_write(
 
 
 def record_after_write(
-    path: str | os.PathLike[str], *, follow: bool = False, written: str | None = None
+    path: str | os.PathLike[str], *, follow: bool = False, written: Any = None
 ) -> None:
     """Report that the write to *path* finished, so the journal seals its bytes (#4863).
 

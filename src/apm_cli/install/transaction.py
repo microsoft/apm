@@ -666,7 +666,7 @@ class InstallTransaction:
         if journal is not None:
             journal.record(path, contents=contents, expected=expected, size=size)
 
-    def _seal_deploy_write(self, path: Path, written: str | None = None) -> None:
+    def _seal_deploy_write(self, path: Path, written: Any = None) -> None:
         """Seal what this attempt just wrote at *path* (#4863)."""
         journal = self._deploy_journal
         if journal is not None:
