@@ -1039,7 +1039,7 @@ def tree_digest(root: Path) -> tuple[str, int]:
     return digest.hexdigest()[:16], len(files)
 
 
-def lockfile_digest(path: Path, plugins_root: Path) -> str:
+def lockfile_digest(path: Path, plugins_root: Path, env: dict | None = None) -> str:
     """sha256 (16 hex) of the lockfile, independent of where the side's work dir is.
 
     The plugin sources' absolute path becomes ``<plugins>`` and the version
@@ -1049,9 +1049,16 @@ def lockfile_digest(path: Path, plugins_root: Path) -> str:
     if not path.is_file():
         return "missing"
     text = path.read_text(encoding="utf-8")
-    forms = {str(plugins_root), plugins_root.as_posix(), str(plugins_root).replace("\\", "\\\\")}
-    for form in sorted(forms, key=len, reverse=True):
-        text = text.replace(form, "<plugins>")
+    roots = [(plugins_root, "<plugins>")]
+    for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "HOME"):
+        if (env or {}).get(name):
+            roots.append((Path(env[name]), f"<{name}>"))
+    for root, label in roots:
+        forms = set()
+        for candidate in (root, root.resolve()):
+            forms |= {str(candidate), candidate.as_posix(), str(candidate).replace("\\", "\\\\")}
+        for form in sorted(forms, key=len, reverse=True):
+            text = text.replace(form, label)
     kept = [
         line for line in text.splitlines() if not line.startswith(("apm_version:", "generated_at:"))
     ]
@@ -1064,7 +1071,9 @@ def _plugin_oracle(ctx: Context) -> dict:
     count = len(list(skills.glob("*/SKILL.md")))
     oracle = {
         "deployed": deployed,
-        "lockfile": lockfile_digest(ctx.world.apm_home / "apm.lock.yaml", ctx.work / "plugins"),
+        "lockfile": lockfile_digest(
+            ctx.world.apm_home / "apm.lock.yaml", ctx.work / "plugins", ctx.world.env
+        ),
         "skills": count,
         "files": files,
     }
@@ -1395,7 +1404,11 @@ def _refuse_real_home(env: dict) -> None:
     real = Path(os.path.expanduser("~")).resolve()
     for name in ("HOME", "XDG_CONFIG_HOME", "APM_HOME"):
         value = env.get(name)
-        if value and (Path(value).resolve() == real or real in Path(value).resolve().parents and name == "HOME"):
+        if value and (
+            Path(value).resolve() == real
+            or real in Path(value).resolve().parents
+            and name == "HOME"
+        ):
             raise SystemExit(f"S95: refusing to run with {name}={value} at the real home")
     if not env.get("HOME"):
         raise SystemExit("S95: refusing to run without an isolated HOME")
