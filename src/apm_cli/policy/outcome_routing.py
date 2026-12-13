@@ -6,7 +6,7 @@ Every command that reads org policy -- the install gate
 ``apm update`` and the executables-trust readers -- translates a
 :class:`~apm_cli.policy.discovery.PolicyFetchResult` through this module:
 
-* :data:`POLICY_DISCOVERY_OUTCOMES` is the closed set of 11 outcomes and
+* :data:`POLICY_DISCOVERY_OUTCOMES` is the closed set of outcomes and
   ``_OUTCOME_ROUTES`` gives each exactly one route; an outcome outside the
   set fails closed.
 * :func:`classify_discovery_outcome` is the pure decision (policy to
@@ -66,6 +66,7 @@ POLICY_DISCOVERY_OUTCOMES = frozenset(
         "hash_mismatch",
         "incomplete_chain",
         "ambiguous_git_remote",
+        "remote_unreadable",
     }
 )
 
@@ -74,9 +75,13 @@ POLICY_DISCOVERY_OUTCOMES = frozenset(
 POLICY_HASH_MISMATCH_OUTCOME = "hash_mismatch"
 # Several git remotes and no ``origin``: discovery fails closed (req-pl-012).
 AMBIGUOUS_GIT_REMOTE_OUTCOME = "ambiguous_git_remote"
+# Git could not read the project's remote (timeout, refused repository, no git):
+# org policy may exist, so this is a resolution failure, not "no remote".
+REMOTE_UNREADABLE_OUTCOME = "remote_unreadable"
 POLICY_RESOLUTION_FAILURE_OUTCOMES = frozenset(
     {
         "cache_miss_fetch_fail",
+        REMOTE_UNREADABLE_OUTCOME,
         "garbage_response",
         POLICY_HASH_MISMATCH_OUTCOME,
         "incomplete_chain",
@@ -111,6 +116,7 @@ _OUTCOME_ROUTES: dict[str, str] = {
     "malformed": _FETCH_FAILURE_DEFAULT,
     "cache_miss_fetch_fail": _FETCH_FAILURE_DEFAULT,
     "garbage_response": _FETCH_FAILURE_DEFAULT,
+    "remote_unreadable": _FETCH_FAILURE_DEFAULT,
     "hash_mismatch": _ALWAYS_BLOCK,
     "incomplete_chain": _ALWAYS_BLOCK,
     "ambiguous_git_remote": _ALWAYS_BLOCK,
@@ -274,6 +280,8 @@ def outcome_cause(outcome: str, source: str | None, err_text: str | None) -> str
         return f"No org policy found at {src}"
     if outcome == "empty":
         return f"Org policy at {src} is present but empty"
+    if outcome == REMOTE_UNREADABLE_OUTCOME:
+        return f"Could not read the project's git remote: {err_text or outcome}"
     # malformed / cache_miss_fetch_fail / garbage_response (and any
     # `error` set on the result): preserve the legacy wording so existing
     # consumers parsing the line keep working.

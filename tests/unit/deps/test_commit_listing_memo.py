@@ -14,6 +14,8 @@ No real network: every listing reaches the patched ``git_remote_refs``.
 from __future__ import annotations
 
 import os
+import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -21,9 +23,11 @@ from urllib.parse import urlparse
 
 import pytest
 
+from apm_cli.core import invocation_memo as memo_module
 from apm_cli.core.auth import AuthResolver
 from apm_cli.core.invocation_memo import invocation_scope
 from apm_cli.core.token_manager import GitHubTokenManager
+from apm_cli.deps import git_reference_resolver as grr
 from apm_cli.deps.github_downloader import GitHubPackageDownloader
 from apm_cli.models.apm_package import DependencyReference
 
@@ -218,6 +222,144 @@ def test_admission_of_a_cloned_commit_reuses_the_runs_listing(package_first: boo
             step()
 
     assert ls_remote.call_count == 1
+
+
+_SYMREF_LISTING = f"ref: refs/heads/main\tHEAD\n{_SHA}\tHEAD\n{_SHA}\trefs/heads/main\n"
+
+
+@pytest.mark.parametrize("token", (_SECRET, None), ids=("token", "no-token"))
+@pytest.mark.parametrize("order", ("package-first", "file-first", "racing", "racing-file-first"))
+def test_a_default_branch_package_and_a_throttled_file_of_one_origin_list_once(
+    order: str, token: str | None
+) -> None:
+    """#6014 option D: a no-ref package (default branch from the listing) and a file
+    whose commits API is throttled share one listing of their origin, in either order
+    and when two workers resolve them at once, with or without a token."""
+    import threading
+    import time
+
+    package = DependencyReference(repo_url="team/rules", host="gitlab.com")
+    listing_started = threading.Event()
+
+    def ls_remote(*_args: object, **_kwargs: object) -> MagicMock:
+        listing_started.set()
+        if order.startswith("racing"):
+            time.sleep(0.3)  # still in flight when the other worker looks up
+        return MagicMock(returncode=0, stdout=_SYMREF_LISTING, stderr="")
+
+    resolver = _resolver(token)  # one AuthResolver per command, as install builds it
+    answers: dict[str, object] = {}
+
+    def resolve_package() -> None:
+        if order == "racing-file-first":
+            assert listing_started.wait(5)
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        answers["package"] = downloader.resolve_git_reference(package)
+
+    def resolve_file() -> None:
+        if order == "racing":
+            assert listing_started.wait(5)
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        answers["file"] = downloader._resolve_commit_sha_for_ref(_file("gitlab.com"), "main")
+
+    steps = (
+        (resolve_file, resolve_package)
+        if order == "file-first"
+        else (
+            resolve_package,
+            resolve_file,
+        )
+    )
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        _http(return_value=_response(429)),
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote) as listing,
+        invocation_scope(),
+    ):
+        if order.startswith("racing"):
+            workers = [threading.Thread(target=step) for step in steps]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join(30)
+        else:
+            for step in steps:
+                step()
+
+    assert answers["file"] == _SHA
+    assert answers["package"].resolved_commit == _SHA
+    assert answers["package"].ref_name == "main"
+    assert listing.call_count == 1
+
+
+def test_a_credentialed_lookup_waiting_on_the_origin_reads_the_credential_free_listing() -> None:
+    """AUD R86b race: a credentialed lookup that missed the credential-free entry,
+    then waited on the origin lock while that listing ran, reads it afterwards: no
+    second listing and no credential presented."""
+    import threading
+
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.deps.git_reference_resolver import (
+        _HEAD_LISTING,
+        _LISTING_MEMO,
+        _listing_origin,
+    )
+
+    dep = DependencyReference(repo_url="team/rules", host="gitlab.com")
+    listing_running = threading.Event()
+    waiter_at_origin = threading.Event()
+    envs: list[dict[str, str]] = []
+
+    def ls_remote(*_args: object, env: dict[str, str], **_kwargs: object) -> MagicMock:
+        envs.append(dict(env))
+        listing_running.set()
+        return MagicMock(returncode=0, stdout=_SYMREF_LISTING, stderr="")
+
+    class _OriginLock:
+        """The origin lock; the credentialed lookup enters only once the listing runs."""
+
+        def __init__(self) -> None:
+            self._lock = threading.RLock()
+
+        def __enter__(self) -> _OriginLock:
+            if threading.current_thread().name == "credentialed":
+                waiter_at_origin.set()  # past its credential-free read, which missed
+                assert listing_running.wait(5)
+            self._lock.acquire()
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            self._lock.release()
+
+    resolver = _resolver(_SECRET)
+    answers: dict[str, object] = {}
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote) as listing,
+        invocation_scope(),
+    ):
+        downloader = GitHubPackageDownloader(auth_resolver=resolver)
+        refs = downloader._refs
+        origin = (*_listing_origin(dep, refs._host._protocol_pref), _HEAD_LISTING)
+        invocation_memo(_LISTING_MEMO)[("origin-lock", *origin)] = _OriginLock()
+
+        def credentialed() -> None:
+            answers["credentialed"] = refs._memoized_listing(dep, (_SECRET, None))
+
+        def credential_free() -> None:
+            assert waiter_at_origin.wait(5)
+            answers["free"] = refs._memoized_listing(dep, (None, None))
+
+        waiter = threading.Thread(target=credentialed, name="credentialed")
+        waiter.start()
+        lister = threading.Thread(target=credential_free, name="credential-free")
+        lister.start()
+        for worker in (lister, waiter):
+            worker.join(30)
+
+    assert listing.call_count == 1
+    assert answers["credentialed"] is answers["free"]
+    assert "authorization" not in "\n".join(envs[0].values()).lower()
 
 
 # -- M3: GHE Cloud / GHES 5xx recovers through the one same-host listing ---------
@@ -561,3 +703,116 @@ def test_the_memo_key_never_resolves_a_credential() -> None:
         identity, _chained = refs._credential_identity(dep, None)
         assert identity.startswith("token:") and _TOKEN_A not in identity
         assert resolutions() == resolved
+
+
+# -- QL bar (3): the R86b race for both memo callers (Gate B) -----------------
+
+_RACE_PUBLIC = "c" * 40
+_RACE_PRIVATE = "a" * 40
+
+
+def _race_symref(sha: str) -> MagicMock:
+    stdout = f"ref: refs/heads/main\tHEAD\n{sha}\tHEAD\n{sha}\trefs/heads/main\n"
+    return MagicMock(returncode=0, stdout=stdout, stderr="")
+
+
+def _file_path():
+    file = _github_file()
+    return (
+        lambda: {r.commit_sha for r in _refs(None).memoized_remote_refs(file)},
+        lambda: {r.commit_sha for r in _refs(_TOKEN_A)._memoized_listing(file, (_TOKEN_A, None))},
+        {_RACE_PUBLIC},
+    )
+
+
+def _default_branch_path():
+    package = DependencyReference(repo_url="team/rules", host="gitlab.com")
+    return (
+        lambda: _refs(None)._listed_default_branch(package),
+        lambda: _refs(_TOKEN_A)._listed_default_branch(package),
+        ("main", _RACE_PUBLIC),
+    )
+
+
+@pytest.mark.parametrize("path", (_file_path, _default_branch_path), ids=("file", "default-branch"))
+def test_a_token_lookup_waiting_on_the_origin_reuses_the_anonymous_listing_stored_meanwhile(path):
+    anonymous_lookup, token_lookup, public_answer = path()
+    seen: list[str | None] = []
+
+    def ls_remote(url, *_patterns, env, options):
+        who = _sender(env)
+        seen.append(who)
+        return _race_symref(_RACE_PUBLIC if who is None else _RACE_PRIVATE)
+
+    token_thread: dict[str, int] = {}
+    answers: dict[str, object] = {}
+    errors: list[BaseException] = []
+
+    def run(name, lookup):
+        def body():
+            if name == "token":
+                token_thread["id"] = threading.get_ident()
+            try:
+                answers[name] = lookup()
+            except BaseException as exc:  # surfaced below
+                errors.append(exc)
+
+        return threading.Thread(target=body)
+
+    anonymous = run("anonymous", anonymous_lookup)
+
+    class GatedOriginLock:
+        """The run's per-origin RLock; the token lookup's first entry lets the
+        anonymous lookup take it first, after the token lookup's pre-lock reads."""
+
+        fired = False
+
+        def __init__(self) -> None:
+            self.inner = threading.RLock()
+
+        def acquire(self, *args, **kwargs):
+            if not GatedOriginLock.fired and threading.get_ident() == token_thread.get("id"):
+                GatedOriginLock.fired = True
+                anonymous.start()
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    if not self.inner.acquire(blocking=False):
+                        break  # the anonymous lookup holds the origin lock
+                    self.inner.release()
+                    time.sleep(0.001)
+                else:
+                    raise AssertionError("the anonymous lookup never took the origin lock")
+            return self.inner.acquire(*args, **kwargs)
+
+        def release(self) -> None:
+            self.inner.release()
+
+        def __enter__(self):
+            self.acquire()
+            return self
+
+        def __exit__(self, *exc) -> None:
+            self.release()
+
+    class Interleaving(dict):
+        def setdefault(self, key, default=None):
+            if isinstance(key, tuple) and key and key[0] == "origin-lock" and key not in self:
+                default = GatedOriginLock()
+            return super().setdefault(key, default)
+
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("apm_cli.utils.git_env.git_remote_refs", side_effect=ls_remote),
+        invocation_scope(),
+    ):
+        memo_module._memos[grr._LISTING_MEMO] = Interleaving()
+        token = run("token", token_lookup)
+        token.start()
+        token.join(30)
+        anonymous.join(30)
+
+    assert not errors, errors
+    assert GatedOriginLock.fired
+    assert answers["anonymous"] == public_answer
+    assert answers["token"] == public_answer
+    assert seen == [None], seen  # one listing, no credential presented
