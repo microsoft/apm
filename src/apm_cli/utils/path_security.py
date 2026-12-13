@@ -952,18 +952,25 @@ def _named_link(text: str) -> bool | None:
     return linked
 
 
-def forget_named(path: str | os.PathLike[str]) -> None:
-    """Drop the named probes APM's own write at *path* may have changed (AUD D0a).
+def forget_named(path: object = None) -> None:
+    """Drop the named probes APM's own change at *path* may have changed (AUD D0a).
 
-    A created directory may bring its missing parents with it, and a removed one
-    takes its children: the path, its ancestors and its descendants are re-probed.
+    Called by the write seam after every write, mkdir and unlink, and by
+    ``release_held`` before every rename, delete and link creation. A created
+    directory may bring its missing parents with it, and a removed one takes its
+    children: the path, its ancestors and its descendants are re-probed. ``None``
+    drops every probe.
     """
     from apm_cli.core.invocation_memo import invocation_memo
 
     memo = invocation_memo("path-security-named-links")
     if not memo:
         return
-    text = os.path.abspath(os.fspath(path))
+    try:
+        text = os.path.abspath(os.fspath(path))  # type: ignore[arg-type]
+    except TypeError:
+        memo.clear()
+        return
     for key in [
         k for k in memo if k == text or text.startswith(k + os.sep) or k.startswith(text + os.sep)
     ]:
