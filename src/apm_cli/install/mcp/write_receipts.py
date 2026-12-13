@@ -220,7 +220,6 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
                         raise _unbound(session, data, store.path)
                     store._dirty = True  # rebind to the recreated root on save
                 for write in _parse_writes(data):
-                    write = replace(write, config=store._spelled(write.config))
                     store.writes[_ident(write)] = write
             except RecreatedRootError as exc:
                 raise McpRecreatedRootError(
