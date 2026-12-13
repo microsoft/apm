@@ -1,7 +1,7 @@
 """The dynamic read set of one CLI run, captured at the I/O boundary (#5838 L3, AUD C1-C3).
 
 While active, a process-wide audit hook and thin wrappers over ``os.stat``,
-``os.lstat``, ``os.access``, ``os.readlink`` and ``os.open`` note every path the run opens,
+``os.lstat``, ``os.access`` and ``os.readlink`` note every path the run opens,
 stats (including probes that find nothing), lists or resolves, the current
 directory, every write, and every subprocess or socket. A run that wrote,
 spawned or connected is not a no-op the read set can prove (C2).
@@ -19,7 +19,9 @@ POSIX only: on Windows nothing is captured and nothing is recorded.
 
 from __future__ import annotations
 
+import builtins
 import hashlib
+import io
 import os
 import shutil
 import stat
@@ -32,6 +34,9 @@ from apm_cli.install.static_notices import socket_probe
 
 # File times can trail the clock (coarse kernel clocks; 2 s on FAT).
 RACY_GRAIN_NS = 2_000_000_000
+# How far a file time can trail the clock on a device that proved fine-grained
+# times (listing_capability: a few coarse kernel ticks).
+TICK_LAG_NS = 30_000_000
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 _WRITE_EVENTS = frozenset(
     {
@@ -54,6 +59,10 @@ _WRITE_EVENTS = frozenset(
         "shutil.rmtree",
         "shutil.unpack_archive",
     }
+)
+# shutil audit events whose arguments are (src, dst): only dst is written.
+_COPY_EVENTS = frozenset(
+    {"shutil.copyfile", "shutil.copymode", "shutil.copystat", "shutil.copytree"}
 )
 _OPAQUE_EVENTS = frozenset(
     {
@@ -80,7 +89,12 @@ _OPAQUE_EVENTS = frozenset(
 class ReadSet:
     """What one run read, and whether it did anything a read set cannot prove."""
 
-    def __init__(self, ignore: tuple[str, ...] = (), transient: tuple[str, ...] = ()) -> None:
+    def __init__(
+        self,
+        ignore: tuple[str, ...] = (),
+        transient: tuple[str, ...] = (),
+        scratch: tuple[str, ...] = (),
+    ) -> None:
         self.opened: set[str] = set()
         self.probed: set[str] = set()
         self.probed_objects: list[Any] = []
@@ -95,7 +109,18 @@ class ReadSet:
         self._ignore = tuple(os.path.abspath(path) for path in ignore)
         # Journal directories a no-op may write through, if it leaves nothing there.
         self._transient = tuple(os.path.join(os.path.abspath(p), "") for p in transient)
+        # Directories (the system temp dir) where the run may create its OWN scratch: a
+        # path it creates directly there becomes transient; their other entries, which
+        # may be declared inputs, are judged like any other path (#6053 H2).
+        self._scratch = frozenset(os.path.abspath(p) for p in scratch)
+        self._own: set[str] = set()
         self.journaled: set[str] = set()
+        # Paths a no-op chmod touched (their ctime moves with no change).
+        self.chmodded: set[str] = set()
+        self.parents_written: set[str] = set()
+        # Paths a probe found absent (AUD W1): one that exists at the snapshot was
+        # created during the run.
+        self.absent: set[str] = set()
 
     def _path(self, path: Any) -> str | None:
         if isinstance(path, int):
@@ -118,15 +143,24 @@ class ReadSet:
         if not named and all(isinstance(p, int) for p in paths):
             return  # by fd: covered by the open that made the fd
         for path in named:
-            if path is None or not self._is_transient(path):
+            if path is None or not (self._is_transient(path) or self._own_scratch(path)):
                 self.doubt(f"{event} {path}"[:160])
                 return
         self.journaled.update(p for p in named if p is not None)
+
+    def _own_scratch(self, path: str) -> bool:
+        """*path* is new, directly in a scratch directory: the run's own (#6053 H2)."""
+        if os.path.dirname(path) not in self._scratch or _lstat(path) is not None:
+            return False
+        self._own.add(path)
+        return True
 
     def in_rmtree(self) -> bool:
         return getattr(self._rmtree, "depth", 0) > 0
 
     def _is_transient(self, path: str) -> bool:
+        if path in self._own or any(path.startswith(own + os.sep) for own in self._own):
+            return True
         return any(path.startswith(root) or path == root[:-1] for root in self._transient)
 
     def changed(self, event: str, args: tuple) -> None:
@@ -151,6 +185,10 @@ class ReadSet:
             noop = info is None
         if noop:
             self.probed.add(absolute)
+            if event == "os.chmod":
+                self.chmodded.add(absolute)
+            elif event in ("os.remove", "os.rmdir"):
+                self.absent.add(absolute)
         else:
             self.wrote(event, (absolute,))
 
@@ -253,6 +291,12 @@ def _hook(event: str, args: tuple) -> None:
             reads.probe_binds += 1
         else:
             reads.doubt(f"socket.bind {args[1:2]!r}"[:160])
+    elif event in _COPY_EVENTS:
+        # (src, dst): the copy reads src (its bytes and listings are noted by their own
+        # open and scandir events) and writes only dst (#6053).
+        if args:
+            reads.probe(args[0])
+        reads.wrote(event, args[1:2])
     elif event in _WRITE_EVENTS:
         paths = args[:2] if event in ("os.rename", "os.link", "os.symlink") else args[:1]
         reads.wrote(event, paths)
@@ -267,9 +311,6 @@ def _wrap(name: str) -> Any:
     if name in ("stat", "lstat"):
         _REAL[name] = real
         return _wrap_stat(name, real)
-    if name == "open":
-        _REAL[name] = real
-        return _wrap_open(real)
 
     def wrapper(path: Any, *args: Any, **kwargs: Any) -> Any:
         # The hottest path of a recording run (tens of thousands of calls): one global
@@ -281,9 +322,38 @@ def _wrap(name: str) -> Any:
                 _ADD(path)
             elif type(path) is not int:
                 _APPEND(path)  # named once, in snapshot()
-        return real(path, *args, **kwargs)
+        try:
+            result = real(path, *args, **kwargs)
+        except (FileNotFoundError, NotADirectoryError):
+            _note_absent(path)
+            raise
+        if result is False and _ACTIVE and _lstat(_raw(path)) is None:
+            _note_absent(path)  # os.access answers absence without raising (#6053 H3)
+        return result
 
     _REAL[name] = real
+    return wrapper
+
+
+def _wrap_absence(key: str, real: Any) -> Any:
+    """An open or a listing: its audit event notes the path; a failure for absence
+    (ENOENT, ENOTDIR) is noted too, so the snapshot can tell a path that was never
+    there from one deleted after the read (#6053 H1)."""
+
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        # The open audit event carries no dir_fd: a path relative to a directory fd
+        # would be keyed as cwd/name, so such a call is a doubt (AUD residual).
+        if _ADD is not None and kwargs.get("dir_fd") is not None:
+            _ACTIVE[-1].doubt(f"{key} relative to a directory fd")
+        try:
+            return real(*args, **kwargs)
+        except (FileNotFoundError, NotADirectoryError):
+            if _ACTIVE:
+                path = args[0] if args else kwargs.get("file", kwargs.get("path", "."))
+                _note_absent(path)
+            raise
+
+    _REAL[key] = real
     return wrapper
 
 
@@ -298,20 +368,13 @@ def _wrap_stat(name: str, real: Any) -> Any:
                 _ADD(path)
             elif type(path) is not int:
                 _APPEND(path)  # named once, in snapshot()
-        if name == "lstat":
-            return real(path, dir_fd=dir_fd)
-        return real(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
-
-    return wrapper
-
-
-def _wrap_open(real: Any) -> Any:
-    """``os.open``: its audit event carries no dir_fd, so a dir_fd open is a doubt (AUD)."""
-
-    def wrapper(path: Any, flags: int, mode: int = 0o777, *, dir_fd: Any = None) -> Any:
-        if dir_fd is not None and _ADD is not None:
-            _ACTIVE[-1].doubt("open relative to a directory fd")
-        return real(path, flags, mode, dir_fd=dir_fd)
+        try:
+            if name == "lstat":
+                return real(path, dir_fd=dir_fd)
+            return real(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+        except (FileNotFoundError, NotADirectoryError):
+            _note_absent(path)
+            raise
 
     return wrapper
 
@@ -321,9 +384,8 @@ def _wrap_open(real: Any) -> Any:
 _CAPABILITIES = ("supports_dir_fd", "supports_fd", "supports_follow_symlinks")
 
 
-def _install(name: str) -> None:
+def _install_os(name: str, wrapper: Any) -> None:
     real = getattr(os, name)
-    wrapper = _wrap(name)
     for attr in _CAPABILITIES:
         members = getattr(os, attr, None)
         if members is not None and real in members:
@@ -331,12 +393,18 @@ def _install(name: str) -> None:
     setattr(os, name, wrapper)
 
 
-def _restore(name: str, real: Any) -> None:
+def _restore_os(name: str, real: Any) -> None:
     wrapper = getattr(os, name)
     setattr(os, name, real)
     if wrapper is not real:
         for attr in _CAPABILITIES:
             getattr(os, attr, set()).discard(wrapper)
+
+
+def _note_absent(path: Any) -> None:
+    """A probe found *path* absent (AUD W1); the exception path only, so free on a hit."""
+    if _ACTIVE and type(path) is not int:
+        _ACTIVE[-1].absent.add(_raw(path))
 
 
 def _rmtree(path: Any, *args: Any, **kwargs: Any) -> Any:
@@ -354,21 +422,28 @@ def _rmtree(path: Any, *args: Any, **kwargs: Any) -> Any:
         local.depth -= 1
 
 
-def start(ignore: tuple[str, ...] = (), transient: tuple[str, ...] = ()) -> ReadSet | None:
+def start(
+    ignore: tuple[str, ...] = (), transient: tuple[str, ...] = (), scratch: tuple[str, ...] = ()
+) -> ReadSet | None:
     """Start noting this process's reads; None where the read set is not supported."""
     if os.name != "posix":
         return None
-    reads = ReadSet(ignore, transient)
+    reads = ReadSet(ignore, transient, scratch)
     with _LOCK:
         if not _HOOKED:
             sys.addaudithook(_hook)
             _HOOKED.append(True)
-        for name in ("stat", "lstat", "access", "readlink", "open"):
+        for name in ("stat", "lstat", "access", "readlink"):
             if name not in _REAL:
-                _install(name)
+                _install_os(name, _wrap(name))
         if "rmtree" not in _REAL:
             _REAL["rmtree"] = shutil.rmtree
             shutil.rmtree = _rmtree
+        if "io.open" not in _REAL:
+            builtins.open = io.open = _wrap_absence("io.open", io.open)  # one object
+        for name in ("open", "listdir", "scandir"):
+            if f"os.{name}" not in _REAL:
+                _install_os(name, _wrap_absence(f"os.{name}", getattr(os, name)))
         _ACTIVE.append(reads)
         _bind(reads)
     return reads
@@ -388,10 +463,14 @@ def stop(reads: ReadSet | None) -> None:
         _bind(_ACTIVE[-1] if _ACTIVE else None)
         if not _ACTIVE:
             for name, real in _REAL.items():
-                if name == "rmtree":
+                if name == "io.open":
+                    builtins.open = io.open = real
+                elif name.startswith("os."):
+                    _restore_os(name[3:], real)
+                elif name == "rmtree":
                     shutil.rmtree = real
                 else:
-                    _restore(name, real)
+                    _restore_os(name, real)
             _REAL.clear()
 
 
@@ -465,6 +544,8 @@ def snapshot(
     issued_ns: int,
     strict: tuple[str, ...] = (),
     listing_devices: frozenset[int] = frozenset(),
+    started_ns: int | None = None,
+    fs_type: Any = None,
 ) -> dict:
     """The identity of every noted path; ValueError when one cannot be proven (C3).
 
@@ -472,6 +553,11 @@ def snapshot(
     makes no snapshot. Elsewhere a path the run only probed may be a link (macOS
     ``/var``, a symlinked dotfile): it is keyed by its lstat type and target,
     never followed.
+
+    With *started_ns* (when the read set started, before any read), a path whose
+    mtime or ctime is not older than that, less the device's clock lag, changed
+    during the run, possibly after the engine read it: no snapshot (#6053). A
+    change after a read always moves ctime past the start.
     """
     roots = tuple(os.path.join(os.path.abspath(root), "") for root in strict)
     if reads.doubts:
@@ -483,18 +569,27 @@ def snapshot(
         if _lstat(path) is not None:
             raise ValueError(f"left {path}")  # a journal write that stayed is a change
     reads.probed.update(_raw(path) for path in {id(o): o for o in reads.probed_objects}.values())
+    reads.parents_written = {os.path.dirname(path) for path in reads.journaled}
     opened, probed, listed = (
         reads.resolved(raw) for raw in (reads.opened, reads.probed, reads.listed)
     )
     for path in opened | probed | listed:
         if path == "/proc" or path.startswith("/proc/"):
             raise ValueError(f"read {path}")  # opaque per-process state (AUD E2)
+    if started_ns is not None:
+        _require_still_absent(reads)
+    _require_still_present(reads, opened | listed)
+    network = _network_check(fs_type)
     code = _code_roots()
     paths: dict[str, Any] = {}
     code_paths: list[str] = []
     for path in sorted(opened | probed | listed):
         info = _lstat(path)
         is_code = path.startswith(code)
+        if started_ns is not None and info is not None and not is_code:
+            _require_settled(reads, path, info, started_ns, listing_devices, path in listed)
+            if path in opened or path in listed:
+                network(path, info)
         if is_code and (info is None or not stat.S_ISLNK(info.st_mode)):
             # Interpreter code (and the import system's listings of its directories)
             # is bound by the build identity: one lstat digest for all, never re-listed;
@@ -536,6 +631,91 @@ def snapshot(
         "code": code_paths,
         "code_stat": _code_stat(code_paths),
     }
+
+
+def _require_settled(
+    reads: ReadSet,
+    path: str,
+    info: os.stat_result,
+    started_ns: int,
+    devices: frozenset[int],
+    listed: bool,
+) -> None:
+    """ValueError when *path* changed during the run, possibly after the engine read it.
+
+    A file or a listed directory is judged by its mtime and ctime (ctime alone moves
+    on a no-op chmod the run itself made, so only mtime then). A directory the run
+    itself wrote scratch into is judged by the journal instead. A directory that was
+    only probed is keyed by kind and mode, so unrelated entries never matter: it is
+    judged by its birth time where the platform reports one (created during the run).
+    """
+    if reads._is_transient(path) or os.path.basename(path) == "__pycache__":
+        return  # scratch the run itself writes through, and interpreter bytecode caches
+    lag = TICK_LAG_NS if info.st_dev in devices else RACY_GRAIN_NS
+    if stat.S_ISDIR(info.st_mode):
+        if path in reads.parents_written:
+            if listed:  # AUD W2: its entries may hold a concurrent add beside the scratch
+                raise ValueError(f"{path} changed during the run")
+            return
+        if not listed:
+            born = getattr(info, "st_birthtime", None)
+            if born is None or int(born * 1e9) < started_ns - lag:
+                return
+            raise ValueError(f"{path} changed during the run")
+    moved = info.st_mtime_ns if path in reads.chmodded else max(info.st_mtime_ns, info.st_ctime_ns)
+    if moved >= started_ns - lag:
+        raise ValueError(f"{path} changed during the run")
+
+
+def _require_still_present(reads: ReadSet, read: set[str]) -> None:
+    """ValueError when a path the run opened or listed is gone at the snapshot, unless
+    the open or listing itself found it absent (#6053 H1): deleted after the engine
+    read it, so the record would key an absence the run never saw."""
+    absent = reads.resolved(reads.absent)
+    for path in sorted(read - absent):
+        if path in reads.journaled or reads._is_transient(path):
+            continue  # scratch the run itself writes through
+        if _lstat(path) is None:
+            raise ValueError(f"{path} changed during the run (deleted)")
+
+
+def _require_still_absent(reads: ReadSet) -> None:
+    """ValueError when a path a probe found absent exists now (AUD W1): created
+    during the run, possibly after the engine decided on its absence."""
+    for path in sorted(reads.resolved(reads.absent)):
+        if reads._is_transient(path) or path.startswith("/proc/"):
+            continue  # scratch the run itself writes through
+        if _lstat(path) is not None:
+            raise ValueError(f"{path} changed during the run")
+
+
+# AUD W3': the during-run rule trusts file times only on a local filesystem whose
+# times come from this machine's clock: a closed allowlist. Any other type (a
+# network, VM, container or FUSE share) or an unknown one makes no record.
+def _local_filesystems() -> frozenset[str]:
+    from apm_cli.install.listing_capability import LISTING_FILESYSTEMS
+
+    return LISTING_FILESYSTEMS | {"overlay", "ext2", "ext3", "f2fs", "hfsplus"}
+
+
+def _network_check(fs_type: Any) -> Any:
+    """A per-device check (one statfs per distinct device, cached) that refuses a
+    path on a filesystem outside the local allowlist (AUD W3')."""
+    if fs_type is None:
+        from apm_cli.install import listing_capability
+
+        fs_type = listing_capability.fs_type
+    local = _local_filesystems()
+    seen: dict[int, bool] = {}
+
+    def check(path: str, info: os.stat_result) -> None:
+        trusted = seen.get(info.st_dev)
+        if trusted is None:
+            trusted = seen[info.st_dev] = fs_type(path) in local
+        if not trusted:
+            raise ValueError(f"{path} is not on a local filesystem")
+
+    return check
 
 
 def _key_chain(path: str, paths: dict[str, Any], roots: tuple[str, ...]) -> None:

@@ -42,6 +42,7 @@ _read_nofollow = _core.read_nofollow
 _tree = _core.tree
 _walk_files = _core.walk_files
 reset_build_identity = _core.reset_build_identity
+FROZEN_MANIFEST = _core.FROZEN_MANIFEST
 
 RECORD_VERSION = 3
 # A record's provenance (W3d A5): "proven" when the engine proved the recorded run a
@@ -838,13 +839,13 @@ def recording(argv: list[str]) -> Iterator[None]:
 
 def _settle(argv: list[str], entry: Any, out: _Tee, err: _Tee, code: object) -> None:
     """Write what this run proved, attested or recorded (install/verdict_write.py)."""
-    from apm_cli.install.verdict_write import _record_locked, _unsettled_line, unsettled_message
+    from apm_cli.install.verdict_write import _record_locked, unsettled_line, unsettled_message
 
     if code == 0 and _ATTESTED_INSTALL and not _VERIFIED_NOOP:
         # No output is recorded, so an unknown no-op form does not matter:
         # every attested hit renders its output live.
         text = "".join(out.parts) + "".join(err.parts)
-        unsettled = _unsettled_line(text) or unsettled_message()
+        unsettled = unsettled_line(text) or unsettled_message()
         if unsettled is None:
             _record_locked(argv, entry, out, err, attested=True)
         else:

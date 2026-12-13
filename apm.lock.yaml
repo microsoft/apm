@@ -3190,7 +3190,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:42e98ab5a37d3f5b40167afd0f595809562b8de1e2cee46d9f31749713fe0f3d
+  content_hash: sha256:6147d105aff7399828863ecd24fc8617a06590228f7b8ce203c6ccff4df81f0f
 - kind: project-relative
   target: copilot
   value: .github/instructions/cli.instructions.md
@@ -3235,7 +3235,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:a72d08adaef2439a5470fa192f2c2b992ca102afdcf4db2530f1062da9fa2b80
+  content_hash: sha256:0753c77a98814f0e4c5c3337642802de424da66ce3ca11edfec99101aa144260
 - kind: project-relative
   target: copilot
   value: .github/instructions/python.instructions.md
@@ -3733,11 +3733,11 @@ local_deployed_file_hashes:
   .github/agents/test-coverage-expert.agent.md: sha256:6754110c0c19ad9e787febd92a6e326670b90bf21e39cf4f017002c2638616e0
   .github/instructions/architecture.instructions.md: sha256:71c0da596267f223b6a536234c3ac8e8c565fa7f289bbf23d0fe568bd9681859
   .github/instructions/changelog.instructions.md: sha256:d159fdb5fb9d70f880580062e7de7ed070d1d8eb615f03dcf06b311c971799ca
-  .github/instructions/cicd.instructions.md: sha256:42e98ab5a37d3f5b40167afd0f595809562b8de1e2cee46d9f31749713fe0f3d
+  .github/instructions/cicd.instructions.md: sha256:6147d105aff7399828863ecd24fc8617a06590228f7b8ce203c6ccff4df81f0f
   .github/instructions/cli.instructions.md: sha256:8e39e8d5047ce88575cb02f87c2bcede584dfef258bd86f7466c7badf136541a
   .github/instructions/doc-sync.instructions.md: sha256:bb3816254f8df6bffc6faacd556871f36903e9d7f348982f1e2de0339384c696
   .github/instructions/encoding.instructions.md: sha256:93db7377dc896f6efecf2c5d8c5d89255a555562f468d034d64c42edd5cf46d5
   .github/instructions/integrators.instructions.md: sha256:19919cbd04031a8a09be8aa0860aa941640b8313df74439e7bfac31310aa1b13
-  .github/instructions/linting.instructions.md: sha256:a72d08adaef2439a5470fa192f2c2b992ca102afdcf4db2530f1062da9fa2b80
+  .github/instructions/linting.instructions.md: sha256:0753c77a98814f0e4c5c3337642802de424da66ce3ca11edfec99101aa144260
   .github/instructions/python.instructions.md: sha256:8acd2bb824eb8d70a1977dfef309a5a122b49320d22222dd8d3544ca08712bca
   .github/instructions/tests.instructions.md: sha256:8ab7221fbf45bd4a3c0ea8c9f87edb036c659ed4cade79f408ba5674dd556b36
