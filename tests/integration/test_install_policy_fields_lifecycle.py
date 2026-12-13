@@ -1154,6 +1154,16 @@ def test_unmanaged_files_deny_counts_the_lsp_config_an_install_creates(
     assert not (world.project / _LSP_CONFIGS[target]).exists()
 
 
+def _audit_unmanaged_details(world: World) -> str:
+    """The unmanaged-files details ``apm audit --ci`` reports, from its JSON."""
+    result = _apm(world, "audit", "--ci", "--format", "json")
+    start = result.stdout.find("{")
+    assert start >= 0, _evidence(result)
+    report, _end = json.JSONDecoder().raw_decode(result.stdout, start)
+    (check,) = [check for check in report["checks"] if check["name"] == "unmanaged-files"]
+    return " ".join(check["details"])
+
+
 @pytest.mark.parametrize(("entry", "target"), _LSP_CELLS)
 def test_unmanaged_files_warn_counts_the_lsp_config_audit_then_reports(
     lifecycle_world: World,  # noqa: F811
@@ -1166,7 +1176,7 @@ def test_unmanaged_files_warn_counts_the_lsp_config_audit_then_reports(
     args = _lsp_entry_args(world, entry, target)
 
     text = _text(_assert_ok(world, "install", *args))
-    audit = _text(_apm(world, "audit", "--ci"))
+    audit = _audit_unmanaged_details(world)
 
     assert "policy warning" in text, text
     assert "unmanaged_files.exclude" in text, text
