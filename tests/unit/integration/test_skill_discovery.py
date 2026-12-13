@@ -795,3 +795,69 @@ def test_a_bundle_with_an_apm_folder_routes_by_apm_layout(tmp_path: Path) -> Non
     assert package_type is PackageType.SKILL_BUNDLE
     routes = SkillIntegrator.skill_source_paths(tmp_path, package_type)
     assert routes == {"a": tmp_path / "skills/a"}
+
+
+# --- 0.40.3: the set a package installs without --skill (#5990 item 4) ----------
+
+
+@pytest.mark.parametrize(
+    ("layout", "expected"),
+    [
+        # A: an agent-folder skill beside skills/ is left out.
+        (
+            ("skills/foo", "skills/bar", ".claude/skills/cl"),
+            {"bar": "skills/bar", "foo": "skills/foo"},
+        ),
+        # V/U: a nested same-name copy never removes skills/foo.
+        (("skills/foo", "skills/g/foo", "skills/bar"), {"bar": "skills/bar", "foo": "skills/foo"}),
+        (("skills/foo", "skills/g/foo"), {"foo": "skills/foo"}),
+        # S3: a top-level foo/ never replaces skills/foo.
+        (("foo", "skills/foo"), {"foo": "skills/foo"}),
+        # A layout 0.40.1 refused installs every skill found.
+        (
+            (".claude/skills/cl", ".agents/skills/fmt"),
+            {"cl": ".claude/skills/cl", "fmt": ".agents/skills/fmt"},
+        ),
+    ],
+    ids=[
+        "agent-folder-extra",
+        "nested-same-name",
+        "nested-same-name-only",
+        "top-level-copy",
+        "no-skills-folder",
+    ],
+)
+def test_without_skill_a_skills_folder_repo_installs_that_folder(
+    tmp_path: Path, layout: tuple[str, ...], expected: dict[str, str]
+) -> None:
+    for relative in layout:
+        _skill(tmp_path, relative)
+
+    found = skill_discovery.package_skills(tmp_path)
+
+    assert {skill.name: skill.subpath for skill in found.resolve(None)} == expected
+    recorded = skill_discovery.skill_paths_to_record(tmp_path, found, None)
+    assert recorded == ({} if "skills/foo" in layout else expected)
+    if "skills/foo" in layout:  # chosen before same-name handling: nothing to report
+        assert found.conflict_messages() == []
+
+
+def test_the_add_hint_keeps_every_installed_skill(tmp_path: Path) -> None:
+    for relative in ("skills/foo", "skills/g/foo", "skills/bar", ".claude/skills/cl"):
+        _skill(tmp_path, relative)
+
+    found = skill_discovery.package_skills(tmp_path)
+
+    assert [skill.subpath for skill in found.left_out()] == [".claude/skills/cl"]
+    (message,) = found.left_out_messages("o/r")
+    assert (
+        "Run 'apm install o/r --skill skills/bar --skill skills/foo --skill .claude/skills/cl'"
+        in message
+    )
+    tokens = ["skills/bar", "skills/foo", ".claude/skills/cl"]
+    assert skill_discovery.skill_paths_to_record(tmp_path, found, tokens) == {
+        "bar": "skills/bar",
+        "cl": ".claude/skills/cl",
+        "foo": "skills/foo",
+    }
+    assert [skill.subpath for skill in found.resolve(["foo"])] == ["skills/foo"]
