@@ -9142,3 +9142,35 @@ def test_gemini_npm_launcher_argv_routes_through_the_shared_owner() -> None:
     assert any(
         violation.rule_id == rule_id and violation.path == path for violation in report.violations
     )
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        pytest.param(
+            "src/apm_cli/install/verdict_record.py",
+            "_read_nofollow = _core.read_nofollow\n",
+            "_read_nofollow = _core.read_nofollow\n"
+            "read_nofollow = lambda path: open(path, 'rb').read()  # noqa: E731\n",
+            id="shim-binds-a-lambda",
+        ),
+        pytest.param(
+            "src/apm_cli/core/scope.py",
+            '_USER_SCOPE_SOURCE_ROOTS = "user-scope-source-roots"\n',
+            '_USER_SCOPE_SOURCE_ROOTS = "user-scope-source-roots"\n'
+            "installed_record: object = dict\n",
+            id="annotated-binding-elsewhere",
+        ),
+    ],
+)
+def test_verdict_core_guard_sees_module_level_bindings(path: str, old: str, new: str) -> None:
+    """A record primitive bound at module level (lambda, alias of another callable) is a
+    second implementation too, not only a def or class (#6050 G4)."""
+    rule = "install-deployment-verdict-core-owner"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(old) == 1
+    mutated = source.replace(old, new, 1)
+    ast.parse(mutated, filename=path)
+    report = run_selected_rules(ROOT, (rule,), source_overrides={path: mutated})
+    assert report.failures == ()
+    assert any(violation.rule_id == rule for violation in report.violations)

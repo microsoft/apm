@@ -73,13 +73,43 @@ def _imports_owner(root: ast.AST) -> bool:
     return False
 
 
-def _defined(root: ast.AST) -> list[str]:
-    return [
+def _is_owner_alias(value: ast.AST | None) -> bool:
+    """``_core.<name>``: the alias shim's plain re-export of the owner (checked by name below)."""
+    return (
+        isinstance(value, ast.Attribute)
+        and isinstance(value.value, ast.Name)
+        and value.value.id == "_core"
+    )
+
+
+def _defined(root: ast.AST, *, alias_shim: bool = False) -> list[str]:
+    """Owned names a module defines: a def/class anywhere, or a module-level binding.
+
+    A module-level ``name = ...`` (a lambda, ``functools.partial``, another
+    callable) is a definition too. Only the alias shim may bind an owned name,
+    and only as a plain ``_core.<name>`` alias (:func:`_alias_findings`).
+    """
+    names = [
         node.name
         for node in ast.walk(root)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
         and node.name in OWNED_DEFINITIONS
     ]
+    for node in getattr(root, "body", ()):
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign):
+            targets, value = [node.target], node.value
+        else:
+            continue
+        if alias_shim and _is_owner_alias(value):
+            continue
+        names.extend(
+            target.id
+            for target in targets
+            if isinstance(target, ast.Name) and target.id in OWNED_DEFINITIONS
+        )
+    return names
 
 
 def _alias_findings(root: ast.AST) -> list[Violation]:
@@ -89,12 +119,7 @@ def _alias_findings(root: ast.AST) -> list[Violation]:
             target = node.targets[0]
             if isinstance(target, ast.Name) and target.id in ALIASES:
                 value = node.value
-                plain = (
-                    isinstance(value, ast.Attribute)
-                    and isinstance(value.value, ast.Name)
-                    and value.value.id == "_core"
-                )
-                bound[target.id] = value.attr if plain else None
+                bound[target.id] = value.attr if _is_owner_alias(value) else None
     return [
         _summary(
             GUARD_VERDICT_CORE_OWNER,
@@ -115,7 +140,7 @@ def check_verdict_core_owner(provider: FactsProvider) -> tuple[Violation, ...]:
         index = provider.tree_index(path)
         if index is None or index.root is None:
             continue
-        for name in _defined(index.root):
+        for name in _defined(index.root, alias_shim=path == ALIASES_PATH):
             findings.append(
                 _summary(
                     GUARD_VERDICT_CORE_OWNER,
