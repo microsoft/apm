@@ -35,6 +35,7 @@ import hashlib
 import subprocess
 import sys
 from collections import defaultdict
+from collections.abc import Callable
 from pathlib import Path
 
 _EMPTY_BLOB = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
@@ -71,8 +72,11 @@ def index_blobs(root: Path) -> dict[str, str]:
 
 
 def staged_paths(root: Path) -> list[str]:
-    """Paths added or modified in the index relative to ``HEAD``."""
-    out = _git(root, "diff", "--cached", "--name-only", "--diff-filter=AM", "-z")
+    """Paths added, modified or type-changed in the index relative to ``HEAD``.
+
+    Rename detection is off, so a rename's destination counts as added.
+    """
+    out = _git(root, "diff", "--cached", "--name-only", "--no-renames", "--diff-filter=AMT", "-z")
     return [p.decode("utf-8", "surrogateescape") for p in out.split(b"\0") if p]
 
 
@@ -104,24 +108,55 @@ def blob_sha(data: bytes) -> str:
     return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
 
 
-def backup_blobs(backup_dir: Path) -> dict[str, list[Path]]:
-    """Return ``{blob sha: [backup paths]}`` for fixed-name backups in *backup_dir*."""
-    found: dict[str, list[Path]] = defaultdict(list)
+def backup_files(backup_dir: Path) -> list[Path]:
+    """Fixed-name backups in *backup_dir* small enough to hash."""
+    found = []
     for pattern in _BACKUP_PATTERNS:
         for candidate in sorted(backup_dir.glob(pattern)):
             try:
-                if not candidate.is_file() or candidate.stat().st_size > _MAX_BACKUP_BYTES:
-                    continue
-                found[blob_sha(candidate.read_bytes())].append(candidate)
+                if candidate.is_file() and candidate.stat().st_size <= _MAX_BACKUP_BYTES:
+                    found.append(candidate)
             except OSError:
                 continue
     return found
 
 
+def backup_blobs(root: Path, backups: list[Path]) -> Callable[[str], dict[str, list[Path]]]:
+    """Map a staged path to ``{blob sha: [backups]}`` hashed both raw and as that path.
+
+    The index holds blobs after Git's clean conversion (``core.autocrlf``,
+    ``.gitattributes``), so each backup is also hashed as if it were the staged
+    path; the raw hash covers a backup staged with conversion turned off.
+    """
+    raw: dict[str, list[Path]] = defaultdict(list)
+    for backup in backups:
+        try:
+            raw[blob_sha(backup.read_bytes())].append(backup)
+        except OSError:
+            continue
+
+    def for_path(path: str) -> dict[str, list[Path]]:
+        found = {sha: list(paths) for sha, paths in raw.items()}
+        if not backups:
+            return found
+        shas = _git(root, "hash-object", f"--path={path}", "--", *map(str, backups)).split()
+        for backup, sha in zip(backups, shas, strict=True):
+            hits = found.setdefault(sha.decode("ascii"), [])
+            if backup not in hits:
+                hits.append(backup)
+        return found
+
+    return for_path
+
+
+def _shown(text: str) -> str:
+    return text.encode("ascii", "backslashreplace").decode("ascii")
+
+
 def find_copies(
     blobs: dict[str, str],
     candidates: list[str],
-    backups: dict[str, list[Path]] | None = None,
+    backups: Callable[[str], dict[str, list[Path]]] | None = None,
     allowed: frozenset[frozenset[str]] = _ALLOWED_COPIES,
 ) -> list[str]:
     """One ``[x]`` line per candidate whose blob equals another file's."""
@@ -140,9 +175,10 @@ def find_copies(
             if other != path and frozenset({path, other}) not in allowed
         ]
         if twins:
-            lines.append(f"[x] {path} is byte-identical to tracked {', '.join(sorted(twins))}")
-        for backup in (backups or {}).get(sha, []):
-            lines.append(f"[x] {path} is byte-identical to backup {backup}")
+            shown = ", ".join(_shown(twin) for twin in sorted(twins))
+            lines.append(f"[x] {_shown(path)} is byte-identical to tracked {shown}")
+        for backup in backups(path).get(sha, []) if backups else []:
+            lines.append(f"[x] {_shown(path)} is byte-identical to backup {_shown(str(backup))}")
     return lines
 
 
@@ -165,10 +201,14 @@ def main(argv: list[str] | None = None) -> int:
         blobs = index_blobs(args.root)
         candidates = staged_paths(args.root) if args.staged else sorted(blobs)
     except (subprocess.CalledProcessError, OSError, ValueError) as error:
-        print(f"[x] could not list the index: {error}", file=sys.stderr)
+        print(f"[x] could not list the index: {_shown(str(error))}", file=sys.stderr)
         return 2
-    backups = backup_blobs(args.backup_dir) if args.tmp_backups else None
-    offenders = find_copies(blobs, candidates, backups)
+    backups = backup_blobs(args.root, backup_files(args.backup_dir)) if args.tmp_backups else None
+    try:
+        offenders = find_copies(blobs, candidates, backups)
+    except (subprocess.CalledProcessError, OSError, ValueError) as error:
+        print(f"[x] could not hash the backups: {_shown(str(error))}", file=sys.stderr)
+        return 2
     if offenders:
         print(f"[x] {len(offenders)} src/ or tests/ file(s) copy another file (S89):")
         print("\n".join(offenders))

@@ -36,12 +36,15 @@ def _repo(tmp_path: Path, files: dict[str, str]) -> Path:
     return repo
 
 
-def _run(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def _run(
+    repo: Path, *args: str, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(SCRIPT), "--root", str(repo), *args],
         capture_output=True,
         text=True,
         check=False,
+        env=None if env is None else {**os.environ, **env},
     )
 
 
@@ -128,3 +131,45 @@ def test_the_hook_refuses_while_the_shared_stash_holds_an_entry(tmp_path: Path) 
         "[x] refs/stash is shared across worktrees; use git checkout <sha> -- paths" in hook.stdout
     )
     assert _run(repo).returncode == 0
+
+
+STALE_MODULE = "".join(f"LINE_{n} = {n}\n" for n in range(12))
+
+
+def test_a_backup_staged_as_a_rename_destination_is_refused(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, {**BASE, "src/pkg/big.py": STALE_MODULE.replace("= 0", "= 100")})
+    backups = tmp_path / "tmp"
+    backups.mkdir()
+    (backups / "big.bak").write_text(STALE_MODULE, encoding="ascii")
+    # Similar enough that git would report a rename (R) with detection on.
+    _git(repo, "mv", "src/pkg/big.py", "src/pkg/moved.py")
+    (repo / "src/pkg/moved.py").write_text(STALE_MODULE, encoding="ascii")
+    _git(repo, "add", "src/pkg/moved.py")
+    hook = _run(repo, "--staged", "--tmp-backups", "--backup-dir", str(backups))
+    assert hook.returncode == 1
+    assert "[x] src/pkg/moved.py is byte-identical to backup" in hook.stdout
+
+
+def test_a_crlf_backup_restored_under_autocrlf_is_refused(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, BASE)
+    _git(repo, "config", "core.autocrlf", "true")
+    backups = tmp_path / "tmp"
+    backups.mkdir()
+    stale = b"B = 0  # stale\r\n"
+    (backups / "m.bak").write_bytes(stale)
+    (repo / "src/pkg/b.py").write_bytes(stale)
+    _git(repo, "add", "src/pkg/b.py")
+    hook = _run(repo, "--staged", "--tmp-backups", "--backup-dir", str(backups))
+    assert hook.returncode == 1
+    assert f"[x] src/pkg/b.py is byte-identical to backup {backups / 'm.bak'}" in hook.stdout
+
+
+def test_a_non_ascii_copy_is_reported_in_ascii_on_a_cp1252_stream(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, {**BASE, "src/pkg/\u6d4b\u8bd5.py": "A = 1\n"})
+    result = _run(repo, env={"PYTHONIOENCODING": "cp1252"})
+    assert result.returncode == 1, result.stderr
+    assert "Traceback" not in result.stderr
+    assert (
+        "[x] src/pkg/\\u6d4b\\u8bd5.py is byte-identical to tracked src/pkg/a.py" in result.stdout
+    )
+    assert result.stdout.isascii()
