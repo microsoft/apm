@@ -28,9 +28,17 @@ first, including its good/bad examples. This rubric applies it:
    contributors are not named.
 5. A true breaking change goes ONLY under `### Breaking changes`,
    starting with `**BREAKING:**`, migration in the line; a patch
-   release never has this section. A must-act change that breaks
-   nothing goes ONLY under `### Upgrade notes`. A fix that restores
-   promised behaviour is `Fixed`, even if wrong input now fails.
+   release never has this section. A fix that restores promised
+   behaviour is `Fixed` (a security fix `Security`), even if wrong
+   input now fails or users have a one-time step; put the step in
+   the line.
+   For a `Security` line, an exposure remedy is a user step and
+   stays in the line, stated neutrally: for example, rotate a
+   credential that an earlier version could have printed or
+   deployed, and name the command that removes what it left behind.
+   Only the history of how the bug happened moves to the PR.
+   Only a must-act change that is not a fix goes under
+   `### Upgrade notes` (rare; a patch release normally has none).
    Never restate any of them under Added, Changed or Deprecated.
 6. CONCRETE LANGUAGE. Use the exact CLI surface affected:
    ``\`apm install -g\` now ...`` not "global install is now ...".
@@ -46,17 +54,25 @@ first, including its good/bad examples. This rubric applies it:
 |------------|---------|
 | New CLI command, new flag with new default ON, new manifest field, new spec, new policy, new feature | **Added** |
 | BREAKING change (released only in a minor or major) | **Breaking changes** (only there, `**BREAKING:**` first) |
-| Change or deprecation users must act on that breaks nothing | **Upgrade notes** (only there) |
+| Change or deprecation users must act on that breaks nothing and is not a fix | **Upgrade notes** (only there; rare) |
 | Behavior change to existing surface that needs no user action (output format, message wording) | **Changed** |
-| Bug fix to existing surface (was wrong, now right), even if wrong input now fails | **Fixed** |
+| Bug fix to existing surface (was wrong, now right), even if wrong input now fails or users have a one-time step | **Fixed** (step in the line) |
 | Surface marked for removal, no action needed yet | **Deprecated** |
 | Surface removed from the CLI / config / manifest | **Removed** |
-| Security-relevant fix or hardening (CVE, attack surface closed) | **Security** |
+| Security-relevant fix or hardening (CVE, attack surface closed) | **Security** (exposure remedy inline) |
 | Measurable speedup / memory reduction on a user-visible path | **Changed** |
 
 If a change fits two sections, pick one: Breaking changes if it
-is a true breaking change, Upgrade notes if users must act,
-otherwise the user-MOST-VISIBLE type. Never double-list.
+is a true breaking change, Fixed or Security if it fixes promised
+behaviour (even with a user step), Upgrade notes only if users must
+act on a change that is not a fix, otherwise the user-MOST-VISIBLE
+type.
+
+For a `Security` line, an exposure remedy is a user step and stays
+in the line, stated neutrally: for example, rotate a credential
+that an earlier version could have printed or deployed, and name
+the command that removes what it left behind. Only the history of
+how the bug happened moves to the PR. Never double-list.
 
 ## DROP list (do NOT include in changelog)
 

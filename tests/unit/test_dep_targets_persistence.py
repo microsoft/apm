@@ -116,6 +116,25 @@ def test_parse_targets_rejects_non_string_name() -> None:
         DependencyReference.parse_from_dict({"git": "owner/repo", "targets": [7]})
 
 
+@pytest.mark.parametrize(
+    ("targets", "message"),
+    [
+        ("claude", "'targets' field must be a list of target names"),
+        (
+            [],
+            "targets: must contain at least one target; "
+            "remove the field to route primitives to all active install targets.",
+        ),
+        ([" "], "Each entry in 'targets' must be a non-empty string"),
+    ],
+)
+def test_each_targets_refusal_tells_the_user_how_to_fix_it(targets: object, message: str) -> None:
+    """The whole message reaches the user, so it is asserted whole (#5788)."""
+    with pytest.raises(ValueError) as raised:
+        DependencyReference.parse_from_dict({"git": "owner/repo", "targets": targets})
+    assert str(raised.value) == message
+
+
 def test_parse_targets_tie_break_prefers_lexicographically_first_match() -> None:
     # "coade" is distance 2 from both "claude" and "codex"; "claude" sorts first.
     with pytest.raises(ValueError, match=r"Did you mean 'claude'"):

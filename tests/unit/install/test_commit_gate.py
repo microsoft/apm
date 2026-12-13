@@ -710,3 +710,143 @@ def test_install_judges_require_in_the_breadth_first_order_audit_uses() -> None:
     )
     judged = commit_gate.pipeline_require_deps(ctx)
     assert [(dep.port, dep.reference) for dep in judged][1:] == [(7999, "v2.0.0"), (None, "v1.0.0")]
+
+
+# -- what the deploy check previews, refuses and reports (#5787) --------------------------------
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_dry_run_previews_each_transitive_server_policy_would_block(
+    prepared: Mock, preflight: Mock, dry_run: bool
+) -> None:
+    from apm_cli.security.trust import REASON_POLICY_TRANSITIVE
+
+    view = SimpleNamespace(
+        brought_in_by={},
+        kept_root_names=(),
+        omissions={
+            "t2": {"reason": REASON_POLICY_TRANSITIVE},
+            "t1": {"reason": REASON_POLICY_TRANSITIVE},
+            "other": {"reason": "self-defined"},
+        },
+    )
+    prepared.return_value = SimpleNamespace(dependencies=[], current_view=view)
+    logger = Mock()
+    ctx = _mcp_ctx(apm_package=_mcp_package(), logger=logger, dry_run=dry_run)
+
+    commit_gate._check_merged_mcp_policy(ctx, _lockfile())
+
+    previews = [c.args for c in logger.warning.call_args_list]
+    expected = [
+        (
+            f"Would be blocked by policy: {name} -- transitive server not in "
+            "mcp.allow (mcp.trust_transitive: false)",
+        )
+        for name in ("t1", "t2")
+    ]
+    assert previews == (expected if dry_run else [])
+
+
+class _Collision(Exception):
+    """The refusal a projected native MCP collision raises."""
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_real_install_refuses_native_collisions_of_the_set_it_will_write(
+    hashes: dict[str, Mock],
+    acquired: list,
+    prepared: Mock,
+    preflight: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+    dry_run: bool,
+) -> None:
+    """A package the plan routes to Claude natively re-collects the merged set with that
+    key, against the same prospective lockfile, and the refusal judges that set."""
+    collected, recollected = [_server("c")], [_server("c"), _server("n")]
+    prepared.side_effect = [
+        SimpleNamespace(dependencies=collected, current_view=None),
+        SimpleNamespace(dependencies=recollected, current_view=None),
+    ]
+    judged: list[object] = []
+
+    def refuse(dependencies: object, **_kwargs: object) -> None:
+        judged.append(list(dependencies))
+        raise _Collision
+
+    monkeypatch.setattr(
+        "apm_cli.install.mcp.collision_preflight.refuse_projected_mcp_collisions", refuse
+    )
+    monkeypatch.setattr("apm_cli.install.lsp.integration.lsp_target_config", lambda pkg: {})
+    native = SimpleNamespace(dependency_ref=DependencyReference.parse("acme/native"))
+    write_plan = [(native, SimpleNamespace(claude_native=object()), None)]
+    ctx = _mcp_ctx(
+        install_mcp=True,
+        apm_package=_mcp_package(),
+        dry_run=dry_run,
+        mcp_runtime="copilot",
+        lsp_preflight=SimpleNamespace(runtime=None, exclude=()),
+        target_decision=Mock(value="claude"),
+        integrators={},
+        diagnostics=None,
+        force=False,
+    )
+
+    if dry_run:
+        check_before_deploy(ctx, write_plan)
+        assert judged == []
+        return
+    with pytest.raises(_Collision):
+        check_before_deploy(ctx, write_plan)
+    assert judged == [recollected]
+    first, second = (c.kwargs for c in prepared.call_args_list)
+    assert second["prospective_lock"] is first["prospective_lock"]
+    assert second["claude_native_keys"] == frozenset({"acme/native"})
+
+
+@pytest.mark.parametrize(
+    ("fields", "judged"),
+    [({}, True), ({"dry_run": True}, False), ({"force": True}, False)],
+)
+def test_only_a_real_unforced_install_judges_its_write_plan_for_unproven_overwrites(
+    hashes: dict[str, Mock], acquired: list, tmp_path: Path, fields: dict, judged: bool
+) -> None:
+    """With every gated directory empty no planned write can replace a file: the
+    verdict is "not refused". A dry run or ``--force`` never judges the plan."""
+    plan = SimpleNamespace(target_selection=SimpleNamespace(targets=[]))
+    ctx = _ctx(
+        **{
+            "project_root": tmp_path,
+            "integrators": {"skill": SimpleNamespace(_materialization_session=object())},
+            "diagnostics": Mock(),
+            "force": False,
+            "overwrite_preflight_refused": None,
+            **fields,
+        }
+    )
+    check_before_deploy(ctx, [(SimpleNamespace(), plan, None)])
+    assert ctx.overwrite_preflight_refused is (False if judged else None)
+    ctx.diagnostics.error.assert_not_called()
+
+
+def test_the_deploy_check_reports_manifest_scripts_policy_as_a_warning(
+    hashes: dict[str, Mock], acquired: list
+) -> None:
+    policy = SimpleNamespace(
+        enforcement="warn",
+        manifest=SimpleNamespace(scripts="deny"),
+        unmanaged_files=SimpleNamespace(effective_action="ignore"),
+    )
+    logger = Mock()
+    ctx = _ctx(
+        logger=logger,
+        apm_package=SimpleNamespace(scripts={"hello": "echo hi"}),
+        policy_enforcement_active=True,
+        policy_fetch=SimpleNamespace(policy=policy, source="org:acme/.github"),
+    )
+
+    check_before_deploy(ctx)
+
+    violation = logger.policy_violation.call_args.kwargs
+    assert violation["dep_ref"] == "manifest.scripts: deny"
+    assert "hello" in violation["reason"]
+    assert (violation["severity"], violation["source"]) == ("warn", "org:acme/.github")

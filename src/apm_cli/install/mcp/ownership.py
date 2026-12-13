@@ -604,31 +604,21 @@ def require_removable_mcp_connections(
     names: set[str],
     stored_configs: dict[str, dict],
     native_hashes: dict[str, str] | None = None,
+    *,
+    text: str | None = None,
+    path: str | None = None,
 ) -> set[str]:
     """Refuse removal when recorded names do not prove unchanged native content."""
-    from apm_cli.core.conflict_detector import MCPConflictDetector
     from apm_cli.install.errors import RequiredIntegrationError
+    from apm_cli.install.mcp.removal_proof import mcp_removal_conflicts
+    from apm_cli.utils.diagnostics import printable_ascii_text
 
-    existing = MCPConflictDetector(client).get_existing_server_configs() if names else {}
-    conflicts = [
-        name
-        for name in sorted(names)
-        if compare_native_mcp_connection(
-            client,
-            name,
-            requested_info=None,
-            stored_config=stored_configs.get(name),
-            managed=True,
-            existing_configs=existing,
-            native_hash=(native_hashes or {}).get(name),
-            removal=True,
-        )
-        is NativeMcpConnectionState.CONFLICT
-    ]
+    conflicts = mcp_removal_conflicts(client, names, stored_configs, native_hashes, text=text)
     if conflicts:
+        shown = printable_ascii_text(path or str(client.get_config_path()))
         raise RequiredIntegrationError(
             f"Preserved MCP connection(s) {', '.join(conflicts)} in "
-            f"{client.target_name} config ({client.get_config_path()}): "
+            f"{client.target_name} config ({shown}): "
             "the native connection differs from its managed baseline or the baseline "
             "cannot be verified. Reconcile these connections manually (rename or remove "
             "only the entries you intend to retire), then retry the same command. "
@@ -966,6 +956,7 @@ def reconcile_legacy_truncated_key(
         if dep_name in previously_owned.get(rt, set()):
             legacy_hash = previous_native_hashes.get(rt, {}).get(dep_name)
             try:
+                kept: set[str] = set()
                 MCPIntegrator.remove_stale(
                     {legacy_key},
                     runtime=rt,
@@ -976,6 +967,7 @@ def reconcile_legacy_truncated_key(
                     fail_on_write_error=fail_on_write_error,
                     stored_configs={legacy_key: stored_config} if stored_config else {},
                     native_hashes={rt: {legacy_key: legacy_hash}} if legacy_hash else None,
+                    kept=kept,
                 )
             except RequiredIntegrationError:
                 if str(config_path) in warned_paths:
@@ -986,6 +978,8 @@ def reconcile_legacy_truncated_key(
                     f"since APM wrote it for '{dep_name}'. Remove it manually if it is "
                     f"an outdated copy of '{dep_name}'."
                 )
+                continue
+            if kept:
                 continue
             logger.progress(f"Renamed MCP server '{legacy_key}' to '{dep_name}' in {config_path}")
         elif str(config_path) not in warned_paths:

@@ -48,6 +48,42 @@ def _read_version_from_pyproject(repo_root):
         return (0, 0, 0, 0)
     return (int(parts.group(1)), int(parts.group(2)), int(parts.group(3)), 0)
 
+# AUD B1 (#6069): the frozen build identity binds this manifest's bytes, so a
+# replaced contents directory (_internal/) never keeps an old build's identity.
+# The file name must equal verdict_record.FROZEN_MANIFEST (tests/unit/test_build_spec.py).
+_BUILD_MANIFEST = 'apm-build-manifest.json'
+
+
+def _write_build_manifest(bundle, contents, version, sha):
+    """Write one manifest into bundle/contents: sha256 of every bundled file, version, SHA."""
+    import hashlib
+    import json
+
+    bundle = Path(bundle)
+    target = bundle / contents / _BUILD_MANIFEST
+    files = {}
+    for here, dirs, names in os.walk(bundle):
+        dirs.sort()
+        for name in sorted(names):
+            path = Path(here, name)
+            if path == target:
+                continue
+            rel = path.relative_to(bundle).as_posix()
+            if path.is_symlink():
+                files[rel] = 'link:' + os.readlink(path)
+                continue
+            digest = hashlib.sha256()
+            with open(path, 'rb') as handle:
+                for chunk in iter(lambda: handle.read(1 << 20), b''):
+                    digest.update(chunk)
+            files[rel] = digest.hexdigest()
+    if not files:
+        raise SystemExit(f'build manifest: nothing bundled under {bundle}')
+    body = {'v': 1, 'version': version, 'sha': sha, 'files': files}
+    target.write_text(json.dumps(body, sort_keys=True, separators=(',', ':')), encoding='utf-8')
+    return target
+
+
 _win_version_info = None
 if sys.platform == 'win32':
     try:
@@ -83,8 +119,9 @@ if sys.platform == 'win32':
     except ImportError:
         _win_version_info = None
 
-# APM CLI entry point
-entry_point = repo_root / 'src' / 'apm_cli' / 'cli.py'
+# APM CLI entry point: the pip console script's own module ([project.scripts] apm),
+# so the binary runs the same entry, fast paths included (tests/unit/test_build_spec.py).
+entry_point = repo_root / 'src' / 'apm_cli' / 'entrypoint.py'
 
 # Data files to include - recursively include all template files
 datas = [
@@ -377,4 +414,17 @@ coll = COLLECT(
     upx=should_use_upx(),
     upx_exclude=[],
     name='apm'
+)
+
+try:
+    _build_sha = subprocess.run(
+        ['git', 'rev-parse', 'HEAD'], cwd=repo_root, capture_output=True, text=True, check=True
+    ).stdout.strip()
+except (OSError, subprocess.CalledProcessError):
+    _build_sha = ''
+_write_build_manifest(
+    os.path.join(DISTPATH, 'apm'),
+    getattr(exe, 'contents_directory', '_internal'),
+    '.'.join(str(part) for part in _read_version_from_pyproject(repo_root)[:3]),
+    _build_sha,
 )

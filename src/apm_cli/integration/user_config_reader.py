@@ -216,6 +216,20 @@ def read_user_json_view(
     return {}
 
 
+def config_view_from_text(client: Any, text: str, path: Path, shown: str | None = None) -> Any:
+    """*client*'s view of config *text* it did not read itself (#5649, #4792).
+
+    The adapter's ``config_from_text`` for a non-JSON format or layout, else the
+    BOM-aware JSON parse; blank text holds no servers.
+    """
+    parse = getattr(client, "config_from_text", None)
+    if parse is not None:
+        return parse(text, path)
+    if not text.lstrip(UTF8_BOM).strip():
+        return {}
+    return parse_user_json(text, path, shown=shown, require_object=True)
+
+
 def mcp_cleanup_refusal(client: Any, path: Path, shown: str) -> str | None:
     """Why MCP cleanup could not rewrite *client*'s config at *path*, or ``None`` (#5593).
 
@@ -234,13 +248,7 @@ def mcp_cleanup_refusal(client: Any, path: Path, shown: str) -> str | None:
         return None
     try:
         text = decode_user_config(raw, path, kind="config", shown=shown)
-        parse = getattr(client, "config_from_text", None)
-        if parse is not None:
-            data = parse(text, path)
-        elif not text.lstrip(UTF8_BOM).strip():
-            data = {}
-        else:
-            data = parse_user_json(text, path, shown=shown, require_object=True)
+        data = config_view_from_text(client, text, path, shown=shown)
     except UnparseableUserConfigError as exc:
         return str(exc)
     except Exception as exc:  # an adapter's own parser: name the type, never the content
