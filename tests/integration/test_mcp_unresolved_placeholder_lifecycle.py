@@ -380,6 +380,16 @@ _EARLIER = {
         True,
         ["-y", "helper-srv", "--token", "${HOST_ONLY_SECRET}"],
     ),
+    "antigravity-user-angle": (
+        "antigravity",
+        True,
+        ["-y", "helper-srv", "--token", "<HOST_ONLY_SECRET>"],
+    ),
+    "antigravity-user-env-prefix": (
+        "antigravity",
+        True,
+        ["-y", "helper-srv", "--token", "${env:HOST_ONLY_SECRET}"],
+    ),
 }
 
 
