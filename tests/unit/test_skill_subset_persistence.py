@@ -115,6 +115,35 @@ class TestDependencyReferenceSkillSubset:
         with pytest.raises(ValueError, match="non-empty string"):
             DependencyReference.parse_from_dict({"git": "owner/repo", "skills": [invalid_name]})
 
+    @pytest.mark.parametrize(
+        ("skills", "message"),
+        [
+            ("alpha", "'skills' field must be a list of skill names"),
+            (
+                [],
+                "skills: must contain at least one name; "
+                "remove the field to install all skills in the bundle.",
+            ),
+            ([" "], "Each entry in 'skills' must be a non-empty string"),
+            (
+                ["*", "alpha"],
+                "skills: '*' selects every skill and cannot be combined with skill "
+                'names; use skills: ["*"] alone or list only skill names.',
+            ),
+            (
+                ["../evil"],
+                "Invalid skills/<name> '../evil': segment '..' is a traversal sequence",
+            ),
+        ],
+    )
+    def test_each_skills_refusal_tells_the_user_how_to_fix_it(
+        self, skills: object, message: str
+    ) -> None:
+        """The whole message reaches the user, so it is asserted whole (#5788)."""
+        with pytest.raises(ValueError) as raised:
+            DependencyReference.parse_from_dict({"git": "owner/repo", "skills": skills})
+        assert str(raised.value) == message
+
     def test_parse_skills_path_traversal_rejects(self):
         """Skill name with path traversal is rejected."""
         entry = {"git": "owner/repo", "skills": ["../evil"]}
