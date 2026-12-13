@@ -93,3 +93,22 @@ def test_a_settled_file_is_keyed_by_stat_and_a_racy_one_by_bytes(tmp_path) -> No
     path.write_text("a", encoding="utf-8")  # same bytes, but its stat moved
     assert read_set.unchanged(settled, later) == str(path)
     assert read_set.unchanged(racy, time.time_ns()) == ""
+
+
+def test_only_the_named_status_files_are_excluded_from_the_read_set() -> None:
+    assert {
+        "/proc/self/status": "umask",
+        "/proc/thread-self/status": "umask",
+        f"/proc/{os.getpid()}/status": "umask",
+    } == read_set.PROCESS_FILES
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/cwd"), reason="needs /proc")
+def test_a_read_through_proc_self_cwd_makes_no_snapshot(tmp_path, monkeypatch) -> None:
+    (tmp_path / "keyed.md").write_text("x", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    reads = _captured(lambda: open("/proc/self/cwd/keyed.md", encoding="utf-8").close())
+
+    assert (tmp_path / "keyed.md").read_text(encoding="utf-8") == "x"
+    with pytest.raises(ValueError, match=r"read /proc/self/cwd/keyed\.md"):
+        read_set.snapshot(reads, time.time_ns())

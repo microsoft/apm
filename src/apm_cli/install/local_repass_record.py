@@ -326,7 +326,10 @@ def _settle(
         if stamps != 1:
             raise ValueError("elapsed")
         issued = time.time_ns()
-        shot = read_set.snapshot(reads, issued)  # C2/C3: raises on a write, spawn, link or special file
+        _target, sources = parse(argv) or (None, [])
+        shot = read_set.snapshot(
+            reads, issued, (*sources, str(vr._apm_home()))
+        )  # C2/C3: raises on a write, spawn, link or special file
         key = _key(create=True)
         if key is None:
             raise ValueError("no private key")

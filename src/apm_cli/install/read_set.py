@@ -183,12 +183,18 @@ class ReadSet:
         """Absolute, normalized, minus the ignored paths."""
         join, norm, cwd = os.path.join, os.path.normpath, self.cwd
         paths = {norm(join(cwd, text)) for text in raw} - set(self._ignore)
-        # Per-process pseudo-files describe this process, not install state; the one
-        # value the full path takes from them (the umask) is bound by the record.
-        return {path for path in paths if not path.startswith(_PROCESS_FILES)}
+        return {path for path in paths if path not in PROCESS_FILES}
 
 
-_PROCESS_FILES = ("/proc/self/", "/proc/thread-self/", f"/proc/{os.getpid()}/")
+# CLOSED LIST (AUD E1): the per-process files the full path may read, each with
+# the value it carries, which the record binds explicitly. Any other /proc read
+# is opaque (E2): a prefix would let /proc/self/cwd/<file> or fd/<n> tunnel a
+# real input out of the key.
+PROCESS_FILES: dict[str, str] = {
+    "/proc/self/status": "umask",
+    "/proc/thread-self/status": "umask",
+    f"/proc/{os.getpid()}/status": "umask",
+}
 
 
 def _raw(path: Any) -> str:
@@ -360,18 +366,33 @@ def _kind(info: os.stat_result | None, path: str, *, allow_links: bool = False) 
     return "file"
 
 
-def _entries(path: str) -> list[list[str]]:
+def _entries(path: str, strict: bool) -> list[list[str]]:
+    """Names and lstat types; a link is listed as one, except inside the strict zone (C3)."""
     rows = []
     with os.scandir(path) as scan:
         for entry in scan:
             if entry.is_symlink():
-                raise ValueError(f"{entry.path} is a link")
+                if strict:
+                    raise ValueError(f"{entry.path} is a link")
+                rows.append([entry.name, "link"])
+                continue
             rows.append([entry.name, "dir" if entry.is_dir(follow_symlinks=False) else "file"])
     return sorted(rows)
 
 
-def snapshot(reads: ReadSet, issued_ns: int) -> dict:
-    """The identity of every noted path; ValueError when one cannot be proven (C3)."""
+def _strict(path: str, roots: tuple[str, ...]) -> bool:
+    return any(path == root[:-1] or path.startswith(root) for root in roots)
+
+
+def snapshot(reads: ReadSet, issued_ns: int, strict: tuple[str, ...] = ()) -> dict:
+    """The identity of every noted path; ValueError when one cannot be proven (C3).
+
+    Inside the *strict* roots (the requested sources and the APM home) a link
+    makes no snapshot. Elsewhere a path the run only probed may be a link (macOS
+    ``/var``, a symlinked dotfile): it is keyed by its lstat type and target,
+    never followed.
+    """
+    roots = tuple(os.path.join(os.path.abspath(root), "") for root in strict)
     if reads.doubts:
         raise ValueError(" ; ".join(reads.doubts[:3]))
     for path in sorted(reads.journaled):
@@ -381,11 +402,20 @@ def snapshot(reads: ReadSet, issued_ns: int) -> dict:
     opened, probed, listed = (
         reads.resolved(raw) for raw in (reads.opened, reads.probed, reads.listed)
     )
+    for path in opened | probed | listed:
+        if path == "/proc" or path.startswith("/proc/"):
+            raise ValueError(f"read {path}")  # opaque per-process state (AUD E2)
     code = _code_roots()
     paths: dict[str, Any] = {}
     for path in sorted(opened | probed | listed):
         info = _lstat(path)
         is_code = path.startswith(code)
+        in_strict = _strict(path, roots)
+        if info is not None and stat.S_ISLNK(info.st_mode):
+            if path in opened or path in listed or in_strict:
+                raise ValueError(f"{path} is a link")
+            paths[path] = {"kind": "link", "target": os.readlink(path)}
+            continue
         # Code under the interpreter's prefix may be hard-linked (uv's cache); it
         # is bound by the build identity and keyed by its stat tuple.
         kind = _kind(info, path, allow_links=is_code)
@@ -400,7 +430,7 @@ def snapshot(reads: ReadSet, issued_ns: int) -> dict:
             if path in opened and not is_code and _racy(info, issued_ns):
                 row["sha256"] = _digest(path, info)
         if kind == "dir" and path in listed:
-            row["entries"] = _entries(path)
+            row["entries"] = _entries(path, in_strict)
         paths[path] = row
     return {"cwd": reads.cwd, "paths": paths}
 
@@ -411,6 +441,12 @@ def unchanged(shot: dict, issued_ns: int) -> str:
         return "cwd"
     for path, row in (shot.get("paths") or {}).items():
         info = _lstat(path)
+        if row.get("kind") == "link" or (info is not None and stat.S_ISLNK(info.st_mode)):
+            if row.get("kind") != "link" or info is None or not stat.S_ISLNK(info.st_mode):
+                return path
+            if os.readlink(path) != row.get("target"):
+                return path
+            continue
         try:
             kind = _kind(info, path, allow_links=row.get("kind") == "file" and "sha256" not in row)
         except ValueError:
@@ -426,6 +462,6 @@ def unchanged(shot: dict, issued_ns: int) -> str:
                     return path
             elif not same:
                 return path  # settled at issue: any change moves its stat tuple
-        if kind == "dir" and "entries" in row and _entries(path) != row["entries"]:
+        if kind == "dir" and "entries" in row and _entries(path, False) != row["entries"]:
             return path
     return ""

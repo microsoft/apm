@@ -40,14 +40,17 @@ def tree_digest(root: Path) -> tuple[str, int]:
     return digest.hexdigest()[:16], len(files)
 
 
+_APM: list[str] = []
+
+
+@pytest.fixture(autouse=True)
+def _cli(apm_binary_path: Path) -> None:
+    """Every world runs the CLI the integration suite resolves."""
+    _APM[:] = [str(apm_binary_path)]
+
+
 def _apm() -> list[str]:
-    explicit = os.environ.get("APM_BINARY_PATH")
-    if explicit:
-        return [explicit]
-    found = shutil.which("apm")
-    if not found:
-        pytest.skip("no apm CLI")
-    return [found]
+    return list(_APM)
 
 
 class _World:
@@ -73,7 +76,7 @@ class _World:
     def skills(self) -> Path:
         return self.home / ".config" / "opencode" / "skills"
 
-    def install(self, *, kill: bool = False) -> subprocess.CompletedProcess:
+    def install(self, *, kill: bool = False, umask: int = 0o022) -> subprocess.CompletedProcess:
         env = {**self.env, "APM_INSTALL_FAST_PATH": "0"} if kill else self.env
         return subprocess.run(
             [*_apm(), *self.argv],
@@ -83,6 +86,7 @@ class _World:
             text=True,
             timeout=120,
             check=False,
+            preexec_fn=lambda: os.umask(umask),
         )
 
     def record(self) -> Path:
@@ -94,8 +98,12 @@ class _World:
         lock = (self.isolated.config_root / "apm.lock.yaml").read_text(encoding="utf-8")
         lock = lock.replace(str(self.root), "<root>").replace(self.root.as_posix(), "<root>")
         modules = self.isolated.config_root / "apm_modules"
+        modes = sorted(
+            (p.relative_to(self.skills).as_posix(), p.stat().st_mode)
+            for p in self.skills.rglob("*")
+        )
         return (
-            tree_digest(self.skills)[0],
+            tree_digest(self.skills)[0] + hashlib.sha256(repr(modes).encode()).hexdigest()[:8],
             hashlib.sha256(lock.encode()).hexdigest()[:16],
             tree_digest(modules)[0] if modules.is_dir() else "-",
         )
@@ -342,3 +350,17 @@ def test_concurrent_identical_re_passes_print_the_same_and_change_nothing(tmp_pa
     assert world.state() == before
     # A hit never prints a diagnostic of its own (a busy lock is a silent miss).
     assert all(_out(r, world) == recorded for r in results if _trace(r) == ["hit"])
+
+
+def test_a_different_umask_falls_through_with_the_full_paths_modes(tmp_path) -> None:
+    world, twin = _recorded(tmp_path / "w"), _recorded(tmp_path / "t")
+    for w in (world, twin):
+        shutil.rmtree(w.skills / "np00-s0")  # so the run creates files under the new umask
+
+    fell = world.install(umask=0o077)
+    full = twin.install(kill=True, umask=0o077)
+
+    assert "hit" not in _trace(fell)
+    assert fell.returncode == full.returncode == 0
+    assert _out(fell, world) == _out(full, twin)
+    assert world.state() == twin.state()
