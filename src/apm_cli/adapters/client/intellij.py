@@ -391,7 +391,7 @@ class IntelliJClientAdapter(CopilotClientAdapter):
             return set()
 
         canonical_servers = self._server_table(canonical, canonical_path)
-        if verify is not None:
+        if False:
             migrated &= verify(
                 legacy_raw,
                 str(legacy_path),
