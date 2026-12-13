@@ -41,6 +41,9 @@ from pathlib import Path
 USER_APM_DIR = ".apm"
 """Directory under ``$HOME`` for user-scope metadata."""
 
+_IS_USER_SCOPE_ROOT_MEMO = "is-user-scope-root"
+"""Invocation memo of :func:`is_user_scope_root` verdicts, per (root, APM_HOME)."""
+
 
 def _startup_cwd() -> Path | None:
     try:
@@ -325,7 +328,7 @@ def is_user_scope_root(root: Path) -> bool:
 
     # A classification, never a write decision: answered once per command per
     # (root, APM_HOME) spelling (R-198u; uninstall -g asked it 11 times).
-    memo = invocation_memo("is-user-scope-root")
+    memo = invocation_memo(_IS_USER_SCOPE_ROOT_MEMO)
     key = (os.fspath(root), os.fspath(home))
     if memo is not None and key in memo:
         return memo[key]
