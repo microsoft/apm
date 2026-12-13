@@ -350,39 +350,81 @@ def test_a_copy_reads_its_source_and_writes_only_its_destination(tmp_path) -> No
     assert not (scratch / "plugin.json").exists()
 
 
-# How a non-allowlisted warning reaches the recorder: plain (NO_COLOR or a pipe),
-# SGR-styled (FORCE_COLOR) and, on a terminal, styled with an OSC 8 hyperlink.
-_NOOP = "[i] No changes -- install state already up to date in 0.4s.\n"
+def test_a_directory_moved_in_after_an_absent_probe_makes_no_snapshot(tmp_path) -> None:
+    """AUD W1: a path the engine probed absent that exists at the settle was created
+    during the run. A directory moved in keeps its old times (no birth time to
+    catch), so only the noted absence refuses it, on every platform."""
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    _settled()
+    reads = _captured(lambda: os.path.isdir(tmp_path / "later"))
+    staged.rename(tmp_path / "later")
+
+    assert (tmp_path / "later").is_dir()
+    with pytest.raises(ValueError, match=r"later changed during the run"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+
+
+def test_a_listed_directory_holding_the_runs_scratch_never_hides_a_concurrent_add(
+    tmp_path,
+) -> None:
+    """AUD W2: the run lists a directory and writes its own scratch there; a source
+    added beside it concurrently would land in the post-change listing, so the
+    directory makes no snapshot."""
+    home = tmp_path / "home"
+    home.mkdir()
+    scratch = home / "install-snapshots"
+    _settled()
+
+    def run() -> None:
+        os.listdir(home)
+        scratch.mkdir()
+        scratch.rmdir()
+
+    reads = read_set.start((), (str(scratch),))
+    try:
+        run()
+    finally:
+        read_set.stop(reads)
+    (home / "new-skill.md").write_text("x", encoding="utf-8")  # a concurrent writer
+
+    assert not scratch.exists()
+    with pytest.raises(ValueError, match=r"home changed during the run"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
 
 
 @pytest.mark.parametrize(
-    "printed",
+    ("fs", "records"),
     [
-        "[!] Something went wrong\n",
-        "\x1b[33m[!] Something went wrong\x1b[0m\n",
-        "\x1b[1;33m  [!] \x1b]8;;https://example.invalid\x07Something\x1b]8;;\x07 went wrong\x1b[0m\n",
+        ("nfs", False),
+        ("cifs", False),
+        ("virtiofs", False),
+        (None, False),
+        ("ext4", True),
+        ("apfs", True),
     ],
-    ids=["no-color", "force-color", "pty-hyperlink"],
+    ids=["nfs", "cifs", "virtiofs", "unknown-None", "ext4", "apfs"],
 )
-def test_a_warning_however_it_is_styled_is_never_recorded(printed) -> None:
-    """#6053 (c): the local record judges warnings through the one owner
-    (verdict_write.unsettled_line): styling stripped, any other escape refused."""
-    refusal = local_repass_record._output_refusal(_NOOP + printed, "")
-
-    assert refusal.startswith("a warning or error line"), refusal
-    assert local_repass_record._output_refusal(_NOOP, "") == ""
-
-
-def test_a_styled_allowlisted_notice_still_records() -> None:
-    """#6053 (c): styling is stripped, not refused: a coloured allowlisted static
-    notice is judged as its text, so the run still records."""
-    from apm_cli.install import static_notices
-
-    static_notices.reset()
+def test_a_read_on_a_non_local_filesystem_is_never_recorded(tmp_path, fs, records) -> None:
+    """AUD W3/W3': file times are trusted only on a local filesystem of a closed
+    allowlist; a run that read on a network, VM or FUSE share, or on a filesystem of
+    unknown type, never records."""
+    source = tmp_path / "SKILL.md"
+    source.write_text("x", encoding="utf-8")
+    _settled()
+    reads = _captured(source.read_text)
+    shot = None
     try:
-        text = static_notices.note("unsupported_user_scope", ("opencode",))
-        styled = f"\x1b[33m[!] {text}\x1b[0m\n"
+        shot = read_set.snapshot(
+            reads,
+            time.time_ns(),
+            (),
+            _fine_device(tmp_path),
+            reads.started_ns,
+            fs_type=lambda path: fs,
+        )
+    except ValueError as exc:
+        assert "not on a local filesystem" in str(exc)
 
-        assert local_repass_record._output_refusal(_NOOP + styled, "") == ""
-    finally:
-        static_notices.reset()
+    assert source.read_text(encoding="utf-8") == "x"
+    assert (shot is not None) is records

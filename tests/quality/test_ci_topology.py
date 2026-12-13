@@ -2216,7 +2216,7 @@ SHARD_SEED_DIR = ".github/ci-durations/"
 PLANNED_SHARD_COUNTS = {
     "integration-linux-x86": 8,
     "integration-linux-arm": 6,
-    "integration-tests-shard": 16,
+    "integration-tests-shard": 20,
 }
 SHARD_FILE_LIST_JOBS = (
     ("ci.yml", "windows-compat-gate-1"),
@@ -2565,7 +2565,7 @@ MERGE_TIME_PLAN_STEP = "Plan shards"
 MERGE_TIME_NETWORK_STEP = "Run network-dependent integration tests"
 MERGE_TIME_SHARD_MATRIX = "${{ fromJSON(needs.integration-plan.outputs.shards) }}"
 MERGE_TIME_SHARD_COUNT = "--shard-count ${{ needs.integration-plan.outputs.count }}"
-MERGE_TIME_MAX_SHARDS = "16"
+MERGE_TIME_MAX_SHARDS = "20"
 PLANNER_MARK_ENV = ("HERMETIC_MARK_EXPR", "NETWORK_MARK_EXPR")
 GLOBAL_COVERAGE_CHECK = "Coverage Combine (Linux)"
 GLOBAL_COVERAGE_JOB = "coverage-combine"

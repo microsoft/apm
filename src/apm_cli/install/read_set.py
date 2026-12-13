@@ -106,6 +106,9 @@ class ReadSet:
         # Paths a no-op chmod touched (their ctime moves with no change).
         self.chmodded: set[str] = set()
         self.parents_written: set[str] = set()
+        # Paths a probe found absent (AUD W1): one that exists at the snapshot was
+        # created during the run.
+        self.absent: set[str] = set()
 
     def _path(self, path: Any) -> str | None:
         if isinstance(path, int):
@@ -163,6 +166,8 @@ class ReadSet:
             self.probed.add(absolute)
             if event == "os.chmod":
                 self.chmodded.add(absolute)
+            elif event in ("os.remove", "os.rmdir"):
+                self.absent.add(absolute)
         else:
             self.wrote(event, (absolute,))
 
@@ -296,7 +301,11 @@ def _wrap(name: str) -> Any:
                 _ADD(path)
             elif type(path) is not int:
                 _APPEND(path)  # named once, in snapshot()
-        return real(path, *args, **kwargs)
+        try:
+            return real(path, *args, **kwargs)
+        except FileNotFoundError:
+            _note_absent(path)
+            raise
 
     _REAL[name] = real
     return wrapper
@@ -313,11 +322,21 @@ def _wrap_stat(name: str, real: Any) -> Any:
                 _ADD(path)
             elif type(path) is not int:
                 _APPEND(path)  # named once, in snapshot()
-        if name == "lstat":
-            return real(path, dir_fd=dir_fd)
-        return real(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+        try:
+            if name == "lstat":
+                return real(path, dir_fd=dir_fd)
+            return real(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+        except FileNotFoundError:
+            _note_absent(path)
+            raise
 
     return wrapper
+
+
+def _note_absent(path: Any) -> None:
+    """A probe found *path* absent (AUD W1); the exception path only, so free on a hit."""
+    if _ACTIVE and type(path) is not int:
+        _ACTIVE[-1].absent.add(_raw(path))
 
 
 def _rmtree(path: Any, *args: Any, **kwargs: Any) -> Any:
@@ -444,6 +463,7 @@ def snapshot(
     strict: tuple[str, ...] = (),
     listing_devices: frozenset[int] = frozenset(),
     started_ns: int | None = None,
+    fs_type: Any = None,
 ) -> dict:
     """The identity of every noted path; ValueError when one cannot be proven (C3).
 
@@ -474,6 +494,9 @@ def snapshot(
     for path in opened | probed | listed:
         if path == "/proc" or path.startswith("/proc/"):
             raise ValueError(f"read {path}")  # opaque per-process state (AUD E2)
+    if started_ns is not None:
+        _require_still_absent(reads)
+    network = _network_check(fs_type)
     code = _code_roots()
     paths: dict[str, Any] = {}
     code_paths: list[str] = []
@@ -482,6 +505,8 @@ def snapshot(
         is_code = path.startswith(code)
         if started_ns is not None and info is not None and not is_code:
             _require_settled(reads, path, info, started_ns, listing_devices, path in listed)
+            if path in opened or path in listed:
+                network(path, info)
         if is_code and (info is None or not stat.S_ISLNK(info.st_mode)):
             # Interpreter code (and the import system's listings of its directories)
             # is bound by the build identity: one lstat digest for all, never re-listed;
@@ -546,6 +571,8 @@ def _require_settled(
     lag = TICK_LAG_NS if info.st_dev in devices else RACY_GRAIN_NS
     if stat.S_ISDIR(info.st_mode):
         if path in reads.parents_written:
+            if listed:  # AUD W2: its entries may hold a concurrent add beside the scratch
+                raise ValueError(f"{path} changed during the run")
             return
         if not listed:
             born = getattr(info, "st_birthtime", None)
@@ -555,6 +582,45 @@ def _require_settled(
     moved = info.st_mtime_ns if path in reads.chmodded else max(info.st_mtime_ns, info.st_ctime_ns)
     if moved >= started_ns - lag:
         raise ValueError(f"{path} changed during the run")
+
+
+def _require_still_absent(reads: ReadSet) -> None:
+    """ValueError when a path a probe found absent exists now (AUD W1): created
+    during the run, possibly after the engine decided on its absence."""
+    for path in sorted(reads.resolved(reads.absent)):
+        if reads._is_transient(path) or path.startswith("/proc/"):
+            continue  # scratch the run itself writes through
+        if _lstat(path) is not None:
+            raise ValueError(f"{path} changed during the run")
+
+
+# AUD W3': the during-run rule trusts file times only on a local filesystem whose
+# times come from this machine's clock: a closed allowlist. Any other type (a
+# network, VM, container or FUSE share) or an unknown one makes no record.
+def _local_filesystems() -> frozenset[str]:
+    from apm_cli.install.listing_capability import LISTING_FILESYSTEMS
+
+    return LISTING_FILESYSTEMS | {"overlay", "ext2", "ext3", "f2fs", "hfsplus"}
+
+
+def _network_check(fs_type: Any) -> Any:
+    """A per-device check (one statfs per distinct device, cached) that refuses a
+    path on a filesystem outside the local allowlist (AUD W3')."""
+    if fs_type is None:
+        from apm_cli.install import listing_capability
+
+        fs_type = listing_capability.fs_type
+    local = _local_filesystems()
+    seen: dict[int, bool] = {}
+
+    def check(path: str, info: os.stat_result) -> None:
+        trusted = seen.get(info.st_dev)
+        if trusted is None:
+            trusted = seen[info.st_dev] = fs_type(path) in local
+        if not trusted:
+            raise ValueError(f"{path} is not on a local filesystem")
+
+    return check
 
 
 def _key_chain(path: str, paths: dict[str, Any], roots: tuple[str, ...]) -> None:
