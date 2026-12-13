@@ -157,6 +157,7 @@
         "src/apm_cli/install/fast_output.py",
         "src/apm_cli/install/noop_diff.py",
         "src/apm_cli/install/pipeline_entry.py",
+        "src/apm_cli/install/verdict_core.py",
         "src/apm_cli/install/verdict_git.py",
         "src/apm_cli/install/verdict_inputs.py",
         "src/apm_cli/install/verdict_key.py",
