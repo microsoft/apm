@@ -80,13 +80,26 @@ def test_another_users_file_is_named_not_changed(
     assert len(warnings) == 1 and "not your file" in warnings[0]
 
 
-def test_only_a_written_resolved_value_counts(tmp_path: Path) -> None:
+def test_only_a_noted_resolved_value_counts() -> None:
     class _Adapter:
         pass
 
     adapter = _Adapter()
     config_journal.note_resolved_value(adapter, "")
-    assert not config_journal.stores_resolved_value(adapter, 'env = "${MY_PAT}"')
+    assert not config_journal.stores_resolved_value(adapter)
     config_journal.note_resolved_value(adapter, "resolved-pat")
-    assert config_journal.stores_resolved_value(adapter, 'env = "resolved-pat"')
-    assert not config_journal.stores_resolved_value(adapter, 'env = "${MY_PAT}"')
+    assert config_journal.stores_resolved_value(adapter)
+
+
+def test_registry_declared_values_cover_value_and_default() -> None:
+    server_info = {
+        "packages": [
+            {
+                "runtime_arguments": [
+                    {"variables": {"A": {"value": "x"}, "B": {"default": "y"}, "C": {}}}
+                ],
+                "package_arguments": [{"variables": {"A": {"default": "z"}}}],
+            }
+        ]
+    }
+    assert config_journal.registry_declared_values(server_info) == {"A": {"x", "z"}, "B": {"y"}}

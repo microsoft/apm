@@ -51,14 +51,39 @@ def journal_config_written(config_path: Path) -> None:
 
 
 def note_resolved_value(adapter: Any, value: str) -> None:
-    """Record that *adapter* resolved *value* from the environment or a prompt (#5822)."""
+    """Record that *adapter* put a value from the environment or a prompt into its config.
+
+    The resolver that took the value from ``env_overrides``, ``os.environ`` or
+    a prompt calls this; a registry default or a ``${VAR}`` reference never
+    does, so the write path needs no text matching (#5822).
+    """
     if value:
-        adapter.__dict__.setdefault("_resolved_env_values", set()).add(value)
+        adapter.__dict__["_stores_resolved_value"] = True
 
 
-def stores_resolved_value(adapter: Any, text: str) -> bool:
-    """Whether config *text* holds a value *adapter* resolved, not only references."""
-    return any(value in text for value in adapter.__dict__.get("_resolved_env_values", ()))
+def stores_resolved_value(adapter: Any) -> bool:
+    """Whether *adapter*'s config now holds a value resolved from the environment or a prompt."""
+    return bool(adapter.__dict__.get("_stores_resolved_value"))
+
+
+def registry_declared_values(server_info: dict) -> dict[str, set[str]]:
+    """Each registry variable's declared ``value`` and ``default``, by name."""
+    declared: dict[str, set[str]] = {}
+    for package in server_info.get("packages") or ():
+        if not isinstance(package, dict):
+            continue
+        for field in ("runtime_arguments", "package_arguments"):
+            for argument in package.get(field) or ():
+                variables = argument.get("variables") if isinstance(argument, dict) else None
+                for name, info in (variables or {}).items():
+                    values = (
+                        {info.get(key) for key in ("value", "default")}
+                        if isinstance(info, dict)
+                        else set()
+                    )
+                    if values - {None, ""}:
+                        declared.setdefault(name, set()).update(values - {None, ""})
+    return declared
 
 
 def restrict_config_after_resolved_write(config_path: Path) -> None:

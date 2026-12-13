@@ -17,13 +17,8 @@ from ...utils.atomic_io import umask_file_mode
 from ...utils.diagnostics import printable_ascii_text
 from ...utils.json_config import json_config_text, write_json_config
 from ...utils.path_security import has_symlink_component, user_config_crosses_link
-from .config_journal import (
-    journal_config_write,
-    journal_config_written,
-    note_resolved_value,
-    restrict_config_after_resolved_write,
-    stores_resolved_value,
-)
+from . import config_journal
+from .config_journal import journal_config_write, journal_config_written
 from .fingerprint_final import FinalFingerprint
 
 _INPUT_VAR_RE = re.compile(r"\$\{input:([^}]+)\}")
@@ -734,8 +729,8 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             )
         if not project:
             os.chmod(config_path, 0o600)
-        elif stores_resolved_value(self, text):
-            restrict_config_after_resolved_write(config_path)
+        elif config_journal.stores_resolved_value(self):
+            config_journal.restrict_config_after_resolved_write(config_path)
         journal_config_written(config_path)
 
     @abstractmethod
@@ -1658,7 +1653,7 @@ class MCPClientAdapter(FinalFingerprint, ABC):
 
             if value and value.strip():
                 resolved[name] = value
-                note_resolved_value(self, value)
+                config_journal.note_resolved_value(self, value)
             elif name in self._DEFAULT_GITHUB_ENV and (
                 name in empty_value_vars or not required or skip_prompting
             ):
@@ -1703,7 +1698,7 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             env_value = env_overrides.get(env_name) or os.getenv(env_name)
             if not env_value and not skip_prompting:
                 env_value = Prompt.ask(f"Enter value for {env_name}", password=True)
-            note_resolved_value(self, env_value)
+            config_journal.note_resolved_value(self, env_value)
             return env_value if env_value else match.group(0)
 
         return _ENV_PLACEHOLDER_RE.sub(_replace, value)
@@ -1986,6 +1981,7 @@ class MCPClientAdapter(FinalFingerprint, ABC):
         env_vars: list,
         env_overrides: dict,
         default_github_env: dict,
+        sources: set | None = None,
     ) -> dict:
         """Resolve *env_vars* from overrides, environment, or interactive prompts.
 
@@ -2005,10 +2001,12 @@ class MCPClientAdapter(FinalFingerprint, ABC):
 
         Returns:
             ``resolved`` dict mapping each env-var name to its resolved value
-            (empty string when unresolvable).
+            (empty string when unresolvable). *sources*, when given, gets the
+            names whose value came from an override, the environment or a prompt.
         """
         env_overrides = env_overrides or {}
         resolved: dict = {}
+        mark = sources.add if sources is not None else (lambda _name: None)
 
         # If env_overrides is provided the CLI has already collected variables -- never prompt again.
         skip_prompting = MCPClientAdapter._should_skip_env_prompts(env_overrides)
@@ -2051,17 +2049,22 @@ class MCPClientAdapter(FinalFingerprint, ABC):
                         continue
                 else:
                     resolved[name] = override_value
+                    if override_value != env_var.get("value"):
+                        mark(name)  # not the registry default the installer passed on
                     continue
 
             # Priority 2: check GitHub-specific defaults (values are literal defaults, not env-var names)
             if name in default_github_env:
                 resolved[name] = os.getenv(name) or default_github_env[name]
+                if os.getenv(name):
+                    mark(name)
                 continue
 
             # Priority 3: environment variable with the same name
             env_val = os.getenv(name, "")
             if env_val:
                 resolved[name] = env_val
+                mark(name)
                 continue
 
             # Priority 4: interactive prompt
@@ -2081,6 +2084,8 @@ class MCPClientAdapter(FinalFingerprint, ABC):
                     prompt_text, default=default_value, password=is_secret or not default_value
                 )
                 resolved[name] = user_input
+                if user_input != default_value:
+                    mark(name)  # typed, not the registry default accepted
             elif default_value:
                 resolved[name] = default_value
             elif required:

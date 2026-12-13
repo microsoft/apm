@@ -859,6 +859,90 @@ class TestMcpEnvVarHeadersCursor:
             assert config_name in notices[0] and "644 -> 600" in notices[0], notices
         assert "secret-marker-5822" not in output
 
+    @pytest.mark.parametrize(
+        ("scenario", "end_mode", "warned"),
+        [
+            pytest.param("runtime-arg", 0o600, True, id="runtime-arg-secret"),
+            pytest.param("escaped", 0o600, True, id="escaped-value"),
+            pytest.param("registry-default", 0o644, False, id="registry-default-only"),
+            pytest.param("forwarded", 0o644, False, id="forwarded-reference"),
+        ],
+    )
+    def test_the_resolved_value_signal_comes_from_the_value_source(
+        self,
+        cursor_scenario: CursorScenario,
+        apm_binary_path: Path,
+        scenario: str,
+        end_mode: int,
+        warned: bool,
+    ) -> None:
+        """#5822: a value from the environment tightens; a default or a reference does not."""
+        project, env, isolated = cursor_scenario
+        runner = ApmLifecycleRunner((str(apm_binary_path),))
+        config = project / ".codex" / "config.toml"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text("", encoding="utf-8")
+        config.chmod(0o644)
+        document = _env_probe_document("source-probe", [])
+        package = document["packages"][0]
+        server: dict = {"name": document["name"]}
+        if scenario == "runtime-arg":
+            env["API_TOKEN"] = "runtime-secret-5822"
+            package["runtimeArguments"] = [
+                {
+                    "type": "named",
+                    "name": "--token",
+                    "value": "{API_TOKEN}",
+                    "variables": {"API_TOKEN": {"description": "token", "isSecret": True}},
+                }
+            ]
+        elif scenario == "escaped":
+            env["MY_SERVICE_PAT"] = 'esc"aped\\secret-5822'
+            package["environmentVariables"] = [
+                {"name": "MY_SERVICE_PAT", "required": True, "description": "pat"}
+            ]
+        elif scenario == "registry-default":
+            env.pop("LOG_LEVEL", None)
+            package["environmentVariables"] = [
+                {"name": "LOG_LEVEL", "required": False, "value": "info", "description": "level"}
+            ]
+        else:
+            env["TOKEN1"] = "1"
+            server = {
+                "name": "forwarded-probe",
+                "registry": False,
+                "transport": "stdio",
+                "command": "npx",
+                "args": ["-y", "@apm/forwarded-probe"],
+                "env": {"TOKEN1": "${TOKEN1}"},
+            }
+        factory = LocalMcpRegistryFactory(isolated.root / "registries")
+        with factory.start(document) as registry:
+            port = urlparse(registry.url).port
+            assert port is not None
+            env["APM_TEST_LOOPBACK_PORTS"] = str(port)
+            env["MCP_REGISTRY_ALLOW_HTTP"] = "1"
+            if scenario != "forwarded":
+                server["registry"] = registry.url
+            _write_apm_yml(project, [server])
+            result = runner.run(
+                ("install", "--target", "codex", "--no-policy"), cwd=project, env=env
+            )
+        output = result.stdout + result.stderr
+        text = config.read_text(encoding="utf-8")
+        assert result.returncode == 0, output
+        assert stat.S_IMODE(config.stat().st_mode) == end_mode, oct(config.stat().st_mode)
+        notices = [line for line in output.splitlines() if "removed group and other" in line]
+        assert len(notices) == (1 if warned else 0), output
+        if scenario == "runtime-arg":
+            assert "runtime-secret-5822" in text, text
+        elif scenario == "escaped":
+            assert 'esc"aped' not in text and "secret-5822" in text, text
+        elif scenario == "registry-default":
+            assert "info" in text, text
+        else:
+            assert "TOKEN1" in text and '"1"' not in text, text
+
     def test_a_value_authored_in_apm_yml_is_never_named_as_unset(
         self, cursor_scenario: CursorScenario, apm_binary_path: Path
     ) -> None:
