@@ -367,10 +367,7 @@ def display_ref(ref: str | None) -> str:
     Display-only: a branch, tag or commit prints as written, and the
     lockfile keeps the exact ref.
     """
-    shaped = _access_shaped_ref(ref)
-    if shaped is None:
-        return ref or ""
-    return f"{shaped[0]}={CREDENTIAL_MASK}"
+    return ref or ""
 
 
 def mask_declared_values(text: str) -> str:
