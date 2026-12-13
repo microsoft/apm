@@ -82,6 +82,7 @@ class ReadSet:
     def __init__(self, ignore: tuple[str, ...] = (), transient: tuple[str, ...] = ()) -> None:
         self.opened: set[str] = set()
         self.probed: set[str] = set()
+        self.probed_objects: list[Any] = []
         self.listed: set[str] = set()
         self.cwd = os.getcwd()
         self.started_ns = time.time_ns()
@@ -256,10 +257,12 @@ def _wrap(name: str) -> Any:
 
     def wrapper(path: Any, *args: Any, **kwargs: Any) -> Any:
         if _ACTIVE:
-            if kwargs.get("dir_fd") is not None:
+            if kwargs and kwargs.get("dir_fd") is not None:
                 _ACTIVE[-1].doubt(f"{name} relative to a directory fd")
-            else:
-                _ACTIVE[-1].probe(path)
+            elif type(path) is str:
+                _ACTIVE[-1].probed.add(path)
+            elif not isinstance(path, int):
+                _ACTIVE[-1].probed_objects.append(path)  # named once, in snapshot()
         return real(path, *args, **kwargs)
 
     _REAL[name] = real
@@ -322,6 +325,10 @@ def _tuple(info: os.stat_result) -> list[int]:
     ]
 
 
+def _racy(info: os.stat_result, issued_ns: int) -> bool:
+    return max(info.st_mtime_ns, info.st_ctime_ns) >= issued_ns - RACY_GRAIN_NS
+
+
 def _lstat(path: str) -> os.stat_result | None:
     try:
         return _REAL.get("lstat", os.lstat)(path)
@@ -363,13 +370,14 @@ def _entries(path: str) -> list[list[str]]:
     return sorted(rows)
 
 
-def snapshot(reads: ReadSet) -> dict:
+def snapshot(reads: ReadSet, issued_ns: int) -> dict:
     """The identity of every noted path; ValueError when one cannot be proven (C3)."""
     if reads.doubts:
         raise ValueError(" ; ".join(reads.doubts[:3]))
     for path in sorted(reads.journaled):
         if _lstat(path) is not None:
             raise ValueError(f"left {path}")  # a journal write that stayed is a change
+    reads.probed.update(_raw(path) for path in {id(o): o for o in reads.probed_objects}.values())
     opened, probed, listed = (
         reads.resolved(raw) for raw in (reads.opened, reads.probed, reads.listed)
     )
@@ -386,7 +394,10 @@ def snapshot(reads: ReadSet) -> dict:
             row["mode"] = stat.S_IMODE(info.st_mode)
         if kind == "file":
             row["stat"] = _tuple(info)
-            if path in opened and not is_code:
+            # The git-index rule: a file settled before the grain is keyed by its
+            # stat tuple alone; only a racy one (changed within the grain before
+            # issue) needs its bytes, which a hit re-hashes when its stat moves.
+            if path in opened and not is_code and _racy(info, issued_ns):
                 row["sha256"] = _digest(path, info)
         if kind == "dir" and path in listed:
             row["entries"] = _entries(path)
@@ -410,12 +421,11 @@ def unchanged(shot: dict, issued_ns: int) -> str:
             return path
         if kind == "file":
             same = _tuple(info) == row.get("stat")
-            racy = max(info.st_mtime_ns, info.st_ctime_ns) >= issued_ns - RACY_GRAIN_NS
             if "sha256" in row:
-                if (not same or racy) and _digest(path, info) != row["sha256"]:
+                if (not same or _racy(info, issued_ns)) and _digest(path, info) != row["sha256"]:
                     return path
             elif not same:
-                return path
+                return path  # settled at issue: any change moves its stat tuple
         if kind == "dir" and "entries" in row and _entries(path) != row["entries"]:
             return path
     return ""
