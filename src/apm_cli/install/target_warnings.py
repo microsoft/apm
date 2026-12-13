@@ -82,12 +82,16 @@ UNSUPPORTED_PRIMITIVES_WARNING = (
 )
 
 
-def _kind_finders() -> dict[str, Callable[[Path], list[Path]]]:
+def _kind_finders(
+    diagnostics: DiagnosticCollector, agent_package: str
+) -> dict[str, Callable[[Path], list[Path]]]:
     """Each package primitive kind and the integrator discovery install deploys it from.
 
     Discovery is not narrowed by the deployment source plan: that plan keeps only
     what the targets carry, which would hide the kinds this warning reports.
     Fresh integrators, so a caller's integrator doubles cannot answer for them.
+    Agent discovery reports a skipped agent source file here too, so a target that
+    deploys no agents still names it; a target that does names it once (I9).
     """
     from apm_cli.integration.agent_integrator import AgentIntegrator
     from apm_cli.integration.hook_integrator import HookIntegrator
@@ -95,7 +99,9 @@ def _kind_finders() -> dict[str, Callable[[Path], list[Path]]]:
     from apm_cli.integration.prompt_integrator import PromptIntegrator
 
     return {
-        "agents": AgentIntegrator().find_agent_files,
+        "agents": lambda path: AgentIntegrator().find_agent_files(
+            path, diagnostics=diagnostics, package_name=agent_package
+        ),
         "prompts": PromptIntegrator().find_prompt_files,
         "instructions": InstructionIntegrator().find_instruction_files,
         "hooks": HookIntegrator().find_hook_files,
@@ -132,7 +138,8 @@ def warn_unsupported_primitives(
     if not gaps:
         return
     package_path = Path(package_info.install_path)
-    finders = _kind_finders()
+    package = getattr(package_info, "package", None)
+    finders = _kind_finders(diagnostics, getattr(package, "name", None) or package_label)
     shipped: dict[str, bool] = {}
 
     def ships(kind: str) -> bool:

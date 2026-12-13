@@ -675,8 +675,14 @@ def refuse_home_manifest(refused: Path, command: str) -> NoReturn:
     from ..utils.console import _rich_error
     from ..utils.diagnostics import printable_ascii_text
 
-    # The directory that holds the entry, not a linked apm.yml's target (dotfiles).
-    directory = printable_ascii_text(str(refused.parent.resolve()))
+    # The directory that holds the entry, not a linked apm.yml's target (dotfiles);
+    # $HOME by name, so the remedy stays runnable when its path is not ASCII.
+    holder = refused.parent.resolve()
+    is_home = _home_matcher()
+    if is_home is not None and is_home(holder):
+        directory = "your home directory (~)"
+    else:
+        directory = printable_ascii_text(str(holder))
     remedies = (
         HOME_MANIFEST_NEW_PROJECT,
         HOME_MANIFEST_USER_SCOPE[command],

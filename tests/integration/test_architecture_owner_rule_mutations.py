@@ -3488,6 +3488,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The registry client loses the canonical MCP registry precedence resolver.",
     ),
     MutationCase(
+        guard_id="install-deployment-mcp-removal-ownership",
+        rule_id="install-deployment-mcp-removal-ownership",
+        path="src/apm_cli/integration/mcp_integrator.py",
+        old='                verify=owner("cursor", cursor_client),\n',
+        new="",
+        intent="A stale-removal cleaner deletes Cursor entries without the ownership proof.",
+    ),
+    MutationCase(
         guard_id="install-deployment-orphan-selection",
         rule_id="install-deployment-orphan-selection",
         path="src/apm_cli/commands/prune.py",
@@ -3701,6 +3709,17 @@ MUTATIONS: tuple[MutationCase, ...] = (
             "        policy_gate.run(gate)\n"
         ),
         intent="A second caller reuses a remote read outside the record's no-op render.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-replay-allowlists",
+        rule_id="install-deployment-replay-allowlists",
+        path="src/apm_cli/install/static_notices.py",
+        old='    "unsupported_user_scope": _unsupported_user_scope,\n',
+        new=(
+            '    "unsupported_user_scope": _unsupported_user_scope,\n'
+            '    "any_warning": _unsupported_user_scope,\n'
+        ),
+        intent="A second replayable notice joins the closed list without its guard and cells.",
     ),
     MutationCase(
         guard_id="install-deployment-request-defaults",
@@ -4042,6 +4061,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         ),
         intent="An MCP adapter parses a user config with json.loads, bypassing the BOM-aware "
         "refusal owner (#5664).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-verdict-core-owner",
+        rule_id="install-deployment-verdict-core-owner",
+        path="src/apm_cli/install/verdict_record.py",
+        old="_read_nofollow = _core.read_nofollow\n",
+        new="def _read_nofollow(path):\n    return open(path, 'rb').read()\n",
+        intent="The record re-implements the no-follow read instead of aliasing its owner.",
     ),
     MutationCase(
         guard_id="marketplace-catalog-origin-fetch-pin",
@@ -6806,8 +6833,8 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         ),
         (
             "src/apm_cli/integration/mcp_integrator.py",
-            "verified_keys = require_removable_mcp_connections(\n                codex_client,",
-            "verified_keys = bypass_removal_owner(\n                codex_client,",
+            "        return require_removable_mcp_connections(\n            client,",
+            "        return bypass_removal_owner(\n            client,",
         ),
         (
             "src/apm_cli/commands/uninstall/engine.py",
@@ -6846,8 +6873,9 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         ),
         (
             "src/apm_cli/integration/mcp_integrator.py",
-            "                codex_cfg,\n                verified_keys,",
-            "                codex_cfg,\n                expanded_stale,",
+            "                    require_removable_mcp_connections(\n"
+            "                        project_client,",
+            "                    bypass_removal_owner(\n                        project_client,",
         ),
         (
             "src/apm_cli/adapters/client/claude.py",
@@ -6888,8 +6916,8 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         ),
         (
             "src/apm_cli/install/mcp/integration.py",
-            "            record_refused_retirement(\n",
-            "            skipped_refusal_record(\n",
+            "            dropped = record_refused_retirement(\n",
+            "            dropped = skipped_refusal_record(\n",
         ),
         (
             "src/apm_cli/install/mcp/retirement.py",
@@ -7496,7 +7524,7 @@ def test_version_rendering_guard_rejects_dropped_lazy_delegation() -> None:
     path = "src/apm_cli/entrypoint.py"
     source = _source(path)
     old = (
-        "with verdict_record.recording(argv):\n"
+        "with verdict_record.recording(argv), local_repass_record.recording(argv):\n"
         "        # Imported inside the record: TLS startup reads its settings at import, so\n"
         "        # the entry state precedes it and the reads are logged.\n"
         "        from apm_cli.cli import main as cli_main\n\n"
