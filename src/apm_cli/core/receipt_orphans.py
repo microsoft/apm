@@ -174,13 +174,20 @@ def _select(
     targets: Iterable[TargetProfile],
     *,
     held_only: bool = False,
+    missing: list[Path] | None = None,
 ) -> tuple[ReceiptOrphan, ...]:
+    """Unclaimed receipted candidates; *missing* collects unclaimed ones already gone."""
     receipts = session.receipt_hashes()
     if not receipts:
         return ()
     root = session.root
     lockfiles = [lockfile for lockfile in lockfiles if lockfile is not None]
-    locked = frozenset(key for lockfile in lockfiles for key in lockfile.dependencies)
+    from apm_cli.deps.lockfile import _SELF_KEY
+
+    # The lock's self entry is the project, never a locked package.
+    locked = frozenset(
+        key for lockfile in lockfiles for key in lockfile.dependencies if key != _SELF_KEY
+    )
     # The project's own and local-bundle files follow their own lifecycle.
     project_owned = frozenset().union(*map(DeploymentLedgerCodec.valid_owner_keys, lockfiles))
     project_owned -= locked
@@ -208,6 +215,8 @@ def _select(
         if not locked.isdisjoint(named) and _is_native_input(path, executables, shared):
             continue  # a locked package's hook or extension: the executables gate decides it
         if path.is_symlink() or not path.is_file():
+            if missing is not None and not path.exists() and not path.is_symlink():
+                missing.append(path)
             continue
         held = session.receipt_held(path)
         if held or not held_only:
@@ -344,7 +353,12 @@ def remove_receipt_orphans(
     session = _bound_session(deploy_root, scope) if lockfile is not None else None
     if session is None:
         return CleanupResult(user_scope=user_scope)
-    orphans = _select(session, (lockfile, prior), deployed, targets)
+    missing: list[Path] = []
+    orphans = _select(session, (lockfile, prior), deployed, targets, missing=missing)
+    if missing:
+        # A receipt for a file the user moved aside is stale: identical bytes the
+        # user writes there later are theirs, never APM's to delete (I1).
+        session.retire(missing)
     if not orphans:
         return CleanupResult(user_scope=user_scope)
     root = session.root

@@ -206,6 +206,56 @@ def test_edited_unclaimed_file_is_kept_and_named_once(
     assert len(named) == 1, _evidence(result)
     assert "Move it aside or restore it" in output, _evidence(result)
 
+    # The next install changes nothing and names only the one kept file again.
+    tree = world.tree()
+    again = world.run("install")
+    assert world.tree() == tree
+    again_output = again.stdout + again.stderr
+    assert [line for line in again_output.splitlines() if _BETA in line] == named
+    assert "Cleaned" not in again_output, _evidence(again)
+
+
+def test_a_file_moved_aside_then_restored_by_the_user_is_kept(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """I1: once the user moves an edited leftover aside, its receipt goes stale and is retired."""
+    world = _installed(tmp_path, apm_binary_path)
+    original = (world.root / _BETA).read_bytes()
+    world.pull()
+    _write(world.root / _BETA, "My edit.\n")
+    world.run("install")
+    (world.root / _BETA).unlink()  # the printed remedy: move it aside
+
+    world.run("install")
+    assert _BETA not in world.destinations()
+    (world.root / _BETA).write_bytes(original)  # the user's own copy, same bytes
+    result = world.run("install")
+
+    assert (world.root / _BETA).read_bytes() == original, _evidence(result)
+
+
+def test_frozen_and_audit_agree_on_a_receipted_leftover(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """I3: --frozen deletes nothing but fails like audit --ci, with the same path and remedy."""
+    world = _installed(tmp_path, apm_binary_path)
+    world.pull()
+    tree = world.tree()
+
+    frozen = world.run("install", "--frozen", ok=False)
+    audit = world.run("audit", "--ci", ok=False)
+
+    assert frozen.returncode == audit.returncode == 1, (_evidence(frozen), _evidence(audit))
+    assert world.tree() == tree
+    remedy = "Run 'apm install' to re-sync deployed files with the lockfile."
+    for result in (frozen, audit):
+        text = " ".join((result.stdout + result.stderr).split())
+        assert f"orphaned: {_BETA}" in text, _evidence(result)
+        assert remedy in text, _evidence(result)
+    world.run("install")
+    assert world.run("install", "--frozen").returncode == 0
+    assert world.run("audit", "--ci").returncode == 0
+
 
 def test_unreceipted_identical_skill_is_kept(tmp_path: Path, apm_binary_path: Path) -> None:
     world = _installed(tmp_path, apm_binary_path)
@@ -299,7 +349,8 @@ def test_failed_or_narrowed_install_keeps_files_and_receipts(
     elif operation == "dry-run":
         world.run("install", "--dry-run")
     elif operation == "frozen":
-        world.run("install", "--frozen")
+        # Deletes nothing; fails like audit --ci (see the frozen-and-audit cell).
+        assert world.run("install", "--frozen", ok=False).returncode == 1
     elif operation == "lost-lock":
         # No baseline: the install adopts what is deployed and deletes nothing.
         (world.root / "apm.lock.yaml").unlink()
@@ -378,6 +429,28 @@ def test_removing_the_last_dependency_still_cleans_up(
     assert world.tree() == tree
     assert "Cleaned" not in again.stdout, _evidence(again)
     assert world.run("audit", "--ci").returncode == 0
+
+
+def test_an_edited_leftover_after_the_last_dependency_leaves_a_fast_no_op(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Once its edited leftover is kept, the next install is the no-op and names nothing."""
+    world = _installed(tmp_path, apm_binary_path)
+    _write(world.root / "apm.yml", _manifest_for("claude"))
+    lock = yaml.safe_load((world.root / "apm.lock.yaml").read_text(encoding="utf-8"))
+    lock["dependencies"] = []
+    lock["deployments"] = []
+    _write(world.root / "apm.lock.yaml", yaml.safe_dump(lock, sort_keys=False))
+    _write(world.root / _BETA, "My edit.\n")
+    first = world.run("install")
+    assert f"Kept {_BETA}" in first.stdout + first.stderr, _evidence(first)
+    tree = world.tree()
+
+    again = world.run("install")
+
+    assert world.tree() == tree
+    output = again.stdout + again.stderr
+    assert "No changes" in output and _BETA not in output, _evidence(again)
 
 
 def test_a_skipped_update_of_the_survivor_still_cleans_up(

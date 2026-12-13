@@ -289,6 +289,42 @@ def unedited_apm_output(
     )
 
 
+def first_refusal(deploy_root: Path, targets, user_scope: bool, committed):
+    """The first refusal a frozen install raises before any change, or ``None``.
+
+    An edited APM-managed hook entry (#5688), then a receipted leftover no
+    lock entry claims (#3188): ``apm audit --ci`` reports both with the same
+    remediation (I3).
+    """
+    return edited_hook_refusal(deploy_root, targets, user_scope) or receipt_leftover_refusal(
+        deploy_root, targets, user_scope, committed
+    )
+
+
+def receipt_leftover_refusal(deploy_root: Path, targets, user_scope: bool, committed):
+    """Name, never delete, unedited receipted files no lock entry claims (#3188)."""
+    from apm_cli.core import remediation
+    from apm_cli.core.receipt_orphans import receipt_orphans
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.install.errors import FrozenInstallError
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    scope = InstallScope.USER if user_scope else InstallScope.PROJECT
+    project = [target for target in targets if target.managed_deploy_root is None]
+    leftovers = [
+        orphan.path
+        for orphan in receipt_orphans(deploy_root, scope, committed, targets=project)
+        if orphan.held
+    ]
+    if not leftovers:
+        return None
+    return FrozenInstallError(
+        "--frozen: deployed files no package in apm.lock.yaml claims; nothing was removed.",
+        reasons=[f"  - orphaned: {printable_ascii_text(path)}" for path in leftovers],
+        tip=f"Tip: nothing was deployed. {remediation.RESYNC_DEPLOYED.sentence()}",
+    )
+
+
 def edited_hook_refusal(deploy_root: Path, targets, user_scope: bool):
     """The frozen refusal for an edited APM-managed hook entry, or ``None`` (#5688).
 
