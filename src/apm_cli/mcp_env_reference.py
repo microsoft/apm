@@ -255,7 +255,9 @@ def resolve_launcher_argument(
     legacy ``<VAR>`` form from the server's resolved env, then the templates, and
     keeps newer syntaxes verbatim, as before.
     """
-    if adapter_env_reference(adapter).resolves_argument_references:
+    if adapter_env_reference(adapter).resolves_argument_references and not (
+        _mutant("M_CODEX_USER") and getattr(adapter, "target_name", "") == "codex"
+    ):
         return resolve_argument_references(
             _fill_templates(value, runtime_vars),
             resolved_env,
@@ -620,7 +622,7 @@ def _argument_and_env_values(server_info: Mapping[str, Any]) -> Iterator[tuple[s
 def _input_refusal(adapter: Any, server_info: Mapping[str, Any]) -> str | None:
     """No install target prompts for ``${input:...}`` in args or env: such a server is
     skipped (#5881). A header keeps its existing warning."""
-    if adapter_env_reference(adapter).prompts_for_inputs:
+    if adapter_env_reference(adapter).prompts_for_inputs or _mutant("M_INPUT"):
         return None
     for field, value in _argument_and_env_values(server_info):
         if field not in ("args", "env"):
@@ -643,7 +645,7 @@ def _refusal(adapter: Any, server_info: Any) -> tuple[str, bool] | None:
     input_refusal = _input_refusal(adapter, server_info)
     if input_refusal is not None:
         return input_refusal, False
-    if row.skips_argument_references and any(
+    if (row.skips_argument_references and not _mutant("M_CODEX_PROJECT")) and any(
         key.startswith("args[") and _environment_references(value)
         for key, value in _declared_values(server_info)
     ):
@@ -707,6 +709,10 @@ _ARGUMENT_REFERENCE_RE = re.compile(
 _REFERENCE_SPELLING = re.compile(r"^\$?\{(?:env:)?|\}$|^<|>$")
 
 
+def _mutant(name: str) -> bool:
+    return __import__("os").environ.get("APM_V4_MUTANT") == name  # mutant draft only
+
+
 def render_guarded(adapter: Any, formatter: Callable[..., Any], args: tuple, kwargs: dict) -> Any:
     """Render one server for *adapter* through the env-reference owner (#5881).
 
@@ -730,6 +736,7 @@ def render_guarded(adapter: Any, formatter: Callable[..., Any], args: tuple, kwa
         not comparing
         and isinstance(entry, Mapping)
         and adapter_env_reference(adapter).warns_unexpanded_arguments
+        and not _mutant("M_WARN")
     ):
         found = []
         for argument in entry.get("args") or ():
@@ -766,6 +773,8 @@ def _report_unresolved(name: str, target: str, error: UnresolvedArgumentReferenc
             "variable into the args of a harness that expands no references."
         )
     message = f"Cannot write MCP server '{name}' for {target}: its args reference {names}, {reason}"
+    if _mutant("M_REPORT"):
+        return
     if message not in _WARNED:
         _WARNED.add(message)
         library_logger().error(message, symbol="error")
