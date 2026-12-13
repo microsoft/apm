@@ -292,10 +292,12 @@ def recording(argv: list[str]) -> Iterator[None]:
 
 def _output_refusal(stdout_text: str, stderr_text: str) -> str:
     from apm_cli.install import static_notices
+    from apm_cli.install.verdict_write import unsettled_line
 
-    for line in (stdout_text + stderr_text).splitlines():
-        if vr._WARNING_LINE.match(line) and not static_notices.allowed_line(line):
-            return f"a warning or error line: {line.strip()[:80]}"
+    # The one owner of the warning-line check: styling stripped, other escapes refused.
+    unsettled = unsettled_line(stdout_text + stderr_text, allowed=static_notices.allowed_line)
+    if unsettled is not None:
+        return f"a warning or error line: {unsettled[:80]}"
     if _NOOP_SUMMARY not in stdout_text:
         return "the engine did not report a no-op"
     if vr._CLOCK_RE.search(stdout_text) or vr._CLOCK_RE.search(stderr_text):
@@ -332,7 +334,9 @@ def _settle(
 
         device = listing_capability.probe_device(_records() / ".listing-probe")
         devices = frozenset() if device is None else frozenset({device})
-        shot = read_set.snapshot(reads, issued, (*sources, str(vr._apm_home())), devices)
+        shot = read_set.snapshot(
+            reads, issued, (*sources, str(vr._apm_home())), devices, reads.started_ns
+        )
         _require_declared_inputs(shot, sources)
         key = _key(create=True)
         if key is None:

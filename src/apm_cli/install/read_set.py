@@ -32,6 +32,9 @@ from apm_cli.install.static_notices import socket_probe
 
 # File times can trail the clock (coarse kernel clocks; 2 s on FAT).
 RACY_GRAIN_NS = 2_000_000_000
+# How far a file time can trail the clock on a device that proved fine-grained
+# times (listing_capability: a few coarse kernel ticks).
+TICK_LAG_NS = 30_000_000
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 _WRITE_EVENTS = frozenset(
     {
@@ -54,6 +57,10 @@ _WRITE_EVENTS = frozenset(
         "shutil.rmtree",
         "shutil.unpack_archive",
     }
+)
+# shutil audit events whose arguments are (src, dst): only dst is written.
+_COPY_EVENTS = frozenset(
+    {"shutil.copyfile", "shutil.copymode", "shutil.copystat", "shutil.copytree"}
 )
 _OPAQUE_EVENTS = frozenset(
     {
@@ -96,6 +103,9 @@ class ReadSet:
         # Journal directories a no-op may write through, if it leaves nothing there.
         self._transient = tuple(os.path.join(os.path.abspath(p), "") for p in transient)
         self.journaled: set[str] = set()
+        # Paths a no-op chmod touched (their ctime moves with no change).
+        self.chmodded: set[str] = set()
+        self.parents_written: set[str] = set()
 
     def _path(self, path: Any) -> str | None:
         if isinstance(path, int):
@@ -151,6 +161,8 @@ class ReadSet:
             noop = info is None
         if noop:
             self.probed.add(absolute)
+            if event == "os.chmod":
+                self.chmodded.add(absolute)
         else:
             self.wrote(event, (absolute,))
 
@@ -253,6 +265,12 @@ def _hook(event: str, args: tuple) -> None:
             reads.probe_binds += 1
         else:
             reads.doubt(f"socket.bind {args[1:2]!r}"[:160])
+    elif event in _COPY_EVENTS:
+        # (src, dst): the copy reads src (its bytes and listings are noted by their own
+        # open and scandir events) and writes only dst (#6053).
+        if args:
+            reads.probe(args[0])
+        reads.wrote(event, args[1:2])
     elif event in _WRITE_EVENTS:
         paths = args[:2] if event in ("os.rename", "os.link", "os.symlink") else args[:1]
         reads.wrote(event, paths)
@@ -425,6 +443,7 @@ def snapshot(
     issued_ns: int,
     strict: tuple[str, ...] = (),
     listing_devices: frozenset[int] = frozenset(),
+    started_ns: int | None = None,
 ) -> dict:
     """The identity of every noted path; ValueError when one cannot be proven (C3).
 
@@ -432,6 +451,11 @@ def snapshot(
     makes no snapshot. Elsewhere a path the run only probed may be a link (macOS
     ``/var``, a symlinked dotfile): it is keyed by its lstat type and target,
     never followed.
+
+    With *started_ns* (when the read set started, before any read), a path whose
+    mtime or ctime is not older than that, less the device's clock lag, changed
+    during the run, possibly after the engine read it: no snapshot (#6053). A
+    change after a read always moves ctime past the start.
     """
     roots = tuple(os.path.join(os.path.abspath(root), "") for root in strict)
     if reads.doubts:
@@ -443,6 +467,7 @@ def snapshot(
         if _lstat(path) is not None:
             raise ValueError(f"left {path}")  # a journal write that stayed is a change
     reads.probed.update(_raw(path) for path in {id(o): o for o in reads.probed_objects}.values())
+    reads.parents_written = {os.path.dirname(path) for path in reads.journaled}
     opened, probed, listed = (
         reads.resolved(raw) for raw in (reads.opened, reads.probed, reads.listed)
     )
@@ -455,6 +480,8 @@ def snapshot(
     for path in sorted(opened | probed | listed):
         info = _lstat(path)
         is_code = path.startswith(code)
+        if started_ns is not None and info is not None and not is_code:
+            _require_settled(reads, path, info, started_ns, listing_devices, path in listed)
         if is_code and (info is None or not stat.S_ISLNK(info.st_mode)):
             # Interpreter code (and the import system's listings of its directories)
             # is bound by the build identity: one lstat digest for all, never re-listed;
@@ -496,6 +523,38 @@ def snapshot(
         "code": code_paths,
         "code_stat": _code_stat(code_paths),
     }
+
+
+def _require_settled(
+    reads: ReadSet,
+    path: str,
+    info: os.stat_result,
+    started_ns: int,
+    devices: frozenset[int],
+    listed: bool,
+) -> None:
+    """ValueError when *path* changed during the run, possibly after the engine read it.
+
+    A file or a listed directory is judged by its mtime and ctime (ctime alone moves
+    on a no-op chmod the run itself made, so only mtime then). A directory the run
+    itself wrote scratch into is judged by the journal instead. A directory that was
+    only probed is keyed by kind and mode, so unrelated entries never matter: it is
+    judged by its birth time where the platform reports one (created during the run).
+    """
+    if reads._is_transient(path) or os.path.basename(path) == "__pycache__":
+        return  # scratch the run itself writes through, and interpreter bytecode caches
+    lag = TICK_LAG_NS if info.st_dev in devices else RACY_GRAIN_NS
+    if stat.S_ISDIR(info.st_mode):
+        if path in reads.parents_written:
+            return
+        if not listed:
+            born = getattr(info, "st_birthtime", None)
+            if born is None or int(born * 1e9) < started_ns - lag:
+                return
+            raise ValueError(f"{path} changed during the run")
+    moved = info.st_mtime_ns if path in reads.chmodded else max(info.st_mtime_ns, info.st_ctime_ns)
+    if moved >= started_ns - lag:
+        raise ValueError(f"{path} changed during the run")
 
 
 def _key_chain(path: str, paths: dict[str, Any], roots: tuple[str, ...]) -> None:

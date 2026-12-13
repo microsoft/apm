@@ -141,7 +141,8 @@ def test_a_retargeted_alias_misses(tmp_path) -> None:
     alias.symlink_to("real2")
 
     assert os.readlink(alias) == "real2"
-    assert shot["paths"][str(alias)] == {"kind": "link", "link_to": "real1"}
+    row = shot["paths"][str(alias)]
+    assert (row["kind"], row["link_to"]) == ("link", "real1")
     assert read_set.unchanged(shot, later) == str(alias)
 
 
@@ -158,8 +159,10 @@ def test_a_two_hop_chain_with_its_inner_hop_retargeted_misses(tmp_path) -> None:
     (tmp_path / "inner").symlink_to("real2")
 
     assert (tmp_path / "outer").is_symlink()
-    assert shot["paths"][str(tmp_path / "inner")]["link_to"] == "real1"
-    assert read_set.unchanged(shot, later) == str(tmp_path / "inner")
+    inner = shot["paths"][str(tmp_path / "inner")]
+    assert inner["link_to"] == "real1"
+    assert read_set._differs(str(tmp_path / "inner"), inner, later)
+    assert read_set.unchanged(shot, later) in {str(tmp_path / "outer"), str(tmp_path / "inner")}
 
 
 def test_an_empty_read_set_never_records(tmp_path, monkeypatch) -> None:
@@ -254,3 +257,132 @@ def test_the_capability_probe_fails_closed(tmp_path, monkeypatch) -> None:
     assert proven == os.lstat(tmp_path / "ok").st_dev
     assert foreign is None
     assert broken is None
+
+
+# -- #6053 review folds: TOCTOU, followed links, copy events
+
+
+def _settled(*paths) -> None:
+    """Let *paths* settle past the clock lag the during-run rule allows (one tick)."""
+    time.sleep(2 * read_set.TICK_LAG_NS / 1e9)
+
+
+def test_a_file_changed_after_its_read_but_before_the_snapshot_makes_no_snapshot(
+    tmp_path,
+) -> None:
+    """#6053 (a): an edit between the engine's read and the settle is never recorded
+    with the no-op result the run proved for the old bytes."""
+    source = tmp_path / "SKILL.md"
+    source.write_text("old", encoding="utf-8")
+    _settled(source)
+    reads = _captured(source.read_text)
+    source.write_text("new", encoding="utf-8")  # after the read, before _settle
+
+    with pytest.raises(ValueError, match=r"changed during the run"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+
+
+def test_a_path_created_after_an_absent_probe_makes_no_snapshot(tmp_path) -> None:
+    """#6053 (a): an absent probe that a concurrent writer fills before the settle."""
+    _settled()
+    reads = _captured(lambda: os.path.exists(tmp_path / "later"))
+    (tmp_path / "later").write_text("now here", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"changed during the run"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+
+
+def test_a_file_settled_before_the_run_still_records(tmp_path) -> None:
+    source = tmp_path / "SKILL.md"
+    source.write_text("old", encoding="utf-8")
+    _settled(source)
+    reads = _captured(source.read_text)
+
+    shot = read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+    assert shot["paths"][str(source)]["kind"] == "file"
+
+
+def _fine_device(path) -> frozenset[int]:
+    return frozenset({os.lstat(path).st_dev})
+
+
+def test_a_dangling_link_that_becomes_valid_misses(tmp_path) -> None:
+    """#6053 (b) regression trap: os.stat follows; a target root linked to a missing
+    directory that later exists changes target selection. The chain's last hop is
+    keyed (absent), so the record no longer holds."""
+    root = tmp_path / "target-root"
+    root.symlink_to(tmp_path / "later" / "config")
+    _settled()
+    reads = _captured(lambda: os.path.isdir(root))
+    later = time.time_ns() + 10 * read_set.RACY_GRAIN_NS
+    shot = read_set.snapshot(reads, later)
+    assert read_set.unchanged(shot, later) == ""
+
+    (tmp_path / "later" / "config").mkdir(parents=True)
+
+    assert root.is_dir()
+    assert read_set.unchanged(shot, later) != ""
+
+
+def test_a_copy_reads_its_source_and_writes_only_its_destination(tmp_path) -> None:
+    """#6053 (d): shutil.copyfile from outside the scratch into it, then cleaned up,
+    is a read of the source, not a write."""
+    import shutil
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    source = tmp_path / "plugin.json"
+    source.write_text("{}", encoding="utf-8")
+    _settled()
+
+    def copy_and_clean() -> None:
+        shutil.copyfile(source, scratch / "plugin.json")
+        (scratch / "plugin.json").unlink()
+
+    reads = read_set.start((), (str(scratch),))
+    try:
+        copy_and_clean()
+    finally:
+        read_set.stop(reads)
+    shot = read_set.snapshot(reads, time.time_ns() + 10 * read_set.RACY_GRAIN_NS)
+
+    assert shot["paths"][str(source)]["kind"] == "file"
+    assert not (scratch / "plugin.json").exists()
+
+
+# How a non-allowlisted warning reaches the recorder: plain (NO_COLOR or a pipe),
+# SGR-styled (FORCE_COLOR) and, on a terminal, styled with an OSC 8 hyperlink.
+_NOOP = "[i] No changes -- install state already up to date in 0.4s.\n"
+
+
+@pytest.mark.parametrize(
+    "printed",
+    [
+        "[!] Something went wrong\n",
+        "\x1b[33m[!] Something went wrong\x1b[0m\n",
+        "\x1b[1;33m  [!] \x1b]8;;https://example.invalid\x07Something\x1b]8;;\x07 went wrong\x1b[0m\n",
+    ],
+    ids=["no-color", "force-color", "pty-hyperlink"],
+)
+def test_a_warning_however_it_is_styled_is_never_recorded(printed) -> None:
+    """#6053 (c): the local record judges warnings through the one owner
+    (verdict_write.unsettled_line): styling stripped, any other escape refused."""
+    refusal = local_repass_record._output_refusal(_NOOP + printed, "")
+
+    assert refusal.startswith("a warning or error line"), refusal
+    assert local_repass_record._output_refusal(_NOOP, "") == ""
+
+
+def test_a_styled_allowlisted_notice_still_records() -> None:
+    """#6053 (c): styling is stripped, not refused: a coloured allowlisted static
+    notice is judged as its text, so the run still records."""
+    from apm_cli.install import static_notices
+
+    static_notices.reset()
+    try:
+        text = static_notices.note("unsupported_user_scope", ("opencode",))
+        styled = f"\x1b[33m[!] {text}\x1b[0m\n"
+
+        assert local_repass_record._output_refusal(_NOOP + styled, "") == ""
+    finally:
+        static_notices.reset()

@@ -12,6 +12,7 @@ import json
 import os
 import re
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -101,13 +102,22 @@ def _record_after(
 _SGR = re.compile(r"\x1b\[[0-9;]*m")
 
 
-def _unsettled_line(text: str) -> str | None:
-    """The first warning or error line that is not a live-rejudged notice (A2)."""
+def live_notice(line: str) -> bool:
+    """Whether *line* is a notice the project record re-judges live on a hit."""
+    return any(p.match(line) for p in vr._LIVE_NOTICES)
+
+
+def unsettled_line(text: str, allowed: Callable[[str], bool] = live_notice) -> str | None:
+    """The first warning or error line *allowed* rejects (A2); the one owner of that check.
+
+    Terminal styling (SGR) is stripped before a line is judged; a line still holding
+    any other escape is not understood, so it is returned (fail closed).
+    """
     for raw in text.splitlines():
         line = _SGR.sub("", raw)
         if "\x1b" in line:
             return repr(raw)
-        if vr._WARNING_LINE.match(line) and not any(p.match(line) for p in vr._LIVE_NOTICES):
+        if vr._WARNING_LINE.match(line) and not allowed(line):
             return line.strip()
     return None
 
