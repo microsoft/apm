@@ -393,10 +393,22 @@ def test_a_listed_directory_holding_the_runs_scratch_never_hides_a_concurrent_ad
         read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
 
 
-@pytest.mark.parametrize(("fs", "records"), [("nfs", False), ("cifs", False), ("ext4", True)])
-def test_a_read_on_a_network_filesystem_is_never_recorded(tmp_path, fs, records) -> None:
-    """AUD W3: file times on a network filesystem come from the server's clock, so
-    the during-run rule cannot vouch for them: a run that read there never records."""
+@pytest.mark.parametrize(
+    ("fs", "records"),
+    [
+        ("nfs", False),
+        ("cifs", False),
+        ("virtiofs", False),
+        (None, False),
+        ("ext4", True),
+        ("apfs", True),
+    ],
+    ids=["nfs", "cifs", "virtiofs", "unknown-None", "ext4", "apfs"],
+)
+def test_a_read_on_a_non_local_filesystem_is_never_recorded(tmp_path, fs, records) -> None:
+    """AUD W3/W3': file times are trusted only on a local filesystem of a closed
+    allowlist; a run that read on a network, VM or FUSE share, or on a filesystem of
+    unknown type, never records."""
     source = tmp_path / "SKILL.md"
     source.write_text("x", encoding="utf-8")
     _settled()
@@ -412,7 +424,7 @@ def test_a_read_on_a_network_filesystem_is_never_recorded(tmp_path, fs, records)
             fs_type=lambda path: fs,
         )
     except ValueError as exc:
-        assert "network filesystem" in str(exc)
+        assert "not on a local filesystem" in str(exc)
 
     assert source.read_text(encoding="utf-8") == "x"
     assert (shot is not None) is records

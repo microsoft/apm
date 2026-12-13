@@ -594,28 +594,31 @@ def _require_still_absent(reads: ReadSet) -> None:
             raise ValueError(f"{path} changed during the run")
 
 
-# AUD W3: file times on these come from another clock; the during-run rule cannot
-# trust them, so a run that read there is never recorded.
-NETWORK_FILESYSTEMS = frozenset(
-    {"nfs", "nfs4", "smbfs", "cifs", "smb3", "afpfs", "webdav", "fuse.sshfs", "9p"}
-)
+# AUD W3': the during-run rule trusts file times only on a local filesystem whose
+# times come from this machine's clock: a closed allowlist. Any other type (a
+# network, VM, container or FUSE share) or an unknown one makes no record.
+def _local_filesystems() -> frozenset[str]:
+    from apm_cli.install.listing_capability import LISTING_FILESYSTEMS
+
+    return LISTING_FILESYSTEMS | {"overlay", "ext2", "ext3", "f2fs", "hfsplus"}
 
 
 def _network_check(fs_type: Any) -> Any:
     """A per-device check (one statfs per distinct device, cached) that refuses a
-    path on a network filesystem (AUD W3)."""
+    path on a filesystem outside the local allowlist (AUD W3')."""
     if fs_type is None:
         from apm_cli.install import listing_capability
 
         fs_type = listing_capability.fs_type
+    local = _local_filesystems()
     seen: dict[int, bool] = {}
 
     def check(path: str, info: os.stat_result) -> None:
-        remote = seen.get(info.st_dev)
-        if remote is None:
-            remote = seen[info.st_dev] = fs_type(path) in NETWORK_FILESYSTEMS
-        if remote:
-            raise ValueError(f"{path} is on a network filesystem")
+        trusted = seen.get(info.st_dev)
+        if trusted is None:
+            trusted = seen[info.st_dev] = fs_type(path) in local
+        if not trusted:
+            raise ValueError(f"{path} is not on a local filesystem")
 
     return check
 
