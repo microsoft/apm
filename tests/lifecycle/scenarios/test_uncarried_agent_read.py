@@ -65,3 +65,78 @@ def test_a_non_utf8_agent_file_is_skipped_and_the_skill_still_deploys(
     again = driver.run(lifecycle_world, argv)
     assert again.returncode == 0, again.stdout + again.stderr
     assert _project_files(project) == before, again.stdout
+
+
+@pytest.mark.parametrize("target", ["copilot", "copilot,claude", "agent-skills"])
+def test_a_non_utf8_agent_file_is_named_once_and_its_printed_remedy_deploys_it(
+    lifecycle_world: World, target: str
+) -> None:
+    """One warning line names the decode failure, however many targets rediscover the
+    file, and its remedy converges: re-saving the file as UTF-8 and running the printed
+    command clears the warning and deploys the agent with the project's targets (I9)."""
+    import re
+
+    factory = LocalPackageFactory(lifecycle_world.root / "utf8-remedy")
+    package = factory.create("t-utf8", version="1.0.0")
+    factory.add_skill(package, "t-utf8", "---\nname: t-utf8\ndescription: hc\n---\n\nUse.\n")
+    agents = package.root / ".apm" / "agents"
+    agents.mkdir(parents=True, exist_ok=True)
+    agent = agents / "reviewer.agent.md"
+    agent.write_bytes(b"---\nname: reviewer\ndescription: r\xe9sum\xe9\n---\n\nReview.\n")
+
+    result = driver.run(lifecycle_world, ["install", str(package.root), "--target", target])
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    named = [line for line in output.splitlines() if "reviewer.agent.md" in line]
+    assert len(named) == 1, output
+    assert "is not valid UTF-8" in named[0], named
+    assert "permissions" not in named[0], named
+    (command,) = re.findall(r"run '(apm install[^']*)'", named[0])
+
+    agent.write_text(agent.read_bytes().decode("latin-1"), encoding="utf-8")
+    fixed = driver.run(lifecycle_world, command)
+    fixed_output = fixed.stdout + fixed.stderr
+    assert fixed.returncode == 0, fixed_output
+    assert "reviewer.agent.md" not in fixed_output, fixed_output
+    # The printed command runs with the project's own targets (copilot in this world).
+    deployed = lifecycle_world.project / ".github" / "agents" / "reviewer.agent.md"
+    assert "r\u00e9sum\u00e9" in deployed.read_text(encoding="utf-8")
+
+
+def test_two_non_utf8_agent_files_with_one_name_are_each_named(lifecycle_world: World) -> None:
+    """A root reviewer.agent.md and .apm/agents/reviewer.agent.md are distinct files:
+    each gets its own line, with a path that tells them apart (I9 per file, I7)."""
+    factory = LocalPackageFactory(lifecycle_world.root / "utf8-twins")
+    package = factory.create("t-twins", version="1.0.0")
+    factory.add_skill(package, "t-twins", "---\nname: t-twins\ndescription: hc\n---\n\nUse.\n")
+    latin1 = b"---\nname: reviewer\ndescription: r\xe9sum\xe9\n---\n\nReview.\n"
+    (package.root / "reviewer.agent.md").write_bytes(latin1)
+    agents = package.root / ".apm" / "agents"
+    agents.mkdir(parents=True, exist_ok=True)
+    (agents / "reviewer.agent.md").write_bytes(latin1)
+
+    result = driver.run(lifecycle_world, ["install", str(package.root), "--target", "copilot"])
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 0, output
+    named = [line for line in output.splitlines() if "is not valid UTF-8" in line]
+    assert len(named) == 2, output
+    assert any(".apm/agents/reviewer.agent.md" in line for line in named), named
+    assert any(".apm/agents/" not in line for line in named), named
+
+
+def test_a_non_utf8_context_file_is_still_named(lifecycle_world: World) -> None:
+    """Only agent files are named by the agent classification; an undecodable context
+    file keeps its own warning, so it is never dropped silently (I7)."""
+    factory = LocalPackageFactory(lifecycle_world.root / "utf8-context")
+    package = factory.create("t-context", version="1.0.0")
+    factory.add_skill(package, "t-context", "---\nname: t-context\ndescription: hc\n---\n\nUse.\n")
+    context = package.root / ".apm" / "context"
+    context.mkdir(parents=True, exist_ok=True)
+    (context / "info.context.md").write_bytes(b"---\ndescription: r\xe9sum\xe9\n---\n\nInfo.\n")
+
+    result = driver.run(lifecycle_world, ["install", str(package.root), "--target", "copilot"])
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 0, output
+    assert "info.context.md" in output, output
