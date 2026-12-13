@@ -18,6 +18,7 @@ Promises under test:
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -251,3 +252,81 @@ def test_unloadable_explicit_policy_fails_closed_with_no_dependencies(
             text = r.stdout + r.stderr
             assert "explicit policy source" in text.lower(), text
             assert _snapshot(project) == before, "a failed --policy wrote files"
+
+
+def _slow_git_remote(tmp_path: Path, project: Path) -> str:
+    """A PATH entry whose git never answers ``git remote`` inside *project*."""
+    shim = tmp_path / "slow-git"
+    shim.mkdir()
+    (shim / "git").write_text(
+        "#!/bin/sh\n"
+        f'case "$PWD" in */{project.name}) '
+        'for a in "$@"; do [ "$a" = remote ] && sleep 30; done;; esac\n'
+        f'exec "{shutil.which("git")}" "$@"\n',
+        encoding="utf-8",
+    )
+    (shim / "git").chmod(0o755)
+    return str(shim)
+
+
+_GIT_TIMEOUT = "'git remote get-url origin' did not finish within 15s"
+
+
+@pytest.mark.parametrize("default", ["warn", "block"])
+def test_an_unreadable_remote_with_a_loadable_explicit_follows_the_default(
+    tmp_path: Path, apm_binary_path: Path, default: str
+) -> None:
+    """The named policy is enforced; a remote git cannot read is reported, never dropped.
+
+    Under warn the discovery failure warns and the named policy alone decides;
+    under block it refuses first, naming the git error, and writes nothing.
+    """
+    world = PolicyScopeWorld(tmp_path, dict(os.environ))
+    pkg_a = world.publish_package("pkg-a")
+    pkg_b = world.publish_package("pkg-b")
+    project = world.consumer(
+        dependencies=[f"{pkg_a.slug}#v1.0.0", f"{pkg_b.slug}#v1.0.0"],
+        extra={"policy": {"fetch_failure_default": default}},
+    )
+    dump_yaml(_DENY_B, project / "org-policy.yml")
+    runner = ApmLifecycleRunner((str(apm_binary_path),), scenario_timeout_seconds=600)
+    blocks = default == "block"
+
+    with local_github_https_fixture(tmp_path / "certs", world.served_repositories()) as fx:
+        env = fx.child_environment(world.git_env())
+        env["PATH"] = os.pathsep.join((_slow_git_remote(tmp_path, project), env["PATH"]))
+        before = _snapshot(project)
+        denied = run_step(
+            runner,
+            ("install", "--policy", "./org-policy.yml"),
+            cwd=project,
+            env=env,
+            step=f"1-both-{default}",
+            expected=1,
+        )
+        denied_text = denied.stdout + denied.stderr
+        assert _GIT_TIMEOUT in denied_text, denied_text
+        assert _snapshot(project) == before, "refused install wrote files"
+
+        manifest = load_yaml(project / "apm.yml")
+        manifest["dependencies"]["apm"] = [f"{pkg_a.slug}#v1.0.0"]
+        dump_yaml(manifest, project / "apm.yml")
+        before = _snapshot(project)
+        allowed = run_step(
+            runner,
+            ("install", "--policy", "./org-policy.yml"),
+            cwd=project,
+            env=env,
+            step=f"2-allowed-{default}",
+            expected=1 if blocks else 0,
+        )
+
+    text = allowed.stdout + allowed.stderr
+    assert "Discovered policy source org policy discovery could not be loaded" in text, text
+    assert _GIT_TIMEOUT in text, text
+    if blocks:
+        assert _snapshot(project) == before, "blocked install wrote files"
+    else:
+        assert "pkg-b" in denied_text, denied_text
+        assert "org-policy.yml -- enforcement=block" in text, text
+        assert lock_repo_urls(project) == {pkg_a.slug}

@@ -33,8 +33,14 @@ FETCH_FAILURE_DEFAULT_OUTCOMES = (
     "malformed",
     "cache_miss_fetch_fail",
     "garbage_response",
+    "remote_unreadable",
 )
-RESOLUTION_FAILURES = {"cache_miss_fetch_fail", "garbage_response", "malformed"}
+RESOLUTION_FAILURES = {
+    "cache_miss_fetch_fail",
+    "garbage_response",
+    "malformed",
+    "remote_unreadable",
+}
 REMEDY = "Run 'apm policy status' to check that the org policy source{} is reachable, then retry, or ask your org admin."
 
 
@@ -204,6 +210,13 @@ def test_trust_assertion_failures_always_block(
         ("empty", "", None, "Org policy at unknown is present but empty"),
         ("malformed", SRC, "bad yaml", "Policy fetch failed: bad yaml"),
         ("garbage_response", SRC, None, "Policy fetch failed: garbage_response"),
+        (
+            "remote_unreadable",
+            SRC,
+            "'git remote get-url origin' did not finish within 15s",
+            "Could not read the project's git remote: "
+            "'git remote get-url origin' did not finish within 15s",
+        ),
     ],
 )
 def test_outcome_cause_wording(

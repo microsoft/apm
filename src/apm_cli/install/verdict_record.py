@@ -532,10 +532,10 @@ _CLOCK_SKEW = 300
 
 def _policy_identity(root: Path) -> Any:
     """The org, host and port policy discovery derives from the project's remote."""
-    from apm_cli.policy._remote import _extract_org_host_port_from_git_remote, reuse_remote_reads
+    from apm_cli.policy._remote import remote_identity, reuse_remote_reads
 
     with reuse_remote_reads():  # this run already read the remote
-        return _extract_org_host_port_from_git_remote(root)
+        return remote_identity(root)
 
 
 def _names(value: Any) -> bool:

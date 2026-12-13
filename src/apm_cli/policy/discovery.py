@@ -43,6 +43,7 @@ from ._github_family import _is_github_host
 from ._policy_http import policy_get
 from ._remote import (  # noqa: F401  -- re-exported for callers/tests
     AmbiguousGitRemoteError,
+    GitRemoteUnreadableError,
     _extract_org_from_git_remote,
     _extract_org_host_port_from_git_remote,
     _git_remote_origin_url,
@@ -872,11 +873,14 @@ def _auto_discover(
     # Read the remote once: identity and GitLab ancestry share it.
     try:
         remote_url = _git_remote_origin_url(project_root)
-    except AmbiguousGitRemoteError as exc:
-        # req-pl-012 (#4279): several remotes and no origin fail closed.
-        from .outcome_routing import AMBIGUOUS_GIT_REMOTE_OUTCOME
+    except (AmbiguousGitRemoteError, GitRemoteUnreadableError) as exc:
+        # req-pl-012 (#4279): several remotes and no origin fail closed. A
+        # remote git could not read is never "no remote".
+        from .outcome_routing import AMBIGUOUS_GIT_REMOTE_OUTCOME, REMOTE_UNREADABLE_OUTCOME
 
-        return PolicyFetchResult(error=str(exc), outcome=AMBIGUOUS_GIT_REMOTE_OUTCOME)
+        ambiguous = isinstance(exc, AmbiguousGitRemoteError)
+        outcome = AMBIGUOUS_GIT_REMOTE_OUTCOME if ambiguous else REMOTE_UNREADABLE_OUTCOME
+        return PolicyFetchResult(error=str(exc), outcome=outcome)
     identity = _extract_org_host_port_from_git_remote(project_root, remote_url=remote_url)
     if identity is None:
         return PolicyFetchResult(

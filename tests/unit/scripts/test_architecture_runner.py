@@ -691,6 +691,7 @@ install-deployment-locked-copy-validity
 install-deployment-lockfile-required
 install-deployment-locked-source-cache
 install-deployment-package-content-hash
+install-deployment-project-manifest-discovery
 install-deployment-reanchor-receipt-history
 install-deployment-reanchor-writer-prediction
 install-deployment-receipt-collection
@@ -809,6 +810,7 @@ mutation_writes.jetbrains_mcp_path
 mutation_writes.mcp_config_key_derivation
 mutation_writes.mcp_config_link_policy
 mutation_writes.mcp_declaration_scope
+mutation_writes.mcp_env_prompt_owner
 mutation_writes.mcp_env_reference_owner
 mutation_writes.mcp_json_config_write
 mutation_writes.mcp_json_config_writer
@@ -853,6 +855,7 @@ registry_delegation.lifecycle_docs_aggregate
 registry_delegation.lockfile_version_authority
 registry_delegation.logger_redaction_attachment
 registry_delegation.manifest_schema_negotiation
+registry_delegation.mcp_effective_registries
 registry_delegation.mcp_json_value_encoding
 registry_delegation.module_ownership
 registry_delegation.native_locator_target_names
