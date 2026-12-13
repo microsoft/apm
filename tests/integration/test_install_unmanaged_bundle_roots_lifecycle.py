@@ -234,3 +234,31 @@ def test_unmanaged_files_deny_still_judges_other_files_when_a_bundle_hook_parks(
     assert ".claude/notes.md" in text, text
     assert ".claude/settings.json" not in text, text
     assert _tree(world.project) == before
+
+
+def test_user_scope_bundle_dry_run_plans_hook_configs_through_a_linked_root(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    """A dotfiles-linked ~/.cursor is a root the writer reaches, so the plan names it (S95).
+
+    The hook writer follows the link (``target_dir.exists()``); the plan uses
+    the same predicate, so the files it would write are never left unjudged.
+    """
+    world = lifecycle_world
+    bundle = _bundle(world, "p-cursor-hooks")
+    _approve_parked(world, bundle, "cursor", scope="user")
+    dotfiles = world.root / "dotfiles" / "cursor"
+    dotfiles.mkdir(parents=True)
+    root = world.home / ".cursor"
+    shutil.rmtree(root, ignore_errors=True)
+    root.symlink_to(dotfiles, target_is_directory=True)
+    before = _tree(world.home)
+    linked = _tree(dotfiles)
+
+    preview = _ok(world, "install", "--dry-run", "--target", "cursor", bundle, scope="user")
+
+    text = _text(preview)
+    assert ".cursor/hooks.json" in text, text
+    assert ".cursor/apm-hooks.json" in text, text
+    assert _tree(world.home) == before
+    assert _tree(dotfiles) == linked
