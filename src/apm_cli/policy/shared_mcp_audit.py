@@ -34,31 +34,27 @@ def _shared_config(client: Any, project_root: Path) -> Path | None:
     return None if inside else config
 
 
-def _declared_for(lock: LockFile, runtime: str) -> set[str]:
-    """The lock's declared servers *runtime* receives (a declaration's ``targets:`` apply)."""
-    from ..integration.mcp_integrator_install import mcp_servers_for_runtime
-    from ..models.dependency.mcp import MCPDependency
+def _deployed_for(view: Any, project_root: Path, runtime: str) -> set[str]:
+    """Servers install writes for *runtime* from audit's MCP view (consent applied).
 
-    stored = lock.mcp_configs or {}
-    dependencies: list[Any] = []
-    for name in lock.mcp_servers or ():
-        try:
-            config = stored.get(name)
-            dependencies.append(
-                MCPDependency.from_dict(config) if isinstance(config, dict) else name
-            )
-        except (KeyError, TypeError, ValueError):
-            dependencies.append(name)
-    return mcp_servers_for_runtime(dependencies, runtime)
+    A pair the env-reference owner refuses (a dependency's ``!`` value, a
+    reference the harness cannot hold) is never written, so never missing.
+    """
+    from ..integration.mcp_integrator_install import mcp_servers_for_runtime
+    from ..mcp_env_reference import refused_pairs
+
+    admitted = [dep for dep in view.dependencies if dep.name in view.configs]
+    refused = {name for name, _ in refused_pairs(view, [runtime], project_root, False)}
+    return mcp_servers_for_runtime(admitted, runtime) - refused
 
 
 def _shared_entry_findings(
-    project_root: Path, lock: LockFile, targets: Sequence[str]
+    project_root: Path, view: Any, lock: LockFile, targets: Sequence[str]
 ) -> tuple[list[str], list[str]]:
     """``(missing, unusable)``: this project's servers absent from, or unverifiable in, a
-    shared user-wide config. A server counts when the lock claims it there or declares
-    it for that runtime (an identical entry another project wrote is never claimed);
-    a deliberate omission never counts."""
+    shared user-wide config. A server counts when the lock claims it there or install
+    writes it for that runtime (an identical entry another project wrote is never
+    claimed); a deliberate omission never counts."""
     from ..core.receipt_root import profile_mcp_entries
     from ..factory import ClientFactory
     from ..install.mcp.ownership import _native_config_key
@@ -69,15 +65,16 @@ def _shared_entry_findings(
     missing: list[str] = []
     unusable: list[str] = []
     for runtime in sorted(set(targets)):
-        names = (set(claims.get(runtime, ())) | _declared_for(lock, runtime)) - omitted
-        if not names:
-            continue
         try:
             client = ClientFactory.create_client(runtime, project_root=project_root)
         except ValueError:
             continue
         config = _shared_config(client, project_root)
         if config is None:
+            continue
+        names = set(claims.get(runtime, ())) | _deployed_for(view, project_root, runtime)
+        names -= omitted
+        if not names:
             continue
         shown = config.as_posix()
         entries = profile_mcp_entries(client, config) if os.path.lexists(config) else {}
@@ -97,19 +94,24 @@ def _shared_entry_findings(
 
 
 def check_shared_mcp_entries(
-    project_root: Path, lock: LockFile, targets: Sequence[Any], user_scope: bool
+    manifest: Any, lock: LockFile, targets: Sequence[Any], user_scope: bool, no_policy: bool
 ) -> tuple[CheckResult, ...]:
     """Report claimed entries missing from, or unverifiable in, shared user-wide configs.
 
-    *targets* are the audit's resolved target profiles. Empty when the project
+    *targets* are the audit's resolved target profiles; *manifest* and *no_policy*
+    select the same MCP view config-consistency judges. Empty when the project
     declares nothing for a shared user-wide config, so audit
     output is unchanged for every other project. A user-scope audit owns those
     files outright and is not judged here.
     """
     if user_scope:
         return ()
+    from .ci_checks import audit_mcp_view
+
     names = [getattr(target, "name", target) for target in targets]
-    missing, unusable = _shared_entry_findings(project_root, lock, names)
+    project_root = Path(manifest.package_path or Path.cwd())
+    view, _ = audit_mcp_view(manifest, lock, no_policy=no_policy)
+    missing, unusable = _shared_entry_findings(project_root, view, lock, names)
     results: list[CheckResult] = []
     if unusable:
         fix = remediation.SHARED_MCP_CONFIG_UNUSABLE

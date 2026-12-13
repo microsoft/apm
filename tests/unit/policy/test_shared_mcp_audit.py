@@ -8,7 +8,9 @@ from pathlib import Path
 import pytest
 
 from apm_cli.deps.lockfile import LockFile
+from apm_cli.models.apm_package import APMPackage
 from apm_cli.policy.shared_mcp_audit import CHECK_NAME, check_shared_mcp_entries
+from apm_cli.utils.yaml_io import dump_yaml
 
 pytestmark = [
     pytest.mark.component,
@@ -36,6 +38,22 @@ def _lock(*, omitted: bool = False) -> LockFile:
     return lock
 
 
+def _check(project: Path, lock: LockFile, target: str, user_scope: bool = False) -> tuple:
+    """Run the check on a project whose apm.yml declares ``notes`` for *target*."""
+    project.mkdir(exist_ok=True)
+    dump_yaml(
+        {
+            "name": "p",
+            "version": "1.0.0",
+            "targets": [target],
+            "dependencies": {"mcp": [_DECLARED]},
+        },
+        project / "apm.yml",
+    )
+    manifest = APMPackage.from_apm_yml(project / "apm.yml")
+    return check_shared_mcp_entries(manifest, lock, [target], user_scope, True)
+
+
 def test_a_declared_entry_missing_from_the_shared_config_is_reported(
     home: Path, tmp_path: Path
 ) -> None:
@@ -43,7 +61,7 @@ def test_a_declared_entry_missing_from_the_shared_config_is_reported(
     shared.parent.mkdir(parents=True)
     shared.write_text(json.dumps({"mcpServers": {"other": {"url": "http://o"}}}))
 
-    (result,) = check_shared_mcp_entries(tmp_path / "project", _lock(), ["windsurf"], False)
+    (result,) = _check(tmp_path / "project", _lock(), "windsurf")
 
     assert result.name == CHECK_NAME and not result.passed
     assert result.details == [
@@ -54,21 +72,17 @@ def test_a_declared_entry_missing_from_the_shared_config_is_reported(
 
 
 def test_a_deliberately_omitted_server_is_never_judged(home: Path, tmp_path: Path) -> None:
-    assert (
-        check_shared_mcp_entries(tmp_path / "project", _lock(omitted=True), ["windsurf"], False)
-        == ()
-    )
+    assert _check(tmp_path / "project", _lock(omitted=True), "windsurf") == ()
 
 
 def test_a_workspace_config_is_never_judged_as_shared(home: Path, tmp_path: Path) -> None:
     """Claude's project config lives in the project: a missing entry there is not this
     check's to report, even with the file absent."""
     project = tmp_path / "project"
-    project.mkdir()
 
-    assert check_shared_mcp_entries(project, _lock(), ["claude"], False) == ()
+    assert _check(project, _lock(), "claude") == ()
     assert not (project / ".mcp.json").exists()
 
 
 def test_a_user_scope_audit_is_not_judged(home: Path, tmp_path: Path) -> None:
-    assert check_shared_mcp_entries(tmp_path / "project", _lock(), ["windsurf"], True) == ()
+    assert _check(tmp_path / "project", _lock(), "windsurf", user_scope=True) == ()
