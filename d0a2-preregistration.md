@@ -10,11 +10,11 @@ KEEP is a perf verdict only. Shipping D0a' requires its own gate pack: the
 correctness cells below and AUD's D0a-1..3 GO at the shipping head.
 
 ## Heads
-- BASE 0dd4a8f0a6e7e32b4107ee701b7028154e7dd31e: #6053@fc7f3de2 (which
-  contains #6050@301b67ab) with #6055@9d150066 merged onto it, on main 54df1ed6.
+- BASE f6c99b867d1119db77260a694852eab79fda4794: #6053@110464aa (its fold,
+  which contains #6050@301b67ab) with #6055@9d150066 merged onto it, on main 54df1ed6.
   If #6053 or #6055 moves before the request, BASE is recomposed and this file
   is re-committed BEFORE the run; a run against a stale BASE is VOID.
-- NEW af968ef5abcd3f16da278e4fed465d181a83a539: BASE plus the D0a' series, the shippable source with the AUD
+- NEW c9226d4f78780b6f88acd8e31d5b8d986132f742: BASE plus the D0a' series, the shippable source with the AUD
   D0a-1/2 and QL catalog-root folds in. It is fixed in the request row and
   benched once.
 - Population: pip installs (binary once #6069 lands); -g re-runs after a new
