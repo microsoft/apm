@@ -861,3 +861,20 @@ def test_the_add_hint_keeps_every_installed_skill(tmp_path: Path) -> None:
         "foo": "skills/foo",
     }
     assert [skill.subpath for skill in found.resolve(["foo"])] == ["skills/foo"]
+
+
+def test_a_skills_folder_name_picks_that_skill_over_a_nested_copy(tmp_path: Path) -> None:
+    """Cell U: --skill foo picks skills/foo; skills/g/foo still needs its path."""
+    from apm_cli.integration.skill_selection import selector_index
+
+    for relative in ("skills/foo", "skills/g/foo"):
+        _skill(tmp_path, relative)
+
+    index = selector_index(tmp_path)
+
+    assert index is not None
+    assert index.ambiguous(["foo"]) == {}
+    assert index.resolve("foo") == "foo"
+    found = skill_discovery.package_skills(tmp_path)
+    assert [skill.subpath for skill in found.resolve(["foo"])] == ["skills/foo"]
+    assert [skill.subpath for skill in found.resolve(["skills/g/foo"])] == ["skills/g/foo"]

@@ -748,6 +748,16 @@ def _with_default(root: Path, found: SkillDiscovery) -> SkillDiscovery:
     return found if INSTALL_ALL_FOUND_WITHOUT_SKILLS_FOLDER else replace(found, default=())
 
 
+def default_skill_folders(root: Path, found: SkillDiscovery) -> frozenset[str]:
+    """Folder names of the default set when it is not every found skill (else empty).
+
+    Folders that differ only in case stay out: such a name never picks one silently.
+    """
+    folders = [skill.folder_name for skill in _with_default(root, found).default or ()]
+    keys = [folder.lower() for folder in folders]
+    return frozenset(folder for folder in folders if keys.count(folder.lower()) == 1)
+
+
 def _with_update_remedy(exc: SkillReplayError, root: Path) -> SkillReplayError:
     from apm_cli.core.remediation import SKILL_PATHS_REFRESH
 

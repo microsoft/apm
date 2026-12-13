@@ -22,7 +22,7 @@
     "tests/integration/test_lock_skill_paths_replay.py::test_a_lock_an_earlier_apm_can_install_is_byte_identical",
     "tests/integration/test_lock_skill_paths_replay.py::test_update_keeps_the_skills_folder_set_and_names_skills_found_elsewhere",
     "tests/integration/test_lock_skill_paths_replay.py::test_a_fresh_install_of_a_mixed_layout_deploys_the_skills_folder_set",
-    "tests/integration/test_lock_skill_paths_replay.py::test_a_user_scope_install_deploys_the_skills_folder_set",
+    "tests/integration/test_lock_skill_paths_replay.py::test_a_user_scope_update_keeps_the_skills_folder_set",
     "tests/integration/test_lock_skill_paths_replay.py::test_a_nested_same_name_copy_never_blocks_the_skills_folder_skill",
     "tests/integration/test_lock_skill_paths_replay.py::test_a_lock_040_2_wrote_keeps_its_skills_until_update_moves_the_package",
     "tests/integration/test_lock_skill_paths_replay.py::test_the_hint_for_a_skill_outside_the_skills_folder_installs_it",
