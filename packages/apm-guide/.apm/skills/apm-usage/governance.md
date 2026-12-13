@@ -796,6 +796,10 @@ atomic (temp file + rename).
   invocation; **do NOT block the install** by default (closes #829).
 - **Garbage response** (HTTP 200 with non-YAML body, e.g. captive portal):
   same posture as fetch failure -- warn loudly, cache fallback if present.
+- **Git remote unreadable (`remote_unreadable`):** git timed out, refused
+  the repository (dubious ownership) or is missing. A loud warning names the
+  git error and its remedy; same posture as a fetch failure, never
+  `no_git_remote`.
 - **No policy resolved (`no_git_remote` / `absent` / `empty`):** since
   #1159, these honour `policy.fetch_failure_default: block` for parity with
   fetch failures. `apm audit --ci` warns on all three; `apm install` warns
@@ -856,14 +860,14 @@ with at least one violation (exit `1`) and `hash_mismatch` (always exit
 Discovery outcomes APM can emit (see `PolicyFetchResult.outcome`):
 `found`, `absent`, `cached_stale`, `cache_miss_fetch_fail`, `garbage_response`,
 `malformed`, `disabled`, `no_git_remote`, `empty`, `hash_mismatch`,
-`incomplete_chain`. `install`, `audit --ci`, `approve` and `update` handle
+`incomplete_chain`, `ambiguous_git_remote`, `remote_unreadable`. `install`, `audit --ci`, `approve` and `update` handle
 each outcome the same way:
 
 - `hash_mismatch` and `incomplete_chain` always block.
 - `cached_stale` enforces the cached policy; it blocks when that policy sets
   `fetch_failure: block`.
-- `absent`, `no_git_remote`, `empty`, `malformed`, `cache_miss_fetch_fail`
-  and `garbage_response` proceed without org policy by default and block
+- `absent`, `no_git_remote`, `empty`, `malformed`, `cache_miss_fetch_fail`,
+  `remote_unreadable` and `garbage_response` proceed without org policy by default and block
   when the project sets `policy.fetch_failure_default: block`.
 - A policy field of the wrong type (for example `enforcement: [block]`) is
   `malformed`.

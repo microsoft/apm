@@ -7,13 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.40.2] - 2026-12-12
+## [0.40.2] - 2026-12-13
 
 ### Highlights
 
 - `apm install owner/repo` finds skills where `npx skills add` does, and `--skill` also matches a skill's frontmatter name. (#6005, #6013, #6017)
 - `apm install` accepts GitHub, GitLab and Azure Repos folder URLs. (#6010)
 - Credentials in dependency sources are masked in all output, and version-control metadata no longer deploys. (#6010, #6016, #6021)
+- `apm install` without a terminal no longer prompts for or aborts on MCP environment variables, and hides every typed value. (#5826)
 
 ### Upgrade notes
 
@@ -23,12 +24,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `apm.yml` dependency strings that are GitHub `tree`/`blob`, GitLab `/-/tree/` or Azure Repos `?path=`/`?version=` URLs now fail; write them as `git:` + `path:` + `ref:`. (#6010)
 - Org policy `dependencies.require` is now met by a transitive copy of the package, in `apm install`, `apm audit --ci` and `apm install --mcp`, once its committed outputs exist; policies can no longer force a direct declaration. On a fresh checkout, run `apm install`, then `apm audit --ci`. (#6011, #6018)
 - GitHub Enterprise Server paths keep their case, so their lockfiles load whether or not `GITHUB_HOST` is set; policy `allow`/`require` match the case exactly, `deny` any case. Run `apm install` once and commit `apm.lock.yaml`. (#5980)
+- Gemini CLI MCP config now writes a secret package variable as a `${NAME}` reference instead of its value; set it in the environment Gemini starts the server from. (#5938)
+- A dependency whose git URL redirects to another host is refused, even without a credential; install it at the final URL the error names. (#6024)
+- Policy discovery reports a git remote it cannot read (a timeout, a refused repository or no git) as a new `remote_unreadable` outcome, not as no remote; scripts reading `apm policy status --json` should handle it. (#6037)
 
 ### Added
 
 - `apm install owner/repo` finds skills where `npx skills add` does, including agent folders, `skills/<group>/` and nested folders in repositories without `apm.yml`, and names each skipped `SKILL.md` and its missing field; installed packages keep their locked skills until `apm update`. (closes #5990, #6005)
 - `apm install PKG --skill NAME` also matches the `name` in a skill's SKILL.md frontmatter, ignoring ASCII case, as `npx skills add` does; names differing only in case are refused. (#6013, #6017)
 - `apm install` accepts GitHub and GitLab `tree/<ref>/<path>` URLs and Azure Repos `?path=&version=` URLs, installing the named folder at the named ref. (#6010)
+- `apm plugin init --name` sets the plugin name for an in-place scaffold, replacing the removed `apm init --plugin --name`. -- by @AndresDvst (closes #4075, #5742)
+
+### Changed
+
+- In CI, `apm install` fills the GitHub MCP server's `GITHUB_PERSONAL_ACCESS_TOKEN` from your APM token; elsewhere without a terminal it names it, and prompts respect every CI marker. (#5826)
 
 ### Fixed
 
@@ -41,6 +50,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A source percent-encoded too deeply to check is refused, a ref git cannot name is refused before any network call, and GitLab tree URLs honour `ref_type=tags` or `ref_type=heads`. (#6021)
 - On macOS, pinned commits from repositories with branch or tag names differing only in case now install; failed checks show git's error. (#6022)
 - A skill folder name longer than 64 characters no longer deploys under a name ending in a hyphen; names that were already valid keep their folder. (#6023)
+- `apm install` without a terminal no longer prompts for MCP environment variables or aborts; it follows the CI path and names, once, each required variable nothing fills. (#5826)
+- Gemini and Antigravity no longer write an npm MCP package twice when its runtime arguments already name it. -- reported by @Shizoqua (#5938)
+- `apm install` prints one `[!]` line per target naming each primitive kind it cannot deploy, and skips an agent file that is not valid UTF-8 with a warning. (#5931)
+- A changed `APM_HOME` now applies to user config reads and writes, and a config cached for another APM home is never served. -- by @MohammedAlkindi (closes #5420, #5425)
+- `apm install` refuses an `apm.yml` naming one local dependency directory twice, such as `./vendor/a` and `./vendor/a/`, before writing anything. -- by @Yshuro (#5466)
+- `apm install --mcp` no longer reports a registry required in `apm.yml` or `apm config` as unconfigured, and MCP-only manifests no longer block on it. (#5935)
+- Native plugin settings writers keep non-ASCII characters when updating Claude and Copilot settings files. (#5948)
+- A subdirectory dependency without a ref no longer clones the whole repository to find its default branch; `apm update` reads it with one `git ls-remote`. (#6024)
+- `apm update` and `apm lock` run below your home directory no longer adopt a stray `~/apm.yml`; they exit 1 and write nothing. (#6027)
+
+### Security
+
+- `apm install` hides every typed MCP environment value without a registry default, not only names containing `password`, `secret`, `key`, `token` or `api`. (#5826)
 
 ## [0.40.1] - 2026-12-10
 

@@ -152,7 +152,9 @@ def classify_agent_source_file(source: Path, source_root: Path) -> AgentSourceCl
 
     try:
         content = source.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
+        # A file that is not UTF-8 is skipped with the unreadable warning; it never
+        # aborts discovery of the package's other primitives.
         return AgentSourceClassification(
             PrimitiveKind.UNKNOWN,
             warning=_skipped_markdown_warning(

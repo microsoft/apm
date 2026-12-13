@@ -92,6 +92,8 @@ if os.name == "nt":
 os.environ.pop("APM_HOME", None)
 # A runner's CI makes `apm install` frozen (req-lk-018); tests that need it set it.
 os.environ.pop("CI", None)
+# The session's home roots; a broader fixture that moves them owns them (#5425).
+_SESSION_HOME_ROOTS = tuple(os.environ.get(key) for key in ("HOME", "USERPROFILE", "APM_HOME"))
 
 # Git must not reach the host's credential helpers (osxkeychain on macOS):
 # a blocked helper stalls each `git credential fill` until its timeout and
@@ -254,6 +256,63 @@ def _reset_config_cache():
     config._invalidate_config_cache()
     yield
     config._invalidate_config_cache()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_apm_home(tmp_path_factory):
+    """Isolate ``APM_HOME`` per test and clear legacy attribute overrides.
+
+    A module- or class-scoped fixture that already moved HOME or APM_HOME (the
+    runtime smoke and golden-scenario homes) owns them for its tests: they set up
+    before this fixture, so repointing HOME here would split the setup script's
+    home from the one the test asserts on.
+    """
+    from apm_cli import config
+
+    config_vars = vars(config)
+    config_vars.pop("CONFIG_DIR", None)
+    config_vars.pop("CONFIG_FILE", None)
+    if tuple(os.environ.get(k) for k in ("HOME", "USERPROFILE", "APM_HOME")) != (
+        _SESSION_HOME_ROOTS
+    ):
+        try:
+            yield
+        finally:
+            config_vars.pop("CONFIG_DIR", None)
+            config_vars.pop("CONFIG_FILE", None)
+        return
+    prev_apm_home = os.environ.pop("APM_HOME", None)
+    prev_home = os.environ.get("HOME")
+    prev_userprofile = os.environ.get("USERPROFILE")
+    isolated_home = tmp_path_factory.mktemp("apm-home")
+    (isolated_home / ".apm").mkdir(exist_ok=True)
+    cache_dir = (
+        isolated_home / "AppData" / "Local" / "apm" / "cache"
+        if os.name == "nt"
+        else isolated_home / ".cache" / "apm"
+    )
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (cache_dir / "last_version_check").touch()
+    home_str = str(isolated_home)
+    os.environ["HOME"] = home_str
+    os.environ["USERPROFILE"] = home_str
+    try:
+        yield
+    finally:
+        config_vars.pop("CONFIG_DIR", None)
+        config_vars.pop("CONFIG_FILE", None)
+        if prev_apm_home is None:
+            os.environ.pop("APM_HOME", None)
+        else:
+            os.environ["APM_HOME"] = prev_apm_home
+        if prev_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = prev_home
+        if prev_userprofile is None:
+            os.environ.pop("USERPROFILE", None)
+        else:
+            os.environ["USERPROFILE"] = prev_userprofile
 
 
 @pytest.fixture(autouse=True)
@@ -470,6 +529,31 @@ _LAZY_CONSUMERS = (
 )
 
 
+# A shard that collects only its own test files no longer imports, at
+# collection, the modules other test files would have loaded first. The
+# integration shard step sets this flag so every apm_cli module is loaded
+# before any test can patch a name one of them binds (#4120).
+_PRELOAD_ALL_ENV = "APM_TEST_PRELOAD_ALL_MODULES"
+
+
+def _preload_all_apm_cli_modules() -> None:
+    import importlib
+    import pkgutil
+
+    import apm_cli
+
+    def refuse(name: str) -> None:
+        raise pytest.UsageError(f"[x] could not preload {name} (set by {_PRELOAD_ALL_ENV})")
+
+    for module in pkgutil.walk_packages(apm_cli.__path__, "apm_cli.", onerror=refuse):
+        try:
+            importlib.import_module(module.name)
+        except Exception as exc:
+            raise pytest.UsageError(
+                f"[x] could not preload {module.name} (set by {_PRELOAD_ALL_ENV}): {exc}"
+            ) from exc
+
+
 def _load_command_tree(group, ctx) -> None:
     import click
 
@@ -495,6 +579,8 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     for name in _LAZY_CONSUMERS:
         importlib.import_module(name)
     _load_command_tree(cli, click.Context(cli, info_name="apm"))
+    if os.environ.get(_PRELOAD_ALL_ENV) == "1":
+        _preload_all_apm_cli_modules()
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
