@@ -34,6 +34,7 @@ from apm_cli.install.services import (
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.models.apm_package import APMPackage, PackageInfo
 from apm_cli.security.executables import AUTHORIZED_GATE_DISABLED, authorized_exec_map
+from tests.utils.config_cache import config_cache_for
 
 
 def _to_bundle(d: dict) -> IntegratorBundle:
@@ -67,7 +68,7 @@ def inject_config(monkeypatch: pytest.MonkeyPatch):
     import apm_cli.config as _conf
 
     def _set(cfg: dict[str, Any]) -> None:
-        monkeypatch.setattr(_conf, "_config_cache", cfg)
+        monkeypatch.setattr(_conf, "_config_cache", config_cache_for(cfg))
 
     return _set
 

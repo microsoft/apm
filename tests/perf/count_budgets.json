@@ -1,5 +1,5 @@
 {
-  "description": "Count budgets per journey (perf promise engine layer 1; tests/fixtures/perf/count_budgets.py). budget = measured + max(1, 5%). A row changes only in a PR that re-measures it and states reason and pr.",
+  "description": "Count budgets per journey (perf promise engine layer 1; tests/fixtures/perf/count_budgets.py). budget = measured + max(1, 5%, jitter + 1); jitter (optional) is the counter's largest move between two runs of one build, from a cited A/A run. A row changes only in a PR that re-measures it and states reason and pr.",
   "journeys": {
     "install-cold": {
       "fs.files_written": {
@@ -273,9 +273,10 @@
         "pr": "#5345"
       },
       "fs.open_reads": {
-        "budget": 38,
+        "budget": 40,
         "measured": 38,
-        "reason": "27 -> 38: apm outdated reads the root apm.yml and every installed package's apm.yml (local packages included) to query a dependency over its declared transport (#5954); resolved_by names only one declaring parent. Linux PR CI Lifecycle Smoke shard 2 measured 38 at ed43e439, which read every installed manifest",
+        "jitter": 3,
+        "reason": "budget 38 -> 40 (#5838 count-jitter, PERF): QL's standard slack over the measured 38; at 0 headroom any run-to-run read jitter would fail CI (open_reads moved by up to 3 within one runner, v0.40.2 Linux A/A run 49122724995). 27 -> 38: apm outdated reads the root apm.yml and every installed package's apm.yml (local packages included) to query a dependency over its declared transport (#5954); resolved_by names only one declaring parent. Linux PR CI Lifecycle Smoke shard 2 measured 38 at ed43e439, which read every installed manifest",
         "pr": "#5968"
       },
       "fs.realpath_calls": {
@@ -285,15 +286,17 @@
         "pr": "#5345"
       },
       "fs.scandir_calls": {
-        "budget": 3,
+        "budget": 6,
         "measured": 2,
-        "reason": "2 -> 2 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
+        "jitter": 3,
+        "reason": "budget 3 -> 6 (#5838 count-jitter, PERF): measured + 4, above the within-runner scandir jitter (up to +3 on one runner, v0.40.2 Linux A/A run 49122724995); the 1 of headroom was below it. 2 -> 2 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
         "pr": "#5847"
       },
       "fs.stat_calls": {
-        "budget": 206,
+        "budget": 217,
         "measured": 206,
-        "reason": "165 -> 206: apm outdated reads the root apm.yml and every installed package's apm.yml (local packages included) to query a dependency over its declared transport (#5954). Lifecycle Smoke shard 2 (no token) measured 200 at ed43e439; the token-set Integration Tests shard adds 6 (181 vs 175 at merge ea833d8)",
+        "jitter": 5,
+        "reason": "budget 206 -> 217 (#5838 count-jitter, PERF): QL's standard slack over the measured 206; at 0 headroom any run-to-run stat jitter would fail CI (v0.40.2 Linux A/A run 49122724995 moved stat_calls by up to 9 within one runner on other journeys). 165 -> 206: apm outdated reads the root apm.yml and every installed package's apm.yml (local packages included) to query a dependency over its declared transport (#5954). Lifecycle Smoke shard 2 (no token) measured 200 at ed43e439; the token-set Integration Tests shard adds 6 (181 vs 175 at merge ea833d8)",
         "pr": "#5968"
       },
       "git.config": {
@@ -1042,6 +1045,18 @@
         "reason": "#5838 slice 1: one normalization and one skill-tree copy per local plugin; main normalizes 28 times; counted by the calls table, platform-independent",
         "pr": "#5839"
       },
+      "calls.package_digests": {
+        "budget": 30,
+        "measured": 28,
+        "reason": "28: measured on main b85de33b + signed #5870@0d52571a + #5876@187d35a9 + #5877 (scratch #5921 and #5877 CI, Linux Lifecycle Smoke); one per resolve copy record and one per integrate re-hash of a plugin image resolve copied this run (28 = 2 x 14)",
+        "pr": "#5877"
+      },
+      "calls.package_payload_paths": {
+        "budget": 30,
+        "measured": 28,
+        "reason": "28: measured on main b85de33b + signed #5870@0d52571a + #5876@187d35a9 + #5877 (scratch #5921 and #5877 CI, Linux Lifecycle Smoke); one per resolve copy record and one per integrate re-hash of a plugin image resolve copied this run (28 = 2 x 14)",
+        "pr": "#5877"
+      },
       "calls.path_home": {
         "budget": 354,
         "measured": 337,
@@ -1134,6 +1149,18 @@
         "reason": "23 -> 0: an unchanged local plugin keeps its verified image (no copy, no normalize); train-7 tip 23a15862 + #5849@1e219817 (scratch #5859, Linux Lifecycle Smoke run 47195071297)",
         "pr": "#5849"
       },
+      "calls.package_digests": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "0: measured on main b85de33b + signed #5870@0d52571a + #5876@187d35a9 + #5877 (scratch #5921 and #5877 CI, Linux Lifecycle Smoke); #5877: integrate takes each image's payload and digests from the seal made this command; was 23 each",
+        "pr": "#5877"
+      },
+      "calls.package_payload_paths": {
+        "budget": 1,
+        "measured": 0,
+        "reason": "0: measured on main b85de33b + signed #5870@0d52571a + #5876@187d35a9 + #5877 (scratch #5921 and #5877 CI, Linux Lifecycle Smoke); #5877: integrate takes each image's payload and digests from the seal made this command; was 23 each",
+        "pr": "#5877"
+      },
       "calls.path_home": {
         "budget": 52,
         "measured": 49,
@@ -1177,10 +1204,10 @@
         "pr": "#5870"
       },
       "fs.open_reads": {
-        "budget": 2518,
-        "measured": 2398,
-        "reason": "2682 -> 2398: measured on main b85de33b + signed #5870@0d52571a + #5876 (scratch #5918, Linux Lifecycle Smoke); #5876: the local-plugin verifier walks each tree once (source + image) instead of ~6 times",
-        "pr": "#5876"
+        "budget": 2222,
+        "measured": 2116,
+        "reason": "2398 -> 2116: measured on main b85de33b + signed #5870@0d52571a + #5876@187d35a9 + #5877 (scratch #5921, Linux Lifecycle Smoke); #5877: integrate takes the seal resolve made this command instead of walking and hashing each image again",
+        "pr": "#5877"
       },
       "fs.realpath_calls": {
         "budget": 731,
@@ -1189,16 +1216,16 @@
         "pr": "#5870"
       },
       "fs.scandir_calls": {
-        "budget": 2826,
-        "measured": 2691,
-        "reason": "4052 -> 2691: measured on main b85de33b + signed #5870@0d52571a + #5876 (scratch #5918, Linux Lifecycle Smoke); #5876: the local-plugin verifier walks each tree once (source + image) instead of ~6 times",
-        "pr": "#5876"
+        "budget": 1234,
+        "measured": 1175,
+        "reason": "2691 -> 1175: measured on main b85de33b + signed #5870@0d52571a + #5876@187d35a9 + #5877 (scratch #5921, Linux Lifecycle Smoke); #5877: integrate takes the seal resolve made this command instead of walking and hashing each image again",
+        "pr": "#5877"
       },
       "fs.stat_calls": {
-        "budget": 17163,
-        "measured": 16345,
-        "reason": "21034 -> 16345: measured on main b85de33b + signed #5870@0d52571a + #5876 (scratch #5918, Linux Lifecycle Smoke); #5876: the local-plugin verifier walks each tree once (source + image) instead of ~6 times",
-        "pr": "#5876"
+        "budget": 13052,
+        "measured": 12430,
+        "reason": "16345 -> 12430: measured on main b85de33b + signed #5870@0d52571a + #5876@187d35a9 + #5877 (scratch #5921, Linux Lifecycle Smoke); #5877: integrate takes the seal resolve made this command instead of walking and hashing each image again",
+        "pr": "#5877"
       }
     },
     "list-50-skills-2-targets": {

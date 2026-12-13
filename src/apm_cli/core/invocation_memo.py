@@ -73,7 +73,12 @@ def invocation_active() -> bool:
 
 
 def invocation_memo(name: str) -> dict[Any, Any] | None:
-    """Return the named memo of the current invocation, or ``None`` outside one."""
+    """Return the named memo of the current invocation, or ``None`` outside one.
+
+    *name* must be a non-empty string: memos are told apart only by name.
+    """
+    if not isinstance(name, str) or not name:
+        raise ValueError(f"invocation memo name must be a non-empty string, got {name!r}")
     with _lock:
         if _memos is None or _overlapped:
             return None

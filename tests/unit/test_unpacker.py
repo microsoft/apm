@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from apm_cli.deps.lockfile import LockedDependency, LockFile
+from tests.utils.config_cache import config_cache_for
 from tests.utils.unpack_admission import unpack_bundle
 
 
@@ -735,7 +736,9 @@ class TestUnpackCanvasTrust:
     def enable_canvas(self, monkeypatch):
         import apm_cli.config as _conf
 
-        monkeypatch.setattr(_conf, "_config_cache", {"experimental": {"canvas": True}})
+        monkeypatch.setattr(
+            _conf, "_config_cache", config_cache_for({"experimental": {"canvas": True}})
+        )
 
     def test_canvas_blocked_when_flag_off(self, tmp_path):
         """Canvas is silently dropped when the experimental flag is off."""
