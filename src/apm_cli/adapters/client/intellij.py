@@ -444,7 +444,7 @@ class IntelliJClientAdapter(CopilotClientAdapter):
             # there (no canonical file, or no removable name) its entries a claim
             # cannot prove are still named, and an obsolete-only entry stays.
             removing = bool(names) and raw is not None
-            legacy_names = names & set(verify(legacy_raw, str(legacy_path), remove=removing))
+            legacy_names = names & set(verify(legacy_raw, str(legacy_path), remove=True))
         canonical_updated, canonical_removed = _config_without_servers(
             canonical,
             names,
