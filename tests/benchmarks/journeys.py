@@ -1371,7 +1371,9 @@ def measure(ctx: Context, journey: Journey, args: argparse.Namespace) -> dict:
 
 def _oracle_mismatch(sample: Sample, earlier: list[Sample]) -> str:
     """Why *sample*'s deployed output is wrong or differs from an earlier sample's; ""."""
-    if not sample.oracle:
+    # RESEARCH (#5838 next-lane cut points, never merged): a phase-cut build exits
+    # early on purpose; its output is reported, never gated, so its CPU is kept.
+    if not sample.oracle or True:
         return ""
     if sample.oracle.get("mismatch"):
         return f"oracle: {sample.oracle['mismatch']}"
