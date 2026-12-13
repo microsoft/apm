@@ -31,7 +31,11 @@ correctness cells below and AUD's D0a-1..3 GO at the shipping head.
 - Work counts: the spawn_counter fs counters (APM_PERF_COUNT_FS=1):
   files_written, open_reads, lockfile_reads, realpath_calls, stat_calls,
   lstat_calls, scandir_calls, hashed_bytes, hash_objects. Every key is reported
-  per row on both sides, one counts run per side per shard (3 shards).
+  per row on both sides, one counts run per side per shard (3 shards). The
+  counts jitter within a runner (65d95622's S91 A/A on v0.40.2: Linux run
+  49122724995, +-5; macOS run 49122745745, lstat -74..+33), so each key is
+  judged by its MEDIAN DELTA: the median over the 3 shards of (new - base) on
+  the same shard. A shard disagreement within the margins below does not VOID.
 - Statistic: the paired new/base CPU ratio per pair. Report p50 and the 95%
   distribution-free band of the median (order statistics k+1..n-k,
   k = floor(n/2 - 1.96 sqrt(n)/2)). One request per OS.
@@ -66,8 +70,10 @@ there:
 install-noop is project scope by the same proof. copy-14-plugins stays a
 reported row (output equality only, runs no APM code).
 VOID (instrument), neither a pass nor a kill, if any of:
-- the control's paired CPU p50 lies outside [0.98, 1.02] on EITHER OS;
-- the counts-pass shards disagree on any key for any row on either side.
+- LINUX: the control's paired CPU p50 lies outside [0.98, 1.02];
+- MACOS: the control's paired CPU p50 lies outside [0.80, 1.25], the measured
+  macOS resolution (run 49122745745). On macOS the control validates the
+  PRIMARY only.
 
 ## PRIMARY (unchanged from D0a), on install-g-23-plugins-replay-home-churn, on EACH OS
 KILL if any of:
@@ -79,23 +85,30 @@ ONE run on NEW, one shot.
 
 ## NO-REGRESSION (the 5 rows: g-14, repass, replay, noop, warm)
 KILL if any of:
-1. WORK COUNTS, both OSes, per row:
-   (a) files_written, open_reads, lockfile_reads, realpath_calls, stat_calls,
-       hashed_bytes or hash_objects > base;
-   (b) scandir_calls > base;
-   (c) lstat_calls + scandir_calls > base's sum;
-   (d) lstat_calls(new) - lstat_calls(base) > C x [scandir_calls(base) -
-       scandir_calls(new)], with C = 15. C is the most named components one
+1. WORK COUNTS, both OSes, per row. "More work" is a MEDIAN DELTA (above)
+   beyond the A/A margin T, where:
+   - LINUX: T = +5 for stat_calls, open_reads, lstat_calls and scandir_calls,
+     and T = 0 for every other key;
+   - MACOS: T = +75 for lstat_calls, and +15 for every other key.
+   KILL if any of:
+   (a) the median delta of files_written, open_reads, lockfile_reads,
+       realpath_calls, stat_calls, hashed_bytes or hash_objects is > T;
+   (b) the median delta of scandir_calls is > T;
+   (c) the median delta of (lstat_calls + scandir_calls) is > T for
+       lstat_calls;
+   (d) median delta lstat_calls > C x (-median delta scandir_calls) + T, with
+       C = 15. C is the most named components one
        eliminated listing can be replaced by: the catalog's user-link roots
        (enter_user_scope_link_policy over KNOWN_TARGETS) have 15 distinct
        components directly under HOME, and 1 under every other directory
        above the roots (~/.config: opencode; ~/.codeium: windsurf; ~/.pi:
        agent);
-   (e) noop and warm, where D0a' is unreachable (above): any key not EQUAL
-       to base.
+   (e) noop and warm, where D0a' is unreachable (above): judged by (a)-(d)
+       like every row. They are not held to strict equality, which the
+       within-runner jitter would break.
 2. LINUX CPU per row: p50 > 1.01 or band upper > 1.03.
-3. MACOS CPU per row, a sign check only: p50 > 1.02 (the band is reported,
-   not judged).
+3. MACOS CPU: reported per row, not judged. The sign check is dropped; macOS
+   no-regression is decided by the WORK COUNTS (1).
 
 ## Shipping gate (not part of the perf verdict)
 Correctness cells:
