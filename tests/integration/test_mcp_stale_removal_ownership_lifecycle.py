@@ -62,11 +62,11 @@ CONFIGS: dict[str, tuple[str, str]] = {
 def config_path(isolated: IsolatedApmEnvironment, project: Path, target: str, user: bool) -> Path:
     """Where *target* writes its MCP config at project or user scope."""
     where, relative = CONFIGS[target][user].split(":", 1)
-    roots = {
-        "p": project,
-        "h": isolated.home,
-        "c": isolated.root / ("local-app-data" if sys.platform == "win32" else "xdg-config"),
-    }
+    # The platform config root the harness actually hands the CLI, never a guess at its layout.
+    config_root = isolated.subprocess_env()[
+        "LOCALAPPDATA" if sys.platform == "win32" else "XDG_CONFIG_HOME"
+    ]
+    roots = {"p": project, "h": isolated.home, "c": Path(config_root)}
     return roots[where] / relative
 
 
@@ -240,9 +240,10 @@ CONFIGS_OBSOLETE = "github-copilot/intellij/mcp.json"
 
 def _jetbrains_obsolete_config(world: _World) -> Path:
     """The data-root file older APM releases wrote JetBrains servers to."""
+    environment = world.isolated.subprocess_env()
     if sys.platform == "darwin":
-        return world.isolated.home / "Library" / "Application Support" / CONFIGS_OBSOLETE
-    return world.isolated.root / "xdg-data" / CONFIGS_OBSOLETE
+        return Path(environment["HOME"]) / "Library" / "Application Support" / CONFIGS_OBSOLETE
+    return Path(environment["XDG_DATA_HOME"]) / CONFIGS_OBSOLETE
 
 
 def _seed_edited_legacy_copy(world: _World) -> Path:
