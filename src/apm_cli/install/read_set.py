@@ -1,0 +1,384 @@
+"""The dynamic read set of one CLI run, captured at the I/O boundary (#5838 L3, AUD C1-C3).
+
+While active, a process-wide audit hook and thin wrappers over ``os.stat``,
+``os.lstat``, ``os.access`` and ``os.readlink`` note every path the run opens,
+stats (including probes that find nothing), lists or resolves, the current
+directory, every write, and every subprocess or socket. A run that wrote,
+spawned or connected is not a no-op the read set can prove (C2).
+
+:func:`snapshot` turns the noted set into its identity: lstat type, mode and
+stat tuple for every path, sha256 of every opened file, and names with entry
+types for every listed directory. Links, special files and multiply linked
+files make no snapshot (C3). :func:`unchanged` re-probes a snapshot with the
+git-index rule: one lstat per path, and a re-hash only for an opened file whose
+stat tuple changed or is racy (modified within the file-time grain before the
+snapshot was taken).
+
+POSIX only: on Windows nothing is captured and nothing is recorded.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import shutil
+import stat
+import sys
+import threading
+import time
+from typing import Any
+
+# File times can trail the clock (coarse kernel clocks; 2 s on FAT).
+RACY_GRAIN_NS = 2_000_000_000
+_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+_WRITE_EVENTS = frozenset(
+    {
+        "os.chflags",
+        "os.chown",
+        "os.link",
+        "os.removexattr",
+        "os.rename",
+        "os.setxattr",
+        "os.symlink",
+        "os.truncate",
+        "os.utime",
+        "shutil.chown",
+        "shutil.copyfile",
+        "shutil.copymode",
+        "shutil.copystat",
+        "shutil.copytree",
+        "shutil.make_archive",
+        "shutil.move",
+        "shutil.rmtree",
+        "shutil.unpack_archive",
+    }
+)
+_OPAQUE_EVENTS = frozenset(
+    {
+        "os.exec",
+        "os.fork",
+        "os.forkpty",
+        "os.kill",
+        "os.posix_spawn",
+        "os.spawn",
+        "os.startfile",
+        "os.system",
+        "pty.spawn",
+        "socket.bind",
+        "socket.connect",
+        "socket.getaddrinfo",
+        "socket.gethostbyname",
+        "socket.sendmsg",
+        "socket.sendto",
+        "subprocess.Popen",
+        "urllib.Request",
+    }
+)
+
+
+class ReadSet:
+    """What one run read, and whether it did anything a read set cannot prove."""
+
+    def __init__(self, ignore: tuple[str, ...] = (), transient: tuple[str, ...] = ()) -> None:
+        self.opened: set[str] = set()
+        self.probed: set[str] = set()
+        self.listed: set[str] = set()
+        self.cwd = os.getcwd()
+        self.started_ns = time.time_ns()
+        # Set while shutil.rmtree runs: its fd-relative events belong to that tree.
+        self.rmtree: str | None = None
+        self.doubts: list[str] = []
+        self._ignore = tuple(os.path.abspath(path) for path in ignore)
+        # Journal directories a no-op may write through, if it leaves nothing there.
+        self._transient = tuple(os.path.join(os.path.abspath(p), "") for p in transient)
+        self.journaled: set[str] = set()
+
+    def _path(self, path: Any) -> str | None:
+        if isinstance(path, int):
+            return None  # an fd: its file was noted when it was opened
+        try:
+            text = os.fsdecode(os.fspath(path))
+        except TypeError:
+            self.doubt("an unnamed path")
+            return None
+        absolute = os.path.normpath(os.path.join(self.cwd, text))
+        if absolute in self._ignore:
+            return None
+        return absolute
+
+    def wrote(self, event: str, paths: tuple) -> None:
+        """A write event: journal paths are judged at snapshot(); anything else is a doubt."""
+        named = [self._path(p) for p in paths if not isinstance(p, int)]
+        if not named and all(isinstance(p, int) for p in paths):
+            return  # by fd: covered by the open that made the fd
+        for path in named:
+            if path is None or not self._is_transient(path):
+                self.doubt(f"{event} {path}"[:160])
+                return
+        self.journaled.update(p for p in named if p is not None)
+
+    def _is_transient(self, path: str) -> bool:
+        return any(path.startswith(root) or path == root[:-1] for root in self._transient)
+
+    def changed(self, event: str, args: tuple) -> None:
+        """mkdir, remove, rmdir or chmod, judged before it runs: a no-op is a probe."""
+        at = 2 if event in ("os.mkdir", "os.chmod") else 1
+        path, dir_fd = args[0], args[at] if len(args) > at else None
+        if isinstance(path, int):
+            return  # by fd: covered by the open that made the fd
+        if dir_fd not in (None, -1):
+            if self.rmtree is None:
+                self.doubt(f"{event} relative to a directory fd")
+            return  # inside shutil.rmtree: judged by the tree's own path
+        absolute = self._path(path)
+        if absolute is None:
+            return
+        info = _lstat(absolute)
+        if event == "os.mkdir":
+            noop = info is not None and stat.S_ISDIR(info.st_mode)
+        elif event == "os.chmod":
+            noop = info is not None and stat.S_IMODE(info.st_mode) == stat.S_IMODE(int(args[1]))
+        else:
+            noop = info is None
+        if noop:
+            self.probed.add(absolute)
+        else:
+            self.wrote(event, (absolute,))
+
+    def doubt(self, reason: str) -> None:
+        if len(self.doubts) < 8:
+            self.doubts.append(reason)
+
+    def open(self, path: Any, mode: Any, flags: Any) -> None:
+        if path is None:
+            return
+        writes = (isinstance(mode, str) and any(c in mode for c in "wax+")) or (
+            isinstance(flags, int) and flags & _WRITE_FLAGS
+        )
+        absolute = self._path(path)
+        if absolute is None:
+            return
+        if writes:
+            if _bytecode_cache(absolute):
+                return  # the interpreter caching compiled code: not install state
+            self.wrote("open", (absolute,))
+        else:
+            self.opened.add(absolute)
+
+    def probe(self, path: Any) -> None:
+        absolute = self._path(path)
+        if absolute is not None:
+            self.probed.add(absolute)
+
+    def listing(self, path: Any) -> None:
+        if isinstance(path, int):
+            if self.rmtree is None:
+                self.doubt("listed a directory by fd")
+            return
+        absolute = self._path(self.cwd if path is None else path)
+        if absolute is not None:
+            self.listed.add(absolute)
+
+
+def _bytecode_cache(path: str) -> bool:
+    parent = os.path.basename(os.path.dirname(path))
+    return parent == "__pycache__" and ".pyc" in os.path.basename(path)
+
+
+_ACTIVE: list[ReadSet] = []
+_LOCK = threading.Lock()
+_HOOKED: list[bool] = []
+_REAL: dict[str, Any] = {}
+
+
+def _hook(event: str, args: tuple) -> None:
+    if not _ACTIVE:
+        return
+    reads = _ACTIVE[-1]
+    if event == "open":
+        reads.open(*args[:3])
+    elif event in ("os.listdir", "os.scandir"):
+        reads.listing(args[0] if args else None)
+    elif event in ("os.mkdir", "os.remove", "os.rmdir", "os.chmod"):
+        reads.changed(event, args)
+    elif event == "socket.bind" and _loopback_probe(args):
+        pass  # urllib3's IPv6 capability probe at import: port 0, never connects
+    elif event in _WRITE_EVENTS:
+        paths = args[:2] if event in ("os.rename", "os.link", "os.symlink") else args[:1]
+        reads.wrote(event, paths)
+    elif event in _OPAQUE_EVENTS:
+        reads.doubt(f"{event} {args[:2]!r}"[:160])
+    elif event == "os.chdir":
+        reads.doubt("changed directory")
+
+
+def _loopback_probe(args: tuple) -> bool:
+    address = args[1] if len(args) > 1 else None
+    return (
+        isinstance(address, tuple)
+        and len(address) >= 2
+        and address[0] in ("::1", "127.0.0.1")
+        and address[1] == 0
+    )
+
+
+def _wrap(name: str) -> Any:
+    real = getattr(os, name)
+
+    def wrapper(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if _ACTIVE:
+            if kwargs.get("dir_fd") is not None:
+                _ACTIVE[-1].doubt(f"{name} relative to a directory fd")
+            else:
+                _ACTIVE[-1].probe(path)
+        return real(path, *args, **kwargs)
+
+    _REAL[name] = real
+    return wrapper
+
+
+def _rmtree(path: Any, *args: Any, **kwargs: Any) -> Any:
+    reads = _ACTIVE[-1] if _ACTIVE else None
+    if reads is None or reads.rmtree is not None:
+        return _REAL["rmtree"](path, *args, **kwargs)
+    absolute = reads._path(path)
+    if absolute is not None and _lstat(absolute) is not None:
+        reads.wrote("shutil.rmtree", (absolute,))
+    reads.rmtree = absolute or "?"
+    try:
+        return _REAL["rmtree"](path, *args, **kwargs)
+    finally:
+        reads.rmtree = None
+
+
+def start(ignore: tuple[str, ...] = (), transient: tuple[str, ...] = ()) -> ReadSet | None:
+    """Start noting this process's reads; None where the read set is not supported."""
+    if os.name != "posix":
+        return None
+    reads = ReadSet(ignore, transient)
+    with _LOCK:
+        if not _HOOKED:
+            sys.addaudithook(_hook)
+            _HOOKED.append(True)
+        for name in ("stat", "lstat", "access", "readlink"):
+            if name not in _REAL:
+                setattr(os, name, _wrap(name))
+        if "rmtree" not in _REAL:
+            _REAL["rmtree"] = shutil.rmtree
+            shutil.rmtree = _rmtree
+        _ACTIVE.append(reads)
+    return reads
+
+
+def stop(reads: ReadSet | None) -> None:
+    """Stop noting; restore the wrapped functions."""
+    with _LOCK:
+        if reads is not None and reads in _ACTIVE:
+            _ACTIVE.remove(reads)
+        if not _ACTIVE:
+            for name, real in _REAL.items():
+                setattr(shutil if name == "rmtree" else os, name, real)
+            _REAL.clear()
+
+
+def _tuple(info: os.stat_result) -> list[int]:
+    return [
+        info.st_dev,
+        info.st_ino,
+        info.st_mode,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    ]
+
+
+def _lstat(path: str) -> os.stat_result | None:
+    try:
+        return _REAL.get("lstat", os.lstat)(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def _digest(path: str, info: os.stat_result) -> str:
+    """sha256 of a regular file, opened no-follow and judged again on the open file."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
+    with os.fdopen(fd, "rb") as handle:
+        opened = os.fstat(handle.fileno())
+        if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+            raise ValueError(f"{path} changed while read")
+        return hashlib.sha256(handle.read()).hexdigest()
+
+
+def _kind(info: os.stat_result | None, path: str) -> str:
+    """'absent', 'dir' or 'file'; ValueError for anything a snapshot cannot prove (C3)."""
+    if info is None:
+        return "absent"
+    if stat.S_ISDIR(info.st_mode):
+        return "dir"
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"{path} is not a regular file or directory")
+    if info.st_nlink > 1:
+        raise ValueError(f"{path} is multiply linked")
+    return "file"
+
+
+def _entries(path: str) -> list[list[str]]:
+    rows = []
+    with os.scandir(path) as scan:
+        for entry in scan:
+            if entry.is_symlink():
+                raise ValueError(f"{entry.path} is a link")
+            rows.append([entry.name, "dir" if entry.is_dir(follow_symlinks=False) else "file"])
+    return sorted(rows)
+
+
+def snapshot(reads: ReadSet) -> dict:
+    """The identity of every noted path; ValueError when one cannot be proven (C3)."""
+    if reads.doubts:
+        raise ValueError(" ; ".join(reads.doubts[:3]))
+    for path in sorted(reads.journaled):
+        if _lstat(path) is not None:
+            raise ValueError(f"left {path}")  # a journal write that stayed is a change
+    paths: dict[str, Any] = {}
+    for path in sorted(reads.opened | reads.probed | reads.listed):
+        info = _lstat(path)
+        kind = _kind(info, path)
+        row: dict[str, Any] = {"kind": kind}
+        if info is not None:
+            row["mode"] = stat.S_IMODE(info.st_mode)
+        if kind == "file":
+            row["stat"] = _tuple(info)
+            if path in reads.opened:
+                row["sha256"] = _digest(path, info)
+        if kind == "dir" and path in reads.listed:
+            row["entries"] = _entries(path)
+        paths[path] = row
+    return {"cwd": reads.cwd, "paths": paths}
+
+
+def unchanged(shot: dict, issued_ns: int) -> str:
+    """ "" when every path still has its snapshot identity, else the first that differs."""
+    if os.getcwd() != shot.get("cwd"):
+        return "cwd"
+    for path, row in (shot.get("paths") or {}).items():
+        info = _lstat(path)
+        try:
+            kind = _kind(info, path)
+        except ValueError:
+            return path
+        if kind != row.get("kind") or (
+            info is not None and stat.S_IMODE(info.st_mode) != row.get("mode")
+        ):
+            return path
+        if kind == "file":
+            same = _tuple(info) == row.get("stat")
+            racy = max(info.st_mtime_ns, info.st_ctime_ns) >= issued_ns - RACY_GRAIN_NS
+            if "sha256" in row:
+                if (not same or racy) and _digest(path, info) != row["sha256"]:
+                    return path
+            elif not same:
+                return path
+        if kind == "dir" and "entries" in row and _entries(path) != row["entries"]:
+            return path
+    return ""
