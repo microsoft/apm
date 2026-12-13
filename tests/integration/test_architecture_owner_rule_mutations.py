@@ -4476,6 +4476,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Package-target authorization re-reads the raw manifest targets field.",
     ),
     MutationCase(
+        guard_id="registry-delegation-mcp-effective-registries",
+        rule_id="registry_delegation.mcp_effective_registries",
+        path="src/apm_cli/policy/install_preflight.py",
+        old="        registries = manifest_effective_registries(manifest_file(project_root))\n",
+        new="        registries = {}\n",
+        intent="An MCP-only install is judged against no registries again (#5779).",
+    ),
+    MutationCase(
         guard_id="registry-delegation-mcp-json-value-encoding",
         rule_id="registry_delegation.mcp_json_value_encoding",
         path="src/apm_cli/adapters/client/kiro.py",
