@@ -7,6 +7,7 @@ from pathlib import Path
 
 import click
 import pytest
+import yaml
 
 from apm_cli.deps.lockfile_write_authority import (
     LockfileCommitError,
@@ -20,6 +21,7 @@ from apm_cli.deps.lockfile_write_authority import (
     provisional_lockfile_writes,
     remove_lockfile,
     restore_lockfile_bytes,
+    stage_document,
     stage_lockfile,
     staged_lockfile_text,
 )
@@ -227,6 +229,60 @@ def test_an_unchanged_document_is_not_rewritten(lock: Path) -> None:
     with lockfile_write_scope(LockfileWriter.INSTALL):
         stage_lockfile(lock, DOC_A)
     assert lock.read_text(encoding="utf-8") == on_disk
+
+
+def test_a_document_staged_as_data_commits_its_rendered_text(lock: Path) -> None:
+    with lockfile_write_scope(LockfileWriter.INSTALL):
+        assert stage_document(lock, {"lockfile_version": "4", "dependencies": []}) is True
+        staged = staged_lockfile_text(lock)
+        assert not lock.exists()
+    assert staged is not None
+    assert lock.read_text(encoding="utf-8") == staged
+    assert yaml.safe_load(staged) == {"lockfile_version": "4", "dependencies": []}
+
+
+def test_a_document_staged_as_data_keeps_disk_bytes_when_unchanged(lock: Path) -> None:
+    on_disk = "lockfile_version: '4'   # keep this comment\ndependencies: []\n"
+    lock.write_text(on_disk, encoding="utf-8")
+    with lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_document(lock, {"lockfile_version": "4", "dependencies": []})
+    assert lock.read_text(encoding="utf-8") == on_disk
+
+
+def test_a_first_after_commit_action_runs_before_every_other(lock: Path) -> None:
+    ran: list[str] = []
+    with lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(lock, DOC_A)
+        after_lockfile_commit(lambda: ran.append("a"))
+        after_lockfile_commit(lambda: ran.append("b"))
+        after_lockfile_commit(lambda: ran.append("first"), first=True)
+        after_lockfile_commit(lambda: ran.append("c"))
+        assert ran == []
+    assert ran == ["first", "a", "b", "c"]
+
+
+class _Killed(Exception):
+    """Stands in for the process exit the commit-point kill seam performs."""
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_kill_seam_fires_only_at_a_successful_commit_point(
+    lock: Path, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    """``APM_TEST_LOCK_COMMIT=kill`` ends a succeeding command before it commits;
+    a failing command that changed state commits without reaching that seam."""
+
+    def killed(code: int) -> None:
+        raise _Killed(code)
+
+    monkeypatch.setenv("APM_TEST_LOCK_COMMIT", "kill")
+    monkeypatch.setattr(os, "_exit", killed)
+    expected = RuntimeError if fails else _Killed
+    with pytest.raises(expected), lockfile_write_scope(LockfileWriter.INSTALL):
+        stage_lockfile(lock, DOC_A)
+        if fails:
+            raise RuntimeError("deploy failed")
+    assert lock.exists() is fails
 
 
 def test_a_commit_refuses_a_symlinked_lockfile(lock: Path, tmp_path: Path) -> None:

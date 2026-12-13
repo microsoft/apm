@@ -918,7 +918,9 @@ class CleanupResult:
             if any("/".join(parts[:depth]) in directories for depth in range(1, len(parts))):
                 continue
             shown = f"{path}/" if path in directories else path
-            announced.append(shown if "://" in shown else prefix + shown)
+            # A configured user root outside HOME records absolute paths: shown as is.
+            kept_as_is = "://" in shown or Path(shown).is_absolute()
+            announced.append(shown if kept_as_is else prefix + shown)
         return announced
 
     @property

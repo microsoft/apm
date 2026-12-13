@@ -130,6 +130,11 @@ def _install(tmp_path: Path, binary: Path, case: str) -> tuple[CommandResult, di
     env.pop("PYTHONPATH", None)
     env["APM_NON_INTERACTIVE"] = "1"
     env["HOME_VAR"] = HOST_VALUE
+    # A config root outside HOME keeps the XDG-rooted configs (IntelliJ, and
+    # OpenCode at user scope, #5844) apart from the HOME-rooted ones.
+    xdg_root = isolated.root / "xdg-config-separate"
+    xdg_root.mkdir()
+    env["XDG_CONFIG_HOME"] = str(xdg_root)
     runner = ApmLifecycleRunner((str(binary),), timeout_seconds=180)
     result = runner.run(("install", *_CASES[case]), cwd=project, env=env, scenario_id=case)
     written: dict[str, str] = {}

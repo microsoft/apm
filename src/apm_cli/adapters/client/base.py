@@ -17,6 +17,7 @@ from ...utils.atomic_io import umask_file_mode
 from ...utils.diagnostics import printable_ascii_text
 from ...utils.json_config import json_config_text, write_json_config
 from ...utils.path_security import has_symlink_component, user_config_crosses_link
+from . import config_journal
 from .config_journal import journal_config_write, journal_config_written
 from .fingerprint_final import FinalFingerprint
 
@@ -706,30 +707,31 @@ class MCPClientAdapter(FinalFingerprint, ABC):
 
         Entries can carry env values resolved at install time. ``shared``
         marks a committed project config file: it keeps its existing or
-        umask mode instead; paths outside the project stay owner-only. A
-        project-scope path that is, or is reached
-        through, a symbolic link is refused with ``OSError``.
+        umask mode instead, unless it stores a resolved value (#5822); paths
+        outside the project stay owner-only. A project-scope path that is, or
+        is reached through, a symbolic link is refused with ``OSError``.
         """
         if self._is_linked_project_config(config_path):
             raise OSError(symlinked_mcp_config_refusal(config_path))
         trailing_newline = self.json_config_trailing_newline
-        journal_config_write(
-            config_path,
-            json_config_text(config_path, config, default_trailing_newline=trailing_newline),
-        )
+        text = json_config_text(config_path, config, default_trailing_newline=trailing_newline)
+        journal_config_write(config_path, text)
         from ...integration.config_file_provenance import recorded_install_write
 
         project = shared and self._is_project_config_path(config_path)
         if not project and config_path.is_file():
             os.chmod(config_path, 0o600)  # tighten first: the atomic write keeps the mode
         mode = umask_file_mode(config_path) if project else 0o600
+        modes = config_journal.resolved_write_modes(self, config_path, mode)
         # The config file record (#4867) lands before the journal seals the write (#5009).
         with recorded_install_write(config_path, self.project_root, self.user_scope):
-            write_json_config(
-                config_path, config, default_trailing_newline=trailing_newline, new_file_mode=mode
+            written = write_json_config(
+                config_path, config, default_trailing_newline=trailing_newline, **modes
             )
         if not project:
             os.chmod(config_path, 0o600)
+        elif config_journal.stores_resolved_value(self):
+            config_journal.restrict_config_after_resolved_write(config_path, written=written)
         journal_config_written(config_path)
 
     @abstractmethod
@@ -1652,6 +1654,7 @@ class MCPClientAdapter(FinalFingerprint, ABC):
 
             if value and value.strip():
                 resolved[name] = value
+                config_journal.note_resolved_value(self, value)
             elif name in self._DEFAULT_GITHUB_ENV and (
                 name in empty_value_vars or not required or skip_prompting
             ):
@@ -1696,6 +1699,7 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             env_value = env_overrides.get(env_name) or os.getenv(env_name)
             if not env_value and not skip_prompting:
                 env_value = Prompt.ask(f"Enter value for {env_name}", password=True)
+            config_journal.note_resolved_value(self, env_value)
             return env_value if env_value else match.group(0)
 
         return _ENV_PLACEHOLDER_RE.sub(_replace, value)
@@ -1978,6 +1982,7 @@ class MCPClientAdapter(FinalFingerprint, ABC):
         env_vars: list,
         env_overrides: dict,
         default_github_env: dict,
+        sources: set | None = None,
     ) -> dict:
         """Resolve *env_vars* from overrides, environment, or interactive prompts.
 
@@ -1997,10 +2002,12 @@ class MCPClientAdapter(FinalFingerprint, ABC):
 
         Returns:
             ``resolved`` dict mapping each env-var name to its resolved value
-            (empty string when unresolvable).
+            (empty string when unresolvable). *sources*, when given, gets the
+            names whose value came from an override, the environment or a prompt.
         """
         env_overrides = env_overrides or {}
         resolved: dict = {}
+        mark = sources.add if sources is not None else (lambda _name: None)
 
         # If env_overrides is provided the CLI has already collected variables -- never prompt again.
         skip_prompting = MCPClientAdapter._should_skip_env_prompts(env_overrides)
@@ -2043,17 +2050,22 @@ class MCPClientAdapter(FinalFingerprint, ABC):
                         continue
                 else:
                     resolved[name] = override_value
+                    if override_value != env_var.get("value"):
+                        mark(name)  # not the registry default the installer passed on
                     continue
 
             # Priority 2: check GitHub-specific defaults (values are literal defaults, not env-var names)
             if name in default_github_env:
                 resolved[name] = os.getenv(name) or default_github_env[name]
+                if os.getenv(name):
+                    mark(name)
                 continue
 
             # Priority 3: environment variable with the same name
             env_val = os.getenv(name, "")
             if env_val:
                 resolved[name] = env_val
+                mark(name)
                 continue
 
             # Priority 4: interactive prompt
@@ -2073,6 +2085,8 @@ class MCPClientAdapter(FinalFingerprint, ABC):
                     prompt_text, default=default_value, password=is_secret or not default_value
                 )
                 resolved[name] = user_input
+                if user_input != default_value:
+                    mark(name)  # typed, not the registry default accepted
             elif default_value:
                 resolved[name] = default_value
             elif required:

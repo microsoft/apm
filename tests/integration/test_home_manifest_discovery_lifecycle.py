@@ -27,8 +27,8 @@ _APM_STATE = (".apm/", ".apm-local/", ".cache/", "Library/Caches/apm/")
 _HOME_MANIFEST = "name: home\nversion: 1.0.0\ntargets: [claude]\ndependencies:\n  apm: []\n"
 
 
-def _home(tmp_path: Path) -> tuple[Path, dict[str, str]]:
-    home = tmp_path / "home"
+def _home(tmp_path: Path, name: str = "home") -> tuple[Path, dict[str, str]]:
+    home = tmp_path / name
     package = home / "src" / "pkgs" / "a"
     skill = package / ".apm" / "skills" / "a-skill" / "SKILL.md"
     skill.parent.mkdir(parents=True)
@@ -176,7 +176,7 @@ def test_update_and_lock_in_an_empty_folder_refuse_a_stray_manifest_and_write_no
         "Run 'apm install -g <org/repo>' to create the user manifest with that package, "
         f"then re-run 'apm {refused_as} -g'." in out
     ), out
-    directory = stray_root.resolve()
+    directory = "your home directory (~)" if where == "home" else stray_root.resolve()
     assert (
         f"Change to {directory}, then run 'apm {refused_as}' to work on the project at "
         f"{directory}." in out
@@ -321,8 +321,9 @@ def test_a_linked_home_manifest_is_named_by_its_own_directory(
 
     out = " ".join((refused.stdout + refused.stderr).split())
     assert refused.returncode == 1, out
-    directory = home.resolve()
-    assert f"Change to {directory}, then run 'apm lock' to work on the project at" in out, out
+    assert (
+        "Change to your home directory (~), then run 'apm lock' to work on the project at" in out
+    ), out
     assert f"Change to {dotfiles.resolve()}" not in out, out
 
     from_home = _run(apm_binary_path, home, env, "lock")
@@ -330,3 +331,29 @@ def test_a_linked_home_manifest_is_named_by_its_own_directory(
     assert from_home.returncode == 0, from_home.stdout + from_home.stderr
     assert (home / "apm.lock.yaml").is_file()
     assert not (dotfiles / "apm.lock.yaml").exists()
+
+
+def test_a_non_ascii_home_is_named_by_its_symbol_in_the_remedy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """With a non-ASCII $HOME path the remedy says "your home directory (~)" instead of
+    an escaped path, the output stays ASCII, and the remedy works as printed."""
+    home, env = _home(tmp_path, "hom\u00e9")
+    (home / "apm.yml").write_text(_STRAY_MANIFEST, encoding="utf-8")
+    fresh = home / "work" / "fresh"
+    fresh.mkdir(parents=True)
+
+    refused = _run(apm_binary_path, fresh, env, "lock")
+
+    out = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode == 1, out
+    assert (
+        "Change to your home directory (~), then run 'apm lock' to work on the project at "
+        "your home directory (~)." in out
+    ), out
+    assert "hom?" not in out, out
+
+    from_home = _run(apm_binary_path, home, env, "lock")
+
+    assert from_home.returncode == 0, from_home.stdout + from_home.stderr
+    assert (home / "apm.lock.yaml").is_file()

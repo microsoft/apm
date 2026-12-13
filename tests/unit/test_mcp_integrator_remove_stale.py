@@ -6,6 +6,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tests.utils.mcp_owned_baseline import owned_baseline
+
 pytestmark = pytest.mark.component
 
 
@@ -87,6 +89,7 @@ class TestRemoveStaleCharacterisation:
             runtime="vscode",
             project_root=tmp_path,
             logger=MagicMock(),
+            **owned_baseline("vscode", {"stale-server"}, project_root=tmp_path),
         )
 
         assert result is None
@@ -156,6 +159,12 @@ class TestRemoveStaleCharacterisation:
                 project_root=tmp_path,
                 scope=InstallScope.USER,
                 logger=MagicMock(),
+                **owned_baseline(
+                    "antigravity",
+                    {"stale-server"},
+                    project_root=tmp_path,
+                    scope=InstallScope.USER,
+                ),
             )
 
         servers = json.loads(config_path.read_text(encoding="utf-8"))["mcpServers"]
@@ -283,6 +292,7 @@ def test_remove_stale_hermes_preserves_unrelated_yaml(tmp_path, monkeypatch, mod
         runtime="hermes",
         logger=MagicMock(),
         fail_on_write_error=True,
+        **owned_baseline("hermes", {"stale"}),
     )
 
     config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
@@ -324,13 +334,16 @@ def test_remove_stale_hermes_failure_preserves_live_bytes(tmp_path, monkeypatch,
         if failure == "atomic"
         else patch("apm_cli.utils.atomic_io._replace_atomic_file")
     )
-    with replace, pytest.raises(RequiredIntegrationError, match=r"Hermes config\.yaml"):
-        MCPIntegrator.remove_stale(
-            {"stale"},
-            runtime="hermes",
-            logger=MagicMock(),
-            fail_on_write_error=True,
-        )
+    with replace:
+        baseline = owned_baseline("hermes", {"stale"})
+        with pytest.raises(RequiredIntegrationError, match=r"Hermes config\.yaml"):
+            MCPIntegrator.remove_stale(
+                {"stale"},
+                runtime="hermes",
+                logger=MagicMock(),
+                fail_on_write_error=True,
+                **baseline,
+            )
 
     assert config_path.read_bytes() == original
     preserved_stat = config_path.stat()
@@ -528,6 +541,7 @@ class TestRemoveStaleIntelliJ:
                 stale_names={"stale-server"},
                 runtime="intellij",
                 logger=logger,
+                **owned_baseline("intellij", {"stale-server"}),
             )
 
         data = json.loads(mcp_json.read_text())
@@ -598,6 +612,7 @@ class TestRemoveStaleIntelliJ:
                 stale_names={"first", "second"},
                 runtime="intellij",
                 logger=MagicMock(),
+                **owned_baseline("intellij", {"first", "second"}),
             )
 
         client.get_config_path.assert_called_once_with()
@@ -735,3 +750,139 @@ def test_a_list_server_table_still_fails_the_hermes_cleaner(tmp_path: Path) -> N
             config_path, {"stale-server"}, MagicMock(), fail_on_write_error=True
         )
     assert "stale-server" in config_path.read_text(encoding="utf-8")
+
+
+class TestRemoveStaleUnrecordedClaim:
+    """A registry claim an earlier release recorded with no baseline (#4792, ruling A).
+
+    VS Code and JetBrains are not reachable through ``apm install --target``; the
+    lifecycle module covers the other runtimes against the binary.
+    """
+
+    NAME = "io.github.apm-fixture/legacy-notes"
+    URL = "https://mcp.example.invalid/notes"
+
+    def _remove(self, runtime, config, *, project_root, home):
+        from apm_cli.integration.mcp_integrator import MCPIntegrator
+
+        with (
+            patch(
+                "apm_cli.adapters.client.intellij.IntelliJClientAdapter.get_config_path",
+                return_value=str(config),
+            ),
+            patch(
+                "apm_cli.adapters.client.intellij.IntelliJClientAdapter.get_legacy_config_path",
+                return_value=None,
+            ),
+            patch("pathlib.Path.home", return_value=home),
+        ):
+            kept: set = set()
+            MCPIntegrator.remove_stale(
+                {self.NAME},
+                runtime=runtime,
+                project_root=project_root,
+                stored_configs={self.NAME: {"name": self.NAME}},
+                kept=kept,
+            )
+            return kept
+
+    @pytest.mark.parametrize(
+        ("runtime", "relative", "key", "label"),
+        [
+            ("vscode", ".vscode/mcp.json", NAME, "VS Code"),
+            ("intellij", "jetbrains/mcp.json", "legacy-notes", "JetBrains Copilot"),
+        ],
+    )
+    def test_the_entry_is_kept_and_reported_once(
+        self, tmp_path, capsys, runtime, relative, key, label
+    ):
+        import json
+
+        config = tmp_path / relative
+        config.parent.mkdir(parents=True)
+        config.write_text(
+            json.dumps({"servers": {key: {"type": "http", "url": self.URL}}}),
+            encoding="utf-8",
+        )
+        before = config.read_bytes()
+
+        kept = self._remove(runtime, config, project_root=tmp_path, home=tmp_path)
+
+        output = " ".join(capsys.readouterr().out.split())
+        assert kept == {self.NAME}
+        assert config.read_bytes() == before
+        assert output.count("Kept MCP server") == 1, output
+        assert f"still configured for {label}" in output, output
+        assert self.URL not in output
+
+    def test_claude_still_refuses_as_in_v0_40_2(self, tmp_path):
+        import json
+
+        from apm_cli.install.errors import RequiredIntegrationError
+
+        (tmp_path / ".claude").mkdir()
+        config = tmp_path / ".mcp.json"
+        config.write_text(
+            json.dumps({"mcpServers": {"legacy-notes": {"type": "http", "url": self.URL}}}),
+            encoding="utf-8",
+        )
+        before = config.read_bytes()
+
+        with pytest.raises(RequiredIntegrationError, match="Preserved MCP connection"):
+            self._remove("claude", config, project_root=tmp_path, home=tmp_path)
+        assert config.read_bytes() == before
+
+
+class TestRemoveStaleIntelliJObsoleteConfig:
+    """The obsolete JetBrains config is proven on its own bytes (#4792)."""
+
+    def _remove(self, tmp_path, canonical_entry, legacy_entry):
+        import json
+
+        from apm_cli.integration.mcp_integrator import MCPIntegrator
+
+        canonical = tmp_path / "canonical" / "mcp.json"
+        legacy = tmp_path / "legacy" / "mcp.json"
+        for path, entry in ((canonical, canonical_entry), (legacy, legacy_entry)):
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({"servers": {"srv": entry}}), encoding="utf-8")
+        with (
+            patch(
+                "apm_cli.adapters.client.intellij.IntelliJClientAdapter.get_config_path",
+                return_value=str(canonical),
+            ),
+            patch(
+                "apm_cli.adapters.client.intellij.IntelliJClientAdapter.get_legacy_config_path",
+                return_value=str(legacy),
+            ),
+            patch("pathlib.Path.home", return_value=tmp_path),
+        ):
+            baseline = owned_baseline("intellij", {"srv"})
+            legacy_before = legacy.read_bytes()
+            try:
+                MCPIntegrator.remove_stale({"srv"}, runtime="intellij", **baseline)
+            finally:
+                outcome = (
+                    json.loads(canonical.read_text(encoding="utf-8"))["servers"],
+                    legacy.read_bytes(),
+                    legacy_before,
+                )
+        return outcome
+
+    def test_an_edited_obsolete_entry_is_preserved(self, tmp_path):
+        from apm_cli.install.errors import RequiredIntegrationError
+
+        written = {"command": "node", "args": ["srv.js"]}
+        edited = {**written, "env": {"TOKEN": "mine"}}
+        outcome = None
+        with pytest.raises(RequiredIntegrationError, match="Preserved MCP connection"):
+            outcome = self._remove(tmp_path, written, edited)
+        legacy = tmp_path / "legacy" / "mcp.json"
+        assert outcome is None
+        assert '"TOKEN"' in legacy.read_text(encoding="utf-8")
+
+    def test_an_unedited_obsolete_entry_is_removed_with_the_canonical_one(self, tmp_path):
+        written = {"command": "node", "args": ["srv.js"]}
+        canonical, _, _ = self._remove(tmp_path, written, written)
+        assert "srv" not in canonical
+        assert '"srv"' not in (tmp_path / "legacy" / "mcp.json").read_text(encoding="utf-8")
