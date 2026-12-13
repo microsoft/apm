@@ -157,6 +157,7 @@
         "src/apm_cli/install/fast_output.py",
         "src/apm_cli/install/noop_diff.py",
         "src/apm_cli/install/pipeline_entry.py",
+        "src/apm_cli/install/verdict_core.py",
         "src/apm_cli/install/verdict_git.py",
         "src/apm_cli/install/verdict_inputs.py",
         "src/apm_cli/install/verdict_key.py",
@@ -167,7 +168,7 @@
         "src/apm_cli/install/verdict_write.py",
         "src/apm_cli/integration/mcp_install_summary.py"
       ],
-      "guards": ["install-deployment-install-entry-routing"]
+      "guards": ["install-deployment-install-entry-routing", "install-deployment-verdict-core-owner"]
     },
     {
       "id": "install-commit-order",
