@@ -668,11 +668,17 @@ def check_mcp_ownership_migration(provider: FactsProvider) -> tuple[Violation, .
         (
             _MCP_OWNERSHIP_OWNER,
             "require_removable_mcp_connections",
-            "compare_native_mcp_connection",
+            "mcp_removal_conflicts",
         ),
+        (_MCP_OWNERSHIP_OWNER, "mcp_removal_conflicts", "compare_native_mcp_connection"),
         (
             "src/apm_cli/integration/mcp_integrator.py",
             "remove_stale",
+            "require_removable_mcp_connections",
+        ),
+        (
+            "src/apm_cli/integration/mcp_integrator.py",
+            "verify",
             "require_removable_mcp_connections",
         ),
         (
@@ -797,43 +803,8 @@ def check_mcp_ownership_migration(provider: FactsProvider) -> tuple[Violation, .
                     line=number,
                 )
             )
-    index = cleanup.tree_index
-    if index is not None:
-        for node in index.nodes:
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id in {"_clean_toml_mcp_config", "_clean_claude_config"}
-                and (
-                    len(node.args) < 2
-                    or not isinstance(node.args[1], ast.Name)
-                    or node.args[1].id != "verified_keys"
-                )
-            ):
-                findings.append(
-                    violation(
-                        rule_id,
-                        cleanup.path,
-                        "Claude/Codex cleanup must consume exact keys returned by the MCP owner",
-                        line=node.lineno,
-                    )
-                )
-    if (
-        sum(
-            call.scope == "remove_stale"
-            and call.qualname.rsplit(".", 1)[-1] == "require_removable_mcp_connections"
-            for call in getattr(cleanup, "calls", ())
-        )
-        != 4
-    ):
-        findings.append(
-            _summary(
-                rule_id,
-                "src/apm_cli/integration/mcp_integrator.py",
-                "Codex, both Claude cleanup scopes and the shared Copilot project .mcp.json "
-                "must verify their managed baseline",
-            )
-        )
+    # Every stale-removal cleaner's keys come from the owner through its verify
+    # callback (#4792); contracts-tooling-mcp-removal-ownership polices each call.
     if not _present_re(
         owner, re.compile(r"^def migrate_legacy_project_target_servers\(")
     ) or not _present(consumer, "migrate_legacy_project_target_servers("):

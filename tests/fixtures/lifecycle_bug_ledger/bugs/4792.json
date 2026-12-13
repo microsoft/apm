@@ -1,7 +1,7 @@
 {
   "issue": 4792,
   "fixed_in": "Unreleased",
-  "summary": "An apm install that wrote a new MCP entry and then refused to retire a user-edited managed entry left the new entry on disk but unrecorded, so APM never owned it; the refused retirement now records the claims the run wrote and keeps every earlier claim it did not remove.",
+  "summary": "An apm install that wrote a new MCP entry and then refused to retire a user-edited managed entry left the new entry on disk but unrecorded, so APM never owned it; the refused retirement now records the claims the run wrote and keeps every earlier claim it did not remove. Removing or deselecting an MCP server deleted a runtime entry the user had edited after APM wrote it for every runtime outside Claude, Codex and project-scope Copilot, since their stale-removal branches bypassed the ownership check; every removal now proves the entry against the lock's recorded baseline (masked adapters in masked space) on the bytes it rewrites, keeps an edited entry and refuses with 'Preserved MCP connection(s)'.",
   "failure_modes": [
     "ownership",
     "transaction"
@@ -14,6 +14,8 @@
     "tests/integration/test_native_mcp_collision_lifecycle.py::test_a_refused_retirement_records_the_entry_it_wrote",
     "tests/integration/test_native_mcp_collision_lifecycle.py::test_partial_install_retains_deferred_names_in_active_target",
     "tests/integration/test_native_mcp_collision_lifecycle.py::test_a_refused_legacy_cleanup_keeps_the_runtime_it_did_not_clean",
-    "tests/unit/install/test_mcp_refused_retirement.py::test_refused_wildcard_legacy_cleanup_records_concrete_runtime_claims"
+    "tests/unit/install/test_mcp_refused_retirement.py::test_refused_wildcard_legacy_cleanup_records_concrete_runtime_claims",
+    "tests/integration/test_mcp_stale_removal_ownership_lifecycle.py::test_an_edited_entry_is_preserved_and_an_unedited_one_removed",
+    "tests/integration/test_mcp_stale_removal_ownership_lifecycle.py::test_an_env_resolved_windsurf_entry_is_removed_without_a_false_conflict"
   ]
 }
