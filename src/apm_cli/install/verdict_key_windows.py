@@ -85,8 +85,14 @@ def _current_user_sid(ctypes, wintypes, advapi, kernel):  # pragma: no cover - W
         kernel.CloseHandle(token)
 
 
-def private_to_current_user(path: Path) -> bool:  # pragma: no cover - Windows only
-    """The owner is the current user and only user/SYSTEM/Administrators are granted access."""
+def private_to_current_user(
+    path: Path, *, admin_owner: bool = False
+) -> bool:  # pragma: no cover - Windows only
+    """The owner is the current user and only user/SYSTEM/Administrators are granted access.
+
+    *admin_owner* also accepts BUILTIN\\Administrators as the owner: what an elevated
+    process creates is owned by that group, and the DACL allowlist still binds access.
+    """
     if getattr(os.lstat(path), "st_file_attributes", 0) & _REPARSE_POINT:
         return False
     try:
@@ -108,7 +114,11 @@ def private_to_current_user(path: Path) -> bool:  # pragma: no cover - Windows o
         return False
     try:
         user, _keepalive = _current_user_sid(ctypes, wintypes, advapi, kernel)
-        if not user or not owner.value or not advapi.EqualSid(owner, ctypes.c_void_p(user)):
+        if not user or not owner.value:
+            return False
+        if not advapi.EqualSid(owner, ctypes.c_void_p(user)) and not (
+            admin_owner and advapi.IsWellKnownSid(owner, _WIN_BUILTIN_ADMINISTRATORS_SID)
+        ):
             return False
         return _dacl_private(ctypes, advapi, dacl, user)
     finally:

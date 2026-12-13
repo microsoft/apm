@@ -14,7 +14,11 @@ git-index rule: one lstat per path, and a re-hash only for an opened file whose
 stat tuple changed or is racy (modified within the file-time grain before the
 snapshot was taken).
 
-POSIX only: on Windows nothing is captured and nothing is recorded.
+On Windows (car D) the same hook and wrappers run, plus wrappers over the
+``os.path`` probes Windows implements without ``os.stat`` (``nt._path_*``) and
+``realpath``; a reparse point anywhere in the set (a link or a junction) makes no
+snapshot, registry reads are doubts, and ignore/transient/code roots compare
+case-folded.
 """
 
 from __future__ import annotations
@@ -72,8 +76,24 @@ _OPAQUE_EVENTS = frozenset(
         "socket.sendto",
         "subprocess.Popen",
         "urllib.Request",
+        # The registry is an input store on Windows: any read or write is a doubt.
+        "winreg.ConnectRegistry",
+        "winreg.CreateKey",
+        "winreg.DeleteKey",
+        "winreg.DeleteValue",
+        "winreg.EnumKey",
+        "winreg.EnumValue",
+        "winreg.OpenKey",
+        "winreg.QueryInfoKey",
+        "winreg.QueryValue",
+        "winreg.SetValue",
     }
 )
+_WINDOWS = os.name == "nt"
+# stat.FILE_ATTRIBUTE_REPARSE_POINT: a symlink, junction or other reparse point (C3).
+_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+# os.path probes that Windows answers without os.stat (nt._path_*), and realpath.
+_PATH_PROBES = ("exists", "lexists", "isdir", "isfile", "islink", "isjunction", "realpath")
 
 
 class ReadSet:
@@ -89,9 +109,11 @@ class ReadSet:
         # Per thread, while shutil.rmtree runs: its fd-relative events belong to that tree.
         self._rmtree = threading.local()
         self.doubts: list[str] = []
-        self._ignore = tuple(os.path.abspath(path) for path in ignore)
+        self._ignore = tuple(os.path.normcase(os.path.abspath(path)) for path in ignore)
         # Journal directories a no-op may write through, if it leaves nothing there.
-        self._transient = tuple(os.path.join(os.path.abspath(p), "") for p in transient)
+        self._transient = tuple(
+            os.path.normcase(os.path.join(os.path.abspath(p), "")) for p in transient
+        )
         self.journaled: set[str] = set()
 
     def _path(self, path: Any) -> str | None:
@@ -103,7 +125,7 @@ class ReadSet:
             self.doubt("an unnamed path")
             return None
         absolute = os.path.normpath(os.path.join(self.cwd, text))
-        if absolute in self._ignore:
+        if os.path.normcase(absolute) in self._ignore:
             return None
         return absolute
 
@@ -122,6 +144,7 @@ class ReadSet:
         return getattr(self._rmtree, "depth", 0) > 0
 
     def _is_transient(self, path: str) -> bool:
+        path = os.path.normcase(path)
         return any(path.startswith(root) or path == root[:-1] for root in self._transient)
 
     def changed(self, event: str, args: tuple) -> None:
@@ -181,8 +204,11 @@ class ReadSet:
 
     def resolved(self, raw: set[str]) -> set[str]:
         """Absolute, normalized, minus the ignored paths."""
-        join, norm, cwd = os.path.join, os.path.normpath, self.cwd
-        paths = {norm(join(cwd, text)) for text in raw} - set(self._ignore)
+        join, norm, cwd, fold = os.path.join, os.path.normpath, self.cwd, os.path.normcase
+        ignore = set(self._ignore)
+        paths = {
+            path for path in (norm(join(cwd, text)) for text in raw) if fold(path) not in ignore
+        }
         return {path for path in paths if path not in PROCESS_FILES}
 
 
@@ -197,6 +223,13 @@ PROCESS_FILES: dict[str, str] = {
 }
 
 
+def _is_link(info: os.stat_result) -> bool:
+    """A symlink, or on Windows any reparse point (a junction is a link too, C3)."""
+    return stat.S_ISLNK(info.st_mode) or bool(
+        _WINDOWS and getattr(info, "st_file_attributes", 0) & _REPARSE_POINT
+    )
+
+
 def _raw(path: Any) -> str:
     return path if type(path) is str else os.fsdecode(os.fspath(path))
 
@@ -204,7 +237,9 @@ def _raw(path: Any) -> str:
 def _code_roots() -> tuple[str, ...]:
     """The interpreter's own trees: code the build identity binds, keyed by stat only."""
     roots = {sys.prefix, sys.base_prefix, sys.exec_prefix}
-    return tuple(os.path.join(os.path.realpath(root), "") for root in roots if root)
+    return tuple(
+        os.path.normcase(os.path.join(os.path.realpath(root), "")) for root in roots if root
+    )
 
 
 def _bytecode_cache(path: str) -> bool:
@@ -275,6 +310,19 @@ def _wrap(name: str) -> Any:
     return wrapper
 
 
+def _wrap_path(name: str) -> Any:
+    """An ``os.path`` probe on Windows, noted like ``os.stat`` (it never calls it)."""
+    real = getattr(os.path, name)
+
+    def wrapper(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if _ACTIVE:
+            _ACTIVE[-1].probe(path)
+        return real(path, *args, **kwargs)
+
+    _REAL[f"path.{name}"] = real
+    return wrapper
+
+
 def _rmtree(path: Any, *args: Any, **kwargs: Any) -> Any:
     reads = _ACTIVE[-1] if _ACTIVE else None
     if reads is None:
@@ -292,7 +340,7 @@ def _rmtree(path: Any, *args: Any, **kwargs: Any) -> Any:
 
 def start(ignore: tuple[str, ...] = (), transient: tuple[str, ...] = ()) -> ReadSet | None:
     """Start noting this process's reads; None where the read set is not supported."""
-    if os.name != "posix":
+    if os.name not in ("posix", "nt"):
         return None
     reads = ReadSet(ignore, transient)
     with _LOCK:
@@ -302,6 +350,10 @@ def start(ignore: tuple[str, ...] = (), transient: tuple[str, ...] = ()) -> Read
         for name in ("stat", "lstat", "access", "readlink"):
             if name not in _REAL:
                 setattr(os, name, _wrap(name))
+        if _WINDOWS:
+            for name in _PATH_PROBES:
+                if hasattr(os.path, name) and f"path.{name}" not in _REAL:
+                    setattr(os.path, name, _wrap_path(name))
         if "rmtree" not in _REAL:
             _REAL["rmtree"] = shutil.rmtree
             shutil.rmtree = _rmtree
@@ -316,7 +368,10 @@ def stop(reads: ReadSet | None) -> None:
             _ACTIVE.remove(reads)
         if not _ACTIVE:
             for name, real in _REAL.items():
-                setattr(shutil if name == "rmtree" else os, name, real)
+                if name.startswith("path."):
+                    setattr(os.path, name[5:], real)
+                else:
+                    setattr(shutil if name == "rmtree" else os, name, real)
             _REAL.clear()
 
 
@@ -344,7 +399,12 @@ def _lstat(path: str) -> os.stat_result | None:
 
 def _digest(path: str, info: os.stat_result) -> str:
     """sha256 of a regular file, opened no-follow and judged again on the open file."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
     fd = os.open(path, flags)
     with os.fdopen(fd, "rb") as handle:
         opened = os.fstat(handle.fileno())
@@ -357,6 +417,8 @@ def _kind(info: os.stat_result | None, path: str, *, allow_links: bool = False) 
     """'absent', 'dir' or 'file'; ValueError for anything a snapshot cannot prove (C3)."""
     if info is None:
         return "absent"
+    if getattr(info, "st_file_attributes", 0) & _REPARSE_POINT:
+        raise ValueError(f"{path} is a reparse point")
     if stat.S_ISDIR(info.st_mode):
         return "dir"
     if not stat.S_ISREG(info.st_mode):
@@ -371,7 +433,9 @@ def _entries(path: str, strict: bool) -> list[list[str]]:
     rows = []
     with os.scandir(path) as scan:
         for entry in scan:
-            if entry.is_symlink():
+            if entry.is_symlink() or (
+                _WINDOWS and entry.stat(follow_symlinks=False).st_file_attributes & _REPARSE_POINT
+            ):
                 if strict:
                     raise ValueError(f"{entry.path} is a link")
                 rows.append([entry.name, "link"])
@@ -409,9 +473,9 @@ def snapshot(reads: ReadSet, issued_ns: int, strict: tuple[str, ...] = ()) -> di
     paths: dict[str, Any] = {}
     for path in sorted(opened | probed | listed):
         info = _lstat(path)
-        is_code = path.startswith(code)
+        is_code = os.path.normcase(path).startswith(code)
         in_strict = _strict(path, roots)
-        if info is not None and stat.S_ISLNK(info.st_mode):
+        if info is not None and _is_link(info):
             if path in opened or path in listed or in_strict:
                 raise ValueError(f"{path} is a link")
             paths[path] = {"kind": "link", "target": os.readlink(path)}
@@ -441,8 +505,8 @@ def unchanged(shot: dict, issued_ns: int) -> str:
         return "cwd"
     for path, row in (shot.get("paths") or {}).items():
         info = _lstat(path)
-        if row.get("kind") == "link" or (info is not None and stat.S_ISLNK(info.st_mode)):
-            if row.get("kind") != "link" or info is None or not stat.S_ISLNK(info.st_mode):
+        if row.get("kind") == "link" or (info is not None and _is_link(info)):
+            if row.get("kind") != "link" or info is None or not _is_link(info):
                 return path
             if os.readlink(path) != row.get("target"):
                 return path

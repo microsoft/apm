@@ -23,7 +23,9 @@ user, the home, the build, argv, cwd, the environment and the output
 presentation; it is valid from its issue time to the earliest of 24 hours, the
 policy cache freshness and the update check's due time (R4/R11).
 
-POSIX only (the read set is POSIX only): on Windows every run takes the CLI.
+On Windows (car D) the read set runs through the same hook; privacy (C4) is
+judged by the key's own Windows owner (install/verdict_key_windows.py: owner SID
+and DACL allowlist, no reparse point) and the user identity is the token user.
 """
 
 from __future__ import annotations
@@ -58,7 +60,7 @@ _ELAPSED_RE = re.compile(r"(up to date in )\d+\.\d(s\.)")
 
 def parse(argv: list[str]) -> tuple[str | None, list[str]] | None:
     """``(target, local dirs)`` of a served argv, else None."""
-    if os.name != "posix" or argv[:1] != ["install"]:
+    if os.name not in ("posix", "nt") or argv[:1] != ["install"]:
         return None
     target, paths, scoped = None, [], False
     rest = iter(argv[1:])
@@ -78,12 +80,19 @@ def parse(argv: list[str]) -> tuple[str | None, list[str]] | None:
     return (target, paths) if scoped and paths else None
 
 
-def _private_dir(path: Path) -> bool:
-    """A directory owned by the current user that nobody else can write (C4)."""
+def _private_dir(path: Path, *, admin_owner: bool = False) -> bool:
+    """A directory owned by the current user that nobody else can write (C4).
+
+    On Windows, *admin_owner* also accepts a directory an elevated process created
+    (owned by BUILTIN\\Administrators) whose DACL grants only the user, SYSTEM and
+    Administrators: the APM home, which APM does not re-own.
+    """
     try:
         info = os.lstat(path)
     except OSError:
         return False
+    if os.name == "nt":
+        return stat.S_ISDIR(info.st_mode) and _private_on_windows(path, admin_owner=admin_owner)
     return (
         stat.S_ISDIR(info.st_mode)
         and info.st_uid == os.geteuid()
@@ -91,19 +100,44 @@ def _private_dir(path: Path) -> bool:
     )
 
 
+def _private_file(path: Path, info: os.stat_result) -> bool:
+    """A record file only the current user can read or write (C4)."""
+    if not stat.S_ISREG(info.st_mode):
+        return False
+    if os.name == "nt":
+        return _private_on_windows(path)
+    return info.st_uid == os.geteuid() and not info.st_mode & 0o077
+
+
+def _private_on_windows(path: Path, *, admin_owner: bool = False) -> bool:
+    from apm_cli.install import verdict_key_windows
+
+    try:
+        return verdict_key_windows.private_to_current_user(path, admin_owner=admin_owner)
+    except OSError:
+        return False
+
+
+def _user() -> str:
+    """Who the record belongs to: the effective uid, or the Windows user profile."""
+    if hasattr(os, "geteuid"):
+        return str(os.geteuid())
+    return "nt:" + os.path.normcase(os.path.realpath(os.path.expanduser("~")))
+
+
 def _records() -> Path:
     return vr._apm_home() / vr.RECORDS_DIR
 
 
 def _record_path(argv: list[str]) -> Path:
-    keyed = "\x00".join([str(os.geteuid()), os.path.realpath(os.getcwd()), *argv])
+    keyed = "\x00".join([_user(), os.path.realpath(os.getcwd()), *argv])
     name = hashlib.sha256(keyed.encode("utf-8", "surrogateescape")).hexdigest()[:40]
     return _records() / f"{_PREFIX}{name}{_SUFFIX}"
 
 
 def _key(*, create: bool) -> bytes | None:
     home = vr._apm_home()
-    if not _private_dir(home):
+    if not _private_dir(home, admin_owner=True):
         return None
     cache = vr._cache_root()
     if cache is not None:
@@ -120,7 +154,7 @@ def _binding(argv: list[str], env: dict[str, str], presentation: bytes) -> dict:
     ).hexdigest()
     return {
         "v": RECORD_VERSION,
-        "euid": os.geteuid(),
+        "euid": _user(),
         "home": os.path.realpath(os.path.expanduser("~")),
         "apm_home": os.path.realpath(vr._apm_home()),
         "build": hashlib.sha256(verdict_core.build_identity()).hexdigest(),
@@ -180,7 +214,24 @@ def _candidate(argv: list[str]) -> bool:
     if not lock:
         return False
     text = lock.decode("utf-8", "surrogateescape")
-    return all(f"local_path: {os.path.abspath(path)}" in text for path in paths)
+    if os.name != "nt":
+        return all(f"local_path: {os.path.abspath(path)}" in text for path in paths)
+    locked = {os.path.normcase(os.path.normpath(value)) for value in _local_paths(text)}
+    return all(os.path.normcase(os.path.abspath(path)) in locked for path in paths)
+
+
+def _local_paths(text: str) -> Iterator[str]:
+    """Every ``local_path:`` scalar, unquoted (plain, single or double quoted)."""
+    for line in text.splitlines():
+        key, sep, value = line.strip().partition("local_path:")
+        if key or not sep:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] == "'":
+            value = value[1:-1].replace("''", "'")
+        elif len(value) >= 2 and value[0] == value[-1] == '"':
+            value = value[1:-1].replace("\\\\", "\\")
+        yield value
 
 
 def _trace(message: str) -> None:
@@ -206,8 +257,7 @@ def replay(argv: list[str]) -> bool:
         key = _key(create=False)
         if key is None or not _private_dir(path.parent):
             raise vr._Miss("no private key")
-        info = os.lstat(path)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        if not _private_file(path, os.lstat(path)):
             raise vr._Miss("record not private")
         raw = verdict_core.read_nofollow(path) or b""
         mac, _, body = raw.partition(b"\n")
@@ -363,6 +413,10 @@ def _write(path: Path, mac: bytes, body: bytes) -> None:
     import tempfile
 
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if os.name == "nt" and not _private_dir(path.parent):
+        from apm_cli.install import verdict_key_windows
+
+        verdict_key_windows.restrict_to_current_user(path.parent)
     if not _private_dir(path.parent):
         raise ValueError("records directory not private")
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".record-", suffix=".tmp")
