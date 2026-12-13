@@ -104,6 +104,10 @@ from scripts.architecture_linter.checks.install_lifecycle_serialization import (
     GUARD_LIFECYCLE_SERIALIZATION_CLOSED,
     check_lifecycle_serialization_closed_world,
 )
+from scripts.architecture_linter.checks.install_link_creation_sites import (
+    GUARD_LINK_CREATION_SITES,
+    check_link_creation_sites,
+)
 from scripts.architecture_linter.checks.install_local_reparent_rule import (
     GUARD_LOCAL_REPARENT_RULE,
     check_local_reparent_rule,
@@ -310,9 +314,21 @@ from scripts.architecture_linter.checks.install_uninstall_preflight import (
     GUARD_UNINSTALL_PREFLIGHT,
     check_uninstall_preflight,
 )
+from scripts.architecture_linter.checks.install_user_link_roots import (
+    GUARD_USER_LINK_ROOTS,
+    check_user_link_roots,
+)
+from scripts.architecture_linter.checks.install_user_scope_source_root import (
+    GUARD_USER_SCOPE_SOURCE_ROOT,
+    check_user_scope_source_root,
+)
 from scripts.architecture_linter.checks.install_verdict_core_owner import (
     GUARD_VERDICT_CORE_OWNER,
     check_verdict_core_owner,
+)
+from scripts.architecture_linter.checks.install_verdict_output_judge import (
+    GUARD_VERDICT_OUTPUT_JUDGE,
+    check_verdict_output_judge,
 )
 from scripts.architecture_linter.models import Rule
 
@@ -334,10 +350,45 @@ RULES: tuple[Rule, ...] = (
         "A replayed no-op repeats only closed-list static notices and opens only the probe socket.",
         check_replay_allowlists,
     ),
+    Rule(
+        id=GUARD_VERDICT_CORE_OWNER,
+        group="install_deployment",
+        guard_ids=(
+            GUARD_VERDICT_CORE_OWNER,
+            f"{GUARD_VERDICT_CORE_OWNER}-annotated-rebinding",
+            f"{GUARD_VERDICT_CORE_OWNER}-module-control-flow",
+            f"{GUARD_VERDICT_CORE_OWNER}-module-match",
+            f"{GUARD_VERDICT_CORE_OWNER}-module-walrus",
+        ),
+        description="The verified-state record primitives have one owner, one alias shim and "
+        "closed importers.",
+        check=check_verdict_core_owner,
+    ),
+    Rule(
+        id=GUARD_VERDICT_OUTPUT_JUDGE,
+        group="install_deployment",
+        guard_ids=(
+            GUARD_VERDICT_OUTPUT_JUDGE,
+            f"{GUARD_VERDICT_OUTPUT_JUDGE}-definer-only-defines",
+            f"{GUARD_VERDICT_OUTPUT_JUDGE}-reaching-strip",
+        ),
+        description="One owner judges a recorded run's output lines, on styling-stripped text.",
+        check=check_verdict_output_judge,
+    ),
     _rule(
-        GUARD_VERDICT_CORE_OWNER,
-        "The verified-state record primitives have one owner, one alias shim and closed importers.",
-        check_verdict_core_owner,
+        GUARD_USER_SCOPE_SOURCE_ROOT,
+        "Content scanners exclude HOME's top level only for the user scope, via one owner predicate.",
+        check_user_scope_source_root,
+    ),
+    _rule(
+        GUARD_USER_LINK_ROOTS,
+        "The user-link roots, and so path_security's named probes, are the catalog's roots.",
+        check_user_link_roots,
+    ),
+    _rule(
+        GUARD_LINK_CREATION_SITES,
+        "Only a closed list of modules creates links; each releases held proofs and probes first.",
+        check_link_creation_sites,
     ),
     _rule(
         GUARD_INSTALL_LOCKFILE_PREFLIGHT,
