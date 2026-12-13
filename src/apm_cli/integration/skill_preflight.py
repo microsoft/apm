@@ -324,13 +324,11 @@ class SkillConflict:
 
 
 def format_skill_conflicts(conflicts: Sequence[SkillConflict]) -> str:
-    """Group conflict facts with one nondestructive remedy."""
-    return "\n".join(
-        [
-            *(conflict.message() for conflict in conflicts),
-            SKILL_CONFLICT_UNMANAGED.sentence(),
-        ]
-    )
+    """Group conflict facts with one nondestructive remedy, for the scope that refused."""
+    remedy = SKILL_CONFLICT_UNMANAGED
+    if any(conflict.user_scope for conflict in conflicts):
+        remedy = remedy.with_command("apm install -g")
+    return "\n".join([*(conflict.message() for conflict in conflicts), remedy.sentence()])
 
 
 def _matches_deployed_file(
