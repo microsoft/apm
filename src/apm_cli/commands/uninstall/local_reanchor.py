@@ -1074,10 +1074,9 @@ def plan_prune_rekey_or_exit(lockfile, decision, declared_refs, project_root: Pa
             )
     except LocalReanchorRefused as exc:
         logger.error(f"Cannot prune: {exc}, so it cannot take the identity install records.")
-        logger.error_detail(
-            "Nothing was changed. Run 'apm install' to record the dependency graph, "
-            "then prune again."
-        )
+        from ...core.remediation import RESYNC_DEPLOYED
+
+        logger.error_detail(f"Nothing was changed. {RESYNC_DEPLOYED.sentence()}")
         sys.exit(1)
     return plan, promoted
 
