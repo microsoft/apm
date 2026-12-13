@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
+import socket
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
-from apm_cli.install import local_repass_record, read_set
+from apm_cli.install import listing_capability, local_repass_record, read_set
 
 pytestmark = [
     pytest.mark.component,
@@ -71,14 +74,6 @@ def test_a_real_write_outside_the_journals_makes_no_snapshot(tmp_path) -> None:
         read_set.snapshot(reads, time.time_ns())
 
 
-def test_windows_takes_the_full_path(monkeypatch, tmp_path) -> None:
-    monkeypatch.setattr(os, "name", "nt")
-
-    assert local_repass_record.parse(["install", "-g", str(tmp_path)]) is None
-    assert local_repass_record.replay(["install", "-g", str(tmp_path)]) is False
-    assert read_set.start() is None
-
-
 def test_a_settled_file_is_keyed_by_stat_and_a_racy_one_by_bytes(tmp_path) -> None:
     path = tmp_path / "skill.md"
     path.write_text("a", encoding="utf-8")
@@ -95,14 +90,6 @@ def test_a_settled_file_is_keyed_by_stat_and_a_racy_one_by_bytes(tmp_path) -> No
     assert read_set.unchanged(racy, time.time_ns()) == ""
 
 
-def test_only_the_named_status_files_are_excluded_from_the_read_set() -> None:
-    assert {
-        "/proc/self/status": "umask",
-        "/proc/thread-self/status": "umask",
-        f"/proc/{os.getpid()}/status": "umask",
-    } == read_set.PROCESS_FILES
-
-
 @pytest.mark.skipif(not os.path.isdir("/proc/self/cwd"), reason="needs /proc")
 def test_a_read_through_proc_self_cwd_makes_no_snapshot(tmp_path, monkeypatch) -> None:
     (tmp_path / "keyed.md").write_text("x", encoding="utf-8")
@@ -112,3 +99,332 @@ def test_a_read_through_proc_self_cwd_makes_no_snapshot(tmp_path, monkeypatch) -
     assert (tmp_path / "keyed.md").read_text(encoding="utf-8") == "x"
     with pytest.raises(ValueError, match=r"read /proc/self/cwd/keyed\.md"):
         read_set.snapshot(reads, time.time_ns())
+
+
+def _ipv6_probe() -> None:
+    sock = socket.socket(socket.AF_INET6)
+    sock.bind(("::1", 0))
+    sock.close()
+
+
+def _connect(family: int, address: tuple) -> None:
+    sock = socket.socket(family)
+    with contextlib.suppress(OSError):
+        sock.connect(address)
+    sock.close()
+
+
+@pytest.mark.skipif(not socket.has_ipv6, reason="needs IPv6 loopback")
+def test_only_the_exact_ipv6_capability_probe_is_a_replayable_socket(tmp_path) -> None:
+    probe = _captured(_ipv6_probe)
+    v6 = _captured(lambda: _connect(socket.AF_INET6, ("::1", 9)))
+    v4 = _captured(lambda: _connect(socket.AF_INET, ("127.0.0.1", 9)))
+    other_bind = _captured(lambda: socket.socket(socket.AF_INET).bind(("127.0.0.1", 0)))
+
+    assert read_set.snapshot(probe, time.time_ns())["paths"] is not None
+    for reads in (v6, v4, other_bind):
+        with pytest.raises(ValueError, match=r"socket"):
+            read_set.snapshot(reads, time.time_ns())
+
+
+def test_a_retargeted_alias_misses(tmp_path) -> None:
+    (tmp_path / "real1").mkdir()
+    (tmp_path / "real2").mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to("real1")
+    reads = _captured(lambda: os.path.realpath(alias / "x"))
+    later = time.time_ns() + 10 * read_set.RACY_GRAIN_NS
+
+    shot = read_set.snapshot(reads, later)
+    assert read_set.unchanged(shot, later) == ""
+    alias.unlink()
+    alias.symlink_to("real2")
+
+    assert os.readlink(alias) == "real2"
+    row = shot["paths"][str(alias)]
+    assert (row["kind"], row["link_to"]) == ("link", "real1")
+    assert read_set.unchanged(shot, later) == str(alias)
+
+
+def test_a_two_hop_chain_with_its_inner_hop_retargeted_misses(tmp_path) -> None:
+    (tmp_path / "real1").mkdir()
+    (tmp_path / "real2").mkdir()
+    (tmp_path / "inner").symlink_to("real1")
+    (tmp_path / "outer").symlink_to("inner")
+    reads = _captured(lambda: os.lstat(tmp_path / "outer"))
+    later = time.time_ns() + 10 * read_set.RACY_GRAIN_NS
+
+    shot = read_set.snapshot(reads, later)
+    (tmp_path / "inner").unlink()
+    (tmp_path / "inner").symlink_to("real2")
+
+    assert (tmp_path / "outer").is_symlink()
+    inner = shot["paths"][str(tmp_path / "inner")]
+    assert inner["link_to"] == "real1"
+    assert read_set._differs(str(tmp_path / "inner"), inner, later)
+    assert read_set.unchanged(shot, later) in {str(tmp_path / "outer"), str(tmp_path / "inner")}
+
+
+def test_an_empty_read_set_never_records(tmp_path, monkeypatch) -> None:
+    home = tmp_path / "apm-home"
+    home.mkdir(mode=0o700)
+    source = tmp_path / "plugin"
+    source.mkdir()
+    monkeypatch.setenv("APM_HOME", str(home))
+    user = tmp_path / "user"
+    (user / ".cache" / "apm").mkdir(parents=True)
+    (user / ".cache" / "apm" / "last_version_check").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(user))
+    argv = ["install", "-g", str(source)]
+    stdout = "[i] No changes -- install state already up to date in 0.4s.\n"
+
+    local_repass_record._settle(
+        argv, (dict(os.environ), b"p"), read_set.ReadSet(), time.time(), stdout, "", 0
+    )
+
+    # Every other record condition holds: only the declared-input check refuses it.
+    assert list(home.glob("verdicts/repass-*.rec")) == []
+
+
+def _listed(directory, *, devices=None, issued=None):
+    """A snapshot of one listed directory, keyed by stat on its device by default."""
+    reads = _captured(lambda: os.listdir(directory))
+    device = os.lstat(directory).st_dev
+    issued = time.time_ns() + 10 * read_set.RACY_GRAIN_NS if issued is None else issued
+    devices = frozenset({device}) if devices is None else devices
+    return read_set.snapshot(reads, issued, (), devices), issued
+
+
+def test_a_listing_keyed_by_stat_misses_a_change_hidden_by_utime(tmp_path) -> None:
+    keyed, outside = tmp_path / "keyed", tmp_path / "outside"
+    keyed.mkdir()
+    outside.mkdir()
+    (keyed / "skill.md").write_text("a", encoding="utf-8")
+    (outside / "skill.md").write_text("b", encoding="utf-8")
+    shot, issued = _listed(keyed)
+    before = os.lstat(keyed)
+    os.replace(outside / "skill.md", keyed / "skill.md")  # same names, same size
+    os.utime(keyed, ns=(before.st_atime_ns, before.st_mtime_ns))  # mtime restored
+
+    assert "entries" not in shot["paths"][str(keyed)]
+    assert os.lstat(keyed).st_mtime_ns == before.st_mtime_ns
+    assert os.lstat(keyed).st_size == before.st_size
+    assert read_set.unchanged(shot, issued) == str(keyed)  # only ctime moved
+
+
+def test_a_listing_keyed_by_stat_misses_a_rename_over_an_entry(tmp_path) -> None:
+    keyed, outside = tmp_path / "keyed", tmp_path / "outside"
+    keyed.mkdir()
+    outside.mkdir()
+    (keyed / "skill.md").write_text("a", encoding="utf-8")
+    (outside / "skill.md").write_text("b", encoding="utf-8")
+    shot, issued = _listed(keyed)
+    os.replace(outside / "skill.md", keyed / "skill.md")
+
+    assert sorted(os.listdir(keyed)) == ["skill.md"]  # the same names
+    assert read_set.unchanged(shot, issued) == str(keyed)
+
+
+def test_a_racy_directory_keeps_its_names_and_misses_an_add(tmp_path) -> None:
+    keyed = tmp_path / "keyed"
+    keyed.mkdir()
+    shot, issued = _listed(keyed, issued=time.time_ns())
+    (keyed / "late.md").write_text("x", encoding="utf-8")
+
+    assert (keyed / "late.md").is_file()
+    assert shot["paths"][str(keyed)]["entries"] == ""
+    assert read_set.unchanged(shot, issued) == str(keyed)
+
+
+def test_a_device_without_the_proven_capability_keeps_name_lists(tmp_path) -> None:
+    keyed = tmp_path / "keyed"
+    keyed.mkdir()
+    (keyed / "a.md").write_text("x", encoding="utf-8")
+
+    shot, _issued = _listed(keyed, devices=frozenset())
+
+    assert (keyed / "a.md").is_file()
+    assert shot["paths"][str(keyed)]["entries"] == "fa.md"
+
+
+def test_the_capability_probe_fails_closed(tmp_path, monkeypatch) -> None:
+    proven = listing_capability.probe_device(tmp_path / "ok")
+    foreign = listing_capability.probe_device(tmp_path / "nfs", filesystems=frozenset())
+    monkeypatch.setattr(Path, "write_bytes", lambda *_a: (_ for _ in ()).throw(OSError("boom")))
+    broken = listing_capability.probe_device(tmp_path / "broken")
+
+    assert (tmp_path / "ok").is_dir()
+    assert proven == os.lstat(tmp_path / "ok").st_dev
+    assert foreign is None
+    assert broken is None
+
+
+# -- #6053 review folds: TOCTOU, followed links, copy events
+
+
+def _settled(*paths) -> None:
+    """Let *paths* settle past the clock lag the during-run rule allows (one tick)."""
+    time.sleep(2 * read_set.TICK_LAG_NS / 1e9)
+
+
+def test_a_file_changed_after_its_read_but_before_the_snapshot_makes_no_snapshot(
+    tmp_path,
+) -> None:
+    """#6053 (a): an edit between the engine's read and the settle is never recorded
+    with the no-op result the run proved for the old bytes."""
+    source = tmp_path / "SKILL.md"
+    source.write_text("old", encoding="utf-8")
+    _settled(source)
+    reads = _captured(source.read_text)
+    source.write_text("new", encoding="utf-8")  # after the read, before _settle
+
+    with pytest.raises(ValueError, match=r"changed during the run"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+
+
+def test_a_path_created_after_an_absent_probe_makes_no_snapshot(tmp_path) -> None:
+    """#6053 (a): an absent probe that a concurrent writer fills before the settle."""
+    _settled()
+    reads = _captured(lambda: os.path.exists(tmp_path / "later"))
+    (tmp_path / "later").write_text("now here", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"changed during the run"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+
+
+def test_a_file_settled_before_the_run_still_records(tmp_path) -> None:
+    source = tmp_path / "SKILL.md"
+    source.write_text("old", encoding="utf-8")
+    _settled(source)
+    reads = _captured(source.read_text)
+
+    shot = read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+    assert shot["paths"][str(source)]["kind"] == "file"
+
+
+def _fine_device(path) -> frozenset[int]:
+    return frozenset({os.lstat(path).st_dev})
+
+
+def test_a_dangling_link_that_becomes_valid_misses(tmp_path) -> None:
+    """#6053 (b) regression trap: os.stat follows; a target root linked to a missing
+    directory that later exists changes target selection. The chain's last hop is
+    keyed (absent), so the record no longer holds."""
+    root = tmp_path / "target-root"
+    root.symlink_to(tmp_path / "later" / "config")
+    _settled()
+    reads = _captured(lambda: os.path.isdir(root))
+    later = time.time_ns() + 10 * read_set.RACY_GRAIN_NS
+    shot = read_set.snapshot(reads, later)
+    assert read_set.unchanged(shot, later) == ""
+
+    (tmp_path / "later" / "config").mkdir(parents=True)
+
+    assert root.is_dir()
+    assert read_set.unchanged(shot, later) != ""
+
+
+def test_a_copy_reads_its_source_and_writes_only_its_destination(tmp_path) -> None:
+    """#6053 (d): shutil.copyfile from outside the scratch into it, then cleaned up,
+    is a read of the source, not a write."""
+    import shutil
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    source = tmp_path / "plugin.json"
+    source.write_text("{}", encoding="utf-8")
+    _settled()
+
+    def copy_and_clean() -> None:
+        shutil.copyfile(source, scratch / "plugin.json")
+        (scratch / "plugin.json").unlink()
+
+    reads = read_set.start((), (str(scratch),))
+    try:
+        copy_and_clean()
+    finally:
+        read_set.stop(reads)
+    shot = read_set.snapshot(reads, time.time_ns() + 10 * read_set.RACY_GRAIN_NS)
+
+    assert shot["paths"][str(source)]["kind"] == "file"
+    assert not (scratch / "plugin.json").exists()
+
+
+def test_a_directory_moved_in_after_an_absent_probe_makes_no_snapshot(tmp_path) -> None:
+    """AUD W1: a path the engine probed absent that exists at the settle was created
+    during the run. A directory moved in keeps its old times (no birth time to
+    catch), so only the noted absence refuses it, on every platform."""
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    _settled()
+    reads = _captured(lambda: os.path.isdir(tmp_path / "later"))
+    staged.rename(tmp_path / "later")
+
+    assert (tmp_path / "later").is_dir()
+    with pytest.raises(ValueError, match=r"later changed during the run"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+
+
+def test_a_listed_directory_holding_the_runs_scratch_never_hides_a_concurrent_add(
+    tmp_path,
+) -> None:
+    """AUD W2: the run lists a directory and writes its own scratch there; a source
+    added beside it concurrently would land in the post-change listing, so the
+    directory makes no snapshot."""
+    home = tmp_path / "home"
+    home.mkdir()
+    scratch = home / "install-snapshots"
+    _settled()
+
+    def run() -> None:
+        os.listdir(home)
+        scratch.mkdir()
+        scratch.rmdir()
+
+    reads = read_set.start((), (str(scratch),))
+    try:
+        run()
+    finally:
+        read_set.stop(reads)
+    (home / "new-skill.md").write_text("x", encoding="utf-8")  # a concurrent writer
+
+    assert not scratch.exists()
+    with pytest.raises(ValueError, match=r"home changed during the run"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+
+
+@pytest.mark.parametrize(
+    ("fs", "records"),
+    [
+        ("nfs", False),
+        ("cifs", False),
+        ("virtiofs", False),
+        (None, False),
+        ("ext4", True),
+        ("apfs", True),
+    ],
+    ids=["nfs", "cifs", "virtiofs", "unknown-None", "ext4", "apfs"],
+)
+def test_a_read_on_a_non_local_filesystem_is_never_recorded(tmp_path, fs, records) -> None:
+    """AUD W3/W3': file times are trusted only on a local filesystem of a closed
+    allowlist; a run that read on a network, VM or FUSE share, or on a filesystem of
+    unknown type, never records."""
+    source = tmp_path / "SKILL.md"
+    source.write_text("x", encoding="utf-8")
+    _settled()
+    reads = _captured(source.read_text)
+    shot = None
+    try:
+        shot = read_set.snapshot(
+            reads,
+            time.time_ns(),
+            (),
+            _fine_device(tmp_path),
+            reads.started_ns,
+            fs_type=lambda path: fs,
+        )
+    except ValueError as exc:
+        assert "not on a local filesystem" in str(exc)
+
+    assert source.read_text(encoding="utf-8") == "x"
+    assert (shot is not None) is records

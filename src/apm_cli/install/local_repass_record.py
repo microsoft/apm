@@ -346,10 +346,12 @@ def recording(argv: list[str]) -> Iterator[None]:
 
 def _output_refusal(stdout_text: str, stderr_text: str) -> str:
     from apm_cli.install import static_notices
+    from apm_cli.install.verdict_write import unsettled_line
 
-    for line in (stdout_text + stderr_text).splitlines():
-        if vr._WARNING_LINE.match(line) and not static_notices.allowed_line(line):
-            return f"a warning or error line: {line.strip()[:80]}"
+    # The one owner of the warning-line check: styling stripped, other escapes refused.
+    unsettled = unsettled_line(stdout_text + stderr_text, allowed=static_notices.allowed_line)
+    if unsettled is not None:
+        return f"a warning or error line: {unsettled[:80]}"
     if _NOOP_SUMMARY not in stdout_text:
         return "the engine did not report a no-op"
     if vr._CLOCK_RE.search(stdout_text) or vr._CLOCK_RE.search(stderr_text):
@@ -381,9 +383,15 @@ def _settle(
             raise ValueError("elapsed")
         issued = time.time_ns()
         _target, sources = parse(argv) or (None, [])
+        # C2/C3: raises on a write, spawn, link or special file.
+        from apm_cli.install import listing_capability
+
+        device = listing_capability.probe_device(_records() / ".listing-probe")
+        devices = frozenset() if device is None else frozenset({device})
         shot = read_set.snapshot(
-            reads, issued, (*sources, str(vr._apm_home()))
-        )  # C2/C3: raises on a write, spawn, link or special file
+            reads, issued, (*sources, str(vr._apm_home())), devices, reads.started_ns
+        )
+        _require_declared_inputs(shot, sources)
         key = _key(create=True)
         if key is None:
             home_ok = _private_dir(vr._apm_home(), admin_owner=True)
@@ -412,6 +420,20 @@ def _settle(
         _trace(f"recorded ({len(shot['paths'])} paths, {len(body)} bytes, {spent:.3f}s)")
     except Exception as exc:  # no record; the run's own result stands (C5)
         _trace(f"no record ({exc if isinstance(exc, ValueError) else type(exc).__name__})")
+
+
+def _require_declared_inputs(shot: dict, sources: list[str]) -> None:
+    """Fail closed: a read set that misses the run's own declared inputs proves nothing.
+
+    Every recording run reads the user lockfile and probes each requested source
+    directory; a capture that saw neither (an empty or broken read set) would key
+    a record that replays over any change.
+    """
+    keyed = shot.get("paths") or {}
+    declared = [str(vr._apm_home() / "apm.lock.yaml"), *(os.path.abspath(p) for p in sources)]
+    missing = [path for path in declared if path not in keyed]
+    if missing:
+        raise ValueError(f"read set misses a declared input: {missing[0]}")
 
 
 def _write(path: Path, mac: bytes, body: bytes) -> None:

@@ -143,6 +143,8 @@ In earlier releases, `apm update` self-updated the **APM CLI binary**. That beha
 
 For one release after the rename, running `apm update` from a directory **without an `apm.yml`** prints a deprecation banner and forwards to `apm self-update`. This shim is removed in the next minor release. Use your package manager for CLI upgrades, or `apm self-update` for standalone installs.
 
+`apm update` never uses an `apm.yml` in or above your home directory from a folder below it, and never forwards that case to `apm self-update`: it exits 1 naming the file and writes nothing. Run `apm init --yes` to start a project in this folder, `apm install -g <org/repo>` and then `apm update -g` for the user scope, or run `apm update` from that file's directory.
+
 ## Related
 
 - [`apm install --frozen`](../install/) -- read-only install pinned to `apm.lock.yaml`; fails on drift. Use this in CI.

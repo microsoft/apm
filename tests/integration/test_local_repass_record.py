@@ -23,7 +23,11 @@ import pytest
 from tests.fixtures.perf.offline import isolated_environment
 from tests.fixtures.perf.plugins import _plugin
 
-pytestmark = [pytest.mark.e2e, pytest.mark.promise("P-PERF-count-budgets")]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.promise("P-PERF-count-budgets"),
+    pytest.mark.skipif(os.name != "posix", reason="the local re-pass record is POSIX only"),
+]
 
 _TRACE = "[i] verdict record: "
 _ELAPSED = re.compile(r"in \d+\.\ds\.")
@@ -364,3 +368,120 @@ def test_a_different_umask_falls_through_with_the_full_paths_modes(tmp_path) -> 
     assert fell.returncode == full.returncode == 0
     assert _out(fell, world) == _out(full, twin)
     assert world.state() == twin.state()
+
+
+# A sitecustomize for the recording run: another writer appends to one source file
+# when _settle starts, after the engine read it (#6053 thread a, Gate B's probe).
+_CONCURRENT_EDIT = """
+import importlib.abc, importlib.util, os, sys
+
+FLAG, EDIT = os.environ["REPASS_EDIT_FLAG"], os.environ["REPASS_EDIT_FILE"]
+
+
+def _edit():
+    from apm_cli.install import read_set
+
+    saved = list(read_set._ACTIVE)
+    read_set._ACTIVE.clear()
+    read_set._bind(None)
+    try:
+        os.unlink(FLAG)
+        with open(EDIT, "a", encoding="utf-8") as handle:
+            handle.write("\\nconcurrent edit\\n")
+    finally:
+        read_set._ACTIVE.extend(saved)
+        read_set._bind(saved[-1] if saved else None)
+
+
+class _Loader(importlib.abc.Loader):
+    def __init__(self, inner):
+        self.inner = inner
+
+    def create_module(self, spec):
+        return self.inner.create_module(spec)
+
+    def exec_module(self, module):
+        self.inner.exec_module(module)
+        real = module._settle
+
+        def settle(*args, **kwargs):
+            if os.path.exists(FLAG):
+                _edit()
+            return real(*args, **kwargs)
+
+        module._settle = settle
+
+
+class _Finder(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path, target=None):
+        if name != "apm_cli.install.local_repass_record":
+            return None
+        sys.meta_path.remove(self)
+        try:
+            spec = importlib.util.find_spec(name)
+        finally:
+            sys.meta_path.insert(0, self)
+        if spec is not None:
+            spec.loader = _Loader(spec.loader)
+        return spec
+
+
+sys.meta_path.insert(0, _Finder())
+"""
+
+
+def test_a_concurrent_source_edit_before_settle_is_never_replayed_as_a_no_op(tmp_path) -> None:
+    """#6053 (a), Gate B: a source edited after the engine read it and before the
+    recording run settles is never recorded with that run's no-op result; the next
+    run takes the full path and deploys the edit.
+
+    Every run of this cell drives the source entry point: the edit is injected
+    through a sitecustomize, which a frozen binary never imports, and all three
+    runs must be the same build for a record to apply."""
+    import sys
+
+    _APM[:] = [sys.executable, "-c", "from apm_cli.entrypoint import main; main()"]
+    world = _World(tmp_path / "w")
+    edit = world.plugins[0] / "skills" / "np00-s0" / "SKILL.md"
+    flag = tmp_path / "flag"
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "sitecustomize.py").write_text(_CONCURRENT_EDIT, encoding="utf-8")
+    first = world.install()
+    assert first.returncode == 0, first.stderr[-1500:]
+    world.env = {
+        **world.env,
+        "PYTHONPATH": str(site),
+        "REPASS_EDIT_FLAG": str(flag),
+        "REPASS_EDIT_FILE": str(edit),
+    }
+    flag.write_text("x", encoding="utf-8")
+    second = world.install()  # the no-op run that would record; the edit lands at _settle
+    assert second.returncode == 0, second.stderr[-1500:]
+    assert not flag.exists()
+    assert not any(t.startswith("recorded") for t in _trace(second)), _trace(second)
+
+    third = world.install()
+
+    assert third.returncode == 0, third.stderr[-1500:]
+    assert "hit" not in _trace(third), _trace(third)
+    deployed = world.skills / "np00-s0" / "SKILL.md"
+    assert deployed.read_text(encoding="utf-8") == edit.read_text(encoding="utf-8")
+
+
+def test_a_dangling_target_root_link_that_becomes_valid_misses(tmp_path) -> None:
+    """#6053 (b) regression trap, Gate B: a target root linked to a missing directory
+    is keyed through its chain; once the directory exists the record no longer holds."""
+    world = _World(tmp_path / "w")
+    real = world.home / "claude-real"
+    (world.home / ".claude").symlink_to(real)
+    for _ in range(2):
+        world.install()
+    recorded = world.install()
+    real.mkdir()
+
+    after = world.install()
+
+    assert recorded.returncode == 0 and after.returncode == 0, after.stderr[-1500:]
+    assert real.is_dir()
+    assert "hit" not in _trace(after), _trace(after)

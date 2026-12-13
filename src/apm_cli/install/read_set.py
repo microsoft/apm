@@ -32,8 +32,13 @@ import threading
 import time
 from typing import Any
 
+from apm_cli.install.static_notices import socket_probe
+
 # File times can trail the clock (coarse kernel clocks; 2 s on FAT).
 RACY_GRAIN_NS = 2_000_000_000
+# How far a file time can trail the clock on a device that proved fine-grained
+# times (listing_capability: a few coarse kernel ticks).
+TICK_LAG_NS = 30_000_000
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 _WRITE_EVENTS = frozenset(
     {
@@ -57,6 +62,10 @@ _WRITE_EVENTS = frozenset(
         "shutil.unpack_archive",
     }
 )
+# shutil audit events whose arguments are (src, dst): only dst is written.
+_COPY_EVENTS = frozenset(
+    {"shutil.copyfile", "shutil.copymode", "shutil.copystat", "shutil.copytree"}
+)
 _OPAQUE_EVENTS = frozenset(
     {
         "os.exec",
@@ -68,7 +77,6 @@ _OPAQUE_EVENTS = frozenset(
         "os.startfile",
         "os.system",
         "pty.spawn",
-        "socket.bind",
         "socket.connect",
         "socket.getaddrinfo",
         "socket.gethostbyname",
@@ -104,6 +112,8 @@ class ReadSet:
         self.opened: set[str] = set()
         self.probed: set[str] = set()
         self.probed_objects: list[Any] = []
+        self.sockets = 0
+        self.probe_binds = 0
         self.listed: set[str] = set()
         self.cwd = os.getcwd()
         self.started_ns = time.time_ns()
@@ -119,6 +129,12 @@ class ReadSet:
         # Windows: a transient file's bytes before the run's first write to it, so a
         # write that leaves them unchanged (git's empty config) reads as unchanged.
         self.before: dict[str, bytes | None] = {}
+        # Paths a no-op chmod touched (their ctime moves with no change).
+        self.chmodded: set[str] = set()
+        self.parents_written: set[str] = set()
+        # Paths a probe found absent (AUD W1): one that exists at the snapshot was
+        # created during the run.
+        self.absent: set[str] = set()
 
     def _path(self, path: Any) -> str | None:
         if isinstance(path, int):
@@ -136,6 +152,8 @@ class ReadSet:
     def wrote(self, event: str, paths: tuple) -> None:
         """A write event: journal paths are judged at snapshot(); anything else is a doubt."""
         named = [self._path(p) for p in paths if not isinstance(p, int)]
+        if named and all(p is not None and _bytecode_cache(p) for p in named):
+            return  # the interpreter caching compiled code: not install state
         if not named and all(isinstance(p, int) for p in paths):
             return  # by fd: covered by the open that made the fd
         for path in named:
@@ -181,6 +199,10 @@ class ReadSet:
             noop = info is None
         if noop:
             self.probed.add(absolute)
+            if event == "os.chmod":
+                self.chmodded.add(absolute)
+            elif event in ("os.remove", "os.rmdir"):
+                self.absent.add(absolute)
         else:
             self.wrote(event, (absolute,))
 
@@ -260,6 +282,9 @@ def _bytecode_cache(path: str) -> bool:
 
 
 _ACTIVE: list[ReadSet] = []
+# The active read set's probe recorders, read by the stat wrappers (None: inactive).
+_ADD: Any = None
+_APPEND: Any = None
 _LOCK = threading.Lock()
 _HOOKED: list[bool] = []
 _REAL: dict[str, Any] = {}
@@ -267,7 +292,7 @@ _REAL: dict[str, Any] = {}
 
 _HANDLED = frozenset(
     {"open", "os.listdir", "os.scandir", "os.mkdir", "os.remove", "os.rmdir", "os.chmod"}
-    | {"socket.bind", "os.chdir"}
+    | {"socket.__new__", "socket.bind", "os.chdir"}
     | _WRITE_EVENTS
     | _OPAQUE_EVENTS
 )
@@ -284,8 +309,20 @@ def _hook(event: str, args: tuple) -> None:
         reads.listing(args[0] if args else None)
     elif event in ("os.mkdir", "os.remove", "os.rmdir", "os.chmod"):
         reads.changed(event, args)
-    elif event == "socket.bind" and _loopback_probe(args):
-        pass  # urllib3's IPv6 capability probe at import: port 0, never connects
+    elif event == "socket.__new__":
+        reads.sockets += 1
+    elif event == "socket.bind":
+        sock = args[0] if args else None
+        if socket_probe(getattr(sock, "family", -1), args[1] if len(args) > 1 else None):
+            reads.probe_binds += 1
+        else:
+            reads.doubt(f"socket.bind {args[1:2]!r}"[:160])
+    elif event in _COPY_EVENTS:
+        # (src, dst): the copy reads src (its bytes and listings are noted by their own
+        # open and scandir events) and writes only dst (#6053).
+        if args:
+            reads.probe(args[0])
+        reads.wrote(event, args[1:2])
     elif event in _WRITE_EVENTS:
         paths = args[:2] if event in ("os.rename", "os.link", "os.symlink") else args[:1]
         reads.wrote(event, paths)
@@ -295,28 +332,27 @@ def _hook(event: str, args: tuple) -> None:
         reads.doubt("changed directory")
 
 
-def _loopback_probe(args: tuple) -> bool:
-    address = args[1] if len(args) > 1 else None
-    return (
-        isinstance(address, tuple)
-        and len(address) >= 2
-        and address[0] in ("::1", "127.0.0.1")
-        and address[1] == 0
-    )
-
-
 def _wrap(name: str) -> Any:
     real = getattr(os, name)
+    if name in ("stat", "lstat"):
+        _REAL[name] = real
+        return _wrap_stat(name, real)
 
     def wrapper(path: Any, *args: Any, **kwargs: Any) -> Any:
-        if _ACTIVE:
+        # The hottest path of a recording run (tens of thousands of calls): one global
+        # read when inactive; a bound method call when active.
+        if _ADD is not None:
             if kwargs and kwargs.get("dir_fd") is not None:
                 _ACTIVE[-1].doubt(f"{name} relative to a directory fd")
             elif type(path) is str:
-                _ACTIVE[-1].probed.add(path)
-            elif not isinstance(path, int):
-                _ACTIVE[-1].probed_objects.append(path)  # named once, in snapshot()
-        return real(path, *args, **kwargs)
+                _ADD(path)
+            elif type(path) is not int:
+                _APPEND(path)  # named once, in snapshot()
+        try:
+            return real(path, *args, **kwargs)
+        except FileNotFoundError:
+            _note_absent(path)
+            raise
 
     _REAL[name] = real
     return wrapper
@@ -329,10 +365,41 @@ def _wrap_path(name: str) -> Any:
     def wrapper(path: Any, *args: Any, **kwargs: Any) -> Any:
         if _ACTIVE:
             _ACTIVE[-1].probe(path)
-        return real(path, *args, **kwargs)
+        result = real(path, *args, **kwargs)
+        if result is False and name in ("exists", "lexists"):
+            _note_absent(path)  # AUD W1: nt._path_* answers absence without raising
+        return result
 
     _REAL[f"path.{name}"] = real
     return wrapper
+
+
+def _wrap_stat(name: str, real: Any) -> Any:
+    """``os.stat``/``os.lstat`` without argument packing: the hottest call of a run."""
+
+    def wrapper(path: Any, *, dir_fd: Any = None, follow_symlinks: bool = True) -> Any:
+        if _ADD is not None:
+            if dir_fd is not None:
+                _ACTIVE[-1].doubt(f"{name} relative to a directory fd")
+            elif type(path) is str:
+                _ADD(path)
+            elif type(path) is not int:
+                _APPEND(path)  # named once, in snapshot()
+        try:
+            if name == "lstat":
+                return real(path, dir_fd=dir_fd)
+            return real(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+        except FileNotFoundError:
+            _note_absent(path)
+            raise
+
+    return wrapper
+
+
+def _note_absent(path: Any) -> None:
+    """A probe found *path* absent (AUD W1); the exception path only, so free on a hit."""
+    if _ACTIVE and type(path) is not int:
+        _ACTIVE[-1].absent.add(_raw(path))
 
 
 def _rmtree(path: Any, *args: Any, **kwargs: Any) -> Any:
@@ -370,7 +437,14 @@ def start(ignore: tuple[str, ...] = (), transient: tuple[str, ...] = ()) -> Read
             _REAL["rmtree"] = shutil.rmtree
             shutil.rmtree = _rmtree
         _ACTIVE.append(reads)
+        _bind(reads)
     return reads
+
+
+def _bind(reads: ReadSet | None) -> None:
+    global _ADD, _APPEND
+    _ADD = None if reads is None else reads.probed.add
+    _APPEND = None if reads is None else reads.probed_objects.append
 
 
 def stop(reads: ReadSet | None) -> None:
@@ -378,6 +452,7 @@ def stop(reads: ReadSet | None) -> None:
     with _LOCK:
         if reads is not None and reads in _ACTIVE:
             _ACTIVE.remove(reads)
+        _bind(_ACTIVE[-1] if _ACTIVE else None)
         if not _ACTIVE:
             for name, real in _REAL.items():
                 if name.startswith("path."):
@@ -457,8 +532,9 @@ def _kind(info: os.stat_result | None, path: str, *, allow_links: bool = False) 
     return "file"
 
 
-def _entries(path: str, strict: bool) -> list[list[str]]:
-    """Names and lstat types; a link is listed as one, except inside the strict zone (C3)."""
+def _entries(path: str, strict: bool) -> str:
+    """Names with their lstat type (``d``, ``f`` or ``l``), ``/``-joined (no name holds
+    ``/``); a link is listed as one, except inside the strict zone (C3)."""
     rows = []
     with os.scandir(path) as scan:
         for entry in scan:
@@ -467,10 +543,10 @@ def _entries(path: str, strict: bool) -> list[list[str]]:
             ):
                 if strict:
                     raise ValueError(f"{entry.path} is a link")
-                rows.append([entry.name, "link"])
-                continue
-            rows.append([entry.name, "dir" if entry.is_dir(follow_symlinks=False) else "file"])
-    return sorted(rows)
+                rows.append("l" + entry.name)
+            else:
+                rows.append(("d" if entry.is_dir(follow_symlinks=False) else "f") + entry.name)
+    return "/".join(sorted(rows))
 
 
 def _strict(path: str, roots: tuple[str, ...]) -> bool:
@@ -478,17 +554,32 @@ def _strict(path: str, roots: tuple[str, ...]) -> bool:
     return any(path == root[:-1] or path.startswith(root) for root in roots)
 
 
-def snapshot(reads: ReadSet, issued_ns: int, strict: tuple[str, ...] = ()) -> dict:
+def snapshot(
+    reads: ReadSet,
+    issued_ns: int,
+    strict: tuple[str, ...] = (),
+    listing_devices: frozenset[int] = frozenset(),
+    started_ns: int | None = None,
+    fs_type: Any = None,
+) -> dict:
     """The identity of every noted path; ValueError when one cannot be proven (C3).
 
     Inside the *strict* roots (the requested sources and the APM home) a link
     makes no snapshot. Elsewhere a path the run only probed may be a link (macOS
     ``/var``, a symlinked dotfile): it is keyed by its lstat type and target,
     never followed.
+
+    With *started_ns* (when the read set started, before any read), a path whose
+    mtime or ctime is not older than that, less the device's clock lag, changed
+    during the run, possibly after the engine read it: no snapshot (#6053). A
+    change after a read always moves ctime past the start.
     """
     roots = tuple(os.path.normcase(os.path.join(os.path.abspath(root), "")) for root in strict)
     if reads.doubts:
         raise ValueError(" ; ".join(reads.doubts[:3]))
+    if reads.sockets and (reads.sockets, reads.probe_binds) != (1, 1):
+        # Only the one allowlisted probe socket (static_notices.LOOPBACK_PROBES).
+        raise ValueError(f"{reads.sockets} socket(s), {reads.probe_binds} probe bind(s)")
     kept: set[str] = set()
     for path in sorted(reads.journaled):
         if _lstat(path) is not None:
@@ -498,6 +589,7 @@ def snapshot(reads: ReadSet, issued_ns: int, strict: tuple[str, ...] = ()) -> di
                 continue
             raise ValueError(f"left {path}")  # a journal write that stayed is a change
     reads.probed.update(_raw(path) for path in {id(o): o for o in reads.probed_objects}.values())
+    reads.parents_written = {os.path.dirname(path) for path in reads.journaled}
     opened, probed, listed = (
         reads.resolved(raw) for raw in (reads.opened, reads.probed, reads.listed)
     )
@@ -505,16 +597,30 @@ def snapshot(reads: ReadSet, issued_ns: int, strict: tuple[str, ...] = ()) -> di
         if path == "/proc" or path.startswith("/proc/"):
             raise ValueError(f"read {path}")  # opaque per-process state (AUD E2)
     opened |= kept
+    if started_ns is not None:
+        _require_still_absent(reads)
+    network = _network_check(fs_type)
     code = _code_roots()
     paths: dict[str, Any] = {}
+    code_paths: list[str] = []
     for path in sorted(opened | probed | listed):
         info = _lstat(path)
         is_code = os.path.normcase(path).startswith(code)
+        if started_ns is not None and info is not None and not is_code:
+            _require_settled(reads, path, info, started_ns, listing_devices, path in listed)
+            if path in opened or path in listed:
+                network(path, info)
+        if is_code and (info is None or not stat.S_ISLNK(info.st_mode)):
+            # Interpreter code (and the import system's listings of its directories)
+            # is bound by the build identity: one lstat digest for all, never re-listed;
+            # a directory's mtime/ctime move with any entry added or removed.
+            code_paths.append(path)
+            continue
         in_strict = _strict(path, roots)
         if info is not None and _is_link(info):
             if path in opened or path in listed or in_strict:
                 raise ValueError(f"{path} is a link")
-            paths[path] = {"kind": "link", "target": os.readlink(path)}
+            _key_chain(path, paths, roots)
             continue
         # Code under the interpreter's prefix may be hard-linked (uv's cache); it
         # is bound by the build identity and keyed by its stat tuple.
@@ -530,9 +636,127 @@ def snapshot(reads: ReadSet, issued_ns: int, strict: tuple[str, ...] = ()) -> di
             if path in opened and not is_code and _racy(info, issued_ns):
                 row["sha256"] = _digest(path, info)
         if kind == "dir" and path in listed:
-            row["entries"] = _entries(path, in_strict)
+            # A directory's mtime/ctime move with any entry created, deleted or
+            # renamed (POSIX): its stat tuple keys the listing. Only a racy one
+            # (changed within the grain before issue) records its entries too.
+            row["stat"] = _tuple(info)
+            # AUD D3-D5: only a device that proved its directory times move, and
+            # never the strict zone or a racy directory, keys a listing by stat.
+            if in_strict or info.st_dev not in listing_devices or _racy(info, issued_ns):
+                row["entries"] = _entries(path, in_strict)
         paths[path] = row
-    return {"cwd": reads.cwd, "paths": paths}
+    return {
+        "cwd": reads.cwd,
+        "paths": paths,
+        "code": code_paths,
+        "code_stat": _code_stat(code_paths),
+    }
+
+
+def _require_settled(
+    reads: ReadSet,
+    path: str,
+    info: os.stat_result,
+    started_ns: int,
+    devices: frozenset[int],
+    listed: bool,
+) -> None:
+    """ValueError when *path* changed during the run, possibly after the engine read it.
+
+    A file or a listed directory is judged by its mtime and ctime (ctime alone moves
+    on a no-op chmod the run itself made, so only mtime then). A directory the run
+    itself wrote scratch into is judged by the journal instead. A directory that was
+    only probed is keyed by kind and mode, so unrelated entries never matter: it is
+    judged by its birth time where the platform reports one (created during the run).
+    """
+    if reads._is_transient(path) or os.path.basename(path) == "__pycache__":
+        return  # scratch the run itself writes through, and interpreter bytecode caches
+    lag = TICK_LAG_NS if info.st_dev in devices else RACY_GRAIN_NS
+    if stat.S_ISDIR(info.st_mode):
+        if path in reads.parents_written:
+            if listed:  # AUD W2: its entries may hold a concurrent add beside the scratch
+                raise ValueError(f"{path} changed during the run")
+            return
+        if not listed:
+            born = getattr(info, "st_birthtime", None)
+            if born is None or int(born * 1e9) < started_ns - lag:
+                return
+            raise ValueError(f"{path} changed during the run")
+    moved = info.st_mtime_ns if path in reads.chmodded else max(info.st_mtime_ns, info.st_ctime_ns)
+    if moved >= started_ns - lag:
+        raise ValueError(f"{path} changed during the run")
+
+
+def _require_still_absent(reads: ReadSet) -> None:
+    """ValueError when a path a probe found absent exists now (AUD W1): created
+    during the run, possibly after the engine decided on its absence."""
+    for path in sorted(reads.resolved(reads.absent)):
+        if reads._is_transient(path) or path.startswith("/proc/"):
+            continue  # scratch the run itself writes through
+        if _lstat(path) is not None:
+            raise ValueError(f"{path} changed during the run")
+
+
+# AUD W3': the during-run rule trusts file times only on a local filesystem whose
+# times come from this machine's clock: a closed allowlist. Any other type (a
+# network, VM, container or FUSE share) or an unknown one makes no record.
+def _local_filesystems() -> frozenset[str]:
+    from apm_cli.install.listing_capability import LISTING_FILESYSTEMS
+
+    return LISTING_FILESYSTEMS | {"overlay", "ext2", "ext3", "f2fs", "hfsplus"}
+
+
+def _network_check(fs_type: Any) -> Any:
+    """A per-device check (one statfs per distinct device, cached) that refuses a
+    path on a filesystem outside the local allowlist (AUD W3')."""
+    if fs_type is None:
+        from apm_cli.install import listing_capability
+
+        fs_type = listing_capability.fs_type
+    local = _local_filesystems()
+    seen: dict[int, bool] = {}
+
+    def check(path: str, info: os.stat_result) -> None:
+        trusted = seen.get(info.st_dev)
+        if trusted is None:
+            trusted = seen[info.st_dev] = fs_type(path) in local
+        if not trusted:
+            raise ValueError(f"{path} is not on a local filesystem")
+
+    return check
+
+
+def _key_chain(path: str, paths: dict[str, Any], roots: tuple[str, ...]) -> None:
+    """Key every hop of a probed-only link chain (AUD: lstat type and readlink text);
+    a hop inside the strict zone, or a chain longer than 40, makes no snapshot."""
+    hop = path
+    for _ in range(40):
+        info = _lstat(hop)
+        if info is None or not stat.S_ISLNK(info.st_mode):
+            if hop not in paths:
+                kind = _kind(info, hop)
+                row: dict[str, Any] = {"kind": kind}
+                if info is not None:
+                    row["mode"] = stat.S_IMODE(info.st_mode)
+                if kind == "file":
+                    row["stat"] = _tuple(info)
+                paths[hop] = row
+            return
+        if hop != path and _strict(hop, roots):
+            raise ValueError(f"{hop} is a link")
+        target = os.readlink(hop)
+        paths[hop] = {"kind": "link", "link_to": target}
+        hop = os.path.normpath(os.path.join(os.path.dirname(hop), target))
+    raise ValueError(f"{path}: link chain too long")
+
+
+def _code_stat(paths: list[str]) -> str:
+    """One digest over the lstat tuple (or absence) of every interpreter-code path."""
+    digest = hashlib.sha256()
+    for path in paths:
+        info = _lstat(path)
+        digest.update(f"{path}\0{_tuple(info) if info is not None else '-'}\0".encode())
+    return digest.hexdigest()
 
 
 def unchanged(shot: dict, issued_ns: int) -> str:
@@ -540,28 +764,35 @@ def unchanged(shot: dict, issued_ns: int) -> str:
     if os.getcwd() != shot.get("cwd"):
         return "cwd"
     for path, row in (shot.get("paths") or {}).items():
-        info = _lstat(path)
-        if row.get("kind") == "link" or (info is not None and _is_link(info)):
-            if row.get("kind") != "link" or info is None or not _is_link(info):
-                return path
-            if os.readlink(path) != row.get("target"):
-                return path
-            continue
-        try:
-            kind = _kind(info, path, allow_links=row.get("kind") == "file" and "sha256" not in row)
-        except ValueError:
+        if _differs(path, row, issued_ns):
             return path
-        if kind != row.get("kind") or (
-            info is not None and stat.S_IMODE(info.st_mode) != row.get("mode")
-        ):
-            return path
-        if kind == "file":
-            same = _tuple(info) == row.get("stat")
-            if "sha256" in row:
-                if (not same or _racy(info, issued_ns)) and _digest(path, info) != row["sha256"]:
-                    return path
-            elif not same:
-                return path  # settled at issue: any change moves its stat tuple
-        if kind == "dir" and "entries" in row and _entries(path, False) != row["entries"]:
-            return path
+    if _code_stat(list(shot.get("code") or ())) != shot.get("code_stat"):
+        return "interpreter code"
     return ""
+
+
+def _differs(path: str, row: dict, issued_ns: int) -> bool:
+    """Whether *path* no longer has the identity *row* recorded (the git-index rule)."""
+    info = _lstat(path)
+    if row.get("kind") == "link" or (info is not None and _is_link(info)):
+        linked = row.get("kind") == "link" and info is not None and _is_link(info)
+        return not linked or os.readlink(path) != row.get("link_to")
+    try:
+        kind = _kind(info, path, allow_links=row.get("kind") == "file" and "sha256" not in row)
+    except ValueError:
+        return True
+    if kind != row.get("kind") or (
+        info is not None and stat.S_IMODE(info.st_mode) != row.get("mode")
+    ):
+        return True
+    if kind == "file":
+        same = _tuple(info) == row.get("stat")
+        if "sha256" not in row:
+            return not same  # settled at issue: any change moves its stat tuple
+        return (not same or _racy(info, issued_ns)) and _digest(path, info) != row["sha256"]
+    if kind != "dir" or "stat" not in row:
+        return False
+    if "entries" in row:
+        same = _tuple(info) == row["stat"]
+        return (not same or _racy(info, issued_ns)) and _entries(path, False) != row["entries"]
+    return _tuple(info) != row["stat"]  # settled listing: any entry change moves it

@@ -409,7 +409,7 @@ _FSCK_KEYS = frozenset({"transfer.fsckobjects", "fetch.fsckobjects"})
 
 def _classify(entries) -> tuple[dict[str, str], tuple[str, ...]]:
     """``(trust values, insteadOf prefixes)``; raises ``_Refuse`` naming the forcing key."""
-    from ..deps.anonymous_ref_listing import _list_key
+    from ..deps.anonymous_ref_listing import _list_key, _unfollowed_redirects
 
     values: dict[str, str] = {}
     headers: dict[str, list[tuple[str, str]]] = {}
@@ -430,8 +430,10 @@ def _classify(entries) -> tuple[dict[str, str], tuple[str, ...]]:
             values[key] = entry.value
         elif key.startswith("url.") and key.endswith(".insteadof"):
             prefixes.append(entry.value)
-        elif key.startswith("url.") and key.endswith(".pushinsteadof"):
-            continue
+        elif (key.startswith("url.") and key.endswith(".pushinsteadof")) or _unfollowed_redirects(
+            entry
+        ):
+            continue  # push rewrites never apply; git_env's redirect fence (#6024 D1) is inert
         elif key.startswith(_FORCING_PREFIXES) or key in _FORCING_KEYS:
             raise _Refuse(f"git config {entry.key}")
     for live in headers.values():

@@ -19,6 +19,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.utils.config_cache import config_cache_for
+
 # ---------------------------------------------------------------------------
 # Shared fixtures
 # ---------------------------------------------------------------------------
@@ -40,7 +42,7 @@ def inject_config(monkeypatch):
     import apm_cli.config as _conf
 
     def _set(cfg: dict[str, Any]) -> None:
-        monkeypatch.setattr(_conf, "_config_cache", cfg)
+        monkeypatch.setattr(_conf, "_config_cache", config_cache_for(cfg))
 
     return _set
 
