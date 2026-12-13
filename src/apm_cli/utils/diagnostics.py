@@ -135,15 +135,17 @@ class DiagnosticCollector:
                 )
             )
 
-    def warn_once(self, message: str, package: str = "") -> None:
-        """Record a warning unless this package already has the same one (I9: named once).
+    def warn_once(self, message: str, package: str = "", *, key: str = "") -> None:
+        """Record a warning once per package and *key* (I9: named once).
 
-        For a per-file finding that every target's pass rediscovers.
+        For a per-file finding that every target's pass rediscovers; *key* is the
+        file's identity, so two files with the same message are both named.
         """
         with self._lock:
-            if (package, message) in self._warned_once:
+            ident = (package, key or message)
+            if ident in self._warned_once:
                 return
-            self._warned_once.add((package, message))
+            self._warned_once.add(ident)
             self._diagnostics.append(
                 Diagnostic(message=message, category=CATEGORY_WARNING, package=package)
             )

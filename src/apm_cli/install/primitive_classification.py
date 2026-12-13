@@ -138,7 +138,9 @@ def warn_unrecognized_plugin_schema(diagnostics, package_key: str, install_path:
         diagnostics.warn(warning, package=package_key)
 
 
-def classify_agent_source_file(source: Path, source_root: Path) -> AgentSourceClassification:
+def classify_agent_source_file(
+    source: Path, source_root: Path, *, display_root: Path | None = None
+) -> AgentSourceClassification:
     """Classify one source-tree file as an agent or a non-deployable miss.
 
     Precedence is declaration first, then Markdown structure, then the caller's
@@ -162,7 +164,8 @@ def classify_agent_source_file(source: Path, source_root: Path) -> AgentSourceCl
         return AgentSourceClassification(
             PrimitiveKind.UNKNOWN,
             warning=(
-                f"Skipped agent source {_display_path(source, source_root)}: it is not "
+                f"Skipped agent source {_display_path(source, display_root or source_root)}: "
+                "it is not "
                 f"valid UTF-8. Action: {AGENT_SOURCE_NOT_UTF8.clause()}."
             ),
         )
