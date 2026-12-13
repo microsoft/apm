@@ -219,7 +219,7 @@
         "_closest_target",
         "_levenshtein_distance"
       ],
-      "kill_rate_floor": 0.8581,
+      "kill_rate_floor": 0.9937,
       "source": "src/apm_cli/models/dependency/subsets.py",
       "test_seams": [
         "tests/unit/test_skill_subset_persistence.py",
