@@ -10,6 +10,9 @@ def main() -> None:
     # PROCESS-WIDE: a short-lived CLI that allocates many small acyclic objects
     # pays hundreds of young-generation collections; raise the gen-0 threshold.
     gc.set_threshold(100_000, 50, 50)
+    from apm_cli.lazy_imports import install as install_lazy_imports
+
+    install_lazy_imports()
     if sys.argv[1:] == ["--version"]:
         import click
 
