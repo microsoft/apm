@@ -639,8 +639,8 @@ def should_force_ref_recheck(
             # commit. The download phase skips packages the callback already
             # fetched, so this moves the update fetch earlier rather than adding
             # one.
-            return not is_full_revision_pin(dep_ref.reference) or _pin_moved_past_lock(
-                dep_ref.reference, locked_dep
+            return not is_full_revision_pin(dep_ref.reference) or (
+                dep_ref.is_virtual and _pin_moved_past_lock(dep_ref.reference, locked_dep)
             )
         return False
     if detect_ref_change(dep_ref, locked_dep, update_refs=False):
@@ -659,8 +659,10 @@ def _pin_moved_past_lock(reference: str, locked_dep: Any) -> bool:
     """Whether the full-SHA *reference* differs from the commit its lock row records.
 
     The pinned commit itself never changes, but the pin can: a same-repository
-    child takes its parent's new commit, while its lock row still names the old
-    one. Rechecking it then reads the manifest at the new commit (#5895).
+    child (a virtual package) takes its parent's new commit, while its lock row
+    still names the old one. Rechecking it then reads the manifest at the new
+    commit (#5895). Only virtual packages are rechecked this way; a whole
+    repository keeps its existing update path.
     """
     recorded = _locked_commit(locked_dep)
     return recorded is not None and recorded.lower() != reference.strip().lower()

@@ -511,6 +511,10 @@ class TestForceRefRecheck:
         if case == "virtual-file":
             dep = DependencyReference.parse("org/pkg/prompts/review.prompt.md")
         elif case == "moved-full-sha":
+            dep = DependencyReference(
+                repo_url="org/pkg", reference=moved, is_virtual=True, virtual_path="skills/review"
+            )
+        elif case == "moved-full-sha-whole-repo":
             dep = DependencyReference(repo_url="org/pkg", reference=moved)
         else:
             dep = _recheck_dep(is_local=False, artifactory_prefix=None, ref_kind="literal")
@@ -520,7 +524,7 @@ class TestForceRefRecheck:
             dep.marketplace_name = "corp"
         elif case == "virtual-subdirectory":
             dep.is_virtual = True
-        if case == "moved-full-sha":
+        if case.startswith("moved-full-sha"):
             return dep, LockedDependency(
                 repo_url="org/pkg", resolved_ref=locked, resolved_commit=locked
             )
@@ -538,6 +542,8 @@ class TestForceRefRecheck:
             ("virtual-file", False),
             # A same-repo child inheriting its parent's new commit outgrew its lock row.
             ("moved-full-sha", True),
+            # A whole repository's moved full-SHA pin keeps its existing update path.
+            ("moved-full-sha-whole-repo", False),
         ],
     )
     def test_update_fetches_during_resolution_only_what_can_change_children(
