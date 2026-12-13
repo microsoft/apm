@@ -45,6 +45,7 @@ _OWNER_DEFINITIONS: tuple[tuple[str, str, int, str], ...] = (
     ("sub", "def redact_secrets(", 1, "eq"),
     ("sub", "def mask_known_values(", 1, "eq"),
     ("sub", "def redact_url_userinfo(", 1, "eq"),
+    ("sub", "def display_ref(", 1, "eq"),
     ("sub", "def is_credential_key(", 1, "eq"),
     ("sub", "def render_credential_value(", 1, "eq"),
     ("sub", "def render_config_value(", 1, "eq"),
@@ -238,6 +239,25 @@ _DELEGATING_CONSUMERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("src/apm_cli/deps/registry/auth.py", ("{redact_url_userinfo(target_url)}",)),
     ("src/apm_cli/deps/registry/resolver.py", ("redact_url_userinfo(exc.url)",)),
     ("src/apm_cli/deps/registry/url_scheme.py", ("redact_url_userinfo(url)!r",)),
+    # Catalog URLs print without userinfo or query; lock-only refs print masked (#5950).
+    (
+        "src/apm_cli/marketplace/models.py",
+        (
+            "return redact_url_userinfo(self.url, drop_query=True)",
+            "url = redact_url_userinfo(self.url, drop_query=True)",
+        ),
+    ),
+    (
+        "src/apm_cli/marketplace/errors.py",
+        (
+            "printable_ascii_text(redact_url_userinfo(locked, drop_query=True))",
+            "printable_ascii_text(redact_url_userinfo(current, drop_query=True))",
+        ),
+    ),
+    ("src/apm_cli/marketplace/catalog_binding.py", ("redact_url_userinfo(url, drop_query=True)",)),
+    ("src/apm_cli/commands/export_patch.py", ("return redact_url_userinfo(url, drop_query=True)",)),
+    ("src/apm_cli/commands/view.py", ("{display_ref(locked_ref)}",)),
+    ("src/apm_cli/commands/deps/why.py", ("display_ref(target.resolved_ref)",)),
 )
 
 

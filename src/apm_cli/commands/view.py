@@ -23,6 +23,7 @@ from ..deps.github_downloader import GitHubPackageDownloader
 from ..deps.lockfile_regular import LockfileNotRegularError
 from ..models.dependency.reference import DependencyReference
 from ..models.dependency.types import RemoteRef
+from ..utils.credential_rendering import display_ref
 from ..utils.path_security import PathTraversalError, ensure_path_within, validate_path_segments
 from .deps._utils import _get_detailed_package_info
 
@@ -203,7 +204,7 @@ def display_package_info(
             content_lines.append(f"[bold]Author:[/bold] {package_info['author']}")
             content_lines.append(f"[bold]Source:[/bold] {locked_source or package_info['source']}")
             if locked_ref:
-                content_lines.append(f"[bold]Ref:[/bold] {locked_ref}")
+                content_lines.append(f"[bold]Ref:[/bold] {display_ref(locked_ref)}")
             if locked_commit:
                 content_lines.append(f"[bold]Commit:[/bold] {locked_commit[:12]}")
             content_lines.append(f"[bold]Install Path:[/bold] {package_info['install_path']}")
@@ -247,7 +248,7 @@ def display_package_info(
             click.echo(f"Author: {package_info['author']}")
             click.echo(f"Source: {locked_source or package_info['source']}")
             if locked_ref:
-                click.echo(f"Ref: {locked_ref}")
+                click.echo(f"Ref: {display_ref(locked_ref)}")
             if locked_commit:
                 click.echo(f"Commit: {locked_commit[:12]}")
             click.echo(f"Install Path: {package_info['install_path']}")

@@ -311,22 +311,17 @@ def _header_value(value: object) -> str:
 
 
 def _strip_userinfo(url: str) -> str:
-    """Drop URL userinfo (``user:token@host``) before it reaches a header.
+    """Drop URL userinfo and the query before a URL reaches a header.
 
     Private-registry and authenticated-source URLs can legally embed
-    credentials; a patch file is made to be shared, so they must never
-    be written into it.
-
-    The authority run is matched greedily up to its LAST ``@``: a
-    password carrying an unencoded ``@`` (``//user:p@ss@host/x``) splits
-    the userinfo into two segments, and stopping at the first ``@`` would
-    strip only ``user:`` and leave the secret in the header. Anchoring on
-    ``//`` and forbidding ``/`` keeps the match inside the authority, so
-    an ``@`` in the path (``//host/pkg@v1``) is never touched.
+    credentials, in ``user:token@host`` or in a query such as ``?token=``
+    or ``?X-Amz-Signature=``; a patch file is made to be shared, so they
+    must never be written into it. The shared redaction owner decides the
+    displayed form; the lockfile keeps the URL as written.
     """
-    if "://" not in url:
-        return url
-    return re.sub(r"(?<=//)[^/]*@", "", url)
+    from ..utils.credential_rendering import redact_url_userinfo
+
+    return redact_url_userinfo(url, drop_query=True)
 
 
 def _base_label(dep: LockedDependency) -> str:
