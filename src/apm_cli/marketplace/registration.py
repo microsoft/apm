@@ -113,14 +113,14 @@ def parse_registration_source(
             "Do not combine a git URL #ref with --ref or --branch. Use one ref source."
         )
     identity = parse_marketplace_source(source_arg, host)
-    explicit = source_arg.lower().startswith("https://")
-    is_direct_url = url_names_remote_manifest(identity.url, shorthand=not explicit)
+    explicit_url = source_arg.lower().startswith("https://")
+    is_direct_url = url_names_remote_manifest(identity.url, shorthand=not explicit_url)
     if not is_direct_url:
         from .catalog_ref_pins import check_catalog_ref
 
-        for explicit_ref in (fragment_ref or None, ref):
-            if explicit_ref is not None:
-                check_catalog_ref(explicit_ref)
+        for explicit in (fragment_ref or None, ref):
+            if explicit is not None:
+                check_catalog_ref(explicit)
     from .catalog_binding import warn_credential_query
 
     warn_credential_query(identity.url)
@@ -132,7 +132,7 @@ def parse_registration_source(
         fragment_ref=fragment_ref,
         is_direct_url=is_direct_url,
         git_routed_json=(
-            explicit
+            explicit_url
             and not is_direct_url
             and urlsplit(identity.url).path.rstrip("/").lower().endswith(".json")
         ),
