@@ -89,3 +89,16 @@ def test_a_changed_ctime_alone_changes_the_identity(bundle) -> None:
     )
     assert after_stat.st_ctime_ns != before_stat.st_ctime_ns
     assert after != before
+
+
+def test_a_bundle_with_an_empty_manifest_has_no_identity(bundle) -> None:
+    """An empty manifest binds nothing about the bundle, so it is no identity either:
+    no record and no hit (QL #6069 Gate B M4)."""
+    bundle.write_bytes(b"")
+
+    with pytest.raises(OSError):
+        verdict_record._compute_build_identity()
+    first, second = local_plugin_image.stamp_identity(), local_plugin_image.stamp_identity()
+
+    assert first.startswith(b"unidentified|")
+    assert first != second
