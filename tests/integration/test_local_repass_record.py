@@ -15,6 +15,7 @@ import random
 import re
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -66,6 +67,7 @@ class _World:
         (self.home / ".claude.json").write_text("{}", encoding="utf-8")
         (self.home / "Documents").mkdir()
         (self.home / "Documents" / "notes.txt").write_text("a\n", encoding="utf-8")
+        self.argv = ["install", "-g", "--target", "opencode", *map(str, self.plugins)]
 
     @property
     def skills(self) -> Path:
@@ -73,16 +75,19 @@ class _World:
 
     def install(self, *, kill: bool = False) -> subprocess.CompletedProcess:
         env = {**self.env, "APM_INSTALL_FAST_PATH": "0"} if kill else self.env
-        argv = ["install", "-g", "--target", "opencode", *map(str, self.plugins)]
         return subprocess.run(
-            [*_apm(), *argv],
+            [*_apm(), *self.argv],
             cwd=self.home,
             env=env,
             capture_output=True,
             text=True,
-            timeout=600,
+            timeout=120,
             check=False,
         )
+
+    def record(self) -> Path:
+        (path,) = (self.isolated.config_root / "verdicts").glob("repass-*.rec")
+        return path
 
     def state(self) -> tuple[str, str, str]:
         """Deployed tree, lockfile and APM home package images, root-normalized."""
@@ -199,6 +204,46 @@ def _plugin_manifest(w: _World) -> None:
     path.write_text(json.dumps({**data, "version": "1.0.1"}), encoding="utf-8")
 
 
+def _reorder_paths(w: _World) -> None:
+    w.argv = [*w.argv[:4], *reversed(w.argv[4:])]
+
+
+def _target_spelling(w: _World) -> None:
+    w.argv = ["install", "--global", "--target=opencode", *w.argv[4:]]
+
+
+def _source_symlink(w: _World) -> None:
+    path = w.plugins[0] / "skills" / "np00-s0" / "SKILL.md"
+    twin = w.root / "outside-SKILL.md"
+    twin.write_bytes(path.read_bytes())
+    path.unlink()
+    path.symlink_to(twin)
+
+
+def _exec_bit(w: _World) -> None:
+    path = w.plugins[1] / "skills" / "np01-s1" / "SKILL.md"
+    path.chmod(path.stat().st_mode | 0o100)
+
+
+def _hard_link(w: _World) -> None:
+    os.link(w.plugins[0] / "skills" / "np00-s1" / "SKILL.md", w.root / "linked-SKILL.md")
+
+
+def _fifo_in_source(w: _World) -> None:
+    os.mkfifo(w.plugins[0] / "skills" / "np00-s0" / "references" / "pipe.md")
+
+
+def _key_world_readable(w: _World) -> None:
+    (w.isolated.config_root / "verdict.key").chmod(0o644)
+
+
+def _tampered_record(w: _World) -> None:
+    path = w.record()
+    data = bytearray(path.read_bytes())
+    data[-2] ^= 0x01
+    path.write_bytes(bytes(data))
+
+
 MUTATIONS = {
     f.__name__.lstrip("_"): f
     for f in (
@@ -212,6 +257,14 @@ MUTATIONS = {
         _edit_manifest,
         _edit_source,
         _env_change,
+        _exec_bit,
+        _fifo_in_source,
+        _hard_link,
+        _key_world_readable,
+        _reorder_paths,
+        _source_symlink,
+        _tampered_record,
+        _target_spelling,
         _foreign_file,
         _foreign_skill,
         _new_target_root,
@@ -264,3 +317,28 @@ def test_drift_outside_the_read_set_still_replays_the_full_paths_result(tmp_path
     assert hit.returncode == full.returncode == 0
     assert _out(hit, world) == _out(full, twin)
     assert world.state() == twin.state()
+
+
+def test_a_record_copied_from_another_home_does_not_replay(tmp_path) -> None:
+    mine, theirs = _recorded(tmp_path / "mine"), _recorded(tmp_path / "theirs")
+    mine.record().write_bytes(theirs.record().read_bytes())
+
+    result = mine.install()
+
+    assert result.returncode == 0
+    assert "hit" not in _trace(result)
+    assert mine.record().read_bytes() != theirs.record().read_bytes()
+
+
+def test_concurrent_identical_re_passes_print_the_same_and_change_nothing(tmp_path) -> None:
+    world = _recorded(tmp_path / "w")
+    recorded = _out(world.install(kill=True), world)
+    before = world.state()
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda _: world.install(), range(2)))
+
+    assert [r.returncode for r in results] == [0, 0]
+    assert world.state() == before
+    # A hit never prints a diagnostic of its own (a busy lock is a silent miss).
+    assert all(_out(r, world) == recorded for r in results if _trace(r) == ["hit"])

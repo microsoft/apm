@@ -130,7 +130,15 @@ def _binding(argv: list[str], env: dict[str, str], presentation: bytes) -> dict:
         "cwd": os.path.realpath(os.getcwd()),
         "env": env_digest,
         "presentation": presentation.decode("utf-8", "surrogateescape"),
+        "umask": _umask(),
     }
+
+
+def _umask() -> int:
+    """The process umask (it sets the modes of files the full path creates)."""
+    from apm_cli.cache.deploy_store import process_umask
+
+    return process_umask()
 
 
 def _ignored() -> tuple[str, ...]:
@@ -144,6 +152,35 @@ def _ignored() -> tuple[str, ...]:
         str(home / _LIFECYCLE_LOCK_NAME),
         str(Path.home() / LOCAL_STATE_DIR / _LIFECYCLE_LOCK_NAME),
     )
+
+
+def _try_lock() -> Any:
+    """Both lifecycle locks without waiting or printing; a busy lock is a miss (C5)."""
+    from apm_cli.install import locking
+
+    deployment, metadata = locking.deployment_root_lock(), locking.lifecycle_lock()
+    locking._reject_symlinked_lock(Path.home().absolute(), Path(deployment.lock_file))
+    deployment.acquire(timeout=0)
+    try:
+        locking._validate_lifecycle_lock_path(Path(metadata.lock_file))
+        metadata.acquire(timeout=0)
+    except BaseException:
+        deployment.release()
+        raise
+    return locking.LifecycleLockHandle(deployment, metadata)
+
+
+def _candidate(argv: list[str]) -> bool:
+    """A re-pass: every requested directory is already in the user lockfile.
+
+    Only a candidate pays for read-set capture; a first install never records.
+    """
+    _target, paths = parse(argv) or (None, [])
+    lock = verdict_core.read_nofollow(vr._apm_home() / "apm.lock.yaml")
+    if not lock:
+        return False
+    text = lock.decode("utf-8", "surrogateescape")
+    return all(f"local_path: {os.path.abspath(path)}" in text for path in paths)
 
 
 def _trace(message: str) -> None:
@@ -164,9 +201,8 @@ def replay(argv: list[str]) -> bool:
     lock = None
     try:
         from apm_cli.install import read_set
-        from apm_cli.install.locking import acquire_lifecycle_lock
 
-        lock = acquire_lifecycle_lock()
+        lock = _try_lock()
         key = _key(create=False)
         if key is None or not _private_dir(path.parent):
             raise vr._Miss("no private key")
@@ -210,7 +246,11 @@ def replay(argv: list[str]) -> bool:
 @contextmanager
 def recording(argv: list[str]) -> Iterator[None]:
     """Run the CLI noting its read set; record its output when it proved a no-op."""
-    if parse(argv) is None or not vr._hits_allowed():
+    try:
+        armed = parse(argv) is not None and vr._hits_allowed() and _candidate(argv)
+    except Exception:
+        armed = False
+    if not armed:
         yield
         return
     from apm_cli.install import read_set, static_notices

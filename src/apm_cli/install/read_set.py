@@ -181,7 +181,13 @@ class ReadSet:
     def resolved(self, raw: set[str]) -> set[str]:
         """Absolute, normalized, minus the ignored paths."""
         join, norm, cwd = os.path.join, os.path.normpath, self.cwd
-        return {norm(join(cwd, text)) for text in raw} - set(self._ignore)
+        paths = {norm(join(cwd, text)) for text in raw} - set(self._ignore)
+        # Per-process pseudo-files describe this process, not install state; the one
+        # value the full path takes from them (the umask) is bound by the record.
+        return {path for path in paths if not path.startswith(_PROCESS_FILES)}
+
+
+_PROCESS_FILES = ("/proc/self/", "/proc/thread-self/", f"/proc/{os.getpid()}/")
 
 
 def _raw(path: Any) -> str:
@@ -205,8 +211,17 @@ _HOOKED: list[bool] = []
 _REAL: dict[str, Any] = {}
 
 
+_HANDLED = frozenset(
+    {"open", "os.listdir", "os.scandir", "os.mkdir", "os.remove", "os.rmdir", "os.chmod"}
+    | {"socket.bind", "os.chdir"}
+    | _WRITE_EVENTS
+    | _OPAQUE_EVENTS
+)
+
+
 def _hook(event: str, args: tuple) -> None:
-    if not _ACTIVE:
+    # Every audit event of the process passes here: one set lookup for the rest.
+    if event not in _HANDLED or not _ACTIVE:
         return
     reads = _ACTIVE[-1]
     if event == "open":
