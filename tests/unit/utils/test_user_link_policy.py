@@ -353,8 +353,9 @@ def test_no_link_anywhere_means_no_logical_walk_below_the_roots(
         calls = _count_link_syscalls(monkeypatch)
         for _ in range(3):
             assert [user_link_logical_path(path) for path in files] == [None] * 50
-    # One listing per directory: home, .claude, skills and each of the 50 skills.
-    assert calls == {"stat": 0, "lstat": 0, "scandir": 3 + 50}
+    # HOME is never listed, its named entry is probed once (#5838); then one listing per
+    # directory at or below the root: .claude, skills and each of the 50 skills.
+    assert calls == {"stat": 0, "lstat": 1, "scandir": 2 + 50}
 
 
 def test_a_link_inside_a_root_names_every_file_below_it(home: Path, tmp_path: Path) -> None:
@@ -695,3 +696,90 @@ def test_home_is_recognized_even_when_resolving_it_fails(
         get_source_root(InstallScope.USER)
         assert is_user_scope_source_root(home) is True
         assert is_user_scope_source_root(home / ".apm") is False
+
+
+def _listed_dirs(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    listed: list[str] = []
+    real = os.scandir
+
+    def recording(path=".", *args, **kwargs):
+        listed.append(os.path.abspath(os.fspath(path)))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "scandir", recording)
+    return listed
+
+
+@pytest.mark.parametrize("unrelated", [False, True], ids=["home-as-is", "new-home-entry"])
+def test_home_is_never_listed_so_its_unrelated_entries_never_enter_the_reads(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unrelated: bool
+) -> None:
+    """#5838 D0a: a new top-level HOME entry leaves the link checks' reads unchanged."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.utils.path_security import (
+        close_preflight_link_pins,
+        pin_user_links_before_changes,
+    )
+
+    monkeypatch.setenv("HOME", str(home))
+    deployed = home / ".claude" / "skills" / "s0" / "SKILL.md"
+    deployed.parent.mkdir(parents=True)
+    deployed.write_text("x", encoding="utf-8")
+    if unrelated:
+        (home / "Downloads").mkdir()
+        (home / "notes.txt").write_text("mine\n", encoding="utf-8")
+    with invocation_scope(), following_user_links([home / ".claude"]):
+        listed = _listed_dirs(monkeypatch)
+        refusal = pin_user_links_before_changes([deployed])
+        logical = user_link_logical_path(deployed)
+        close_preflight_link_pins()
+
+    assert refusal is None
+    assert logical == home / ".claude" / "skills" / "s0" / "SKILL.md"
+    assert str(home) not in listed
+
+
+def test_apm_creating_a_named_component_is_probed_again(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AUD D0a: a named probe never outlives APM's own create of that component (or
+    of a missing parent): the write seam drops it, so the next answer is fresh."""
+    from apm_cli.core.invocation_memo import invocation_memo, invocation_scope
+    from apm_cli.integration import write_seam
+    from apm_cli.utils import path_security
+
+    monkeypatch.setenv("HOME", str(home))
+    config = home / ".config"
+    opencode = config / "opencode"
+    with invocation_scope(), following_user_links([opencode]):
+        assert path_security._named_link(str(config)) is None  # missing
+        write_seam.mkdir(opencode, parents=True)
+        memo = dict(invocation_memo("path-security-named-links") or {})
+        answer = path_security._named_link(str(config))
+
+    assert str(config) not in memo
+    assert answer is False
+    assert opencode.is_dir()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="case-insensitive default APFS")
+def test_an_alias_spelling_of_a_linked_home_entry_is_still_a_link(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AUD D0a: ~/.CONFIG reaches ~/.config on a case-insensitive volume; the named
+    probe lstats that spelling, so a linked ~/.config is still judged a link."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.utils import path_security
+
+    dotfiles = tmp_path / "dotfiles"
+    (dotfiles / "opencode").mkdir(parents=True)
+    (home / ".config").symlink_to(dotfiles, target_is_directory=True)
+    if not (home / ".CONFIG").exists():
+        pytest.skip("case-sensitive volume")
+    monkeypatch.setenv("HOME", str(home))
+    with invocation_scope(), following_user_links([home / ".config" / "opencode"]):
+        alias = path_security._named_link(str(home / ".CONFIG"))
+        exact = path_security._named_link(str(home / ".config"))
+
+    assert (alias, exact) == (True, True)
+    assert (home / ".CONFIG" / "opencode").is_dir()
