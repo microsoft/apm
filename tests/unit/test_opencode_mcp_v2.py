@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 
 from apm_cli.adapters.client.opencode import OpenCodeClientAdapter
+from tests.utils.mcp_owned_baseline import owned_baseline
 
 pytestmark = pytest.mark.component
 
@@ -230,7 +231,12 @@ class TestRemoveStaleV2(unittest.TestCase):
     def remove_stale(self, names: set[str]) -> dict:
         from apm_cli.integration.mcp_integrator import MCPIntegrator
 
-        MCPIntegrator.remove_stale(names, runtime="opencode", project_root=self.root)
+        MCPIntegrator.remove_stale(
+            names,
+            runtime="opencode",
+            project_root=self.root,
+            **owned_baseline("opencode", names, project_root=self.root),
+        )
         return json.loads(self.config_path.read_text(encoding="utf-8"))
 
     def test_removes_native_entry_and_preserves_settings(self):

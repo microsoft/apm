@@ -604,17 +604,29 @@ def mcp_removal_conflicts(
     names: set[str],
     stored_configs: dict[str, dict],
     native_hashes: dict[str, str] | None = None,
+    *,
+    text: str | None = None,
 ) -> list[str]:
     """The *names* whose native entry does not prove APM's unchanged content (sorted).
 
     The one ownership check every MCP removal reads (#4792). Masked adapters are
     compared in masked space through the recorded fingerprint. Callers that keep
     and report instead of refusing read this directly; removal paths that refuse
-    use :func:`require_removable_mcp_connections`.
+    use :func:`require_removable_mcp_connections`. *text* is the config a
+    cleaner already read: the check reads the same bytes it will rewrite,
+    so proof costs no extra I/O.
     """
     from apm_cli.core.conflict_detector import MCPConflictDetector
 
-    existing = MCPConflictDetector(client).get_existing_server_configs() if names else {}
+    if not names:
+        existing: dict = {}
+    elif text is None:
+        existing = MCPConflictDetector(client).get_existing_server_configs()
+    else:
+        from apm_cli.integration.user_config_reader import config_view_from_text
+
+        view = config_view_from_text(client, text, Path(client.get_config_path()))
+        existing = MCPConflictDetector(client).server_table(view) or {}
     return [
         name
         for name in sorted(names)
@@ -637,11 +649,13 @@ def require_removable_mcp_connections(
     names: set[str],
     stored_configs: dict[str, dict],
     native_hashes: dict[str, str] | None = None,
+    *,
+    text: str | None = None,
 ) -> set[str]:
     """Refuse removal when recorded names do not prove unchanged native content."""
     from apm_cli.install.errors import RequiredIntegrationError
 
-    conflicts = mcp_removal_conflicts(client, names, stored_configs, native_hashes)
+    conflicts = mcp_removal_conflicts(client, names, stored_configs, native_hashes, text=text)
     if conflicts:
         raise RequiredIntegrationError(
             f"Preserved MCP connection(s) {', '.join(conflicts)} in "

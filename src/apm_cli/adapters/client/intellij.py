@@ -22,6 +22,7 @@ import ntpath
 import os
 import posixpath
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from apm_cli.utils.json_config import json_config_text, write_json_config
@@ -219,15 +220,22 @@ class IntelliJClientAdapter(CopilotClientAdapter):
         return str(legacy_path)
 
     def _read_config(self, path: Path) -> dict:
+        raw = self._read_text(path)
+        return {} if raw is None else self._parse_config(raw, path)
+
+    @staticmethod
+    def _read_text(path: Path) -> str | None:
         try:
-            raw = path.read_text(encoding="utf-8")
+            return path.read_text(encoding="utf-8")
         except FileNotFoundError:
-            return {}
+            return None
         except (OSError, UnicodeError) as exc:
             raise IntelliJConfigError(
                 f"Cannot read JetBrains Copilot MCP config at '{path}'. "
                 + _rerun_after("check its permissions and UTF-8 encoding")
             ) from exc
+
+    def _parse_config(self, raw: str, path: Path) -> dict:
         from ...integration.user_config_reader import UnparseableUserConfigError, parse_user_json
 
         try:
@@ -357,14 +365,24 @@ class IntelliJClientAdapter(CopilotClientAdapter):
             self._write_config(legacy_path, legacy_updated)
         return set(migrated)
 
-    def remove_managed_servers(self, owned_names: set[str]) -> set[str]:
-        """Remove only provenance-owned names from canonical and obsolete config."""
-        names = set(owned_names)
+    def remove_managed_servers(
+        self, owned_names: set[str], verify: Callable[[str], set[str]] | None = None
+    ) -> set[str]:
+        """Remove only provenance-owned names from canonical and obsolete config.
+
+        *verify* is the ownership owner's check on the canonical text read here
+        (#4792): it returns the removable keys or refuses, at no extra I/O.
+        """
         canonical_path = Path(self.get_config_path())
         legacy_path_value = self.get_legacy_config_path()
         legacy_path = Path(legacy_path_value) if legacy_path_value is not None else None
 
-        canonical = self._read_config(canonical_path)
+        raw = self._read_text(canonical_path)
+        # The adapter's own parse names a malformed file before any ownership proof.
+        canonical = {} if raw is None else self._parse_config(raw, canonical_path)
+        # Without a canonical file there is nothing to prove; an obsolete-only entry stays.
+        proven = set() if raw is None else set(verify(raw)) if verify else set()
+        names = set(owned_names) if verify is None else proven
         legacy = self._read_config(legacy_path) if legacy_path is not None else {}
         canonical_updated, canonical_removed = _config_without_servers(
             canonical,

@@ -6,6 +6,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tests.utils.mcp_owned_baseline import owned_baseline
+
 pytestmark = pytest.mark.component
 
 
@@ -87,6 +89,7 @@ class TestRemoveStaleCharacterisation:
             runtime="vscode",
             project_root=tmp_path,
             logger=MagicMock(),
+            **owned_baseline("vscode", {"stale-server"}, project_root=tmp_path),
         )
 
         assert result is None
@@ -156,6 +159,12 @@ class TestRemoveStaleCharacterisation:
                 project_root=tmp_path,
                 scope=InstallScope.USER,
                 logger=MagicMock(),
+                **owned_baseline(
+                    "antigravity",
+                    {"stale-server"},
+                    project_root=tmp_path,
+                    scope=InstallScope.USER,
+                ),
             )
 
         servers = json.loads(config_path.read_text(encoding="utf-8"))["mcpServers"]
@@ -283,6 +292,7 @@ def test_remove_stale_hermes_preserves_unrelated_yaml(tmp_path, monkeypatch, mod
         runtime="hermes",
         logger=MagicMock(),
         fail_on_write_error=True,
+        **owned_baseline("hermes", {"stale"}),
     )
 
     config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
@@ -324,13 +334,16 @@ def test_remove_stale_hermes_failure_preserves_live_bytes(tmp_path, monkeypatch,
         if failure == "atomic"
         else patch("apm_cli.utils.atomic_io._replace_atomic_file")
     )
-    with replace, pytest.raises(RequiredIntegrationError, match=r"Hermes config\.yaml"):
-        MCPIntegrator.remove_stale(
-            {"stale"},
-            runtime="hermes",
-            logger=MagicMock(),
-            fail_on_write_error=True,
-        )
+    with replace:
+        baseline = owned_baseline("hermes", {"stale"})
+        with pytest.raises(RequiredIntegrationError, match=r"Hermes config\.yaml"):
+            MCPIntegrator.remove_stale(
+                {"stale"},
+                runtime="hermes",
+                logger=MagicMock(),
+                fail_on_write_error=True,
+                **baseline,
+            )
 
     assert config_path.read_bytes() == original
     preserved_stat = config_path.stat()
@@ -528,6 +541,7 @@ class TestRemoveStaleIntelliJ:
                 stale_names={"stale-server"},
                 runtime="intellij",
                 logger=logger,
+                **owned_baseline("intellij", {"stale-server"}),
             )
 
         data = json.loads(mcp_json.read_text())
@@ -598,6 +612,7 @@ class TestRemoveStaleIntelliJ:
                 stale_names={"first", "second"},
                 runtime="intellij",
                 logger=MagicMock(),
+                **owned_baseline("intellij", {"first", "second"}),
             )
 
         client.get_config_path.assert_called_once_with()
