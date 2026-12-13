@@ -248,14 +248,22 @@ def test_a_device_without_the_proven_capability_keeps_name_lists(tmp_path) -> No
 
 
 def test_the_capability_probe_fails_closed(tmp_path, monkeypatch) -> None:
-    proven = listing_capability.probe_device(tmp_path / "ok")
+    # Deterministic at the filesystem boundary: tmp_path's own type is allowed here
+    # (overlayfs in a container is not in LISTING_FILESYSTEMS, and must not be).
+    here = frozenset({listing_capability.fs_type(str(tmp_path))})
+    proven = listing_capability.probe_device(tmp_path / "ok", filesystems=here)
     foreign = listing_capability.probe_device(tmp_path / "nfs", filesystems=frozenset())
+    overlay = listing_capability.probe_device(
+        tmp_path / "overlay", filesystems=listing_capability.LISTING_FILESYSTEMS - here
+    )
     monkeypatch.setattr(Path, "write_bytes", lambda *_a: (_ for _ in ()).throw(OSError("boom")))
     broken = listing_capability.probe_device(tmp_path / "broken")
 
     assert (tmp_path / "ok").is_dir()
     assert proven == os.lstat(tmp_path / "ok").st_dev
     assert foreign is None
+    assert overlay is None  # a type outside the list never keys listings by stat
+    assert "overlay" not in listing_capability.LISTING_FILESYSTEMS
     assert broken is None
 
 
@@ -516,12 +524,16 @@ def test_the_runs_own_temp_scratch_still_records(tmp_path) -> None:
     import shutil
     import tempfile
 
+    made: list[Path] = []
+
     def run() -> None:
         scratch = Path(tempfile.mkdtemp(prefix="apm-"))
+        made.append(scratch)
         (scratch / "work.txt").write_text("x", encoding="utf-8")
         (scratch / "work.txt").read_text(encoding="utf-8")
         shutil.rmtree(scratch)
         handle, name = tempfile.mkstemp(prefix="apm-")
+        made.append(Path(name))
         os.close(handle)
         os.unlink(name)
 
@@ -535,6 +547,8 @@ def test_the_runs_own_temp_scratch_still_records(tmp_path) -> None:
     shot = read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
     assert isinstance(shot["paths"], dict)
     assert not reads.doubts
+    assert len(made) == 2
+    assert not any(path.exists() for path in made)
 
 
 _PROBES = {
@@ -575,6 +589,9 @@ def test_every_probe_api_notes_an_absence_a_concurrent_writer_fills(
         parent.unlink()
     parent.mkdir(exist_ok=True)
     target.mkdir()  # a concurrent writer, after the probe, before _settle
+    old = time.time() - 3600
+    os.utime(target, (old, old))  # macOS: pulls st_birthtime back too, as Linux has none
+    assert getattr(os.lstat(target), "st_birthtime", old) <= old + 1
 
     with pytest.raises(ValueError, match=r"changed during the run"):
         read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)

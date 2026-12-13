@@ -376,6 +376,8 @@ _CONCURRENT_EDIT = """
 import importlib.abc, importlib.util, os, sys
 
 FLAG, EDIT = os.environ["REPASS_EDIT_FLAG"], os.environ["REPASS_EDIT_FILE"]
+# A time-preserving tool (cp -p, rsync -t, tar x): same size, mtime restored.
+RESTORE = os.environ.get("REPASS_RESTORE_MTIME") == "1"
 
 
 def _edit():
@@ -386,6 +388,13 @@ def _edit():
     read_set._bind(None)
     try:
         os.unlink(FLAG)
+        if RESTORE:
+            before = os.stat(EDIT)
+            data = open(EDIT, "rb").read()
+            with open(EDIT, "r+b") as handle:
+                handle.write(data.swapcase())
+            os.utime(EDIT, ns=(before.st_atime_ns, before.st_mtime_ns))
+            return
         with open(EDIT, "a", encoding="utf-8") as handle:
             handle.write("\\nconcurrent edit\\n")
     finally:
@@ -430,7 +439,10 @@ sys.meta_path.insert(0, _Finder())
 """
 
 
-def test_a_concurrent_source_edit_before_settle_is_never_replayed_as_a_no_op(tmp_path) -> None:
+@pytest.mark.parametrize("restore_mtime", [False, True], ids=["edit", "mtime-restored"])
+def test_a_concurrent_source_edit_before_settle_is_never_replayed_as_a_no_op(
+    tmp_path, restore_mtime
+) -> None:
     """#6053 (a), Gate B: a source edited after the engine read it and before the
     recording run settles is never recorded with that run's no-op result; the next
     run takes the full path and deploys the edit.
@@ -454,6 +466,8 @@ def test_a_concurrent_source_edit_before_settle_is_never_replayed_as_a_no_op(tmp
         "PYTHONPATH": str(site),
         "REPASS_EDIT_FLAG": str(flag),
         "REPASS_EDIT_FILE": str(edit),
+        # Gate B W-NO-CTIME: a same-size edit that restores mtime moves only ctime.
+        "REPASS_RESTORE_MTIME": "1" if restore_mtime else "0",
     }
     flag.write_text("x", encoding="utf-8")
     second = world.install()  # the no-op run that would record; the edit lands at _settle
