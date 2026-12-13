@@ -1883,8 +1883,8 @@ def run_baseline_checks(
     # Check 7: Config consistency (MCP); 7b: a differing same-name native MCP
     # entry --frozen refuses (#4477). Kept claims get one check id (#4864 I3.1).
     claims = (
-        None
-        if prepared_replay_error is not None
+        None  # without config consistency the install's MCP phase reconciles the claims
+        if prepared_replay_error is not None or not mcp_config_consistency
         else audit_claims(
             manifest,
             lock,

@@ -1763,13 +1763,9 @@ def test_a_kept_claim_never_hides_a_real_config_change_of_the_same_server(
 _TRUST = "--trust-transitive-mcp"
 
 
-def test_frozen_judges_a_dependency_s_kept_claim_once_it_is_materialized(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
+def _kept_dependency_clone(tmp_path: Path, apm_binary_path: Path) -> tuple[ReplayWorld, Path]:
     """A git dependency's server stops targeting claude while the user's edited claude
-    entry is kept (record v11). On a cold clone, frozen install cannot read that
-    declaration before the download; it judges the claim after materializing the
-    package and refuses before any deployment write. Audit agrees."""
+    entry is kept; returns the world and a cold clone (no apm_modules, no records)."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     slug = world.publish("mc", mcp_package)
     world.manifest(Shape([slug], slug, targets=("claude", "codex")))
@@ -1787,7 +1783,16 @@ def test_frozen_judges_a_dependency_s_kept_claim_once_it_is_materialized(
     assert "Preserved MCP connection(s) echo-srv" in " ".join(refused.stdout.split()), refused
     claims = load_yaml(world.project / "apm.lock.yaml")["mcp_target_servers"]
     assert claims["claude"] == ["echo-srv"], claims
-    clone = world.cold_clone()
+    return world, world.cold_clone()
+
+
+def test_frozen_judges_a_dependency_s_kept_claim_once_it_is_materialized(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """On a cold clone, frozen install cannot read the dependency's declaration before
+    the download; it judges the claim after materializing the package and refuses
+    before any deployment write (record v11). Audit agrees."""
+    world, clone = _kept_dependency_clone(tmp_path, apm_binary_path)
     before = tree_digest(clone)
 
     frozen = world.apm("install", "--frozen", NO_POLICY, _TRUST, cwd=clone, expect=1)
@@ -1831,3 +1836,30 @@ def test_an_unparseable_dependency_manifest_is_its_own_failure_not_a_kept_entry(
     assert "lmc" in json.dumps(failed) and "apm.yml" in json.dumps(failed), failed
     assert "remove each from its file" not in json.dumps(failed)
     assert tree_digest(world.project) == before
+
+
+def test_a_claim_whose_declarer_cannot_be_materialized_is_never_a_silent_pass(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The dependency's source is gone on a cold clone, so its claim cannot be judged:
+    neither command passes; each fails naming the package (record v11, AUD U-1/U-2)."""
+    world, clone = _kept_dependency_clone(tmp_path, apm_binary_path)
+    shutil.rmtree(world.repos["mc"].origin)
+    before = tree_digest(clone)
+
+    frozen = world.apm("install", "--frozen", NO_POLICY, _TRUST, cwd=clone, expect=None)
+    audit = world.apm(
+        "audit", "--ci", NO_POLICY, "--no-fail-fast", "-f", "json", cwd=clone, expect=None
+    )
+
+    output = frozen.stdout + frozen.stderr
+    assert frozen.returncode != 0, output
+    assert "test/mc" in output, output
+    assert audit.returncode != 0, audit.stdout + audit.stderr
+    failed = [check for check in json.loads(audit.stdout)["checks"] if not check["passed"]]
+    assert failed, audit.stdout
+    assert "test/mc" in json.dumps(failed), failed
+    after = tree_digest(clone)
+    assert {k: v for k, v in after.items() if not k.startswith("apm_modules/")} == {
+        k: v for k, v in before.items() if not k.startswith("apm_modules/")
+    }
