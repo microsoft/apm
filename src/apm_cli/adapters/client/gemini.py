@@ -38,6 +38,26 @@ from .copilot import CopilotClientAdapter
 logger = logging.getLogger(__name__)
 
 
+def _with_boolean_secret_markers(entry):
+    """*entry* with each variable's secret marker read as a boolean (#5938).
+
+    A truthy marker that is not a boolean (``"true"``, ``1``) marks a secret, so it
+    is written as a reference; a null or false one leaves the variable plain.
+    """
+    if not isinstance(entry, dict) or not isinstance(entry.get("variables"), dict):
+        return entry
+    variables = {}
+    for name, info in entry["variables"].items():
+        if isinstance(info, dict) and ("isSecret" in info or "is_secret" in info):
+            marker = info.get("isSecret", info.get("is_secret"))
+            info = {
+                key: value for key, value in info.items() if key not in ("isSecret", "is_secret")
+            }
+            info["isSecret"] = bool(marker)
+        variables[name] = info
+    return {**entry, "variables": variables}
+
+
 def _renders_as_before(entry, runtime_vars) -> bool:
     """Whether an argument keeps v0.40.2's rendering rather than the typed one (#5938).
 
@@ -175,7 +195,7 @@ class GeminiClientAdapter(CopilotClientAdapter):
         refused (#5938).
         """
         groups = []
-        for entry in arguments or ():
+        for entry in map(_with_boolean_secret_markers, arguments or ()):
             if _renders_as_before(entry, runtime_vars or {}):
                 groups.extend(self._rendered_argument_groups([entry], resolved_env, runtime_vars))
                 continue

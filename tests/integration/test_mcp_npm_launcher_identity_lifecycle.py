@@ -457,25 +457,69 @@ def test_a_plain_variable_beside_an_unset_one_installs_at_a_terminal(
     assert entry["args"] == _UNSET_EXPECTED[(shape, "gemini")], config
 
 
-@pytest.mark.parametrize("marker", ["true", 1], ids=["string", "integer"])
-def test_a_non_boolean_secret_marker_is_refused_not_inlined(
-    scene: HarnessScene, marker: object
-) -> None:
-    """A secret marker that is not a boolean never makes a variable plain (#5938)."""
+# -- A secret marker that is not a boolean (#5938 review, s16-s18): Gemini reads a
+# truthy one as secret (a reference) and a null one as plain (v0.40.1's bytes); the
+# shared owner keeps refusing it for Copilot, and Antigravity keeps v0.40.1's bytes.
+_MARKERS = {"s16": "true", "s17": 1, "s18": None}
+_MARKER_VALUE = "MARKER-5938-value"
+
+
+def _marker_document(marker: object) -> dict:
     document = _secret_document()
     document["packages"][0]["runtimeArguments"] = []
     document["packages"][0]["packageArguments"] = [
-        {"type": "named", "name": "--tok", "value": "{p}", "variables": {"p": {"isSecret": marker}}}
+        {"type": "named", "name": "--tok", "value": "{k}", "variables": {"k": {"isSecret": marker}}}
     ]
+    return document
+
+
+_MARKER_EXPECTED = {
+    ("s16", "gemini"): (0, "${k}"),
+    ("s17", "gemini"): (0, "${k}"),
+    ("s18", "gemini"): (0, _MARKER_VALUE),
+    ("s16", "copilot"): (1, None),
+    ("s17", "copilot"): (1, None),
+    ("s18", "copilot"): (1, None),
+    ("s16", "vscode"): (1, None),
+    ("s17", "vscode"): (1, None),
+    ("s18", "vscode"): (1, None),
+    ("s16", "antigravity"): (0, _MARKER_VALUE),
+    ("s17", "antigravity"): (0, _MARKER_VALUE),
+    ("s18", "antigravity"): (0, _MARKER_VALUE),
+}
+
+
+@pytest.mark.parametrize(
+    ("target", "user"),
+    [
+        ("gemini", False),
+        ("gemini", True),
+        ("copilot", False),
+        ("vscode", False),
+        ("antigravity", True),
+    ],
+)
+@pytest.mark.parametrize("shape", list(_MARKERS))
+def test_a_non_boolean_secret_marker_is_written_as_ruled(
+    scene: HarnessScene, shape: str, target: str, user: bool
+) -> None:
+    rc, written = _MARKER_EXPECTED[(shape, target)]
     scene.env["API_TOKEN"] = _CANARY
     scene.env["CI"] = "true"
-    scene.env["p"] = _P_SECRET
-    scene.env["MCP_REGISTRY_URL"] = scene.start_registry(document)
-    scene.write_manifest([_SERVER], user=False)
+    scene.env["k"] = _MARKER_VALUE
+    scene.env["MCP_REGISTRY_URL"] = scene.start_registry(_marker_document(_MARKERS[shape]))
+    scene.write_manifest([_SERVER], user=user)
 
-    result = scene.install("gemini", user=False)
+    result = scene.install(target, user=user)
 
-    assert result.returncode == 1, describe(result)
-    assert _P_SECRET not in result.stdout + result.stderr, describe(result)
-    path = scene.config_path("gemini", user=False)
-    assert not path.exists() or _P_SECRET not in path.read_text(encoding="utf-8")
+    assert result.returncode == rc, describe(result)
+    assert _MARKER_VALUE not in result.stdout + result.stderr, describe(result)
+    path = scene.config_path(target, user=user)
+    config = path.read_text(encoding="utf-8") if path.exists() else ""
+    if written is None:
+        assert _MARKER_VALUE not in config, config
+        return
+    entry = next(iter(scene.servers(target, user=user).values()))
+    assert entry["args"] == ["-y", _PACKAGE, "--tok", written], config
+    if written != _MARKER_VALUE:
+        assert _MARKER_VALUE not in config, config
