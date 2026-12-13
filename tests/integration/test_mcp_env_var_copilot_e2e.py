@@ -865,6 +865,7 @@ class TestMcpEnvVarHeadersCursor:
             pytest.param("runtime-arg", 0o600, True, id="runtime-arg-secret"),
             pytest.param("escaped", 0o600, True, id="escaped-value"),
             pytest.param("registry-default", 0o644, False, id="registry-default-only"),
+            pytest.param("github-default", 0o644, False, id="github-default-only"),
             pytest.param("forwarded", 0o644, False, id="forwarded-reference"),
         ],
     )
@@ -906,6 +907,11 @@ class TestMcpEnvVarHeadersCursor:
             package["environmentVariables"] = [
                 {"name": "LOG_LEVEL", "required": False, "value": "info", "description": "level"}
             ]
+        elif scenario == "github-default":
+            env.pop("GITHUB_TOOLSETS", None)
+            package["environmentVariables"] = [
+                {"name": "GITHUB_TOOLSETS", "required": False, "description": "toolsets"}
+            ]
         else:
             env["TOKEN1"] = "1"
             server = {
@@ -940,6 +946,8 @@ class TestMcpEnvVarHeadersCursor:
             assert 'esc"aped' not in text and "secret-5822" in text, text
         elif scenario == "registry-default":
             assert "info" in text, text
+        elif scenario == "github-default":
+            assert 'GITHUB_TOOLSETS = "context"' in text, text
         else:
             assert "TOKEN1" in text and '"1"' not in text, text
 

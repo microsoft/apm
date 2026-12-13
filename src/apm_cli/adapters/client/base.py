@@ -707,9 +707,9 @@ class MCPClientAdapter(FinalFingerprint, ABC):
 
         Entries can carry env values resolved at install time. ``shared``
         marks a committed project config file: it keeps its existing or
-        umask mode instead; paths outside the project stay owner-only. A
-        project-scope path that is, or is reached
-        through, a symbolic link is refused with ``OSError``.
+        umask mode instead, unless it stores a resolved value (#5822); paths
+        outside the project stay owner-only. A project-scope path that is, or
+        is reached through, a symbolic link is refused with ``OSError``.
         """
         if self._is_linked_project_config(config_path):
             raise OSError(symlinked_mcp_config_refusal(config_path))
@@ -722,15 +722,16 @@ class MCPClientAdapter(FinalFingerprint, ABC):
         if not project and config_path.is_file():
             os.chmod(config_path, 0o600)  # tighten first: the atomic write keeps the mode
         mode = umask_file_mode(config_path) if project else 0o600
+        modes = config_journal.resolved_write_modes(self, config_path, mode)
         # The config file record (#4867) lands before the journal seals the write (#5009).
         with recorded_install_write(config_path, self.project_root, self.user_scope):
-            write_json_config(
-                config_path, config, default_trailing_newline=trailing_newline, new_file_mode=mode
+            written = write_json_config(
+                config_path, config, default_trailing_newline=trailing_newline, **modes
             )
         if not project:
             os.chmod(config_path, 0o600)
         elif config_journal.stores_resolved_value(self):
-            config_journal.restrict_config_after_resolved_write(config_path)
+            config_journal.restrict_config_after_resolved_write(config_path, written=written)
         journal_config_written(config_path)
 
     @abstractmethod

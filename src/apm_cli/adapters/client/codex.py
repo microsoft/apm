@@ -217,12 +217,14 @@ class CodexClientAdapter(MCPClientAdapter):
         from .config_journal import (
             journal_config_write,
             journal_config_written,
+            resolved_write_modes,
             restrict_config_after_resolved_write,
             stores_resolved_value,
         )
 
         journal_config_write(config_path, serialized, lf=True)
-        atomic_write_text(config_path, serialized, new_file_mode=0o600)
+        modes = resolved_write_modes(self, config_path, 0o600)
+        atomic_write_text(config_path, serialized, **modes)
         if stores_resolved_value(self):
             restrict_config_after_resolved_write(config_path)
         journal_config_written(config_path)

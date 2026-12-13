@@ -19,6 +19,8 @@ from ...utils.diagnostics import printable_ascii_text
 
 # Config paths already warned about in this process: one warning per file.
 _RESTRICT_WARNED: set[str] = set()
+# Config paths staged owner-only by resolved_write_modes, with the mode they had.
+_STAGED_FROM: dict[str, int] = {}
 
 
 def journal_config_write(config_path: Path, text: str, *, lf: bool = False) -> None:
@@ -86,26 +88,73 @@ def registry_declared_values(server_info: dict) -> dict[str, set[str]]:
     return declared
 
 
-def restrict_config_after_resolved_write(config_path: Path) -> None:
-    """Drop group and other permission bits from a config that now holds a resolved value.
+def resolved_write_modes(
+    adapter: Any, config_path: Path, new_file_mode: int | None
+) -> dict[str, int | None]:
+    """The mode arguments for an atomic config write, staged owner-only for a resolved value.
 
-    The single owner for #5822. Only a regular file the user owns changes: a
-    symlink, another user's file and any non-regular file are left as they
-    are, and another user's file is named in a warning instead. Each file is
-    named once per process. Windows permissions are out of scope.
+    #5822: a config that stores a resolved value is never group- or
+    other-readable while the value is in it. The mode is decided here, before
+    the write, so the staged file is created owner-only and keeps that mode up
+    to the rename; it is never loosened first and fixed afterwards.
+    ``file_mode`` stays ``None`` (the writer's default) when nothing resolved
+    is written, on Windows, and for a symlink or a non-regular file, which the
+    writers refuse. :func:`restrict_config_after_resolved_write` reports it.
     """
-    if os.name == "nt":
+    modes: dict[str, int | None] = {"new_file_mode": new_file_mode, "file_mode": None}
+    if os.name == "nt" or not stores_resolved_value(adapter):
+        return modes
+    try:
+        info = os.lstat(config_path)
+    except FileNotFoundError:
+        mode = new_file_mode
+    except OSError:
+        return modes
+    else:
+        mode = stat.S_IMODE(info.st_mode) if stat.S_ISREG(info.st_mode) else None
+    if mode is not None:
+        if mode & 0o077:
+            _STAGED_FROM[str(config_path)] = mode
+        modes["file_mode"] = mode & ~0o077
+    return modes
+
+
+def restrict_config_after_resolved_write(config_path: Path, *, written: bool = True) -> None:
+    """Report, or apply in place, the owner-only mode of a config holding a resolved value.
+
+    The single owner for #5822. A write staged by :func:`resolved_write_modes`
+    was owner-only before the value reached it, so a *written* file is only
+    reported, with no further system call. A write skipped because the bytes
+    were already there (``written=False``) leaves a file that already held the
+    value: it changes in place, and only if it is a regular file the user
+    owns. A symlink, another user's file and any non-regular file are left as
+    they are, and another user's file is named in a warning instead. Each
+    file is named once per process. Windows permissions are out of scope.
+    """
+    mode = _STAGED_FROM.pop(str(config_path), None)
+    if mode is None or os.name == "nt":
         return
+    if not written and not _restrict_in_place(config_path):
+        return
+    _warn_once(
+        config_path,
+        f"{printable_ascii_text(str(config_path))} holds a resolved environment value; APM "
+        f"removed group and other permissions (mode {mode:o} -> {mode & ~0o077:o})",
+    )
+
+
+def _restrict_in_place(config_path: Path) -> bool:
+    """Drop group and other bits from a regular file the user owns; whether it changed."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(config_path, flags)
     except OSError:
-        return  # gone, unreadable, or a symlink (O_NOFOLLOW)
+        return False  # gone, unreadable, or a symlink (O_NOFOLLOW)
     try:
         info = os.fstat(fd)
         mode = stat.S_IMODE(info.st_mode)
         if not stat.S_ISREG(info.st_mode) or not mode & 0o077:
-            return
+            return False
         if info.st_uid != os.geteuid():
             _warn_once(
                 config_path,
@@ -113,15 +162,11 @@ def restrict_config_after_resolved_write(config_path: Path) -> None:
                 f"and other users can read it (mode {mode:o}); it is not your file, so APM left "
                 "its permissions unchanged",
             )
-            return
+            return False
         os.fchmod(fd, mode & ~0o077)
+        return True
     finally:
         os.close(fd)
-    _warn_once(
-        config_path,
-        f"{printable_ascii_text(str(config_path))} holds a resolved environment value; APM "
-        f"removed group and other permissions (mode {mode:o} -> {mode & ~0o077:o})",
-    )
 
 
 def _warn_once(config_path: Path, message: str) -> None:
