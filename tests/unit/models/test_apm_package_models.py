@@ -2245,3 +2245,109 @@ class TestMarketplaceDependencyParsing:
         dep = DependencyReference.parse_from_dict({"path": "./local/pkg"})
         assert dep.is_marketplace is False
         assert dep.is_local is True
+
+
+class _ManifestReads:
+    """Counts reads of one apm.yml and holds the first until released."""
+
+    def __init__(self, manifest: Path, arrived) -> None:
+        import threading
+
+        self.manifest, self.arrived = manifest, arrived
+        self.count = 0
+        self.reading, self.release = threading.Event(), threading.Event()
+        self._real = Path.read_text
+
+    def read_text(self, path: Path, *args, **kwargs):
+        if path == self.manifest:
+            self.count += 1
+            if self.count == 1:
+                self.reading.set()
+                self.release.wait(10)
+            else:
+                self.arrived.set()  # no key lock: the contender reads too
+        return self._real(path, *args, **kwargs)
+
+
+def _load_in_thread(manifest: Path, out: list):
+    import threading
+
+    thread = threading.Thread(
+        target=lambda: out.append(APMPackage.from_apm_yml(manifest)), daemon=True
+    )
+    thread.start()
+    return thread
+
+
+def test_workers_loading_one_manifest_together_parse_it_once(tmp_path, monkeypatch) -> None:
+    """#5838 v5: the first parse is held until the contender reaches the manifest's key;
+    one read, both get the same package."""
+    import threading
+
+    from src.apm_cli.models import apm_package
+    from src.apm_cli.utils.realpath import resolve_path
+
+    manifest = tmp_path / "apm.yml"
+    manifest.write_text("name: racing\nversion: 1.0.0\n", encoding="utf-8")
+    arrived = threading.Event()
+    reads = _ManifestReads(manifest, arrived)
+    monkeypatch.setattr(Path, "read_text", lambda path, *a, **k: reads.read_text(path, *a, **k))
+
+    class WitnessLock:
+        def __init__(self) -> None:
+            self._lock, self._entries = threading.Lock(), 0
+
+        def __enter__(self) -> None:
+            self._entries += 1
+            if self._entries == 2:
+                arrived.set()
+            self._lock.acquire()
+
+        def __exit__(self, *_exc: object) -> None:
+            self._lock.release()
+
+    apm_package.clear_apm_yml_cache()
+    flight = (apm_package._apm_yml_cache_generation, (resolve_path(manifest), None, True))
+    apm_package._apm_yml_key_locks[flight] = WitnessLock()
+    out: list = []
+    first = _load_in_thread(manifest, out)
+    assert reads.reading.wait(10)
+    contender = _load_in_thread(manifest, out)
+    assert arrived.wait(10)
+    reads.release.set()
+    first.join(10)
+    contender.join(10)
+    apm_package.clear_apm_yml_cache()
+
+    assert [package.name for package in out] == ["racing", "racing"]
+    assert out[0] is out[1]
+    assert reads.count == 1
+
+
+def test_a_load_after_an_invalidation_never_joins_the_old_parse(tmp_path, monkeypatch) -> None:
+    """#5838 v5: a rewrite invalidates the manifest while a parse of it is in flight; the
+    next load neither waits for that parse nor reuses it, and reads the new manifest."""
+    import threading
+
+    from src.apm_cli.models.apm_package import clear_apm_yml_cache, invalidate_apm_yml_cache_entry
+
+    manifest = tmp_path / "apm.yml"
+    manifest.write_text("name: before\nversion: 1.0.0\n", encoding="utf-8")
+    reads = _ManifestReads(manifest, threading.Event())
+    monkeypatch.setattr(Path, "read_text", lambda path, *a, **k: reads.read_text(path, *a, **k))
+    clear_apm_yml_cache()
+    old: list = []
+    first = _load_in_thread(manifest, old)
+    assert reads.reading.wait(10)
+    manifest.write_bytes(b"name: after\nversion: 1.0.0\n")
+    invalidate_apm_yml_cache_entry(manifest)
+    fresh: list = []
+    later = _load_in_thread(manifest, fresh)
+    later.join(10)
+    joined_old = later.is_alive()
+    reads.release.set()
+    first.join(10)
+    clear_apm_yml_cache()
+
+    assert not joined_old
+    assert [package.name for package in fresh] == ["after"]

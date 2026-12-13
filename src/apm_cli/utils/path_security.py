@@ -113,21 +113,31 @@ def _expansion_links_owned(path: str, uid: int, budget: list[int]) -> bool:
     return True
 
 
-def _per_command(name: str, key: object, compute):
-    """*compute()* once per *key* per command (an invocation memo), else every call.
+def _per_command(name: str, key: tuple, compute, *, refused: bool = False):
+    """*compute()* once per link *key* per command (an invocation memo), else every call.
 
     A ``-g`` install asks about the same few harness links for every file it
     writes, so each link's chain is walked once per command, not once per file
     (cost: O(links) syscalls, not O(files)). Nothing outlives the command.
+    Workers that ask about one link together walk it once (single flight).
+    *key* is a :func:`_link_identity` (its first item is the link path), read
+    again after the verdict: a link re-pointed while it was judged gets
+    *refused* (the verdict that refuses the operation), nothing is stored, and
+    a waiter holding the same stale key is refused too (cost: one lstat,
+    readlink and stat per judged link, once per link per command).
     """
-    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.core.invocation_memo import single_flight
 
-    memo = invocation_memo(name)
-    if memo is None:
-        return compute()
-    if key not in memo:
-        memo[key] = compute()
-    return memo[key]
+    moved: list[bool] = []
+
+    def judged():
+        verdict = compute()
+        if _link_identity(key[0]) != key:
+            moved.append(True)
+            return refused
+        return verdict
+
+    return single_flight(name, key, judged, keep=lambda _verdict: not moved)
 
 
 def user_owned_link(link: Path) -> bool:
@@ -293,7 +303,9 @@ def _reaches_apm_or_package_source(link: str) -> bool:
     key = _link_identity(link)
     if key is None:
         return _apm_or_package_source(link)
-    return _per_command("path-security-apm-source", key, lambda: _apm_or_package_source(link))
+    return _per_command(
+        "path-security-apm-source", key, lambda: _apm_or_package_source(link), refused=True
+    )
 
 
 def _apm_or_package_source(link: str) -> bool:
@@ -635,23 +647,13 @@ def _judged_link(text: str, roots: tuple[str, ...]) -> tuple[bool, tuple | None]
     else:
 
         def verdict() -> bool:
-            return _user_owned_link_keyed(link, key)
+            return _user_owned_link(link)
 
         name = "path-security-user-owned-link"
     if key is None:
         return verdict(), None
-    from apm_cli.core.invocation_memo import invocation_memo
-
-    memo = invocation_memo(name)
-    if memo is not None and key in memo:
-        return memo[key], key
-    allowed = verdict()
-    if _link_identity(text) != key:
-        # The link changed while it was judged: that verdict is not about *key*.
-        return False, key
-    if memo is not None:
-        memo[key] = allowed
-    return allowed, key
+    # One fill owner per memo: a link changed while it was judged is refused.
+    return _per_command(name, key, verdict), key
 
 
 def _user_owned_link_keyed(link: Path, key: tuple | None) -> bool:

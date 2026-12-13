@@ -114,39 +114,57 @@ def forget_epoch() -> int:
         return _forgotten
 
 
+def single_flight(
+    name: str, key: Any, compute: Callable[[], _T], *, keep: Callable[[_T], bool] = lambda _r: True
+) -> _T:
+    """*compute()* once per *key* in memo *name* of this invocation; outside one, every call.
+
+    Callers that miss the same key together wait on one per-key lock, so the
+    work runs once; other keys proceed in parallel. A result is stored only if
+    ``keep(result)`` holds (judged outside the global lock) and nothing
+    invalidated the memo meanwhile; otherwise it is returned unstored. The
+    lock is re-entrant, so a compute that asks its own key again recomputes
+    rather than deadlocks.
+    """
+    with _lock:
+        generation = _generation
+        memo = None if _memos is None or _overlapped else _memos.setdefault(name, {})
+        if memo is not None and key in memo:
+            return memo[key]
+        key_lock = None if memo is None else memo.get((_KEY_LOCK, key))
+        if memo is not None and key_lock is None:
+            key_lock = memo[(_KEY_LOCK, key)] = threading.RLock()
+    if memo is None or key_lock is None:
+        return compute()
+    with key_lock:
+        with _lock:
+            if generation == _generation and key in memo:
+                return memo[key]
+        result = compute()
+        kept = keep(result)
+        with _lock:
+            # Publish only if nothing invalidated the memo meanwhile.
+            if kept and generation == _generation:
+                memo[key] = result
+        return result
+
+
 def memoized_per_invocation(
     name: str, *, keep: Callable[[Any], bool]
 ) -> Callable[[Callable[..., _T]], Callable[..., _T]]:
     """Reuse a result of *fn* within one invocation when ``keep(result)`` is true.
 
-    Calls with the same key run one at a time, so concurrent workers that miss
-    together fetch once; other keys proceed in parallel. Results ``keep``
-    rejects (for example errors that a retry may clear) are recomputed on every
-    call, exactly as without the memo.
+    Calls with the same key run one at a time (:func:`single_flight`), so
+    concurrent workers that miss together fetch once; other keys proceed in
+    parallel. Results ``keep`` rejects (for example errors that a retry may
+    clear) are recomputed on every call, exactly as without the memo.
     """
 
     def decorate(fn: Callable[..., _T]) -> Callable[..., _T]:
         @functools.wraps(fn)
         def wrapper(*args: Any, **kwargs: Any) -> _T:
             key = (args, tuple(sorted(kwargs.items())))
-            with _lock:
-                generation = _generation
-                memo = None if _memos is None or _overlapped else _memos.setdefault(name, {})
-                key_lock = (
-                    None if memo is None else memo.setdefault((_KEY_LOCK, key), threading.Lock())
-                )
-            if memo is None or key_lock is None:
-                return fn(*args, **kwargs)
-            with key_lock:
-                with _lock:
-                    if generation == _generation and key in memo:
-                        return memo[key]
-                result = fn(*args, **kwargs)
-                with _lock:
-                    # Publish only if nothing invalidated the memo meanwhile.
-                    if generation == _generation and keep(result):
-                        memo[key] = result
-                return result
+            return single_flight(name, key, lambda: fn(*args, **kwargs), keep=keep)
 
         return wrapper
 

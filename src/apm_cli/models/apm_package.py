@@ -106,6 +106,12 @@ _apm_yml_cache_lock = threading.Lock()
 # iteration/mutation problem the lock exists to solve.
 _apm_yml_cache_generation = 0
 
+# One lock per (generation, cache key), guarded by ``_apm_yml_cache_lock``:
+# resolver workers that miss the same manifest together parse it once (single
+# flight). Dropped on every generation bump, so a load after an invalidation
+# never waits on, or reuses, a parse that started before it.
+_apm_yml_key_locks: dict[tuple[int, tuple[Path, Path | None, bool]], threading.Lock] = {}
+
 
 def clear_apm_yml_cache() -> None:
     """Clear the from_apm_yml parse cache. Call in tests for isolation."""
@@ -113,6 +119,7 @@ def clear_apm_yml_cache() -> None:
     with _apm_yml_cache_lock:
         _apm_yml_cache_generation += 1
         _apm_yml_cache.clear()
+        _apm_yml_key_locks.clear()
 
 
 def invalidate_apm_yml_cache_entry(apm_yml_path: Path) -> None:
@@ -135,6 +142,7 @@ def invalidate_apm_yml_cache_entry(apm_yml_path: Path) -> None:
         _apm_yml_cache_generation += 1
         for key in [k for k in _apm_yml_cache if k[0] == resolved]:
             _apm_yml_cache.pop(key, None)
+        _apm_yml_key_locks.clear()
 
 
 _REGISTRY_KEYS = ("insecure", "url")
@@ -979,7 +987,24 @@ class APMPackage:
         cached = _apm_yml_cache.get(cache_key)
         if cached is not None:
             return cached
+        with _apm_yml_cache_lock:
+            flight = (_apm_yml_cache_generation, cache_key)
+            key_lock = _apm_yml_key_locks.setdefault(flight, threading.Lock())
+        with key_lock:
+            cached = _apm_yml_cache.get(cache_key)
+            if cached is not None:
+                return cached
+            return cls._load_apm_yml(apm_yml_path, resolved_source, create_config, cache_key)
 
+    @classmethod
+    def _load_apm_yml(
+        cls,
+        apm_yml_path: Path,
+        resolved_source: Path | None,
+        create_config: bool,
+        cache_key: tuple[Path, Path | None, bool],
+    ) -> "APMPackage":
+        """Parse *apm_yml_path* and cache it under *cache_key* unless invalidated meanwhile."""
         # Snapshot BEFORE reading the file: if an invalidation lands while
         # this thread parses (a concurrent rewrite of the manifest), the
         # insert below is skipped so pre-rewrite bytes cannot re-poison

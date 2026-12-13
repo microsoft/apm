@@ -324,6 +324,128 @@ def test_a_link_repointed_mid_command_is_judged_afresh(home: Path, tmp_path: Pat
         assert first_symlink_component(home, link / "b.md") == link
 
 
+def test_a_link_retargeted_while_judged_is_refused_and_not_stored(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5838 v5 compare-and-store: ~/.claude is re-pointed after its identity keyed the
+    memo and while its chain is judged, so the verdict is about another link: the
+    operation is refused and nothing is stored."""
+    from apm_cli.core.invocation_memo import invocation_memo, invocation_scope
+    from apm_cli.utils.path_security import user_owned_link
+
+    link = home / ".claude"
+    other = tmp_path / "other"
+    other.mkdir()
+    real_lstat = os.lstat
+    seen: list[str] = []
+
+    def lstat(path, *args, **kwargs):
+        result = real_lstat(path, *args, **kwargs)
+        if os.fspath(path) == str(link):
+            seen.append("lstat")
+            if len(seen) == 2:  # the judgement's own lstat, after the key's
+                link.unlink()
+                link.symlink_to(other, target_is_directory=True)
+        return result
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    with invocation_scope():
+        assert not user_owned_link(link)
+        memo = invocation_memo("path-security-user-owned-link") or {}
+        assert not [key for key in memo if key[0] == str(link)]
+    assert len(seen) >= 3
+
+
+@pytest.mark.parametrize(
+    ("memo_name", "refused"),
+    [
+        ("path-security-user-owned-link", False),
+        ("path-security-followed-user-link", False),
+        ("path-security-apm-source", True),
+    ],
+)
+def test_each_link_memo_refuses_a_verdict_about_a_moved_link(
+    home: Path, tmp_path: Path, memo_name: str, refused: bool
+) -> None:
+    """#5838 v5: whichever way a check reads (true refuses for the APM-source check), a
+    link moved while judged refuses the caller and every waiter, and stores nothing."""
+    from apm_cli.core.invocation_memo import invocation_memo, invocation_scope
+    from apm_cli.utils import path_security
+
+    link = home / ".claude"
+    other = tmp_path / "other"
+    other.mkdir()
+    key = path_security._link_identity(str(link))
+
+    def judge_while_moving() -> bool:
+        link.unlink()
+        link.symlink_to(other, target_is_directory=True)
+        return not refused
+
+    with invocation_scope():
+        verdict = path_security._per_command(memo_name, key, judge_while_moving, refused=refused)
+        waiter = path_security._per_command(memo_name, key, lambda: not refused, refused=refused)
+        memo = invocation_memo(memo_name) or {}
+
+    assert verdict is refused
+    assert waiter is refused
+    assert key not in memo
+
+
+def test_workers_that_ask_about_one_link_together_judge_it_once(home: Path) -> None:
+    """#5838 v5: the first judgement is held until the contender reaches the link's key;
+    the link is judged once and both get the verdict."""
+    import threading
+
+    from apm_cli.core.invocation_memo import _KEY_LOCK, invocation_memo, invocation_scope
+    from apm_cli.utils import path_security
+
+    link = home / ".claude"
+    key = path_security._link_identity(str(link))
+    calls: list[int] = []
+    judging, contender_arrived, release = threading.Event(), threading.Event(), threading.Event()
+    out: list[bool] = []
+
+    class WitnessLock:
+        def __init__(self) -> None:
+            self._lock, self._entries = threading.RLock(), 0
+
+        def __enter__(self) -> None:
+            self._entries += 1
+            if self._entries == 2:
+                contender_arrived.set()
+            self._lock.acquire()
+
+        def __exit__(self, *_exc: object) -> None:
+            self._lock.release()
+
+    def judge() -> bool:
+        calls.append(1)
+        if len(calls) > 1:
+            contender_arrived.set()
+        judging.set()
+        release.wait(10)
+        return True
+
+    def ask() -> None:
+        out.append(path_security._per_command("path-security-user-owned-link", key, judge))
+
+    with invocation_scope():
+        invocation_memo("path-security-user-owned-link")[(_KEY_LOCK, key)] = WitnessLock()
+        first = threading.Thread(target=ask, daemon=True)
+        first.start()
+        assert judging.wait(10)
+        contender = threading.Thread(target=ask, daemon=True)
+        contender.start()
+        assert contender_arrived.wait(10)
+        release.set()
+        first.join(10)
+        contender.join(10)
+
+    assert out == [True, True]
+    assert len(calls) == 1
+
+
 def _count_link_syscalls(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
     calls = {"stat": 0, "lstat": 0, "scandir": 0}
     for name in calls:
