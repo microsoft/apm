@@ -26,6 +26,9 @@
     "tests/integration/test_receipt_orphan_cleanup_lifecycle.py::test_a_shared_hook_settings_file_is_kept_whole",
     "tests/integration/test_receipt_orphan_cleanup_lifecycle.py::test_a_legacy_harness_path_is_covered",
     "tests/integration/test_receipt_orphan_cleanup_lifecycle.py::test_a_git_pull_converges_through_the_install_fast_paths",
-    "tests/spec_conformance/test_deletion_evidence_reqs.py::test_only_native_inputs_are_candidates_and_a_shared_hook_config_claims_its_script"
+    "tests/spec_conformance/test_deletion_evidence_reqs.py::test_only_native_inputs_are_candidates_and_a_shared_hook_config_claims_its_script",
+    "tests/integration/test_receipt_orphan_cleanup_lifecycle.py::test_a_user_scope_pull_cleans_up_except_through_a_linked_skills_folder",
+    "tests/spec_conformance/test_deletion_evidence_reqs.py::test_selecting_unclaimed_files_costs_no_syscall_per_claimed_file",
+    "tests/spec_conformance/test_deletion_evidence_reqs.py::test_a_claim_spelled_through_a_linked_folder_keeps_the_file"
   ]
 }

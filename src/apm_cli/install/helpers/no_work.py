@@ -73,8 +73,14 @@ def local_rows_need_reconciling(
     from apm_cli.core.scope import is_user_scope
     from apm_cli.core.target_detection import resolve_package_target_decision
 
-    if not is_user_scope(scope) and receipt_cleanup_pending(project_root, lockfile):
-        return True  # a receipted file no lock entry claims, e.g. after the last dep left (#3188)
+    if (
+        not is_user_scope(scope)
+        and _lists_no_dependency(lockfile)
+        and receipt_cleanup_pending(project_root, lockfile)
+    ):
+        # A receipted file no lock entry claims after the last dependency left (#3188);
+        # with any dependency row the pipeline runs anyway and cleans up last.
+        return True
     if not _has_authored_rows(lockfile):
         return False
     if target_decision is not None:
@@ -90,6 +96,12 @@ def local_rows_need_reconciling(
     except TargetResolutionError:
         return False
     return _decides_targets(decision)
+
+
+def _lists_no_dependency(lockfile: LockFile | None) -> bool:
+    from apm_cli.deps.lockfile import _SELF_KEY
+
+    return lockfile is not None and all(key == _SELF_KEY for key in lockfile.dependencies)
 
 
 def _decides_targets(decision: EffectiveTargetDecision) -> bool:

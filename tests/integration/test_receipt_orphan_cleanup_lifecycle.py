@@ -478,3 +478,51 @@ def test_a_git_pull_converges_through_the_install_fast_paths(
     assert "install fast path: no-op" not in pulled.stdout + pulled.stderr
     # Converged: the next install is the fast no-op again (I2).
     assert "install fast path: no-op" in again.stdout + again.stderr, _evidence(again)
+
+
+@pytest.mark.skipif(openssl_executable() is None, reason="openssl CLI not available")
+@pytest.mark.parametrize("skills_root", ["plain", "linked"])
+def test_a_user_scope_pull_cleans_up_except_through_a_linked_skills_folder(
+    tmp_path: Path, apm_binary_path: Path, skills_root: str
+) -> None:
+    """-g: the same cleanup; a linked ~/.claude/skills keeps its files (named limit)."""
+    world = SkillSelectionWorld.create(tmp_path / "g", (str(apm_binary_path),))
+    alpha = world.publish("pkg-a", skills=["alpha"]).slug
+    beta_slug = world.publish("pkg-b", skills=["beta"]).slug
+    home = world.isolated.home
+    if skills_root == "linked":
+        (home / "elsewhere" / "skills").mkdir(parents=True)
+        (home / ".claude").mkdir(exist_ok=True)
+        (home / ".claude" / "skills").symlink_to(home / "elsewhere" / "skills")
+    apm_home = world.isolated.config_root
+    manifest = {"name": "user", "version": "0.1.0", "targets": ["claude"]}
+    _write(
+        apm_home / "apm.yml",
+        yaml.safe_dump({**manifest, "dependencies": {"apm": [alpha, beta_slug]}}),
+    )
+    beta = home / ".claude/skills/beta/SKILL.md"
+    with world.serve() as env:
+        world.run(("install", "-g"), cwd=world.isolated.work_root, env=env, scenario_id="3188-u1")
+        assert beta.is_file()
+        _write(apm_home / "apm.yml", yaml.safe_dump({**manifest, "dependencies": {"apm": [alpha]}}))
+        lock = yaml.safe_load((apm_home / "apm.lock.yaml").read_text(encoding="utf-8"))
+        lock["dependencies"] = [
+            dep for dep in lock["dependencies"] if beta_slug not in dep["repo_url"]
+        ]
+        lock["deployments"] = [
+            row
+            for row in lock["deployments"]
+            if not any(beta_slug in owner for owner in row["owners"])
+        ]
+        _write(apm_home / "apm.lock.yaml", yaml.safe_dump(lock, sort_keys=False))
+
+        result = world.run(
+            ("install", "-g"), cwd=world.isolated.work_root, env=env, scenario_id="3188-u2"
+        )
+
+    assert (home / ".claude/skills/alpha/SKILL.md").is_file(), _evidence(result)
+    if skills_root == "plain":
+        assert not beta.exists(), _evidence(result)
+    else:
+        # The receipt names the resolved file outside ~: kept, never followed.
+        assert beta.is_file(), _evidence(result)

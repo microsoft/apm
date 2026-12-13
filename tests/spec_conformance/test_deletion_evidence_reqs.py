@@ -1517,3 +1517,86 @@ def test_only_native_inputs_are_candidates_and_a_shared_hook_config_claims_its_s
         root, InstallScope.PROJECT, LockFile.from_yaml(_LOCK), targets=_CLAUDE
     ) == (ReceiptOrphan(".claude/hooks/beta/scripts/unused.sh", held=True),)
     assert settings.is_file() and sidecar.is_file() and script.is_file() and outside.is_file()
+
+
+def _claimed_skill_project(root: Path, count: int) -> str:
+    """Deploy, receipt and lock-claim *count* skills; return the lock YAML."""
+    from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
+    from apm_cli.core.scope import InstallScope
+
+    session = DeploymentMaterializationSession(root, InstallScope.PROJECT, None)
+    claims = []
+    for index in range(count):
+        path = root / ".claude" / "skills" / f"s{index:03d}" / "SKILL.md"
+        path.parent.mkdir(parents=True)
+        path.write_text(f"---\nname: s{index:03d}\n---\nSkill.\n", encoding="utf-8")
+        session.record({path: compute_file_hash(path)}, _CLAUDE, "./pkgs/alpha")
+        claims.append(f"  - .claude/skills/s{index:03d}/SKILL.md\n")
+    session.flush()
+    return _LOCK.replace(
+        "  - .claude/skills/alpha\n  - .claude/skills/alpha/SKILL.md\n", "".join(claims)
+    )
+
+
+@pytest.mark.req("req-lk-024")
+def test_selecting_unclaimed_files_costs_no_syscall_per_claimed_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A no-op's selection is lexical: 200 claimed receipts cost what 20 do (#3188)."""
+    from apm_cli.core.receipt_orphans import receipt_orphans
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.deps.lockfile import LockFile
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home" / ".apm"))
+    counts: dict[int, dict[str, int]] = {}
+    for size in (20, 200):
+        root = (tmp_path / f"project-{size}").resolve()
+        lock = LockFile.from_yaml(_claimed_skill_project(root, size))
+        calls = {"lstat": 0, "stat": 0, "realpath": 0}
+        for module, name in ((os, "lstat"), (os, "stat"), (os.path, "realpath")):
+            original = getattr(module, name)
+
+            def counted(*args, _original=original, _name=name, _calls=calls, **kwargs):
+                _calls[_name] += 1
+                return _original(*args, **kwargs)
+
+            monkeypatch.setattr(module, name, counted)
+        selected = receipt_orphans(root, InstallScope.PROJECT, lock, targets=_CLAUDE)
+        monkeypatch.undo()
+        monkeypatch.setenv("APM_HOME", str(tmp_path / "home" / ".apm"))
+        assert selected == ()
+        counts[size] = calls
+
+    assert counts[200] == counts[20]
+    assert (tmp_path / "project-200" / ".claude/skills/s199/SKILL.md").is_file()
+
+
+@pytest.mark.req("req-lk-024")
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory symlink")
+def test_a_claim_spelled_through_a_linked_folder_keeps_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lexical miss escalates to the resolved claims before anything is a candidate."""
+    from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
+    from apm_cli.core.receipt_orphans import receipt_orphans
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.deps.lockfile import LockFile
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home" / ".apm"))
+    root = tmp_path / "project"
+    real = root / ".claude" / "skills" / "real" / "SKILL.md"
+    real.parent.mkdir(parents=True)
+    real.write_text("---\nname: alpha\n---\nSkill.\n", encoding="utf-8")
+    (root / ".claude" / "skills" / "alpha").symlink_to("real", target_is_directory=True)
+    root = root.resolve()
+    session = DeploymentMaterializationSession(root, InstallScope.PROJECT, None)
+    session.record({real.resolve(): compute_file_hash(real)}, _CLAUDE, "./pkgs/alpha")
+    session.flush()
+
+    # The lock claims .claude/skills/alpha/SKILL.md: lexically another path.
+    selected = receipt_orphans(
+        root, InstallScope.PROJECT, LockFile.from_yaml(_LOCK), targets=_CLAUDE
+    )
+
+    assert selected == ()
+    assert real.is_file()

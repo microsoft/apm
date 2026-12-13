@@ -17,6 +17,7 @@ through ``DeploymentMaterializationSession``.
 
 from __future__ import annotations
 
+import os
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -25,7 +26,7 @@ from typing import TYPE_CHECKING
 
 from apm_cli.core.deployment_ledger import DeploymentLedgerCodec, DeploymentMaterializationSession
 from apm_cli.core.deployment_state import LocatorKind
-from apm_cli.utils.paths import portable_relpath
+from apm_cli.utils.paths import relative_posix
 
 if TYPE_CHECKING:
     from apm_cli.core.scope import InstallScope
@@ -65,11 +66,17 @@ def _claimed_values(lockfiles: Iterable[LockFile | None], deployed: Iterable[str
     return {value.replace("\\", "/").rstrip("/") for value in values if "://" not in value}
 
 
-def _claimed_spellings(root: Path, values: Iterable[str]) -> frozenset[str]:
+def _claimed_spellings(root: Path, values: Iterable[str], *, resolved: bool) -> frozenset[str]:
+    """Spellings of every claimed path: lexical (no syscalls) or ``resolved``.
+
+    A lexical match keeps the file; only a lexical miss pays for the resolved set,
+    so a claim reached through a linked folder still keeps it.
+    """
     spellings: set[str] = set()
     for value in values:
         path = Path(value)
-        spellings.add(_spelling((path if path.is_absolute() else root / path).resolve()))
+        path = path if path.is_absolute() else root / path
+        spellings.add(_spelling(path.resolve() if resolved else Path(os.path.normpath(path))))
     return frozenset(spellings)
 
 
@@ -142,28 +149,36 @@ def _select(
     lockfiles: Iterable[LockFile | None],
     deployed: Iterable[str],
     targets: Iterable[TargetProfile],
+    *,
+    held_only: bool = False,
 ) -> tuple[ReceiptOrphan, ...]:
     receipts = session.receipt_hashes()
     if not receipts:
         return ()
     root = session.root
-    claimed = _claimed_spellings(root, _claimed_values(lockfiles, deployed))
+    values = _claimed_values(lockfiles, deployed)
     prefixes = _native_input_prefixes(root, targets)
     shared, config_text = _shared_configs(root)
-    orphans: list[ReceiptOrphan] = []
+    lexical = _claimed_spellings(root, values, resolved=False)
+    survivors: list[tuple[Path, str, bool]] = []
     for physical in sorted(receipts):
         path = Path(physical)
-        if (
-            not path.is_relative_to(root)
-            or not _is_native_input(path, prefixes, shared)
-            or _is_claimed(path, claimed)
-            or portable_relpath(path, root) in config_text
-            or path.is_symlink()
-            or not path.is_file()
-        ):
+        rel = relative_posix(path, root)  # both resolved: lexical, no syscalls
+        if rel is None or not _is_native_input(path, prefixes, shared):
             continue
-        orphans.append(ReceiptOrphan(portable_relpath(path, root), session.receipt_held(path)))
-    return tuple(orphans)
+        if rel in config_text or _is_claimed(path, lexical):
+            continue
+        if path.is_symlink() or not path.is_file():
+            continue
+        held = session.receipt_held(path)
+        if held or not held_only:
+            survivors.append((path, rel, held))
+    if not survivors:
+        return ()
+    claimed = _claimed_spellings(root, values, resolved=True)
+    return tuple(
+        ReceiptOrphan(rel, held) for path, rel, held in survivors if not _is_claimed(path, claimed)
+    )
 
 
 def receipt_orphans(
@@ -214,7 +229,7 @@ def receipt_cleanup_pending(project_root: Path, lockfile: LockFile | None) -> bo
         targets = resolve_targets(project_root, user_scope=False, explicit_target=explicit)
     except Exception:
         return False
-    return any(orphan.held for orphan in _select(session, (lockfile,), (), targets))
+    return bool(_select(session, (lockfile,), (), targets, held_only=True))
 
 
 def remove_receipt_orphans(
