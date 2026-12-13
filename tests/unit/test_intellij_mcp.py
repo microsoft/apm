@@ -181,13 +181,17 @@ class TestIntelliJClientAdapter(unittest.TestCase):
                 self.adapter.update_config({"srv": {"command": "node"}})
         self.assertEqual(self.mcp_json.read_text(), "not json")
 
-    def test_non_object_servers_read_as_empty_and_refuse_the_write(self):
-        self.mcp_json.write_text('{"servers": null}', encoding="utf-8")
-        with self._patch_config_path():
-            self.assertEqual(self.adapter.get_current_config(), {})
-            with pytest.raises(IntelliJConfigError, match="non-object"):
-                self.adapter.update_config({"srv": {"command": "node"}})
-        self.assertEqual(self.mcp_json.read_text(encoding="utf-8"), '{"servers": null}')
+    def test_non_object_servers_follow_the_object_table_rule_and_refuse_the_write(self):
+        """A null table holds no servers; a list proves nothing (#5653). Both refuse a write."""
+        from apm_cli.core.conflict_detector import MCPConflictDetector
+
+        for text, entries in (('{"servers": null}', {}), ('{"servers": [["srv", {}]]}', None)):
+            self.mcp_json.write_text(text, encoding="utf-8")
+            with self._patch_config_path():
+                self.assertEqual(MCPConflictDetector(self.adapter).server_table(), entries)
+                with pytest.raises(IntelliJConfigError, match="non-object"):
+                    self.adapter.update_config({"srv": {"command": "node"}})
+            self.assertEqual(self.mcp_json.read_text(encoding="utf-8"), text)
 
     def test_update_config_creates_servers_key(self):
         with self._patch_config_path():

@@ -306,15 +306,21 @@ class IntelliJClientAdapter(CopilotClientAdapter):
         return parse_user_json(plain, path, require_object=True)
 
     def get_current_config(self) -> dict:
-        """A read-only view of the canonical config: ``{}`` when it cannot be used.
+        """A read-only view of the canonical config: ``{}`` when it cannot be read or parsed.
 
         Readers only list or compare entries (#5596), as on every other runtime;
         the write path reads strictly, so an unusable file is refused once there
-        and is never rewritten.
+        and is never rewritten. A parsed document is returned whatever its
+        ``servers`` value, so a non-object server table reaches the one
+        object-table rule and proves nothing (#5653), never confirmed absence.
         """
+        from ...integration.user_config_reader import UnparseableUserConfigError
+
+        path = Path(self.get_config_path())
         try:
-            return self._read_config(Path(self.get_config_path()))
-        except IntelliJConfigError:
+            raw = self._read_text(path)
+            return {} if raw is None else self.config_from_text(raw, path)
+        except (IntelliJConfigError, UnparseableUserConfigError):
             return {}
 
     def get_legacy_current_config(self) -> dict:
