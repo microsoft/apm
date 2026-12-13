@@ -307,27 +307,44 @@ def refuse_unmanaged_service_writes(
 def preview_unmanaged_service_writes(ctx: Any, mcp_deps: list[Any]) -> None:
     """Preview, under ``--dry-run``, the verdict a services-only install would get (#4956).
 
-    Prepares the MCP and LSP writes as the services stage does, silently and
-    without writing, and reports each config file the gate would refuse.
+    Only under a policy that judges ``unmanaged_files``, and only when MCP or
+    LSP servers are declared or recorded: the MCP and LSP writes are prepared
+    as the services stage does, silently and without writing, and each config
+    file the gate would refuse is reported. A manifest whose targets or
+    lockfile cannot be resolved is left to the real install to report.
     """
     from apm_cli.constants import InstallMode
-    from apm_cli.core.scope import get_modules_dir, is_user_scope
+    from apm_cli.core.scope import get_deploy_root, get_modules_dir, is_user_scope, manifest_root
     from apm_cli.core.target_detection import resolve_package_target_decision
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.install.commit_gate import judges_unmanaged_files
     from apm_cli.install.lsp.integration import lsp_target_config, prepare_lsp_integration
     from apm_cli.install.mcp.collision_preflight import _Silent
     from apm_cli.models.apm_package import APMPackage
+    from apm_cli.policy.install_preflight import enforced_entry_policy
 
     user_scope = is_user_scope(ctx.scope)
-    package = APMPackage.from_apm_yml(ctx.manifest_path)
-    lock_path = get_lockfile_path(ctx.apm_dir)
-    existing_lock = LockFile.read(lock_path)
-    decision = resolve_package_target_decision(
-        ctx.project_root,
-        package=package,
-        explicit_target=ctx.target or ctx.runtime,
-        user_scope=user_scope,
-    )
+    policy_root = manifest_root(get_deploy_root(ctx.scope), user_scope=user_scope)
+    if not judges_unmanaged_files(enforced_entry_policy(policy_root, no_policy=ctx.no_policy)):
+        return
+    try:
+        package = APMPackage.from_apm_yml(ctx.manifest_path)
+        lock_path = get_lockfile_path(ctx.apm_dir)
+        existing_lock = LockFile.read(lock_path)
+        declared = bool(mcp_deps or package.get_lsp_dependencies())
+        recorded = existing_lock is not None and bool(
+            existing_lock.mcp_servers or existing_lock.lsp_servers
+        )
+        if not (declared or recorded):
+            return
+        decision = resolve_package_target_decision(
+            ctx.project_root,
+            package=package,
+            explicit_target=ctx.target or ctx.runtime,
+            user_scope=user_scope,
+        )
+    except Exception:  # the real install reports an unreadable manifest, lock or target
+        return
     apm_config = lsp_target_config(package)
     prepared_lsp = prepare_lsp_integration(
         apm_package=package,
