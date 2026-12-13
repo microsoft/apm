@@ -246,8 +246,9 @@ def _write(request, transaction, plans, lock, lock_path, home, modules_root, gat
         DeploymentRecord,
         LocatorKind,
     )
-    from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.deps.lockfile import LockedDependency
     from apm_cli.deps.lockfile_write_authority import after_lockfile_commit
+    from apm_cli.install.commit_gate import LockFile, check_before_lockfile
     from apm_cli.install.diff_apply import capture_body
     from apm_cli.install.local_plugin_image import stamp_normalized_image
     from apm_cli.install.phases.lockfile_deploy_records import (
@@ -321,6 +322,10 @@ def _write(request, transaction, plans, lock, lock_path, home, modules_root, gat
         if body is not None:
             body.tree_item(f"  |-- {len(plan.skills)} skill(s) integrated -> {_SKILLS}/")
     lock.deployment_ledger = DeploymentLedger(records=ledger)
+    gate_ctx = SimpleNamespace(
+        no_policy=gate.no_policy, policy_fetch=gate.policy_fetch, apm_dir=lock_path.parent
+    )
+    check_before_lockfile(gate_ctx, lock)
     lock.write(lock_path)
     receipts.flush()
     after_lockfile_commit(lambda: receipts.bind_committed_claims(LockFile.read(lock_path)))
