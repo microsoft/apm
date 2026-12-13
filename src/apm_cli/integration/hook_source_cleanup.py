@@ -60,13 +60,15 @@ def still_owned(before: OwnedHooks, container: Any, markers: frozenset[str]) -> 
 def retired_since(
     before: OwnedHooks, after: Counter, json_path: Path, written: bool
 ) -> tuple[tuple[Path, str, str], ...]:
-    """Owned entries the merge removed and did not re-add, once its write landed (#5541)."""
+    """Each ``(event, matcher)`` the package owned before the merge and owns none of
+    after it, once its write landed (#5541). Fewer entries under a kept pair is an update.
+    """
     if not written:
         return ()
     return tuple(
         (json_path, event, matcher)
-        for (event, matcher), count in sorted((before[0] - after).items())
-        for _ in range(count)
+        for event, matcher in sorted(before[0])
+        if not after[(event, matcher)]
     )
 
 

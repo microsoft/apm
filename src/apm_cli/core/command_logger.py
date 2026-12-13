@@ -229,6 +229,7 @@ class CommandLogger:
         """
         from apm_cli.utils.diagnostics import printable_ascii_text as shown
 
+        entries = list(dict.fromkeys(entries))  # one line per entry, never repeated (I9)
         if not entries:
             return 0
         noun = "entry" if len(entries) == 1 else "entries"
