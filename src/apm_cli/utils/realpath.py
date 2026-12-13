@@ -114,7 +114,11 @@ def _proven_answer(text: str, proofs: dict, seen: int) -> str | None:
         return None
     if stat.S_ISDIR(info.st_mode):
         _publish(proofs, absolute, seen)  # an existing, non-link directory under a proven one
+    _leaf_seen.exists = True  # RESEARCH ORACLE: this lstat proved the leaf exists
     return absolute
+
+
+_leaf_seen = threading.local()
 
 
 _PROVEN = object()
@@ -308,6 +312,7 @@ def _link_free(text: str) -> bool | None:
     except (OSError, ValueError, TypeError):
         return None
     if fd >= 0:
+        _leaf_seen.exists = True  # RESEARCH ORACLE: the open proved the leaf exists
         try:
             return True
         finally:
@@ -335,13 +340,17 @@ def resolve_path(path: Path) -> Path:
     seen = _generation[0]
     # RESEARCH ORACLE (lever 2, never shipped): one answer per path per command and
     # proof generation; forget_proofs (APM's own renames/deletes) bumps the generation.
-    leaf = _memo("lever2-oracle-resolved") if stock else None
+    # Only an absolute path that exists is remembered: a missing one may become a
+    # link later (R1), and a relative spelling changes meaning with the cwd.
+    leaf = _memo("lever2-oracle-resolved") if stock and os.path.isabs(text) else None
     if leaf is not None:
         hit = leaf.get(text)
         if hit is not None and hit[0] == seen:
             return type(path)(hit[1])
+        _leaf_seen.exists = False
         resolved = _resolve_uncached(path, text, proofs, seen)
-        leaf[text] = (seen, str(resolved))
+        if _leaf_seen.exists:
+            leaf[text] = (seen, str(resolved))
         return resolved
     return _resolve_uncached(path, text, proofs, seen)
 
