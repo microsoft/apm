@@ -463,10 +463,11 @@ def test_empty_string_host_type_fails_closed_with_its_own_message() -> None:
     ],
 )
 def test_unsupported_value_error_names_its_field_raw_value_and_supported_values(
-    tmp_path, field_name: str, raw: str, supported: str
+    field_name: str, raw: str, supported: str
 ) -> None:
     """A value only a newer APM writes is refused with its field, raw value and the
-    supported values, and ``LockFile.read`` keeps that field and value (#5789)."""
+    supported values (#5789). ``LockFile.read`` keeps them: see
+    ``test_lockfile_unsupported_value_read.py``."""
     from apm_cli.deps.lockfile import UnsupportedLockfileValueError
 
     with pytest.raises(UnsupportedLockfileValueError) as exc_info:
@@ -476,20 +477,6 @@ def test_unsupported_value_error_names_its_field_raw_value_and_supported_values(
         f"Unsupported lockfile {field_name}: {raw}. Supported values: {supported}"
     )
     assert (exc_info.value.field, exc_info.value.value) == (field_name, raw)
-
-    lock_path = tmp_path / "apm.lock.yaml"
-    lock_path.write_text(
-        "lockfile_version: '1'\n"
-        "dependencies:\n"
-        "- repo_url: acme/example\n"
-        f"  {field_name}: '{raw}'\n",
-        encoding="utf-8",
-    )
-    with pytest.raises(UnsupportedLockfileValueError) as read_info:
-        LockFile.read(lock_path)
-
-    assert (read_info.value.field, read_info.value.value) == (field_name, raw)
-    assert str(read_info.value).endswith(f"Supported values: {supported}")
 
 
 # --------------------------------------------------------------------------
