@@ -27,6 +27,14 @@ from apm_cli.models.apm_package import (
 )
 from tests.utils.checkout_trust import trust_checkout_contents
 
+
+def _gh_not_installed() -> str:
+    """Stand-in for the gh lookup: these tests must not reach the host's gh CLI."""
+    raise FileNotFoundError("gh is not installed")
+
+
+_NO_GH = "apm_cli.core.token_manager.get_gh_executable"
+
 pytestmark = pytest.mark.component
 
 
@@ -171,6 +179,7 @@ class TestGitHubPackageDownloader:
             assert result.resolved_commit == "abcdef123456"
             assert result.ref_name == "abcdef1"
 
+    @patch(_NO_GH, new=_gh_not_installed)
     @patch("apm_cli.deps.github_downloader.Repo")
     @patch("tempfile.mkdtemp")
     def test_resolve_git_reference_no_ref_uses_remote_head(self, mock_mkdtemp, mock_repo_class):
@@ -1525,6 +1534,7 @@ class TestDownloadSubdirectoryPackageWindowsCleanup:
         # owner/repo/skills/test-pkg → virtual subdirectory reference
         return DependencyReference.parse("owner/repo/skills/test-pkg")
 
+    @patch(_NO_GH, new=_gh_not_installed)
     def test_sparse_checkout_success_cleans_without_gitpython_handle(self, tmp_path):
         """Subprocess SHA capture leaves no GitPython handle before cleanup."""
         downloader = GitHubPackageDownloader()
@@ -2411,6 +2421,7 @@ class TestRefExistsViaLsRemote:
         finally:
             self._exit(ctxs)
 
+    @patch(_NO_GH, new=_gh_not_installed)
     def test_ls_remote_failure_log_scrubs_token_from_url(self):
         """Verbose log MUST NOT leak embedded tokens from a failing ls-remote URL.
 
