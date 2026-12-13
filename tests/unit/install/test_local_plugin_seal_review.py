@@ -57,7 +57,7 @@ def test_a_sealed_skill_deleted_after_the_seal_is_refused_by_the_plan(
         shutil.rmtree(target) if target.is_dir() else target.unlink()
         present = {"s0": image / "skills/s0"}  # what normalized_plugin_skill_sources still finds
         _require_sealed_skills(image, present, {"s0"})  # s1 not selected: nothing to deploy
-        with pytest.raises(sealed_files.SealedImageChangedError, match=r"probe .*s1/SKILL\.md"):
+        with pytest.raises(sealed_files.SealedImageChangedError, match=r"(?i)probe .*s1/SKILL\.md"):
             _require_sealed_skills(image, present, None)
 
 
