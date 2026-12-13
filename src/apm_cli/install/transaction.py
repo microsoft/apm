@@ -666,11 +666,11 @@ class InstallTransaction:
         if journal is not None:
             journal.record(path, contents=contents, expected=expected, size=size)
 
-    def _seal_deploy_write(self, path: Path) -> None:
+    def _seal_deploy_write(self, path: Path, written: str | None = None) -> None:
         """Seal what this attempt just wrote at *path* (#4863)."""
         journal = self._deploy_journal
         if journal is not None:
-            journal.after_write(path)
+            journal.after_write(path, written)
 
     def undo_lockfile_migration_on_rollback(self, apm_dir: Path) -> None:
         """A rollback moves the ``apm.lock.yaml`` just migrated back to ``apm.lock`` (#4826)."""
