@@ -175,13 +175,16 @@ class DeployStore:
         # or different-size one is atomically replaced.
         return stat.S_ISREG(existing.st_mode) and existing.st_size == size
 
-    def put(self, key: str, data: bytes) -> bool:
+    def put(self, key: str, data: bytes, *, hashed: bool = False) -> bool:
         """Store *data* under *key*; return whether a usable entry is present.
 
         *data* must hash to *key*; a mismatch is refused and nothing is written.
+        *hashed*: the caller computed *key* from these very bytes in this process.
         """
         entry = self._entry(key)
-        if entry is None or len(data) > MAX_DEPLOY_ENTRY_BYTES or key != canonical_digest(data):
+        if entry is None or len(data) > MAX_DEPLOY_ENTRY_BYTES:
+            return False
+        if not hashed and key != canonical_digest(data):
             return False
         try:
             ready = self._prepare(entry, len(data))
@@ -530,17 +533,27 @@ _STAGED = "deploy-store-staged"
 _STAGED_RECORDS = "deploy-store-records"
 
 
-def stage(path: Path, key: str, raw_sha256: str | None = None, ascii_only: bool = False) -> None:
-    """Remember a deployed file for :func:`commit_staged` (no-op outside a command run)."""
+def stage(
+    path: Path,
+    key: str,
+    raw_sha256: str | None = None,
+    ascii_only: bool = False,
+    data: bytes | None = None,
+) -> None:
+    """Remember a deployed file for :func:`commit_staged` (no-op outside a command run).
+
+    *data*: the bytes written at *path*, whose digest *key* is: committed from memory.
+    """
     staged = invocation_memo(_STAGED)
     if staged is not None:
-        staged[str(path)] = (key, raw_sha256, ascii_only)
+        staged[str(path)] = (key, raw_sha256, ascii_only, data)
 
 
 def staged_file(path: Path) -> tuple[str, str | None, bool] | None:
     """Return ``(digest, raw sha256, ascii)`` staged for *path* this command run, if any."""
     staged = invocation_memo(_STAGED)
-    return staged.get(str(path)) if staged else None
+    entry = staged.get(str(path)) if staged else None
+    return entry[:3] if entry is not None else None
 
 
 def stage_record(key: str, record: dict) -> None:
@@ -572,7 +585,9 @@ def discard_staged() -> None:
             staged.clear()
 
 
-StagedEvidence = tuple[list[tuple[str, tuple[str, str | None, bool]]], list[tuple[str, dict]]]
+StagedEvidence = tuple[
+    list[tuple[str, tuple[str, str | None, bool, bytes | None]]], list[tuple[str, dict]]
+]
 
 
 def take_staged() -> StagedEvidence:
@@ -605,7 +620,15 @@ def commit_staged(taken: StagedEvidence | None = None) -> int:
     store = DeployStore.open_default()
     if store is None:
         return 0
-    present = {key for path, (key, _raw, _ascii) in items if store.put_file(key, Path(path))}
+    present = {
+        key
+        for path, (key, _raw, _ascii, data) in items
+        if (
+            store.put(key, data, hashed=True)
+            if data is not None
+            else store.put_file(key, Path(path))
+        )
+    }
     for key, record in pending:
         if _valid_hint(record) is not None:
             store.put_record(key, record)  # a hint names no blob
