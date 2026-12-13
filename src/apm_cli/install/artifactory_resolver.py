@@ -165,8 +165,8 @@ def _proxy_probe_headers(
 
     headers: dict[str, str] = {"User-Agent": "apm-cli"}
     cfg = RegistryConfig.from_env()
-    if cfg is not None and cfg.serves(scheme, host):
-        headers.update(cfg.headers_for(scheme, host))
+    if cfg is not None and (cfg.serves(scheme, host) or not is_mode_1):
+        headers.update(cfg.get_headers())  # MUTANT M4: unscoped proxy headers
         return headers
     port = dep_ref.port if isinstance(dep_ref.port, int) else None
     own = proxy_origin("https", proxy_authority(dep_ref.host or "", port))

@@ -207,7 +207,8 @@ class ArtifactoryRouter:
         if (
             cfg is not None
             and host.lower() == cfg.host.lower()
-            and prefix.strip("/") == cfg.prefix  # MUTANT M3: port check dropped
+            and prefix.strip("/") == cfg.prefix
+            and port in (None, cfg.port)
         ):
             return (cfg.authority, cfg.prefix, cfg.scheme)
         return (proxy_authority(host, port), prefix, "https")
