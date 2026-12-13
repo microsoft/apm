@@ -1402,13 +1402,14 @@ def _oracle_mismatch(sample: Sample, earlier: list[Sample]) -> str:
 def _refuse_real_home(env: dict) -> None:
     """S95: a bench child never runs against the real HOME, XDG config or APM home."""
     real = Path(os.path.expanduser("~")).resolve()
-    for name in ("HOME", "XDG_CONFIG_HOME", "APM_HOME"):
+    forbidden = {
+        "HOME": {real},
+        "XDG_CONFIG_HOME": {real, real / ".config"},
+        "APM_HOME": {real, real / ".apm"},
+    }
+    for name, refused in forbidden.items():
         value = env.get(name)
-        if value and (
-            Path(value).resolve() == real
-            or real in Path(value).resolve().parents
-            and name == "HOME"
-        ):
+        if value and Path(value).resolve() in refused:
             raise SystemExit(f"S95: refusing to run with {name}={value} at the real home")
     if not env.get("HOME"):
         raise SystemExit("S95: refusing to run without an isolated HOME")
