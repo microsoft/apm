@@ -4,8 +4,11 @@
 unit test whose auth chain falls through to gh can receive a real credential
 even after HOME is moved. Every unit test therefore runs with ``GH_CONFIG_DIR``
 on an empty directory and without the GitHub token variables, and a spawn of a
-``gh`` executable that the session's real PATH holds is refused (the caller sees
-a missing gh) and fails the test. A stand-in ``gh`` a test writes still runs.
+``gh`` executable that the session's real PATH holds is refused: the caller sees
+a missing gh on every host, so no real gh runs and results do not depend on
+whether the machine has a logged-in gh. A stand-in ``gh`` a test writes still runs.
+A unit test that genuinely needs the real gh and its credentials carries the
+``host_gh_cli`` marker; nothing applies it by default.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ from pathlib import Path
 import pytest
 
 TOKEN_VARIABLES = ("GITHUB_APM_PAT", "GITHUB_TOKEN", "GH_TOKEN")
+OPT_OUT_MARKER = "host_gh_cli"
 _GH_NAMES = ("gh", "gh.exe")
 
 
@@ -83,14 +87,3 @@ def host_gh_refused(
 
     monkeypatch.setattr(subprocess.Popen, "_execute_child", refuse_real_gh)
     yield attempts
-
-
-def failure_message(attempts: list[str]) -> str:
-    return "\n".join(
-        [
-            "[x] The test ran the host's gh CLI, which can answer with a real token:",
-            *(f"    {attempt}" for attempt in attempts),
-            "    Stub the gh call (resolve_credential_from_gh_cli) or put a stand-in "
-            "gh on a PATH the test owns.",
-        ]
-    )

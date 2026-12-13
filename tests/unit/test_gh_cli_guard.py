@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -22,3 +23,12 @@ def test_a_unit_test_runs_without_github_tokens_and_with_an_empty_gh_config() ->
     assert present == []
     assert config.is_dir()
     assert list(config.iterdir()) == []
+
+
+def test_a_unit_test_cannot_spawn_the_host_gh_by_default() -> None:
+    assert subprocess.Popen._execute_child.__name__ == "refuse_real_gh"
+
+
+@pytest.mark.host_gh_cli
+def test_the_named_marker_opts_a_unit_test_out_of_the_guard() -> None:
+    assert subprocess.Popen._execute_child.__name__ == "_execute_child"

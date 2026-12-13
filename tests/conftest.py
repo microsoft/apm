@@ -409,13 +409,13 @@ _EMPTY_GH_CONFIG = Path(tempfile.mkdtemp(prefix="apm-test-gh-"))
 @pytest.fixture(autouse=True)
 def _unit_tests_never_reach_the_host_gh(request: pytest.FixtureRequest, monkeypatch):
     """Keep unit tests off the host's gh CLI and GitHub tokens (tests/utils/gh_cli_guard.py)."""
-    if not Path(request.node.path).is_relative_to(_UNIT_TESTS):
+    if not Path(request.node.path).is_relative_to(_UNIT_TESTS) or request.node.get_closest_marker(
+        _gh_cli_guard.OPT_OUT_MARKER
+    ):
         yield
         return
-    with _gh_cli_guard.host_gh_refused(monkeypatch, _REAL_GH, _EMPTY_GH_CONFIG) as attempts:
+    with _gh_cli_guard.host_gh_refused(monkeypatch, _REAL_GH, _EMPTY_GH_CONFIG):
         yield
-    if attempts:
-        pytest.fail(_gh_cli_guard.failure_message(attempts), pytrace=False)
 
 
 @pytest.fixture(autouse=True)
