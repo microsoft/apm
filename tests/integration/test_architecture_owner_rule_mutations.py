@@ -3332,6 +3332,15 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A CLI command lands without a lifecycle serialization classification.",
     ),
     MutationCase(
+        guard_id="install-deployment-link-creation-sites",
+        rule_id="install-deployment-link-creation-sites",
+        path="src/apm_cli/utils/atomic_io.py",
+        old="            os.link(tmp_name, path)",
+        new="            os.symlink(tmp_name, path)",
+        intent="A module outside the closed list creates a link, so no held proof or named "
+        "probe is dropped before it.",
+    ),
+    MutationCase(
         guard_id="install-deployment-local-bundle-hook-retirement",
         rule_id="install-deployment-local-bundle-hook-retirement",
         path="src/apm_cli/install/local_bundle_hooks.py",
@@ -4053,6 +4062,15 @@ MUTATIONS: tuple[MutationCase, ...] = (
         ),
         intent="An MCP adapter parses a user config with json.loads, bypassing the BOM-aware "
         "refusal owner (#5664).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-user-link-roots-from-catalog",
+        rule_id="install-deployment-user-link-roots-from-catalog",
+        path="src/apm_cli/integration/user_scope_links.py",
+        old="    for profile in KNOWN_TARGETS.values():",
+        new='    for profile in (KNOWN_TARGETS["claude"],):',
+        intent="The user-link roots come from a hand list, so a catalog harness root is "
+        "neither listed nor probed.",
     ),
     MutationCase(
         guard_id="install-deployment-verdict-core-owner",
