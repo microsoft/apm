@@ -116,7 +116,7 @@ def test_dry_run_g_lists_the_user_scope_entries_the_real_install_retires(
 def test_dry_run_names_a_changed_remote_package_it_cannot_preview(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """No fetch in a dry run (ruling B): the package is named once with its remedy."""
+    """No package fetch for the preview (ruling B): named once, and its remedy shows them."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     spec = world.publish("p", lambda root, name: write(root / "README.md", "p\n"))
     repo = world.repos["p"]
@@ -141,6 +141,10 @@ def test_dry_run_names_a_changed_remote_package_it_cannot_preview(
     assert "not previewed" in named[0] and spec.split("#")[0] in named[0], named
     assert "apm install" in named[0], named
     assert _previewed(preview.stdout) == [], output
+
+    remedy = world.apm("install")
+    retired = _retired_block(remedy.stdout)
+    assert retired and spec.split("#")[0] in retired[0], remedy.stdout
 
 
 # Runs the CLI in one process, then reports whether it registered the write

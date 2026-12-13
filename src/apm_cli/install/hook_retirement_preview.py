@@ -2,8 +2,8 @@
 
 The real integrators decide, run under :func:`write_seam.previewing`, so the
 preview lists what the install would retire with no second planner and no
-write. A package whose new source is not on disk (a changed remote release:
-a dry run fetches nothing) is named instead of guessed.
+write. A package whose new release is not on disk (a changed remote release
+is never fetched for the preview, ruling B) is named instead of guessed.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 RetiredEntries = tuple[tuple[Path, str, str], ...]
-NOT_ON_DISK = "its new source is not on disk (a dry run fetches nothing)"
+NOT_ON_DISK = "its new release is not in apm_modules yet"
 UNREADABLE = "its source could not be integrated without running the install"
 
 
