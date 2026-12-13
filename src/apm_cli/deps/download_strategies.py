@@ -504,7 +504,7 @@ class DownloadDelegate:
                         )
                         with (
                             zipfile.ZipFile(archive_path) as zf,
-                            staged_directory(target_path) as payload,
+                            __import__("contextlib").nullcontext(target_path) as payload,
                         ):
                             self._extract_artifactory_zip(zf, payload, url, refused_links)
                     _debug(f"Extracted Artifactory archive to {target_path}")
