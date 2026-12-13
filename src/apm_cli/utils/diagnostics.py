@@ -79,6 +79,7 @@ class DiagnosticCollector:
     def __init__(self, verbose: bool = False) -> None:
         self.verbose = verbose
         self._diagnostics: list[Diagnostic] = []
+        self._warned_once: set[tuple[str, str]] = set()
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------------
@@ -132,6 +133,21 @@ class DiagnosticCollector:
                     detail=detail,
                     severity=severity,
                 )
+            )
+
+    def warn_once(self, message: str, package: str = "", *, key: str = "") -> None:
+        """Record a warning once per package and *key* (I9: named once).
+
+        For a per-file finding that every target's pass rediscovers; *key* is the
+        file's identity, so two files with the same message are both named.
+        """
+        with self._lock:
+            ident = (package, key or message)
+            if ident in self._warned_once:
+                return
+            self._warned_once.add(ident)
+            self._diagnostics.append(
+                Diagnostic(message=message, category=CATEGORY_WARNING, package=package)
             )
 
     def agent_plugin_target_excluded(

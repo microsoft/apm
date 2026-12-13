@@ -324,7 +324,7 @@ class InstallService:
             getattr(request.apm_package, "marketplaces", None),
             user_scope=request.scope is InstallScope.USER,
         )
-        if request.dry_run:
+        if request.dry_run or request.preview_plan:
             # A preview runs no lifecycle scripts and commits nothing.
             with marketplace_scope:
                 return self._run_pipeline(request)

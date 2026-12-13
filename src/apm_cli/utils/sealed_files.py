@@ -16,6 +16,7 @@ both as given and resolved.
 from __future__ import annotations
 
 import os
+import stat
 import threading
 from pathlib import Path
 
@@ -23,10 +24,39 @@ _LOCK = threading.Lock()
 _FILES: dict[str, bytes] = {}
 _MEMBERS: dict[str, str] = {}
 _ROOTS: dict[str, str] = {}
+# Root -> (dependency key, the token its seal returned): integrate binds to that object.
+_SEALS: dict[str, tuple[str, object]] = {}
+# Root -> its members' keys and digests, so a lookup touches one image only.
+_ROOT_MEMBERS: dict[str, dict[str, str]] = {}
+# Directory -> the member keys below it, built once per seal: a listing touches
+# only its own members, so listing S skills of one image costs O(M), not O(S*M).
+_DIR_MEMBERS: dict[str, set[str]] = {}
+# Root -> the directory keys it indexed, so unsealing drops exactly those.
+_ROOT_DIRS: dict[str, set[str]] = {}
 
 
 class SealedImageChangedError(RuntimeError):
     """A sealed image member changed between its verification and its deployment."""
+
+
+def changed_error(path: str | Path) -> SealedImageChangedError:
+    """The one refusal for sealed member *path*: changed, deleted or added after its seal.
+
+    It names the plugin and the member path relative to its image.
+    """
+    from apm_cli.core.remediation import SEALED_IMAGE_CHANGED
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    key = _key(path)
+    with _LOCK:
+        root = _sealed_root(os.path.dirname(key)) or ""
+        owner = _ROOTS.get(root, "")
+    member = key[len(root) + 1 :].replace(os.sep, "/") if root else os.fspath(path)
+    return SealedImageChangedError(
+        f"The cached copy of {owner} changed while it was being installed "
+        f"({printable_ascii_text(member)}); nothing was recorded. "
+        f"{SEALED_IMAGE_CHANGED.sentence()}"
+    )
 
 
 def _key(path: str | Path) -> str:
@@ -43,22 +73,52 @@ def reset() -> None:
         _FILES.clear()
         _MEMBERS.clear()
         _ROOTS.clear()
+        _SEALS.clear()
+        _ROOT_MEMBERS.clear()
+        _DIR_MEMBERS.clear()
+        _ROOT_DIRS.clear()
 
 
 def seal_image(
-    root: str | Path, files: dict[str, bytes], members: dict[str, str], *, owner: str = ""
-) -> None:
+    root: str | Path,
+    files: dict[str, bytes],
+    members: dict[str, str],
+    *,
+    owner: str = "",
+    key: str = "",
+) -> object:
     """Serve *files* (relative path -> bytes) and bind *members* (relative path -> sha256).
 
-    *owner* names the plugin in a refusal.
+    *owner* names the plugin in a refusal. Returns this seal's token: :func:`seal_of`
+    answers it for (*root*, *key*) until the image is unsealed or sealed again.
     """
+    token = object()
     with _LOCK:
         for base in _forms(root):
             _ROOTS[base] = owner or Path(root).name
+            _SEALS[base] = (key, token)
             for relative, data in files.items():
                 _FILES[_key(os.path.join(base, relative))] = data
-            for relative, digest in members.items():
-                _MEMBERS[_key(os.path.join(base, relative))] = digest
+            bound = {
+                _key(os.path.join(base, relative)): digest for relative, digest in members.items()
+            }
+            _MEMBERS.update(bound)
+            _ROOT_MEMBERS.setdefault(base, {}).update(bound)
+            _index_directories(base, bound)
+    return token
+
+
+def _index_directories(base: str, keys) -> None:
+    """File each member key under every directory from its parent up to *base*."""
+    indexed = _ROOT_DIRS.setdefault(base, set())
+    for key in keys:
+        directory = os.path.dirname(key)
+        while True:
+            _DIR_MEMBERS.setdefault(directory, set()).add(key)
+            indexed.add(directory)
+            if directory == base or len(directory) <= len(base):
+                break
+            directory = os.path.dirname(directory)
 
 
 def unseal_image(root: str | Path) -> None:
@@ -66,10 +126,14 @@ def unseal_image(root: str | Path) -> None:
     with _LOCK:
         for base in _forms(root):
             _ROOTS.pop(base, None)
+            _SEALS.pop(base, None)
+            for key in _ROOT_MEMBERS.pop(base, {}):
+                _MEMBERS.pop(key, None)
+            for directory in _ROOT_DIRS.pop(base, ()):
+                _DIR_MEMBERS.pop(directory, None)
             prefix = base + os.sep
-            for table in (_FILES, _MEMBERS):
-                for key in [key for key in table if key.startswith(prefix)]:
-                    del table[key]
+            for key in [key for key in _FILES if key.startswith(prefix)]:
+                del _FILES[key]
 
 
 def sealed(path: str | Path) -> bytes | None:
@@ -82,10 +146,8 @@ def sealed_owner(path: str | Path) -> str:
     """The plugin whose sealed image holds *path* ("" when none does)."""
     key = _key(path)
     with _LOCK:
-        for root, owner in _ROOTS.items():
-            if key.startswith(root + os.sep):
-                return owner
-    return ""
+        root = _sealed_root(os.path.dirname(key))
+        return "" if root is None else _ROOTS[root]
 
 
 def member_digest(path: str | Path) -> str | None:
@@ -98,6 +160,97 @@ def member_digest(path: str | Path) -> str | None:
     with _LOCK:
         if key in _MEMBERS:
             return _MEMBERS[key]
-        if any(key.startswith(root + os.sep) for root in _ROOTS):
-            return ""
+        return None if _sealed_root(os.path.dirname(key)) is None else ""
+
+
+def seal_of(root: str | Path, key: str) -> object | None:
+    """The token of the seal on *root* made for *key*, or None."""
+    with _LOCK:
+        entry = _SEALS.get(_key(root))
+    return entry[1] if entry is not None and entry[0] == key else None
+
+
+def member_name(relative: str) -> str:
+    """*relative* (a "/"-separated path) in the form :func:`members_under` lists it.
+
+    Seal keys are case-folded where the platform folds case (Windows), so a
+    walked name is compared only after the same folding.
+    """
+    return os.path.normcase(relative).replace(os.sep, "/")
+
+
+def members_under(directory: str | Path) -> frozenset[str] | None:
+    """The bound members below *directory*, relative to it, or None when it is not sealed.
+
+    Names are "/"-separated and case-folded as :func:`member_name` folds them.
+    """
+    directory_key = _key(directory)
+    base = directory_key + os.sep
+    with _LOCK:
+        root = _sealed_root(directory_key)
+        if root is None:
+            return None
+        return frozenset(
+            key[len(base) :].replace(os.sep, "/") for key in _DIR_MEMBERS.get(directory_key, ())
+        )
+
+
+def _sealed_root(key: str) -> str | None:
+    """The sealed image root at or above *key*, found by its parents (O(depth))."""
+    while True:
+        if key in _ROOTS:
+            return key
+        parent = os.path.dirname(key)
+        if parent == key:
+            return None
+        key = parent
+
+
+def read_sealed(path: str | Path) -> bytes | None:
+    """The single reader of a sealed image member: the bytes to scan, parse or copy.
+
+    None when *path* is in no sealed image. A synthesized file is served from its
+    seal; any other member is read once and that buffer is returned only when it
+    hashes to the member's bound digest. A member changed, deleted or added after
+    the seal raises :func:`changed_error`; it is never skipped.
+    """
+    import hashlib
+
+    digest = member_digest(path)
+    if digest is None:
         return None
+    synthesized = sealed(path)
+    if synthesized is not None:
+        return synthesized
+    if not digest:  # under a sealed image, but no member was verified there
+        raise changed_error(path)
+    try:
+        data = _read_regular_file(path)
+    except OSError as exc:
+        raise changed_error(path) from exc
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise changed_error(path)
+    return data
+
+
+def _read_regular_file(path: str | Path) -> bytes:
+    """*path*'s bytes in one read, never through a final link and never blocking.
+
+    A link swapped in for a member is refused at open (``O_NOFOLLOW``; an
+    ``lstat`` where the platform lacks it); a FIFO or device opens without
+    blocking (``O_NONBLOCK``) and is refused before any read.
+    """
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    if not nofollow and not stat.S_ISREG(os.lstat(path).st_mode):
+        raise OSError(f"not a regular file: {path}")
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"not a regular file: {path}")
+        chunks = []
+        while chunk := os.read(fd, 1 << 20):
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return b"".join(chunks)
