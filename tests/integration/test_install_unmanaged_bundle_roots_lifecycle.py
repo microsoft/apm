@@ -168,7 +168,9 @@ def test_user_scope_bundle_dry_run_names_the_hook_configs_without_touching_home(
     assert _tree(world.home) == before
     for config in configs:
         assert config in text, text
-    other = replace(world, home=other_home, env={**world.env, "HOME": str(other_home)})
+    # Every HOME-anchored variable (HOME, CLAUDE_CONFIG_DIR, ...) follows the copy.
+    env = {key: value.replace(str(world.home), str(other_home)) for key, value in world.env.items()}
+    other = replace(world, home=other_home, env=env)
     _ok(other, "install", "--target", target, bundle, scope="user")
     assert [config for config in configs if not (other_home / config).is_file()] == []
 
