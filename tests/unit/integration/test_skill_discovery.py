@@ -878,3 +878,18 @@ def test_a_skills_folder_name_picks_that_skill_over_a_nested_copy(tmp_path: Path
     found = skill_discovery.package_skills(tmp_path)
     assert [skill.subpath for skill in found.resolve(["foo"])] == ["skills/foo"]
     assert [skill.subpath for skill in found.resolve(["skills/g/foo"])] == ["skills/g/foo"]
+
+
+def test_a_skills_folder_name_still_competes_with_another_skills_frontmatter_name(
+    tmp_path: Path,
+) -> None:
+    """D-SEL-CASE-ASCII stays: `review` is one folder and another skill's name."""
+    from apm_cli.integration.skill_selection import selector_index
+
+    _skill(tmp_path, "skills/review", name="alpha")
+    _skill(tmp_path, "skills/x", name="Review")
+
+    index = selector_index(tmp_path)
+
+    assert index is not None
+    assert index.ambiguous(["review"]) == {"review": ("skills/review", "skills/x")}

@@ -748,14 +748,18 @@ def _with_default(root: Path, found: SkillDiscovery) -> SkillDiscovery:
     return found if INSTALL_ALL_FOUND_WITHOUT_SKILLS_FOLDER else replace(found, default=())
 
 
-def default_skill_folders(root: Path, found: SkillDiscovery) -> frozenset[str]:
-    """Folder names of the default set when it is not every found skill (else empty).
+def default_skill_folders(root: Path, found: SkillDiscovery) -> dict[str, str]:
+    """``{folder name: subpath}`` of the default set when it is not every found skill.
 
     Folders that differ only in case stay out: such a name never picks one silently.
     """
-    folders = [skill.folder_name for skill in _with_default(root, found).default or ()]
-    keys = [folder.lower() for folder in folders]
-    return frozenset(folder for folder in folders if keys.count(folder.lower()) == 1)
+    chosen = _with_default(root, found).default or ()
+    keys = [skill.folder_name.lower() for skill in chosen]
+    return {
+        skill.folder_name: skill.subpath
+        for skill in chosen
+        if keys.count(skill.folder_name.lower()) == 1
+    }
 
 
 def _with_update_remedy(exc: SkillReplayError, root: Path) -> SkillReplayError:
