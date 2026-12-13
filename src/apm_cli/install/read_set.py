@@ -1,7 +1,7 @@
 """The dynamic read set of one CLI run, captured at the I/O boundary (#5838 L3, AUD C1-C3).
 
 While active, a process-wide audit hook and thin wrappers over ``os.stat``,
-``os.lstat``, ``os.access`` and ``os.readlink`` note every path the run opens,
+``os.lstat``, ``os.access``, ``os.readlink`` and ``os.open`` note every path the run opens,
 stats (including probes that find nothing), lists or resolves, the current
 directory, every write, and every subprocess or socket. A run that wrote,
 spawned or connected is not a no-op the read set can prove (C2).
@@ -267,6 +267,9 @@ def _wrap(name: str) -> Any:
     if name in ("stat", "lstat"):
         _REAL[name] = real
         return _wrap_stat(name, real)
+    if name == "open":
+        _REAL[name] = real
+        return _wrap_open(real)
 
     def wrapper(path: Any, *args: Any, **kwargs: Any) -> Any:
         # The hottest path of a recording run (tens of thousands of calls): one global
@@ -302,6 +305,40 @@ def _wrap_stat(name: str, real: Any) -> Any:
     return wrapper
 
 
+def _wrap_open(real: Any) -> Any:
+    """``os.open``: its audit event carries no dir_fd, so a dir_fd open is a doubt (AUD)."""
+
+    def wrapper(path: Any, flags: int, mode: int = 0o777, *, dir_fd: Any = None) -> Any:
+        if dir_fd is not None and _ADD is not None:
+            _ACTIVE[-1].doubt("open relative to a directory fd")
+        return real(path, flags, mode, dir_fd=dir_fd)
+
+    return wrapper
+
+
+# Capability sets callers test by identity (``os.open in os.supports_dir_fd``),
+# some once at import: a wrapper joins each set its real function is in.
+_CAPABILITIES = ("supports_dir_fd", "supports_fd", "supports_follow_symlinks")
+
+
+def _install(name: str) -> None:
+    real = getattr(os, name)
+    wrapper = _wrap(name)
+    for attr in _CAPABILITIES:
+        members = getattr(os, attr, None)
+        if members is not None and real in members:
+            members.add(wrapper)
+    setattr(os, name, wrapper)
+
+
+def _restore(name: str, real: Any) -> None:
+    wrapper = getattr(os, name)
+    setattr(os, name, real)
+    if wrapper is not real:
+        for attr in _CAPABILITIES:
+            getattr(os, attr, set()).discard(wrapper)
+
+
 def _rmtree(path: Any, *args: Any, **kwargs: Any) -> Any:
     reads = _ACTIVE[-1] if _ACTIVE else None
     if reads is None:
@@ -326,9 +363,9 @@ def start(ignore: tuple[str, ...] = (), transient: tuple[str, ...] = ()) -> Read
         if not _HOOKED:
             sys.addaudithook(_hook)
             _HOOKED.append(True)
-        for name in ("stat", "lstat", "access", "readlink"):
+        for name in ("stat", "lstat", "access", "readlink", "open"):
             if name not in _REAL:
-                setattr(os, name, _wrap(name))
+                _install(name)
         if "rmtree" not in _REAL:
             _REAL["rmtree"] = shutil.rmtree
             shutil.rmtree = _rmtree
@@ -351,7 +388,10 @@ def stop(reads: ReadSet | None) -> None:
         _bind(_ACTIVE[-1] if _ACTIVE else None)
         if not _ACTIVE:
             for name, real in _REAL.items():
-                setattr(shutil if name == "rmtree" else os, name, real)
+                if name == "rmtree":
+                    shutil.rmtree = real
+                else:
+                    _restore(name, real)
             _REAL.clear()
 
 
