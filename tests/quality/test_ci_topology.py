@@ -2216,7 +2216,7 @@ SHARD_SEED_DIR = ".github/ci-durations/"
 PLANNED_SHARD_COUNTS = {
     "integration-linux-x86": 8,
     "integration-linux-arm": 6,
-    "integration-tests-shard": 16,
+    "integration-tests-shard": 20,
 }
 SHARD_FILE_LIST_JOBS = (
     ("ci.yml", "windows-compat-gate-1"),
@@ -2448,7 +2448,9 @@ def test_shard_file_lists_match_full_collection(
 
 
 @pytest.mark.xdist_group(name="ci_topology_full_collection")
-@pytest.mark.parametrize("shard_count", range(1, 16))
+@pytest.mark.parametrize(
+    "shard_count", range(1, PLANNED_SHARD_COUNTS["integration-tests-shard"] + 1)
+)
 def test_integration_shards_preserve_selection_and_groups_at_each_planned_count(
     full_collection: tuple[dict[str, list[str]], dict[str, str]], shard_count: int
 ) -> None:
@@ -2565,7 +2567,7 @@ MERGE_TIME_PLAN_STEP = "Plan shards"
 MERGE_TIME_NETWORK_STEP = "Run network-dependent integration tests"
 MERGE_TIME_SHARD_MATRIX = "${{ fromJSON(needs.integration-plan.outputs.shards) }}"
 MERGE_TIME_SHARD_COUNT = "--shard-count ${{ needs.integration-plan.outputs.count }}"
-MERGE_TIME_MAX_SHARDS = "16"
+MERGE_TIME_MAX_SHARDS = "20"
 PLANNER_MARK_ENV = ("HERMETIC_MARK_EXPR", "NETWORK_MARK_EXPR")
 GLOBAL_COVERAGE_CHECK = "Coverage Combine (Linux)"
 GLOBAL_COVERAGE_JOB = "coverage-combine"
@@ -4956,6 +4958,30 @@ def _assert_mutation_shards_enforce_every_owner(workflow: WorkflowNode) -> None:
     for job in workflow["jobs"].values():
         for job_step in job.get("steps") or []:
             assert not str(job_step.get("uses", "")).startswith("actions/cache")
+    _assert_mutation_setup_steps_fail_fast(workflow)
+    concurrency = workflow["concurrency"]
+    assert "${{ github.ref }}" in concurrency["group"], "a branch dispatch must not cancel main's"
+    assert concurrency["cancel-in-progress"] is True
+
+
+MUTATION_SETUP_STEPS = {
+    "owners": ("Install uv",),
+    "mutation-pilot": ("Install uv", "Install frozen development dependencies"),
+}
+MUTATION_SETUP_TIMEOUT_MINUTES = 5
+
+
+def _assert_mutation_setup_steps_fail_fast(workflow: WorkflowNode) -> None:
+    """A hung setup download must fail as its own named step, before the job limit (#5789)."""
+    for job_id, step_names in MUTATION_SETUP_STEPS.items():
+        job = workflow_job(workflow, job_id)
+        for name in step_names:
+            step = workflow_step(job, name)
+            timeout = step.get("timeout-minutes")
+            assert isinstance(timeout, int), f"{job_id}: '{name}' has no step timeout"
+            assert timeout <= MUTATION_SETUP_TIMEOUT_MINUTES, (job_id, name, timeout)
+            assert timeout < job["timeout-minutes"], (job_id, name, timeout)
+            assert "continue-on-error" not in step, (job_id, name)
 
 
 def test_mutation_shards_enforce_every_owner_floor() -> None:
@@ -4963,8 +4989,42 @@ def test_mutation_shards_enforce_every_owner_floor() -> None:
 
 
 @pytest.mark.parametrize(
+    ("job_id", "step_name", "drift"),
+    [
+        ("owners", "Install uv", "unbounded"),
+        ("owners", "Install uv", "job-limit-first"),
+        ("mutation-pilot", "Install uv", "unbounded"),
+        ("mutation-pilot", "Install frozen development dependencies", "unbounded"),
+        ("mutation-pilot", "Install frozen development dependencies", "too-long"),
+        ("mutation-pilot", "Install frozen development dependencies", "tolerated"),
+    ],
+)
+def test_mutation_setup_hang_drift_fails(job_id: str, step_name: str, drift: str) -> None:
+    workflow = load_workflow(MUTATION_WORKFLOW)
+    job = workflow_job(workflow, job_id)
+    step = workflow_step(job, step_name)
+    if drift == "unbounded":
+        del step["timeout-minutes"]
+    elif drift == "job-limit-first":
+        job["timeout-minutes"] = step["timeout-minutes"]
+    elif drift == "too-long":
+        step["timeout-minutes"] = MUTATION_SETUP_TIMEOUT_MINUTES + 1
+    else:
+        step["continue-on-error"] = True
+    with pytest.raises(AssertionError):
+        _assert_mutation_shards_enforce_every_owner(workflow)
+
+
+@pytest.mark.parametrize(
     "mutation",
-    ["no-negative-control", "soft-shard", "static-matrix", "no-schedule", "baseline-write"],
+    [
+        "no-negative-control",
+        "soft-shard",
+        "static-matrix",
+        "no-schedule",
+        "baseline-write",
+        "shared-group",
+    ],
 )
 def test_mutation_shard_drift_fails(mutation: str) -> None:
     workflow = load_workflow(MUTATION_WORKFLOW)
@@ -4972,6 +5032,8 @@ def test_mutation_shard_drift_fails(mutation: str) -> None:
     step = workflow_step(shard, MUTATION_STEP)
     if mutation == "no-negative-control":
         step["run"] = step["run"].replace("--negative-control", "")
+    elif mutation == "shared-group":
+        workflow["concurrency"]["group"] = "mutation-testing-pilot"
     elif mutation == "soft-shard":
         shard["continue-on-error"] = True
     elif mutation == "static-matrix":

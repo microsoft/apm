@@ -119,6 +119,7 @@ def remove_unclaimed_receipted_files(ctx: InstallContext) -> None:
     from apm_cli.core.receipt_orphans import remove_receipt_orphans
     from apm_cli.core.scope import InstallScope
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.install.phases.finalize import kept_overwrites_fail_install
     from apm_cli.install.service import InstallService
 
     diagnostics = ctx.diagnostics
@@ -134,6 +135,9 @@ def remove_unclaimed_receipted_files(ctx: InstallContext) -> None:
         or diagnostics.has_critical_security
         or ctx.callback_failures
         or ctx.transitive_failures
+        # A deferred MCP/LSP failure or a kept managed file fails the install later.
+        or ctx.service_failure is not None
+        or kept_overwrites_fail_install(ctx)
         # Started without apm.lock.yaml: no baseline, the install adopts what is there.
         or ctx.existing_lockfile is None
     ):

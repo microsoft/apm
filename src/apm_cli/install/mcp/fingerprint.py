@@ -51,6 +51,11 @@ def proves_managed_fingerprint(client: Any, managed: dict, recorded: object) -> 
     return _legacy_fingerprint_proof(client, managed, recorded)
 
 
+def is_masked_fingerprint(recorded: object) -> bool:
+    """Whether *recorded* masked resolved values, so it cannot show those were not edited."""
+    return isinstance(recorded, str) and recorded.startswith(_MASKED_HASH_PREFIX)
+
+
 def _legacy_fingerprint_proof(client: Any, managed: dict, recorded: object) -> bool:
     from apm_cli.mcp_env_reference import masks_resolved_values
 

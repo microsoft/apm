@@ -601,7 +601,7 @@ def prune(ctx, dry_run):
             and not owner_violations
             and not absent_staging
             and not native_retired
-            and not unclaimed
+            and prior_lockfile is None
         ):
             logger.nothing_to_prune()
             _resync_native_plugins(
@@ -839,7 +839,8 @@ def prune(ctx, dry_run):
 
         receipt_cleaned = (
             0
-            if failed_count or not unclaimed
+            # A failed removal or LSP reconciliation fails the prune: delete nothing more.
+            if failed_count or lsp_cleanup_error is not None or prior_lockfile is None
             else _remove_unclaimed(
                 project_root, lockfile, prior_lockfile, logger, unclaimed_targets
             )
@@ -924,9 +925,16 @@ def _harness_targets(project_root: Path, apm_package) -> list:
 
 
 def _unclaimed_receipted_files(project_root: Path, lockfile: LockFile | None, targets):
-    """Receipted files no lock entry claims (#3188), and the lock they were judged against."""
-    unclaimed = receipt_orphans(project_root, InstallScope.PROJECT, lockfile, targets=targets)
-    return unclaimed, copy.deepcopy(lockfile) if unclaimed else None
+    """Receipted files no lock entry claims (#3188), and the lock they were judged against.
+
+    The lock is ``None`` when there is no receipt work: neither a file to remove
+    nor a stale receipt (its file already gone) to retire.
+    """
+    missing: list[Path] = []
+    unclaimed = receipt_orphans(
+        project_root, InstallScope.PROJECT, lockfile, targets=targets, missing=missing
+    )
+    return unclaimed, copy.deepcopy(lockfile) if unclaimed or missing else None
 
 
 def _preview_unclaimed(logger, unclaimed) -> None:

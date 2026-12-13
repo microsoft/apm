@@ -22,6 +22,40 @@ _PATH = "acme/widgets"
 _GHES = "ghes.example.com"
 
 
+_GH_HOME = ""
+
+
+@pytest.fixture(autouse=True)
+def _no_real_gh(tmp_path, monkeypatch):
+    """No test here may reach a real ``gh auth token`` (keychain or credential manager)."""
+    home = tmp_path / "empty-home"
+    home.mkdir()
+    monkeypatch.setattr(f"{__name__}._GH_HOME", str(home))
+
+    def unreachable() -> str:
+        raise FileNotFoundError("gh is not reachable from the lazy credential tests")
+
+    # token_manager binds the name at import; patch both bindings.
+    monkeypatch.setattr("apm_cli.utils.git_env.get_gh_executable", unreachable)
+    monkeypatch.setattr("apm_cli.core.token_manager.get_gh_executable", unreachable)
+
+
+def _bare_env(env: dict[str, str]) -> dict[str, str]:
+    """*env* with no token variables, but with PATH and SYSTEMROOT kept.
+
+    GitPython is imported lazily; when its first import happens under an emptied
+    PATH, Windows cannot find git ("Bad git executable"), so a cleared
+    environment must keep them for the result not to depend on test order.
+    Every home and gh config root points at an empty directory, so a ``gh``
+    found on PATH has no stored login to return.
+    """
+    kept = {key: os.environ[key] for key in ("PATH", "SYSTEMROOT") if key in os.environ}
+    isolated = {
+        name: _GH_HOME for name in ("HOME", "USERPROFILE", "XDG_CONFIG_HOME", "GH_CONFIG_DIR")
+    }
+    return {**kept, **isolated, **env}
+
+
 def _resolver() -> tuple[AuthResolver, MagicMock]:
     manager = MagicMock(spec=GitHubTokenManager)
     manager.setup_environment.return_value = {}
@@ -64,7 +98,7 @@ class _Operation:
 def _run(host: str, operation: _Operation, *, unauth_first: bool = True) -> MagicMock:
     resolver, manager = _resolver()
     env = {"GITHUB_HOST": _GHES} if host == _GHES else {}
-    with patch.dict(os.environ, env, clear=True):
+    with patch.dict(os.environ, _bare_env(env), clear=True):
         result = resolver.try_with_fallback(
             host, operation, org="acme", path=_PATH, unauth_first=unauth_first
         )
@@ -118,7 +152,7 @@ def test_a_throttled_anonymous_attempt_resolves_no_credential(host: str) -> None
     resolver, manager = _resolver()
     env = {"GITHUB_HOST": _GHES} if host == _GHES else {}
     with (
-        patch.dict(os.environ, env, clear=True),
+        patch.dict(os.environ, _bare_env(env), clear=True),
         patch("apm_cli.core.listing_route.probe_listing_url", return_value=ListingProbe.THROTTLED),
         pytest.raises(GitHubThrottleError),
     ):
@@ -151,7 +185,10 @@ def test_an_anonymous_failure_that_is_no_challenge_resolves_no_credential(
     operation = _Operation(error, fails=1)
     resolver, manager = _resolver()
     env = {"GITHUB_HOST": _GHES} if host == _GHES else {}
-    with patch.dict(os.environ, env, clear=True), pytest.raises(subprocess.CalledProcessError):
+    with (
+        patch.dict(os.environ, _bare_env(env), clear=True),
+        pytest.raises(subprocess.CalledProcessError),
+    ):
         resolver.try_with_fallback(host, operation, org="acme", path=_PATH, unauth_first=True)
 
     assert operation.tokens == [None]
@@ -189,7 +226,7 @@ def test_one_command_resolves_once_per_effective_origin_and_path() -> None:
 
     resolver, manager = _resolver()
     dep_ref = DependencyReference.parse("gitlab.com/grp/rules/instructions/x.instructions.md")
-    with patch.dict(os.environ, {}, clear=True):
+    with patch.dict(os.environ, _bare_env({}), clear=True):
         first = resolver.resolve_for_dep(dep_ref)
         again = resolver.resolve_for_remote("gitlab.com", "https://gitlab.com/grp/rules.git", "grp")
         assert again is first
@@ -218,7 +255,7 @@ def _presented(resolver: AuthResolver, failure: str, *, answers: str | None = No
             return "refs"
         raise _git_failure(failure)
 
-    with patch.dict(os.environ, {"GITHUB_HOST": _GHES}, clear=True):
+    with patch.dict(os.environ, _bare_env({"GITHUB_HOST": _GHES}), clear=True):
         return resolver.try_with_fallback(_GHES, _op, org="acme", path=_PATH)
 
 
@@ -294,7 +331,7 @@ def test_an_unseen_repository_is_named_not_found_or_not_accessible(
     resolver, _manager = _resolver()
     dep = DependencyReference.parse("acme/private/prompts/p.prompt.md")
     with (
-        patch.dict(os.environ, {}, clear=True),
+        patch.dict(os.environ, _bare_env({}), clear=True),
         patch("apm_cli.utils.git_env.git_remote_refs", ls_remote),
         patch("apm_cli.deps.anonymous_ref_listing.list_refs_anonymously", return_value=None),
         patch("apm_cli.deps.anonymous_ref_listing.list_refs_authenticated", return_value=None),
@@ -344,7 +381,7 @@ def test_a_path_sensitive_helper_answers_one_account_in_any_call_order(first: st
         ),
     }
     order = [first, *(name for name in callers if name != first)]
-    with patch.dict(os.environ, {}, clear=True):
+    with patch.dict(os.environ, _bare_env({}), clear=True):
         tokens = [callers[name]() for name in order]
 
     assert tokens == ["repo-account"] * 3
@@ -395,7 +432,7 @@ def test_the_listing_says_without_a_credential_only_when_none_was_presented(
     resolver, manager = _resolver()
     manager.get_token_for_purpose.return_value = env_token
     with (
-        patch.dict(os.environ, {}, clear=True),
+        patch.dict(os.environ, _bare_env({}), clear=True),
         patch("apm_cli.utils.git_env.git_remote_refs", ls_remote),
         patch("apm_cli.deps.anonymous_ref_listing.list_refs_anonymously", return_value=None),
         patch("apm_cli.deps.anonymous_ref_listing.list_refs_authenticated", return_value=None),

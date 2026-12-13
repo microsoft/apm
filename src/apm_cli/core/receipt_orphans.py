@@ -17,6 +17,8 @@ through ``DeploymentMaterializationSession``.
 
 from __future__ import annotations
 
+import contextlib
+import json
 import os
 import stat
 import unicodedata
@@ -116,23 +118,29 @@ def _native_input_prefixes(
     return tuple(sorted(prefixes)), tuple(sorted(executables))
 
 
-def _shared_configs(root: Path) -> tuple[frozenset[str], str]:
+def _shared_configs(root: Path) -> tuple[frozenset[str], str, bool]:
     """Merged hook and settings files and their sidecars, never deleted whole (#3188).
 
-    Also returns their joined text: a file a kept config still runs is claimed
-    by that config, so its hook never dangles.
+    Also returns their joined text, decoded so an escaped non-ASCII name still
+    matches: a file a kept config still runs is claimed by that config, so its
+    hook never dangles. The flag is set when a config exists but cannot be read.
     """
     from apm_cli.integration.hook_ownership import _merged_hook_configs
     from apm_cli.integration.targets import KNOWN_TARGETS
 
     shared: set[str] = set()
     texts: list[str] = []
+    unreadable = False
     for _target, config, sidecar, _cleanup in _merged_hook_configs(root, KNOWN_TARGETS.values()):
         shared.update(_spelling(path.resolve()) for path in (config, sidecar))
         text = _regular_file_text(config)
-        if text is not None:
-            texts.append(text)
-    return frozenset(shared), "\n".join(texts)
+        if text is None:
+            unreadable = unreadable or os.path.lexists(config)
+            continue
+        texts.append(text)
+        with contextlib.suppress(ValueError):  # a non-JSON config keeps its raw text
+            texts.append(json.dumps(json.loads(text), ensure_ascii=False))
+    return frozenset(shared), "\n".join(texts), unreadable
 
 
 def _regular_file_text(path: Path) -> str | None:
@@ -209,11 +217,15 @@ def _select(
             continue
         if layout is None:
             layout = (*_native_input_prefixes(root, targets), *_shared_configs(root))
-        prefixes, executables, shared, config_text = layout
+        prefixes, executables, shared, config_text, unreadable = layout
         if not _is_native_input(path, prefixes, shared) or rel in config_text:
             continue
-        if not locked.isdisjoint(named) and _is_native_input(path, executables, shared):
-            continue  # a locked package's hook or extension: the executables gate decides it
+        if (unreadable or not locked.isdisjoint(named)) and _is_native_input(
+            path, executables, shared
+        ):
+            # A locked package's hook or extension (the executables gate decides
+            # it), or any hook script while a merged config cannot be read.
+            continue
         if path.is_symlink() or not path.is_file():
             if missing is not None and not path.exists() and not path.is_symlink():
                 missing.append(path)
@@ -237,13 +249,15 @@ def receipt_orphans(
     targets: Iterable[TargetProfile],
     prior: LockFile | None = None,
     deployed: Iterable[str] = (),
+    missing: list[Path] | None = None,
 ) -> tuple[ReceiptOrphan, ...]:
     """Read-only: receipted files under *deploy_root* nothing current claims.
 
     *lockfile* is the current (committed or staged) lock; *prior* is the lock
     the operation started from, whose own cleanup decides its claims; and
-    *deployed* names lock values this operation itself deployed. Without a
-    lockfile nothing is selected: an absent lock is no evidence that a file
+    *deployed* names lock values this operation itself deployed. *missing*
+    collects unclaimed receipted files already gone (stale receipts). Without
+    a lockfile nothing is selected: an absent lock is no evidence that a file
     is unclaimed.
     """
     if lockfile is None:
@@ -251,7 +265,23 @@ def receipt_orphans(
     session = _bound_session(deploy_root, scope)
     if session is None:
         return ()
-    return _select(session, (lockfile, prior), deployed, targets)
+    return _select(session, (lockfile, prior), deployed, targets, missing=missing)
+
+
+def held_orphan_paths(
+    deploy_root: Path, user_scope: bool, lockfile: LockFile | None, targets: Iterable[TargetProfile]
+) -> list[str]:
+    """The leftovers ``audit --ci`` reports orphaned and ``install --frozen`` refuses on (I3).
+
+    The one predicate both gates share: unedited receipted files under the
+    project-relative *targets* that *lockfile* no longer claims.
+    """
+    from apm_cli.core.scope import InstallScope
+
+    scope = InstallScope.USER if user_scope else InstallScope.PROJECT
+    project = [target for target in targets if target.managed_deploy_root is None]
+    orphans = receipt_orphans(deploy_root, scope, lockfile, targets=project)
+    return [orphan.path for orphan in orphans if orphan.held]
 
 
 def lockless_leftovers(
@@ -298,13 +328,20 @@ def report_lockless_leftovers(project_root: Path, package, logger) -> None:
             logger.tree_item(f"  - {printable_ascii_text(leftover.path)}")
 
 
-def receipt_cleanup_pending(project_root: Path, lockfile: LockFile | None) -> bool:
+def receipt_cleanup_pending(
+    project_root: Path,
+    lockfile: LockFile | None,
+    *,
+    target: str | list[str] | None = None,
+) -> bool:
     """Whether a full install of *project_root* would remove a receipted leftover (#3188).
 
     The install fast paths call this before skipping the pipeline, so a pull
-    that drops the last dependency still converges in one install. Doubt
-    (no lock, no receipt, unresolvable targets) answers ``False``: the no-op
-    keeps every file.
+    that drops the last dependency still converges in one install. *target* is
+    the install's ``--target`` selection, which wins over apm.yml's. A receipt
+    whose unclaimed file is already gone is work too: cleanup retires it (I1).
+    Doubt (no lock, no receipt, unresolvable targets) answers ``False``: the
+    no-op keeps every file.
     """
     from apm_cli.core.scope import InstallScope, manifest_file
     from apm_cli.integration.targets import resolve_targets
@@ -317,11 +354,14 @@ def receipt_cleanup_pending(project_root: Path, lockfile: LockFile | None) -> bo
         return False
     try:
         package = APMPackage.from_apm_yml(manifest_file(project_root))
-        explicit = list(package.canonical_targets) or None
+        explicit = target or list(package.canonical_targets) or None
         targets = resolve_targets(project_root, user_scope=False, explicit_target=explicit)
     except Exception:
         return False
-    return bool(_select(session, (lockfile,), (), targets, held_only=True))
+    missing: list[Path] = []
+    return bool(
+        _select(session, (lockfile,), (), targets, held_only=True, missing=missing) or missing
+    )
 
 
 def remove_receipt_orphans(

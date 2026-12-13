@@ -957,12 +957,27 @@ def _kept_mcp_entries(
 
     Empty when nothing was kept, so audit output is unchanged for every other project.
     """
+    from ..install.mcp.unowned_writes import unclaimed_mcp_writes
     from ..install.mcp.write_receipts import kept_mcp_writes, unusable_mcp_evidence
 
     kept = kept_mcp_writes(
         project_root, user_scope=user_scope, managed=lock.mcp_servers, configs=lock.mcp_configs
     )
     details = [f"MCP server {write.name!a} in {config} ({write.runtime})" for write, config in kept]
+    if not lockless:
+        # A refused deselection's leftover this machine's evidence proves (#4864).
+        claimed = {runtime: set(names) for runtime, names in lock.mcp_target_servers.items()}
+        details.extend(
+            f"MCP server {write.name!a} in {config} ({write.runtime}): APM no longer deploys "
+            + (
+                "it there and wrote it as it stands; the next install removes it"
+                if retirable
+                else "it there and cannot confirm it is the entry APM wrote"
+            )
+            for write, config, retirable in unclaimed_mcp_writes(
+                project_root, user_scope=user_scope, claimed=claimed, configs=lock.mcp_configs
+            )
+        )
     # Without a lockfile, unusable evidence keeps every entry it lists, so it is
     # reported; with one, only evidence an earlier lockless install met (and
     # kept every entry for) is still reported.
@@ -1360,16 +1375,14 @@ def _receipt_orphan_findings(
     targets: Sequence[Any],
 ) -> list[DriftFinding]:
     """Read-only: receipted files no lock entry claims that install or prune would remove (#3188)."""
-    from ..core.receipt_orphans import receipt_orphans
-    from ..core.scope import InstallScope
+    from ..core.receipt_orphans import held_orphan_paths
     from ..install.drift import DriftFinding
 
     seen = {finding.path for finding in reported}
-    scope = InstallScope.USER if user_scope else InstallScope.PROJECT
     return [
-        DriftFinding(path=orphan.path, kind="orphaned", package="")
-        for orphan in receipt_orphans(deployment_root, scope, lockfile, targets=targets)
-        if orphan.held and orphan.path not in seen
+        DriftFinding(path=path, kind="orphaned", package="")
+        for path in held_orphan_paths(deployment_root, user_scope, lockfile, targets)
+        if path not in seen
     ]
 
 

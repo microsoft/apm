@@ -289,33 +289,30 @@ def unedited_apm_output(
     )
 
 
-def first_refusal(deploy_root: Path, targets, user_scope: bool, committed):
-    """The first refusal a frozen install raises before any change, or ``None``.
+def frozen_leftover_refusal(ctx):
+    """The frozen refusal for receipted leftovers no lock entry claims, or ``None`` (#3188).
 
-    An edited APM-managed hook entry (#5688), then a receipted leftover no
-    lock entry claims (#3188): ``apm audit --ci`` reports both with the same
-    remediation (I3).
+    InstallService raises it after every collision and overwrite preflight, so
+    the most specific refusal wins, and before any write. It never deletes;
+    ``apm audit --ci`` reports the same paths through the same predicate, with
+    the same remedy (I3).
     """
-    return edited_hook_refusal(deploy_root, targets, user_scope) or receipt_leftover_refusal(
-        deploy_root, targets, user_scope, committed
-    )
+    from apm_cli.install.service import InstallService
 
-
-def receipt_leftover_refusal(deploy_root: Path, targets, user_scope: bool, committed):
-    """Name, never delete, unedited receipted files no lock entry claims (#3188)."""
+    if ctx.dry_run or getattr(ctx, "existing_lockfile", None) is None:
+        return None
+    if not InstallService.frozen_disposition(ctx).replay:
+        return None
     from apm_cli.core import remediation
-    from apm_cli.core.receipt_orphans import receipt_orphans
-    from apm_cli.core.scope import InstallScope
+    from apm_cli.core.receipt_orphans import held_orphan_paths
     from apm_cli.install.errors import FrozenInstallError
+    from apm_cli.policy.ci_checks import resolve_audit_scope, resolve_claim_targets
     from apm_cli.utils.diagnostics import printable_ascii_text
 
-    scope = InstallScope.USER if user_scope else InstallScope.PROJECT
-    project = [target for target in targets if target.managed_deploy_root is None]
-    leftovers = [
-        orphan.path
-        for orphan in receipt_orphans(deploy_root, scope, committed, targets=project)
-        if orphan.held
-    ]
+    committed, project_root = ctx.existing_lockfile, ctx.lockfile_path.parent
+    deploy_root, user_scope, targets = resolve_audit_scope(project_root, committed)
+    targets = resolve_claim_targets(project_root, committed, user_scope=user_scope, targets=targets)
+    leftovers = held_orphan_paths(deploy_root, user_scope, committed, targets)
     if not leftovers:
         return None
     return FrozenInstallError(

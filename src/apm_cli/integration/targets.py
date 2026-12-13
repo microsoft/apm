@@ -44,6 +44,13 @@ from apm_cli.integration.target_locators import (
     _encode_copilot_app_locator,
     _encode_cowork_locator,
 )
+from apm_cli.integration.user_root_paths import (
+    OPENCODE_ROOTS_EVIDENCE,
+    xdg_user_root,
+)
+from apm_cli.integration.user_root_paths import (
+    resolve_configured_root as _resolve_configured_root,
+)
 from apm_cli.utils.file_ops import obstructed_path_message
 from apm_cli.utils.path_security import (
     PathTraversalError,
@@ -84,6 +91,9 @@ class UserRootVariable:
     verbatim: bool = False
     """Use a nonblank value untrimmed, as the harness's own resolver does."""
 
+    xdg_subdir: str = ""
+    """For an XDG base variable, the root is ``<value>/<xdg_subdir>`` (``xdg_user_root``)."""
+
 
 _PI_DOCS = (
     "https://github.com/earendil-works/pi/blob/faac585884ae2c013a6b1400f3e9e77f10b34bac/"
@@ -117,6 +127,13 @@ USER_ROOT_VARIABLES: dict[str, UserRootVariable] = {
         evidence_url=_PI_DOCS + "configuration.md",
         verbatim=True,  # getAgentDir() does not trim (Pi 1.6.0 config.ts)
     ),
+    "opencode": UserRootVariable(
+        env_var="XDG_CONFIG_HOME",
+        default_dir=".config/opencode",
+        tool_label="OpenCode",
+        evidence_url=OPENCODE_ROOTS_EVIDENCE,
+        xdg_subdir="opencode",
+    ),
     "copilot": UserRootVariable(
         env_var="COPILOT_HOME",
         default_dir=".copilot",
@@ -143,7 +160,7 @@ USER_ROOT_ENV_VARS: dict[str, str] = {
 def _default_user_dir(target: str) -> str:
     """Return *target*'s home-relative default user root.
 
-    Targets without a user-root variable (OpenCode's ``.config/opencode``) use
+    Targets without a user-root variable (OpenClaw's ``.openclaw``) use
     their profile's documented ``user_root_dir``.
     """
     variable = USER_ROOT_VARIABLES.get(target)
@@ -173,6 +190,8 @@ def configured_user_root(target: str) -> Path | None:
     raw = os.environ.get(variable.env_var, "")
     if not raw.strip():
         return None
+    if variable.xdg_subdir:
+        return xdg_user_root(raw, variable.xdg_subdir, variable.default_dir)
     expanded = Path(raw if variable.verbatim else raw.strip()).expanduser()
     if not expanded.is_absolute():
         raise PathTraversalError(
@@ -181,23 +200,6 @@ def configured_user_root(target: str) -> Path | None:
             f"an absolute path; set one or unset it to use ~/{variable.default_dir}."
         )
     return expanded
-
-
-def _resolve_configured_root(configured: Path) -> Path:
-    """*configured* resolved; a link cycle there is refused, named once (#5648)."""
-    import errno
-
-    try:
-        return configured.resolve(strict=False)
-    except (RuntimeError, OSError) as exc:  # only a loop is named as one; EACCES & co surface
-        if isinstance(exc, OSError) and exc.errno != errno.ELOOP:
-            raise
-        from apm_cli.utils.path_security import SymlinkedDeployError
-
-        home = Path.home()
-        if configured.is_relative_to(home):
-            raise SymlinkedDeployError(configured.relative_to(home).as_posix(), home) from None
-        raise SymlinkedDeployError(configured.as_posix(), Path(configured.anchor)) from None
 
 
 def resolve_user_root(target: str) -> Path:

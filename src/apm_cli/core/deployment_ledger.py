@@ -628,6 +628,7 @@ class DeploymentMaterializationSession:
         evidence_only: bool = False,
     ) -> None:
         """Accumulate rendered writes (or, *evidence_only*, earlier ones) for one flush."""
+        from apm_cli.core.deployment_reanchor import move_to_root_explicit_key
         from apm_cli.install.deployed_paths import deployed_path_entry
 
         if not written:
@@ -648,6 +649,7 @@ class DeploymentMaterializationSession:
             )
         for record, physical, value in prepared:
             key = record.locator.key
+            move_to_root_explicit_key(self, key, physical)  # another user root's receipt
             previous = self._physical_keys.get(physical)
             binding = [record.active_owner, self._claim_signature(value)]
             replaced = self._records.pop(previous, None) if previous else None
@@ -1939,24 +1941,22 @@ class DeploymentLedgerCodec(RowProjection):
     def _resolve_target_relative(ledger: DeploymentLedger, absolute: set[str]) -> dict[str, str]:
         """Map each user target-relative row key to its absolute compatibility value.
 
-        Per target: the path under the target's resolved user root wins, then
-        the one candidate not already taken by another row, then the root path.
-        """
+        Per target: its user-root path, then the one candidate, then the root path;
+        a path another row records absolutely is never a candidate (#5928)."""
         pending = {
             key: record.locator
             for key, record in ledger.records.items()
             if record.locator.scope == "user" and record.locator.kind == LocatorKind.TARGET_RELATIVE
         }
+        kind = LocatorKind.PROJECT_RELATIVE
+        claimed = {r.locator.value for r in ledger.records.values() if r.locator.kind == kind}
         roots = {key: DeploymentLedgerCodec._user_root(loc.target) for key, loc in pending.items()}
-        resolved = {
-            key: f"{roots[key]}/{loc.value}"
-            for key, loc in pending.items()
-            if roots[key] and f"{roots[key]}/{loc.value}" in absolute
-        }
+        preferred = {k: f"{roots[k]}/{loc.value}" for k, loc in pending.items() if roots[k]}
+        resolved = {k: v for k, v in preferred.items() if v in absolute and v not in claimed}
         for key, loc in sorted(pending.items()):
             if key in resolved:
                 continue
-            taken = set(resolved.values())
+            taken = set(resolved.values()) | claimed
             matches = [v for v in absolute if v.endswith(f"/{loc.value}") and v not in taken]
             if len(matches) == 1:
                 resolved[key] = matches[0]

@@ -381,6 +381,8 @@ def check_before_deploy(ctx: InstallContext, write_plan: Sequence[PlannedPackage
     if write_plan and not ctx.dry_run and not ctx.force:
         _refuse_unproven_overwrites(ctx, write_plan)
     _check_manifest_policy(ctx)
+    if not getattr(ctx, "overwrite_preflight_refused", False):
+        InstallService.enforce_frozen_leftovers(ctx)  # #3188: after every preflight refusal
 
 
 def blocking_install_policy(ctx: InstallContext) -> Any:
