@@ -121,6 +121,10 @@ class ReadSet:
         # Paths a probe found absent (AUD W1): one that exists at the snapshot was
         # created during the run.
         self.absent: set[str] = set()
+        # Paths a probe, open or listing found PRESENT (#5838 record v3, Tb-1): one that
+        # is gone at the snapshot was deleted during the run, whatever was noted before.
+        self.seen_present: set[str] = set()
+        self.seen_objects: list[Any] = []
 
     def _path(self, path: Any) -> str | None:
         if isinstance(path, int):
@@ -192,6 +196,12 @@ class ReadSet:
         else:
             self.wrote(event, (absolute,))
 
+    def saw(self, path: Any) -> None:
+        if type(path) is str:
+            self.seen_present.add(path)
+        elif path is not None and type(path) is not int:
+            self.seen_objects.append(path)  # named once, in snapshot()
+
     def doubt(self, reason: str) -> None:
         if len(self.doubts) < 8:
             self.doubts.append(reason)
@@ -259,6 +269,7 @@ _ACTIVE: list[ReadSet] = []
 # The active read set's probe recorders, read by the stat wrappers (None: inactive).
 _ADD: Any = None
 _APPEND: Any = None
+_SEEN: Any = None
 _LOCK = threading.Lock()
 _HOOKED: list[bool] = []
 _REAL: dict[str, Any] = {}
@@ -327,8 +338,11 @@ def _wrap(name: str) -> Any:
         except (FileNotFoundError, NotADirectoryError):
             _note_absent(path)
             raise
-        if result is False and _ACTIVE and _lstat(_raw(path)) is None:
-            _note_absent(path)  # os.access answers absence without raising (#6053 H3)
+        if result is False:
+            if _ACTIVE and _lstat(_raw(path)) is None:
+                _note_absent(path)  # os.access answers absence without raising (#6053 H3)
+        elif _SEEN is not None and not kwargs.get("dir_fd"):
+            _SEEN(path)  # Tb-1: success only (access: True)
         return result
 
     _REAL[name] = real
@@ -342,12 +356,15 @@ def _wrap_absence(key: str, real: Any) -> Any:
 
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         try:
-            return real(*args, **kwargs)
+            result = real(*args, **kwargs)
         except (FileNotFoundError, NotADirectoryError):
             if _ACTIVE:
                 path = args[0] if args else kwargs.get("file", kwargs.get("path", "."))
                 _note_absent(path)
             raise
+        if _SEEN is not None and not kwargs.get("dir_fd"):
+            _SEEN(args[0] if args else kwargs.get("file", kwargs.get("path", ".")))
+        return result
 
     _REAL[key] = real
     return wrapper
@@ -366,11 +383,15 @@ def _wrap_stat(name: str, real: Any) -> Any:
                 _APPEND(path)  # named once, in snapshot()
         try:
             if name == "lstat":
-                return real(path, dir_fd=dir_fd)
-            return real(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+                result = real(path, dir_fd=dir_fd)
+            else:
+                result = real(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
         except (FileNotFoundError, NotADirectoryError):
             _note_absent(path)
             raise
+        if _SEEN is not None and dir_fd is None:
+            _SEEN(path)  # Tb-1: success only
+        return result
 
     return wrapper
 
@@ -424,9 +445,10 @@ def start(
 
 
 def _bind(reads: ReadSet | None) -> None:
-    global _ADD, _APPEND
+    global _ADD, _APPEND, _SEEN
     _ADD = None if reads is None else reads.probed.add
     _APPEND = None if reads is None else reads.probed_objects.append
+    _SEEN = None if reads is None else reads.saw
 
 
 def stop(reads: ReadSet | None) -> None:
@@ -551,6 +573,7 @@ def snapshot(
     if started_ns is not None:
         _require_still_absent(reads)
     _require_still_present(reads, opened | listed)
+    _require_seen_still_present(reads)
     network = _network_check(fs_type)
     code = _code_roots()
     paths: dict[str, Any] = {}
@@ -647,6 +670,19 @@ def _require_still_present(reads: ReadSet, read: set[str]) -> None:
     for path in sorted(read - absent):
         if path in reads.journaled or reads._is_transient(path):
             continue  # scratch the run itself writes through
+        if _lstat(path) is None:
+            raise ValueError(f"{path} changed during the run (deleted)")
+
+
+def _require_seen_still_present(reads: ReadSet) -> None:
+    """ValueError when a path a probe, open or listing found present is gone at the
+    snapshot (Tb-2), even one an earlier probe found absent: deleted during the run,
+    so the record would key an absence the run did not end with."""
+    objects = {id(o): o for o in reads.seen_objects}.values()
+    seen = reads.resolved(reads.seen_present | {_raw(path) for path in objects})
+    for path in sorted(seen):
+        if path in reads.journaled or reads._is_transient(path) or _bytecode_cache(path):
+            continue  # scratch the run itself writes through, and interpreter caches
         if _lstat(path) is None:
             raise ValueError(f"{path} changed during the run (deleted)")
 

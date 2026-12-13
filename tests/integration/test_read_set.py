@@ -256,8 +256,10 @@ def test_the_capability_probe_fails_closed(tmp_path, monkeypatch) -> None:
     overlay = listing_capability.probe_device(
         tmp_path / "overlay", filesystems=listing_capability.LISTING_FILESYSTEMS - here
     )
-    monkeypatch.setattr(Path, "write_bytes", lambda *_a: (_ for _ in ()).throw(OSError("boom")))
+    (tmp_path / "broken").mkdir()
+    monkeypatch.setattr(os, "open", lambda *_a, **_k: (_ for _ in ()).throw(OSError("boom")))
     broken = listing_capability.probe_device(tmp_path / "broken")
+    monkeypatch.undo()
 
     assert (tmp_path / "ok").is_dir()
     assert proven == os.lstat(tmp_path / "ok").st_dev
@@ -596,3 +598,83 @@ def test_every_probe_api_notes_an_absence_a_concurrent_writer_fills(
     with pytest.raises(ValueError, match=r"changed during the run"):
         read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
     assert target.is_dir()
+
+
+# -- #5838 record v3 (Train 3 car 1): record-validity hardening, T-a and T-b
+
+
+def _outside(action) -> None:
+    """Run *action* as a concurrent writer would: not this run's own I/O."""
+    saved = list(read_set._ACTIVE)
+    read_set._ACTIVE.clear()
+    read_set._bind(None)
+    try:
+        action()
+    finally:
+        read_set._ACTIVE.extend(saved)
+        read_set._bind(saved[-1] if saved else None)
+
+
+def test_the_listing_probe_never_writes_through_a_planted_link(tmp_path) -> None:
+    """Ta-2, cell (1): the probe entry is created new (O_EXCL, O_NOFOLLOW): a link
+    already at its name is left alone, its target is untouched, and nothing is proven."""
+    scratch = tmp_path / "probe"
+    scratch.mkdir()
+    sentinel = tmp_path / "sentinel.txt"
+    sentinel.write_bytes(b"keep")
+    (scratch / f".listing-probe-{os.getpid()}").symlink_to(sentinel)
+    here = frozenset({listing_capability.fs_type(str(tmp_path))})
+
+    device = listing_capability.probe_device(scratch, filesystems=here)
+
+    assert device is None
+    assert sentinel.read_bytes() == b"keep"
+
+
+def test_a_path_probed_present_and_deleted_before_the_settle_makes_no_snapshot(tmp_path) -> None:
+    """Tb-2, cell (3): a probe found the path present; it is gone at the settle."""
+    optional = tmp_path / "optional.md"
+    optional.write_text("x", encoding="utf-8")
+    _settled(optional)
+    reads = _captured(lambda: os.path.exists(optional))
+    optional.unlink()  # after the probe, before _settle
+
+    with pytest.raises(ValueError, match=r"changed during the run \(deleted\)"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+    assert not optional.exists()
+
+
+def test_a_path_probed_absent_then_read_and_deleted_within_the_run_makes_no_snapshot(
+    tmp_path,
+) -> None:
+    """Tb-2, cell (4) (AUD N1): absent at the first probe, created by a concurrent
+    writer, read by the run, then deleted again before the settle."""
+    later = tmp_path / "later.md"
+    _settled()
+
+    def run() -> None:
+        os.path.exists(later)
+        _outside(lambda: later.write_text("now here", encoding="utf-8"))
+        later.read_text(encoding="utf-8")
+        _outside(later.unlink)
+
+    reads = _captured(run)
+
+    with pytest.raises(ValueError, match=r"changed during the run \(deleted\)"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+    assert not later.exists()
+
+
+def test_an_optional_path_that_never_existed_records_and_hits(tmp_path) -> None:
+    """Cell (5), control: only a probe that found the path counts; one that never did
+    stays a keyed absence, so the record is made and the next run hits."""
+    optional = tmp_path / "never.md"
+    _settled()
+    reads = _captured(lambda: (os.path.exists(optional), os.path.isfile(optional)))
+    issued = time.time_ns()
+
+    shot = read_set.snapshot(reads, issued, (), _fine_device(tmp_path), reads.started_ns)
+
+    assert shot["paths"][str(optional)] == {"kind": "absent"}
+    assert read_set.unchanged(shot, issued) == ""
+    assert not optional.exists()
