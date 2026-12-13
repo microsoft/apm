@@ -131,14 +131,13 @@ def config_spelling(root: Path, lexical_root: Path, path: str | None) -> str | N
 
     A path under either spelling of the root (its lexical form, or *root*
     resolved) is written under the lexical root, for every runtime alike; any
-    other path stays absolute as given.
+    other path is kept exactly as given.
     """
     if not path:
         return None
-    absolute = Path(path).absolute()
     lexical = Path(os.path.abspath(lexical_root))
-    rest = root_remainder(absolute, lexical, root)
-    return (absolute if rest is None else lexical / rest).as_posix()
+    rest = root_remainder(Path(path), lexical, root)
+    return path if rest is None else (lexical / rest).as_posix()
 
 
 def anchored_proof_file_ok(root: Path, lexical_root: Path, path: Path) -> bool:

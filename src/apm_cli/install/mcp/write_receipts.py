@@ -283,7 +283,7 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
     def _config(self, runtime: str) -> str | None:
         client = self._client(runtime)
         path = client.get_config_path() if client is not None else None
-        return self._spelled(path)
+        return self._spelled(Path(path).absolute().as_posix()) if path else None
 
     def _existing(self, runtime: str) -> dict[str, Any] | None:
         """The runtime's native MCP entries, or None when they cannot be read."""
