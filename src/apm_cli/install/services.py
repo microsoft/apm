@@ -715,6 +715,8 @@ def integrate_package_primitives(  # noqa: PLR0913
     result["files_changed"] = _total_integrated
     # Hook files this package registers, written or unchanged (#4033).
     result["hooks_contributed"] = _hooks_registered
+    _direct = getattr(reconcile_package_targets, "retired", 0)  # direct target reconciles
+    _hooks_retired += _direct if isinstance(_direct, int) else 0
     if _total_integrated == 0 and not _hooks_retired:
         _log_integration("  |-- (files unchanged)")
 

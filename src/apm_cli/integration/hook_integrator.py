@@ -117,6 +117,7 @@ from apm_cli.integration.hook_shared_scope import (
     unreadable_root,
     wipe_owner,
 )
+from apm_cli.integration.hook_source_cleanup import owned_hooks, retired_since, still_owned
 from apm_cli.integration.hook_source_selection import (
     HookSourceSelection,
     _parse_hook_json,
@@ -1306,6 +1307,7 @@ class HookIntegrator(BaseIntegrator):
 
         # Safe legacy leaf aliases retire with the canonical marker (#3665).
         owned_markers = frozenset({source_marker, *legacy_source_markers})
+        owned_before = owned_hooks(json_config[container], owned_markers)  # #5541
         edits = merge_edited_keeps(json_config[container], sidecar_data, owned_markers)
         if config.target_key == "cursor":
             drop_source_entries(json_config[container], owned_markers, keep=keeps)
@@ -1514,6 +1516,7 @@ class HookIntegrator(BaseIntegrator):
             target, project_root, managed_files, target_paths, user_scope, diagnostics,
         )  # fmt: skip
         canonical_hook_order(json_config[container])
+        owned_after = still_owned(owned_before, json_config[container], owned_markers)
         # Shared configs are cleaned by ownership, never file-level deletion.
         write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)
 
@@ -1541,7 +1544,7 @@ class HookIntegrator(BaseIntegrator):
                 json_path, rendered, write_seam.atomic_write_text
             )
 
-        return HookIntegrationResult(
+        result = HookIntegrationResult(
             files_integrated=hooks_integrated if changed else 0,
             files_updated=0,
             files_skipped=0,
@@ -1551,6 +1554,10 @@ class HookIntegrator(BaseIntegrator):
             hooks_registered=hooks_integrated,
             display_payloads=display_payloads,
         )
+        result.retired_hook_entries = retired_since(  # an event the package dropped (#5541)
+            owned_before, owned_after, json_path, bool(changed)
+        )
+        return result
 
     def integrate_package_hooks_claude(
         self,

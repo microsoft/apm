@@ -193,9 +193,14 @@ def test_install_retires_an_event_a_package_drops(tmp_path: Path, apm_binary_pat
     }
 
     _hook_package(p, "p", ("PreToolUse",))
-    world.apm("install")
+    result = world.apm("install")
 
     assert _matchers(world) == {"PostToolUse": ["Mine"], "PreToolUse": ["p-PreToolUse"]}
+    assert _retired_block(result.stdout) == [  # the normal merge names it too (#5541)
+        "[i] Retired 1 hook entry that ./vendor/p no longer ships:",
+        "  - .claude/settings.json: PostToolUse (matcher p-PostToolUse)",
+    ], result.stdout
+    assert _NO_CHANGES not in result.stdout, result.stdout
     sidecar = (world.project / ".claude" / "apm-hooks.json").read_text(encoding="utf-8")
     assert "PostToolUse" not in sidecar, sidecar
     _assert_converged(world)
@@ -1174,3 +1179,29 @@ def test_install_g_names_the_user_scope_hook_entry_it_retires(
     again = world.apm("install", "-g", cwd=home)
     assert _NO_CHANGES in again.stdout, again.stdout
     assert _retired_block(again.stdout) == [], again.stdout
+
+
+def test_install_names_the_hook_entry_a_withheld_approval_retires(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Revoking a package's hook approval retires its entry through the direct target
+    reconcile; a kept neighbour keeps the config, and the entry is still named."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    p, k = world.project / "vendor" / "p", world.project / "vendor" / "k"
+    _hook_package(p, "p")
+    _hook_package(k, "k")
+    deps = ["./vendor/p", "./vendor/k"]
+    _manifest(world, deps, deps)
+    world.apm("install")
+    assert _matchers(world) == {"PreToolUse": ["k-PreToolUse", "p-PreToolUse"]}
+
+    _manifest(world, deps, ["./vendor/k"])
+    result = world.apm("install", expect=None)
+
+    assert _matchers(world) == {"PreToolUse": ["k-PreToolUse"]}
+    assert _retired_block(result.stdout) == [
+        "[i] Retired 1 hook entry that ./vendor/p no longer ships:",
+        "  - .claude/settings.json: PreToolUse (matcher p-PreToolUse)",
+    ], result.stdout + result.stderr
+    assert "bash ./scripts/p.sh" not in result.stdout + result.stderr
+    assert _NO_CHANGES not in result.stdout, result.stdout

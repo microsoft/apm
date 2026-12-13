@@ -7,6 +7,7 @@ ownership helpers it calls stay there.
 from __future__ import annotations
 
 import os
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,52 @@ from apm_cli.integration.hook_ownership import (
     remove_hook_sidecar,
     write_hook_sidecar,
 )
+
+OwnedHooks = tuple[Counter, frozenset[int]]
+
+
+def _hook_keys(container: Any, keep: Callable[[dict], bool]) -> Counter:
+    keys: Counter = Counter()
+    for event, entries in container.items() if isinstance(container, dict) else ():
+        for entry in entries if isinstance(entries, list) else ():
+            if isinstance(entry, dict) and keep(entry):
+                keys[(str(event), str(entry.get("matcher") or ""))] += 1
+    return keys
+
+
+def owned_hooks(container: Any, markers: frozenset[str]) -> OwnedHooks:
+    """The ``(event, matcher)`` entries a package owns in a merged config, before a merge."""
+    ids: set[int] = set()
+
+    def owned(entry: dict) -> bool:
+        if entry.get("_apm_source") in markers:
+            ids.add(id(entry))
+            return True
+        return False
+
+    return _hook_keys(container, owned), frozenset(ids)
+
+
+def still_owned(before: OwnedHooks, container: Any, markers: frozenset[str]) -> Counter:
+    """The package's entries after a merge, read before ownership is moved to the sidecar.
+
+    An entry kept from before (an edited one may lose its marker) still counts.
+    """
+    ids = before[1]
+    return _hook_keys(container, lambda e: e.get("_apm_source") in markers or id(e) in ids)
+
+
+def retired_since(
+    before: OwnedHooks, after: Counter, json_path: Path, written: bool
+) -> tuple[tuple[Path, str, str], ...]:
+    """Owned entries the merge removed and did not re-add, once its write landed (#5541)."""
+    if not written:
+        return ()
+    return tuple(
+        (json_path, event, matcher)
+        for (event, matcher), count in sorted((before[0] - after).items())
+        for _ in range(count)
+    )
 
 
 def clean_source_entries(

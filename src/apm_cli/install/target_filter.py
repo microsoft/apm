@@ -120,12 +120,14 @@ def announced_reconcile(hook_integrator: Any, logger: Any, package_name: str, sc
 
     def run(*args: Any, **kwargs: Any) -> Any:
         stats = reconcile(*args, **kwargs)
+        run.retired += _announce_retired(logger, package_name, stats, args, kwargs, scope)
         deleted = stats.get("deleted_paths") if isinstance(stats, dict) else None
         if logger is not None and deleted:
             prefix = "~/" if user_scope else ""
             logger.hook_config_cleanup(package_name, [prefix + path for path in deleted])
         return stats
 
+    run.retired = 0  # entries retired by direct reconciles, for the package's change count
     return run
 
 
@@ -135,17 +137,28 @@ def retired_hook_lines(entries: Any, project_root: Path, scope: Any) -> list[tup
     Relative to the deploy root, with ``~/`` at user scope as for deleted hook configs (#5541).
     """
     from apm_cli.core.scope import InstallScope
-    from apm_cli.utils.paths import portable_relpath
+    from apm_cli.utils.paths import portable_relpath, relative_posix
 
     prefix = "~/" if scope is InstallScope.USER else ""
     lines = []
     for path, event, matcher in entries:
-        try:
-            shown = prefix + portable_relpath(Path(path), project_root)
-        except ValueError:
-            shown = Path(path).as_posix()
-        lines.append((shown, event, matcher))
+        shown = relative_posix(Path(path), Path(project_root)) or portable_relpath(
+            Path(path), Path(project_root)
+        )
+        # An outside-root fallback (a -g link elsewhere) is absolute: shown as is.
+        lines.append((shown if Path(shown).is_absolute() else prefix + shown, event, matcher))
     return lines
+
+
+def _announce_retired(
+    logger: Any, package_name: str, stats: Any, args: tuple, kwargs: dict, scope: Any
+) -> int:
+    """Name the entries a direct target reconcile retired; their count (#5541)."""
+    retired = stats.get("retired_entries") if isinstance(stats, dict) else None
+    root = kwargs.get("project_root", args[1] if len(args) > 1 else None)
+    if logger is None or not retired or root is None:
+        return 0
+    return logger.hook_entries_retired(package_name, retired_hook_lines(retired, root, scope))
 
 
 # A package declaring this target ships portable, cross-client skills.
