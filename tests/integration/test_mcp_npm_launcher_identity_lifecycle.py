@@ -459,18 +459,23 @@ def test_a_plain_variable_beside_an_unset_one_installs_at_a_terminal(
     assert entry["args"] == _UNSET_EXPECTED[(shape, "gemini")], config
 
 
-# -- A secret marker that is not a boolean (#5938 review, s16-s18): Gemini reads a
+# -- A secret marker that is not a boolean (#5938 review, s16-s19): Gemini reads a
 # truthy one as secret (a reference) and a null one as plain (v0.40.1's bytes); the
 # shared owner keeps refusing it for Copilot, and Antigravity keeps v0.40.1's bytes.
-_MARKERS = {"s16": "true", "s17": 1, "s18": None}
+_MARKERS = {
+    "s16": {"isSecret": "true"},
+    "s17": {"isSecret": 1},
+    "s18": {"isSecret": None},
+    "s19": {"isSecret": None, "is_secret": True},
+}
 _MARKER_VALUE = "MARKER-5938-value"
 
 
-def _marker_document(marker: object) -> dict:
+def _marker_document(metadata: dict) -> dict:
     document = _secret_document()
     document["packages"][0]["runtimeArguments"] = []
     document["packages"][0]["packageArguments"] = [
-        {"type": "named", "name": "--tok", "value": "{k}", "variables": {"k": {"isSecret": marker}}}
+        {"type": "named", "name": "--tok", "value": "{k}", "variables": {"k": metadata}}
     ]
     return document
 
@@ -488,6 +493,10 @@ _MARKER_EXPECTED = {
     ("s16", "antigravity"): (0, _MARKER_VALUE),
     ("s17", "antigravity"): (0, _MARKER_VALUE),
     ("s18", "antigravity"): (0, _MARKER_VALUE),
+    ("s19", "gemini"): (0, "${k}"),
+    ("s19", "copilot"): (1, None),
+    ("s19", "vscode"): (1, None),
+    ("s19", "antigravity"): (0, _MARKER_VALUE),
 }
 
 

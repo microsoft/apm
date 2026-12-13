@@ -42,14 +42,15 @@ def _with_boolean_secret_markers(entry):
     """*entry* with each variable's secret marker read as a boolean (#5938).
 
     A truthy marker that is not a boolean (``"true"``, ``1``) marks a secret, so it
-    is written as a reference; a null or false one leaves the variable plain.
+    is written as a reference; a null or false one leaves the variable plain. Either
+    spelling marks it secret, so ``isSecret: null`` beside ``is_secret: true`` is secret.
     """
     if not isinstance(entry, dict) or not isinstance(entry.get("variables"), dict):
         return entry
     variables = {}
     for name, info in entry["variables"].items():
         if isinstance(info, dict) and ("isSecret" in info or "is_secret" in info):
-            marker = info.get("isSecret", info.get("is_secret"))
+            marker = bool(info.get("isSecret")) or bool(info.get("is_secret"))
             info = {
                 key: value for key, value in info.items() if key not in ("isSecret", "is_secret")
             }
