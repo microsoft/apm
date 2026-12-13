@@ -33,7 +33,7 @@ from tests.utils.artifact_snapshot import (
     assert_snapshot_set_unchanged,
     assert_unchanged,
 )
-from tests.utils.empty_lock import is_empty_lock_text
+from tests.utils.empty_lock import is_empty_lock, is_empty_lock_text
 from tests.utils.git_credential_shim import GitCredentialShimFactory
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.lifecycle_state import LifecycleStateRoot, LifecycleStateSnapshot
@@ -3921,7 +3921,7 @@ def test_required_global_audit_rule_matrix_for_external_roots(
         scenario_id="global-audit-closure",
     )
     assert closure["passed"] is True
-    assert not lock_path.exists()
+    assert is_empty_lock(lock_path)
     for target in targets:
         assert not (external_roots[target] / skill_paths[target]).exists()
 
