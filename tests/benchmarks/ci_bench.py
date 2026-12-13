@@ -184,8 +184,29 @@ def summarize(root: Path) -> list[dict]:
         row["paired_wall_new_over_base"] = _paired(sides, _wall)
         if any("oracle" in r for side in sides.values() for _, r in side):
             row["oracle"] = _oracle(sides)
+        engagement = _engagement(sides)
+        if any(engagement.values()):
+            row["engagement"] = engagement
         rows.append(row)
     return rows
+
+
+def _engagement(sides: dict) -> dict:
+    """Fast-path outcome counts per side, from each sample's verdict-record trace.
+
+    For a traced journey a sample with no outcome counts as ``untraced``: the record
+    did not engage. That count is always reported, never dropped as empty.
+    """
+    counts: dict = {}
+    for side in SIDES:
+        tally: dict[str, int] = {}
+        for _, record in sides.get(side, []):
+            for sample in record.get("samples", []):
+                outcome = sample.get("replay") or ("untraced" if record.get("traced") else "")
+                if outcome:
+                    tally[outcome] = tally.get(outcome, 0) + 1
+        counts[side] = dict(sorted(tally.items()))
+    return counts
 
 
 def _oracle(sides: dict) -> dict:
@@ -243,7 +264,7 @@ def render(rows: list[dict], meta: dict) -> str:
             f"| {_change(b.get('connects'), n.get('connects'))} | {b['spawns']}->{n['spawns']} "
             f"| {b['samples']}/{n['samples']} | {b['errors']}/{n['errors']} |"
         )
-    lines += _render_oracles(rows) + _render_comparators(rows)
+    lines += _render_oracles(rows) + _render_comparators(rows) + _render_engagement(rows)
     return "\n".join(lines) + "\n"
 
 
@@ -277,6 +298,28 @@ def _render_oracles(rows: list[dict]) -> list[str]:
             f" | {'yes' if o['equal'] else 'NO'} |"
         )
     return lines
+
+
+def _render_engagement(rows: list[dict]) -> list[str]:
+    engaged = [r for r in rows if "engagement" in r]
+    if not engaged:
+        return []
+    lines = ["", "### Fast-path engagement (samples per outcome)", ""]
+    lines += ["| fixture | journey | base | new |", "|---|---|---|---|"]
+    for row in engaged:
+        cells = [_engagement_cell(row["engagement"][side]) for side in SIDES]
+        lines.append(f"| {row['fixture']} | {row['journey']} | {cells[0]} | {cells[1]} |")
+    return lines
+
+
+def _engagement_cell(tally: dict) -> str:
+    """``outcome: n`` per outcome; ``untraced`` as ``untraced: n/m samples``."""
+    total = sum(tally.values())
+    cells = [
+        f"untraced: {count}/{total} samples" if outcome == "untraced" else f"{outcome}: {count}"
+        for outcome, count in tally.items()
+    ]
+    return "; ".join(cells) or "-"
 
 
 # Same-runner comparators: (apm journey, comparator journey) timed in one job.
