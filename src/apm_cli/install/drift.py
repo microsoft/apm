@@ -84,6 +84,7 @@ from apm_cli.install.drift_replay_support import (  # noqa: F401 -- re-exported 
     _only_retired_sources_differ,
     _owned_entries_by_source,
     _walk_managed,
+    replay_skill_winners,
 )
 from apm_cli.install.errors import DirectDependencyError
 from apm_cli.install.source_helpers import locked_content_failure, locked_content_mismatch
@@ -670,6 +671,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                 _ReadOnlyProjectGuard(project_root, protected_subpaths),
                 config_file_provenance.replay_render(),
             ):
+                prepared = []
                 for lock_dep in lock.get_all_dependencies():
                     if lock_dep.local_path == _SELF_KEY:
                         # Synthesized self-entry: the root's own local content,
@@ -710,10 +712,15 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                         )
                     package_info.deployment_frame = deployment_frame
                     package_info.replay_recorded_files = frozenset(lock_dep.deployed_files)
-                    dep_key = lock_dep.get_unique_key()
-
                     # Replay deploys the locked selection, as uninstall does (#3760, #5990).
                     selection = effective_dependency_selection(package_info.dependency_ref)
+                    prepared.append((lock_dep, install_path, package_info, selection))
+                # One same-name skill decision before any write; this integrator set is its own.
+                integrators["skill"].skill_winners = replay_skill_winners(
+                    prepared, converged_targets
+                )
+                for lock_dep, install_path, package_info, selection in prepared:
+                    dep_key = lock_dep.get_unique_key()
                     if served.serve(lock_dep, install_path, package_info, selection):
                         continue
                     # Withhold what the install gate withheld (#3924) or would

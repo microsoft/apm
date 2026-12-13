@@ -283,3 +283,39 @@ def owned_hook_entry_drift(deploy_root: Path, targets) -> list[tuple[str, list[s
         except (OSError, ValueError, TypeError):
             edited.append((rel, []))
     return edited
+
+
+def replay_skill_winners(prepared, converged_targets):
+    """The one same-name skill decision for a replay, before its first scratch write (#5832).
+
+    *prepared* are ``(lock_dep, install_path, package_info, selection)`` for every package
+    the replay deploys or serves. Each claims the skill names it would deploy
+    with the targets its recorded layout selects, at its locked depth, and
+    ``select_skill_winners`` decides once, as install does.
+    """
+    from apm_cli.install.audit_target_roots import replay_targets
+    from apm_cli.install.skill_winners import (
+        SkillClaim,
+        effective_skill_names,
+        node_id,
+        select_skill_winners,
+    )
+
+    claims = []
+    for lock_dep, _install_path, package_info, selection in prepared:
+        dependency_ref = getattr(package_info, "dependency_ref", None)
+        targets = replay_targets(converged_targets, recorded_paths=lock_dep.deployed_files)
+        claims.append(
+            SkillClaim(
+                dep_key=lock_dep.get_unique_key(),
+                depth=lock_dep.depth,
+                node_id=node_id(dependency_ref) if lock_dep.depth else "",
+                names=effective_skill_names(
+                    package_info,
+                    selected=selection.skill_subset,
+                    skill_pairing=selection.skill_pairing,
+                    target_names=tuple(target.name for target in targets),
+                ),
+            )
+        )
+    return select_skill_winners(claims)

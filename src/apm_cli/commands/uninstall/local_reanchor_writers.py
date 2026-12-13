@@ -1,11 +1,12 @@
 """The writer a fresh install records for a path a re-anchor re-ranks (#5048).
 
-Re-anchoring moves a kept local package deeper in the graph, so it installs
-later. A skill that another package also ships is last-installed-wins, so a
-fresh install can record a different final writer than the lock holds.
-Before any write, the post-rename lock is replayed offline through audit
-replay (the install integrators), every package's own output is attributed,
-and each re-ranked path gets the writer install's own order selects:
+Re-anchoring moves a kept local package deeper in the graph, so it ranks
+later. A skill that another package also ships goes to the shallowest
+declaration (``install/skill_winners.py``, #5832), so a fresh install can
+record a different final writer than the lock holds. Before any write, the
+post-rename lock is replayed offline through audit replay (the install
+integrators), every package's own output is attributed, and each re-ranked
+path gets the writer the one skill-winner selector picks from install's order:
 
 * the same writer as today: nothing to carry;
 * a different writer whose rendered bytes equal the deployed bytes: the path
@@ -22,7 +23,6 @@ import hashlib
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-_LAST_WINS = "last-installed-wins"
 _DIRECTORY = "<directory>"
 
 
@@ -67,7 +67,7 @@ def carried_writers(
             continue
         if any(key not in rank for key in rendered):
             raise refuse(path, "has a writer APM cannot order")
-        writer = max(rendered, key=rank.__getitem__)
+        writer = _ranked_writer(rendered, rank)
         claims = records.get(path, ())
         if not claims:
             # A member only a directory claim covers: its bytes must not change.
@@ -86,13 +86,33 @@ def carried_writers(
     return writers
 
 
+def _ranked_writer(rendered: dict[str, str], rank: dict[str, int]) -> str:
+    """The writer of a path several packages render: the skill-winner selector's pick.
+
+    *rank* is install's (depth, id) order, so ranking each writer by its
+    position asks the one owner (``select_skill_winners``) for the same winner
+    install deploys: the shallowest declaration, ties by id.
+    """
+    from ...install.skill_winners import SkillClaim, select_skill_winners
+
+    if len(rendered) == 1:
+        return next(iter(rendered))
+    path_name = "path"
+    winners = select_skill_winners(
+        SkillClaim(dep_key=key, depth=rank[key], node_id=key, names=frozenset({path_name}))
+        for key in rendered
+    )
+    return winners.winners[path_name]
+
+
 def _carriable(claims: list, path: str, skill_roots: dict[str, set[str]]) -> bool:
     """One single-owner claim on a skill root one target owns, as the skill owner declares."""
+    from ...install.skill_winners import SHALLOWEST_WINS
     from ...integration.skill_integrator import SkillIntegrator
 
     root = next((root for root in skill_roots if path.startswith(root)), None)
     return (
-        SkillIntegrator.SHARED_PATH_RULE == _LAST_WINS
+        SkillIntegrator.SHARED_PATH_RULE == SHALLOWEST_WINS
         and root is not None
         and len(skill_roots[root]) == 1
         and len(claims) == 1
