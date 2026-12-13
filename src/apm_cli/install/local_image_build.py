@@ -73,7 +73,7 @@ def build_image_from_source(source: Path, install_path: Path) -> bool:
         os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
     memo = invocation_memo(_MEMO)
     if memo is not None:
-        memo[root] = scan
+        memo[root] = (source, scan)
     return True
 
 
@@ -86,8 +86,8 @@ def forget_source_scan(install_path: Path) -> None:
         memo.pop(os.fspath(install_path), None)
 
 
-def take_source_scan(install_path: Path) -> Any:
-    """The scan *install_path* was written from this command, once; None otherwise.
+def take_source_scan(install_path: Path) -> tuple[Path, Any] | None:
+    """``(source, scan)`` *install_path* was written from this command, once; None otherwise.
 
     Taken (not peeked) because validation normalizes the image next: after
     that the scan no longer describes the directory.

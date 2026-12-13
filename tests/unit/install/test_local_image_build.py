@@ -130,3 +130,54 @@ def test_a_source_one_read_cannot_model_keeps_the_dereferencing_copy(tmp_path: P
 
     assert _tree(image) == _tree(copied)
     assert ctx.local_copy_digests["_local/probe"] == compute_package_digests(copied, legacy=False)
+
+
+def _named(root: Path, name: str | None) -> None:
+    meta = {"version": "1.0.0"} | ({"name": name} if name else {})
+    (root / ".claude-plugin" / "plugin.json").write_text(json.dumps(meta), encoding="utf-8")
+
+
+def _fresh_record(tmp_path: Path, source: Path, *, occupied: bool = False):
+    from apm_cli.utils import sealed_files
+
+    staged = tmp_path / "staging" / "slot0123"
+    destination = tmp_path / "apm_modules" / "_local" / "probe"
+    if occupied:
+        destination.mkdir(parents=True)
+    ref = DependencyReference.parse(str(source))
+    materialize_local_package(ref, staged, source.parent)
+    ctx = _ctx()
+    record_resolved_local_plugin(ctx, "_local/probe", ref, staged, destination)
+    record = ctx.resolved_local_plugins["_local/probe"]
+    return record, destination, sealed_files
+
+
+def test_a_new_image_is_sealed_to_the_bytes_its_source_read(tmp_path: Path) -> None:
+    source = _plugin(tmp_path / "src" / "probe")
+    with invocation_scope():
+        record, destination, sealed_files = _fresh_record(tmp_path, source)
+        member = destination / ".apm" / "skills" / "probe-s0" / "SKILL.md"
+        raw = (source / "skills" / "probe-s0" / "SKILL.md").read_bytes()
+        member.parent.mkdir(parents=True)
+        member.write_bytes(raw)
+        served = sealed_files.read_sealed(member)
+        member.write_bytes(raw + b"tampered\n")
+        with pytest.raises(sealed_files.SealedImageChangedError):
+            sealed_files.read_sealed(member)
+
+    assert record.seal is not None
+    assert served == raw
+
+
+@pytest.mark.parametrize("occupied, name", [(True, "probe"), (False, None)])
+def test_an_occupied_destination_or_an_unnamed_manifest_is_not_sealed(
+    tmp_path: Path, occupied: bool, name: str | None
+) -> None:
+    source = _plugin(tmp_path / "src" / "probe")
+    _named(source, name)
+    with invocation_scope():
+        record, destination, sealed_files = _fresh_record(tmp_path, source, occupied=occupied)
+        sealed = sealed_files.seal_of(destination, "_local/probe")
+
+    assert record.seal is None
+    assert sealed is None
