@@ -534,17 +534,17 @@ def staged_directory(target: Path) -> Iterator[Path]:
     target.parent.mkdir(parents=True, exist_ok=True)
     container = Path(tempfile.mkdtemp(prefix=".apm-stage-", dir=target.parent))
     try:
-        payload = container / "payload"
+        # Dot names keep a container a hard kill leaves behind out of package scans.
+        payload = container / ".payload"
         payload.mkdir()
         yield payload
-        previous = container / "previous"
-        replaced = os.path.lexists(target)
-        if replaced:
-            os.replace(target, previous)
+        previous = container / ".previous"
         try:
+            if os.path.lexists(target):
+                os.replace(target, previous)
             os.replace(payload, target)
         except BaseException:
-            if replaced:
+            if os.path.lexists(previous) and not os.path.lexists(target):
                 os.replace(previous, target)
             raise
     finally:

@@ -591,7 +591,7 @@ def test_staged_directory_restores_the_target_when_promotion_fails(tmp_path: Pat
     real_replace = os.replace
 
     def refuse_payload(src: object, dst: object) -> None:
-        if Path(str(src)).name == "payload":
+        if Path(str(src)).name == ".payload":
             raise PermissionError("directory in use")
         real_replace(src, dst)
 
