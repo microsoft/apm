@@ -17,6 +17,7 @@ import yaml
 
 from tests.lifecycle import driver
 from tests.lifecycle.world.contract import World
+from tests.utils.artifact_snapshot import ArtifactSnapshot, assert_unchanged
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
 from tests.utils.local_package import LocalPackageFactory
 
@@ -384,7 +385,8 @@ def test_update_dry_run_runs_no_lifecycle_script(lifecycle_world: World, source:
     marker.unlink(missing_ok=True)
     _bump(world, "a")
     before = _snapshot(world)
-    home_before = LifecycleStateSnapshot.capture(world.apm_home)
+    project_tree = ArtifactSnapshot.capture(world.project)
+    home_tree = ArtifactSnapshot.capture(world.apm_home)
 
     preview = driver.run(world, ["update", "--dry-run"])
 
@@ -392,7 +394,9 @@ def test_update_dry_run_runs_no_lifecycle_script(lifecycle_world: World, source:
     assert "Dry run: no changes applied." in _text(preview), _text(preview)
     assert not marker.exists(), marker.read_text(encoding="utf-8")
     assert _snapshot(world) == before
-    assert LifecycleStateSnapshot.capture(world.apm_home) == home_before
+    # Every byte under the project and APM home, logs and trust records included.
+    assert_unchanged(project_tree, ArtifactSnapshot.capture(world.project))
+    assert_unchanged(home_tree, ArtifactSnapshot.capture(world.apm_home))
 
     applied = driver.run(world, ["update", "--yes"])
 
