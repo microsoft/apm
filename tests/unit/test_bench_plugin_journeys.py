@@ -19,7 +19,7 @@ import pytest
 
 from tests.benchmarks import ci_bench, journeys
 
-pytestmark = [pytest.mark.unit, pytest.mark.promise("P-PERF-count-budgets")]
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-PERF-count-budgets")]
 
 _LOCK = (
     "lockfile_version: '4'\napm_version: {version}\ndependencies:\n- local_path: {root}/new/np00\n"
@@ -39,6 +39,7 @@ def test_the_lockfile_digest_ignores_the_side_work_dir_and_version_stamps(tmp_pa
     new = journeys.lockfile_digest(_lock(tmp_path / "n.yaml", new_root, "0.41.0"), new_root)
     other = journeys.lockfile_digest(_lock(tmp_path / "o.yaml", tmp_path / "x", "0.40.2"), new_root)
 
+    assert "0.41.0" in (tmp_path / "n.yaml").read_text(encoding="utf-8")
     assert base == new
     assert other != base
     assert journeys.lockfile_digest(tmp_path / "absent.yaml", base_root) == "missing"
@@ -53,30 +54,46 @@ def test_the_tree_digest_changes_with_one_deployed_byte(tmp_path) -> None:
     (skill / "SKILL.md").write_text("# a \u2014 c\n", encoding="utf-8")
     after = journeys.tree_digest(tmp_path / "skills")
 
+    assert (skill / "SKILL.md").read_text(encoding="utf-8") == "# a \u2014 c\n"
     assert before[1] == after[1] == 1
     assert before[0] != after[0]
 
 
-def test_a_wrong_or_drifting_oracle_fails_the_cell() -> None:
-    good = {"deployed": "d1", "lockfile": "l1", "skills": 66, "files": 260}
-    first = journeys.Sample(1.0, 0.0, True, {}, 0, oracle=good)
-    drifted = journeys.Sample(1.0, 0.0, True, {}, 0, oracle={**good, "deployed": "d2"})
-    short = journeys.Sample(1.0, 0.0, True, {}, 0, oracle={**good, "mismatch": "deployed 65"})
-
-    assert journeys._oracle_mismatch(first, []) == ""
-    assert "differs between samples" in journeys._oracle_mismatch(drifted, [first])
-    assert journeys._oracle_mismatch(short, []) == "oracle: deployed 65"
+def _ctx(root: Path) -> SimpleNamespace:
+    home = root / "home"
+    world = SimpleNamespace(isolated=SimpleNamespace(home=home), apm_home=home / ".apm")
+    return SimpleNamespace(world=world, work=root / "work")
 
 
-def test_the_plugin_journeys_run_once_per_bench_run() -> None:
-    fixture = journeys.Fixture(name="tree-10", template=Path("."), roots=(".",))
-    wanted = list(journeys.PLUGIN_JOURNEYS)
+@pytest.mark.parametrize("count", [0, journeys._PRE_SKILLS, journeys._SKILLS_AFTER - 1])
+def test_too_few_deployed_skills_set_the_plugin_oracle_mismatch(tmp_path, count) -> None:
+    ctx = _ctx(tmp_path)
+    skills = journeys._skills_dir(ctx)
+    skills.mkdir(parents=True)
+    for index in range(count):
+        (skills / f"s{index:02d}").mkdir()
+        (skills / f"s{index:02d}" / "SKILL.md").write_text("# s\n", encoding="utf-8")
 
-    assert journeys._journeys_for(fixture, 0, True, wanted, []) == wanted
-    assert journeys._journeys_for(fixture, 0, False, wanted, wanted) == []
+    oracle = journeys._plugin_oracle(ctx)
+
+    assert len(list(skills.glob("*/SKILL.md"))) == count
+    assert oracle["skills"] == count
+    assert oracle["mismatch"] == f"deployed {count} skills, expected {journeys._SKILLS_AFTER}"
 
 
-def _shard(root: Path, side: str, journey: str, cpu: float, deployed: str) -> None:
+def test_an_empty_copy_sets_the_copy_oracle_mismatch(tmp_path) -> None:
+    ctx = _ctx(tmp_path)
+    dest = journeys._copy_dest(ctx)
+    dest.mkdir(parents=True)
+
+    oracle = journeys._copy_oracle(ctx)
+
+    assert not any(dest.iterdir())
+    assert oracle["files"] == 0
+    assert oracle["mismatch"] == f"copied 0 files, expected {journeys.NEW_FILES}"
+
+
+def _shard(root: Path, side: str, journey: str, cpu: float, deployed: str, shard: int = 1) -> None:
     oracle = {"deployed": deployed, "lockfile": "l1", "skills": 66, "files": 260}
     record = {
         "fixture": "tree-10",
@@ -90,7 +107,7 @@ def _shard(root: Path, side: str, journey: str, cpu: float, deployed: str) -> No
         "oracle": oracle,
         "samples": [{"oracle": oracle}],
     }
-    path = root / "shard-1" / "runs" / f"{side}-00" / f"journeys-{journey}.json"
+    path = root / f"shard-{shard}" / "runs" / f"{side}-00" / f"journeys-{journey}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"results": [record]}), encoding="utf-8")
 
@@ -112,6 +129,20 @@ def test_the_report_fails_when_base_and_new_deployed_different_trees(tmp_path, c
     assert diff_rc == 1
     assert "| d1 | d2 |" in diff_out
     assert diff_out.rstrip().endswith("| NO |")
+
+
+def test_the_report_fails_when_runners_deployed_different_trees(tmp_path, capsys) -> None:
+    """Base and new agree per runner, but two runners deployed different trees."""
+    for side in ci_bench.SIDES:
+        _shard(tmp_path, side, "install-g-14-plugins", 3.0, "d1", shard=1)
+        _shard(tmp_path, side, "install-g-14-plugins", 3.0, "d2", shard=2)
+
+    rc = ci_bench.main(["report", str(tmp_path), "--shards", "2", "--pairs", "1"])
+    out = capsys.readouterr().out
+
+    assert rc == 1
+    assert "| d1, d2 | d1, d2 |" in out
+    assert out.rstrip().endswith("| NO |")
 
 
 # Oracle negative control: a "new" CLI that deploys different bytes or fewer
