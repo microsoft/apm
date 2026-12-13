@@ -51,6 +51,26 @@ def test_a_host_gh_is_refused_by_path_and_by_name(
 
 
 @posix_only
+def test_a_host_gh_reached_relative_to_the_child_cwd_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marker = tmp_path / "ran"
+    gh = _stand_in_gh(tmp_path / "bin", marker)
+    real = gh_cli_guard.real_gh_executables(str(gh.parent))
+
+    with gh_cli_guard.host_gh_refused(monkeypatch, real, tmp_path / "config") as attempts:
+        with pytest.raises(FileNotFoundError):
+            subprocess.run(["./gh", "auth", "token"], cwd=gh.parent, capture_output=True)
+        with pytest.raises(FileNotFoundError):
+            subprocess.run(
+                ["gh", "auth", "token"], cwd=tmp_path, env={"PATH": "bin"}, capture_output=True
+            )
+
+    assert len(attempts) == 2
+    assert not marker.exists()
+
+
+@posix_only
 def test_a_stand_in_gh_the_test_owns_still_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
