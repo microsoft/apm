@@ -314,6 +314,10 @@ from scripts.architecture_linter.checks.install_verdict_core_owner import (
     GUARD_VERDICT_CORE_OWNER,
     check_verdict_core_owner,
 )
+from scripts.architecture_linter.checks.install_verdict_output_judge import (
+    GUARD_VERDICT_OUTPUT_JUDGE,
+    check_verdict_output_judge,
+)
 from scripts.architecture_linter.models import Rule
 
 RULES: tuple[Rule, ...] = (
@@ -333,6 +337,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_VERDICT_CORE_OWNER,
         "The verified-state record primitives have one owner, one alias shim and closed importers.",
         check_verdict_core_owner,
+    ),
+    _rule(
+        GUARD_VERDICT_OUTPUT_JUDGE,
+        "One owner judges a recorded run's output lines, on styling-stripped text.",
+        check_verdict_output_judge,
     ),
     _rule(
         GUARD_USER_SCOPE_SOURCE_ROOT,

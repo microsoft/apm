@@ -168,7 +168,11 @@
         "src/apm_cli/install/verdict_write.py",
         "src/apm_cli/integration/mcp_install_summary.py"
       ],
-      "guards": ["install-deployment-install-entry-routing", "install-deployment-verdict-core-owner"]
+      "guards": [
+        "install-deployment-install-entry-routing",
+        "install-deployment-verdict-core-owner",
+        "install-deployment-verdict-output-judge"
+      ]
     },
     {
       "id": "install-commit-order",

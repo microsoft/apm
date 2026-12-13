@@ -4061,6 +4061,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The record re-implements the no-follow read instead of aliasing its owner.",
     ),
     MutationCase(
+        guard_id="install-deployment-verdict-output-judge",
+        rule_id="install-deployment-verdict-output-judge",
+        path="src/apm_cli/install/verdict_write.py",
+        old="        if vr._WARNING_LINE.match(line) and",
+        new="        if vr._WARNING_LINE.match(raw) and",
+        intent="The record judges a warning on the raw line, so terminal styling hides it.",
+    ),
+    MutationCase(
         guard_id="marketplace-catalog-origin-fetch-pin",
         rule_id="marketplace-integrations-catalog-origin",
         path="src/apm_cli/marketplace/client.py",
@@ -9231,6 +9239,25 @@ def test_user_scope_source_root_guard_is_closed_world(path: str, old: str, new: 
     """HOME's top level is excluded only for the user scope, through one owner predicate that
     every scanner asks and only get_source_root feeds (#6054, #6055)."""
     rule = "install-deployment-user-scope-source-root"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(old) == 1
+    mutated = source.replace(old, new, 1)
+    ast.parse(mutated, filename=path)
+    report = run_selected_rules(ROOT, (rule,), source_overrides={path: mutated})
+    assert report.failures == ()
+    assert any(violation.rule_id == rule for violation in report.violations)
+
+
+def test_verdict_output_judge_has_no_second_matcher() -> None:
+    """A record site that matches warning lines itself, outside the owner, is refused (#4977)."""
+    rule = "install-deployment-verdict-output-judge"
+    path = "src/apm_cli/install/verdict_attest.py"
+    old = "def note_run_targets(line: str) -> None:\n"
+    new = (
+        "def note_run_targets(line: str) -> None:\n"
+        "    if vr._WARNING_LINE.match(line):\n"
+        "        return\n"
+    )
     source = (ROOT / path).read_text(encoding="utf-8")
     assert source.count(old) == 1
     mutated = source.replace(old, new, 1)
