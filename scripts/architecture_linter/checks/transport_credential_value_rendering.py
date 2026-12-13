@@ -284,6 +284,7 @@ def _check_credential_value_rendering(provider: FactsProvider) -> tuple[Violatio
 _HOOK_DISPLAY_RULE_ID = "transport-platform-hook-command-display"
 _HOOK_DISPLAY_OWNER = "src/apm_cli/hook_contract.py"
 _HOOK_DISPLAY_FUNCTION = "display_hook_command"
+_HOOK_DOCUMENT_WALKER = "display_hook_document.shown"
 _HOOK_DISPLAY_STEPS = (
     "redact_embedded_urls",
     "redact_command_line",
@@ -301,7 +302,6 @@ _HOOK_COMMAND_READERS = frozenset(
 # reader fails until it is listed here, as one or the other.
 _HOOK_DISPLAY_SITES: frozenset[tuple[str, str]] = frozenset(
     {
-        ("src/apm_cli/hook_contract.py", "display_hook_document.shown"),
         ("src/apm_cli/hook_contract.py", "summarize_hook_command"),
         ("src/apm_cli/integration/hook_ownership.py", "_commands_suffix"),
         ("src/apm_cli/security/trust.py", "_hook_summary"),
@@ -419,6 +419,17 @@ def _check_hook_command_display(provider: FactsProvider) -> tuple[Violation, ...
     owner = None if index is None else index.function(_HOOK_DISPLAY_FUNCTION)
     steps = set() if owner is None else {_called_name(n) for n in index.own_scope(owner)}
     missing = [step for step in _HOOK_DISPLAY_STEPS if step not in steps]
+    walker = None if index is None else index.function(_HOOK_DOCUMENT_WALKER)
+    if walker is None or not any(
+        _called_name(node) == _HOOK_DISPLAY_FUNCTION for node in index.own_scope(walker)
+    ):
+        findings.append(
+            violation(
+                _HOOK_DISPLAY_RULE_ID,
+                _HOOK_DISPLAY_OWNER,
+                f"{_HOOK_DOCUMENT_WALKER} must render every string with {_HOOK_DISPLAY_FUNCTION}",
+            )
+        )
     if owner is None or missing:
         findings.append(
             violation(

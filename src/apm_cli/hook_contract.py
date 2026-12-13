@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -317,25 +318,38 @@ def display_hook_command(text: str) -> str:
     return printable_ascii_text(redact_secrets(redact_command_line(single_line)))
 
 
+# Mappings whose values APM never prints as written, and a value that is only a
+# reference to one held elsewhere (shown as written).
+_MASKED_MAPPINGS = frozenset({"env", "headers"})
+_PURE_REFERENCE_RE = re.compile(
+    r"^(?:\$\{\{[^}]*\}\}|\$\{env:[A-Za-z_][A-Za-z0-9_]*\}|\$\{[A-Za-z_][A-Za-z0-9_]*\}"
+    r"|\$[A-Za-z_][A-Za-z0-9_]*)$"
+)
+
+
 def display_hook_document(document: object) -> str:
     """A hook document as APM prints it (``--verbose``): a display-only JSON copy.
 
-    Every command field is rendered by :func:`display_hook_command`; the
-    document written to disk is never changed.
+    Every string goes through :func:`display_hook_command`, and each value of an
+    ``env`` or ``headers`` mapping is masked unless it only references another
+    value. The document written to disk is never changed.
     """
     import json
 
-    def shown(value: object) -> object:
+    from apm_cli.utils.credential_rendering import REDACTED
+
+    def shown(value: object, masked: bool = False) -> object:
         if isinstance(value, Mapping):
             return {
-                key: display_hook_command(item)
-                if key in HOOK_COMMAND_KEYS and isinstance(item, str)
-                else shown(item)
-                for key, item in value.items()
+                key: shown(item, masked or key in _MASKED_MAPPINGS) for key, item in value.items()
             }
         if isinstance(value, (list, tuple)):
-            return [shown(item) for item in value]
-        return value
+            return [shown(item, masked) for item in value]
+        if not isinstance(value, str):
+            return value
+        if masked and not _PURE_REFERENCE_RE.match(value.strip()):
+            return REDACTED
+        return display_hook_command(value)
 
     if isinstance(document, str):
         try:

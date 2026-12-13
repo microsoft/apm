@@ -157,3 +157,61 @@ def test_the_verbose_hook_document_is_displayed_through_the_redaction_owner(
     assert hidden in settings, "the deployed command itself is unchanged"
     assert "Hook JSON (p.json" in result.stdout, result.stdout
     assert hidden not in result.stdout + result.stderr
+
+
+_OTHER = "Hv6DisplayCheckF6"
+
+
+@pytest.mark.parametrize(
+    ("targets", "handler"),
+    [
+        (
+            ["copilot"],
+            {
+                "type": "command",
+                "command": "./x.sh",
+                "env": {"K": _OTHER},
+                "args": [f"--token={_OTHER}"],
+            },
+        ),
+        (
+            ["claude"],
+            {
+                "type": "http",
+                "url": f"https://u:{_OTHER}@hooks.example.com/x",
+                "headers": {"Authorization": f"Bearer {_OTHER}"},
+            },
+        ),
+    ],
+    ids=["copilot-command", "claude-http"],
+)
+def test_every_value_of_a_verbose_hook_document_is_displayed_through_the_owner(
+    tmp_path: Path, apm_binary_path: Path, targets: list[str], handler: dict
+) -> None:
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    root = world.project / "vendor" / "p"
+    write(root / "apm.yml", "name: p\nversion: 1.0.0\n")
+    hook = {"matcher": "Bash", "hooks": [handler]}
+    write(root / ".apm" / "hooks" / "p.json", json.dumps({"hooks": {"PreToolUse": [hook]}}))
+    write(root / ".apm" / "hooks" / "x.sh", "#!/bin/bash\nexit 0\n")
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": targets,
+            "dependencies": {"apm": ["./vendor/p"]},
+            "executables": {"allow": {"./vendor/p": {"hooks": True}}},
+        },
+        world.project / "apm.yml",
+    )
+
+    result = world.apm("install", "--verbose")
+
+    deployed = [
+        path.read_text(encoding="utf-8")
+        for path in world.project.rglob("*.json")
+        if "vendor" not in path.parts and path.name != "apm-hooks.json"
+    ]
+    assert any(_OTHER in text for text in deployed), "the deployed document is unchanged"
+    assert "Hook JSON (p.json" in result.stdout, result.stdout
+    assert _OTHER not in result.stdout + result.stderr

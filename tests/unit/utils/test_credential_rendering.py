@@ -318,3 +318,52 @@ def test_a_hook_command_is_displayed_through_the_owner_with_its_structure_kept(
 
     assert summarize_hook_command({"command": command}) == shown
     assert _SECRET not in summarize_hook_command({"command": command})
+
+
+def test_a_hook_document_is_displayed_with_every_value_through_the_owner() -> None:
+    import json
+
+    from apm_cli.hook_contract import display_hook_document
+
+    document = {
+        "hooks": {
+            "sessionStart": [
+                {
+                    "type": "command",
+                    "bash": "./x.sh",
+                    "env": {"K": _SECRET, "R": "${NAMED}", "G": "${{ secrets.X }}", "E": "$HOME"},
+                    "args": [f"--token={_SECRET}", "plain"],
+                }
+            ],
+            "PreToolUse": [
+                {
+                    "matcher": "Bash",
+                    "hooks": [
+                        {
+                            "type": "http",
+                            "url": f"https://u:{_SECRET}@hooks.example.invalid/x",
+                            "headers": {"Authorization": f"Bearer {_SECRET}"},
+                        }
+                    ],
+                }
+            ],
+        }
+    }
+
+    shown = display_hook_document(document)
+
+    assert _SECRET not in shown
+    data = json.loads(shown)
+    handler = data["hooks"]["sessionStart"][0]
+    assert handler["env"] == {
+        "K": "[REDACTED]",
+        "R": "${NAMED}",
+        "G": "${{ secrets.X }}",
+        "E": "$HOME",
+    }
+    assert handler["args"] == ["--token=[REDACTED]", "plain"]
+    assert handler["bash"] == "./x.sh"
+    http = data["hooks"]["PreToolUse"][0]["hooks"][0]
+    assert http["url"] == "https://hooks.example.invalid/x"
+    assert http["headers"] == {"Authorization": "[REDACTED]"}
+    assert _SECRET in json.dumps(document), "the input document is unchanged"
