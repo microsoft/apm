@@ -168,6 +168,7 @@ def test_a_bundle_without_its_manifest_never_records_or_replays(apm_binary_path,
     (binary.parent / "_internal" / FROZEN_MANIFEST).unlink()
     install = [str(binary), "install"]
 
+    # The first run installs; the repeats are no-ops the full pipeline must prove.
     runs = [_run(install, project, env) for _ in range(3)]
     full = _run(install, project, env, fast="0")
 
@@ -175,7 +176,9 @@ def test_a_bundle_without_its_manifest_never_records_or_replays(apm_binary_path,
     for run in runs:
         assert run.returncode == 0, run.stdout + run.stderr
         assert not {"attested", "attested hit", "recorded", "hit"} & set(_traces(run.stderr))
-        assert _normalized(run.stdout) == _normalized(full.stdout)
+    assert "up to date" in full.stdout, full.stdout
+    for repeat in runs[1:]:
+        assert _normalized(repeat.stdout) == _normalized(full.stdout)
 
 
 def test_a_pip_install_record_never_serves_the_binary(apm_binary_path, world) -> None:
