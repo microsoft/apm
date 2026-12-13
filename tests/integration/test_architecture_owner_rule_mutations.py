@@ -4044,6 +4044,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         "refusal owner (#5664).",
     ),
     MutationCase(
+        guard_id="install-deployment-verdict-core-owner",
+        rule_id="install-deployment-verdict-core-owner",
+        path="src/apm_cli/install/verdict_record.py",
+        old="_read_nofollow = _core.read_nofollow\n",
+        new="def _read_nofollow(path):\n    return open(path, 'rb').read()\n",
+        intent="The record re-implements the no-follow read instead of aliasing its owner.",
+    ),
+    MutationCase(
         guard_id="marketplace-catalog-origin-fetch-pin",
         rule_id="marketplace-integrations-catalog-origin",
         path="src/apm_cli/marketplace/client.py",

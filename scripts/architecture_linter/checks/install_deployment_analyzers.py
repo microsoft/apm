@@ -306,6 +306,10 @@ from scripts.architecture_linter.checks.install_uninstall_preflight import (
     GUARD_UNINSTALL_PREFLIGHT,
     check_uninstall_preflight,
 )
+from scripts.architecture_linter.checks.install_verdict_core_owner import (
+    GUARD_VERDICT_CORE_OWNER,
+    check_verdict_core_owner,
+)
 from scripts.architecture_linter.models import Rule
 
 RULES: tuple[Rule, ...] = (
@@ -320,6 +324,11 @@ RULES: tuple[Rule, ...] = (
         ),
         description="Uninstall validates recorded paths and survivor trust before its first write.",
         check=check_uninstall_preflight,
+    ),
+    _rule(
+        GUARD_VERDICT_CORE_OWNER,
+        "The verified-state record primitives have one owner, one alias shim and closed importers.",
+        check_verdict_core_owner,
     ),
     _rule(
         GUARD_INSTALL_LOCKFILE_PREFLIGHT,
