@@ -285,6 +285,10 @@ def _unrelated_home_file(w: _World) -> None:
     (w.home / "Documents" / "notes.txt").write_text("b\n", encoding="utf-8")
 
 
+def _new_home_entry(w: _World) -> None:
+    (w.home / "Downloads").mkdir()  # a new top-level HOME entry (#5838 D0a/D0b)
+
+
 def _claude_json_churn(w: _World) -> None:
     (w.home / ".claude.json").write_text(json.dumps({"numStartups": 7}), encoding="utf-8")
 
@@ -292,7 +296,8 @@ def _claude_json_churn(w: _World) -> None:
 # Drift OUTSIDE the recorded read set: the full path never reads it, so the
 # record still serves, and its output and state equal the full path's.
 OUTSIDE = {
-    f.__name__.lstrip("_"): f for f in (_claude_json_churn, _policy_cache, _unrelated_home_file)
+    f.__name__.lstrip("_"): f
+    for f in (_claude_json_churn, _new_home_entry, _policy_cache, _unrelated_home_file)
 }
 
 
