@@ -3488,6 +3488,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The registry client loses the canonical MCP registry precedence resolver.",
     ),
     MutationCase(
+        guard_id="install-deployment-mcp-removal-ownership",
+        rule_id="install-deployment-mcp-removal-ownership",
+        path="src/apm_cli/integration/mcp_integrator.py",
+        old='                verify=owner("cursor", cursor_client),\n',
+        new="",
+        intent="A stale-removal cleaner deletes Cursor entries without the ownership proof.",
+    ),
+    MutationCase(
         guard_id="install-deployment-orphan-selection",
         rule_id="install-deployment-orphan-selection",
         path="src/apm_cli/commands/prune.py",
@@ -6901,8 +6909,8 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         ),
         (
             "src/apm_cli/integration/mcp_integrator.py",
-            "verified_keys = require_removable_mcp_connections(\n                codex_client,",
-            "verified_keys = bypass_removal_owner(\n                codex_client,",
+            "        return require_removable_mcp_connections(\n            client,",
+            "        return bypass_removal_owner(\n            client,",
         ),
         (
             "src/apm_cli/commands/uninstall/engine.py",
@@ -6941,8 +6949,9 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         ),
         (
             "src/apm_cli/integration/mcp_integrator.py",
-            "                codex_cfg,\n                verified_keys,",
-            "                codex_cfg,\n                expanded_stale,",
+            "                    require_removable_mcp_connections(\n"
+            "                        project_client,",
+            "                    bypass_removal_owner(\n                        project_client,",
         ),
         (
             "src/apm_cli/adapters/client/claude.py",
@@ -6983,8 +6992,8 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         ),
         (
             "src/apm_cli/install/mcp/integration.py",
-            "            record_refused_retirement(\n",
-            "            skipped_refusal_record(\n",
+            "            dropped = record_refused_retirement(\n",
+            "            dropped = skipped_refusal_record(\n",
         ),
         (
             "src/apm_cli/install/mcp/retirement.py",

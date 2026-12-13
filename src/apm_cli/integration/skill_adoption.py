@@ -64,7 +64,9 @@ def render_skill_markdown(
     """
     if is_license_file_name(source_file.name):
         return "", 0
-    content = source_file.read_text(encoding="utf-8")
+    from apm_cli.utils.sealed_probe import read_package_text
+
+    content = read_package_text(source_file)  # a sealed member's verified bytes (#5838)
     return resolve_links(content, source_file, target_file, preserved_source_root=source_root)
 
 
@@ -77,7 +79,9 @@ def _expected_bytes(
         )
         if count:
             return normalize_crlf_to_lf(rendered).encode("utf-8")
-    return source_file.read_bytes()
+    from apm_cli.utils.sealed_probe import read_package_bytes
+
+    return read_package_bytes(source_file)
 
 
 def _rendered_members(

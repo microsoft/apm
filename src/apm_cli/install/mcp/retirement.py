@@ -63,6 +63,7 @@ def stale_claim_remover(
     stored_configs, native_hashes = baselines
 
     def remove(names: builtins.set, runtime: str | None, exclude: str | None) -> None:
+        kept: builtins.set = set()
         MCPIntegrator.remove_stale(
             names,
             runtime,
@@ -73,8 +74,9 @@ def stale_claim_remover(
             fail_on_write_error=True,
             stored_configs=stored_configs,
             native_hashes=native_hashes,
+            kept=kept,
         )
-        logger.record_mcp_removed(names)
+        logger.record_mcp_removed(names - kept)
 
     return remove
 
@@ -92,7 +94,7 @@ def record_refused_retirement(
     provenance: tuple[dict, dict],
     native_hashes: tuple[dict[str, dict[str, str]], dict[str, dict[str, str]]],
     stamp_version: bool = False,
-) -> None:
+) -> dict[str, builtins.set]:
     """Persist the claims a run wrote before a refused retirement stopped it (#4792).
 
     The entries this run wrote stay claimed, as the write-path partial-failure
@@ -104,6 +106,9 @@ def record_refused_retirement(
     declaration changed and a runtime claims the server for the first time,
     the refused baseline would vouch for bytes APM never wrote there, so the
     pending claim is dropped instead: the edited entry stays, unowned.
+
+    Returns those dropped claims, runtime to servers, so this machine's write
+    evidence can retire the entries once they are APM's again (#4864).
     """
     from apm_cli.install.mcp.ownership import retain_deferred_mcp_claims
     from apm_cli.integration.mcp_integrator import MCPIntegrator
@@ -128,6 +133,7 @@ def record_refused_retirement(
         for name in set().union(*pending.values(), set())
         if _baseline_can_stand(name, pending, managed_target_servers, old_target_servers, configs)
     }
+    dropped: dict[str, builtins.set] = {}
     for runtime, names in pending.items():
         # The lockfile holds one declaration per server: the refused baseline
         # stays only where APM itself wrote it on every runtime claiming the
@@ -138,6 +144,7 @@ def record_refused_retirement(
                 new_hashes.setdefault(runtime, {})[name] = old_hashes[runtime][name]
         # Also undo a claim retain_deferred_mcp_claims restored for an inactive runtime.
         for name in names - keep_baseline:
+            dropped.setdefault(runtime, set()).add(name)
             managed_target_servers.get(runtime, set()).discard(name)
             new_hashes.get(runtime, {}).pop(name, None)
         if runtime in managed_target_servers and not managed_target_servers[runtime]:
@@ -164,6 +171,7 @@ def record_refused_retirement(
         fail_on_write_error=True,
         stamp_version=stamp_version,
     )
+    return dropped
 
 
 def reconcile_skipped_baseline(

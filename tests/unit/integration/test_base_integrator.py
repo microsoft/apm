@@ -797,7 +797,7 @@ class TestInitLinkResolverHomeScoping:
 
         bi.init_link_resolver(pkg_info, Path.home())
 
-        mock_discover.assert_called_once_with(Path.home() / ".apm")
+        mock_discover.assert_called_once_with(Path.home() / ".apm", report_undecodable=False)
 
     @pytest.mark.parametrize("has_recorded_root", [False, True])
     @patch("apm_cli.integration.base_integrator.discover_primitives")
@@ -820,7 +820,7 @@ class TestInitLinkResolverHomeScoping:
 
         bi.init_link_resolver(pkg_info, tmp_path)
 
-        mock_discover.assert_called_once_with(install_path)
+        mock_discover.assert_called_once_with(install_path, report_undecodable=False)
         assert bi.link_resolver is mock_resolver_cls.return_value
         assert bi.link_resolver.package_root == install_path
         assert bi.link_resolver.deployment_package_root == install_path
@@ -837,7 +837,7 @@ class TestInitLinkResolverHomeScoping:
 
         bi.init_link_resolver(pkg_info, Path.home())
 
-        mock_discover.assert_called_once_with(Path.home() / ".apm")
+        mock_discover.assert_called_once_with(Path.home() / ".apm", report_undecodable=False)
 
     @patch("apm_cli.integration.base_integrator.discover_primitives")
     @patch("apm_cli.integration.base_integrator.UnifiedLinkResolver")

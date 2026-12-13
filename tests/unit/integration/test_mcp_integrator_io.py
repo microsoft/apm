@@ -8,6 +8,7 @@ import pytest
 import yaml
 
 from apm_cli.integration.mcp_integrator import MCPIntegrator, _is_vscode_available
+from tests.utils.mcp_owned_baseline import owned_baseline
 
 pytestmark = [
     pytest.mark.component,
@@ -251,13 +252,19 @@ class TestRemoveStaleVscode:
             patch("apm_cli.integration.mcp_integrator.Path.cwd", return_value=tmp_path),
             patch("pathlib.Path.home", return_value=tmp_path),
         ):
-            MCPIntegrator.remove_stale({"old-server"}, runtime="vscode")
+            MCPIntegrator.remove_stale(
+                {"old-server"},
+                runtime="vscode",
+                **owned_baseline("vscode", {"old-server"}, project_root=tmp_path),
+            )
 
         remaining = json.loads((vscode_dir / "mcp.json").read_text())
         assert "old-server" not in remaining["servers"]
         assert "keep-server" in remaining["servers"]
 
-    def test_short_name_matched_for_path_reference(self, tmp_path):
+    def test_a_short_name_entry_vscode_never_writes_is_kept(self, tmp_path):
+        """VS Code keys APM's entries by the full reference, so a short-name entry is
+        not APM's and a stale full reference never removes it (#4792)."""
         vscode_dir = tmp_path / ".vscode"
         self._write_vscode_mcp(vscode_dir, {"github-mcp-server": {}, "keep": {}})
 
@@ -265,10 +272,13 @@ class TestRemoveStaleVscode:
             patch("apm_cli.integration.mcp_integrator.Path.cwd", return_value=tmp_path),
             patch("pathlib.Path.home", return_value=tmp_path),
         ):
-            MCPIntegrator.remove_stale({"io.github.github/github-mcp-server"}, runtime="vscode")
+            stale = {"io.github.github/github-mcp-server"}
+            MCPIntegrator.remove_stale(
+                stale, runtime="vscode", **owned_baseline("vscode", stale, project_root=tmp_path)
+            )
 
         remaining = json.loads((vscode_dir / "mcp.json").read_text())
-        assert "github-mcp-server" not in remaining["servers"]
+        assert set(remaining["servers"]) == {"github-mcp-server", "keep"}
 
     def test_empty_stale_set_is_noop(self, tmp_path):
         vscode_dir = tmp_path / ".vscode"
@@ -318,7 +328,11 @@ class TestRemoveStaleVscode:
             patch("apm_cli.integration.mcp_integrator.Path.cwd", return_value=tmp_path),
             patch("pathlib.Path.home", return_value=tmp_path),
         ):
-            MCPIntegrator.remove_stale({"stale"}, runtime="vscode")
+            MCPIntegrator.remove_stale(
+                {"stale"},
+                runtime="vscode",
+                **owned_baseline("vscode", {"stale"}, project_root=tmp_path),
+            )
 
         # vscode cleaned; copilot untouched
         vscode_remaining = json.loads((vscode_dir / "mcp.json").read_text())
@@ -339,6 +353,7 @@ class TestRemoveStaleVscode:
                 {"old-server"},
                 runtime="vscode",
                 project_root=nested,
+                **owned_baseline("vscode", {"old-server"}, project_root=nested),
             )
 
         remaining = json.loads((vscode_dir / "mcp.json").read_text())
@@ -573,7 +588,9 @@ class TestRemoveStaleCopilot:
             patch("apm_cli.integration.mcp_integrator.Path.cwd", return_value=tmp_path),
             patch("pathlib.Path.home", return_value=tmp_path),
         ):
-            MCPIntegrator.remove_stale({"old"}, runtime="copilot")
+            MCPIntegrator.remove_stale(
+                {"old"}, runtime="copilot", **owned_baseline("copilot", {"old"})
+            )
 
         remaining = json.loads(cfg.read_text())
         assert "old" not in remaining["mcpServers"]

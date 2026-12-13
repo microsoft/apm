@@ -2448,7 +2448,9 @@ def test_shard_file_lists_match_full_collection(
 
 
 @pytest.mark.xdist_group(name="ci_topology_full_collection")
-@pytest.mark.parametrize("shard_count", range(1, 16))
+@pytest.mark.parametrize(
+    "shard_count", range(1, PLANNED_SHARD_COUNTS["integration-tests-shard"] + 1)
+)
 def test_integration_shards_preserve_selection_and_groups_at_each_planned_count(
     full_collection: tuple[dict[str, list[str]], dict[str, str]], shard_count: int
 ) -> None:

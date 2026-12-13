@@ -7,6 +7,7 @@ ownership helpers it calls stay there.
 from __future__ import annotations
 
 import os
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,54 @@ from apm_cli.integration.hook_ownership import (
     remove_hook_sidecar,
     write_hook_sidecar,
 )
+
+OwnedHooks = tuple[Counter, frozenset[int]]
+
+
+def _hook_keys(container: Any, keep: Callable[[dict], bool]) -> Counter:
+    keys: Counter = Counter()
+    for event, entries in container.items() if isinstance(container, dict) else ():
+        for entry in entries if isinstance(entries, list) else ():
+            if isinstance(entry, dict) and keep(entry):
+                keys[(str(event), str(entry.get("matcher") or ""))] += 1
+    return keys
+
+
+def owned_hooks(container: Any, markers: frozenset[str]) -> OwnedHooks:
+    """The ``(event, matcher)`` entries a package owns in a merged config, before a merge."""
+    ids: set[int] = set()
+
+    def owned(entry: dict) -> bool:
+        if entry.get("_apm_source") in markers:
+            ids.add(id(entry))
+            return True
+        return False
+
+    return _hook_keys(container, owned), frozenset(ids)
+
+
+def still_owned(before: OwnedHooks, container: Any, markers: frozenset[str]) -> Counter:
+    """The package's entries after a merge, read before ownership is moved to the sidecar.
+
+    An entry kept from before (an edited one may lose its marker) still counts.
+    """
+    ids = before[1]
+    return _hook_keys(container, lambda e: e.get("_apm_source") in markers or id(e) in ids)
+
+
+def retired_since(
+    before: OwnedHooks, after: Counter, json_path: Path, written: bool
+) -> tuple[tuple[Path, str, str], ...]:
+    """Each ``(event, matcher)`` the package owned before the merge and owns none of
+    after it, once its write landed (#5541). Fewer entries under a kept pair is an update.
+    """
+    if not written:
+        return ()
+    return tuple(
+        (json_path, event, matcher)
+        for event, matcher in sorted(before[0])
+        if not after[(event, matcher)]
+    )
 
 
 def clean_source_entries(
@@ -63,6 +112,7 @@ def clean_source_entries(
 
         hooks = data.get(container)
         native_modified = False
+        gone: list[tuple[Path, str, str]] = []  # (config, event, matcher), never the command
         if isinstance(hooks, dict):
             if sidecar_data:
                 reinject_apm_source_from_sidecar(hooks, sidecar_data)
@@ -70,9 +120,19 @@ def clean_source_entries(
                 entries = hooks[event_name]
                 if not isinstance(entries, list):
                     continue
-                filtered = [entry for entry in entries if not retired(entry, event_name)]
-                if len(filtered) == len(entries):
+                verdicts = [retired(entry, event_name) for entry in entries]
+                if not any(verdicts):
                     continue
+                filtered = [e for e, out in zip(entries, verdicts, strict=True) if not out]
+                gone += [
+                    (
+                        json_path,
+                        str(event_name),
+                        str(e.get("matcher") or "") if isinstance(e, dict) else "",
+                    )
+                    for e, out in zip(entries, verdicts, strict=True)
+                    if out
+                ]
                 native_modified = True
                 if filtered:
                     hooks[event_name] = filtered
@@ -110,6 +170,7 @@ def clean_source_entries(
                 with provenance.recorded_config_write(json_path, skeleton=defaults or {}):
                     write_seam.atomic_write_text(json_path, user_config.render_user_json(data))
             stats["files_removed"] += 1
+            stats.setdefault("retired_entries", []).extend(gone)
         if native_modified or sidecar_had_source:
             if sidecar_out:
                 write_hook_sidecar(sidecar_path, sidecar_out)
