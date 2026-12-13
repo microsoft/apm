@@ -163,7 +163,8 @@ class _World:
     rtt_ms = 0.0
 
     def __init__(self, root: Path) -> None:
-        self.env = dict(os.environ)
+        # Never the host's XDG_CONFIG_HOME: skills must land under this world's home.
+        self.env = {k: v for k, v in os.environ.items() if k != "XDG_CONFIG_HOME"}
         self.isolated = SimpleNamespace(home=root / "home")
         self.apm_home = root / "home" / ".apm"
 
@@ -253,9 +254,9 @@ def test_a_new_side_that_deploys_wrong_output_fails_the_oracle_cell(
 class _SetupCtx(journeys.Context):
     """The real replay setup over scripted commands: (how, paths) per command."""
 
-    def __init__(self, root: Path, timed_code: int = 0) -> None:
+    def __init__(self, root: Path, timed_code: int = 0, env: dict | None = None) -> None:
         self.work = root
-        self.world = SimpleNamespace(isolated=SimpleNamespace(home=root / "home"))
+        self.world = SimpleNamespace(isolated=SimpleNamespace(home=root / "home"), env=env or {})
         self.calls: list[tuple[str, int]] = []
         self.timed_code = timed_code
 
@@ -285,6 +286,25 @@ def test_the_replay_setup_records_under_the_timed_runs_environment(tmp_path) -> 
 
     assert (tmp_path / "home" / ".config" / "opencode").is_dir()
     assert ctx.calls == [("checked", 9), ("checked", 14), ("timed", 23)]
+
+
+@pytest.mark.parametrize(
+    ("xdg", "root"),
+    [
+        ("xdg-config", "xdg-config/opencode"),
+        ("", "home/.config/opencode"),
+        (None, "home/.config/opencode"),
+    ],
+    ids=["xdg-set", "xdg-blank", "xdg-unset"],
+)
+def test_the_plugin_setup_and_oracle_follow_opencodes_user_root(tmp_path, xdg, root) -> None:
+    env = {} if xdg is None else {"XDG_CONFIG_HOME": str(tmp_path / xdg) if xdg else ""}
+    ctx = _SetupCtx(tmp_path, env=env)
+
+    journeys._setup_plugins_replay(ctx)
+
+    assert (tmp_path / root).is_dir()  # the setup made the root APM deploys under
+    assert journeys._skills_dir(ctx) == tmp_path / root / "skills"  # the oracle reads it
 
 
 def test_a_failed_recording_run_fails_the_replay_setup(tmp_path) -> None:
