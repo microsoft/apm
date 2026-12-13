@@ -407,14 +407,21 @@ _EMPTY_GH_CONFIG = Path(tempfile.mkdtemp(prefix="apm-test-gh-"))
 
 
 @pytest.fixture(autouse=True)
-def _unit_tests_never_reach_the_host_gh(request: pytest.FixtureRequest, monkeypatch):
-    """Keep unit tests off the host's gh CLI and GitHub tokens (tests/utils/gh_cli_guard.py)."""
+def _unit_tests_never_reach_the_host_gh(request: pytest.FixtureRequest):
+    """Keep unit tests off the host's gh CLI and GitHub tokens (tests/utils/gh_cli_guard.py).
+
+    A private MonkeyPatch, not the ``monkeypatch`` fixture: requesting that here
+    would change when a test's own patches are undone relative to its fixtures.
+    """
     if not Path(request.node.path).is_relative_to(_UNIT_TESTS) or request.node.get_closest_marker(
         _gh_cli_guard.OPT_OUT_MARKER
     ):
         yield
         return
-    with _gh_cli_guard.host_gh_refused(monkeypatch, _REAL_GH, _EMPTY_GH_CONFIG):
+    with (
+        pytest.MonkeyPatch.context() as patches,
+        _gh_cli_guard.host_gh_refused(patches, _REAL_GH, _EMPTY_GH_CONFIG),
+    ):
         yield
 
 
