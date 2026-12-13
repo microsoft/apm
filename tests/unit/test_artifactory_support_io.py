@@ -543,7 +543,7 @@ class TestArtifactoryEdgeCases:
         ):
             result = self.downloader._parse_artifactory_base_url()
             assert result is not None
-            assert result[0] == "localhost"
+            assert result[0] == "localhost:8081"
             assert result[2] == "http"
 
     def test_malformed_repo_url_raises(self):
