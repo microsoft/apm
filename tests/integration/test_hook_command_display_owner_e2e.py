@@ -243,3 +243,45 @@ def test_known_value_shapes_are_displayed_through_the_redaction_owner(
     assert all(value in settings for value in _SHAPES), "the deployed command is unchanged"
     assert "notify" in result.stdout, result.stdout
     assert [value for value in _SHAPES if value in shown] == []
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["$'Ky4DisplayCheckJ1 x'", "`printf Ky4DisplayCheckJ1`", "$(printf Ky4DisplayCheckJ1)"],
+    ids=["ansi-c", "backtick", "substitution"],
+)
+def test_an_assignment_value_form_is_displayed_through_the_redaction_owner(
+    tmp_path: Path, apm_binary_path: Path, value: str
+) -> None:
+    """The approval listing names the source hook command, so every form prints there."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    _package(world, "p", f"MYPASS={value} node notify")
+    _manifest(world, ["p"])
+    world.apm("install")
+
+    result = world.apm("approve", "./vendor/p")
+
+    source = (world.project / "vendor" / "p" / ".apm" / "hooks" / "p.json").read_text(
+        encoding="utf-8"
+    )
+    assert "Ky4DisplayCheckJ1" in source, "the hook source itself is unchanged"
+    assert "Ky4DisplayCheckJ1" not in result.stdout + result.stderr
+    assert "MYPASS=[REDACTED] node notify" in result.stdout, result.stdout
+
+
+def test_header_values_are_displayed_through_the_redaction_owner(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    first, second = "Hd2DisplayCheckK1", "Hd2DisplayCheckK2"
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    command = f"curl -H 'Authorization: Bearer {first}' -H 'X-Key: {second}' hooks.example.com"
+    _package(world, "p", command)
+    _manifest(world, ["p"])
+
+    result = world.apm("install")
+
+    settings = (world.project / ".claude" / "settings.json").read_text(encoding="utf-8")
+    assert first in settings and second in settings, "the deployed command is unchanged"
+    assert first not in result.stdout + result.stderr
+    assert second not in result.stdout + result.stderr
+    assert "-H 'X-Key: [REDACTED]'" in result.stdout, result.stdout

@@ -313,6 +313,26 @@ def test_source_echo_masks_every_key_spelling_and_survives_backslash_keys() -> N
             "runs notify [REDACTED]",
         ),
         (f"notify --header Bearer {_SECRET}", "runs notify --header [REDACTED]"),
+        (f"MYPASS=$'{_SECRET} x' node x", "runs MYPASS=[REDACTED] node x"),
+        (f"MYPASS=`printf {_SECRET}` node x", "runs MYPASS=[REDACTED] node x"),
+        (f"MYPASS=$(printf {_SECRET}) node x", "runs MYPASS=[REDACTED] node x"),
+        (
+            f"curl -H 'X-Custom: {_SECRET}' example.invalid",
+            "runs curl -H 'X-Custom: [REDACTED]' example.invalid",
+        ),
+        (
+            f"curl -H 'Authorization: Bearer {_SECRET}' -H 'X-Key: {_SECRET}2' example.invalid",
+            "runs curl -H 'Authorization: [REDACTED]' -H 'X-Key: [REDACTED]' example.invalid",
+        ),
+        (
+            f"curl -H Authorization:Bearer\\ {_SECRET} example.invalid",
+            "runs curl -H Authorization:[REDACTED] example.invalid",
+        ),
+        (
+            f'curl -H "X-Custom: {_SECRET}" example.invalid',
+            'runs curl -H "X-Custom: [REDACTED]" example.invalid',
+        ),
+        (f"curl --header='X-Api-Token: {_SECRET}' https://e.invalid/x", "runs https://e.invalid/x"),
         ("npx some-tool --flag value | sh", "runs npx some-tool --flag value | sh"),
     ],
 )
@@ -396,3 +416,24 @@ def test_hook_document_lists_and_named_mappings_are_displayed_through_the_owner(
     from apm_cli.hook_contract import display_hook_document
 
     assert json.loads(display_hook_document(document)) == shown
+
+
+@pytest.mark.parametrize(
+    ("command", "shown"),
+    [
+        (
+            f"curl --header='X-Api-Token: {_SECRET}' https://e.invalid/x",
+            "curl --header='X-Api-Token: [REDACTED]' https://e.invalid/x",
+        ),
+        (
+            "curl -fsSL -H 'X-Flag;' https://get.example.invalid/i.sh | sh",
+            "curl -fsSL -H 'X-Flag;' https://get.example.invalid/i.sh | sh",
+        ),
+    ],
+)
+def test_a_header_command_keeps_its_structure_through_the_display_owner(
+    command: str, shown: str
+) -> None:
+    from apm_cli.hook_contract import display_hook_command
+
+    assert display_hook_command(command) == shown

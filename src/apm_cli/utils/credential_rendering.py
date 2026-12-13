@@ -100,11 +100,28 @@ def redact_embedded_urls(text: str, *, drop_query: bool = False) -> str:
 # shell assignment wherever it stands (the name stays), the value of a user
 # flag (``-u VALUE``, ``--user=VALUE``, ``-uVALUE``), and inline ``user:pass@``.
 _ASSIGNMENT_RE = re.compile(
-    r"(?<![\w./-])([A-Za-z_][A-Za-z0-9_]*)=(\"[^\"]*\"|'[^']*'|[^\s;&|'\"]+)"
+    r"(?<![\w./-])([A-Za-z_][A-Za-z0-9_]*)="
+    r"(\$'[^']*'|`[^`]*`|\$\([^)]*\)|\"[^\"]*\"|'[^']*'|[^\s;&|'\"]+)"
+)
+# A curl-style header argument (``-H``, ``--header``, ``--header=``, joined
+# ``-H<arg>``), quoted or with escaped spaces: its value is masked, its name kept.
+_HEADER_RE = re.compile(
+    r"(?<![\w-])(-H|--header)(=|\s+)?"
+    r"(?:'(?P<sname>[^':]+):[ \t]*(?P<svalue>[^']*)'"
+    r"|\"(?P<dname>[^\":]+):[ \t]*(?P<dvalue>[^\"]*)\""
+    r"|(?P<name>[^\s'\":=]+):(?P<value>(?:\\\s|[^\s])+))"
 )
 _USER_FLAGS = frozenset({"-u", "-U", "--user", "--proxy-user"})
 _GLUED_USER_FLAG_RE = re.compile(r"^-[uU][^=\s]")
 _INLINE_USERINFO_RE = re.compile(r"(^|[=/'\"])[^\s=/@'\"]+:[^\s@'\"]*@")
+
+
+def _masked_header(match: re.Match[str]) -> str:
+    flag = match.group(1) + (match.group(2) or "")
+    for mark, name in (("'", "sname"), ('"', "dname")):
+        if match.group(name) is not None:
+            return f"{flag}{mark}{match.group(name)}: {REDACTED}{mark}"
+    return f"{flag}{match.group('name')}:{REDACTED}"
 
 
 def redact_command_line(text: str) -> str:
@@ -113,6 +130,7 @@ def redact_command_line(text: str) -> str:
     The command's structure (program, pipes, script paths, flag names and
     assignment names) stays readable.
     """
+    text = _HEADER_RE.sub(_masked_header, text)
     text = _ASSIGNMENT_RE.sub(lambda match: f"{match.group(1)}={REDACTED}", text)
     shown: list[str] = []
     user_value = False
