@@ -296,8 +296,7 @@ def start(ignore: tuple[str, ...] = (), transient: tuple[str, ...] = ()) -> Read
         return None
     reads = ReadSet(ignore, transient)
     with _LOCK:
-        if not _HOOKED:
-            sys.addaudithook(_hook)
+        if not _HOOKED:  # DIAG: no audit hook
             _HOOKED.append(True)
         for name in ():  # DIAG: no stat wrappers
             if name not in _REAL:
