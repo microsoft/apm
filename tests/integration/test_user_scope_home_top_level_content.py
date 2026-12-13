@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -122,3 +123,58 @@ def test_an_upgrade_removes_only_the_copies_apm_deployed_from_the_top_level(
         shutil.move(home / source.name, source)
     _install(apm_binary_path, home)
     assert _deployed(home, "stray") == before
+
+
+def _hook_file(command: str, matcher: str = "Bash") -> str:
+    entry = {"matcher": matcher, "hooks": [{"type": "command", "command": command}]}
+    return json.dumps({"hooks": {"PreToolUse": [entry]}})
+
+
+def _mentions(home: Path, text: str) -> list[str]:
+    return sorted(
+        path.relative_to(home).as_posix()
+        for target in _ROOTS
+        for path in (home / target).rglob("*")
+        if path.is_file() and text in path.read_text(encoding="utf-8", errors="replace")
+    )
+
+
+def test_a_hooks_folder_at_the_home_top_level_is_not_integrated(
+    apm_binary_path: Path, home: Path
+) -> None:
+    top = home / "hooks" / "hooks.json"
+    top.parent.mkdir()
+    top.write_text(_hook_file("echo top-level-hooks-folder"), encoding="utf-8")
+    kept = home / ".apm" / "hooks" / "kept.json"
+    kept.parent.mkdir(parents=True)
+    kept.write_text(_hook_file("echo apm-hooks-folder"), encoding="utf-8")
+
+    _install(apm_binary_path, home)
+
+    assert _mentions(home, "top-level-hooks-folder") == []
+    assert _mentions(home, "apm-hooks-folder"), "a hook under ~/.apm/hooks/ still integrates"
+
+
+def test_an_upgrade_retires_hooks_apm_merged_from_the_home_top_level(
+    apm_binary_path: Path, home: Path
+) -> None:
+    own = {"matcher": "Read", "hooks": [{"type": "command", "command": "echo users-own"}]}
+    settings = home / ".claude" / "settings.json"
+    settings.write_text(json.dumps({"hooks": {"PreToolUse": [own]}}), encoding="utf-8")
+    # The entry an earlier release merged: recorded as this scope's local content.
+    source = home / ".apm" / "hooks" / "top.json"
+    source.parent.mkdir(parents=True)
+    source.write_text(_hook_file("echo merged-earlier"), encoding="utf-8")
+    _install(apm_binary_path, home)
+    assert _mentions(home, "merged-earlier"), "the earlier entries were merged"
+    moved = home / "hooks" / "top.json"
+    moved.parent.mkdir()
+    shutil.move(source, moved)
+
+    upgrade = _install(apm_binary_path, home)
+
+    assert _mentions(home, "merged-earlier") == []
+    assert "Cleaned" in upgrade.stdout, upgrade.stdout
+    entries = json.loads(settings.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+    assert [json.dumps(e, sort_keys=True) for e in entries] == [json.dumps(own, sort_keys=True)]
+    assert moved.read_text(encoding="utf-8") == _hook_file("echo merged-earlier")

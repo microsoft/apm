@@ -134,10 +134,22 @@ def is_user_home(path: Path) -> bool:
 
     HOME's own top level is never package content; only its APM source
     subdirectories are (#830). The one predicate every content scanner asks.
+    Compared lexically first, so a resolve error can never re-admit HOME.
     """
-    home = _resolved_home()
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("paths-user-home")  # one HOME lookup per command
+    if memo is not None and "home" in memo:
+        lexical, resolved = memo["home"]
+    else:
+        lexical = os.path.normcase(os.path.abspath(Path.home()))
+        resolved = _resolved_home()
+        if memo is not None:
+            memo["home"] = (lexical, resolved)
+    if os.path.normcase(os.path.abspath(path)) == lexical:
+        return True
     try:
-        return home is not None and resolve_path(path) == home
+        return resolved is not None and resolve_path(path) == resolved
     except (OSError, RuntimeError):
         return False
 

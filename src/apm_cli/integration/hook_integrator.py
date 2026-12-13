@@ -128,7 +128,7 @@ from apm_cli.integration.hook_source_selection import (
 from apm_cli.utils.console import _rich_warning
 from apm_cli.utils.diagnostics import printable_ascii_text
 from apm_cli.utils.path_security import PathTraversalError, user_link_logical_path
-from apm_cli.utils.paths import portable_relpath
+from apm_cli.utils.paths import is_user_home, portable_relpath
 
 # The one owner of Claude's project-directory hook variable (read by hook_shared_scope).
 CLAUDE_PROJECT_DIR = "CLAUDE_PROJECT_DIR"
@@ -489,9 +489,10 @@ class HookIntegrator(BaseIntegrator):
                     seen_stems.add(stem_key)
                     hook_files.append(f)
 
-        # Search in hooks/ (Claude-native convention)
+        # Search in hooks/ (Claude-native convention); HOME's own top level is
+        # never package content (is_user_home): only ~/.apm/hooks/ is.
         hooks_dir = package_path / "hooks"
-        if hooks_dir.exists():
+        if not is_user_home(package_path) and hooks_dir.exists():
             for f in sorted(hooks_dir.glob("*.json")):
                 if f.is_symlink():
                     continue

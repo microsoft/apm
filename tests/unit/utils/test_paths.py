@@ -307,3 +307,27 @@ class TestStoredSpelling:
             assert result == "Agents/Helper.md"
         else:
             assert result is None
+
+
+def test_home_is_recognized_even_when_resolving_it_fails(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6054: HOME is compared lexically first, so a resolve error never re-admits it."""
+    import os as _os
+
+    from apm_cli.utils import paths
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    real = _os.path.realpath
+
+    def failing(path, *args, **kwargs):
+        if _os.fspath(path).startswith(str(home)):
+            raise OSError("resolve failed")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(_os.path, "realpath", failing)
+
+    assert paths.is_user_home(home) is True
+    assert paths.is_user_home(home / ".apm") is False

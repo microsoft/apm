@@ -150,9 +150,9 @@ Point a harness at another profile with `COPILOT_HOME`, `CLAUDE_CONFIG_DIR`,
 harness that supports user scope exits 2 before changing anything. Details:
 [Environment variables](../../reference/environment-variables/#harness-home-variables).
 
-Your own primitives deploy at `-g` only from `~/.apm/` (for example
-`~/.apm/prompts/` or `~/.apm/agents/`), never from files at the top level of
-your home folder.
+Your own primitives and hooks deploy at `-g` only from `~/.apm/` (for example
+`~/.apm/prompts/`, `~/.apm/agents/` or `~/.apm/hooks/`), never from files or a
+`hooks/` folder at the top level of your home folder.
 
 ## Compiled outputs
 
