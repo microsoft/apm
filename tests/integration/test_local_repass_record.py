@@ -14,6 +14,7 @@ import os
 import random
 import re
 import shutil
+import stat
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -212,6 +213,16 @@ def _named_component_swapped_for_a_link(w: _World) -> None:
     (w.home / ".config").symlink_to(w.root / "dotfiles-config", target_is_directory=True)
 
 
+def _home_recreated(w: _World) -> None:
+    # HOME replaced at the same path with the same contents (a restore, a profile
+    # migration): its device/inode bind the deployment receipts, so it is an input.
+    old = w.root / "home-before"
+    w.home.rename(old)
+    w.home.mkdir(mode=stat.S_IMODE(os.lstat(old).st_mode))
+    for entry in list(old.iterdir()):
+        entry.rename(w.home / entry.name)
+
+
 def _new_apm_source_root(w: _World) -> None:
     # The user scope's own sources (~/.apm/), new since the recording run (#6054).
     skill = w.home / ".apm" / "skills" / "mine"
@@ -298,6 +309,7 @@ MUTATIONS = {
         _target_spelling,
         _foreign_file,
         _foreign_skill,
+        _home_recreated,
         _named_component_swapped_for_a_link,
         _new_apm_source_root,
         _plugin_manifest,

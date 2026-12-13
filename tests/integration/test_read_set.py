@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import os
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -160,6 +161,58 @@ def test_a_retargeted_alias_misses(tmp_path) -> None:
     row = shot["paths"][str(alias)]
     assert (row["kind"], row["link_to"]) == ("link", "real1")
     assert read_set.unchanged(shot, later) == str(alias)
+
+
+class _Owned:
+    """An lstat result with another owner: what an lchown of the entry leaves."""
+
+    def __init__(self, info: os.stat_result, uid: int) -> None:
+        self._info, self.st_uid = info, uid
+
+    def __getattr__(self, name: str):
+        return getattr(self._info, name)
+
+
+def test_a_probed_link_whose_owner_changed_misses(tmp_path, monkeypatch) -> None:
+    """#6088 (yi): a probed ~/.config link keyed by its target text alone stayed a hit
+    after an lchown, though the user-link policy judges its owner; its uid is keyed."""
+    (tmp_path / "dotfiles").mkdir()
+    config = tmp_path / ".config"
+    config.symlink_to(tmp_path / "dotfiles", target_is_directory=True)
+    reads = _captured(lambda: os.lstat(config))
+    later = time.time_ns() + 10 * read_set.RACY_GRAIN_NS
+    shot = read_set.snapshot(reads, later)
+    assert read_set.unchanged(shot, later) == ""
+    real_lstat = os.lstat
+
+    def lchowned(path, *args, **kwargs):
+        info = real_lstat(path, *args, **kwargs)
+        return _Owned(info, info.st_uid + 1) if os.fspath(path) == str(config) else info
+
+    monkeypatch.setattr(os, "lstat", lchowned)
+
+    assert config.is_symlink()
+    assert shot["paths"][str(config)]["link_to"] == str(tmp_path / "dotfiles")
+    assert read_set.unchanged(shot, later) == str(config)
+
+
+def test_a_probed_directory_recreated_at_the_same_path_misses(tmp_path) -> None:
+    """#6088 (yw): a probe-only directory is keyed by kind and mode and now its device
+    and inode too, so a recreated HOME at the same path misses; its times stay out."""
+    home = tmp_path / "home"
+    (home / "child").mkdir(parents=True)
+    reads = _captured(lambda: os.lstat(home))
+    later = time.time_ns() + 10 * read_set.RACY_GRAIN_NS
+    shot = read_set.snapshot(reads, later)
+    (home / "new-entry").mkdir()  # churn inside HOME: its times move, not its identity
+    assert read_set.unchanged(shot, later) == ""
+
+    home.rename(tmp_path / "old-home")
+    home.mkdir(mode=stat.S_IMODE(os.lstat(tmp_path / "old-home").st_mode))
+    (tmp_path / "old-home" / "child").rename(home / "child")
+
+    assert (home / "child").is_dir()
+    assert read_set.unchanged(shot, later) == str(home)
 
 
 def test_a_two_hop_chain_with_its_inner_hop_retargeted_misses(tmp_path) -> None:
