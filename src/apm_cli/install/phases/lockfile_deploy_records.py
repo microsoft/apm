@@ -34,6 +34,24 @@ def stage_deployed_file(full: Path, data: bytes) -> str:
     return digest
 
 
+def stage_deployed_path(full: Path) -> str | None:
+    """Stage the file deployed at *full*; return its canonical digest, None if unreadable.
+
+    A file this command wrote from bytes it held is staged from their digests,
+    never read back (#5838 L1); any other file is read once.
+    """
+    from apm_cli.integration.write_seam import written_digests
+
+    known = written_digests(full)
+    if known is not None:
+        stage_deployed_bytes(full, *known)
+        return known[0]
+    try:
+        return stage_deployed_file(full, full.read_bytes())
+    except OSError:
+        return None
+
+
 def _package_bodies() -> dict:
     """Per-package output lines the integrators captured this run (lane C renderer)."""
     try:

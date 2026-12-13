@@ -17,6 +17,7 @@ file write in ``src/apm_cli/integration/`` that bypasses these writers.
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import os
 import shutil
 import stat
@@ -143,6 +144,7 @@ def record_before_write(
     """
     if _planning:
         raise PlannedWriteError(f"Install planned a write to {path} before its preflight passed")
+    _forget_written(path)
     if not walked_at_publish:
         _refuse_foreign_link(path)
     recorder = _recorder
@@ -208,6 +210,7 @@ def write_text_lf(path: Path, data: str) -> None:
     """:func:`apm_cli.utils.atomic_io.write_text_lf` through the seam."""
     record_before_write(path, expected=_text_hash(data, lf=True), size=_text_size(data, lf=True))
     atomic_io.write_text_lf(path, data)
+    _remember_written(path, atomic_io.normalize_crlf_to_lf(data).encode("utf-8"))
     record_after_write(path)
 
 
@@ -289,8 +292,11 @@ def copy2(source: Path, destination: Path) -> Path:
 def _copy2_bytes(source: Path, destination: Path, data: bytes) -> Path:
     """``copy2`` that writes *data* (*source*'s verified content) with *source*'s metadata."""
     from apm_cli.utils.content_hash import exact_hash_of_bytes
+    from apm_cli.utils.sealed_files import member_digest
 
-    expected = exact_hash_of_bytes(data)
+    # Served from the seal: *data* hashes to the member's bound digest (#5838 L1).
+    bound = member_digest(source)
+    expected = f"sha256:{bound}" if bound else exact_hash_of_bytes(data)
     record_before_write(
         destination,
         follow=True,
@@ -299,8 +305,54 @@ def _copy2_bytes(source: Path, destination: Path, data: bytes) -> Path:
         walked_at_publish=True,
     )
     copied = atomic_io.atomic_copy(source, destination, metadata=True, data=data)
+    _remember_written(destination, data, raw=expected[len("sha256:") :])
     record_after_write(destination, follow=True, written=expected)
     return copied
+
+
+# Path -> (canonical digest, raw sha256, ascii) of bytes a seam writer held, per command:
+# a deployed file this command wrote from memory is never read back to be hashed (#5838 L1).
+_WRITTEN = "write-seam-written"
+
+
+def _forget_written(path: str | os.PathLike[str]) -> None:
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    written = invocation_memo(_WRITTEN)
+    if written:
+        written.pop(os.path.abspath(path), None)
+
+
+def _remember_written(path: Path, data: bytes, *, raw: str | None = None) -> None:
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.utils.content_hash import canonical_digest
+
+    written = invocation_memo(_WRITTEN)
+    if written is None or os.path.islink(path):
+        return
+    raw = raw or hashlib.sha256(data).hexdigest()
+    canonical = raw if b"\r" not in data else canonical_digest(data)
+    written[os.path.abspath(path)] = (canonical, raw, data.isascii())
+
+
+def written_digests(path: str | os.PathLike[str]) -> tuple[str, str, bool] | None:
+    """``(canonical digest, raw sha256, ascii)`` of the bytes this command last wrote at *path*.
+
+    Only a seam writer that held the bytes records them; any later write through
+    the seam forgets them. None: read the file.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    written = invocation_memo(_WRITTEN)
+    return written.get(os.path.abspath(path)) if written else None
+
+
+def deployed_file_hash(path: Path) -> str:
+    """:func:`~apm_cli.utils.content_hash.compute_file_hash`, from the bytes written if known."""
+    from apm_cli.utils.content_hash import compute_file_hash
+
+    known = written_digests(path)
+    return f"sha256:{known[0]}" if known is not None else compute_file_hash(path)
 
 
 def copyfile(source: Path, destination: Path) -> Path:
