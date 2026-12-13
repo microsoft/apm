@@ -352,6 +352,7 @@ def test_the_record_module_reads_the_environment_only_through_its_classified_hel
             ), f"{func.name} reads os.environ directly"
 
 
+@pytest.mark.windows_compat
 @pytest.mark.skipif(os.name != "nt", reason="Windows DACL")
 def test_a_windows_key_readable_by_everyone_is_no_key(project: Path, capsys) -> None:
     import subprocess
@@ -364,6 +365,7 @@ def test_a_windows_key_readable_by_everyone_is_no_key(project: Path, capsys) -> 
     assert capsys.readouterr().out == ""
 
 
+@pytest.mark.windows_compat
 @pytest.mark.skipif(os.name != "nt", reason="Windows DACL")
 def test_a_windows_key_created_by_apm_is_private(project: Path) -> None:
     from apm_cli.install import verdict_key_windows
@@ -1646,7 +1648,8 @@ def test_an_editable_install_keys_its_source_files(
 
     site = project.parent / "site"
     package = _fake_package(site / "src", "VERSION = 1\n")
-    dist = site / "apm_cli-0.0.0.dist-info"
+    # Beside the package, where installed_record looks: the editable flag is what declines.
+    dist = package.parent / "apm_cli-0.0.0.dist-info"
     dist.mkdir(parents=True)
     (dist / "RECORD").write_text("apm_cli/__init__.py,sha256=x,12\n", encoding="utf-8")
     (dist / "direct_url.json").write_text('{"dir_info": {"editable": true}}', encoding="utf-8")
