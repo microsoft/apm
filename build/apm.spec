@@ -83,8 +83,9 @@ if sys.platform == 'win32':
     except ImportError:
         _win_version_info = None
 
-# APM CLI entry point
-entry_point = repo_root / 'src' / 'apm_cli' / 'cli.py'
+# APM CLI entry point: the pip console script's own module ([project.scripts] apm),
+# so the binary runs the same entry, fast paths included (tests/unit/test_build_spec.py).
+entry_point = repo_root / 'src' / 'apm_cli' / 'entrypoint.py'
 
 # Data files to include - recursively include all template files
 datas = [
