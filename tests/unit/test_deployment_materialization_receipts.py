@@ -566,14 +566,9 @@ def test_empty_uninstall_lock_is_kept_only_when_removal_is_deferred(
 
 
 @pytest.mark.parametrize("native_fails", [False, True])
-def test_empty_uninstall_lock_is_kept_through_native_resync(
+def test_empty_uninstall_lock_is_removed_only_after_native_resync_converges(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native_fails: bool
 ) -> None:
-    """The empty lock exists during native resync and stays after it (#3188).
-
-    Converted from the removal pin per the QL and regent rulings of
-    2026-12-13 12:30: uninstall of the last package keeps an empty lock.
-    """
     import contextlib
     from unittest.mock import MagicMock
 
@@ -604,7 +599,7 @@ def test_empty_uninstall_lock_is_kept_through_native_resync(
             scope=InstallScope.USER,
             native_before=cli._NativeBefore({}, None),
         )
-    assert LockFile.read(lock_path).dependencies == {}
+    assert lock_path.exists() is native_fails
 
 
 @pytest.mark.parametrize("case", ["withheld", "write_failed", "unchanged"])

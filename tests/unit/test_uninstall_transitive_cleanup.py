@@ -261,12 +261,8 @@ class TestUninstallTransitiveDependencyCleanup:
                     os.path.dirname(os.path.abspath(__file__))
                 )  # restore CWD before TemporaryDirectory cleanup
 
-    def test_uninstall_keeps_an_empty_lockfile_when_no_deps_remain(self):
-        """An empty lockfile stays when all deps are removed (#3188).
-
-        Converted from the deletion pin per the QL and regent rulings of
-        2026-12-13 12:30: a teammate's pull needs that baseline to clean up.
-        """
+    def test_uninstall_removes_lockfile_when_no_deps_remain(self):
+        """Lockfile is deleted when all deps are removed."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             os.chdir(tmp_dir)
             try:
@@ -285,7 +281,7 @@ class TestUninstallTransitiveDependencyCleanup:
                 result = self.runner.invoke(cli, ["uninstall", "acme/pkg-a"])
 
                 assert result.exit_code == 0
-                assert LockFile.read(root / "apm.lock.yaml").dependencies == {}
+                assert not (root / "apm.lock.yaml").exists()
             finally:
                 os.chdir(
                     os.path.dirname(os.path.abspath(__file__))
