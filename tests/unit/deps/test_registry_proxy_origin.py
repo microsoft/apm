@@ -108,7 +108,9 @@ def test_a_single_file_fetch_keeps_the_port(locked: bool) -> None:
     assert all(headers == BEARER for *_origin, headers in proxy.requests), proxy.requests
 
 
-def _probe(url: str, ok_repo: str) -> tuple[list[tuple[tuple, dict]], DependencyReference, tuple]:
+def _probe(
+    url: str, ok_repo: str, package: str = "h.corp/artifactory/api/owner/repo/skills/x", only=""
+) -> tuple[list[tuple[tuple, dict]], DependencyReference, tuple]:
     """Resolve the boundary of an explicit proxy path; record every HEAD probe."""
     from urllib.parse import urlsplit
 
@@ -116,7 +118,7 @@ def _probe(url: str, ok_repo: str) -> tuple[list[tuple[tuple, dict]], Dependency
 
     seen: list[tuple[tuple, dict]] = []
 
-    def head(target, headers=None, **_kwargs):
+    def head(_method, target, headers=None, **_kwargs):
         parts = urlsplit(target)
         seen.append(((parts.scheme, parts.hostname, parts.port), dict(headers or {})))
         resp = MagicMock()
@@ -125,10 +127,9 @@ def _probe(url: str, ok_repo: str) -> tuple[list[tuple[tuple, dict]], Dependency
 
     auth = MagicMock()
     auth.resolve_for_dep.return_value = MagicMock(token="own-origin-token")
-    package = "h.corp/artifactory/api/owner/repo/skills/x"
     with (
-        patch.dict(os.environ, {**env(url), "PROXY_REGISTRY_ONLY": ""}, clear=True),
-        patch("apm_cli.install.artifactory_resolver._head_probe", side_effect=head),
+        patch.dict(os.environ, {**env(url), "PROXY_REGISTRY_ONLY": only}, clear=True),
+        patch("apm_cli.install.artifactory_resolver.unfollowed_redirect_request", side_effect=head),
     ):
         dep = DependencyReference.parse(package)
         resolved = _resolve_artifactory_boundary(package, auth, dep_ref=dep)
@@ -215,3 +216,15 @@ def test_the_proxy_origin_follows_the_one_origin_rule(authority: str) -> None:
         cfg = RegistryConfig.from_env()
 
     assert cfg.headers_for("https", authority) == {}
+
+
+def test_a_shorthand_added_through_the_proxy_is_probed_on_its_port_with_its_token() -> None:
+    """apm install group/sub/repo/skills/x under PROXY_REGISTRY_ONLY probes h.corp:8081 only."""
+    seen, resolved, _target = _probe(
+        "https://h.corp:8081/artifactory/api", "owner/repo", "owner/repo/skills/x", only="1"
+    )
+
+    assert {probed for probed, _headers in seen} == {("https", "h.corp", 8081)}, seen
+    for _probed, headers in seen:
+        assert headers.get("Authorization") == BEARER["Authorization"], headers
+    assert (resolved.repo_url, resolved.virtual_path) == ("owner/repo", "skills/x")

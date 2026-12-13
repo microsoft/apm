@@ -49,6 +49,9 @@ from scripts.architecture_linter.checks.transport_platform_shared import (
     _require_subs,
     _src_python,
 )
+from scripts.architecture_linter.checks.transport_proxy_http_token import (
+    proxy_origin_findings,
+)
 from scripts.architecture_linter.checks.transport_verdict_link_kind import (
     verdict_link_routing as _verdict_link_routing,
 )
@@ -101,7 +104,6 @@ _ARTIFACTORY_NETRC_OWNER = "src/apm_cli/deps/artifactory_entry.py"
 _ARTIFACTORY_NETRC_CONSUMER = "src/apm_cli/deps/download_strategies.py"
 _CREDENTIAL_HEADER_OWNER = "src/apm_cli/utils/http_credentials.py"
 _REGISTRY_ORIGIN_OWNER = "src/apm_cli/deps/registry_proxy.py"
-_PROXY_PROBE_CONSUMER = "src/apm_cli/install/artifactory_resolver.py"
 _MARKETPLACE_HTTP_CONSUMER = "src/apm_cli/marketplace/client.py"
 _GITHUB_MCP_HOST_CONSUMER = "src/apm_cli/adapters/client/copilot.py"
 
@@ -847,16 +849,6 @@ def _check_credential_origin_scope(provider: FactsProvider) -> tuple[Violation, 
             "RegistryConfig must scope the registry token to its configured origin",
         ),
         (
-            _REGISTRY_ORIGIN_OWNER,
-            ('return origin_key(f"{scheme}://{authority}")',),
-            "The proxy origin must come from http_credentials.origin_key, the one origin rule",
-        ),
-        (
-            _PROXY_PROBE_CONSUMER,
-            ("if cfg is not None and cfg.serves(scheme, host):",),
-            "The proxy boundary probe must send proxy headers to the proxy origin only",
-        ),
-        (
             _ARTIFACTORY_NETRC_CONSUMER,
             ("return cfg.headers_for(scheme, host)",),
             "Artifactory downloads must request registry headers per target origin",
@@ -876,36 +868,7 @@ def _check_credential_origin_scope(provider: FactsProvider) -> tuple[Violation, 
         findings.extend(
             _require_subs(provider, inv, _RID_CREDENTIAL_ORIGIN, path, needles, message)
         )
-    findings.extend(
-        _count_checks(
-            provider,
-            inv,
-            _RID_CREDENTIAL_ORIGIN,
-            _ARTIFACTORY_NETRC_CONSUMER,
-            (("sub", ".get_headers()", 0, "eq"),),
-            "Artifactory downloads must not attach registry headers without an origin check",
-        )
-    )
-    findings.extend(
-        _count_checks(
-            provider,
-            inv,
-            _RID_CREDENTIAL_ORIGIN,
-            _PROXY_PROBE_CONSUMER,
-            (("sub", ".get_headers()", 0, "eq"),),
-            "The proxy boundary probe must not attach registry headers without an origin check",
-        )
-    )
-    findings.extend(
-        _count_checks(
-            provider,
-            inv,
-            _RID_CREDENTIAL_ORIGIN,
-            _REGISTRY_ORIGIN_OWNER,
-            (("sub", "urlsplit(", 0, "eq"), ("sub", "_DEFAULT_PORTS", 0, "eq")),
-            "registry_proxy.py must not keep a second origin or default-port rule",
-        )
-    )
+    findings.extend(proxy_origin_findings(provider, inv, _RID_CREDENTIAL_ORIGIN))
     return tuple(findings)
 
 
