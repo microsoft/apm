@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from apm_cli.core.remediation import RECEIPT_ROOT_RECREATED
+from apm_cli.utils.user_link_policy import strict_user_links
 
 INVALID_RECEIPT_REMEDY = (
     "Preserve local skill edits, then remove the invalid receipt file and retry."
@@ -140,23 +141,23 @@ def config_spelling(root: Path, lexical_root: Path, path: str | None) -> str | N
     return path if rest is None else (lexical / rest).as_posix()
 
 
+@strict_user_links
 def anchored_proof_file_ok(root: Path, lexical_root: Path, path: Path) -> bool:
     """:func:`proof_file_ok` for a path recorded under either spelling of *root* (#5611).
 
     The link check runs on *root* (resolved) joined with the lexical
     remainder: a link below the root is refused whichever spelling recorded it.
     """
-    from apm_cli.utils.path_security import following_user_links, has_symlink_component
+    from apm_cli.utils.path_security import has_symlink_component
 
     rest = root_remainder(path, Path(os.path.abspath(lexical_root)), root)
     if rest is None:
         return False
     anchored = root / rest
-    # A proof follows no link, not even one a -g command writes through: a
-    # configured root spelled through the resolved path must not launder one.
-    with following_user_links(()):
-        if has_symlink_component(root, anchored):
-            return False
+    # strict_user_links: a proof follows no link, not even one a -g command writes
+    # through, so a root configured through the resolved HOME launders none.
+    if has_symlink_component(root, anchored):
+        return False
     metadata = os.lstat(anchored)
     return stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1
 
