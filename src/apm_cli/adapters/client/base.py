@@ -11,11 +11,7 @@ from typing import Any, ClassVar
 
 from ...core.command_logger import library_logger
 from ...core.remediation import MCP_ENV_VARS_UNRESOLVED
-from ...mcp_env_reference import (
-    RuntimeEnvSubstitution,
-    adapter_env_reference,
-    resolve_argument_references,
-)
+from ...mcp_env_reference import RuntimeEnvSubstitution, resolve_launcher_argument
 from ...models.dependency.mcp import TrustedEnvLiteral, merge_passthrough_extra
 from ...utils.atomic_io import umask_file_mode
 from ...utils.diagnostics import printable_ascii_text
@@ -1736,17 +1732,8 @@ class MCPClientAdapter(FinalFingerprint, ABC):
         if self._supports_runtime_env_substitution:
             self._last_legacy_angle_vars.update(_extract_legacy_angle_vars(processed))
             processed = self._translate_env_placeholder_for_runtime(processed)
-        elif adapter_env_reference(self).resolves_argument_references:
-            processed = resolve_argument_references(
-                processed, resolved_env, self, host_environment=host_environment
-            )
         else:
-            # Resolve only the legacy ``<VAR>`` form; newer syntaxes are
-            # preserved verbatim for backward compatibility.
-            def _replace_legacy_angle(match):
-                return resolved_env.get(match.group(1), match.group(0))
-
-            processed = _LEGACY_ANGLE_VAR_RE.sub(_replace_legacy_angle, processed)
+            processed = resolve_launcher_argument(self, processed, resolved_env, host_environment)
 
         # Resolve APM ``{runtime_var}`` template variables. The negative
         # lookbehind on ``$`` ensures we never accidentally match the brace

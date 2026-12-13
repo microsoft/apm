@@ -178,13 +178,6 @@ def written_native_hash(
     return client.managed_fingerprint(native) if isinstance(native, dict) else None
 
 
-def _requested_plugin_root(requested_info: dict | None) -> str | None:
-    """Bind a stored declaration's ``${CLAUDE_PLUGIN_ROOT}`` to the current package root."""
-    from apm_cli.deps.plugin_root_render import PLUGIN_ROOT_INFO_KEY
-
-    return (requested_info or {}).get(PLUGIN_ROOT_INFO_KEY)
-
-
 def retain_native_receipt(
     native_hashes: dict[str, dict[str, str]] | None,
     runtime: str,
@@ -308,7 +301,7 @@ def compare_native_mcp_connection(
             )
             if dependency.is_self_defined:
                 baseline_info = MCPIntegrator._build_self_defined_info(
-                    dependency, plugin_root=_requested_plugin_root(requested_info)
+                    dependency, requested_info=requested_info
                 )
                 render_env = {}
                 expected = client.render_server_config(baseline_info)
@@ -481,7 +474,7 @@ def managed_unsupported_connection(
             dependency = MCPDependency.from_dict(stored_config)
             if dependency.is_self_defined:
                 info = MCPIntegrator._build_self_defined_info(
-                    dependency, plugin_root=_requested_plugin_root(requested_info)
+                    dependency, requested_info=requested_info
                 )
         legacy = client.legacy_managed_renders(info) if info is not None else ()
     except (TypeError, ValueError):

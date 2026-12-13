@@ -167,11 +167,9 @@ def resolve_argument_references(
     so a dependency never pulls an undeclared variable into its arguments. A
     reference that cannot be resolved is never written as text: the write is
     refused with a diagnostic naming the variable (req-mf-013). A comparison
-    render writes nothing: it reproduces what an install wrote, so it may read
-    the host environment and refuses without a diagnostic.
+    render writes nothing, so it refuses without a diagnostic.
     """
     comparing = bool(getattr(adapter, "_comparison_render_depth", 0))
-    host_environment = host_environment or comparing
     missing: list[str] = []
 
     def _replace(match: re.Match[str]) -> str:
@@ -206,6 +204,29 @@ def resolve_argument_references(
         )
         raise ValueError(f"Unresolved environment reference in MCP launcher argument: {names}")
     return processed
+
+
+_LEGACY_ANGLE_RE = re.compile(r"<([A-Z_][A-Z0-9_]*)>")
+
+
+def resolve_launcher_argument(
+    adapter: Any,
+    value: str,
+    resolved_env: Mapping[str, str] | None,
+    host_environment: bool = False,
+) -> str:
+    """A launcher argument's env references for a harness that interpolates none.
+
+    The adapter's row decides: one that resolves argument references resolves all
+    three syntaxes; any other resolves only the legacy ``<VAR>`` form from the
+    server's resolved env and keeps newer syntaxes verbatim, as before.
+    """
+    if adapter_env_reference(adapter).resolves_argument_references:
+        return resolve_argument_references(
+            value, resolved_env, adapter, host_environment=host_environment
+        )
+    env = resolved_env or {}
+    return _LEGACY_ANGLE_RE.sub(lambda match: env.get(match.group(1), match.group(0)), value)
 
 
 class RuntimeEnvSubstitution:
