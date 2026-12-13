@@ -26,7 +26,11 @@ when the record did not engage) per side in the summary's engagement table.
 On main today no verified-state record serves local plugins (a record never
 proves a local package, W3d R3), so these journeys read `untraced` on every
 sample and their timing is a plain re-pass. They are expected to engage once a
-later change (#6053) makes local packages provable.
+later change (#6053) makes local packages provable. A replay journey also
+tallies its untimed recording run (`recording run: recorded (...)` or
+`recording run: no record (<reason>)`), so a miss names its cause. On Windows
+the plugin journeys give the isolated HOME the runner profile's DACL (the user,
+SYSTEM and Administrators), as a real user's home has, and reset it afterwards.
 
 ## Verdict method for an overhead bar
 

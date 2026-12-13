@@ -191,6 +191,10 @@ def summarize(root: Path) -> list[dict]:
     return rows
 
 
+# A replay journey's untimed recording run, tallied beside the timed outcomes.
+RECORDING_RUN = "recording run: "
+
+
 def _engagement(sides: dict) -> dict:
     """Fast-path outcome counts per side, from each sample's verdict-record trace.
 
@@ -205,6 +209,9 @@ def _engagement(sides: dict) -> dict:
                 outcome = sample.get("replay") or ("untraced" if record.get("traced") else "")
                 if outcome:
                     tally[outcome] = tally.get(outcome, 0) + 1
+                if recording := sample.get("recording"):
+                    key = f"{RECORDING_RUN}{recording}"
+                    tally[key] = tally.get(key, 0) + 1
         counts[side] = dict(sorted(tally.items()))
     return counts
 
@@ -314,7 +321,7 @@ def _render_engagement(rows: list[dict]) -> list[str]:
 
 def _engagement_cell(tally: dict) -> str:
     """``outcome: n`` per outcome; ``untraced`` as ``untraced: n/m samples``."""
-    total = sum(tally.values())
+    total = sum(n for outcome, n in tally.items() if not outcome.startswith(RECORDING_RUN))
     cells = [
         f"untraced: {count}/{total} samples" if outcome == "untraced" else f"{outcome}: {count}"
         for outcome, count in tally.items()
