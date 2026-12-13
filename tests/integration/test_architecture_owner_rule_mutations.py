@@ -4044,6 +4044,15 @@ MUTATIONS: tuple[MutationCase, ...] = (
         "refusal owner (#5664).",
     ),
     MutationCase(
+        guard_id="install-deployment-user-scope-source-root",
+        rule_id="install-deployment-user-scope-source-root",
+        path="src/apm_cli/integration/agent_integrator.py",
+        old='for candidate in self.find_files_by_glob(package_path, "*.agent.md"):',
+        new='for candidate in self.find_files_by_glob(Path.home(), "*.agent.md"):',
+        intent="A scanner lists a HOME the caller derived itself, not the user scope's source "
+        "root from get_source_root (#6054).",
+    ),
+    MutationCase(
         guard_id="install-deployment-verdict-core-owner",
         rule_id="install-deployment-verdict-core-owner",
         path="src/apm_cli/install/verdict_record.py",
@@ -9167,6 +9176,61 @@ def test_verdict_core_guard_sees_module_level_bindings(path: str, old: str, new:
     """A record primitive bound at module level (lambda, alias of another callable) is a
     second implementation too, not only a def or class (#6050 G4)."""
     rule = "install-deployment-verdict-core-owner"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(old) == 1
+    mutated = source.replace(old, new, 1)
+    ast.parse(mutated, filename=path)
+    report = run_selected_rules(ROOT, (rule,), source_overrides={path: mutated})
+    assert report.failures == ()
+    assert any(violation.rule_id == rule for violation in report.violations)
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        pytest.param(
+            "src/apm_cli/core/scope.py",
+            "        _record_user_scope_source_root(home)\n",
+            "",
+            id="source-root-unrecorded",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/base_integrator.py",
+            "dirs = [] if is_user_scope_source_root(package_path) else [package_path]",
+            "dirs = [package_path]",
+            id="glob-scanner-skips-the-predicate",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/hook_integrator.py",
+            "if not is_user_scope_source_root(package_path) and hooks_dir.exists():",
+            "if hooks_dir.exists():",
+            id="hook-scanner-skips-the-predicate",
+        ),
+        pytest.param(
+            "src/apm_cli/install/deployable_source_plan.py",
+            "if is_user_scope_source_root(root) or not source_directory(root, on_symlink):",
+            "if not source_directory(root, on_symlink):",
+            id="direct-match-scanner-skips-the-predicate",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/hook_integrator.py",
+            '        hooks_dir = package_path / "hooks"\n',
+            '        hooks_dir = package_path / "hooks"\n'
+            "        is_user_home = lambda p: p == Path.home()  # noqa: E731\n",
+            id="a-second-home-predicate",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/hook_integrator.py",
+            "        known = integrator.find_hook_files(package_path)\n",
+            '        known = integrator.find_hook_files(Path(os.path.expanduser("~")))\n',
+            id="expanduser-root",
+        ),
+    ],
+)
+def test_user_scope_source_root_guard_is_closed_world(path: str, old: str, new: str) -> None:
+    """HOME's top level is excluded only for the user scope, through one owner predicate that
+    every scanner asks and only get_source_root feeds (#6054, #6055)."""
+    rule = "install-deployment-user-scope-source-root"
     source = (ROOT / path).read_text(encoding="utf-8")
     assert source.count(old) == 1
     mutated = source.replace(old, new, 1)

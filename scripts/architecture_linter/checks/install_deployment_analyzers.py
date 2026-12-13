@@ -306,6 +306,10 @@ from scripts.architecture_linter.checks.install_uninstall_preflight import (
     GUARD_UNINSTALL_PREFLIGHT,
     check_uninstall_preflight,
 )
+from scripts.architecture_linter.checks.install_user_scope_source_root import (
+    GUARD_USER_SCOPE_SOURCE_ROOT,
+    check_user_scope_source_root,
+)
 from scripts.architecture_linter.checks.install_verdict_core_owner import (
     GUARD_VERDICT_CORE_OWNER,
     check_verdict_core_owner,
@@ -329,6 +333,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_VERDICT_CORE_OWNER,
         "The verified-state record primitives have one owner, one alias shim and closed importers.",
         check_verdict_core_owner,
+    ),
+    _rule(
+        GUARD_USER_SCOPE_SOURCE_ROOT,
+        "Content scanners exclude HOME's top level only for the user scope, via one owner predicate.",
+        check_user_scope_source_root,
     ),
     _rule(
         GUARD_INSTALL_LOCKFILE_PREFLIGHT,
