@@ -96,12 +96,14 @@ def redact_embedded_urls(text: str, *, drop_query: bool = False) -> str:
     )
 
 
-# A single-line shell command, word by word: the value of a shell assignment at a
-# command's start (whatever its name), the value of a user flag, and inline
-# ``user:pass@`` in any word.
-_ASSIGNMENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=.+$")
+# A single-line shell command for display: the value of every ``NAME=VALUE``
+# shell assignment wherever it stands (the name stays), the value of a user
+# flag (``-u VALUE``, ``--user=VALUE``, ``-uVALUE``), and inline ``user:pass@``.
+_ASSIGNMENT_RE = re.compile(
+    r"(?<![\w./-])([A-Za-z_][A-Za-z0-9_]*)=(\"[^\"]*\"|'[^']*'|[^\s;&|'\"]+)"
+)
 _USER_FLAGS = frozenset({"-u", "-U", "--user", "--proxy-user"})
-_COMMAND_STARTS = frozenset({";", "&&", "||", "|", "export", "env"})
+_GLUED_USER_FLAG_RE = re.compile(r"^-[uU][^=\s]")
 _INLINE_USERINFO_RE = re.compile(r"(^|[=/'\"])[^\s=/@'\"]+:[^\s@'\"]*@")
 
 
@@ -111,8 +113,9 @@ def redact_command_line(text: str) -> str:
     The command's structure (program, pipes, script paths, flag names and
     assignment names) stays readable.
     """
+    text = _ASSIGNMENT_RE.sub(lambda match: f"{match.group(1)}={REDACTED}", text)
     shown: list[str] = []
-    at_start, user_value = True, False
+    user_value = False
     for word in text.split(" "):
         flag, equals, _value = word.partition("=")
         if user_value:
@@ -121,12 +124,10 @@ def redact_command_line(text: str) -> str:
             user_value = True
         elif equals and flag in _USER_FLAGS:
             word = f"{flag}={REDACTED}"
-        elif at_start and _ASSIGNMENT_RE.match(word):
-            shown.append(f"{flag}={REDACTED}")
-            continue
+        elif _GLUED_USER_FLAG_RE.match(word):
+            word = f"{word[:2]}{REDACTED}"
         else:
             word = _INLINE_USERINFO_RE.sub(lambda match: f"{match.group(1)}{REDACTED}@", word)
-        at_start = word in _COMMAND_STARTS
         shown.append(word)
     return " ".join(shown)
 
