@@ -1459,15 +1459,14 @@ class TestSyncRemoveFilesOrphanWarning:
         assert messages == []
 
 
-def test_the_user_home_is_never_globbed_as_content(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """#6054: HOME's own top level is not local content; only its APM source dirs are."""
-    home = tmp_path / "home"
+def _glob_home(home: Path, monkeypatch: pytest.MonkeyPatch, *, user_scope: bool):
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.core.scope import InstallScope, get_source_root
+
     prompts = home / ".apm" / "prompts"
     prompts.mkdir(parents=True)
     (prompts / "mine.prompt.md").write_text("# mine\n", encoding="utf-8")
-    (home / "stray.prompt.md").write_text("# not APM content\n", encoding="utf-8")
+    (home / "top.prompt.md").write_text("# top level\n", encoding="utf-8")
     monkeypatch.setenv("HOME", str(home))
     listed: list[str] = []
     real = os.scandir
@@ -1477,7 +1476,26 @@ def test_the_user_home_is_never_globbed_as_content(
         return real(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "scandir", recording)
-    found = BaseIntegrator.find_files_by_glob(home, "*.prompt.md", subdirs=[".apm/prompts"])
+    with invocation_scope():
+        get_source_root(InstallScope.USER if user_scope else InstallScope.PROJECT)
+        found = BaseIntegrator.find_files_by_glob(home, "*.prompt.md", subdirs=[".apm/prompts"])
+    return sorted(p.name for p in found), str(home) in listed
 
-    assert [p.name for p in found] == ["mine.prompt.md"]
-    assert str(home) not in listed
+
+def test_the_user_scope_source_root_is_never_globbed_as_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6054: at user scope HOME's own top level is not content; only its APM source dirs are."""
+    names, home_listed = _glob_home(tmp_path / "home", monkeypatch, user_scope=True)
+
+    assert names == ["mine.prompt.md"]
+    assert not home_listed
+
+
+def test_a_project_rooted_at_home_is_globbed_as_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6054: a project whose root is HOME keeps its top-level content."""
+    names, _ = _glob_home(tmp_path / "home", monkeypatch, user_scope=False)
+
+    assert names == ["mine.prompt.md", "top.prompt.md"]

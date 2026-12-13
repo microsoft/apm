@@ -180,3 +180,80 @@ def test_an_upgrade_retires_hooks_apm_merged_from_the_home_top_level(
     entries = json.loads(settings.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
     assert [json.dumps(e, sort_keys=True) for e in entries] == [json.dumps(own, sort_keys=True)]
     assert moved.read_text(encoding="utf-8") == _hook_file("echo merged-earlier")
+
+
+# A project whose root is HOME is project scope: its top level stays content (#6054).
+_PROJECT_FILES = {
+    "x.prompt.md": "---\ndescription: home project prompt\n---\nhello\n",
+    "y.agent.md": "---\nname: y\ndescription: home project agent\n---\nagent\n",
+    "hooks/h.json": _hook_file("echo home-project-hook"),
+}
+_PROJECT_ROOTS = (".github", ".claude")
+
+
+def _project(root: Path) -> Path:
+    for target in _PROJECT_ROOTS:
+        (root / target).mkdir(parents=True)
+    (root / "apm.yml").write_text(
+        "name: homeproj\nversion: 1.0.0\ntargets: [copilot, claude]\ndependencies:\n  apm: []\n",
+        encoding="utf-8",
+    )
+    for rel, text in _PROJECT_FILES.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    return root
+
+
+def _project_install(apm: Path, root: Path, home: Path) -> subprocess.CompletedProcess:
+    home.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "HOME": str(home), "APM_NON_INTERACTIVE": "1"}
+    return subprocess.run(
+        [str(apm), "install"], cwd=root, env=env, capture_output=True, text=True, timeout=120
+    )
+
+
+def _project_tree(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for target in _PROJECT_ROOTS
+        for path in sorted((root / target).rglob("*"))
+        if path.is_file()
+    }
+
+
+def test_a_project_rooted_at_home_deploys_its_top_level_content(
+    apm_binary_path: Path, tmp_path: Path
+) -> None:
+    # The same project away from HOME: a root no release treats specially.
+    elsewhere = _project(tmp_path / "elsewhere" / "proj")
+    away = _project_install(apm_binary_path, elsewhere, tmp_path / "elsewhere" / "home")
+    at_home = _project(tmp_path / "home")
+
+    result = _project_install(apm_binary_path, at_home, at_home)
+
+    assert away.returncode == 0, away.stdout + away.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
+    deployed = _project_tree(at_home)
+    assert deployed == _project_tree(elsewhere)
+    names = {Path(rel).name for rel in deployed}
+    assert {"x.prompt.md", "y.agent.md", "x.md", "y.md", "settings.json"} <= names, sorted(names)
+    assert any("home-project-hook" in data.decode() for data in deployed.values())
+
+
+def test_reinstalling_a_project_rooted_at_home_keeps_what_it_deployed(
+    apm_binary_path: Path, tmp_path: Path
+) -> None:
+    root = _project(tmp_path / "home")
+    # The deployment an earlier release made: installed while the root was not HOME.
+    first = _project_install(apm_binary_path, root, tmp_path / "other-home")
+    assert first.returncode == 0, first.stdout + first.stderr
+    before = _project_tree(root)
+    lock_before = (root / "apm.lock.yaml").read_text(encoding="utf-8")
+
+    upgrade = _project_install(apm_binary_path, root, root)
+
+    assert upgrade.returncode == 0, upgrade.stdout + upgrade.stderr
+    assert "Cleaned" not in upgrade.stdout, upgrade.stdout
+    assert _project_tree(root) == before
+    assert "x.prompt.md" in lock_before
+    assert "x.prompt.md" in (root / "apm.lock.yaml").read_text(encoding="utf-8")

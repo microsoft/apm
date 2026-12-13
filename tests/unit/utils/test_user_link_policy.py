@@ -671,10 +671,12 @@ def test_a_g_batch_never_opens_a_judged_link_whose_identity_cannot_be_read(
 def test_home_is_recognized_even_when_resolving_it_fails(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#6054: HOME is compared lexically first, so a resolve error never re-admits it."""
+    """#6054: the user scope's source root is compared lexically first, so a resolve
+    error never re-admits HOME."""
     import os as _os
 
-    from apm_cli.utils import paths
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.core.scope import InstallScope, get_source_root, is_user_scope_source_root
 
     home = tmp_path / "home"
     home.mkdir()
@@ -688,5 +690,8 @@ def test_home_is_recognized_even_when_resolving_it_fails(
 
     monkeypatch.setattr(_os.path, "realpath", failing)
 
-    assert paths.is_user_home(home) is True
-    assert paths.is_user_home(home / ".apm") is False
+    with invocation_scope():
+        assert is_user_scope_source_root(home) is False  # project scope never asked
+        get_source_root(InstallScope.USER)
+        assert is_user_scope_source_root(home) is True
+        assert is_user_scope_source_root(home / ".apm") is False

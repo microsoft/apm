@@ -129,31 +129,6 @@ def _resolved_home() -> Path | None:
         return None
 
 
-def is_user_home(path: Path) -> bool:
-    """Whether *path* is the user's HOME: the user scope's synthetic local package root.
-
-    HOME's own top level is never package content; only its APM source
-    subdirectories are (#830). The one predicate every content scanner asks.
-    Compared lexically first, so a resolve error can never re-admit HOME.
-    """
-    from apm_cli.core.invocation_memo import invocation_memo
-
-    memo = invocation_memo("paths-user-home")  # one HOME lookup per command
-    if memo is not None and "home" in memo:
-        lexical, resolved = memo["home"]
-    else:
-        lexical = os.path.normcase(os.path.abspath(Path.home()))
-        resolved = _resolved_home()
-        if memo is not None:
-            memo["home"] = (lexical, resolved)
-    if os.path.normcase(os.path.abspath(path)) == lexical:
-        return True
-    try:
-        return resolved is not None and resolve_path(path) == resolved
-    except (OSError, RuntimeError):
-        return False
-
-
 def repository_root(base: Path) -> Path | None:
     """The repository holding *base*, or ``None`` (#5418).
 

@@ -173,11 +173,60 @@ def get_source_root(scope: InstallScope) -> Path:
     references.
     """
     if scope is InstallScope.USER:
-        return Path.home()
+        home = Path.home()
+        _record_user_scope_source_root(home)
+        return home
     override = _SOURCE_ROOT_OVERRIDE.get()
     if override is not None:
         return override
     return Path.cwd()
+
+
+_USER_SCOPE_SOURCE_ROOTS = "user-scope-source-roots"
+
+
+def _record_user_scope_source_root(home: Path) -> None:
+    """Remember, for this command, that the user scope reads its sources from *home*."""
+    from .invocation_memo import invocation_memo
+
+    roots = invocation_memo(_USER_SCOPE_SOURCE_ROOTS)
+    if roots is None:
+        return
+    lexical = os.path.normcase(os.path.abspath(home))
+    if lexical in roots:
+        return
+    from ..utils.realpath import resolve_path
+
+    try:
+        roots[lexical] = os.path.normcase(os.fspath(resolve_path(home)))
+    except (OSError, RuntimeError):
+        roots[lexical] = None
+
+
+def is_user_scope_source_root(path: Path) -> bool:
+    """Whether *path* is the source root of this command's user scope (HOME at ``-g``).
+
+    The user scope's synthetic local package is rooted at HOME, but only its
+    APM source subdirectories (``~/.apm/...``) are content (#830, #6054): HOME's
+    own top level never is. A project whose root is HOME is project scope and
+    never asks :func:`get_source_root` for the user scope, so its top level
+    stays content. The one predicate every local-content scanner asks.
+    Compared lexically first, so a resolve error can never re-admit HOME.
+    """
+    from .invocation_memo import invocation_memo
+
+    roots = invocation_memo(_USER_SCOPE_SOURCE_ROOTS)
+    if not roots:
+        return False
+    if os.path.normcase(os.path.abspath(path)) in roots:
+        return True
+    from ..utils.realpath import resolve_path
+
+    try:
+        resolved = os.path.normcase(os.fspath(resolve_path(path)))
+    except (OSError, RuntimeError):
+        return False
+    return resolved in roots.values()
 
 
 def get_deploy_root(scope: InstallScope) -> Path:

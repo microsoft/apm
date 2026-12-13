@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.remediation import AGENT_SOURCE_SYMLINKED
+from apm_cli.core.scope import is_user_scope_source_root
 from apm_cli.install.cache_pin import MARKER_FILENAME
 from apm_cli.models.dependency.subsets import skill_subset_filter_tokens
 from apm_cli.security.gate import is_vcs_metadata_name
@@ -24,13 +25,13 @@ from apm_cli.utils.path_security import (
     ensure_path_within_resolved,
     has_symlink_component,
 )
-from apm_cli.utils.paths import is_user_home, portable_relpath, portable_relpaths, relative_to
+from apm_cli.utils.paths import portable_relpath, portable_relpaths, relative_to
 
 if TYPE_CHECKING:
     from apm_cli.utils.diagnostics import DiagnosticCollector
 
 # Primitive files a package may keep at its root (not under .apm/): the package
-# root's direct matches. HOME's own top level is never a package root (is_user_home).
+# root's direct matches. HOME's own top level is never a package root (is_user_scope_source_root).
 DIRECT_SOURCE_PATTERNS = {"prompts": "*.prompt.md", "agents": "*.agent.md"}
 
 
@@ -224,8 +225,8 @@ class DeployableSourcePlan:
         def add_direct_matching_files(
             root: Path, pattern: str, on_symlink: Callable[[Path], None] | None = None
         ) -> None:
-            # HOME's own top level is never content (one predicate: is_user_home).
-            if is_user_home(root) or not source_directory(root, on_symlink):
+            # HOME's own top level is never content (one predicate: is_user_scope_source_root).
+            if is_user_scope_source_root(root) or not source_directory(root, on_symlink):
                 return
             for path in root.iterdir():
                 if path.match(pattern):
