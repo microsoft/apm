@@ -120,9 +120,13 @@ def private_to_current_user(
         if not user or not owner.value:
             return False
         if not advapi.EqualSid(owner, ctypes.c_void_p(user)) and not (
-            admin_owner and advapi.IsWellKnownSid(owner, _WIN_BUILTIN_ADMINISTRATORS_SID)
+            admin_owner
+            and (
+                advapi.IsWellKnownSid(owner, _WIN_BUILTIN_ADMINISTRATORS_SID)
+                or advapi.IsWellKnownSid(owner, _WIN_LOCAL_SYSTEM_SID)
+            )
         ):
-            return False
+            return False  # AUD W2: the home owner is the user, SYSTEM or Administrators
         if write_only:
             return _dacl_no_foreign_write(ctypes, advapi, dacl, user)
         return _dacl_private(ctypes, advapi, dacl, user)
