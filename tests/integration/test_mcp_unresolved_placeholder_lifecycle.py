@@ -338,3 +338,96 @@ def test_a_local_bundle_reads_only_the_variables_its_server_declares(
     assert "HOST_ONLY_SECRET" in " ".join(output.split()), describe(result)
     assert _HOST_SECRET not in config, config
     assert "${HOST_ONLY_SECRET}" not in config, config
+
+
+# -- An entry an earlier release wrote with the placeholder text heals on the next
+# plain install, proven by its recorded fingerprint; an edited entry is left alone.
+def _as_an_earlier_release_wrote_it(
+    scene: HarnessScene, target: str, user: bool, old_args: list[str], edit: bool
+) -> bytes:
+    """Rewrite the entry and its lock fingerprint to an earlier release's output."""
+    from apm_cli.factory import ClientFactory
+
+    path = scene.config_path(target, user=user)
+    original = path.read_text(encoding="utf-8")
+    document = json.loads(original)
+    name, entry = next(iter(document["mcpServers"].items()))
+    entry["args"] = old_args
+    client = ClientFactory.create_client(target, project_root=scene.project, user_scope=user)
+    fingerprint = client.managed_fingerprint(entry)
+    if edit:
+        entry["hcHand"] = "kept"
+    document["mcpServers"][name] = entry
+    ending = "\n" if original.endswith("\n") else ""
+    path.write_text(json.dumps(document, indent=2) + ending, encoding="utf-8")
+    lock_path = scene.manifest_root(user) / "apm.lock.yaml"
+    lock = yaml.safe_load(lock_path.read_text(encoding="utf-8"))
+    rows = [
+        row
+        for row in lock.get("deployments") or []
+        if row.get("target") == "mcp" and row.get("runtime") == target
+    ]
+    assert len(rows) == 1, rows
+    rows[0]["content_hash"] = fingerprint
+    lock_path.write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+    return path.read_bytes()
+
+
+_EARLIER = {
+    "gemini-unset-template": ("gemini", False, ["-y", _PACKAGE, "--o1", "{o1}"]),
+    "antigravity-user-reference": (
+        "antigravity",
+        True,
+        ["-y", "helper-srv", "--token", "${HOST_ONLY_SECRET}"],
+    ),
+}
+
+
+@pytest.mark.parametrize("edit", [False, True], ids=["as-written", "user-edited"])
+@pytest.mark.parametrize("case", list(_EARLIER))
+def test_an_entry_written_with_a_placeholder_heals_on_the_next_install(
+    scene: HarnessScene, case: str, edit: bool
+) -> None:
+    target, user, old_args = _EARLIER[case]
+    scene.env["CI"] = "true"
+    scene.env["HOST_ONLY_SECRET"] = _HOST_SECRET
+    if target == "gemini":
+        scene.env["MCP_REGISTRY_URL"] = scene.start_registry(
+            _document([], _UNSET["required-argument"])
+        )
+        scene.write_manifest([_SERVER], user=user)
+    else:
+        scene.write_manifest([_helper()], user=user)
+    first = scene.install(target, user=user)
+    assert first.returncode == 0, describe(first)
+    path = scene.config_path(target, user=user)
+    healed = path.read_bytes()
+    earlier = _as_an_earlier_release_wrote_it(scene, target, user, old_args, edit)
+
+    result = scene.install(target, user=user)
+
+    assert _HOST_SECRET not in result.stdout + result.stderr, describe(result)
+    if edit:
+        # Not proven APM's as it stands: left exactly as the user has it.
+        assert path.read_bytes() == earlier, describe(result)
+        return
+    assert result.returncode == 0, describe(result)
+    assert path.read_bytes() == healed, path.read_text(encoding="utf-8")
+    # I2: a converged repeat rewrites nothing.
+    assert scene.install(target, user=user).returncode == 0
+    assert path.read_bytes() == healed
+
+
+def test_a_declared_env_reference_left_unset_is_refused_not_written(scene: HarnessScene) -> None:
+    """The server's own env holds the unexpanded reference: that is not a value."""
+    scene.env.pop("HOST_ONLY_SECRET", None)
+    scene.write_manifest([_helper({"HOST_ONLY_SECRET": "${HOST_ONLY_SECRET}"})], user=True)
+
+    result = scene.install("antigravity", user=True)
+
+    assert result.returncode == 1, describe(result)
+    assert "HOST_ONLY_SECRET" in " ".join((result.stdout + result.stderr).split())
+    path = scene.config_path("antigravity", user=True)
+    config = path.read_text(encoding="utf-8") if path.exists() else ""
+    assert '"--token", "${HOST_ONLY_SECRET}"' not in config.replace("\n", ""), config
+    assert scene.servers("antigravity", user=True) == {}, config

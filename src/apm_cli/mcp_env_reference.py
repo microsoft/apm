@@ -16,6 +16,7 @@ Values authored in the root ``apm.yml`` keep their bytes.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from collections.abc import Callable, Iterator, Mapping
@@ -175,6 +176,8 @@ def resolve_argument_references(
     def _replace(match: re.Match[str]) -> str:
         name = match.group(1) or match.group(2)
         resolved = (resolved_env or {}).get(name)
+        if resolved and _SAME_NAME_RE.search(resolved):
+            resolved = None  # an env value left as a reference is not a value
         if not resolved and host_environment:
             resolved = os.environ.get(name)
         if resolved:
@@ -207,26 +210,59 @@ def resolve_argument_references(
 
 
 _LEGACY_ANGLE_RE = re.compile(r"<([A-Z_][A-Z0-9_]*)>")
+_TEMPLATE_RE = re.compile(r"(?<!\$)\{([a-zA-Z_][a-zA-Z0-9_]*)\}")
 
 
 def resolve_launcher_argument(
     adapter: Any,
     value: str,
     resolved_env: Mapping[str, str] | None,
+    runtime_vars: Mapping[str, Any] | None = None,
     host_environment: bool = False,
 ) -> str:
-    """A launcher argument's env references for a harness that interpolates none.
+    """A launcher argument's references for a harness that interpolates none.
 
-    The adapter's row decides: one that resolves argument references resolves all
-    three syntaxes; any other resolves only the legacy ``<VAR>`` form from the
-    server's resolved env and keeps newer syntaxes verbatim, as before.
+    The adapter's row decides. One that resolves argument references fills
+    ``{name}`` templates first and then resolves each env reference once, so a
+    value either step inserts is never read again; any other resolves only the
+    legacy ``<VAR>`` form from the server's resolved env, then the templates, and
+    keeps newer syntaxes verbatim, as before.
     """
     if adapter_env_reference(adapter).resolves_argument_references:
         return resolve_argument_references(
-            value, resolved_env, adapter, host_environment=host_environment
+            _fill_templates(value, runtime_vars),
+            resolved_env,
+            adapter,
+            host_environment=host_environment,
         )
     env = resolved_env or {}
-    return _LEGACY_ANGLE_RE.sub(lambda match: env.get(match.group(1), match.group(0)), value)
+    legacy = _LEGACY_ANGLE_RE.sub(lambda match: env.get(match.group(1), match.group(0)), value)
+    return _fill_templates(legacy, runtime_vars)
+
+
+def _fill_templates(value: str, runtime_vars: Mapping[str, Any] | None) -> str:
+    """Fill APM ``{name}`` templates, never the brace of a ``${VAR}`` reference."""
+    if not runtime_vars:
+        return value
+    return _TEMPLATE_RE.sub(lambda match: runtime_vars.get(match.group(1), match.group(0)), value)
+
+
+_PLACEHOLDER_RE = re.compile(
+    r"(?<!\$)\{[A-Za-z_][A-Za-z0-9_]*\}|\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}|<[A-Z_][A-Z0-9_]*>"
+)
+
+
+def retired_placeholders(native: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
+    """Whether *native*'s args or env carry a placeholder *current* no longer writes.
+
+    An earlier release wrote an unset ``{name}`` or an unexpanded reference as
+    text (#5881); the current render writes a value or a native reference instead.
+    """
+
+    def found(entry: Mapping[str, Any]) -> set[str]:
+        return set(_PLACEHOLDER_RE.findall(json.dumps([entry.get("args"), entry.get("env")])))
+
+    return bool(found(native) - found(current))
 
 
 class RuntimeEnvSubstitution:

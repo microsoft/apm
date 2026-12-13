@@ -158,3 +158,41 @@ def test_declared_package_environment_variables_count_as_environment_sourced() -
 
     assert _declared_runtime_sources(info) == {"env"}
     assert _declared_runtime_sources({**info, "is_self_defined": True}) == set()
+
+
+def _antigravity_user(tmp_path, monkeypatch):
+    from apm_cli.factory import ClientFactory
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    return ClientFactory.create_client("antigravity", project_root=tmp_path, user_scope=True)
+
+
+@pytest.mark.parametrize(
+    ("value", "resolved_env", "runtime_vars", "expected"),
+    [
+        # An inserted env value is never read again as a template.
+        ("${TOKEN}", {"TOKEN": "literal-{o2}"}, {"o2": ""}, "literal-{o2}"),
+        # A template value that is a reference is resolved once.
+        ("{ref}", {"EX_SOURCE": "src-value"}, {"ref": "${EX_SOURCE}"}, "src-value"),
+    ],
+    ids=["env-value-keeps-braces", "template-value-reference-resolves"],
+)
+def test_templates_fill_before_references_resolve_once(
+    tmp_path, monkeypatch, value, resolved_env, runtime_vars, expected
+):
+    adapter = _antigravity_user(tmp_path, monkeypatch)
+    assert adapter._resolve_variable_placeholders(value, resolved_env, runtime_vars) == expected
+
+
+def test_an_env_value_left_as_a_reference_is_not_a_value(tmp_path, monkeypatch):
+    from apm_cli.mcp_env_reference import resolve_argument_references
+
+    adapter = _antigravity_user(tmp_path, monkeypatch)
+    monkeypatch.delenv("TOKEN", raising=False)
+    with pytest.raises(ValueError, match="TOKEN"):
+        resolve_argument_references("${TOKEN}", {"TOKEN": "${TOKEN}"}, adapter)
+    monkeypatch.setenv("TOKEN", "host-value")
+    resolved = resolve_argument_references(
+        "${TOKEN}", {"TOKEN": "${TOKEN}"}, adapter, host_environment=True
+    )
+    assert resolved == "host-value"

@@ -1718,8 +1718,7 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             resolved_env: Resolved env-var literals (legacy mode) or
                 placeholder strings (translate mode).
             runtime_vars: Resolved APM template variables.
-            host_environment: A root-authored server's argument may read the host
-                environment where the harness expands no reference.
+            host_environment: A root-authored server may read the host environment.
 
         Returns:
             str: ``value`` with placeholders translated or resolved.
@@ -1729,11 +1728,12 @@ class MCPClientAdapter(FinalFingerprint, ABC):
 
         processed = str(value)
 
-        if self._supports_runtime_env_substitution:
-            self._last_legacy_angle_vars.update(_extract_legacy_angle_vars(processed))
-            processed = self._translate_env_placeholder_for_runtime(processed)
-        else:
-            processed = resolve_launcher_argument(self, processed, resolved_env, host_environment)
+        if not self._supports_runtime_env_substitution:
+            return resolve_launcher_argument(
+                self, processed, resolved_env, runtime_vars, host_environment
+            )
+        self._last_legacy_angle_vars.update(_extract_legacy_angle_vars(processed))
+        processed = self._translate_env_placeholder_for_runtime(processed)
 
         # Resolve APM ``{runtime_var}`` template variables. The negative
         # lookbehind on ``$`` ensures we never accidentally match the brace

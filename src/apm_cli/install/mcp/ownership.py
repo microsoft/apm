@@ -509,6 +509,11 @@ def _in_retired_shape(
     Other differences (for example an env value) never count, so a fingerprinted
     entry that differs only through the environment is not churned.
     """
+    from apm_cli.mcp_env_reference import retired_placeholders
+
+    if fingerprint is True and isinstance(native, dict) and current is not None:
+        if retired_placeholders(client.managed_server_config(native), current):
+            return True  # an earlier release wrote a placeholder as text (#5881)
     if fingerprint is False:
         return False
     if info is None or current is None or not isinstance(native, dict):
