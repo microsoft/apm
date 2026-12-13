@@ -11,6 +11,7 @@ and an install with options (the full command).
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -44,6 +45,10 @@ def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         monkeypatch.setenv(name, str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     monkeypatch.setenv("APM_HOME", str(home / ".apm"))
+    from apm_cli.utils.version_checker import get_update_cache_path
+
+    # A fresh daily marker under this HOME: no install here reaches release metadata.
+    get_update_cache_path().write_text("", encoding="utf-8")
     root = tmp_path / "work"
     root.mkdir()
     return root
@@ -104,10 +109,13 @@ def test_a_same_size_edit_in_the_same_second_is_read(
         _skill_package(work, name)
     project = _project(work, ["../pkg-b"])
     _install(project, install_argv, monkeypatch)
-    size = (project / "apm.yml").stat().st_size
+    before = (project / "apm.yml").stat()
 
     _set_dependencies(project, ["../pkg-c"])
-    assert (project / "apm.yml").stat().st_size == size, "premise: a same-size edit"
+    # Same size and the same mtime: nothing but the bytes tells the two manifests apart.
+    os.utime(project / "apm.yml", ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = (project / "apm.yml").stat()
+    assert (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
     _install(project, install_argv, monkeypatch)
 
     assert (project / ".agents/skills/pkg-c/SKILL.md").is_file()
