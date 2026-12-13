@@ -755,28 +755,43 @@ def _differs(path: str, row: dict, issued_ns: int) -> bool:
     """Whether *path* no longer has the identity *row* recorded (the git-index rule)."""
     info = _lstat(path)
     if row.get("kind") == "link" or (info is not None and stat.S_ISLNK(info.st_mode)):
-        linked = row.get("kind") == "link" and info is not None and stat.S_ISLNK(info.st_mode)
-        if not linked or os.readlink(path) != row.get("link_to"):
-            return True
-        return "id" in row and _ident(info) != row["id"]
+        return _link_differs(path, row, info)
     try:
         kind = _kind(info, path, allow_links=row.get("kind") == "file" and "sha256" not in row)
     except ValueError:
         return True
-    if kind != row.get("kind") or (
-        info is not None and stat.S_IMODE(info.st_mode) != row.get("mode")
+    if (
+        kind != row.get("kind")
+        or (info is not None and stat.S_IMODE(info.st_mode) != row.get("mode"))
+        or _identity_differs(row, info)
     ):
         return True
-    if "id" in row and (info is None or _ident(info) != row["id"]):
-        return True
     if kind == "file":
-        same = _tuple(info) == row.get("stat")
-        if "sha256" not in row:
-            return not same  # settled at issue: any change moves its stat tuple
-        return (not same or _racy(info, issued_ns)) and _digest(path, info) != row["sha256"]
+        return _file_differs(path, row, info, issued_ns)
     if kind != "dir" or "stat" not in row:
         return False
     if "entries" in row:
         same = _tuple(info) == row["stat"]
         return (not same or _racy(info, issued_ns)) and _entries(path, False) != row["entries"]
     return _tuple(info) != row["stat"]  # settled listing: any entry change moves it
+
+
+def _identity_differs(row: dict, info: os.stat_result | None) -> bool:
+    """Whether a probe-only row's device, inode or owner moved (#6088 yi/yw)."""
+    return "id" in row and (info is None or _ident(info) != row["id"])
+
+
+def _link_differs(path: str, row: dict, info: os.stat_result | None) -> bool:
+    """A link row: still a link, with the same target text and identity."""
+    linked = row.get("kind") == "link" and info is not None and stat.S_ISLNK(info.st_mode)
+    if not linked or os.readlink(path) != row.get("link_to"):
+        return True
+    return _identity_differs(row, info)
+
+
+def _file_differs(path: str, row: dict, info: os.stat_result, issued_ns: int) -> bool:
+    """A file row: settled ones by stat tuple, racy ones by bytes (the git-index rule)."""
+    same = _tuple(info) == row.get("stat")
+    if "sha256" not in row:
+        return not same  # settled at issue: any change moves its stat tuple
+    return (not same or _racy(info, issued_ns)) and _digest(path, info) != row["sha256"]
