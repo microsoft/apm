@@ -207,30 +207,10 @@
       ]
     },
     "subset-selection": {
-      "accepted_survivors": [
-        "apm_cli.models.dependency.subsets._levenshtein_distance__mutmut_9",
-        "apm_cli.models.dependency.subsets.parse_skill_subset__mutmut_10",
-        "apm_cli.models.dependency.subsets.parse_skill_subset__mutmut_17",
-        "apm_cli.models.dependency.subsets.parse_skill_subset__mutmut_18",
-        "apm_cli.models.dependency.subsets.parse_skill_subset__mutmut_2",
-        "apm_cli.models.dependency.subsets.parse_skill_subset__mutmut_22",
-        "apm_cli.models.dependency.subsets.parse_skill_subset__mutmut_24",
-        "apm_cli.models.dependency.subsets.parse_skill_subset__mutmut_25",
-        "apm_cli.models.dependency.subsets.parse_skill_subset__mutmut_26",
-        "apm_cli.models.dependency.subsets.parse_skill_subset__mutmut_3",
-        "apm_cli.models.dependency.subsets.parse_skill_subset__mutmut_4",
-        "apm_cli.models.dependency.subsets.parse_skill_subset__mutmut_7",
-        "apm_cli.models.dependency.subsets.parse_skill_subset__mutmut_9",
-        "apm_cli.models.dependency.subsets.parse_target_subset__mutmut_10",
-        "apm_cli.models.dependency.subsets.parse_target_subset__mutmut_2",
-        "apm_cli.models.dependency.subsets.parse_target_subset__mutmut_21",
-        "apm_cli.models.dependency.subsets.parse_target_subset__mutmut_22",
-        "apm_cli.models.dependency.subsets.parse_target_subset__mutmut_3",
-        "apm_cli.models.dependency.subsets.parse_target_subset__mutmut_4",
-        "apm_cli.models.dependency.subsets.parse_target_subset__mutmut_7",
-        "apm_cli.models.dependency.subsets.parse_target_subset__mutmut_9"
-      ],
-      "equivalent_survivors": {},
+      "accepted_survivors": [],
+      "equivalent_survivors": {
+        "apm_cli.models.dependency.subsets._levenshtein_distance__mutmut_9": "range(len(right) + 2) adds one trailing cell to the first row only; the loop reads previous[j] and previous[j - 1] for j <= len(right), runs at least once (an empty left returned earlier), and replaces previous with a row of the right length before previous[-1] is returned."
+      },
       "functions": [
         "skill_subset_filter_tokens",
         "parse_skill_subset",
@@ -238,7 +218,7 @@
         "_closest_target",
         "_levenshtein_distance"
       ],
-      "kill_rate_floor": 0.8581,
+      "kill_rate_floor": 0.9937,
       "source": "src/apm_cli/models/dependency/subsets.py",
       "test_seams": [
         "tests/unit/test_skill_subset_persistence.py",
