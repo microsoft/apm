@@ -639,7 +639,9 @@ def should_force_ref_recheck(
             # commit. The download phase skips packages the callback already
             # fetched, so this moves the update fetch earlier rather than adding
             # one.
-            return not is_full_revision_pin(dep_ref.reference)
+            return not is_full_revision_pin(dep_ref.reference) or _pin_moved_past_lock(
+                dep_ref.reference, locked_dep
+            )
         return False
     if detect_ref_change(dep_ref, locked_dep, update_refs=False):
         return True
@@ -651,6 +653,17 @@ def should_force_ref_recheck(
 LOCKED_COPY_GIT_HEAD = "git-head"
 LOCKED_COPY_PIN = "pin"
 LOCKED_COPY_CONTENT_HASH = "content-hash"
+
+
+def _pin_moved_past_lock(reference: str, locked_dep: Any) -> bool:
+    """Whether a full-SHA *reference* names a commit other than the locked one.
+
+    A full SHA is immutable, so it is skipped only while the lock row holds that
+    same commit. A same-repo child inherits its parent's new commit, and its old
+    lock row must not hide a changed manifest (#5895).
+    """
+    locked_commit = _locked_commit(locked_dep)
+    return locked_commit is not None and locked_commit.lower() != reference.strip().lower()
 
 
 def _locked_commit(locked_dep: Any) -> str | None:
@@ -731,16 +744,18 @@ def locked_copy_is_stale(locked_dep: Any, package_path: Path) -> bool:
 def _refetches_mutable_ref_during_resolution(dep_ref: DependencyReference) -> bool:
     """Return whether an update fetches *dep_ref*'s mutable ref while resolving.
 
-    Only whole-repository Git packages qualify. Registry, marketplace and
-    virtual (subdirectory or file) packages are re-resolved later in the update
-    pipeline; fetching them here would pin the stale selection. Callers have
-    already excluded local and Artifactory-proxied dependencies.
+    Plain Git packages qualify, whole-repository or virtual subdirectory: a
+    subdirectory parent's ``apm.yml`` also re-pins or drops children (#5895).
+    Registry, marketplace and single-file virtual packages are not fetched here
+    (the first are re-resolved later in the update pipeline and would pin the
+    stale selection; a file has no manifest to read). Callers have already
+    excluded local and Artifactory-proxied dependencies.
     """
     return not (
         dep_ref.source == "registry"
         or getattr(dep_ref, "is_marketplace", False)
         or getattr(dep_ref, "marketplace_name", None)
-        or getattr(dep_ref, "is_virtual", False)
+        or (getattr(dep_ref, "is_virtual", False) and dep_ref.is_virtual_file())
     )
 
 
