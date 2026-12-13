@@ -501,9 +501,13 @@ sys.meta_path.insert(0, _Finder())
 """
 
 
-@pytest.mark.parametrize("restore_mtime", [False, True], ids=["edit", "mtime-restored"])
+@pytest.mark.parametrize(
+    ("restore_mtime", "under_tmpdir"),
+    [(False, False), (True, False), (False, True)],
+    ids=["edit", "mtime-restored", "source-under-tmpdir"],
+)
 def test_a_concurrent_source_edit_before_settle_is_never_replayed_as_a_no_op(
-    tmp_path, restore_mtime
+    tmp_path, restore_mtime, under_tmpdir
 ) -> None:
     """#6053 (a), Gate B: a source edited after the engine read it and before the
     recording run settles is never recorded with that run's no-op result; the next
@@ -516,6 +520,10 @@ def test_a_concurrent_source_edit_before_settle_is_never_replayed_as_a_no_op(
 
     _APM[:] = [sys.executable, "-c", "from apm_cli.entrypoint import main; main()"]
     world = _World(tmp_path / "w")
+    if under_tmpdir:
+        # #6053 H2 through recording()'s wiring: the run's tempfile.gettempdir() holds
+        # the local plugin source, which must still be judged like any other input.
+        world.env = {**world.env, "TMPDIR": os.path.realpath(world.plugins[0].parent)}
     edit = world.plugins[0] / "skills" / "np00-s0" / "SKILL.md"
     flag = tmp_path / "flag"
     site = tmp_path / "site"
@@ -611,3 +619,21 @@ def test_a_dangling_untargeted_root_link_that_becomes_valid_replays_the_full_res
     assert _out(hit, world) == _out(full, twin)
     assert world.state() == twin.state()
     assert [list((w.home / "claude-real").iterdir()) for w in (world, twin)] == [[], []]
+
+
+def test_a_plugin_under_the_runs_temp_dir_records_and_hits(tmp_path) -> None:
+    """#6053 H2 positive control: with the run's tempfile.gettempdir() holding the
+    local plugin source (realpath'd, so macOS /var links do not hide it), an unedited
+    re-pass records and the next run hits; only a concurrent edit makes no record."""
+    world = _World(tmp_path / "w")
+    world.env = {**world.env, "TMPDIR": os.path.realpath(world.plugins[0].parent)}
+    first = world.install()
+    assert first.returncode == 0, first.stderr[-1500:]
+
+    second = world.install()
+
+    assert second.returncode == 0, second.stderr[-1500:]
+    assert any(t.startswith("recorded") for t in _trace(second)), _trace(second)
+    third = world.install()
+    assert third.returncode == 0, third.stderr[-1500:]
+    assert "hit" in _trace(third), _trace(third)
