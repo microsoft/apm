@@ -22,15 +22,38 @@ _PATH = "acme/widgets"
 _GHES = "ghes.example.com"
 
 
+_GH_HOME = ""
+
+
+@pytest.fixture(autouse=True)
+def _no_real_gh(tmp_path, monkeypatch):
+    """No test here may reach a real ``gh auth token`` (keychain or credential manager)."""
+    home = tmp_path / "empty-home"
+    home.mkdir()
+    monkeypatch.setattr(f"{__name__}._GH_HOME", str(home))
+
+    def unreachable() -> str:
+        raise FileNotFoundError("gh is not reachable from the lazy credential tests")
+
+    # token_manager binds the name at import; patch both bindings.
+    monkeypatch.setattr("apm_cli.utils.git_env.get_gh_executable", unreachable)
+    monkeypatch.setattr("apm_cli.core.token_manager.get_gh_executable", unreachable)
+
+
 def _bare_env(env: dict[str, str]) -> dict[str, str]:
     """*env* with no token variables, but with PATH and SYSTEMROOT kept.
 
     GitPython is imported lazily; when its first import happens under an emptied
     PATH, Windows cannot find git ("Bad git executable"), so a cleared
     environment must keep them for the result not to depend on test order.
+    Every home and gh config root points at an empty directory, so a ``gh``
+    found on PATH has no stored login to return.
     """
     kept = {key: os.environ[key] for key in ("PATH", "SYSTEMROOT") if key in os.environ}
-    return {**kept, **env}
+    isolated = {
+        name: _GH_HOME for name in ("HOME", "USERPROFILE", "XDG_CONFIG_HOME", "GH_CONFIG_DIR")
+    }
+    return {**kept, **isolated, **env}
 
 
 def _resolver() -> tuple[AuthResolver, MagicMock]:

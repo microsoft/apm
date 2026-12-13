@@ -439,3 +439,47 @@ def test_an_uninstall_keeps_the_cursor_entry_while_codex_still_refuses(
         assert not _kept_lines(again) and "stale MCP server" not in output, output
         assert (legacy.config.read_bytes(), codex.read_bytes()) == before, output
         assert legacy.lock.read_bytes() == lock, output
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["unedited", "edited"])
+def test_uninstalling_the_last_package_leaves_its_kept_entries_to_no_receipt(
+    scene: HarnessScene, edited: bool
+) -> None:
+    """Uninstalling the last package deletes the lockfile, so only the write receipts
+    could act on a kept entry later: forgetting them keeps the entries the user's and
+    every later install silent (I2, I9)."""
+    legacy = _Legacy(scene, "cursor", False)
+    legacy.anchor = "kiro"
+    package = scene.isolated.package_root / "legacy-pkg"
+    package.mkdir(parents=True)
+    dependency = {"name": REGISTRY_NAME, "registry": legacy.url}
+    (package / "apm.yml").write_text(
+        yaml.safe_dump(
+            {"name": "legacy-pkg", "version": "1.0.0", "dependencies": {"mcp": [dependency]}}
+        ),
+        encoding="utf-8",
+    )
+    scene.write_manifest([], user=False, targets=["cursor", "kiro"])
+    manifest = yaml.safe_load((scene.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"] = [str(package)]
+    (scene.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    first = legacy.install()
+    assert first.returncode == 0, describe(first)
+    _null_baselines(legacy.lock)
+    if edited:
+        legacy.edit()
+    kiro = config_path(scene.isolated, scene.project, "kiro", False)
+    before = (legacy.config.read_bytes(), kiro.read_bytes())
+
+    result = scene.run("uninstall", str(package))
+    assert result.returncode == 0, describe(result)
+    assert len(_kept_lines(result)) == 2, describe(result)
+    assert (legacy.config.read_bytes(), kiro.read_bytes()) == before, describe(result)
+    assert not legacy.lock.exists(), describe(result)
+
+    for _ in range(2):
+        again = legacy.install()
+        output = flat(again.stdout + again.stderr)
+        assert again.returncode == 0, describe(again)
+        assert not _kept_lines(again) and "stale MCP server" not in output, output
+        assert (legacy.config.read_bytes(), kiro.read_bytes()) == before, output
