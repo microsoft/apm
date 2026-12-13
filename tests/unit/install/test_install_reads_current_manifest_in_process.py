@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from apm_cli.utils.yaml_io import dump_yaml, load_yaml, load_yaml_str
 from tests.utils.local_package import LocalPackageFactory
 
 pytestmark = [
@@ -132,7 +132,7 @@ def test_a_local_plugins_new_version_reaches_the_lock_in_one_process(
     manifest.write_text(json.dumps({"name": "np00", "version": "2.0.0"}), encoding="utf-8")
     _install(project, install_argv, monkeypatch)
 
-    lock = load_yaml(project / "apm.lock.yaml")
+    lock = load_yaml_str((project / "apm.lock.yaml").read_text(encoding="utf-8"))
     versions = [
         row.get("version") for row in lock["dependencies"] if row.get("local_path") == "../np00"
     ]
