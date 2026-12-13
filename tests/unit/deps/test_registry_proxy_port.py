@@ -183,3 +183,26 @@ def test_the_lock_keeps_recording_the_proxy_hostname(tmp_path: Path) -> None:
 
     assert (locked.host, locked.registry_prefix) == ("art.example.com", "artifactory/github")
     assert routes
+
+
+@pytest.mark.parametrize("locked", [False, True], ids=["shorthand", "locked-row"])
+def test_a_single_file_fetch_keeps_the_port(locked: bool) -> None:
+    from apm_cli.deps.github_downloader import GitHubPackageDownloader
+
+    dep = DependencyReference(repo_url="owner/pkg", reference="1.0.0")
+    if locked:
+        dep = LockedDependency(
+            repo_url="owner/pkg",
+            host="art.example.com",
+            registry_prefix="artifactory/github",
+            resolved_commit="a" * 40,
+        ).to_dependency_ref()
+    proxy = _Proxy()
+    with patch.dict(os.environ, _env(), clear=True):
+        downloader = GitHubPackageDownloader()
+        with patch.object(downloader, "_resilient_get", side_effect=proxy.get):
+            content = ArtifactoryRouter.download_file_via_proxy(downloader, dep, "apm.yml", "1.0.0")
+
+    assert content == b"name: pkg\nversion: 1.0.0\n"
+    assert proxy.origins() == {("https", "art.example.com", 8081)}, proxy.origins()
+    assert all(headers == BEARER for *_origin, headers in proxy.requests), proxy.requests
