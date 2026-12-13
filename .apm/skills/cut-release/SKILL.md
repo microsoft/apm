@@ -161,6 +161,11 @@ entries added PR by PR drift into duplicates and paragraphs:
    (`render` refuses it). A fix to promised behaviour is `Fixed`
    (a security fix `Security`), even if wrong input now fails or
    users have a one-time step: put the step in the line.
+   For a `Security` line, an exposure remedy is a user step and
+   stays in the line, stated neutrally: for example, rotate a
+   credential that an earlier version could have printed or
+   deployed, and name the command that removes what it left behind.
+   Only the history of how the bug happened moves to the PR.
    `### Upgrade notes` is rare: only a must-act change that is not
    a fix (a deprecation needing action, a new required setting).
    A patch release normally has none; move every upgrade note that

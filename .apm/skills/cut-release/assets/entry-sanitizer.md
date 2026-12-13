@@ -31,7 +31,13 @@ first, including its good/bad examples. This rubric applies it:
    release never has this section. A fix that restores promised
    behaviour is `Fixed` (a security fix `Security`), even if wrong
    input now fails or users have a one-time step; put the step in
-   the line. Only a must-act change that is not a fix goes under
+   the line.
+   For a `Security` line, an exposure remedy is a user step and
+   stays in the line, stated neutrally: for example, rotate a
+   credential that an earlier version could have printed or
+   deployed, and name the command that removes what it left behind.
+   Only the history of how the bug happened moves to the PR.
+   Only a must-act change that is not a fix goes under
    `### Upgrade notes` (rare; a patch release normally has none).
    Never restate any of them under Added, Changed or Deprecated.
 6. CONCRETE LANGUAGE. Use the exact CLI surface affected:
@@ -53,14 +59,20 @@ first, including its good/bad examples. This rubric applies it:
 | Bug fix to existing surface (was wrong, now right), even if wrong input now fails or users have a one-time step | **Fixed** (step in the line) |
 | Surface marked for removal, no action needed yet | **Deprecated** |
 | Surface removed from the CLI / config / manifest | **Removed** |
-| Security-relevant fix or hardening (CVE, attack surface closed) | **Security** |
+| Security-relevant fix or hardening (CVE, attack surface closed) | **Security** (exposure remedy inline) |
 | Measurable speedup / memory reduction on a user-visible path | **Changed** |
 
 If a change fits two sections, pick one: Breaking changes if it
 is a true breaking change, Fixed or Security if it fixes promised
 behaviour (even with a user step), Upgrade notes only if users must
 act on a change that is not a fix, otherwise the user-MOST-VISIBLE
-type. Never double-list.
+type.
+
+For a `Security` line, an exposure remedy is a user step and stays
+in the line, stated neutrally: for example, rotate a credential
+that an earlier version could have printed or deployed, and name
+the command that removes what it left behind. Only the history of
+how the bug happened moves to the PR. Never double-list.
 
 ## DROP list (do NOT include in changelog)
 
