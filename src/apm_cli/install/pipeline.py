@@ -99,6 +99,25 @@ list = builtins.list
 dict = builtins.dict
 
 
+# RESEARCH (#5838 next-lane phase cuts, never merged): exit cleanly at one phase
+# boundary, only on the bench's timed 14-plugin install, so its paired CPU against
+# the uncut build is the cumulative cost up to that boundary.
+_L1NEXT_CUT = "none"
+
+
+def l1next_cut(name: str) -> None:
+    import os
+    import sys
+
+    if name != _L1NEXT_CUT:
+        return
+    if sum(1 for a in sys.argv if os.path.isabs(a) and os.path.isdir(a)) != 14:
+        return
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
+
+
 def _run_phase(name: str, phase, ctx):
     """Invoke ``phase.run(ctx)`` with verbose-only timing (F6, #1116).
 
@@ -109,6 +128,7 @@ def _run_phase(name: str, phase, ctx):
     CI logs) can locate the phase responsible for a slow install
     without instrumenting individual sources.
     """
+    l1next_cut(name)
     logger = getattr(ctx, "logger", None)
     verbose = bool(getattr(ctx, "verbose", False))
     if not verbose or logger is None:
@@ -456,6 +476,7 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         marketplace_provenance: Marketplace provenance data for packages
         retired_dep_keys: Locked roots `apm update` migrated; a partial install retires them
     """
+    l1next_cut("pipeline")
     # Late import: the ``APM_DEPS_AVAILABLE`` guard in commands/install.py
     # already prevents callers from reaching here when deps are missing, but
     # keep the check as a defensive belt-and-suspenders measure.
