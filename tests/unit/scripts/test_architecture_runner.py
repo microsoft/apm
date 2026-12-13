@@ -735,6 +735,8 @@ install-deployment-prospective-dry-run-plan
 install-deployment-install-entry-routing
 install-deployment-replay-allowlists
 install-deployment-verdict-core-owner
+install-deployment-verdict-output-judge
+install-deployment-user-scope-source-root
 install-deployment-install-commit-order
 install-deployment-install-transactional-pipeline
 install-deployment-deploy-write-seam

@@ -1648,7 +1648,8 @@ def test_an_editable_install_keys_its_source_files(
 
     site = project.parent / "site"
     package = _fake_package(site / "src", "VERSION = 1\n")
-    dist = site / "apm_cli-0.0.0.dist-info"
+    # Beside the package, where installed_record looks: the editable flag is what declines.
+    dist = package.parent / "apm_cli-0.0.0.dist-info"
     dist.mkdir(parents=True)
     (dist / "RECORD").write_text("apm_cli/__init__.py,sha256=x,12\n", encoding="utf-8")
     (dist / "direct_url.json").write_text('{"dir_info": {"editable": true}}', encoding="utf-8")
