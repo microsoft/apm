@@ -348,3 +348,71 @@ def test_a_copy_reads_its_source_and_writes_only_its_destination(tmp_path) -> No
 
     assert shot["paths"][str(source)]["kind"] == "file"
     assert not (scratch / "plugin.json").exists()
+
+
+def test_a_directory_moved_in_after_an_absent_probe_makes_no_snapshot(tmp_path) -> None:
+    """AUD W1: a path the engine probed absent that exists at the settle was created
+    during the run. A directory moved in keeps its old times (no birth time to
+    catch), so only the noted absence refuses it, on every platform."""
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    _settled()
+    reads = _captured(lambda: os.path.isdir(tmp_path / "later"))
+    staged.rename(tmp_path / "later")
+
+    assert (tmp_path / "later").is_dir()
+    with pytest.raises(ValueError, match=r"later changed during the run"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+
+
+def test_a_listed_directory_holding_the_runs_scratch_never_hides_a_concurrent_add(
+    tmp_path,
+) -> None:
+    """AUD W2: the run lists a directory and writes its own scratch there; a source
+    added beside it concurrently would land in the post-change listing, so the
+    directory makes no snapshot."""
+    home = tmp_path / "home"
+    home.mkdir()
+    scratch = home / "install-snapshots"
+    _settled()
+
+    def run() -> None:
+        os.listdir(home)
+        scratch.mkdir()
+        scratch.rmdir()
+
+    reads = read_set.start((), (str(scratch),))
+    try:
+        run()
+    finally:
+        read_set.stop(reads)
+    (home / "new-skill.md").write_text("x", encoding="utf-8")  # a concurrent writer
+
+    assert not scratch.exists()
+    with pytest.raises(ValueError, match=r"home changed during the run"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+
+
+@pytest.mark.parametrize(("fs", "records"), [("nfs", False), ("cifs", False), ("ext4", True)])
+def test_a_read_on_a_network_filesystem_is_never_recorded(tmp_path, fs, records) -> None:
+    """AUD W3: file times on a network filesystem come from the server's clock, so
+    the during-run rule cannot vouch for them: a run that read there never records."""
+    source = tmp_path / "SKILL.md"
+    source.write_text("x", encoding="utf-8")
+    _settled()
+    reads = _captured(source.read_text)
+    shot = None
+    try:
+        shot = read_set.snapshot(
+            reads,
+            time.time_ns(),
+            (),
+            _fine_device(tmp_path),
+            reads.started_ns,
+            fs_type=lambda path: fs,
+        )
+    except ValueError as exc:
+        assert "network filesystem" in str(exc)
+
+    assert source.read_text(encoding="utf-8") == "x"
+    assert (shot is not None) is records

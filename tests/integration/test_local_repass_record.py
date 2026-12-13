@@ -433,7 +433,14 @@ sys.meta_path.insert(0, _Finder())
 def test_a_concurrent_source_edit_before_settle_is_never_replayed_as_a_no_op(tmp_path) -> None:
     """#6053 (a), Gate B: a source edited after the engine read it and before the
     recording run settles is never recorded with that run's no-op result; the next
-    run takes the full path and deploys the edit."""
+    run takes the full path and deploys the edit.
+
+    Every run of this cell drives the source entry point: the edit is injected
+    through a sitecustomize, which a frozen binary never imports, and all three
+    runs must be the same build for a record to apply."""
+    import sys
+
+    _APM[:] = [sys.executable, "-c", "from apm_cli.entrypoint import main; main()"]
     world = _World(tmp_path / "w")
     edit = world.plugins[0] / "skills" / "np00-s0" / "SKILL.md"
     flag = tmp_path / "flag"
