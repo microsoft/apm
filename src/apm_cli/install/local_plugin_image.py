@@ -15,6 +15,7 @@ run did not produce, takes the full copy-and-validate path.
 from __future__ import annotations
 
 import functools
+import os
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -70,22 +71,78 @@ def record_resolved_local_plugin(
 
     # The image was written from one strict read of its source: record the
     # digests of those bytes instead of walking and hashing the copy (#5838 L1).
-    scan = take_source_scan(image)
+    source, scan = take_source_scan(image) or (None, None)
     legacy = not records_framed_content_hashes(getattr(ctx, "existing_lockfile", None))
     if scan is not None and ctx.update_refs and dep_key not in ctx.local_copy_digests:
         ctx.local_copy_digests[dep_key] = scan.digests(legacy=legacy)
-    if image.is_dir() and _is_plain_legacy_plugin(dep_ref, image):
+    plain, plugin_json = _plain_legacy_plugin(dep_ref, image) if image.is_dir() else (False, None)
+    if plain:
         files = scan.payload if scan is not None else package_payload_paths(image)
         digests = scan.digests(legacy=legacy) if scan is not None else package_digests(ctx, image)
         staged_name = image.name if image.name != destination.name else None
+        seal = None
+        if scan is not None:
+            seal = _seal_fresh_image(
+                dep_ref, dep_key, source, image, plugin_json, destination, scan
+            )
         ctx.resolved_local_plugins[dep_key] = ResolvedLocalPlugin(
-            digests, files, destination.resolve(), staged_name
+            digests, files, destination.resolve(), staged_name, seal=seal
         )
         # This build normalizes the image next; the stamp lets a re-pass reuse it.
         stamp_normalized_image(destination)
         if ctx.update_refs:
             ctx.local_copy_digests[dep_key] = digests
     record_local_copy_digests(ctx, dep_key, image)
+
+
+def _seal_fresh_image(
+    dep_ref: Any,
+    dep_key: str,
+    source: Path,
+    image: Path,
+    plugin_json: Path | None,
+    destination: Path,
+    scan: Any,
+) -> object | None:
+    """Seal a NEW image written from one read of its source (#5838 L1 car 1).
+
+    The manifest and skill receipt are the running build's in-memory synthesis
+    for the source, and every deployable member (the raw payload and each
+    ``.apm/skills`` copy normalization writes) is bound to the digest of the
+    bytes the scan read, so integrate takes the image without a second walk and
+    each reader verifies the bytes it deploys. Only a skills-only plugin whose
+    manifest names itself, at a destination nothing occupies yet, is sealed.
+    """
+    import json
+
+    from apm_cli.deps.plugin_parser import expected_skills_only_normalization
+    from apm_cli.utils import sealed_files
+
+    if plugin_json is None or os.path.lexists(destination):
+        return None
+    rel_json = plugin_json.relative_to(image).as_posix()
+    source_json = source / rel_json
+    if rel_json not in scan.payload or not _skills_only(source, source_json):
+        return None
+    try:
+        manifest = json.loads(scan.kept[rel_json])
+    except ValueError:
+        return None
+    if not isinstance(manifest, dict) or not manifest.get("name"):
+        return None
+    synthesized, receipt, copies = expected_skills_only_normalization(
+        source, source_json, scan.payload
+    )
+    members = dict(scan.file_digests)
+    for path, member in copies.items():
+        members[member] = scan.file_digests[path]
+    return sealed_files.seal_image(
+        destination,
+        {"apm.yml": synthesized, _SKILL_SOURCES: receipt},
+        members,
+        owner=dep_ref.get_display_name(),
+        key=dep_key,
+    )
 
 
 def _validated_at(ctx: Any, dep_key: str, install_path: Path, destination: Path) -> bool:
