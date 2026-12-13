@@ -168,3 +168,48 @@ def test_a_file_written_just_before_the_run_settles_on_a_fixed_ntfs_volume(tmp_p
     )
     assert str(source) in shot["paths"]
     assert source.read_bytes() == b"aaaa"
+
+
+@_windows
+def test_a_write_through_a_handle_still_open_at_settle_is_refused(tmp_path) -> None:
+    """AUD WL1: settle stats each path itself (never a listing's lazily updated
+    directory-entry times), so a writer whose handle is still open is seen."""
+    source = tmp_path / "SKILL.md"
+    source.write_bytes(b"aaaa")
+    time.sleep(0.3)
+    with open(source, "r+b") as writer:  # opened before the run: no event in it
+        reads = read_set.start()
+        try:
+            source.read_bytes()
+            os.listdir(tmp_path)
+        finally:
+            read_set.stop(reads)
+        writer.write(b"bbbb")
+        writer.flush()
+
+        with pytest.raises(ValueError, match=r"changed during the run \((mtime|ctime)"):
+            read_set.snapshot(
+                reads, time.time_ns(), (), frozenset(), reads.started_ns, lambda p: "NTFS"
+            )
+    assert source.read_bytes() == b"bbbb"
+
+
+@_windows
+def test_a_change_stamped_a_coarse_tick_before_the_precise_start_is_refused(tmp_path) -> None:
+    """AUD WL2(c): NTFS stamps the coarse system time, up to a tick behind the precise
+    clock the run starts from; the tick lag absorbs it."""
+    source = tmp_path / "SKILL.md"
+    source.write_bytes(b"aaaa")
+    info = os.lstat(source)
+    reads = read_set.start()
+    read_set.stop(reads)
+    stamped = max(info.st_mtime_ns, read_set._changed_ns(str(source), info))
+
+    with pytest.raises(ValueError, match=r"changed during the run"):
+        read_set._require_settled(
+            reads, str(source), info, stamped + 15_000_000, frozenset(), False
+        )
+    read_set._require_settled(
+        reads, str(source), info, stamped + 2 * read_set.TICK_LAG_NS, frozenset(), False
+    )
+    assert source.read_bytes() == b"aaaa"

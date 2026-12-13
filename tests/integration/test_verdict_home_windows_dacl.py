@@ -91,4 +91,5 @@ def test_a_null_dacl_home_is_not_private(tmp_path) -> None:
     )  # DACL_SECURITY_INFORMATION | UNPROTECTED: a NULL DACL
     assert status == 0, status
 
+    assert home.is_dir()
     assert _private_home(home) is False
