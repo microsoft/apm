@@ -104,9 +104,10 @@ def _bundle(world: World, name: str, *, version: str = "1.0.0", kit: bool = Fals
 def _approve_parked(world: World, bundle: str, target: str, *, scope: str = "project") -> str:
     """Install *bundle* so its executables park, then approve the printed key."""
     parked = _ok(world, "install", "--target", target, bundle, scope=scope)
-    key = re.search(r"apm approve '([^']+)'", _text(parked))
+    key = re.search(r"apm approve (?:-g )?'([^']+)'", _text(parked))
     assert key is not None, _evidence(parked)
-    _ok(world, "approve", key.group(1), scope=scope)
+    flags = ("-g",) if scope == "user" else ()
+    _ok(world, "approve", *flags, key.group(1), scope=scope)
     return key.group(1)
 
 
