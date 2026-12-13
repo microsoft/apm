@@ -2,8 +2,8 @@
 
 Status: PROTOCOL for QL's paper sign (paper only, no data). QL signs this text's sha256.
 The <AT-COMMIT> placeholders are NAMED and are the only things filled later, in ONE
-values-only commit, before any lane data: BASE, NEW and harness SHAs, the T4 landing time and
-the absolute deadlines derived from it, then (after the A/A) the R values and A/A run ids.
+values-only commit, before any lane data: BASE, NEW and harness SHAs, then (after the A/A)
+car_d_compute_r.py's output and the A/A run ids.
 QL checks that commit's diff touches placeholders only. Supersedes v2 (e5a15bd3, KILLED by schedule at 19:30 on 2026-12-13).
 
 AUTHORITY
@@ -28,7 +28,9 @@ v2's KILL CAUSE (product, now fixed; no bar was ever measured under v2)
 - Shipped W3d (main) was checked and is NOT affected (it judges only the key file it re-ACLs).
 
 BASE: <AT-COMMIT: BASE = the T4 landing main SHA> (contains #6053 and #6092).
-NEW: <AT-COMMIT: NEW = the car D (#6086) head merged with BASE>. Car D's own src delta is the one
+NEW: <AT-COMMIT: NEW = the car D (#6086) head merged with BASE>. The merge resolution is
+shown as commuting diffs (QL C7, the #6092 T4 method) and gate-signed by Gate B before the
+values commit. Car D's own src delta is the one
 at #6086@8ed4f182 (own-src patch-id <AT-COMMIT>), plus only the merge resolution, shown as
 commuting diffs (S of the #6092 T4 method). Either head moving after commit: recompose, report
 the delta, DELTA SIGN from QL before running.
@@ -42,18 +44,27 @@ BASE, after the protocol sign and before any lane data:
 - A/A-1 Linux + macOS, PAIRS=5 (15 pairs), journeys replay, install-g-14, copy-14; serial
   counts pass.
 - A/A-2 Windows, PAIRS=9 (27 pairs), journeys replay, repass, install-g-14, copy-14.
-- Statistic: the harness's paired p50 and its printed order-statistic band (one-based ranks
-  9..19 at n=27, 4..12 at n=15). R(row) := max distance of the band endpoints and of p50 from
-  1. R(key) := max within- and cross-runner spread of a count key (0 = exact).
+- Statistic (QL C2, every row): the POOLED median of all per-pair new/base CPU ratios of the
+  row (pairs keyed by runner shard and pair index, as ci_bench._ratios), with the
+  ci_bench.band 95% order-statistic band. The PRIMARY "paired x" is the pooled median of the
+  per-pair base/new ratios. Per-runner medians are report-only.
+- R (QL C3) is computed ONLY by car_d_compute_r.py, committed beside this text (its sha256 is
+  in the sign line): R(row) = max(|p50-1|, |band_lo-1|, |band_hi-1|); R(key) = max - min of
+  that count key over every runner and side of the A/A (0 = exact); a key absent from a row
+  is not judged on it; a missing observation makes R undefined (= the key is dropped).
+- Order (QL C5): both the A/A and the verdict run use ci_bench.abab's fixed interleave
+  (pair-parity alternation: even pairs base then new, odd pairs new then base).
 - Judged count keys (fixed now): stat_calls, lstat_calls, scandir_calls, realpath_calls,
   open_reads, files_written, hash_objects, spawns, lockfile_reads. hashed_bytes is reported
   only (path-length artifact). A key the A/A shows unbounded is dropped, never widened.
 - Prior data (NOT used to set any bar): pre-fix serial A/A at 110464aa exact on 8 replay keys
   (runs 49138713960 / 49138786874); macOS same-SHA control 0.977 VOID (run 49134859535);
   Windows A/A paired 0.96-1.02 (run 49111489415).
-- An A/A that does not deploy the full oracle (66 skills, 260 files) on every sample, or has
-  a missing counter, is not an instrument: fix the harness (QL delta sign), re-run the A/A.
-  Missing counters are never zeros.
+- A/A failure (QL C4): an A/A that does not deploy the full oracle (66 skills, 260 files) on
+  every sample, or has a missing counter, gets at most ONE harness repair, for exactly that
+  failure; the repair diff may not touch timing, statistics, ordering or normalization code;
+  QL signs that delta before the re-run. A second A/A failure = KILL. Missing counters are
+  never zeros.
 
 NEGATIVE CONTROL (verdict run): copy-14-plugins, a raw copy of the same 14 plugins that runs
 no apm code on either side, so it is independent of BASE vs NEW. VOID if its paired p50 lies
@@ -97,13 +108,15 @@ cells green as at 8ed4f182 (W-C1..W-C3, W1-W5 incl. the 6 OWNER RIGHTS cells, WL
 IDs, warned run), the DRIVE_FIXED and owner_ok mutants RED, FILE_DELETE_CHILD by construction;
 plus #6092's C1 cells and #6094's dir_fd cells passing on Windows where they run.
 
-KILL DATE: the clock starts at the T4 landing, defined as the committer timestamp of the main
-merge commit <AT-COMMIT: SHA + time>; absolute deadlines are printed at the protocol commit.
-Nothing runs before T4 lands (no CI bench before T4, VP rule). The protocol stands until the
-T4 landing + 30 min for the values commit to start; if T4 slips past 06:00 CET 2026-12-14,
-this text lapses and must be re-signed. Hour steps, each ending in a SHA or run id:
-- landing + 1 h <AT-COMMIT: CET>: NEW pushed, correctness gate green (incl. the O1-O4 OWNER
-  RIGHTS cells re-run at NEW, AUD cc'd), A/A runs complete, VALUES commit made and QL-checked.
-  Missed = KILL by schedule.
-- landing + 3 h <AT-COMMIT: CET>: verdict in. Missed = KILL by schedule.
-Queue delay, harness repair or a VOID never restarts the clock. No third run of anything.
+VERDICT CUSTODY (QL C6): the raw shard artifacts of every A/A and verdict run go to QL, who
+recomputes every row with car_d_compute_r.py before any PASS or FAIL counts.
+
+KILL DATE (absolute, CET 2026-12-14; VP and QL ruling 00:3x):
+- Earliest start 03:30, and only once T4 has landed (BASE = the T4 landing SHA, NEW = car D
+  merged with it). Nothing runs before (no CI bench before T4, VP rule).
+- 04:30: NEW pushed and Gate B-signed (C7), correctness gate green (incl. the O1-O4 OWNER
+  RIGHTS cells re-run at NEW, AUD cc'd), A/A runs done, values-only commit made and
+  QL-checked. Missed = KILL by schedule.
+- 06:30: verdict in, QL-recomputed. Missed = KILL by schedule.
+- If T4 has not landed by 05:30, nothing starts and this text lapses (re-sign needed).
+- Queue delay, harness repair or a VOID never moves these times. No third run of anything.
