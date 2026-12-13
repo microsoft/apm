@@ -28,3 +28,11 @@ def test_the_plugin_journeys_run_once_per_bench_run() -> None:
 
     assert journeys._journeys_for(fixture, 0, True, wanted, []) == wanted
     assert journeys._journeys_for(fixture, 0, False, wanted, wanted) == []
+
+
+def test_every_plugin_replay_journey_traces_the_verified_state_record() -> None:
+    replays = [name for name in journeys.PLUGIN_JOURNEYS if "replay" in name]
+
+    assert replays
+    for name in replays:
+        assert ("APM_INSTALL_FAST_PATH", "verdict") in journeys.JOURNEYS[name].env, name
