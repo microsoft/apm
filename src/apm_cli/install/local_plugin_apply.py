@@ -204,6 +204,40 @@ def _seal_and_members(plan: Any) -> tuple[list, dict[str, list]]:
     return image_members, skills
 
 
+def _plan_with_owners(plan: Any, verdict: Any, home: Path, profile: Any, request, logger) -> None:
+    """Where the skills land, from the deployment-plan and link-resolver owners (arch 2, D1).
+
+    The skill directories this pass builds must be exactly the plan's; anything
+    else is a defect, raised so the transaction rolls back.
+    """
+    from apm_cli.install.deployment_plan import prepare_package_deployment
+    from apm_cli.integration.skill_integrator import SkillIntegrator
+    from apm_cli.models.apm_package import PackageInfo
+    from apm_cli.utils.diagnostics import DiagnosticCollector
+
+    info = PackageInfo(
+        package=verdict.package,
+        install_path=plan.image,
+        dependency_ref=plan.dep,
+        package_type=verdict.package_type,
+    )
+    deployment = prepare_package_deployment(
+        info,
+        home,
+        targets=[profile],
+        diagnostics=DiagnosticCollector(),
+        package_name=plan.key,
+        logger=None,
+        scope=request.scope,
+        skill_subset=None,
+    )
+    if [t.name for t in deployment.projection_targets] != [_TARGET]:
+        raise RuntimeError(f"{plan.key}: deployment plan disagrees with the one-pass shape")
+    SkillIntegrator().init_target_link_resolver(
+        info, home, profile, deployment.source_plan, None, [profile]
+    )
+
+
 def _write(request, transaction, plans, lock, lock_path, home, modules_root, gate) -> Any:
     from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
     from apm_cli.core.deployment_state import (
@@ -245,6 +279,7 @@ def _write(request, transaction, plans, lock, lock_path, home, modules_root, gat
         verdict = validate_apm_package(plan.image, source_path=plan.source, read_only=True)
         if not verdict.is_valid:
             raise RuntimeError(f"{plan.dep.get_display_name()}: {verdict.errors}")
+        _plan_with_owners(plan, verdict, home, profile, request, logger)
         hashes: dict[str, str] = {}
         written: dict[Path, str] = {}
         for name in plan.skills:
