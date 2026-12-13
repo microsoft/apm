@@ -206,6 +206,96 @@ def test_direct_install_uses_config_state_for_full_lifecycle(
     _assert_changes_stay_in_scenario(outside_before, outside_after, isolated.root.name)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no obsolete JetBrains path")
+@pytest.mark.parametrize("copy", ["edited", "unedited"])
+@pytest.mark.parametrize("canonical_entry", ["present", "absent"])
+def test_an_obsolete_copy_moves_only_when_it_proves_apms_write(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    canonical_entry: str,
+    copy: str,
+) -> None:
+    """#4792: migration moves or deletes an obsolete copy only when it is APM's unchanged write.
+
+    An edited copy stays byte-identical in both files. With the canonical
+    entry present it is named once (rc0); without it every command refuses
+    before any write (rc1). install, ``--frozen`` and ``audit --ci`` agree.
+    """
+    isolated = _create_environment(tmp_path, f"obsolete-{canonical_entry}-{copy}")
+    project = isolated.work_root / "consumer"
+    project.mkdir()
+    dump_yaml({"name": "intellij-obsolete-copy", "version": "1.0.0"}, project / "apm.yml")
+    environment = isolated.subprocess_env(overrides={"APM_NON_INTERACTIVE": "1", "COLUMNS": "400"})
+    canonical, legacy, _data_path = _intellij_paths(isolated)
+    assert legacy is not None
+    seed = (
+        "install",
+        "--mcp",
+        "direct-server",
+        "--transport",
+        "http",
+        "--url",
+        _SERVER_URL,
+        "--target",
+        "intellij",
+        "--no-policy",
+    )
+    runner = _runner(apm_binary_path)
+    runner.run_sequence(
+        (seed,),
+        expected_returncodes=(0,),
+        scenario_id="intellij-obsolete-seed",
+        cwd=project,
+        env=environment,
+    )
+    if canonical_entry == "absent":
+        canonical.write_bytes(_json_bytes({"servers": {}}))
+    canonical_bytes = canonical.read_bytes()
+    url = "https://edited.example.invalid/mcp" if copy == "edited" else _SERVER_URL
+    obsolete = _json_bytes({"servers": {"direct-server": _server(url)}})
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_bytes(obsolete)
+    refused = copy == "edited" and canonical_entry == "absent"
+    rc = 1 if refused else 0
+
+    results = runner.run_sequence(
+        (
+            ("install", "--target", "intellij", "--no-policy"),
+            ("install", "--frozen", "--target", "intellij", "--no-policy"),
+            ("audit", "--ci", "--no-policy"),
+        ),
+        expected_returncodes=(rc, rc, rc),
+        scenario_id=f"intellij-obsolete-{canonical_entry}-{copy}",
+        cwd=project,
+        env=environment,
+    )
+
+    outputs = [result.stdout + result.stderr for result in results]
+    assert all(output.isascii() for output in outputs), outputs
+    if copy == "edited":
+        assert legacy.read_bytes() == obsolete
+        assert canonical.read_bytes() == canonical_bytes
+        for output in outputs:
+            text = " ".join(output.split())
+            assert "Migrated" not in output, output
+            assert str(legacy) in text and str(canonical) in text, output
+            if refused:
+                assert "Preserved" in output and "direct-server" in output, output
+            else:
+                named = [
+                    line for line in output.splitlines() if "MCP server 'direct-server'" in line
+                ]
+                assert len(named) == 1 and "Kept" in named[0], output
+                assert "no longer reads this file" in text, output
+    else:
+        assert "Migrated 1 IntelliJ MCP server" in outputs[0], outputs[0]
+        assert json.loads(legacy.read_text(encoding="utf-8")) == {"servers": {}}
+        servers = json.loads(canonical.read_text(encoding="utf-8"))["servers"]
+        assert servers == {"direct-server": _server(_SERVER_URL)}
+        for output in outputs:
+            assert "Preserved" not in output and "no longer reads this file" not in output, output
+
+
 def test_transitive_package_migrates_owned_entries_and_cleans_by_provenance(
     tmp_path: Path,
     apm_binary_path: Path,
