@@ -759,6 +759,7 @@ def _refetches_mutable_ref_during_resolution(dep_ref: DependencyReference) -> bo
         dep_ref.source == "registry"
         or getattr(dep_ref, "is_marketplace", False)
         or getattr(dep_ref, "marketplace_name", None)
+        or getattr(dep_ref, "is_virtual", False)
     )
 
 
