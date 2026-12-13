@@ -109,6 +109,56 @@ def proof_file_ok(root: Path, path: Path) -> bool:
     return stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1
 
 
+def root_remainder(path: Path, *roots: Path) -> Path | None:
+    """*path* below the first of *roots* it lexically starts with, or ``None`` (#5611).
+
+    Root-anchored: only the root was resolved (once, by the session). The
+    remainder is read as written and never resolved, so a link inside the
+    managed tree stays visible to the link check.
+    """
+    if not path.is_absolute():
+        return None
+    for root in roots:
+        try:
+            return path.relative_to(root)
+        except ValueError:
+            continue
+    return None
+
+
+def config_spelling(root: Path, lexical_root: Path, path: str | None) -> str | None:
+    """The one spelling MCP write evidence records for a config *path* (#5611).
+
+    A path under either spelling of the root (its lexical form, or *root*
+    resolved) is written under the lexical root, for every runtime alike; any
+    other path stays absolute as given.
+    """
+    if not path:
+        return None
+    absolute = Path(path).absolute()
+    lexical = Path(os.path.abspath(lexical_root))
+    rest = root_remainder(absolute, lexical, root)
+    return (absolute if rest is None else lexical / rest).as_posix()
+
+
+def anchored_proof_file_ok(root: Path, lexical_root: Path, path: Path) -> bool:
+    """:func:`proof_file_ok` for a path recorded under either spelling of *root* (#5611).
+
+    The link check runs on *root* (resolved) joined with the lexical
+    remainder: a link below the root is refused whichever spelling recorded it.
+    """
+    from apm_cli.utils.path_security import has_symlink_component
+
+    rest = root_remainder(path, Path(os.path.abspath(lexical_root)), root)
+    if rest is None:
+        return False
+    anchored = root / rest
+    if has_symlink_component(root, anchored):
+        return False
+    metadata = os.lstat(anchored)
+    return stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1
+
+
 def _recorded_files_hold(session: Any, data: Mapping[str, Any]) -> bool:
     """Whether every file the receipt records holds its recorded bytes under the root."""
     from apm_cli.core.deployment_ledger import DeploymentLedgerCodec

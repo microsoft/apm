@@ -46,7 +46,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from apm_cli.core.receipt_root import RecreatedRootError
+from apm_cli.core.receipt_root import RecreatedRootError, config_spelling
 from apm_cli.install.mcp.receipt_removal import McpReceiptRemoval
 from apm_cli.install.mcp.unowned_writes import UnownedMcpWrites
 from apm_cli.utils.paths import portable_relpath
@@ -220,6 +220,7 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
                         raise _unbound(session, data, store.path)
                     store._dirty = True  # rebind to the recreated root on save
                 for write in _parse_writes(data):
+                    write = replace(write, config=store._spelled(write.config))
                     store.writes[_ident(write)] = write
             except RecreatedRootError as exc:
                 raise McpRecreatedRootError(
@@ -275,10 +276,14 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
                 self._clients[runtime] = None
         return self._clients[runtime]
 
+    def _spelled(self, path: str | None) -> str | None:
+        """*path* in the one root-anchored spelling the evidence records (#5611)."""
+        return config_spelling(self._session.root, self.project_root, path)
+
     def _config(self, runtime: str) -> str | None:
         client = self._client(runtime)
         path = client.get_config_path() if client is not None else None
-        return Path(path).absolute().as_posix() if path else None
+        return self._spelled(path)
 
     def _existing(self, runtime: str) -> dict[str, Any] | None:
         """The runtime's native MCP entries, or None when they cannot be read."""
@@ -397,7 +402,7 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
         writes keep their per-entry checks.
         """
         from apm_cli.core import deployment_ledger
-        from apm_cli.core.receipt_root import memoized_proof, proof_file_ok
+        from apm_cli.core.receipt_root import anchored_proof_file_ok, memoized_proof
 
         session = self._session
         if not deployment_ledger._ROOT_DEVICE_REBIND_SUPPORTED or not _same_installation(
@@ -409,7 +414,9 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
             writes = _parse_writes(data)
             return bool(writes) and all(
                 write.usable
-                and proof_file_ok(session.root, Path(write.config or ""))
+                and anchored_proof_file_ok(
+                    session.root, self.project_root, Path(write.config or "")
+                )
                 and self._proven_in_profile(write)
                 for write in writes
             )
