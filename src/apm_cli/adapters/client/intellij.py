@@ -306,8 +306,16 @@ class IntelliJClientAdapter(CopilotClientAdapter):
         return parse_user_json(plain, path, require_object=True)
 
     def get_current_config(self) -> dict:
-        """Read canonical config, failing closed on malformed or unreadable data."""
-        return self._read_config(Path(self.get_config_path()))
+        """A read-only view of the canonical config: ``{}`` when it cannot be used.
+
+        Readers only list or compare entries (#5596), as on every other runtime;
+        the write path reads strictly, so an unusable file is refused once there
+        and is never rewritten.
+        """
+        try:
+            return self._read_config(Path(self.get_config_path()))
+        except IntelliJConfigError:
+            return {}
 
     def get_legacy_current_config(self) -> dict:
         """Read obsolete config for conservative ownership adoption."""
@@ -318,7 +326,7 @@ class IntelliJClientAdapter(CopilotClientAdapter):
 
     def update_config(self, config_updates: dict) -> None:
         """Merge server updates into canonical config with an atomic write."""
-        current = self.get_current_config()
+        current = self._read_config(Path(self.get_config_path()))
         servers = self._server_table(current, Path(self.get_config_path()))
         servers.update(config_updates)
         updated = dict(current)
@@ -387,6 +395,9 @@ class IntelliJClientAdapter(CopilotClientAdapter):
         legacy_names = names
         if verify is not None and names and legacy_raw is not None:
             legacy_names = names & set(verify(legacy_raw, str(legacy_path)))
+        elif verify is not None and raw is None and legacy_raw is not None:
+            # An obsolete-only entry stays; one a claim cannot prove is still named.
+            verify(legacy_raw, str(legacy_path), remove=False)
         canonical_updated, canonical_removed = _config_without_servers(
             canonical,
             names,

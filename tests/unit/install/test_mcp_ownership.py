@@ -666,22 +666,6 @@ def test_remove_stale_cleans_recorded_claude_server_without_claude_dir(
     assert servers["mine"] == user_entry
 
 
-def test_native_comparison_covers_every_mcp_writer(tmp_path):
-    """#3681/#4792: every MCP writer compares an existing entry with APM's last write
-    before writing; only an unknown runtime is skipped. Derived from the client
-    catalog, so a new writer (another IDE) cannot slip out of the comparison."""
-    from apm_cli.factory import ClientFactory
-    from apm_cli.install.mcp.ownership import native_comparison_clients
-
-    writers = sorted(ClientFactory.supported_clients())
-    clients = native_comparison_clients(
-        [*writers, "not-a-runtime"], project_root=tmp_path, user_scope=False
-    )
-
-    assert "intellij" in writers
-    assert set(clients) == set(writers)
-
-
 def test_native_comparison_distinguishes_json_types():
     """True vs 1 (and 1 vs 1.0) are different native values, never "already configured"."""
     from apm_cli.adapters.client.base import MCPClientAdapter

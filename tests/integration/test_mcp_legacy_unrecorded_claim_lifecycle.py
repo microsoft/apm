@@ -17,6 +17,7 @@ project Copilot refused this shape in v0.40.2 and still do.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -483,3 +484,38 @@ def test_uninstalling_the_last_package_leaves_its_kept_entries_to_no_receipt(
         assert again.returncode == 0, describe(again)
         assert not _kept_lines(again) and "stale MCP server" not in output, output
         assert (legacy.config.read_bytes(), kiro.read_bytes()) == before, output
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="JetBrains has no obsolete config on Windows")
+def test_a_legacy_jetbrains_claim_only_in_the_obsolete_file_is_announced(
+    scene: HarnessScene,
+) -> None:
+    """APM 0.25-0.26 wrote JetBrains servers to the obsolete data-root file. A legacy
+    claim whose entry lives only there is kept and named, exactly like the canonical
+    case, before its claim retires (#4792 O8, I9)."""
+    legacy = _Legacy(scene, "intellij", False)
+    legacy.install_legacy(deselect=False)
+    canonical = legacy.config
+    if sys.platform == "darwin":
+        root = scene.home / "Library" / "Application Support"
+    else:
+        root = scene.isolated.root / "xdg-data"
+    obsolete = root / "github-copilot" / "intellij" / "mcp.json"
+    obsolete.parent.mkdir(parents=True, exist_ok=True)
+    obsolete.write_bytes(canonical.read_bytes())
+    canonical.unlink()
+    before = obsolete.read_bytes()
+
+    legacy.retire("stale")
+    result = legacy.install()
+
+    assert result.returncode == 0, describe(result)
+    lines = [k for k in _kept_lines(result) if "JetBrains" in k]
+    (line,) = lines
+    assert str(obsolete) in flat(line) or obsolete.name in line, line
+    assert obsolete.read_bytes() == before, describe(result)
+    assert not legacy.claimed(), legacy.lock.read_text(encoding="utf-8")
+    rerun = legacy.install()
+    assert rerun.returncode == 0, describe(rerun)
+    assert not _kept_lines(rerun), describe(rerun)
+    assert obsolete.read_bytes() == before
