@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `apm install owner/repo` finds skills where `npx skills add` does, including agent folders, `skills/<group>/` and nested folders in repositories without `apm.yml`, and names each skipped `SKILL.md` and its missing field; installed packages keep their locked skills until `apm update`. (closes #5990, #6005, #6007)
+- `apm install owner/repo` finds skills where `npx skills add` does, including agent folders, `skills/<group>/` and nested folders in repositories without `apm.yml`, and names each skipped `SKILL.md` and its missing field; installed packages keep their locked skills until `apm update`; nested skills add a `skill_paths` lock field, so run `apm audit --ci` with 0.40.2 or later. (closes #5990, #6005, #6007)
 - `apm install PKG --skill NAME` also matches the `name` in a skill's SKILL.md frontmatter, ignoring ASCII case, as `npx skills add` does; names differing only in case are refused. (#6013, #6017)
 - `apm install` accepts GitHub and GitLab `tree/<ref>/<path>` URLs and Azure Repos `?path=&version=` URLs, installing the named folder at the named ref; in `apm.yml`, write them as `git:` + `path:` + `ref:`. (#6010)
 - `apm plugin init --name` sets the plugin name for an in-place scaffold, replacing the removed `apm init --plugin --name`. -- by @AndresDvst (closes #4075, #5742)
@@ -47,9 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - Credentials in a package source are masked in all console output; they were never written to `apm.yml`, the lockfile, deployed files or the cache. If CI logs from an earlier version that used such a source are shared, rotate the token. (#6010, #6021)
-- Local copies, bundles, registry archives and `apm unpack` no longer deploy version-control metadata such as `.git`. Run `apm install --no-frozen` (add `--global` if you installed there) to remove any already deployed, and `apm cache clean` to drop copies cached by earlier versions. If such a folder was committed, rotate any credential in its `config`. (#6016)
+- Local copies, bundles, registry archives and `apm unpack` no longer deploy version-control metadata such as `.git`. Run `apm install --no-frozen` (add `--global` or `--root DIR` if you installed there) to remove any already deployed, and `apm cache clean` to drop copies cached by earlier versions. If such a folder was committed, rotate any credential in its `config`. (#6016)
 - Sources percent-encoded too deeply to check, refs git cannot name, and git URLs redirecting to another host are refused. (#6021, #6024)
-- `apm install` hides every typed MCP environment value without a registry default, and Gemini CLI config references secret variables as `${NAME}`. (#5826, #5938)
+- `apm install` hides every typed MCP environment value without a registry default, and Gemini CLI config references secret variables as `${NAME}`; set them in the environment Gemini starts from. (#5826, #5938)
 
 ## [0.40.1] - 2026-12-10
 
