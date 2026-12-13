@@ -1,0 +1,107 @@
+# Car D v3 (Windows engagement of the #6053/#6092 local re-pass record): pre-registration
+
+Status: DRAFT (paper only). Two commits, both before any lane data:
+(1) PROTOCOL commit: everything below, with BASE/NEW/harness SHAs and absolute deadlines
+    filled; QL signs it BEFORE the A/A runs.
+(2) VALUES commit: only the measured R values and the A/A run ids are added; nothing else
+    may change (QL checks the diff is values-only). Supersedes v2 (e5a15bd3, KILLED by schedule at 19:30 on 2026-12-13).
+
+AUTHORITY
+- QL 19:18 CET 2026-12-13, on v2's kill: "Any re-open is a new lane: a fresh pre-registration,
+  the fix with AUD review (is OWNER RIGHTS acceptable only when the owner is the current user?),
+  and the [user-only] cell green FIRST."
+- AUD 19:2x: RULE (a), owner-equivalence O1-O4; DACL repair of existing homes REJECTED.
+  AUD SECURITY GO on #6086@8ed4f182 (condition met: run 49148090694).
+- PERF VP 00:23 CET 2026-12-14: "car D v3 pre-registration (#6086), local and paper only. Use
+  the owner-equivalence O1-O4 ... Name the S91 instrument resolution on the negative-control
+  row ... No CI bench before the T4 landing, unless it finishes by 02:30."
+
+v2's KILL CAUSE (product, now fixed; no bar was ever measured under v2)
+- Item 8 (correctness cells) was not met by 19:30: the W1/W4 privacy-POSITIVE DACL cells were
+  RED (run 49143978920, job 151175215255). Cause: Python >= 3.12.4 gives mkdir(mode=0o700)
+  (core/scope.py ensure_apm_home) an OWNER RIGHTS (S-1-3-4) full-control ACE, which
+  verdict_key_windows read as a foreign writer, so an APM-created home was never private.
+- Fix (src, AUD-ruled (a)): one helper _trusted_sid accepts S-1-3-4 only for an owner that
+  already passed W2, only on an ACE that applies to the object itself (not INHERIT_ONLY),
+  matched by SID (O1-O4). All 15 DACL cells GREEN on Windows (run 49148090694, job
+  151188385684), incl. the 6 AUD cells and the owner_ok-input mutant cell.
+- Shipped W3d (main) was checked and is NOT affected (it judges only the key file it re-ACLs).
+
+BASE: main at the Train 4 landing (contains #6053 and #6092): <AT-COMMIT: full SHA>.
+NEW: car D (#6086) merged onto BASE: <AT-COMMIT: full SHA>. Car D's own src delta is the one
+at #6086@8ed4f182 (own-src patch-id <AT-COMMIT>), plus only the merge resolution, shown as
+commuting diffs (S of the #6092 T4 method). Either head moving after commit: recompose, report
+the delta, DELTA SIGN from QL before running.
+HARNESS: <AT-COMMIT: ref and SHA>, = perf-bench-s91-pin-6adb07df plus ONLY 65d95622's in-tree
+XDG fix (needed since Train 2: the pin deployed 0 skills on both sides, runs 49153161875 /
+49153262200). Any other harness change voids this text.
+
+INSTRUMENT RESOLUTION (S91 as amended: every bar uses a margin measured by a same-SHA A/A;
+a bar finer than the measured resolution is dropped, never loosened). Run ONCE each, BASE vs
+BASE, after the protocol sign and before any lane data:
+- A/A-1 Linux + macOS, PAIRS=5 (15 pairs), journeys replay, install-g-14, copy-14; serial
+  counts pass.
+- A/A-2 Windows, PAIRS=9 (27 pairs), journeys replay, repass, install-g-14, copy-14.
+- Statistic: the harness's paired p50 and its printed order-statistic band (one-based ranks
+  9..19 at n=27, 4..12 at n=15). R(row) := max distance of the band endpoints and of p50 from
+  1. R(key) := max within- and cross-runner spread of a count key (0 = exact).
+- Judged count keys (fixed now): stat_calls, lstat_calls, scandir_calls, realpath_calls,
+  open_reads, files_written, hash_objects, spawns, lockfile_reads. hashed_bytes is reported
+  only (path-length artifact). A key the A/A shows unbounded is dropped, never widened.
+- Prior data (NOT used to set any bar): pre-fix serial A/A at 110464aa exact on 8 replay keys
+  (runs 49138713960 / 49138786874); macOS same-SHA control 0.977 VOID (run 49134859535);
+  Windows A/A paired 0.96-1.02 (run 49111489415).
+- An A/A that does not deploy the full oracle (66 skills, 260 files) on every sample, or has
+  a missing counter, is not an instrument: fix the harness (QL delta sign), re-run the A/A.
+  Missing counters are never zeros.
+
+NEGATIVE CONTROL (verdict run): copy-14-plugins, a raw copy of the same 14 plugins that runs
+no apm code on either side, so it is independent of BASE vs NEW. VOID if its paired p50 lies
+outside 1 +- R(copy-14) from the same-OS A/A; ONE rerun with this text; a second VOID = KILL.
+Its expected output is its own copied tree (equal on both sides), not the install oracle.
+install-g-14-plugins is NOT a control on Windows (NEW parses the argv and reads the lockfile
+in _candidate there, BASE does not): it is a product-overhead row, judged below.
+
+PRIMARY (Windows, default PARALLEL resolve; S88): install-g-23-plugins-replay, windows-2025,
+PAIRS=9 x 3 runners = 27 pairs. KILL if paired x < 2, hit < 27/27, or the deployed/lockfile
+oracle is unequal on any sample. Also KILL if any NEW replay sample shows spawns > 0 or
+requests > 0, or a missing spawn/request observation (lesson 27). Expected ~8x (oracle 8.07x,
+run 49059492199). If R(replay, Windows) >= 0.5 the run is VOID (instrument).
+
+NO-REGRESSION (Windows, same run):
+- repass (the recording run): PASS requires ALL of: paired p50 <= 1.05 (ALWAYS required, per
+  v2's QL condition), AND median settle T <= 5% of base repass CPU p50, where T is read from
+  each replay sample's "recording run: recorded (N paths, B bytes, T s)" field (27 values; a
+  missing T is a failure, not a zero). If R(repass, Windows) > 0.05 the row is "not resolved"
+  and cannot PASS: the lane verdict is KILL, not a waiver.
+- install-g-14 (first install, overhead of the new parse/_candidate): paired p50 <= 1.02 if
+  R(install-g-14, Windows) <= 0.02; otherwise "not resolved" = KILL.
+- claude-churn hit 27/27; home-churn recorded+miss 27/27.
+
+POSIX PARITY (car D's POSIX hit-path change is expected to be nil):
+- Linux: replay hit 15/15; CPU p50 <= 1.02 if R(replay, Linux) <= 0.02, else CPU is reported
+  only and the claim is hit and count parity, not CPU parity; counts new <= base + R(key) on
+  every judged key the A/A bounds.
+- macOS: replay hit 15/15; counts new <= base + R(key); CPU reported only.
+- Serial counts are a count oracle only, never speed evidence (S88).
+
+POPULATION CLAIM (if PASS): MEASURED = pip-installed (venv console script) apm on
+windows-2025, NTFS fixed volume, the tree-10 plugin fixture, target opencode, APM home and
+sources under the runner profile. ELIGIBLE BY DESIGN, NOT MEASURED: the standalone binary,
+ReFS, other fixed local volumes, APM-created 0o700 homes carrying OWNER RIGHTS. Everything
+else (UNC/remote/removable, cloud/offline files, non-private home) falls through to the full
+path (fail-closed).
+
+CORRECTNESS GATE (required for QL's sign, at NEW, Windows CI run ids + node ids): the car D
+cells green as at 8ed4f182 (W-C1..W-C3, W1-W5 incl. the 6 OWNER RIGHTS cells, WL1/WL2, file
+IDs, warned run), the DRIVE_FIXED and owner_ok mutants RED, FILE_DELETE_CHILD by construction;
+plus #6092's C1 cells and #6094's dir_fd cells passing on Windows where they run.
+
+KILL DATE: the clock starts at the T4 landing, defined as the committer timestamp of the main
+merge commit <AT-COMMIT: SHA + time>; absolute deadlines are printed at the protocol commit.
+If T4 has not landed by 02:30 CET 2026-12-14, nothing starts (no CI bench before T4, VP rule)
+and this text lapses; a re-open needs a new text. Hour steps, each ending in a SHA or run id:
+- landing + 1 h <AT-COMMIT: CET>: NEW pushed, correctness gate green, protocol signed, A/A
+  runs complete, VALUES commit made. Missed = KILL by schedule.
+- landing + 3 h <AT-COMMIT: CET>: verdict in. Missed = KILL by schedule.
+Queue delay, harness repair or a VOID never restarts the clock. No third run of anything.
