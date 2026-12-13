@@ -1545,13 +1545,19 @@ def _env_summary(env: Any) -> str:
 
 
 def mcp_summary(dependency: Any, registry_entry: dict[str, Any] | None = None) -> str:
-    """One-line description of what an MCP server runs (values hidden)."""
+    """One-line description of what an MCP server runs (values hidden).
+
+    The URL shows its scheme and host, the command its S-1 outline
+    (``utils/credential_rendering``); env and headers show names only.
+    """
+    from apm_cli.utils.credential_rendering import COMMAND_PLACEHOLDER, shape_argv, shape_url
+
     transport = dependency.transport or ("stdio" if dependency.command else "http")
     if dependency.url:
-        target = str(dependency.url)
+        target = shape_url(str(dependency.url)) or COMMAND_PLACEHOLDER
     elif dependency.command:
         args = dependency.args if isinstance(dependency.args, list) else []
-        target = " ".join([str(dependency.command), *(str(a) for a in args)])
+        target = shape_argv([str(dependency.command), *(str(a) for a in args)])
     elif registry_entry is not None:
         version = registry_entry.get("version")
         target = f"registry {registry_entry.get('name', dependency.name)}" + (

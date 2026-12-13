@@ -12,7 +12,8 @@ routes through these helpers instead of growing its own redaction:
   removed.
 * :func:`redact_url_userinfo` -- strip ``user:password@`` from a URL.
 * :func:`redact_embedded_urls` -- the same for every URL inside free text.
-* :func:`redact_command_line` -- a shell command for display, its structure kept.
+* :func:`shape_command_line` / :func:`shape_argv` / :func:`shape_url` -- a shell
+  command, argument vector or URL for display: its structure, values masked.
 * :func:`redact_secrets` -- replace credential-shaped substrings in free text,
   including the value of credential flags such as ``--api-key VALUE``.
 * :func:`mask_known_values` -- replace known secret values in free text.
@@ -96,58 +97,157 @@ def redact_embedded_urls(text: str, *, drop_query: bool = False) -> str:
     )
 
 
-# A single-line shell command for display: the value of every ``NAME=VALUE``
-# shell assignment wherever it stands (the name stays), the value of a user
-# flag (``-u VALUE``, ``--user=VALUE``, ``-uVALUE``), and inline ``user:pass@``.
-_ASSIGNMENT_RE = re.compile(
-    r"(?<![\w./-])([A-Za-z_][A-Za-z0-9_]*)="
-    r"(\$'[^']*'|`[^`]*`|\$\([^)]*\)|\"[^\"]*\"|'[^']*'|[^\s;&|'\"]+)"
+# How a hook command prints (#5990, AUD rule S-1 v2): an allowlist of its
+# structure. Operators, the program word of each segment, leading NAME= names,
+# flag names, no-argument short flags, header names, URL scheme and host,
+# $VAR references and script paths are shown; every other word is the
+# placeholder, so no value can leak whatever its quoting or shape. Accepted
+# residuals: a script path, URL host or $NAME-shaped literal prints verbatim.
+COMMAND_PLACEHOLDER = REDACTED
+_COMMAND_OPERATORS = ";&|<>()"
+# Operators that start a new command; a redirection's next word is a file.
+_COMMAND_SEGMENT_STARTS = frozenset({";", "|", "||", "&&", "&", "(", ")"})
+# Short-flag letters that never take a value (curl/common CLIs): only a
+# cluster of these prints whole, so a glued value (-pABC) never does.
+_COMMAND_NOARG_LETTERS = frozenset("fsSLvkiIqxnNtTe")
+_COMMAND_HEADER_FLAGS = frozenset({"-H", "--header", "--proxy-header"})
+_COMMAND_HEADER_NAME_RE = re.compile(r"^\s*([A-Za-z0-9-]+)\s*:")
+_COMMAND_NAME_RE = re.compile(r"^[A-Za-z0-9_.+-]+$")
+_COMMAND_ASSIGNMENT_RE = re.compile(r"^([A-Za-z_]\w*)=")
+_COMMAND_URL_RE = re.compile(r"^([A-Za-z][\w+.-]*)://(?:[^/@?#]*@)?([^/?#:]+(?::\d+)?)(.*)$")
+_COMMAND_REFERENCE_RE = re.compile(r"^\$\{?[A-Za-z_]\w*\}?$")
+_COMMAND_SCRIPT_RE = re.compile(
+    r"^(\$\{?\w+\}?|~|\.{1,2}|[A-Za-z]:)?[\\/]?([\w.@+-]+[\\/])*[\w.@+-]+"
+    r"\.(sh|bash|zsh|py|js|mjs|cjs|ts|ps1|rb|pl)$"
 )
-# A curl-style header argument (``-H``, ``--header``, ``--header=``, joined
-# ``-H<arg>``), quoted or with escaped spaces: its value is masked, its name kept.
-_HEADER_RE = re.compile(
-    r"(?<![\w-])(-H|--header)(=|\s+)?"
-    r"(?:'(?P<sname>[^':]+):[ \t]*(?P<svalue>[^']*)'"
-    r"|\"(?P<dname>[^\":]+):[ \t]*(?P<dvalue>[^\"]*)\""
-    r"|(?P<name>[^\s'\":=]+):(?P<value>(?:\\\s|[^\s])+))"
-)
-_USER_FLAGS = frozenset({"-u", "-U", "--user", "--proxy-user"})
-_GLUED_USER_FLAG_RE = re.compile(r"^-[uU][^=\s]")
-_INLINE_USERINFO_RE = re.compile(r"(^|[=/'\"])[^\s=/@'\"]+:[^\s@'\"]*@")
+_COMMAND_PROGRAM_MAX = 32
+_COMMAND_CLUSTER_MAX = 5
+# A Windows path (C:\\x or a\\b, outside quotes) lexes without
+# POSIX escapes, so the path is read whole instead of losing its separators.
+_COMMAND_QUOTED_RE = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
+_COMMAND_WINDOWS_PATH_RE = re.compile(r"(?:[A-Za-z]:|\w)\\[A-Za-z0-9]")
 
 
-def _masked_header(match: re.Match[str]) -> str:
-    flag = match.group(1) + (match.group(2) or "")
-    for mark, name in (("'", "sname"), ('"', "dname")):
-        if match.group(name) is not None:
-            return f"{flag}{mark}{match.group(name)}: {REDACTED}{mark}"
-    return f"{flag}{match.group('name')}:{REDACTED}"
+def _command_program(word: str) -> bool:
+    return bool(_COMMAND_NAME_RE.match(word)) and len(word) <= _COMMAND_PROGRAM_MAX
 
 
-def redact_command_line(text: str) -> str:
-    """Return a single-line shell command for display with its secret carriers masked.
+def _command_operator(word: str) -> bool:
+    return bool(word) and set(word) <= set(_COMMAND_OPERATORS)
 
-    The command's structure (program, pipes, script paths, flag names and
-    assignment names) stays readable.
+
+def _command_header(value: str) -> str:
+    """A header argument: its name kept, its value masked."""
+    name = _COMMAND_HEADER_NAME_RE.match(value)
+    return f"'{name.group(1)}: {COMMAND_PLACEHOLDER}'" if name else COMMAND_PLACEHOLDER
+
+
+def _command_header_cluster(word: str) -> bool:
+    """``-sSLH``: no-argument letters ending in ``H``, so the next word is a header."""
+    letters = word[1:]
+    return (
+        len(word) <= _COMMAND_CLUSTER_MAX
+        and letters.endswith("H")
+        and set(letters[:-1]) <= _COMMAND_NOARG_LETTERS
+    )
+
+
+def _command_short_flag(word: str) -> str:
+    if len(word) == 2 or _command_header_cluster(word):
+        return word
+    if word.startswith("-H"):
+        return f"-H{_command_header(word[2:])}"
+    if len(word) <= _COMMAND_CLUSTER_MAX and set(word[1:]) <= _COMMAND_NOARG_LETTERS:
+        return word
+    return f"{word[:2]}{COMMAND_PLACEHOLDER}"
+
+
+def _command_word(word: str, program: bool, header: bool) -> str:
+    placeholder = COMMAND_PLACEHOLDER
+    if _command_operator(word):
+        return word
+    if header:
+        return _command_header(word)
+    assignment = _COMMAND_ASSIGNMENT_RE.match(word)
+    if assignment and program:
+        return f"{assignment.group(1)}={placeholder}"
+    if word.startswith("--"):
+        name, equals, value = word.partition("=")
+        if not _COMMAND_NAME_RE.match(name[2:] or "-"):
+            return placeholder
+        if not equals:
+            return name
+        shown = _command_header(value) if name in _COMMAND_HEADER_FLAGS else placeholder
+        return f"{name}={shown}"
+    if word.startswith("-") and len(word) > 1:
+        return _command_short_flag(word)
+    url = shape_url(word)
+    if url is not None:
+        return url
+    if _COMMAND_REFERENCE_RE.match(word) or _COMMAND_SCRIPT_RE.match(word):
+        return word
+    if program and _command_program(word):
+        return word
+    return placeholder
+
+
+def shape_url(text: str) -> str | None:
+    """Return a URL as ``scheme://host[:port]``, plus the placeholder for any path or query.
+
+    Userinfo, path, query and fragment are never shown. ``None`` when *text*
+    is not a URL.
     """
-    text = _HEADER_RE.sub(_masked_header, text)
-    text = _ASSIGNMENT_RE.sub(lambda match: f"{match.group(1)}={REDACTED}", text)
+    url = _COMMAND_URL_RE.match(text)
+    if url is None:
+        return None
+    rest = "" if url.group(3) in ("", "/") else f"/{COMMAND_PLACEHOLDER}"
+    return f"{url.group(1)}://{url.group(2)}{rest}"
+
+
+def shape_argv(words: Iterable[str]) -> str:
+    """Return an argument vector as its structure (the S-1 rules), every value masked.
+
+    Each element is one word, never split again, so an argument holding spaces
+    is judged whole. Adjacent placeholders print as one.
+    """
     shown: list[str] = []
-    user_value = False
-    for word in text.split(" "):
-        flag, equals, _value = word.partition("=")
-        if user_value:
-            word, user_value = REDACTED, False
-        elif word in _USER_FLAGS:
-            user_value = True
-        elif equals and flag in _USER_FLAGS:
-            word = f"{flag}={REDACTED}"
-        elif _GLUED_USER_FLAG_RE.match(word):
-            word = f"{word[:2]}{REDACTED}"
-        else:
-            word = _INLINE_USERINFO_RE.sub(lambda match: f"{match.group(1)}{REDACTED}@", word)
-        shown.append(word)
+    program, header = True, False
+    for word in words:
+        rendered = _command_word(word, program, header)
+        if not (rendered == COMMAND_PLACEHOLDER and shown and shown[-1] == rendered):
+            shown.append(rendered)
+        header = word in _COMMAND_HEADER_FLAGS or (
+            word.startswith("-") and not word.startswith("--") and _command_header_cluster(word)
+        )
+        if word in _COMMAND_SEGMENT_STARTS:
+            program = True
+        elif _command_operator(word):
+            program = False  # a redirection: its next word is a file
+        elif program and not _COMMAND_ASSIGNMENT_RE.match(word):
+            program = False
     return " ".join(shown)
+
+
+def shape_command_line(text: str) -> str:
+    """Return a single-line shell command as its structure, every value a placeholder.
+
+    Shown: operators, each segment's program word (a plain name of at most 32
+    characters, or a script path), the names of leading ``NAME=`` assignments,
+    ``--flag`` names, short flags of up to four letters, a URL's scheme and
+    host, ``$VAR`` references and script paths. A command that does not lex
+    shows its program word, if plain, and the placeholder.
+    """
+    import shlex
+
+    windows = _COMMAND_WINDOWS_PATH_RE.search(_COMMAND_QUOTED_RE.sub("", text))
+    try:
+        lexer = shlex.shlex(text, posix=not windows, punctuation_chars=_COMMAND_OPERATORS)
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        first = text.strip().split(" ", 1)[0]
+        return f"{first} {COMMAND_PLACEHOLDER}" if _command_program(first) else COMMAND_PLACEHOLDER
+    return shape_argv(words)
 
 
 def mask_known_values(text: str, values: Iterable[str]) -> str:

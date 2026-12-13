@@ -303,19 +303,20 @@ def _escape_json_pointer(value: str) -> str:
 def display_hook_command(text: str) -> str:
     """How APM prints a hook command: the one display owner (#5990).
 
-    One line, rendered through the shared redaction owner
-    (``utils/credential_rendering``), then printable ASCII. Every printed hook
+    One line, shaped by the shared redaction owner
+    (``utils/credential_rendering.shape_command_line``: its structure, every
+    value masked), then printable ASCII. Every printed hook
     command goes through here.
     """
     from apm_cli.utils.credential_rendering import (
-        redact_command_line,
         redact_embedded_urls,
         redact_secrets,
+        shape_command_line,
     )
     from apm_cli.utils.diagnostics import printable_ascii_text
 
     single_line = redact_embedded_urls(" ".join(text.split()), drop_query=True)
-    return printable_ascii_text(redact_secrets(redact_command_line(single_line)))
+    return printable_ascii_text(redact_secrets(shape_command_line(single_line)))
 
 
 # Mappings whose values APM never prints as written, and a value that is only a
@@ -379,13 +380,5 @@ def summarize_hook_command(entry: dict) -> str:
             break
     if not command:
         return "runs hook command"
-    # Collapse any internal whitespace (including embedded newlines) so the
-    # summary is always single-line: a hook command containing a newline must
-    # not break install-log formatting or enable log-spoofing.
-    # The whole command is rendered first, so a word is only ever shown in context.
-    command = display_hook_command(command)
-    for token in command.split():
-        cleaned = token.strip("\"'")
-        if ("/" in cleaned or cleaned.startswith(".")) and not {"=", "@", "["} & set(cleaned):
-            return f"runs {cleaned}"
-    return f"runs {command}"
+    # The whole command's outline (one line), so `curl ... | sh` keeps both ends.
+    return f"runs {display_hook_command(command)}"

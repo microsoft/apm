@@ -287,7 +287,7 @@ _HOOK_DISPLAY_FUNCTION = "display_hook_command"
 _HOOK_DOCUMENT_WALKER = "display_hook_document.shown"
 _HOOK_DISPLAY_STEPS = (
     "redact_embedded_urls",
-    "redact_command_line",
+    "shape_command_line",
     "redact_secrets",
     "printable_ascii_text",
 )
