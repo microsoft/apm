@@ -28,6 +28,7 @@ OWNER_MODULE = "apm_cli.install.verdict_core"
 ALIASES_PATH = "src/apm_cli/install/verdict_record.py"
 # verdict_record's private name -> the owner's public name.
 ALIASES = {
+    "FROZEN_MANIFEST": "FROZEN_MANIFEST",
     "_Digest": "Digest",
     "_Tee": "Tee",
     "_build_identity": "build_identity",
@@ -41,6 +42,9 @@ ALIASES = {
 # Names distinctive enough that a definition elsewhere is a second implementation.
 OWNED_DEFINITIONS = frozenset(
     {
+        "FROZEN_MANIFEST",
+        "_frozen_manifest",
+        "frozen_manifest",
         "Digest",
         "_Digest",
         "Tee",
@@ -73,36 +77,144 @@ def _imports_owner(root: ast.AST) -> bool:
     return False
 
 
-def _defined(root: ast.AST) -> list[str]:
-    return [
+def _is_owner_alias(value: ast.AST | None) -> bool:
+    """``_core.<name>``: the alias shim's plain re-export of the owner (checked by name below)."""
+    return (
+        isinstance(value, ast.Attribute)
+        and isinstance(value.value, ast.Name)
+        and value.value.id == "_core"
+    )
+
+
+_SCOPE_BLOCKS = (
+    ast.If,
+    ast.Try,
+    ast.With,
+    ast.AsyncWith,
+    ast.For,
+    ast.AsyncFor,
+    ast.While,
+    ast.Match,
+)
+if hasattr(ast, "TryStar"):
+    _SCOPE_BLOCKS = (*_SCOPE_BLOCKS, ast.TryStar)
+
+
+def _module_statements(root: ast.AST) -> list[ast.stmt]:
+    """Every statement that runs at module scope: the body and every if/try/with/
+    for/while/match block under it (Gate D T1, V2), never a def or class body."""
+    found: list[ast.stmt] = []
+    pending = list(getattr(root, "body", ()))
+    while pending:
+        node = pending.pop(0)
+        found.append(node)
+        if isinstance(node, _SCOPE_BLOCKS):
+            for field in ("body", "orelse", "finalbody"):
+                pending.extend(getattr(node, field, ()))
+            for handler in getattr(node, "handlers", ()):
+                pending.extend(handler.body)
+            for case in getattr(node, "cases", ()):
+                pending.extend(case.body)
+    return found
+
+
+_NEW_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+
+
+def _module_expression_bindings(node: ast.stmt) -> list[str]:
+    """Names a module-scope statement binds inside its own expressions: assignment
+    expressions (Gate D V3) and match capture patterns (V2). Nested statements are
+    visited on their own; def, class and lambda bodies are another scope."""
+    names: list[str] = []
+    pending: list[ast.AST] = [
+        child for child in ast.iter_child_nodes(node) if not isinstance(child, ast.stmt)
+    ]
+    while pending:
+        current = pending.pop()
+        if isinstance(current, _NEW_SCOPES):
+            continue
+        if isinstance(current, ast.NamedExpr):
+            names.extend(_names(current.target))
+        elif isinstance(current, (ast.MatchAs, ast.MatchStar)) and current.name:
+            names.append(current.name)
+        elif isinstance(current, ast.MatchMapping) and current.rest:
+            names.append(current.rest)
+        pending.extend(
+            child for child in ast.iter_child_nodes(current) if not isinstance(child, ast.stmt)
+        )
+    return names
+
+
+def _module_bindings(root: ast.AST) -> list[tuple[str, ast.AST | None]]:
+    """(name, value) for every module-scope binding: plain, annotated (Gate D T2)
+    and augmented assignments, loop and ``with`` targets, assignment expressions
+    and match captures (V2, V3). A value of ``None`` is never a plain alias."""
+    bindings: list[tuple[str, ast.AST | None]] = []
+    for node in _module_statements(root):
+        bindings.extend((name, None) for name in _module_expression_bindings(node))
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                bindings.extend((name, node.value) for name in _names(target))
+        elif isinstance(node, ast.AnnAssign):
+            bindings.extend((name, node.value) for name in _names(node.target))
+        elif isinstance(node, (ast.AugAssign, ast.For, ast.AsyncFor)):
+            bindings.extend((name, None) for name in _names(node.target))
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                if item.optional_vars is not None:
+                    bindings.extend((name, None) for name in _names(item.optional_vars))
+    return bindings
+
+
+def _names(target: ast.AST) -> list[str]:
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return [name for element in target.elts for name in _names(element)]
+    return []
+
+
+def _plain_alias(name: str, value: ast.AST | None) -> bool:
+    """``name = _core.<its own public name>``: the only binding the shim may make."""
+    return _is_owner_alias(value) and ALIASES.get(name) == value.attr  # type: ignore[union-attr]
+
+
+def _defined(root: ast.AST, *, alias_shim: bool = False) -> list[str]:
+    """Owned names a module defines: a def/class anywhere, or any module-scope
+    binding (in an if/try/with/for/while block too).
+
+    A binding (a lambda, ``functools.partial``, another callable) is a
+    definition. Only the alias shim may bind an owned name, and only as its own
+    plain ``_core.<name>`` alias (:func:`_alias_findings`).
+    """
+    names = [
         node.name
         for node in ast.walk(root)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
         and node.name in OWNED_DEFINITIONS
     ]
+    names.extend(
+        name
+        for name, value in _module_bindings(root)
+        if name in OWNED_DEFINITIONS and not (alias_shim and _plain_alias(name, value))
+    )
+    return names
 
 
 def _alias_findings(root: ast.AST) -> list[Violation]:
-    bound: dict[str, str | None] = {}
-    for node in getattr(root, "body", ()):
-        if isinstance(node, ast.Assign) and len(node.targets) == 1:
-            target = node.targets[0]
-            if isinstance(target, ast.Name) and target.id in ALIASES:
-                value = node.value
-                plain = (
-                    isinstance(value, ast.Attribute)
-                    and isinstance(value.value, ast.Name)
-                    and value.value.id == "_core"
-                )
-                bound[target.id] = value.attr if plain else None
+    """Each private name is bound, everywhere at module scope, only as its plain alias."""
+    bound: dict[str, list[bool]] = {}
+    for name, value in _module_bindings(root):
+        if name in ALIASES:
+            bound.setdefault(name, []).append(_plain_alias(name, value))
     return [
         _summary(
             GUARD_VERDICT_CORE_OWNER,
             ALIASES_PATH,
-            f"{name} must be the plain alias '{name} = _core.{public}'",
+            f"{name} must be bound only as the plain alias '{name} = _core.{public}'",
         )
         for name, public in sorted(ALIASES.items())
-        if bound.get(name) != public
+        if not bound.get(name) or not all(bound[name])
     ]
 
 
@@ -115,7 +227,7 @@ def check_verdict_core_owner(provider: FactsProvider) -> tuple[Violation, ...]:
         index = provider.tree_index(path)
         if index is None or index.root is None:
             continue
-        for name in _defined(index.root):
+        for name in _defined(index.root, alias_shim=path == ALIASES_PATH):
             findings.append(
                 _summary(
                     GUARD_VERDICT_CORE_OWNER,

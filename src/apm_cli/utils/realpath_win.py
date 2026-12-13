@@ -512,9 +512,11 @@ def release_held(under: object = None) -> None:
     re-hold that tree before the operation runs. On every platform it first drops
     this command's link-free proofs there (:func:`realpath.forget_proofs`).
     """
+    from apm_cli.utils.path_security import forget_named
     from apm_cli.utils.realpath import forget_proofs
 
     forget_proofs(under)
+    forget_named(under)  # a link APM creates or removes there is probed again (AUD D0a-1)
     if not ENABLED or not (_held or _registered or _root):
         return
     base = None

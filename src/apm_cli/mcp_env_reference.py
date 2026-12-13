@@ -190,7 +190,7 @@ def adapter_env_reference(adapter: Any) -> EnvReference:
 
 
 class UnresolvedArgumentReference(ValueError):
-    """A launcher argument references a variable this write has no value for."""
+    """A launcher argument references a variable this render has no value for."""
 
     def __init__(self, names: str, *, host_environment: bool) -> None:
         super().__init__(f"Unresolved environment reference in MCP launcher argument: {names}")
