@@ -11,7 +11,11 @@ from typing import Any, ClassVar
 
 from ...core.command_logger import library_logger
 from ...core.remediation import MCP_ENV_VARS_UNRESOLVED
-from ...mcp_env_reference import RuntimeEnvSubstitution, adapter_env_reference
+from ...mcp_env_reference import (
+    RuntimeEnvSubstitution,
+    adapter_env_reference,
+    resolve_argument_references,
+)
 from ...models.dependency.mcp import TrustedEnvLiteral, merge_passthrough_extra
 from ...utils.atomic_io import umask_file_mode
 from ...utils.diagnostics import printable_ascii_text
@@ -1729,7 +1733,7 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             self._last_legacy_angle_vars.update(_extract_legacy_angle_vars(processed))
             processed = self._translate_env_placeholder_for_runtime(processed)
         elif adapter_env_reference(self).resolves_argument_references:
-            processed = self._resolve_argument_references_at_install(processed, resolved_env)
+            processed = resolve_argument_references(processed, resolved_env, self.target_name)
         else:
             # Resolve only the legacy ``<VAR>`` form; newer syntaxes are
             # preserved verbatim for backward compatibility.
@@ -1749,34 +1753,6 @@ class MCPClientAdapter(FinalFingerprint, ABC):
 
             processed = runtime_pattern.sub(_replace_runtime, processed)
 
-        return processed
-
-    def _resolve_argument_references_at_install(self, value, resolved_env):
-        """Resolve every env reference in *value* for a harness that expands none.
-
-        A reference that cannot be resolved is never written as text: the write is
-        refused with a diagnostic naming the variable (req-mf-013).
-        """
-        missing: list[str] = []
-
-        def _replace(match):
-            name = match.group(1) or match.group(2)
-            resolved = (resolved_env or {}).get(name) or os.getenv(name)
-            if resolved:
-                return resolved
-            missing.append(name)
-            return match.group(0)
-
-        processed = _ENV_PLACEHOLDER_RE.sub(_replace, value)
-        if missing:
-            names = ", ".join(sorted(set(missing)))
-            library_logger().warning(
-                f"{self.target_name}: an MCP launcher argument references {names}, which is "
-                "not set, and this harness expands no references. "
-                + MCP_ENV_VARS_UNRESOLVED.bind(names=names).sentence(),
-                symbol="warning",
-            )
-            raise ValueError(f"Unresolved environment reference in MCP launcher argument: {names}")
         return processed
 
     def _resolve_env_placeholders(self, value, resolved_env):

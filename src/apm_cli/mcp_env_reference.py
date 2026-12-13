@@ -16,6 +16,7 @@ Values authored in the root ``apm.yml`` keep their bytes.
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
@@ -150,6 +151,40 @@ def adapter_env_reference(adapter: Any) -> EnvReference:
     scope_of = getattr(adapter, "_is_user_scope", None)
     user_scope = scope_of() if callable(scope_of) else bool(getattr(adapter, "user_scope", False))
     return env_reference(getattr(adapter, "target_name", ""), user_scope)
+
+
+def resolve_argument_references(
+    value: str, resolved_env: Mapping[str, str] | None, target: str
+) -> str:
+    """Resolve each env reference in a launcher argument for a harness that expands none.
+
+    A reference that cannot be resolved is never written as text: the write is
+    refused with a diagnostic naming the variable (req-mf-013).
+    """
+    missing: list[str] = []
+
+    def _replace(match: re.Match[str]) -> str:
+        name = match.group(1) or match.group(2)
+        resolved = (resolved_env or {}).get(name) or os.environ.get(name)
+        if resolved:
+            return resolved
+        missing.append(name)
+        return match.group(0)
+
+    processed = _SAME_NAME_RE.sub(_replace, value)
+    if missing:
+        from .core.command_logger import library_logger
+        from .core.remediation import MCP_ENV_VARS_UNRESOLVED
+
+        names = ", ".join(sorted(set(missing)))
+        library_logger().warning(
+            f"{target}: an MCP launcher argument references {names}, which is not set, "
+            "and this harness expands no references. "
+            + MCP_ENV_VARS_UNRESOLVED.bind(names=names).sentence(),
+            symbol="warning",
+        )
+        raise ValueError(f"Unresolved environment reference in MCP launcher argument: {names}")
+    return processed
 
 
 class RuntimeEnvSubstitution:
