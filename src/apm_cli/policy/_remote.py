@@ -66,11 +66,22 @@ REMOTE_READ_DEADLINE_SECONDS = 15.0
 _DUBIOUS_REPOSITORY_RE = re.compile(r"dubious ownership in repository at '(.*)'$", re.MULTILINE)
 
 
-def _shell_argument(value: str) -> str:
-    """*value* quoted so a remedy runs verbatim in the platform's shell."""
-    if os.name == "nt":
-        return '"' + value.replace('"', '\\"') + '"'
-    return shlex.quote(value)
+# Paths a printed Windows command may embed: inert inside double quotes in
+# cmd, PowerShell and Git Bash alike.
+_WINDOWS_COMMAND_PATH_RE = re.compile(r"[A-Za-z0-9 _./:\\-]+")
+
+
+def command_path_argument(path: str, *, windows: bool | None = None) -> str | None:
+    """*path* quoted for a command printed as a remedy, or ``None``.
+
+    ``None`` means no quoting keeps *path* literal in the user's shell; the
+    caller then names the step without printing a command. POSIX shells take
+    any printable ASCII path through ``shlex.quote``; on Windows only paths of
+    letters, digits, space and ``_ . / : \\ -`` are printed, double-quoted.
+    """
+    if os.name == "nt" if windows is None else windows:
+        return f'"{path}"' if _WINDOWS_COMMAND_PATH_RE.fullmatch(path) else None
+    return shlex.quote(path) if printable_ascii_text(path) == path else None
 
 
 def _c_locale_env() -> dict[str, str]:
@@ -120,13 +131,13 @@ def _git(project_root: Path, *args: str, deadline: float) -> str | None:
         named = _DUBIOUS_REPOSITORY_RE.search(stderr)
         repository = named.group(1) if named else str(project_root)
         refused = "git refused the repository: detected dubious ownership. If you trust it, "
-        if printable_ascii_text(repository) != repository:
-            # A command with a rewritten path would not work: name the step instead.
+        quoted = command_path_argument(repository)
+        if quoted is None:
             raise GitRemoteUnreadableError(
                 refused + "add this repository's path to git's safe.directory"
             )
         raise GitRemoteUnreadableError(
-            f"{refused}run: git config --global --add safe.directory {_shell_argument(repository)}"
+            f"{refused}run: git config --global --add safe.directory {quoted}"
         )
     detail = redact_git_diagnostic(stderr.strip().splitlines()[0] if stderr.strip() else "")
     raise GitRemoteUnreadableError(
