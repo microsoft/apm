@@ -184,7 +184,7 @@ FROZEN_OWNERS: dict[str, tuple[str, str]] = {
     "service:frozen_writes": ("implied", "the hit commits an empty diff"),
     "service:_enforce_frozen_no_rewrite": ("implied", "the hit never writes the lock"),
     "service:enforce_frozen_restored": ("implied", "package copies re-hashed (A7)"),
-    # Residual (AUD, LOW): a same-user out-of-band edit of $APM_HOME/deployment-receipts
+    # Residual (AUD, LOW): a same-user out-of-band edit of the receipt store
     # with the lock unchanged gets an rc0 hit instead of the refusal; nothing is deleted.
     "service:enforce_frozen_leftovers": ("implied", "lock MAC'd; leftovers need a lock change"),
     "service:_enforce_frozen_deployed_hashes": (
