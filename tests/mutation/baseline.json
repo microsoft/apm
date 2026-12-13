@@ -118,7 +118,7 @@
         "_normalize_lockfile_host_type",
         "_normalize_exec_status"
       ],
-      "kill_rate_floor": 0.9259,
+      "kill_rate_floor": 0.9756,
       "source": "src/apm_cli/deps/lockfile.py",
       "test_seams": [
         "tests/unit/deps/test_lockfile_field_properties.py"
