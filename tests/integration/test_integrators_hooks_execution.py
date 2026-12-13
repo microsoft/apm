@@ -52,6 +52,7 @@ from apm_cli.integration.skill_integrator import (
 from apm_cli.models.apm_package import APMPackage, PackageInfo
 from apm_cli.models.validation import PackageType
 from tests.utils.deployment_evidence import receipted_evidence
+from tests.utils.mcp_owned_baseline import owned_baseline
 
 pytestmark = [pytest.mark.integration, pytest.mark.platform_sensitive]
 
@@ -1643,12 +1644,12 @@ class TestMCPIntegratorRemoveStaleVscode:
             json.dumps({"servers": {"stale-srv": {"command": "stale"}, "keep-srv": {}}})
         )
 
-        with patch("apm_cli.factory.ClientFactory") as mock_cf:
-            mock_cf.supported_clients.return_value = ["vscode"]
+        with patch("apm_cli.factory.ClientFactory.supported_clients", return_value=["vscode"]):
             MCPIntegrator.remove_stale(
                 {"stale-srv"},
                 project_root=str(tmp_path),
                 logger=NullCommandLogger(),
+                **owned_baseline("vscode", {"stale-srv"}, project_root=str(tmp_path)),
             )
 
         config = json.loads(mcp_json.read_text())
@@ -1691,12 +1692,12 @@ class TestMCPIntegratorRemoveStaleCursor:
         mcp_json = cursor_dir / "mcp.json"
         mcp_json.write_text(json.dumps({"mcpServers": {"old-srv": {}, "new-srv": {}}}))
 
-        with patch("apm_cli.factory.ClientFactory") as mock_cf:
-            mock_cf.supported_clients.return_value = ["cursor"]
+        with patch("apm_cli.factory.ClientFactory.supported_clients", return_value=["cursor"]):
             MCPIntegrator.remove_stale(
                 {"old-srv"},
                 project_root=str(tmp_path),
                 logger=NullCommandLogger(),
+                **owned_baseline("cursor", {"old-srv"}, project_root=str(tmp_path)),
             )
 
         config = json.loads(mcp_json.read_text())

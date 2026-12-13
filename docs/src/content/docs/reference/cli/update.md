@@ -51,7 +51,7 @@ On a fresh clone or CI runner without local deployment receipts (for example a s
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--yes`, `-y` | off | Skip the interactive prompt and accept the plan. Required for non-interactive use. |
-| `--dry-run` | off | Compute and print the plan without prompting and without writing the manifest, lockfile, or filesystem. |
+| `--dry-run` | off | Compute and print the plan without prompting, without writing the manifest, lockfile, or filesystem, and without running lifecycle scripts. |
 | `--verbose`, `-v` | off | Show per-dependency resolution detail (old ref, new ref, source) and full error context. |
 | `--global`, `-g` | off | Refresh user-scope dependencies under `$APM_HOME` (default `~/.apm`) instead of the current project (mirrors `apm install -g`). |
 | `--force` | off | Overwrite locally-authored files and deploy despite critical security findings. It does not change ref freshness: update still requires current upstream refs. Use only after independent verification. |
@@ -124,7 +124,7 @@ apm update
   - **unchanged** -- already at the latest matching version or ref.
 - **Consent gate.** The prompt defaults to **No**. Without `--yes`, declining (or running in a non-interactive context) aborts with a clean exit; the manifest, lockfile, and workspace are untouched.
 - **No partial consent.** A single prompt covers both revision-pin manifest rewrites and the normal update plan; declining leaves everything unchanged.
-- **`--dry-run` skips the prompt.** It computes and prints the plan, including revision-pin SHA/tag rewrites, but never writes and never asks.
+- **`--dry-run` skips the prompt.** It computes and prints the plan, including revision-pin SHA/tag rewrites, but never writes, never asks, and runs no `pre-update`, `pre-install`, `post-install` or `post-update` script.
 - **Target contraction is reconciled.** A successful update removes unchanged dependencies' deployed files, lockfile ownership, and merge-hook config/sidecar entries for targets no longer declared in `apm.yml`, even when no dependency ref changes -- same contract as [`apm install`'s target-contraction note](../install/#notes); see [Hooks and commands](../../../producer/write-primitives/#hooks-and-commands) for what the merge-hook config/sidecar files are.
 - **One target decision covers services.** The effective target used for package deployment is reused for MCP and LSP reconciliation. Saved config targets are not re-detected or dropped after package updates. Required native config failures exit non-zero.
 - **No-op and service-only repair.** An accepted update with no dependency ref changes still reconciles missing MCP/LSP config. A manifest with only MCP/LSP dependencies also uses `apm update` as a configuration repair pass; `--dry-run` previews this without writing.
@@ -142,6 +142,8 @@ and malformed or ambiguous tag records still fail the update before writes.
 In earlier releases, `apm update` self-updated the **APM CLI binary**. That behavior moved to [`apm self-update`](../self-update/) and `apm update` was repurposed as the dependency updater described above.
 
 For one release after the rename, running `apm update` from a directory **without an `apm.yml`** prints a deprecation banner and forwards to `apm self-update`. This shim is removed in the next minor release. Use your package manager for CLI upgrades, or `apm self-update` for standalone installs.
+
+`apm update` never uses an `apm.yml` in or above your home directory from a folder below it, and never forwards that case to `apm self-update`: it exits 1 naming the file and writes nothing. Run `apm init --yes` to start a project in this folder, `apm install -g <org/repo>` and then `apm update -g` for the user scope, or run `apm update` from that file's directory.
 
 ## Related
 

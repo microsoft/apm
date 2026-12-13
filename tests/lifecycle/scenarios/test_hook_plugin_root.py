@@ -1,8 +1,9 @@
-"""A plugin hook reads its plugin's files on every target that deploys it (#2824).
+"""A plugin hook reads its plugin's files on every target that deploys it (#2824, #3094).
 
 PROMISE: P-OWN-plugin-root-hook-command-vocabulary -- a hook that resolves its
 plugin root from its own location reaches the plugin's bundled files (source:
-issue #2824, Superpowers reproduction; Claude's native plugin root already does).
+issue #2824, Superpowers reproduction; Claude's native plugin root already does;
+the Codex gap is tracked in #3094).
 
 CELL: OP=install SCOPE=project SRC=native-plugin PRIM=hook TGT=multi (claude, codex).
 Codex deploys the hook scripts alone under ``.codex/hooks/<pkg>/``, so a hook
@@ -41,7 +42,7 @@ cat "${PLUGIN_ROOT}/skills/using-superpowers/SKILL.md"
 """
 
 _CODEX_HOOK = KnownFailure(
-    "#2824",
+    "#3094",
     "the codex hook copy cannot read the skill its plugin bundles",
     r"cannot read its plugin's bundled skill",
 )
@@ -128,13 +129,13 @@ def test_the_codex_hook_reads_the_skill_its_plugin_bundles(lifecycle_world) -> N
     assert hook.is_file(), f"codex hook not deployed; .codex holds {codex}\n{output}"
     ran = _run_hook(world, hook)
     if ran.returncode != 0:
-        # #2824 is the copy's missing plugin root only; any other failure fails as itself.
+        # #3094 is the copy's missing plugin root only; any other failure fails as itself.
         missing = "skills/using-superpowers/SKILL.md" in ran.stderr and "No such file" in ran.stderr
         assert missing, (
             f"the codex hook failed for another reason: rc={ran.returncode}\n{ran.stderr}"
         )
     else:
-        # A hook that runs but prints no skill is another regression, not #2824.
+        # A hook that runs but prints no skill is another regression, not #3094.
         assert _SKILL_TEXT in ran.stdout, f"the codex hook ran but printed no skill:\n{ran.stdout}"
     assert ran.returncode == 0 and _SKILL_TEXT in ran.stdout, (
         f"the codex hook cannot read its plugin's bundled skill: rc={ran.returncode}\n"

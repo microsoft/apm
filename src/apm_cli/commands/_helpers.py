@@ -9,6 +9,7 @@ import os
 import sys
 from collections.abc import Iterable
 from pathlib import Path
+from typing import NoReturn
 
 import click
 from colorama import Fore, Style
@@ -558,37 +559,96 @@ def _create_plugin_json(config, mode: str = "agent", target_path: Path | None = 
     output_path.write_text(json.dumps(plugin_data, indent=2) + "\n", encoding="utf-8")
 
 
-def _find_apm_yml(start: Path | None = None) -> Path | None:
-    """Walk parent directories from ``start`` (or cwd) to find ``apm.yml``.
+def _directory_identity(path: Path) -> tuple[int, int] | None:
+    try:
+        info = path.stat()
+    except (OSError, RuntimeError):
+        return None
+    if not info.st_ino:  # SMB, FAT and some FUSE mounts report 0: no identity
+        return None
+    return info.st_dev, info.st_ino
 
-    Matches the npm / cargo / poetry ergonomic: a developer running
-    an ``apm`` command from a subdirectory of their project (``src/``,
-    ``docs/``, ``scripts/``) finds the manifest and operates on it.
 
-    The walk stops at the filesystem root or when an ``apm.yml`` is
-    found, whichever comes first. Returns the absolute path to the
-    ``apm.yml`` file when found; ``None`` when no project root is
-    discoverable from ``start`` upward.
+def _home_matcher():
+    """A predicate for "this resolved directory is $HOME", else ``None`` (no home known).
+
+    By device and inode when both sides have one, so another spelling of the
+    path (a link, a trailing slash, another case) cannot pass it; else by
+    real path.
+    """
+    try:
+        home_path = Path.home()
+        home_real = home_path.resolve()
+    except (OSError, RuntimeError):  # no home directory can be determined
+        return None
+    home = _directory_identity(home_path)
+
+    def is_home(candidate: Path) -> bool:
+        identity = _directory_identity(candidate) if home is not None else None
+        return identity == home if identity is not None else candidate == home_real
+
+    return is_home
+
+
+def _regular_manifest(directory: Path) -> tuple[Path, os.stat_result] | None:
+    """``(apm.yml, its lstat)`` when ``directory``'s is a regular file (or a link to one)."""
+    import stat
+
+    manifest = manifest_file(directory)
+    try:
+        info = manifest.lstat()
+    except OSError:
+        return None
+    if stat.S_ISLNK(info.st_mode) and not manifest.is_file():
+        return None
+    if not stat.S_ISLNK(info.st_mode) and not stat.S_ISREG(info.st_mode):
+        return None
+    return manifest, info
+
+
+def discover_project_manifest(start: Path | None = None) -> tuple[Path | None, Path | None]:
+    """``(apm.yml to use, apm.yml refused at or above $HOME)`` for ``start`` (or cwd).
+
+    The one project-root discovery owner for ``apm update`` and ``apm lock``
+    (``apm install`` reads only the working directory). Matches the npm /
+    cargo / poetry ergonomic: from a subdirectory of a project (``src/``,
+    ``docs/``) the walk up finds the project's manifest.
+
+    The walk never adopts the user's home directory, or anything above it,
+    from a folder below it (#5448): a stray ``~/apm.yml`` must not turn a new
+    folder into the home project. ``$HOME`` is a project root only when it is
+    the working directory itself; with no determinable home there is no stop.
+    The first manifest the stop refused is returned second, so a command can
+    refuse with :func:`refuse_home_manifest`; a warning names it.
 
     An ancestor ``apm.yml`` another user owns is never adopted (git's
     ``safe.directory`` class): ``/tmp/work`` must not run another
     user's ``/tmp/apm.yml``. It is skipped with a warning naming it, and the
     walk continues. Windows ownership (SIDs) is not checked.
-    """
-    import stat
 
+    Cost: one ``stat`` and one ``realpath`` of ``$HOME``, and one ``stat`` per
+    ancestor visited; local only.
+    """
     cwd = (start or Path.cwd()).resolve()
+    is_home = _home_matcher()
     geteuid = getattr(os, "geteuid", None)
     for candidate in (cwd, *cwd.parents):
-        manifest = manifest_file(candidate)
-        try:
-            info = manifest.lstat()
-            if stat.S_ISLNK(info.st_mode) and not manifest.is_file():
-                continue
-        except OSError:
+        if candidate != cwd and is_home is not None and is_home(candidate):
+            found = next(
+                filter(None, map(_regular_manifest, (candidate, *candidate.parents))), None
+            )
+            refused = found[0] if found is not None else None
+            if refused is not None:
+                _rich_warning(
+                    f"Not using {refused}: APM adopts your home directory, or a folder "
+                    "above it, as a project only when you work from that directory.",
+                    symbol="warning",
+                )
+            return None, refused
+        found = _regular_manifest(candidate)
+        if found is None:
             continue
-        if not stat.S_ISLNK(info.st_mode) and not stat.S_ISREG(info.st_mode):
-            continue
+        manifest, info = found
         if candidate != cwd and geteuid is not None and info.st_uid != geteuid():
             _rich_warning(
                 f"Skipping {manifest}: owned by uid {info.st_uid}, not you, so APM does "
@@ -596,8 +656,43 @@ def _find_apm_yml(start: Path | None = None) -> Path | None:
                 symbol="warning",
             )
             continue
-        return manifest
-    return None
+        return manifest, None
+    return None, None
+
+
+def refuse_home_manifest(refused: Path, command: str) -> NoReturn:
+    """Exit 1: discovery stopped at $HOME over *refused*, which it does not adopt (#5448).
+
+    *command* is the refused invocation (``lock``, ``lock export``, ``update``),
+    so each remedy is one the user can run as printed and converges.
+    """
+    from apm_cli.core.remediation import (
+        HOME_MANIFEST_FROM_ITS_DIRECTORY,
+        HOME_MANIFEST_NEW_PROJECT,
+        HOME_MANIFEST_USER_SCOPE,
+    )
+
+    from ..utils.console import _rich_error
+    from ..utils.diagnostics import printable_ascii_text
+
+    # The directory that holds the entry, not a linked apm.yml's target (dotfiles);
+    # $HOME by name, so the remedy stays runnable when its path is not ASCII.
+    holder = refused.parent.resolve()
+    is_home = _home_matcher()
+    if is_home is not None and is_home(holder):
+        directory = "your home directory (~)"
+    else:
+        directory = printable_ascii_text(str(holder))
+    remedies = (
+        HOME_MANIFEST_NEW_PROJECT,
+        HOME_MANIFEST_USER_SCOPE[command],
+        HOME_MANIFEST_FROM_ITS_DIRECTORY[command].bind(directory=directory),
+    )
+    _rich_error(
+        "No apm.yml found in this directory or any parent directory below your home "
+        "directory. " + " ".join(remedy.sentence() for remedy in remedies)
+    )
+    sys.exit(1)
 
 
 # Shared by ``apm install`` and ``apm update`` so both commands expose the same

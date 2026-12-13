@@ -882,7 +882,7 @@ class TestIntegratePackagePrimitives:
         package_dir = tmp_path / "pkg"
         prompts_dir = package_dir / ".apm" / "prompts"
         prompts_dir.mkdir(parents=True)
-        (prompts_dir / "prompt.md").write_text("prompt")
+        (prompts_dir / "x.prompt.md").write_text("prompt")
         logger = MagicMock()
         diagnostics = MagicMock()
         ctx = make_ctx()
@@ -918,7 +918,7 @@ class TestIntegratePackagePrimitives:
         package_dir = tmp_path / "pkg"
         hooks_dir = package_dir / ".apm" / "hooks"
         hooks_dir.mkdir(parents=True)
-        (hooks_dir / "hook.sh").write_text("hook")
+        (hooks_dir / "hook.json").write_text("{}")
         diagnostics = MagicMock()
         ctx = make_ctx()
         pkg_info = make_package_info(package_dir)
