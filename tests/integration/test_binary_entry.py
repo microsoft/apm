@@ -78,6 +78,20 @@ def _normalized(stdout: str) -> str:
     return re.sub(r"\d+\.\d+s", "<t>s", stdout)
 
 
+def _install_normalized(stdout: str) -> str:
+    """A first install's output: timing normalized, its parallel resolve lines sorted."""
+    lines = _normalized(stdout).splitlines()
+    resolving = sorted(line for line in lines if line.startswith("[>] Resolving "))
+    ordered = iter(resolving)
+    return "\n".join(next(ordered) if line.startswith("[>] Resolving ") else line for line in lines)
+
+
+def _cold_cache(env: dict) -> None:
+    cache = Path(env["APM_CACHE_DIR"])
+    shutil.rmtree(cache)
+    cache.mkdir(parents=True)
+
+
 def _tree_bytes(project: Path) -> dict[str, bytes]:
     return {
         path.relative_to(project).as_posix(): path.read_bytes()
@@ -167,7 +181,13 @@ def test_a_bundle_without_its_manifest_never_records_or_replays(apm_binary_path,
     binary = _copied_bundle(apm_binary_path, work)
     (binary.parent / "_internal" / FROZEN_MANIFEST).unlink()
     install = [str(binary), "install"]
+    # The full pipeline's own first install, into a fresh copy from a cold cache.
+    fresh = work / "fresh-project"
+    shutil.copytree(project, fresh)
+    first_full = _run(install, fresh, env, fast="0")
+    _cold_cache(env)
 
+    # The first run installs; the repeats are no-ops the full pipeline must prove.
     runs = [_run(install, project, env) for _ in range(3)]
     full = _run(install, project, env, fast="0")
 
@@ -175,7 +195,11 @@ def test_a_bundle_without_its_manifest_never_records_or_replays(apm_binary_path,
     for run in runs:
         assert run.returncode == 0, run.stdout + run.stderr
         assert not {"attested", "attested hit", "recorded", "hit"} & set(_traces(run.stderr))
-        assert _normalized(run.stdout) == _normalized(full.stdout)
+    assert first_full.returncode == 0, first_full.stdout + first_full.stderr
+    assert _install_normalized(runs[0].stdout) == _install_normalized(first_full.stdout)
+    assert "up to date" in full.stdout, full.stdout
+    for repeat in runs[1:]:
+        assert _normalized(repeat.stdout) == _normalized(full.stdout)
 
 
 def test_a_pip_install_record_never_serves_the_binary(apm_binary_path, world) -> None:
