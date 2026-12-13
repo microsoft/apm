@@ -93,6 +93,7 @@ from ..install.errors import (
     FrozenInstallError,
     PolicyViolationError,
     RequiredIntegrationError,
+    reject_manifest_before_write,
 )
 from ..install.locking import serialized_lifecycle
 from ..install.lsp.integration import LspPreflight
@@ -100,8 +101,9 @@ from ..install.plan import UpdatePlan, render_plan_text
 from ..utils.console import _rich_echo, _rich_error, _rich_info, _rich_success, _rich_warning
 from ._helpers import (
     UnknownPackageError,
-    _find_apm_yml,
+    discover_project_manifest,
     explicit_policy_option,
+    refuse_home_manifest,
     resolve_requested_packages,
     trust_transitive_mcp_option,
 )
@@ -898,7 +900,11 @@ def update(
         project_root = manifest_path.parent
     else:
         scope = InstallScope.PROJECT
-        manifest_path = _find_apm_yml()
+        manifest_path, refused = discover_project_manifest()
+        if manifest_path is None and refused is not None:
+            # A stray manifest at or above $HOME is not a project (#5448): no
+            # self-update forward either.
+            refuse_home_manifest(refused, "update")
         if manifest_path is None:
             # Back-compat shim (one-release): when run outside a project,
             # forward to the renamed self-updater so existing users keep
@@ -1156,6 +1162,25 @@ def _manifest_restored_on_failure(backup: list, staged: tuple = ()):
         raise
 
 
+def _refuse_manifest_then_reconcile_hooks(apm_package, scope, *, logger, dry_run: bool) -> None:
+    """Refuse a manifest update cannot honour, then reconcile bundle hooks.
+
+    The refusal runs before any hook, script or lock write (#5455); either
+    failure prints one [x] line and exits 1.
+    """
+    from apm_cli.install.local_bundle_hook_trust import (
+        BundleHookRetirementIncomplete,
+        reconcile_scope_bundle_hooks,
+    )
+
+    try:
+        reject_manifest_before_write(apm_package, logger)
+        reconcile_scope_bundle_hooks(scope, apm_package, logger=logger, dry_run=dry_run)
+    except (BundleHookRetirementIncomplete, DirectDependencyError) as e:
+        logger.error(str(e))  # one [x] line naming what was kept, as install and prune
+        sys.exit(1)
+
+
 def _run_dep_update_locked(
     *,
     assume_yes: bool,
@@ -1234,16 +1259,7 @@ def _run_dep_update_locked(
     # package must be declared even when apm.yml declares no APM dependencies
     # (#4263), so this runs before any reconcile or service-only path.
     only_packages = _resolve_only_packages(packages, project_manifest_dependencies(apm_package))
-    from apm_cli.install.local_bundle_hook_trust import (
-        BundleHookRetirementIncomplete,
-        reconcile_scope_bundle_hooks,
-    )
-
-    try:
-        reconcile_scope_bundle_hooks(scope, apm_package, logger=logger, dry_run=dry_run)
-    except BundleHookRetirementIncomplete as e:
-        logger.error(str(e))  # one [x] line naming what was kept, as install and prune
-        sys.exit(1)
+    _refuse_manifest_then_reconcile_hooks(apm_package, scope, logger=logger, dry_run=dry_run)
     if _handle_service_only_update(
         apm_package=apm_package,
         scope=scope,

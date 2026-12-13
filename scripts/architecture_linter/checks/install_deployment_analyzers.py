@@ -196,6 +196,10 @@ from scripts.architecture_linter.checks.install_policy_outcome_routing import (
 from scripts.architecture_linter.checks.install_portable_trust import (
     RULES as PORTABLE_TRUST_RULES,
 )
+from scripts.architecture_linter.checks.install_project_manifest_discovery import (
+    GUARD_PROJECT_MANIFEST_DISCOVERY,
+    check_project_manifest_discovery,
+)
 from scripts.architecture_linter.checks.install_reanchor_receipts import (
     GUARD_REANCHOR_RECEIPT_HISTORY,
     check_reanchor_receipt_history,
@@ -370,6 +374,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_CARRY_EQUIVALENCE,
         "The unsupported-primitive warning reads carry-equivalence from its one owner.",
         check_carry_equivalence,
+    ),
+    _rule(
+        GUARD_PROJECT_MANIFEST_DISCOVERY,
+        "Project-root discovery has one owner that never adopts $HOME from below it.",
+        check_project_manifest_discovery,
     ),
     _rule(
         GUARD_REANCHOR_WRITER_PREDICTION,

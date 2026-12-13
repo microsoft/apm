@@ -864,3 +864,44 @@ def test_tag_recovery_builds_from_a_verified_stable_tag_only() -> None:
     assert "needs.recover-tag.result == 'success'" in _condition(builder)
     create = workflow_job(workflow, "create-release")
     assert "github.event_name == 'push'" in create["if"]
+
+
+def _assert_intel_installs_nothing_from_source(workflow: dict) -> None:
+    """Homebrew has no macOS x86_64 bottles: Intel must not brew-install UPX or fish."""
+    job = workflow_job(workflow, "build-and-validate-macos-intel")
+    upx = workflow_step(job, "Install UPX")["run"]
+    shells = workflow_step(job, "Install Unix shell startup test runtimes")
+    intel_upx = upx.split('if [ "$RUNNER_ARCH" = "X64" ]; then', 1)[1].split("fi", 1)[0]
+    assert "exit 0" in intel_upx and "brew install" not in intel_upx
+    intel_shells = shells["run"].split("# fish: the upstream macOS installer", 1)[1]
+    assert "brew install fish" not in intel_shells
+    assert "shasum -a 256 -c -" in intel_shells and "sudo installer -pkg fish.pkg" in intel_shells
+    assert len(shells["env"]["FISH_PKG_SHA256"]) == 64
+    assert "R-INTEL-SHELL-WAIVER" in intel_shells and "::warning::" in intel_shells
+    assert "brew install" not in intel_shells, "Intel installs no Homebrew formula"
+
+
+def test_macos_intel_installs_nothing_from_source() -> None:
+    _assert_intel_installs_nothing_from_source(_workflow())
+
+
+@pytest.mark.parametrize("mutation", ["brew-fish", "no-checksum", "brew-upx", "brew-bash"])
+def test_macos_intel_source_build_drift_is_rejected(mutation: str) -> None:
+    workflow = deepcopy(_workflow())
+    job = workflow_job(workflow, "build-and-validate-macos-intel")
+    if mutation == "brew-bash":
+        step = workflow_step(job, "Install Unix shell startup test runtimes")
+        step["run"] += "brew install bash\n"
+    elif mutation == "brew-upx":
+        step = workflow_step(job, "Install UPX")
+        step["run"] = step["run"].replace('echo "[i] UPX', 'brew install upx\n  echo "[i] UPX')
+    else:
+        step = workflow_step(job, "Install Unix shell startup test runtimes")
+        old = (
+            "sudo installer -pkg fish.pkg -target /"
+            if mutation == "brew-fish"
+            else "shasum -a 256 -c -"
+        )
+        step["run"] = step["run"].replace(old, "brew install fish")
+    with pytest.raises(AssertionError):
+        _assert_intel_installs_nothing_from_source(workflow)

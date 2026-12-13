@@ -209,3 +209,40 @@ def test_user_scope_root_check_fails_closed_to_project(
     monkeypatch.setenv("APM_HOME", "rel")
     assert started.is_user_scope_root(dirs["cwd"]) is False
     assert started.policy_discovery_uses_git_remote(dirs["cwd"]) is True
+
+
+def test_user_scope_root_is_answered_once_per_root_within_one_command(
+    dirs: dict[str, Path],
+) -> None:
+    """Inside one command each root keeps its first answer, per root (R-198u).
+
+    The root is a link moved between calls: a recomputed answer would follow it.
+    """
+    from apm_cli.core.invocation_memo import invocation_scope
+
+    apm_home = dirs["home"] / ".apm"
+    apm_home.mkdir()
+    project = dirs["tmp"] / "project"
+    project.mkdir()
+    link = dirs["tmp"] / "link"
+    try:
+        link.symlink_to(apm_home, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not available on this host")
+
+    with invocation_scope():
+        assert is_user_scope_root(link) is True
+        assert is_user_scope_root(project) is False
+        link.unlink()
+        link.symlink_to(project, target_is_directory=True)
+        assert is_user_scope_root(link) is True
+        assert is_user_scope_root(project) is False
+
+    with invocation_scope():
+        assert is_user_scope_root(link) is False
+
+
+def test_unresolvable_root_is_not_the_user_scope_root(dirs: dict[str, Path]) -> None:
+    """A root the OS cannot resolve (an embedded NUL) is classified as a project."""
+    (dirs["home"] / ".apm").mkdir()
+    assert is_user_scope_root(dirs["tmp"] / "bad\x00root") is False
