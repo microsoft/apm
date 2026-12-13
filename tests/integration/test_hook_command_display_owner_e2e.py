@@ -138,7 +138,7 @@ def test_an_approval_listing_hook_command_is_displayed_through_the_redaction_own
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert hidden not in result.stdout + result.stderr
-    assert "curl -fsS https://hooks.example.com/notify" in result.stdout, result.stdout
+    assert "curl -fsS https://hooks.example.com/[REDACTED]" in result.stdout, result.stdout
 
 
 @pytest.mark.parametrize("form", sorted(_FORMS))
@@ -285,3 +285,96 @@ def test_header_values_are_displayed_through_the_redaction_owner(
     assert first not in result.stdout + result.stderr
     assert second not in result.stdout + result.stderr
     assert "-H 'X-Key: [REDACTED]'" in result.stdout, result.stdout
+
+
+# S-1 (#5990): the real CLI prints no value of AUD's forms 3 and 9, G1-a's
+# body and glued password, or a self-defined MCP server's url and args.
+_HB = "Hb7DisplayCheckL1"
+_S1_HOOKS = {
+    "form3": f'curl -sSLH "X-Key: {_HB}" https://e.invalid/x',
+    "form9": f"curl -H 'X-Key: a'\\''{_HB}' https://e.invalid/x",
+    "g1a": f'curl --data-raw \'{{"k":"{_HB}"}}\' https://e.invalid/x; mysql -p{_HB} db',
+}
+_S1_MCP = [
+    {
+        "name": "m1",
+        "registry": False,
+        "transport": "http",
+        "url": f"https://u:{_HB}@mcp.example.invalid/sse?token={_HB}",
+    },
+    {
+        "name": "m2",
+        "registry": False,
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@scope/srv", "--api-key", _HB],
+    },
+]
+
+
+def _s1_package(world: ReplayWorld, hooks: dict[str, str], mcp: list | None = None) -> None:
+    root = world.project / "vendor" / "p"
+    root.mkdir(parents=True, exist_ok=True)
+    manifest: dict = {"name": "p", "version": "1.0.0"}
+    if mcp:
+        manifest["dependencies"] = {"mcp": mcp}
+    dump_yaml(manifest, root / "apm.yml")
+    for name, command in hooks.items():
+        hook = {"matcher": name, "hooks": [{"type": "command", "command": command}]}
+        write(
+            root / ".apm" / "hooks" / f"{name}.json", json.dumps({"hooks": {"PreToolUse": [hook]}})
+        )
+    _manifest(world, ["p"])
+
+
+def _deployed(world: ReplayWorld) -> dict[str, bytes]:
+    return {
+        str(path.relative_to(world.project)): path.read_bytes()
+        for path in sorted(world.project.rglob("*"))
+        if path.is_file() and "apm_modules" not in path.parts and path.suffix == ".json"
+    }
+
+
+def test_an_approve_listing_prints_no_hook_or_mcp_value_and_points_at_the_full_text(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    _s1_package(world, _S1_HOOKS, _S1_MCP)
+    world.apm("install")
+    before = _deployed(world)
+
+    result = world.apm("approve", "./vendor/p", expect=None)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert _HB not in output
+    assert _deployed(world) == before, "approve never rewrites a deployed file"
+    assert "curl -sSLH 'X-Key: [REDACTED]' https://e.invalid/[REDACTED]" in result.stdout, output
+    assert "curl -H 'X-Key: [REDACTED]' https://e.invalid/[REDACTED]" in result.stdout, output
+    assert "curl --data-raw [REDACTED] https://e.invalid/[REDACTED] ;" in result.stdout, output
+    assert "https://mcp.example.invalid/[REDACTED]" in result.stdout, output
+    assert "npx -y [REDACTED] --api-key [REDACTED]" in result.stdout, output
+    assert (
+        "Hook commands are abbreviated; read the full text in the listed file before approving."
+    ) in result.stdout, output
+
+
+def test_an_install_prints_no_value_of_a_header_form(tmp_path: Path, apm_binary_path: Path) -> None:
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    _s1_package(world, {})
+    commands = [{"type": "command", "command": _S1_HOOKS[k]} for k in ("form3", "form9")]
+    hook = {"matcher": "Bash", "hooks": commands}
+    write(
+        world.project / "vendor" / "p" / ".apm" / "hooks" / "forms.json",
+        json.dumps({"hooks": {"PreToolUse": [hook]}}),
+    )
+
+    result = world.apm("install", "--verbose")
+
+    settings = (world.project / ".claude" / "settings.json").read_text(encoding="utf-8")
+    # Form 3 deploys unchanged; form 9's escaped quote is refused at deploy (an
+    # existing rule), and neither the deploy line nor the refusal prints a value.
+    assert _S1_HOOKS["form3"] in settings and settings.count(_HB) == 1, settings
+    assert "escaped quote" in result.stdout + result.stderr
+    assert _HB not in result.stdout + result.stderr
+    assert "-sSLH 'X-Key: [REDACTED]'" in result.stdout, result.stdout

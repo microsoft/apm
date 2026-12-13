@@ -9,6 +9,7 @@ Covers:
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -373,7 +374,7 @@ class TestPreviewFallbackRendering:
             result = CliRunner().invoke(preview, ["s"])
         assert result.exit_code == 0
         assert "run [REDACTED]" in result.output and "compiled.txt" not in result.output
-        assert ".apm/compiled/a.txt" in result.output
+        assert str(Path(".apm/compiled") / "a.txt") in result.output
 
     def test_preview_import_error_from_script_runner(self) -> None:
         """ImportError from ScriptRunner is caught; preview exits 0 gracefully."""

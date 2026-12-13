@@ -133,6 +133,9 @@ def _locked(world: ReplayWorld, repo_url: str) -> bool:
 
 def _assert_kept_once(text: str, command: str) -> None:
     """Exactly one [!] line naming the kept entry and its current command, with the remedy."""
+    from apm_cli.hook_contract import display_hook_command
+
+    command = display_hook_command(command)  # printed in outline, values masked (#5990)
     subject = "Kept a hook entry in .claude/settings.json that matches "
     assert text.count(subject) == 1, text
     start = text.index(subject)
