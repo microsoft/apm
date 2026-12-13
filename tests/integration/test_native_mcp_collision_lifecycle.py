@@ -1292,8 +1292,8 @@ def test_a_refused_deselection_keeps_and_reports_an_entry_apm_did_not_write_last
 
 @pytest.mark.parametrize(
     "flags",
-    [("--runtime", "codex"), ("--frozen",), ("<named-package>",)],
-    ids=["runtime-narrowed", "frozen", "named-package"],
+    [("--runtime", "codex"), ("--frozen",), ("<named-package>",), ("--exclude", "claude")],
+    ids=["runtime-narrowed", "frozen", "named-package", "claude-excluded"],
 )
 def test_a_partial_install_never_retires_a_refused_deselection_s_leftover(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
@@ -1301,9 +1301,10 @@ def test_a_partial_install_never_retires_a_refused_deselection_s_leftover(
     flags: tuple[str, ...],
 ) -> None:
     """Only a complete install retires the leftover. Under --runtime the lock's claims
-    cover one runtime, --frozen never removes, and ``apm install <pkg>`` integrates only
-    the named package: the claude entry stays even though its record proves it, and
-    nothing reports its removal. The next complete install retires it."""
+    cover one runtime, --frozen never removes, ``apm install <pkg>`` integrates only
+    the named package, and --exclude claude leaves claude's config alone: the claude
+    entry stays even though its record proves it, and nothing reports its removal. The
+    next complete install retires it."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     if flags == ("<named-package>",):
         package = LocalPackageFactory(scenario.isolated.work_root / "packages").create("other-pkg")
@@ -1323,3 +1324,24 @@ def test_a_partial_install_never_retires_a_refused_deselection_s_leftover(
     assert complete.returncode == 0, complete.stdout + complete.stderr
     assert "notes" not in scenario.servers("claude")
     assert scenario.path("codex").read_bytes() == codex_before
+
+
+def test_a_lockless_restart_never_retires_a_refused_deselection_s_leftover(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """With apm.lock.yaml deleted, the next complete install has no lock claims to judge
+    the leftover against: the claude entry stays even though its record proves it, and
+    nothing reports its removal."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    original = _refuse_deselection(scenario, {"url": "http://127.0.0.1:9/personal"})
+    scenario.edit("claude", "notes", original)
+    (scenario.root / "apm.lock.yaml").unlink()
+
+    restarted = scenario.install()
+
+    output = " ".join((restarted.stdout + restarted.stderr).split())
+    assert restarted.returncode == 0, output
+    assert scenario.servers("claude")["notes"] == original
+    assert scenario.servers("codex")["notes"]["url"] == _UPDATED
+    assert "Removed 1 stale MCP server" not in output, output
