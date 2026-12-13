@@ -124,7 +124,9 @@ def retained_local_work(
     return not lockfile_only and (
         (decision is not None and decision.value is not None and _has_authored_rows(lockfile))
         # A receipted file no lock entry claims, e.g. after a pull dropped the last dependency.
-        or receipt_cleanup_pending(ctx.project_root, lockfile, target=ctx.target_override)
+        or receipt_cleanup_pending(
+            ctx.project_root, lockfile, target=getattr(ctx, "target_override", None)
+        )
     )
 
 
