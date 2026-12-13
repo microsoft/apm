@@ -129,20 +129,6 @@ def test_scan_excludes_symlink_packages(tmp_path: Path, marker: str) -> None:
     assert _scan_installed_packages(modules) == []
 
 
-def test_scan_skips_a_staging_container_left_by_a_hard_kill(tmp_path: Path) -> None:
-    """A proxy download killed mid-promote leaves no phantom package (#3110)."""
-    modules = tmp_path / "apm_modules"
-    package = modules / "acme" / "skills"
-    package.mkdir(parents=True)
-    (package / APM_YML_FILENAME).write_text("name: skills\n")
-    for leftover in (".payload", ".previous"):
-        staged = modules / "acme" / ".apm-stage-x1" / leftover
-        (staged / "skills" / "one").mkdir(parents=True)
-        (staged / APM_YML_FILENAME).write_text("name: skills\n")
-        (staged / "skills" / "one" / SKILL_MD_FILENAME).write_text("# one\n")
-    assert _scan_installed_packages(modules) == ["acme/skills"]
-
-
 # ==================================================================
 # _count_primitives
 # ==================================================================

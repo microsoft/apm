@@ -601,3 +601,25 @@ def test_staged_directory_restores_the_target_when_promotion_fails(tmp_path: Pat
 
     assert (target / "old.md").read_bytes() == b"old\n"
     assert [p.name for p in tmp_path.iterdir()] == ["pkg"]
+
+
+def test_a_staging_container_left_by_a_hard_kill_is_not_an_installed_package(
+    tmp_path: Path,
+) -> None:
+    """A proxy download killed mid-promote leaves no phantom package (#3110)."""
+    from apm_cli.commands.deps._utils import _scan_installed_packages
+
+    modules = tmp_path / "apm_modules"
+    package = modules / "acme" / "skills"
+    package.mkdir(parents=True)
+    (package / "apm.yml").write_text("name: skills\n")
+    container = modules / "acme" / ".apm-stage-x1"
+    for leftover in (".payload", ".previous"):
+        (container / leftover / "skills" / "one").mkdir(parents=True)
+        (container / leftover / "apm.yml").write_text("name: skills\n")
+        (container / leftover / "skills" / "one" / "SKILL.md").write_text("# one\n")
+
+    installed = _scan_installed_packages(modules)
+
+    assert installed == ["acme/skills"]
+    assert (container / ".payload" / "apm.yml").exists()
