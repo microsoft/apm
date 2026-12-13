@@ -42,6 +42,7 @@ _read_nofollow = _core.read_nofollow
 _tree = _core.tree
 _walk_files = _core.walk_files
 reset_build_identity = _core.reset_build_identity
+FROZEN_MANIFEST = _core.FROZEN_MANIFEST
 
 RECORD_VERSION = 3
 # A record's provenance (W3d A5): "proven" when the engine proved the recorded run a
