@@ -123,3 +123,94 @@ def test_the_shipped_w3d_key_is_private_inside_a_0o700_directory(tmp_path) -> No
     assert "OWNER RIGHTS" in directory, directory
     assert verdict_key_windows.private_to_current_user(key), _acl(key)
     assert key.stat().st_size == verdict_key.KEY_BYTES
+
+
+# -- AUD (a): OWNER RIGHTS (S-1-3-4) stands for an accepted owner (O1-O4)
+
+
+def _home_0o700(tmp_path: Path) -> Path:
+    """A home made as ensure_apm_home makes it: Python >= 3.12.4 gives it OWNER RIGHTS."""
+    home = tmp_path / "apm-home-0700"
+    os.mkdir(home, 0o700)
+    return home
+
+
+def test_an_apm_created_0o700_home_is_private(tmp_path, monkeypatch) -> None:
+    from apm_cli.core.scope import ensure_apm_home
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "apm"))
+    home = ensure_apm_home()
+
+    assert home.is_dir()
+    assert "OWNER RIGHTS" in _acl(home), _acl(home)
+    assert _private_home(home), _acl(home)
+
+
+def test_owner_rights_with_a_foreign_owner_is_refused(tmp_path) -> None:
+    home = _home_0o700(tmp_path)
+    _icacls(home, "/setowner", "*S-1-5-32-545")  # BUILTIN\\Users
+
+    assert home.is_dir()
+    assert "OWNER RIGHTS" in _acl(home)
+    assert _private_home(home) is False, _acl(home)
+
+
+def test_owner_rights_beside_a_foreign_write_ace_is_refused(tmp_path) -> None:
+    home = _home_0o700(tmp_path)
+    _icacls(home, "/grant", "*S-1-1-0:(W)")
+
+    assert home.is_dir()
+    assert _private_home(home) is False, _acl(home)
+
+
+def test_an_inherit_only_owner_rights_ace_with_a_foreign_owner_is_refused(tmp_path) -> None:
+    home = _home(tmp_path)
+    _icacls(home, "/grant", "*S-1-3-4:(OI)(CI)(IO)(F)")
+    _icacls(home, "/setowner", "*S-1-5-32-545")
+
+    assert home.is_dir()
+    assert _private_home(home) is False, _acl(home)
+
+
+def test_an_elevated_home_owned_by_administrators_is_private(tmp_path) -> None:
+    home = _home_0o700(tmp_path)
+    _icacls(home, "/setowner", "*S-1-5-32-544")  # BUILTIN\\Administrators
+
+    assert home.is_dir()
+    assert _private_home(home), _acl(home)
+
+
+def test_owner_rights_counts_only_for_an_accepted_owner(tmp_path) -> None:
+    """O3: the one owner-equivalence test takes the owner verdict as its input; without
+    an accepted owner, the same DACL's OWNER RIGHTS ACE is a foreign writer."""
+    import ctypes
+
+    from apm_cli.install import verdict_key_windows as vkw
+
+    home = _home_0o700(tmp_path)
+    ctypes_, wintypes, advapi, kernel = vkw._api()
+    owner, dacl, descriptor = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    status = advapi.GetNamedSecurityInfoW(
+        str(home),
+        1,
+        0x1 | 0x4,
+        ctypes.byref(owner),
+        None,
+        ctypes.byref(dacl),
+        None,
+        ctypes.byref(descriptor),
+    )
+    assert status == 0, status
+    try:
+        user, _keep = vkw._current_user_sid(ctypes_, wintypes, advapi, kernel)
+        accepted = vkw._dacl_no_foreign_write(ctypes_, advapi, dacl, user, owner_ok=True)
+        unaccepted = vkw._dacl_no_foreign_write(ctypes_, advapi, dacl, user, owner_ok=False)
+        private = vkw._dacl_private(ctypes_, advapi, dacl, user, owner_ok=True)
+        not_private = vkw._dacl_private(ctypes_, advapi, dacl, user, owner_ok=False)
+    finally:
+        kernel.LocalFree(descriptor)
+
+    assert home.is_dir()
+    assert "OWNER RIGHTS" in _acl(home)
+    assert (accepted, unaccepted) == (True, False)
+    assert (private, not_private) == (True, False)

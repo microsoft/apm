@@ -127,15 +127,53 @@ def private_to_current_user(
             )
         ):
             return False  # AUD W2: the home owner is the user, SYSTEM or Administrators
+        # The owner passed W2 above: an OWNER RIGHTS ACE stands for it (AUD O1-O4).
         if write_only:
-            return _dacl_no_foreign_write(ctypes, advapi, dacl, user)
-        return _dacl_private(ctypes, advapi, dacl, user)
+            return _dacl_no_foreign_write(ctypes, advapi, dacl, user, owner_ok=True)
+        return _dacl_private(ctypes, advapi, dacl, user, owner_ok=True)
     finally:
         kernel.LocalFree(descriptor)
 
 
-def _dacl_private(ctypes: Any, advapi: Any, dacl: Any, user: Any) -> bool:  # pragma: no cover
-    """Every allowing ACE names the user, SYSTEM or Administrators (W3d B-a allowlist)."""
+# OWNER RIGHTS (S-1-3-4), built once per process and never freed: Python >= 3.12.4
+# gives a directory made with mode 0o700 a full-control ACE for it (CVE-2024-4030).
+_OWNER_RIGHTS: list[Any] = []
+
+
+def _owner_rights_sid(ctypes: Any, advapi: Any) -> Any:  # pragma: no cover - Windows only
+    if not _OWNER_RIGHTS:
+        sid = ctypes.c_void_p()
+        advapi.ConvertStringSidToSidW.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_void_p)]
+        if not advapi.ConvertStringSidToSidW("S-1-3-4", ctypes.byref(sid)) or not sid.value:
+            return None
+        _OWNER_RIGHTS.append(sid)
+    return _OWNER_RIGHTS[0]
+
+
+def _trusted_sid(
+    ctypes: Any, advapi: Any, sid: Any, user: Any, flags: int, owner_ok: bool
+) -> bool:  # pragma: no cover - Windows only
+    """The one test of an allowing ACE's SID (AUD O3): the user, SYSTEM, Administrators,
+    or OWNER RIGHTS standing for an owner already accepted, on an ACE that applies to
+    the object itself (O2). Matched by SID, never by name (O1); no other well-known
+    SID is owner-equivalent (O4)."""
+    if (
+        advapi.EqualSid(sid, ctypes.c_void_p(user))
+        or advapi.IsWellKnownSid(sid, _WIN_LOCAL_SYSTEM_SID)
+        or advapi.IsWellKnownSid(sid, _WIN_BUILTIN_ADMINISTRATORS_SID)
+    ):
+        return True
+    if not owner_ok or flags & _INHERIT_ONLY_ACE:
+        return False
+    rights = _owner_rights_sid(ctypes, advapi)
+    return rights is not None and bool(advapi.EqualSid(sid, rights))
+
+
+def _dacl_private(
+    ctypes: Any, advapi: Any, dacl: Any, user: Any, *, owner_ok: bool = False
+) -> bool:  # pragma: no cover - Windows only
+    """Every allowing ACE names the user, SYSTEM or Administrators (W3d B-a allowlist),
+    or OWNER RIGHTS for an accepted owner (*owner_ok*)."""
     if not dacl.value:
         return False  # a NULL DACL grants everyone everything
     ace_count = ctypes.c_ushort.from_address(dacl.value + 4).value  # ACL.AceCount
@@ -151,11 +189,8 @@ def _dacl_private(ctypes: Any, advapi: Any, dacl: Any, user: Any) -> bool:  # pr
         sid = ctypes.c_void_p(ace.value + 8)  # ACE_HEADER (4) + ACCESS_MASK (4)
         if not advapi.IsValidSid(sid):
             return False
-        if not (
-            advapi.EqualSid(sid, ctypes.c_void_p(user))
-            or advapi.IsWellKnownSid(sid, _WIN_LOCAL_SYSTEM_SID)
-            or advapi.IsWellKnownSid(sid, _WIN_BUILTIN_ADMINISTRATORS_SID)
-        ):
+        flags = ctypes.c_ubyte.from_address(ace.value + 1).value
+        if not _trusted_sid(ctypes, advapi, sid, user, flags, owner_ok):
             return False
     return True
 
@@ -169,10 +204,10 @@ _INHERIT_ONLY_ACE = 0x8
 
 
 def _dacl_no_foreign_write(
-    ctypes: Any, advapi: Any, dacl: Any, user: Any
+    ctypes: Any, advapi: Any, dacl: Any, user: Any, *, owner_ok: bool = False
 ) -> bool:  # pragma: no cover - Windows only
     """No ACE that applies to the object grants a write right to anyone but the user,
-    SYSTEM or Administrators."""
+    SYSTEM, Administrators, or OWNER RIGHTS for an accepted owner (*owner_ok*)."""
     if not dacl.value:
         return False
     ace_count = ctypes.c_ushort.from_address(dacl.value + 4).value
@@ -192,11 +227,7 @@ def _dacl_no_foreign_write(
         sid = ctypes.c_void_p(ace.value + 8)
         if not advapi.IsValidSid(sid):
             return False
-        if not (
-            advapi.EqualSid(sid, ctypes.c_void_p(user))
-            or advapi.IsWellKnownSid(sid, _WIN_LOCAL_SYSTEM_SID)
-            or advapi.IsWellKnownSid(sid, _WIN_BUILTIN_ADMINISTRATORS_SID)
-        ):
+        if not _trusted_sid(ctypes, advapi, sid, user, flags, owner_ok):
             return False
     return True
 
