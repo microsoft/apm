@@ -65,7 +65,8 @@ KNOWN_LARGE_MODULES = {
     # and local bundle hash drift through the deployed-hash verifier (#3989).
     # Cleanup evidence renders recorded targets too (#3701).
     # Replay copies ask install's locked content verdict (#4187).
-    "drift.py": 1058,
+    # Replay prepares every package, then takes one same-name skill decision (#5832).
+    "drift.py": 1063,
     # The resolver takes its frozen pin mode from InstallService (#4012).
     "phases/resolve.py": 1001,
 }

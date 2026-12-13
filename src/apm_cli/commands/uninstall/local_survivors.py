@@ -112,3 +112,41 @@ def _reintegration_error_detail(
     if dependency.is_local:
         return error_type
     return f"{error_type}: {error}"
+
+
+def survivor_skill_winners(survivors, lockfile, default_targets) -> object:
+    """The one same-name skill decision the survivor rebuild consumes (#5832).
+
+    *survivors* are ``(dep_ref, package_info, targets)`` for every surviving
+    package, rebuilt or not: each claims the skill names it would deploy at
+    its locked depth, so a name goes to the shallowest declaration, ties by
+    id, as install decides. *default_targets* stand in for a survivor whose
+    own targets are not known.
+    """
+    from ...install.package_resolution import effective_dependency_selection
+    from ...install.skill_winners import (
+        SkillClaim,
+        effective_skill_names,
+        node_id,
+        select_skill_winners,
+    )
+
+    claims = []
+    for dep_ref, package_info, targets in survivors:
+        key = dep_ref.get_unique_key()
+        row = lockfile.get_dependency(key) if lockfile is not None else None
+        selection = effective_dependency_selection(dep_ref)
+        claims.append(
+            SkillClaim(
+                dep_key=key,
+                depth=row.depth if row is not None else 1,
+                node_id=node_id(dep_ref),
+                names=effective_skill_names(
+                    package_info,
+                    selected=selection.skill_subset,
+                    skill_pairing=selection.skill_pairing,
+                    target_names=tuple(t.name for t in (targets or default_targets)),
+                ),
+            )
+        )
+    return select_skill_winners(claims)

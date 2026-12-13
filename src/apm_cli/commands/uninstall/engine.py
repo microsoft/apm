@@ -1600,7 +1600,23 @@ def _sync_integrations_after_uninstall(
         if target_survivor_plan
         else None
     )
-    with _integrators["skills"].ownership_snapshot(materialization_session=materialization_session):
+    # One same-name skill decision for every survivor, rebuilt or kept, before the
+    # first rebuild write: the shallowest declaration wins, as install decides (#5832).
+    from ...install.skill_winners import use_winners
+    from .local_survivors import survivor_skill_winners
+
+    planned = {
+        dep_ref.get_unique_key(): targets for dep_ref, _info, targets in target_survivor_plan
+    }
+    winners = survivor_skill_winners(
+        [(ref, info, planned.get(ref.get_unique_key())) for ref, info in validated_survivors],
+        lockfile,
+        _resolved_targets,
+    )
+    with (
+        _integrators["skills"].ownership_snapshot(materialization_session=materialization_session),
+        use_winners(_integrators["skills"], winners),
+    ):
         for dep_ref, pkg_info, authorized_targets in target_survivor_plan:
             dep_key = dep_ref.get_unique_key()
             deployed_files = package_deployed_files.setdefault(dep_key, [])
