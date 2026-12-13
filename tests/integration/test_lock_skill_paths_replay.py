@@ -38,6 +38,11 @@ pytestmark = [
 ]
 
 REMOTE = "https://github.com/test/skills-repo"
+
+
+@pytest.fixture(autouse=True, params=["all-found", "record-all", "pin-one"])
+def _mutant(request, monkeypatch):  # [mutant] #6105 do not merge
+    monkeypatch.setenv("APM_MUTANT", request.param)
 PREVIOUS_APM = os.environ.get("APM_PREVIOUS_BINARY_PATH")
 
 
@@ -64,6 +69,7 @@ class _World:
         self.seed = self.repos.commit(self.repo, message="seed")
         self.env = self.repos.url_rewrite_subprocess_env(self.repo, remote)
         self.env.update(APM_PROGRESS="never", APM_DISABLE_UPDATE_CHECK="1", APM_E2E_TESTS="1")
+        self.env["APM_MUTANT"] = os.environ.get("APM_MUTANT", "")
         self.project = self.isolated.work_root / "consumer"
         self.project.mkdir()
         dump_yaml(

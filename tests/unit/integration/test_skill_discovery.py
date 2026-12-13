@@ -17,6 +17,11 @@ from apm_cli.integration.skill_discovery import (
     replay_skills,
 )
 
+@pytest.fixture(autouse=True, params=["all-found", "record-all", "pin-one"])
+def _mutant(request, monkeypatch):  # [mutant] #6105 do not merge
+    monkeypatch.setenv("APM_MUTANT", request.param)
+
+
 pytestmark = [
     pytest.mark.unit,
     pytest.mark.promise("P-OWN-authorized-deployable-source-paths"),

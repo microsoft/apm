@@ -143,6 +143,10 @@ Tier = Literal["root", "container", "manifest", "fallback", "replay"]
 INSTALL_ALL_FOUND_WITHOUT_SKILLS_FOLDER = True
 
 
+def _mutant(name: str) -> bool:  # [mutant] #6105 do not merge
+    return os.environ.get("APM_MUTANT") == name
+
+
 @dataclass(frozen=True)
 class DiscoveryLimits:
     """Bounds of one walk; reaching one refuses the package by name."""
@@ -391,6 +395,8 @@ class SkillDiscovery:
         """
         key = skill.name.lower()
         kept = [other.subpath for other in self.resolve(tokens) if other.name.lower() != key]
+        if _mutant("pin-one"):
+            kept = []
         if not kept:
             return _one_skill_hint(install_spec, skill.subpath)
         selection = " ".join(f"--skill {_skill_arg(path)}" for path in (*kept, skill.subpath))
@@ -636,6 +642,8 @@ def skill_paths_to_record(
     of the field.
     """
     found = {skill.name: skill.subpath for skill in discovery.resolve(tokens or None)}
+    if _mutant("record-all"):
+        found = {**discovery.subpaths(), **found}
     legacy = legacy_subpaths(root)
     if not found or found == legacy or (tokens and found.items() <= legacy.items()):
         return {}  # nothing selected is refused before any write; nothing to record
@@ -774,7 +782,12 @@ def _with_default(root: Path, found: SkillDiscovery) -> SkillDiscovery:
     """
     from dataclasses import replace
 
-    walked = {skill.subpath: skill for skill in found.path_selectable()}
+    if _mutant("all-found"):
+        return found
+    internal = {id(skill) for skill in found.internal} if _mutant("t3-parity") else set()
+    walked = {
+        skill.subpath: skill for skill in found.path_selectable() if id(skill) not in internal
+    }
     legacy = set(legacy_subpaths(Path(root)).values())
     default = tuple(walked[subpath] for subpath in sorted(legacy) if subpath in walked)
     if default:
