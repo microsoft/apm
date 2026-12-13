@@ -457,6 +457,17 @@ def _tuple(info: os.stat_result) -> list[int]:
     ]
 
 
+def _ident(info: os.stat_result) -> list[int]:
+    """A probed entry's identity: device, inode and owner, never its times or size.
+
+    A probe-only directory (HOME, ~/.config under the named probes) or a link hop
+    is keyed by what the full pipeline reads of it: its root identity binds the
+    deployment receipts (device, inode) and its owner gates the user-link policy
+    (uid), while its churn-sensitive times and size stay out of the key.
+    """
+    return [info.st_dev, info.st_ino, info.st_uid]
+
+
 def _racy(info: os.stat_result, issued_ns: int) -> bool:
     return max(info.st_mtime_ns, info.st_ctime_ns) >= issued_ns - RACY_GRAIN_NS
 
@@ -587,6 +598,8 @@ def snapshot(
             # issue) needs its bytes, which a hit re-hashes when its stat moves.
             if path in opened and not is_code and _racy(info, issued_ns):
                 row["sha256"] = _digest(path, info)
+        if info is not None and path not in opened and path not in listed:
+            row["id"] = _ident(info)  # probe-only: identity, never times or size
         if kind == "dir" and path in listed:
             # A directory's mtime/ctime move with any entry created, deleted or
             # renamed (POSIX): its stat tuple keys the listing. Only a racy one
@@ -618,7 +631,8 @@ def _require_settled(
     A file or a listed directory is judged by its mtime and ctime (ctime alone moves
     on a no-op chmod the run itself made, so only mtime then). A directory the run
     itself wrote scratch into is judged by the journal instead. A directory that was
-    only probed is keyed by kind and mode, so unrelated entries never matter: it is
+    only probed is keyed by kind, mode and identity (device, inode, owner), never its
+    times, so unrelated entries never matter: it is
     judged by its birth time where the platform reports one (created during the run).
     """
     if reads._is_transient(path) or os.path.basename(path) == "__pycache__":
@@ -691,7 +705,8 @@ def _network_check(fs_type: Any) -> Any:
 
 
 def _key_chain(path: str, paths: dict[str, Any], roots: tuple[str, ...]) -> None:
-    """Key every hop of a probed-only link chain (AUD: lstat type and readlink text);
+    """Key every hop of a probed-only link chain (AUD: lstat type, readlink text and
+    the hop's device, inode and owner);
     a hop inside the strict zone, or a chain longer than 40, makes no snapshot."""
     hop = path
     for _ in range(40):
@@ -702,6 +717,7 @@ def _key_chain(path: str, paths: dict[str, Any], roots: tuple[str, ...]) -> None
                 row: dict[str, Any] = {"kind": kind}
                 if info is not None:
                     row["mode"] = stat.S_IMODE(info.st_mode)
+                    row["id"] = _ident(info)
                 if kind == "file":
                     row["stat"] = _tuple(info)
                 paths[hop] = row
@@ -709,7 +725,7 @@ def _key_chain(path: str, paths: dict[str, Any], roots: tuple[str, ...]) -> None
         if hop != path and _strict(hop, roots):
             raise ValueError(f"{hop} is a link")
         target = os.readlink(hop)
-        paths[hop] = {"kind": "link", "link_to": target}
+        paths[hop] = {"kind": "link", "link_to": target, "id": _ident(info)}
         hop = os.path.normpath(os.path.join(os.path.dirname(hop), target))
     raise ValueError(f"{path}: link chain too long")
 
@@ -739,24 +755,43 @@ def _differs(path: str, row: dict, issued_ns: int) -> bool:
     """Whether *path* no longer has the identity *row* recorded (the git-index rule)."""
     info = _lstat(path)
     if row.get("kind") == "link" or (info is not None and stat.S_ISLNK(info.st_mode)):
-        linked = row.get("kind") == "link" and info is not None and stat.S_ISLNK(info.st_mode)
-        return not linked or os.readlink(path) != row.get("link_to")
+        return _link_differs(path, row, info)
     try:
         kind = _kind(info, path, allow_links=row.get("kind") == "file" and "sha256" not in row)
     except ValueError:
         return True
-    if kind != row.get("kind") or (
-        info is not None and stat.S_IMODE(info.st_mode) != row.get("mode")
+    if (
+        kind != row.get("kind")
+        or (info is not None and stat.S_IMODE(info.st_mode) != row.get("mode"))
+        or _identity_differs(row, info)
     ):
         return True
     if kind == "file":
-        same = _tuple(info) == row.get("stat")
-        if "sha256" not in row:
-            return not same  # settled at issue: any change moves its stat tuple
-        return (not same or _racy(info, issued_ns)) and _digest(path, info) != row["sha256"]
+        return _file_differs(path, row, info, issued_ns)
     if kind != "dir" or "stat" not in row:
         return False
     if "entries" in row:
         same = _tuple(info) == row["stat"]
         return (not same or _racy(info, issued_ns)) and _entries(path, False) != row["entries"]
     return _tuple(info) != row["stat"]  # settled listing: any entry change moves it
+
+
+def _identity_differs(row: dict, info: os.stat_result | None) -> bool:
+    """Whether a probe-only row's device, inode or owner moved (#6088 yi/yw)."""
+    return "id" in row and (info is None or _ident(info) != row["id"])
+
+
+def _link_differs(path: str, row: dict, info: os.stat_result | None) -> bool:
+    """A link row: still a link, with the same target text and identity."""
+    linked = row.get("kind") == "link" and info is not None and stat.S_ISLNK(info.st_mode)
+    if not linked or os.readlink(path) != row.get("link_to"):
+        return True
+    return _identity_differs(row, info)
+
+
+def _file_differs(path: str, row: dict, info: os.stat_result, issued_ns: int) -> bool:
+    """A file row: settled ones by stat tuple, racy ones by bytes (the git-index rule)."""
+    same = _tuple(info) == row.get("stat")
+    if "sha256" not in row:
+        return not same  # settled at issue: any change moves its stat tuple
+    return (not same or _racy(info, issued_ns)) and _digest(path, info) != row["sha256"]

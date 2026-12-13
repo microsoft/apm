@@ -104,6 +104,10 @@ from scripts.architecture_linter.checks.install_lifecycle_serialization import (
     GUARD_LIFECYCLE_SERIALIZATION_CLOSED,
     check_lifecycle_serialization_closed_world,
 )
+from scripts.architecture_linter.checks.install_link_creation_sites import (
+    GUARD_LINK_CREATION_SITES,
+    check_link_creation_sites,
+)
 from scripts.architecture_linter.checks.install_local_reparent_rule import (
     GUARD_LOCAL_REPARENT_RULE,
     check_local_reparent_rule,
@@ -310,6 +314,10 @@ from scripts.architecture_linter.checks.install_uninstall_preflight import (
     GUARD_UNINSTALL_PREFLIGHT,
     check_uninstall_preflight,
 )
+from scripts.architecture_linter.checks.install_user_link_roots import (
+    GUARD_USER_LINK_ROOTS,
+    check_user_link_roots,
+)
 from scripts.architecture_linter.checks.install_user_scope_source_root import (
     GUARD_USER_SCOPE_SOURCE_ROOT,
     check_user_scope_source_root,
@@ -371,6 +379,16 @@ RULES: tuple[Rule, ...] = (
         GUARD_USER_SCOPE_SOURCE_ROOT,
         "Content scanners exclude HOME's top level only for the user scope, via one owner predicate.",
         check_user_scope_source_root,
+    ),
+    _rule(
+        GUARD_USER_LINK_ROOTS,
+        "The user-link roots, and so path_security's named probes, are the catalog's roots.",
+        check_user_link_roots,
+    ),
+    _rule(
+        GUARD_LINK_CREATION_SITES,
+        "Only a closed list of modules creates links; each releases held proofs and probes first.",
+        check_link_creation_sites,
     ),
     _rule(
         GUARD_INSTALL_LOCKFILE_PREFLIGHT,

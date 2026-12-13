@@ -737,6 +737,8 @@ install-deployment-replay-allowlists
 install-deployment-verdict-core-owner
 install-deployment-verdict-output-judge
 install-deployment-user-scope-source-root
+install-deployment-user-link-roots-from-catalog
+install-deployment-link-creation-sites
 install-deployment-install-commit-order
 install-deployment-install-transactional-pipeline
 install-deployment-deploy-write-seam
