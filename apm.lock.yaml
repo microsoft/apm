@@ -3235,7 +3235,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:a72d08adaef2439a5470fa192f2c2b992ca102afdcf4db2530f1062da9fa2b80
+  content_hash: sha256:0753c77a98814f0e4c5c3337642802de424da66ce3ca11edfec99101aa144260
 - kind: project-relative
   target: copilot
   value: .github/instructions/python.instructions.md

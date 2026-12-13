@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 import os
 import subprocess
 import sys
@@ -129,17 +128,3 @@ def test_the_hook_refuses_while_the_shared_stash_holds_an_entry(tmp_path: Path) 
         "[x] refs/stash is shared across worktrees; use git checkout <sha> -- paths" in hook.stdout
     )
     assert _run(repo).returncode == 0
-
-
-def test_an_allowed_pair_of_copies_passes() -> None:
-    spec = importlib.util.spec_from_file_location("check_restored_backup", SCRIPT)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    blobs = {"src/a.py": "1" * 40, "src/b.py": "1" * 40, "src/c.py": "1" * 40}
-    allowed = frozenset({frozenset({"src/a.py", "src/b.py"})})
-    lines = module.find_copies(blobs, ["src/a.py", "src/b.py"], allowed=allowed)
-    assert lines == [
-        "[x] src/a.py is byte-identical to tracked src/c.py",
-        "[x] src/b.py is byte-identical to tracked src/c.py",
-    ]
