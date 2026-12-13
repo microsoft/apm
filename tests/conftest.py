@@ -77,6 +77,7 @@ SCRUBBED_USER_ROOT_VARIABLES = (
     "COPILOT_HOME",
     "HERMES_HOME",
     "PI_CODING_AGENT_DIR",
+    "XDG_CONFIG_HOME",
 )
 for _user_root_variable in SCRUBBED_USER_ROOT_VARIABLES:
     os.environ.pop(_user_root_variable, None)
