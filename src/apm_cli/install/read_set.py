@@ -679,20 +679,19 @@ def _require_settled(
     if stat.S_ISDIR(info.st_mode):
         if path in reads.parents_written:
             if listed:  # AUD W2: its entries may hold a concurrent add beside the scratch
-                raise ValueError(f"{path} changed during the run")
+                raise ValueError(f"{path} changed during the run (listed beside scratch)")
             return
         if not listed:
             born = getattr(info, "st_birthtime", None)
             if born is None or int(born * 1e9) < started_ns - lag:
                 return
-            raise ValueError(f"{path} changed during the run")
-    moved = (
-        info.st_mtime_ns
-        if path in reads.chmodded
-        else max(info.st_mtime_ns, _changed_ns(path, info))
-    )
-    if moved >= started_ns - lag:
-        raise ValueError(f"{path} changed during the run")
+            raise ValueError(f"{path} changed during the run (created)")
+    stamps = {"mtime": info.st_mtime_ns}
+    if path not in reads.chmodded:
+        stamps["ctime"] = _changed_ns(path, info)
+    moved = [name for name, ns in stamps.items() if ns >= started_ns - lag]
+    if moved:
+        raise ValueError(f"{path} changed during the run ({'+'.join(moved)})")
 
 
 def _changed_ns(path: str, info: os.stat_result) -> int:
@@ -727,7 +726,7 @@ def _require_still_absent(reads: ReadSet) -> None:
         if reads._is_transient(path) or path.startswith("/proc/"):
             continue  # scratch the run itself writes through
         if _lstat(path) is not None:
-            raise ValueError(f"{path} changed during the run")
+            raise ValueError(f"{path} changed during the run (probed absent)")
 
 
 # AUD W3': the during-run rule trusts file times only on a local filesystem whose

@@ -1,0 +1,149 @@
+"""Car D: the local re-pass record on Windows (#5838; AUD W1-W5, W3', W-C1..W-C3).
+
+The volume, drive-type and allowlist decisions are tested on every platform with
+a kernel32 double; the NTFS ChangeTime and the home DACL cells need Windows.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from apm_cli.install import read_set, windows_volume
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-PERF-count-budgets")]
+
+_FIXED, _REMOTE, _REMOVABLE = 3, 4, 2
+
+
+class _Kernel:
+    """A kernel32 double: one volume, its drive type and its file-system name."""
+
+    def __init__(self, volume: str, drive: int, fs: str) -> None:
+        self.volume, self.drive, self.fs = volume, drive, fs
+
+    def GetVolumePathNameW(self, path, buffer, size):
+        buffer.value = self.volume
+        return True
+
+    def GetDriveTypeW(self, root):
+        return self.drive
+
+    def GetVolumeInformationW(self, root, *args):
+        args[5].value = self.fs
+        return True
+
+
+@pytest.mark.parametrize(
+    ("volume", "drive", "fs", "expected"),
+    [
+        ("C:\\", _FIXED, "NTFS", "NTFS"),
+        ("D:\\", _FIXED, "ReFS", "ReFS"),
+        ("Z:\\", _REMOTE, "NTFS", None),
+        ("E:\\", _REMOVABLE, "FAT32", None),
+        ("\\\\server\\share\\", _FIXED, "NTFS", None),
+    ],
+    ids=["ntfs-fixed", "refs-fixed", "ntfs-remote", "fat32-removable", "unc-volume"],
+)
+def test_the_final_volume_is_trusted_only_as_a_fixed_ntfs_or_refs_drive(
+    tmp_path, volume, drive, fs, expected
+) -> None:
+    """AUD W3'/W-C2: the type is judged on the FINAL path's volume, and only a fixed
+    local drive answers; a mapped share, a removable drive or a UNC volume never do."""
+    answer = windows_volume.local_fs_type(str(tmp_path), kernel=_Kernel(volume, drive, fs))
+
+    assert answer == expected
+
+
+@pytest.mark.parametrize(
+    ("fs", "records"),
+    [("NTFS", True), ("ReFS", True), ("FAT32", False), ("exFAT", False), (None, False)],
+)
+def test_only_ntfs_and_refs_engage_on_windows(tmp_path, fs, records) -> None:
+    """AUD W3' on Windows: the allowlist is exactly NTFS and ReFS; an unknown type
+    (None) or any other fails closed."""
+    check = read_set._network_check(lambda path: fs, windows_volume.LOCAL_FILESYSTEMS)
+    info = SimpleNamespace(st_dev=1)
+    try:
+        check(str(tmp_path / "SKILL.md"), info)
+        engaged = True
+    except ValueError as exc:
+        assert "not on a local filesystem" in str(exc)
+        engaged = False
+
+    assert engaged is records
+
+
+@pytest.mark.parametrize(
+    ("attributes", "remote"),
+    [
+        (0x20, False),  # ARCHIVE
+        (0x1000, True),  # OFFLINE
+        (0x40000, True),  # RECALL_ON_OPEN
+        (0x400000, True),  # RECALL_ON_DATA_ACCESS
+        (0x80000, True),  # PINNED (OneDrive)
+        (0x100000, True),  # UNPINNED (OneDrive)
+    ],
+)
+def test_a_cloud_or_offline_file_is_remote_content(attributes, remote) -> None:
+    """AUD W-C3: content and times of these come from another machine."""
+    assert windows_volume.remote_content(SimpleNamespace(st_file_attributes=attributes)) is remote
+
+
+_windows = pytest.mark.skipif(os.name != "nt", reason="the NTFS ChangeTime and DACLs need Windows")
+
+
+@_windows
+def test_an_in_place_overwrite_that_restores_mtime_misses_on_replay(tmp_path) -> None:
+    """AUD W-C1: a same-size rewrite keeping the file ID with mtime restored moves only
+    the NTFS ChangeTime; the replay key holds it, so the record no longer applies."""
+    source = tmp_path / "SKILL.md"
+    source.write_bytes(b"aaaa")
+    before = os.stat(source)
+    time.sleep(0.05)
+    reads = read_set.start()
+    try:
+        source.read_bytes()
+    finally:
+        read_set.stop(reads)
+    later = time.time_ns() + 10 * read_set.RACY_GRAIN_NS
+    shot = read_set.snapshot(reads, later)
+    assert read_set.unchanged(shot, later) == ""
+
+    with open(source, "r+b") as handle:  # in place: the same file ID
+        handle.write(b"bbbb")
+    os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    assert os.stat(source).st_mtime_ns == before.st_mtime_ns
+    assert read_set.unchanged(shot, later) == str(source)
+
+
+@_windows
+def test_an_in_place_overwrite_during_the_run_makes_no_snapshot(tmp_path) -> None:
+    """AUD W-C1: the same overwrite between the read and the settle is refused there."""
+    source = tmp_path / "SKILL.md"
+    source.write_bytes(b"aaaa")
+    before = os.stat(source)
+    time.sleep(0.1)
+    reads = read_set.start()
+    try:
+        source.read_bytes()
+    finally:
+        read_set.stop(reads)
+    with open(source, "r+b") as handle:
+        handle.write(b"bbbb")
+    os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    with pytest.raises(ValueError, match=r"changed during the run"):
+        read_set.snapshot(
+            reads,
+            time.time_ns(),
+            (),
+            frozenset({os.stat(source).st_dev}),
+            reads.started_ns,
+            fs_type=lambda path: "NTFS",
+        )
+    assert source.read_bytes() == b"bbbb"

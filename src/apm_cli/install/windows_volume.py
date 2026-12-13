@@ -86,9 +86,10 @@ def _kernel32() -> Any:  # pragma: no cover - Windows only
     return kernel
 
 
-def local_fs_type(path: str) -> str | None:  # pragma: no cover - Windows only
+def local_fs_type(path: str, kernel: Any = None) -> str | None:
     """The file-system name of *path*'s FINAL volume when it is a fixed local drive
-    (W-C2), else None. One realpath and three Win32 calls; callers cache by device."""
+    (W-C2), else None. One realpath and three Win32 calls; callers cache by device.
+    *kernel* stands in for kernel32 (the cells pass a double)."""
     import ctypes
 
     try:
@@ -98,7 +99,7 @@ def local_fs_type(path: str) -> str | None:  # pragma: no cover - Windows only
         )
         if unc:
             return None  # a UNC final path: a share, never local
-        kernel = _kernel32()
+        kernel = kernel or _kernel32()
         volume = ctypes.create_unicode_buffer(1024)
         if not kernel.GetVolumePathNameW(final, volume, len(volume)):
             return None
