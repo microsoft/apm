@@ -458,10 +458,12 @@ class TestForceRefRecheck:
     def test_git_semver_forces_resolve_on_update(self) -> None:
         """Git-source semver dep with a lock row still re-resolves on update.
 
-        The same dep with a full commit pin is not rechecked while its lock row
-        holds that commit, and is rechecked once the pin moves past it (#5895).
+        The same virtual dep with a full commit pin is not rechecked while its
+        lock row holds that commit, and is rechecked once the pin moves past it
+        (#5895); the same moved pin on a whole repository is not.
         """
         dep = _recheck_dep(is_local=False, artifactory_prefix=None, ref_kind="semver")
+        dep.is_virtual = True
         locked = LockedDependency(
             repo_url="org/pkg",
             resolved_ref="v1.2.0",
@@ -474,6 +476,8 @@ class TestForceRefRecheck:
         assert should_force_ref_recheck(dep, locked, update_refs=True) is False
         dep.reference = "a" * 40
         assert should_force_ref_recheck(dep, locked, update_refs=True) is True
+        dep.is_virtual = False
+        assert should_force_ref_recheck(dep, locked, update_refs=True) is False
 
     def test_registry_literal_ref_no_force(self) -> None:
         """Registry dep with a literal ref (e.g. 'stable') is never force-resolved."""
