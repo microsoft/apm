@@ -660,6 +660,7 @@
     {
       "behavioral_tests": [
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_a_claim_spelled_through_a_linked_folder_keeps_the_file",
+        "tests/spec_conformance/test_deletion_evidence_reqs.py::test_a_lockless_leftover_with_a_control_character_is_named_escaped",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_an_enclosing_owner_render_never_overrides_the_files_own_offline_owner[False]",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_an_enclosing_owner_render_never_overrides_the_files_own_offline_owner[True]",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_consent_checks_the_enclosing_directory_owner_too",
@@ -723,9 +724,10 @@
       "keyword": "MUST",
       "section": "5.2",
       "status": "active",
-      "test_count": 61,
+      "test_count": 62,
       "tests": [
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_a_claim_spelled_through_a_linked_folder_keeps_the_file",
+        "tests/spec_conformance/test_deletion_evidence_reqs.py::test_a_lockless_leftover_with_a_control_character_is_named_escaped",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_an_enclosing_owner_render_never_overrides_the_files_own_offline_owner[False]",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_an_enclosing_owner_render_never_overrides_the_files_own_offline_owner[True]",
         "tests/spec_conformance/test_deletion_evidence_reqs.py::test_consent_checks_the_enclosing_directory_owner_too",

@@ -1606,3 +1606,41 @@ def test_a_claim_spelled_through_a_linked_folder_keeps_the_file(
 
     assert selected == ()
     assert real.is_file()
+
+
+@pytest.mark.req("req-lk-024")
+def test_a_lockless_leftover_with_a_control_character_is_named_escaped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A package-authored file name never writes raw control bytes to the terminal."""
+    from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
+    from apm_cli.core.receipt_orphans import report_lockless_leftovers
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.models.apm_package import APMPackage
+
+    monkeypatch.setenv("APM_HOME", str(tmp_path / "home" / ".apm"))
+    root = (tmp_path / "project").resolve()
+    leftover = root / ".claude" / "skills" / "a\x1b[31mb\x07" / "SKILL.md"
+    leftover.parent.mkdir(parents=True)
+    leftover.write_text("---\nname: ab\n---\nSkill.\n", encoding="utf-8")
+    session = DeploymentMaterializationSession(root, InstallScope.PROJECT, None)
+    session.record({leftover: compute_file_hash(leftover)}, _CLAUDE, "./pkgs/gone")
+    session.flush()
+    (root / "apm.yml").write_text(
+        "name: c\nversion: 0.1.0\ntargets: [claude]\ndependencies:\n  apm: []\n",
+        encoding="utf-8",
+    )
+    lines: list[str] = []
+
+    class _Logger:
+        def info(self, message: str, **_kwargs) -> None:
+            lines.append(message)
+
+        def tree_item(self, message: str) -> None:
+            lines.append(message)
+
+    report_lockless_leftovers(root, APMPackage.from_apm_yml(root / "apm.yml"), _Logger())
+
+    assert lines[1] == "  - .claude/skills/a?[31mb?/SKILL.md"
+    assert all(ch.isprintable() for line in lines for ch in line)
+    assert leftover.is_file()

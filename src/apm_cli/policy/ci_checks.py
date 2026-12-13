@@ -1380,6 +1380,7 @@ def _lockless_receipt_drift(
     from ..core.receipt_orphans import lockless_leftovers
     from ..core.scope import InstallScope
     from ..models.apm_package import APMPackage
+    from ..utils.diagnostics import printable_ascii_text
 
     scope = InstallScope.USER if user_scope else InstallScope.PROJECT
     try:
@@ -1397,7 +1398,7 @@ def _lockless_receipt_drift(
                 f"{len(leftovers)} file(s) APM deployed here are no longer declared, and no "
                 "apm.lock.yaml proves APM still owns them: delete them if you no longer need them"
             ),
-            details=[leftover.path for leftover in leftovers],
+            details=[printable_ascii_text(leftover.path) for leftover in leftovers],
         )
     ]
 

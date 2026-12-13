@@ -270,6 +270,7 @@ def report_lockless_leftovers(project_root: Path, package, logger) -> None:
     from apm_cli.core.scope import InstallScope
     from apm_cli.deps.lockfile import get_lockfile_path
     from apm_cli.integration.targets import resolve_targets
+    from apm_cli.utils.diagnostics import printable_ascii_text
 
     if logger is None or get_lockfile_path(project_root).exists():
         return
@@ -285,7 +286,7 @@ def report_lockless_leftovers(project_root: Path, package, logger) -> None:
             "apm.lock.yaml proves APM still owns them; delete them if you no longer need them:"
         )
         for leftover in leftovers:
-            logger.tree_item(f"  - {leftover.path}")
+            logger.tree_item(f"  - {printable_ascii_text(leftover.path)}")
 
 
 def receipt_cleanup_pending(project_root: Path, lockfile: LockFile | None) -> bool:
