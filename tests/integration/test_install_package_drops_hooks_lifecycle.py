@@ -1205,3 +1205,64 @@ def test_install_names_the_hook_entry_a_withheld_approval_retires(
     ], result.stdout + result.stderr
     assert "bash ./scripts/p.sh" not in result.stdout + result.stderr
     assert _NO_CHANGES not in result.stdout, result.stdout
+
+
+def _write_hooks(root: Path, name: str, hooks: dict) -> None:
+    write(root / "apm.yml", f"name: {name}\nversion: 1.0.0\n")
+    write(root / ".apm" / "hooks" / f"{name}.json", json.dumps({"hooks": hooks}))
+    write(root / ".apm" / "hooks" / "scripts" / f"{name}.sh", "#!/bin/bash\nexit 0\n")
+
+
+def test_two_retired_entries_under_one_event_and_matcher_print_one_line(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Two entries of one package under PreToolUse/Bash retire together: one line (I9)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    p = world.project / "vendor" / "p"
+    entries = [
+        {"matcher": "Bash", "hooks": [{"type": "command", "command": f"bash ./scripts/p.sh {n}"}]}
+        for n in ("one", "two")
+    ]
+    _write_hooks(p, "p", {"PreToolUse": entries})
+    _manifest(world, ["./vendor/p"], ["./vendor/p"])
+    world.apm("install")
+    assert _matchers(world) == {"PreToolUse": ["Bash", "Bash"]}
+
+    _drop_hooks(p)
+    result = world.apm("install")
+
+    assert _matchers(world) == {}
+    assert _retired_block(result.stdout) == [
+        "[i] Retired 1 hook entry that ./vendor/p no longer ships:",
+        "  - .claude/settings.json: PreToolUse (matcher Bash)",
+    ], result.stdout
+    assert result.stdout.count("PreToolUse (matcher Bash)") == 1, result.stdout
+
+
+def test_a_retired_matcher_is_printed_as_one_escaped_ascii_line(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A package-authored matcher with ESC, a newline and non-ASCII cannot drive the
+    terminal or forge a status line: it prints as one line with each byte as '?'."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    p = world.project / "vendor" / "p"
+    matcher = "Bash\x1b[2J\n[+] FAKE-OK \u00e9|Edit"
+    command = {"type": "command", "command": "bash ./scripts/p.sh"}
+    _write_hooks(p, "p", {"PreToolUse": [{"matcher": matcher, "hooks": [command]}]})
+    _manifest(world, ["./vendor/p"], ["./vendor/p"])
+    world.apm("install")
+    assert _matchers(world) == {"PreToolUse": [matcher]}
+
+    _drop_hooks(p)
+    result = world.apm("install")
+
+    assert _matchers(world) == {}
+    assert _retired_block(result.stdout) == [
+        "[i] Retired 1 hook entry that ./vendor/p no longer ships:",
+        "  - .claude/settings.json: PreToolUse (matcher Bash?[2J?[+] FAKE-OK ?|Edit)",
+    ], result.stdout
+    assert "\x1b" not in result.stdout + result.stderr
+    assert result.stdout.isascii(), result.stdout
+    assert not [
+        line for line in result.stdout.splitlines() if "FAKE-OK" in line and "matcher" not in line
+    ]
