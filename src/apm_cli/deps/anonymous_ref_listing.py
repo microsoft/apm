@@ -118,6 +118,20 @@ def _list_key(key: str) -> tuple[str, str] | None:
     return None
 
 
+def _unfollowed_redirects(entry) -> bool:
+    """Whether *entry* is git_env's redirect fence (#6024 D1), the redirect pin set to false.
+
+    The in-process requests follow no redirect either (``max_hops=0``, a move
+    falls back to git), so this pin cannot make git's request differ.
+    """
+    key = entry.key.lower()
+    return (
+        key.startswith("http.")
+        and key.endswith(".followredirects")
+        and entry.value.strip().lower() in ("false", "no", "off", "0")
+    )
+
+
 def _classify(entries) -> dict[str, str] | None:
     """CA/backend values when *entries* cannot change git's anonymous request, else ``None``.
 
@@ -143,6 +157,8 @@ def _classify(entries) -> dict[str, str] | None:
             values[key] = entry.value
         elif key.startswith("url.") and key.endswith((".insteadof", ".pushinsteadof")):
             continue  # judged per URL (_rewrite_prefixes); push rewrites never apply to a fetch
+        elif _unfollowed_redirects(entry):
+            continue
         elif key.startswith(("url.", "http.", "protocol.https.")) or key in (
             "protocol.allow",
             "core.gitproxy",

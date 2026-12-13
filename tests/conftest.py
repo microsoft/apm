@@ -77,6 +77,7 @@ SCRUBBED_USER_ROOT_VARIABLES = (
     "COPILOT_HOME",
     "HERMES_HOME",
     "PI_CODING_AGENT_DIR",
+    "XDG_CONFIG_HOME",
 )
 for _user_root_variable in SCRUBBED_USER_ROOT_VARIABLES:
     os.environ.pop(_user_root_variable, None)
@@ -92,11 +93,14 @@ if os.name == "nt":
 os.environ.pop("APM_HOME", None)
 # A runner's CI makes `apm install` frozen (req-lk-018); tests that need it set it.
 os.environ.pop("CI", None)
+# The session's home roots; a broader fixture that moves them owns them (#5425).
+_SESSION_HOME_ROOTS = tuple(os.environ.get(key) for key in ("HOME", "USERPROFILE", "APM_HOME"))
 
 # Git must not reach the host's credential helpers (osxkeychain on macOS):
 # a blocked helper stalls each `git credential fill` until its timeout and
 # outlives the killed git (#5474). See tests/utils/credential_helpers.py.
 from tests.utils import credential_helpers as _credential_helpers  # noqa: E402
+from tests.utils import gh_cli_guard as _gh_cli_guard  # noqa: E402
 
 _credential_helpers.isolate_git_credential_helpers(Path(tempfile.mkdtemp(prefix="apm-test-git-")))
 
@@ -257,6 +261,63 @@ def _reset_config_cache():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_apm_home(tmp_path_factory):
+    """Isolate ``APM_HOME`` per test and clear legacy attribute overrides.
+
+    A module- or class-scoped fixture that already moved HOME or APM_HOME (the
+    runtime smoke and golden-scenario homes) owns them for its tests: they set up
+    before this fixture, so repointing HOME here would split the setup script's
+    home from the one the test asserts on.
+    """
+    from apm_cli import config
+
+    config_vars = vars(config)
+    config_vars.pop("CONFIG_DIR", None)
+    config_vars.pop("CONFIG_FILE", None)
+    if tuple(os.environ.get(k) for k in ("HOME", "USERPROFILE", "APM_HOME")) != (
+        _SESSION_HOME_ROOTS
+    ):
+        try:
+            yield
+        finally:
+            config_vars.pop("CONFIG_DIR", None)
+            config_vars.pop("CONFIG_FILE", None)
+        return
+    prev_apm_home = os.environ.pop("APM_HOME", None)
+    prev_home = os.environ.get("HOME")
+    prev_userprofile = os.environ.get("USERPROFILE")
+    isolated_home = tmp_path_factory.mktemp("apm-home")
+    (isolated_home / ".apm").mkdir(exist_ok=True)
+    cache_dir = (
+        isolated_home / "AppData" / "Local" / "apm" / "cache"
+        if os.name == "nt"
+        else isolated_home / ".cache" / "apm"
+    )
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (cache_dir / "last_version_check").touch()
+    home_str = str(isolated_home)
+    os.environ["HOME"] = home_str
+    os.environ["USERPROFILE"] = home_str
+    try:
+        yield
+    finally:
+        config_vars.pop("CONFIG_DIR", None)
+        config_vars.pop("CONFIG_FILE", None)
+        if prev_apm_home is None:
+            os.environ.pop("APM_HOME", None)
+        else:
+            os.environ["APM_HOME"] = prev_apm_home
+        if prev_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = prev_home
+        if prev_userprofile is None:
+            os.environ.pop("USERPROFILE", None)
+        else:
+            os.environ["USERPROFILE"] = prev_userprofile
+
+
+@pytest.fixture(autouse=True)
 def _reset_verdict_stage():
     """Discard a commit-reachability verdict stage a test left open.
 
@@ -338,6 +399,31 @@ def _restore_executable_caches():
         os.environ.pop(git_env._NO_CWD_SEARCH, None)
     else:
         os.environ[git_env._NO_CWD_SEARCH] = cwd_search
+
+
+_UNIT_TESTS = Path(__file__).resolve().parent / "unit"
+# Taken at import, before any test edits PATH: the gh executables unit tests must not run.
+_REAL_GH = _gh_cli_guard.real_gh_executables(os.environ.get("PATH"))
+_EMPTY_GH_CONFIG = Path(tempfile.mkdtemp(prefix="apm-test-gh-"))
+
+
+@pytest.fixture(autouse=True)
+def _unit_tests_never_reach_the_host_gh(request: pytest.FixtureRequest):
+    """Keep unit tests off the host's gh CLI and GitHub tokens (tests/utils/gh_cli_guard.py).
+
+    A private MonkeyPatch, not the ``monkeypatch`` fixture: requesting that here
+    would change when a test's own patches are undone relative to its fixtures.
+    """
+    if not Path(request.node.path).is_relative_to(_UNIT_TESTS) or request.node.get_closest_marker(
+        _gh_cli_guard.OPT_OUT_MARKER
+    ):
+        yield
+        return
+    with (
+        pytest.MonkeyPatch.context() as patches,
+        _gh_cli_guard.host_gh_refused(patches, _REAL_GH, _EMPTY_GH_CONFIG),
+    ):
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -470,6 +556,31 @@ _LAZY_CONSUMERS = (
 )
 
 
+# A shard that collects only its own test files no longer imports, at
+# collection, the modules other test files would have loaded first. The
+# integration shard step sets this flag so every apm_cli module is loaded
+# before any test can patch a name one of them binds (#4120).
+_PRELOAD_ALL_ENV = "APM_TEST_PRELOAD_ALL_MODULES"
+
+
+def _preload_all_apm_cli_modules() -> None:
+    import importlib
+    import pkgutil
+
+    import apm_cli
+
+    def refuse(name: str) -> None:
+        raise pytest.UsageError(f"[x] could not preload {name} (set by {_PRELOAD_ALL_ENV})")
+
+    for module in pkgutil.walk_packages(apm_cli.__path__, "apm_cli.", onerror=refuse):
+        try:
+            importlib.import_module(module.name)
+        except Exception as exc:
+            raise pytest.UsageError(
+                f"[x] could not preload {module.name} (set by {_PRELOAD_ALL_ENV}): {exc}"
+            ) from exc
+
+
 def _load_command_tree(group, ctx) -> None:
     import click
 
@@ -485,16 +596,24 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     The CLI imports each verb's module on first dispatch; loading the command
     tree here keeps tests that patch a source module and then invoke a verb
     from leaving that verb's module bound to the mock.
+
+    GitPython is loaded here too. Its import runs ``git version``, so a first
+    import inside a test that clears ``os.environ`` finds no git on Windows
+    (there is no default search path) and fails with "Bad git executable",
+    depending on which test reaches GitPython first in the worker.
     """
     import importlib
 
     import click
+    import git  # noqa: F401
 
     from apm_cli.cli import cli
 
     for name in _LAZY_CONSUMERS:
         importlib.import_module(name)
     _load_command_tree(cli, click.Context(cli, info_name="apm"))
+    if os.environ.get(_PRELOAD_ALL_ENV) == "1":
+        _preload_all_apm_cli_modules()
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
