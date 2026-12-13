@@ -367,3 +367,27 @@ def test_a_hook_document_is_displayed_with_every_value_through_the_owner() -> No
     assert http["url"] == "https://hooks.example.invalid/x"
     assert http["headers"] == {"Authorization": "[REDACTED]"}
     assert _SECRET in json.dumps(document), "the input document is unchanged"
+
+
+@pytest.mark.parametrize(
+    ("document", "shown"),
+    [
+        ({"args": ["--api-key", _SECRET]}, {"args": ["--api-key", "[REDACTED]"]}),
+        ({"args": ["-H", f"Authorization: Bearer {_SECRET}"]}, {"args": ["-H [REDACTED]"]}),
+        ({"environment": {"K": _SECRET}}, {"environment": {"K": "[REDACTED]"}}),
+        ({"Env": {"K": _SECRET}}, {"Env": {"K": "[REDACTED]"}}),
+        (
+            {"header": {"Authorization": f"Bearer {_SECRET}"}},
+            {"header": {"Authorization": "[REDACTED]"}},
+        ),
+        ({"args": ["./x.sh", "--verbose"]}, {"args": ["./x.sh", "--verbose"]}),
+    ],
+)
+def test_hook_document_lists_and_named_mappings_are_displayed_through_the_owner(
+    document: dict, shown: dict
+) -> None:
+    import json
+
+    from apm_cli.hook_contract import display_hook_document
+
+    assert json.loads(display_hook_document(document)) == shown

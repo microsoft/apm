@@ -320,7 +320,7 @@ def display_hook_command(text: str) -> str:
 
 # Mappings whose values APM never prints as written, and a value that is only a
 # reference to one held elsewhere (shown as written).
-_MASKED_MAPPINGS = frozenset({"env", "headers"})
+_MASKED_MAPPINGS = frozenset({"env", "environment", "headers", "header"})
 _PURE_REFERENCE_RE = re.compile(
     r"^(?:\$\{\{[^}]*\}\}|\$\{env:[A-Za-z_][A-Za-z0-9_]*\}|\$\{[A-Za-z_][A-Za-z0-9_]*\}"
     r"|\$[A-Za-z_][A-Za-z0-9_]*)$"
@@ -341,15 +341,25 @@ def display_hook_document(document: object) -> str:
     def shown(value: object, masked: bool = False) -> object:
         if isinstance(value, Mapping):
             return {
-                key: shown(item, masked or key in _MASKED_MAPPINGS) for key, item in value.items()
+                key: shown(item, masked or str(key).lower() in _MASKED_MAPPINGS)
+                for key, item in value.items()
             }
         if isinstance(value, (list, tuple)):
+            if not masked and value and all(isinstance(item, str) for item in value):
+                return argument_words(value)
             return [shown(item, masked) for item in value]
         if not isinstance(value, str):
             return value
         if masked and not _PURE_REFERENCE_RE.match(value.strip()):
             return REDACTED
         return display_hook_command(value)
+
+    def argument_words(words: list | tuple) -> list[str]:
+        # An argument list is one command line: a value is masked in its flag's context.
+        line = display_hook_command(" ".join(words))
+        split = line.split(" ")
+        whole = len(split) == len(words) and not any(" " in w or not w for w in words)
+        return split if whole else [line]
 
     if isinstance(document, str):
         try:
