@@ -19,7 +19,7 @@ def attest_clean_install(result: Any, *, dry_run: bool) -> Any:
     from apm_cli.models.results import InstallDisposition
 
     # Every warning or error line the run printed, collector summaries included,
-    # is judged by the record itself (W3d A2 allowlist, verdict_record._unsettled_line).
+    # is judged by the record itself (W3d A2 allowlist, verdict_write.unsettled_line).
     if (
         not dry_run
         and result.exit_code == 0
