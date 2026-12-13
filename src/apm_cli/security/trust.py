@@ -1533,14 +1533,13 @@ def _ascii(text: str) -> str:
 def _env_summary(env: Any) -> str:
     if not isinstance(env, dict) or not env:
         return ""
+    from apm_cli.utils.credential_rendering import is_variable_reference
+
+    # Names only; a value shows only when it is a pure $NAME reference (#5990).
     parts = []
     for key in sorted(env, key=str):
-        value = env[key]
-        text = str(value)
-        if str(key) in _CODE_LOADING_ENV or str(key).startswith("DYLD_") or text.startswith("$"):
-            parts.append(f"{key}={text}")
-        else:
-            parts.append(str(key))
+        text = str(env[key])
+        parts.append(f"{key}={text.strip()}" if is_variable_reference(text) else str(key))
     return "env: " + ", ".join(parts)
 
 

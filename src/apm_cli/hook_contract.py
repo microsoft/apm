@@ -315,8 +315,9 @@ def display_hook_command(text: str) -> str:
     )
     from apm_cli.utils.diagnostics import printable_ascii_text
 
-    single_line = redact_embedded_urls(" ".join(text.split()), drop_query=True)
-    return printable_ascii_text(redact_secrets(shape_command_line(single_line)))
+    # Shaped first: its bounded, linear pass is all the later steps ever read.
+    shaped = shape_command_line(" ".join(text.split()))
+    return printable_ascii_text(redact_secrets(redact_embedded_urls(shaped, drop_query=True)))
 
 
 # Mappings whose values APM never prints as written, and a value that is only a

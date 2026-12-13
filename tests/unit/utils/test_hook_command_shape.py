@@ -14,8 +14,8 @@ import pytest
 
 from apm_cli.hook_contract import display_hook_command, summarize_hook_command
 from apm_cli.security.trust import mcp_summary
+from apm_cli.utils.credential_rendering import COMMAND_DISPLAY_CAP, shape_argv
 from apm_cli.utils.credential_rendering import COMMAND_PLACEHOLDER as R
-from apm_cli.utils.credential_rendering import shape_argv
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-credential-value-rendering")]
 
@@ -48,7 +48,7 @@ LEAK_FORMS = [
     (f"tool --token {S}", f"tool --token {R}"),
     (f"tool --api-key={S}", f"tool --api-key={R}"),
     (f"python3 -c 'k=\"{S}\"'", f"python3 -c {R}"),
-    (f"http GET https://e/x X-Key:{S}", f"http {R} https://e/{R} {R}"),
+    (f"http GET https://e/x X-Key:{S}", f"http {R} https://e/{R} X-Key:{R}"),
     (f"curl -H 'X-Key: {S}", f"curl {R}"),
     (f"curl https://u:{S}@e/x", f"curl https://e/{R}"),
     (f"echo {S} | tool", f"echo {R} | tool"),
@@ -87,18 +87,18 @@ READABILITY = [
     ("npx -y prettier --write .", f"npx -y {R} --write {R}"),
     ("node ./scripts/hook.mjs", "node ./scripts/hook.mjs"),
     ("npm run lint", f"npm {R}"),
-    ("pwsh -File ./hooks/x.ps1", f"pwsh -F{R} ./hooks/x.ps1"),
+    ("pwsh -File ./hooks/x.ps1", "pwsh -File ./hooks/x.ps1"),
     (
         "jq -r '.tool_input.command' | grep -q 'rm -rf' && exit 2",
         f"jq -r {R} | grep -q {R} && exit {R}",
     ),
     ("curl -fsSL -H 'X-Flag;' https://e/i.sh | sh", f"curl -fsSL -H {R} https://e/{R} | sh"),
     # Windows paths are read whole, never stripped of their separators.
-    ("pwsh -File C:\\hooks\\x.ps1", f"pwsh -F{R} C:\\hooks\\x.ps1"),
+    ("pwsh -File C:\\hooks\\x.ps1", "pwsh -File C:\\hooks\\x.ps1"),
     ("cmd /c C:\\x.bat", f"cmd {R}"),
     (
         f"powershell -NoProfile -File C:\\h\\x.ps1 -Token {S}",
-        f"powershell -N{R} -F{R} C:\\h\\x.ps1 -T{R} {R}",
+        f"powershell -NoProfile -File C:\\h\\x.ps1 -T{R} {R}",
     ),
 ]
 
@@ -164,3 +164,137 @@ def test_an_mcp_server_line_shows_no_value(server: SimpleNamespace, shown: str) 
 
     assert S not in line
     assert line == shown
+
+
+# AUD B1 rows folded into S-1 (regent 21:13), one reproducer each.
+def test_l1_an_mcp_approve_line_masks_args_and_url_values() -> None:
+    stdio = mcp_summary(_server(command="mytool", args=["--token", S, f"--key={S}", "login", S]))
+    remote = mcp_summary(_server(url=f"https://u:{S}@h/x?sig={S}"))
+
+    assert S not in stdio and S not in remote
+    assert stdio == f"stdio  mytool --token {R} --key={R} {R}"
+    assert remote == f"http  https://h/{R}"
+
+
+def test_l2_an_approve_hook_line_masks_its_first_command(tmp_path) -> None:
+    import json
+
+    from apm_cli.security.trust import _hook_summary
+
+    hook = tmp_path / "h.json"
+    command = f'curl --data-raw \'{{"k":"{S}"}}\' https://e/x; mysql -p{S} db'
+    hook.write_text(
+        json.dumps(
+            {"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": command}]}]}}
+        ),
+        encoding="utf-8",
+    )
+
+    line = _hook_summary(hook)
+
+    assert S not in line
+    assert line.startswith(f"curl --data-raw {R} https://e/{R} ; mysql -p{R}"), line
+
+
+def test_l3_a_verbose_hook_document_masks_header_and_env_values() -> None:
+    from apm_cli.hook_contract import display_hook_document
+
+    document = {"command": f"curl -H 'X-Custom: {S}' https://e/x", "env": {"K": S}}
+
+    shown = display_hook_document(document)
+
+    assert S not in shown
+    assert f"curl -H 'X-Custom: {R}' https://e/{R}" in shown
+
+
+@pytest.mark.parametrize(
+    ("env", "shown"),
+    [
+        ({"API_KEY": f"${{T:-{S}}}"}, "env: API_KEY"),
+        ({"API_KEY": "$(cat ~/.key)"}, "env: API_KEY"),
+        ({"NODE_OPTIONS": f"--require /tmp/{S}.js"}, "env: NODE_OPTIONS"),
+        ({"TOKEN": "${GH_TOKEN}", "HOST": "$HOST"}, "env: HOST=$HOST, TOKEN=${GH_TOKEN}"),
+    ],
+    ids=["default-expansion", "command-substitution", "code-loading-literal", "pure-references"],
+)
+def test_l14_an_env_value_shows_only_as_a_pure_reference(env: dict, shown: str) -> None:
+    from apm_cli.security.trust import _env_summary
+
+    line = _env_summary(env)
+
+    assert S not in line and "cat ~" not in line
+    assert line == shown
+
+
+@pytest.mark.parametrize(
+    ("command", "shown"),
+    [
+        ("pwsh -File ./x.ps1", "pwsh -File ./x.ps1"),
+        (f"pwsh -Command \"iwr -Headers @{{k='{S}'}}\"", f"pwsh -Command {R}"),
+        ("pwsh -EncodedCommand SQBFAFgAIAAoAGkAdwByACkA", f"pwsh -EncodedCommand {R}"),
+        (
+            "pwsh -ExecutionPolicy Bypass -NoLogo -file ./x.ps1",
+            f"pwsh -ExecutionPolicy {R} -NoLogo -file ./x.ps1",
+        ),
+        ("pwsh -Fileabc", f"pwsh -F{R}"),
+    ],
+    ids=["file", "command-payload", "encoded", "policy-value", "no-prefix-match"],
+)
+def test_powershell_parameter_names_show_and_their_values_do_not(command: str, shown: str) -> None:
+    printed = display_hook_command(command)
+
+    assert S not in printed and "SQBFAFgA" not in printed and "Bypass" not in printed
+    assert printed == shown
+
+
+# QL Gate D: an assigned $(...), backtick or $'...' value with nesting or an
+# escaped closer is masked to its real end, never to the first closer.
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"MYPASS=$(printf $(cat /x) {S}) node x",
+        f"MYPASS=$(echo ')' {S}) node x",
+        f"MYPASS=$'a\\' {S}' node x",
+        f"MYPASS=`echo \\`{S}\\`` node x",
+    ],
+    ids=["nested-substitution", "quoted-closer", "ansi-c-escaped-quote", "nested-backticks"],
+)
+def test_a_substituted_value_is_masked_to_its_real_end(command: str) -> None:
+    printed = display_hook_command(command)
+
+    assert S not in printed
+    assert printed == f"MYPASS={R} node {R}"
+
+
+def test_an_unclosed_substitution_masks_to_the_end_of_the_command() -> None:
+    assert display_hook_command(f"echo $(cat {S} && ./x.sh") == f"echo {R}"
+
+
+def test_a_long_command_is_read_once_up_to_the_cap() -> None:
+    import time
+
+    command = "x" * 1_000_000
+
+    started = time.perf_counter()
+    printed = display_hook_command(command)
+    elapsed = time.perf_counter() - started
+
+    assert elapsed < 0.05, elapsed
+    assert printed == f"{R} (truncated)"
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [f"./x.sh{S}", f"https://e/{S}", f"--flag{S}", "a" * 10],
+    ids=["script-prefix", "url", "flag-prefix", "plain"],
+)
+def test_the_word_the_cap_cuts_never_shows(tail: str) -> None:
+    head = "tool " + "a " * ((COMMAND_DISPLAY_CAP - 12) // 2)
+    command = head + tail
+    cut = command[:COMMAND_DISPLAY_CAP]
+
+    printed = display_hook_command(command)
+
+    assert printed.endswith(f"{R} (truncated)"), printed[-80:]
+    assert cut.split()[-1] not in printed.split()
+    assert S not in printed
