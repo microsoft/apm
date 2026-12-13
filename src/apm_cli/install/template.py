@@ -716,6 +716,9 @@ def _integrate_materialization(
         ):
             ctx.package_deployed_files[dep_key] = []
             return deltas
+        from apm_cli.integration.skill_package_routing import report_shadowed_declared_skills
+
+        report_shadowed_declared_skills(m.package_info, diagnostics, package=dep_key)
         # When the additive union deploys more skills than the user named on
         # this invocation, name the retained pins so the deployed set is not
         # a silent surprise (verbose only -- the count already renders).
