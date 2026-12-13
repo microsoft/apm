@@ -25,8 +25,8 @@ sample's fast-path outcome (`hit`, `miss (...)`, `recorded`, or `untraced`
 when the record did not engage) per side in the summary's engagement table.
 On main today no verified-state record serves local plugins (a record never
 proves a local package, W3d R3), so these journeys read `untraced` on every
-sample: their timing is a plain re-pass until the local re-pass record (#6053)
-lands.
+sample and their timing is a plain re-pass. They are expected to engage once a
+later change (#6053) makes local packages provable.
 
 ## Verdict method for an overhead bar
 

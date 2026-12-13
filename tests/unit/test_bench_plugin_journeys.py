@@ -8,6 +8,7 @@ same user-scope lockfile, every sample, on every runner.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
 import shutil
@@ -198,6 +199,23 @@ def _measured(root: Path, side: str, count: int, body: str) -> dict:
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps({"results": [record]}), encoding="utf-8")
     return record
+
+
+@pytest.mark.parametrize(
+    ("env", "traced"), [(journeys._REPLAY_TRACE, True), ((), False)], ids=["traced", "untraced"]
+)
+def test_measure_marks_only_a_traced_journeys_record(tmp_path, env, traced) -> None:
+    fixture = journeys.Fixture(name="tree-10", template=tmp_path, roots=(".",))
+    ctx = journeys.Context(fixture, _World(tmp_path / "side"), [], tmp_path / "side" / "work")
+    ctx.work.mkdir(parents=True)
+    args = argparse.Namespace(runs=1, max_load=1e9, load_wait_min=0, profile=False, out=tmp_path)
+    journey = dataclasses.replace(_deploying(journeys._SKILLS_AFTER, "# good\n"), env=env)
+
+    record = journeys.measure(ctx, journey, args)
+
+    deployed = list(journeys._skills_dir(ctx).iterdir())
+    assert len(deployed) == journeys._SKILLS_AFTER  # the timed step ran
+    assert record.get("traced", False) is traced
 
 
 @pytest.mark.parametrize(
