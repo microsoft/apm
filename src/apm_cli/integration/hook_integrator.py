@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import re
+import threading
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -116,6 +117,7 @@ from apm_cli.integration.hook_shared_scope import (
     unreadable_root,
     wipe_owner,
 )
+from apm_cli.integration.hook_source_cleanup import owned_hooks, retired_since, still_owned
 from apm_cli.integration.hook_source_selection import (
     HookSourceSelection,
     _parse_hook_json,
@@ -149,6 +151,9 @@ _DOT_NAMED_HOOK_ROOTS = frozenset({"cursor", "codex", "windsurf", "kiro"})
 class HookIntegrationResult(IntegrationResult):
     """Backward-compatible wrapper around IntegrationResult."""
 
+    # Merged entries an install retired, as (config path, event, matcher) (#5541).
+    retired_hook_entries: tuple = ()
+
     def __init__(self, *args, hooks_integrated=None, **kwargs):
         if hooks_integrated is not None:
             kwargs.setdefault("files_integrated", hooks_integrated)
@@ -161,6 +166,10 @@ class HookIntegrationResult(IntegrationResult):
     def hooks_integrated(self):
         """Alias for files_integrated (backward compat)."""
         return self.files_integrated
+
+
+# Entries retire_unshipped_hooks removed, collected for the install output (#5541).
+_RETIRED_ENTRIES = threading.local()
 
 
 class HookTargetReconcileStats(TypedDict):
@@ -1230,8 +1239,8 @@ class HookIntegrator(BaseIntegrator):
         )
         hook_files = hook_sources.descriptors_for(config.target_key)
         if unreadable_root(self, package_info, project_root) or not hook_files:  # #5541, R138
-            return retire_unshipped_hooks(
-                self, package_info, project_root, target, diagnostics, managed_files
+            return self._retire_unshipped(
+                package_info, project_root, target, diagnostics, managed_files
             )
         if config.target_key == "claude":  # write-boundary re-check, as for Cursor
             require_claude_native_events(
@@ -1298,6 +1307,7 @@ class HookIntegrator(BaseIntegrator):
 
         # Safe legacy leaf aliases retire with the canonical marker (#3665).
         owned_markers = frozenset({source_marker, *legacy_source_markers})
+        owned_before = owned_hooks(json_config[container], owned_markers)  # #5541
         edits = merge_edited_keeps(json_config[container], sidecar_data, owned_markers)
         if config.target_key == "cursor":
             drop_source_entries(json_config[container], owned_markers, keep=keeps)
@@ -1506,6 +1516,7 @@ class HookIntegrator(BaseIntegrator):
             target, project_root, managed_files, target_paths, user_scope, diagnostics,
         )  # fmt: skip
         canonical_hook_order(json_config[container])
+        owned_after = still_owned(owned_before, json_config[container], owned_markers)
         # Shared configs are cleaned by ownership, never file-level deletion.
         write_seam.mkdir(json_path.parent, parents=True, exist_ok=True)
 
@@ -1533,7 +1544,7 @@ class HookIntegrator(BaseIntegrator):
                 json_path, rendered, write_seam.atomic_write_text
             )
 
-        return HookIntegrationResult(
+        result = HookIntegrationResult(
             files_integrated=hooks_integrated if changed else 0,
             files_updated=0,
             files_skipped=0,
@@ -1543,6 +1554,10 @@ class HookIntegrator(BaseIntegrator):
             hooks_registered=hooks_integrated,
             display_payloads=display_payloads,
         )
+        result.retired_hook_entries = retired_since(  # an event the package dropped (#5541)
+            owned_before, owned_after, json_path, bool(changed)
+        )
+        return result
 
     def integrate_package_hooks_claude(
         self,
@@ -1731,7 +1746,26 @@ class HookIntegrator(BaseIntegrator):
             package_name,
         )
         markers = frozenset({source_marker, *legacy_source_markers})
-        return self._retire_source_markers(project_root, excluded_targets, markers, dry_run)
+        stats = self._retire_source_markers(project_root, excluded_targets, markers, dry_run)
+        sink = getattr(_RETIRED_ENTRIES, "sink", None)
+        if sink is not None and isinstance(stats, dict):
+            sink.extend(stats.get("retired_entries", ()))
+        return stats
+
+    def _retire_unshipped(self, package_info, project_root, target, diagnostics, managed_files):
+        """:func:`retire_unshipped_hooks`, carrying the entries it retired to install (#5541).
+
+        Each is ``(config path, event, matcher)``; the install output announces it.
+        """
+        _RETIRED_ENTRIES.sink = []
+        try:
+            result = retire_unshipped_hooks(
+                self, package_info, project_root, target, diagnostics, managed_files
+            )
+        finally:
+            retired, _RETIRED_ENTRIES.sink = _RETIRED_ENTRIES.sink, None
+        result.retired_hook_entries = tuple(retired)
+        return result
 
     def retire_local_bundle_hooks(
         self, bundle_id: str, project_root: Path, targets, current: str | None = None, keep=()
