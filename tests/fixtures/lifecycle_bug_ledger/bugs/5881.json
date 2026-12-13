@@ -1,0 +1,20 @@
+{
+  "issue": 5881,
+  "fixed_in": "Unreleased",
+  "summary": "Gemini, Antigravity at user scope and Codex wrote an unresolved placeholder into MCP launcher arguments: a declared registry variable left unset reached the config as its {name} template, and Antigravity, which expands no environment reference, received ${VAR}, ${env:VAR} or <VAR> as text. An unset declared variable is now empty, as an answer of Enter is; Antigravity's user file gets a set reference's value and refuses an unset one with a diagnostic naming the variable; Gemini keeps writing a ${VAR} reference it expands itself, and reads either spelling of a secret marker as secret.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state",
+    "idempotency.byte_stable"
+  ],
+  "regression_tests": [
+    "tests/integration/test_mcp_unresolved_placeholder_lifecycle.py::test_a_declared_variable_left_unset_is_written_empty",
+    "tests/integration/test_mcp_unresolved_placeholder_lifecycle.py::test_no_harness_writes_an_unset_variable_template",
+    "tests/integration/test_mcp_unresolved_placeholder_lifecycle.py::test_an_argument_reference_is_resolved_where_the_harness_expands_none",
+    "tests/integration/test_mcp_unresolved_placeholder_lifecycle.py::test_an_unset_argument_reference_refuses_the_write_with_a_diagnostic",
+    "tests/integration/test_mcp_npm_launcher_identity_lifecycle.py::test_a_secret_reference_in_launcher_arguments_is_written_as_before",
+    "tests/integration/test_mcp_npm_launcher_identity_lifecycle.py::test_a_non_boolean_secret_marker_is_written_as_ruled"
+  ]
+}

@@ -187,6 +187,8 @@ def test_an_argument_reference_is_resolved_where_the_harness_expands_none(
     assert scene.install("gemini", user=True).returncode == 0
     gemini = scene.config_path("gemini", user=True).read_text(encoding="utf-8")
     assert value not in gemini, gemini
+    native = next(iter(scene.servers("gemini", user=True).values()))
+    assert native["args"] == ["-y", _PACKAGE, "--ref", f"${{{name}}}"], native
 
 
 def test_an_unset_argument_reference_refuses_the_write_with_a_diagnostic(
