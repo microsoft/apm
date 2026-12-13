@@ -321,7 +321,7 @@ def _strip_userinfo(url: str) -> str:
     """
     from ..utils.credential_rendering import redact_url_userinfo
 
-    return redact_url_userinfo(url, drop_query=True)
+    return re.sub(r"(?<=//)[^/]*@", "", url) if "://" in url else url
 
 
 def _base_label(dep: LockedDependency) -> str:
