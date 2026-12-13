@@ -852,8 +852,16 @@ def _home(ctx: Context) -> Path:
     return ctx.world.isolated.home
 
 
+def _opencode_root(ctx: Context) -> Path:
+    """OpenCode's user root as APM resolves it (#5844): $XDG_CONFIG_HOME/opencode
+    when the world sets it (the isolated env does), else ~/.config/opencode."""
+    xdg = (getattr(ctx.world, "env", None) or {}).get("XDG_CONFIG_HOME", "")
+    base = Path(xdg).expanduser() if xdg.strip() else _home(ctx) / ".config"
+    return base / "opencode"
+
+
 def _skills_dir(ctx: Context) -> Path:
-    return _home(ctx) / ".config" / "opencode" / "skills"
+    return _opencode_root(ctx) / "skills"
 
 
 def _copy_dest(ctx: Context) -> Path:
@@ -876,7 +884,7 @@ def _setup_plugins(ctx: Context, *, repass: bool = False) -> None:
     """An empty user home with OpenCode, then the 9 plugins (and the 14 for a repass)."""
     ctx.fresh_user_state()
     plugins = _fresh_plugin_world(ctx)
-    (_home(ctx) / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
+    _opencode_root(ctx).mkdir(parents=True, exist_ok=True)
     ctx.checked(*_plugin_install(ctx, plugins.pre))
     if repass:
         ctx.checked(*_plugin_install(ctx, plugins.new))
