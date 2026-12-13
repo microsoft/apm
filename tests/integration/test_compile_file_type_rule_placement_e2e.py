@@ -6,6 +6,8 @@ in the AGENTS.md of the folder its placement optimizer picks to cover every
 matching file, and nowhere else (docs reference/cli/compile.md; #5393 closed by
 design: portability first). These patterns are concentrated, so the optimizer
 picks their closest common folder; ``**/*.md`` spans the tree and goes to the root.
+A pattern matching no file goes to the folder it names (``docs/**/*.rst``), or to
+the root when global (``**/*.rs``).
 Runs the installed CLI. The heading is also how ``claude_agents_md`` reads a
 compiled AGENTS.md back (``_section_carries_block``), so writer and reader must agree.
 """
@@ -32,6 +34,9 @@ RULES = {
     "go": ("src/api/v1/**/*.go", "src/api/v1"),
     "md": ("**/*.md", "."),
     "dir": ("src/test/**", "src/test"),
+    # No matching file: a pattern naming an existing folder goes there, a global one to root.
+    "rst": ("docs/**/*.rst", "docs"),
+    "rs": ("**/*.rs", "."),
 }
 FILES = (
     "src/x.py",
