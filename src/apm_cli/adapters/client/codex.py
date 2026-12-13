@@ -12,7 +12,11 @@ from tomlkit.exceptions import TOMLKitError
 from tomlkit.items import InlineTable, Item, String, Table
 
 from ...core.command_logger import library_logger
-from ...mcp_env_reference import ROOT_AUTHORED_INFO_KEY
+from ...mcp_env_reference import (
+    ROOT_AUTHORED_INFO_KEY,
+    adapter_env_reference,
+    fill_legacy_placeholders,
+)
 from ...mcp_transport import canonical_remote_transport
 from ...registry.client import SimpleRegistryClient
 from ...registry.integration import RegistryIntegration
@@ -509,9 +513,18 @@ class CodexClientAdapter(MCPClientAdapter):
                 written_env = self._resolve_environment_variables(
                     literal_env, env_overrides=env_overrides
                 )
-                # Args resolve against written literals only; a forwarded value
-                # stays in the environment and is never read into config.toml.
+                # Args resolve against written literals; a forwarded value stays in
+                # the environment and is never written as an env value. Only where
+                # the row resolves argument references (the private user file) does
+                # an arg read a declared forwarded name, as Antigravity's does (#5881).
                 resolved_env_for_args = dict(written_env)
+                if forwarded_env and adapter_env_reference(self).resolves_argument_references:
+                    resolved_env_for_args.update(
+                        self._resolve_environment_variables(
+                            {name: raw["env"][name] for name in forwarded_env},
+                            env_overrides=env_overrides,
+                        )
+                    )
                 self._warn_input_variables(raw["env"], server_info.get("name", ""), "Codex CLI")
 
             def _process_stdio_arg(arg):
@@ -596,9 +609,7 @@ class CodexClientAdapter(MCPClientAdapter):
                 h_value = header.get("value", "")
                 if not (h_name and h_value):
                     continue
-                resolved = self._resolve_variable_placeholders(
-                    h_value, env_overrides or {}, runtime_vars or {}
-                )
+                resolved = fill_legacy_placeholders(h_value, env_overrides, runtime_vars)
                 bearer = _CODEX_BEARER_VALUE_RE.fullmatch(resolved)
                 if bearer and h_name.lower() == _CODEX_BEARER_HEADER:
                     bearer_token_env_var = bearer.group(1)

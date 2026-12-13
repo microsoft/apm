@@ -62,6 +62,8 @@ class EnvReference:
     warns_unexpanded_arguments: bool = False
     """A reference left in a launcher argument is written unchanged with one warning:
     the harness may not expand references in args."""
+    prompts_for_inputs: bool = False
+    """The harness declares and prompts for ``${input:...}`` itself (VS Code)."""
 
     def __post_init__(self) -> None:
         if (self.exec_prefix or self.literal_dollar) and not self.fields:
@@ -167,8 +169,10 @@ ENV_REFERENCES: Mapping[tuple[str, str], EnvReference] = {
         "hermes": _both(_RESOLVES_WARNING),
         "windsurf": _both(_RESOLVES_WARNING),
         # VS Code's adapter writes ${env:VAR} itself and never uses the shared
-        # resolver, so its output is unchanged; the row keeps the flag off.
-        "vscode": _both(_RESOLVES),
+        # resolver, so its output is unchanged; the row keeps the flag off. It is
+        # no install target (only the retired .vscode/mcp.json recogniser renders
+        # through it), and VS Code prompts for ${input:...} natively.
+        "vscode": _both(EnvReference(EnvKind.RESOLVES_AT_INSTALL, prompts_for_inputs=True)),
     }.items()
     for scope, row in rows.items()
 }
@@ -258,6 +262,17 @@ def resolve_launcher_argument(
             adapter,
             host_environment=host_environment,
         )
+    return fill_legacy_placeholders(value, resolved_env, runtime_vars)
+
+
+def fill_legacy_placeholders(
+    value: str, resolved_env: Mapping[str, str] | None, runtime_vars: Mapping[str, Any] | None
+) -> str:
+    """Resolve only the legacy ``<VAR>`` form, then the templates; keep newer syntaxes.
+
+    For a value the harness reads by name (a Codex header forwarded through
+    ``env_http_headers``), never resolved like a launcher argument.
+    """
     env = resolved_env or {}
     legacy = _LEGACY_ANGLE_RE.sub(lambda match: env.get(match.group(1), match.group(0)), value)
     return _fill_templates(legacy, runtime_vars)
@@ -317,6 +332,23 @@ ROOT_AUTHORED_INFO_KEY = "_root_authored"
 DEPENDENCY_EXEC_PREFIX = "!"
 _ANY_REFERENCE_RE = re.compile(r"\$\{(?!input:)|<[A-Z_][A-Z0-9_]*>")
 _SAME_NAME_RE = re.compile(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}|<([A-Z_][A-Z0-9_]*)>")
+# Placeholders APM itself renders (project root, plugin root), never the environment.
+_APM_PLACEHOLDERS = frozenset(
+    {"workspaceFolder", "projectRoot", "workspaceRoot", "CLAUDE_PLUGIN_ROOT"}
+)
+
+
+def _environment_references(value: Any) -> list[str]:
+    """Each env reference spelled in *value*, minus the placeholders APM renders."""
+    if not isinstance(value, str):
+        return []
+    return [
+        match.group(0)
+        for match in _SAME_NAME_RE.finditer(value)
+        if (match.group(1) or match.group(2)) not in _APM_PLACEHOLDERS
+    ]
+
+
 _WARNED: set[str] = set()
 
 
@@ -586,8 +618,13 @@ def _argument_and_env_values(server_info: Mapping[str, Any]) -> Iterator[tuple[s
 
 
 def _input_refusal(adapter: Any, server_info: Mapping[str, Any]) -> str | None:
-    """No harness APM writes prompts for ``${input:...}``: such a server is skipped (#5881)."""
+    """No install target prompts for ``${input:...}`` in args or env: such a server is
+    skipped (#5881). A header keeps its existing warning."""
+    if adapter_env_reference(adapter).prompts_for_inputs:
+        return None
     for field, value in _argument_and_env_values(server_info):
+        if field not in ("args", "env"):
+            continue
         found = _INPUT_RE.search(value) if isinstance(value, str) else None
         if found:
             verb = "use" if field == "args" else "uses"
@@ -607,8 +644,8 @@ def _refusal(adapter: Any, server_info: Any) -> tuple[str, bool] | None:
     if input_refusal is not None:
         return input_refusal, False
     if row.skips_argument_references and any(
-        field == "args" and isinstance(value, str) and _SAME_NAME_RE.search(value)
-        for field, value in _argument_and_env_values(server_info)
+        key.startswith("args[") and _environment_references(value)
+        for key, value in _declared_values(server_info)
     ):
         return _NO_REFERENCE_REASON.format(field="args"), False
     reason = None
@@ -667,21 +704,18 @@ def refuses_render(
 _ARGUMENT_REFERENCE_RE = re.compile(
     r"\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}|\{env:[A-Za-z_]\w*\}|<[A-Z_][A-Z0-9_]*>"
 )
+_REFERENCE_SPELLING = re.compile(r"^\$?\{(?:env:)?|\}$|^<|>$")
 
 
 def render_guarded(adapter: Any, formatter: Callable[..., Any], args: tuple, kwargs: dict) -> Any:
     """Render one server for *adapter* through the env-reference owner (#5881).
 
-    A server the row refuses is not rendered; an argument reference with no value
-    refuses the write naming the server and the variable; on a row that writes
-    argument references unchanged, one warning names them. A comparison render,
-    which writes nothing, reports nothing.
+    The adapter wrapper has already skipped a server the row refuses. An argument
+    reference with no value refuses the write naming the server and the variable;
+    on a row that writes argument references unchanged, one warning names them. A
+    comparison render, which writes nothing, reports nothing.
     """
-    from .deps.plugin_root_render import finalize_project_root
-
     server_info = args[0] if args else kwargs.get("server_info")
-    if refuses_render(adapter, server_info):
-        return None
     comparing = bool(getattr(adapter, "_comparison_render_depth", 0))
     name = _safe(server_info.get("name", "")) if isinstance(server_info, Mapping) else ""
     target = _safe(getattr(adapter, "target_name", ""))
@@ -702,7 +736,10 @@ def render_guarded(adapter: Any, formatter: Callable[..., Any], args: tuple, kwa
             for match in _ARGUMENT_REFERENCE_RE.findall(
                 argument if isinstance(argument, str) else ""
             ):
-                if match not in found:
+                if (
+                    match not in found
+                    and _REFERENCE_SPELLING.sub("", match) not in _APM_PLACEHOLDERS
+                ):
                     found.append(match)
         if found:
             _warn_once(
@@ -710,7 +747,7 @@ def render_guarded(adapter: Any, formatter: Callable[..., Any], args: tuple, kwa
                 f"writes unchanged; {target} may not expand references in args. If the server can "
                 "read it from the environment, move it to the server's env."
             )
-    return finalize_project_root(rendered, adapter._plugin_root_reference())
+    return rendered
 
 
 def _report_unresolved(name: str, target: str, error: UnresolvedArgumentReference) -> None:
