@@ -28,6 +28,21 @@ def test_only_the_named_status_files_are_excluded_from_the_read_set() -> None:
     } == read_set.PROCESS_FILES
 
 
+def test_a_wrapped_call_keeps_its_platform_capabilities() -> None:
+    supported = {name for name in ("open", "stat") if getattr(os, name) in os.supports_dir_fd}
+    reads = read_set.start()
+    try:
+        during = {name for name in ("open", "stat") if getattr(os, name) in os.supports_dir_fd}
+    finally:
+        read_set.stop(reads)
+
+    assert during == supported
+    assert {name for name in ("open", "stat") if getattr(os, name) in os.supports_dir_fd} == (
+        supported
+    )
+    assert all(fn.__name__ != "wrapper" for fn in os.supports_dir_fd)
+
+
 # How a non-allowlisted warning reaches the recorder: plain (NO_COLOR or a pipe),
 # SGR-styled (FORCE_COLOR) and, on a terminal, styled with an OSC 8 hyperlink.
 _NOOP = "[i] No changes -- install state already up to date in 0.4s.\n"
