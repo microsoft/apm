@@ -1245,7 +1245,7 @@ def test_a_jetbrains_list_server_table_never_retires_its_write_record(
     store = McpWriteReceipts.open(project, user_scope=True)
     config = store._config("intellij")
     assert config is not None
-    Path(config).parent.mkdir(parents=True)
+    Path(config).parent.mkdir(parents=True, exist_ok=True)
     Path(config).write_text(json.dumps({"servers": [[SERVER, ENTRY]]}) + "\n")
     write = McpWrite("intellij", SERVER, config, SERVER, mcp_native_hash(ENTRY))
     store.writes[_ident(write)] = write
