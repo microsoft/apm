@@ -100,6 +100,22 @@ _PREVIEW_MUTATIONS = frozenset(
         "shutil.copytree",
         "shutil.move",
         "shutil.rmtree",
+        "os.chflags",
+        "os.setxattr",
+        "os.removexattr",
+    }
+)
+# A child process's writes raise no audit event here, and a preview never needs one.
+_PREVIEW_SPAWNS = frozenset(
+    {
+        "subprocess.Popen",
+        "os.system",
+        "os.posix_spawn",
+        "os.exec",
+        "os.spawn",
+        "os.fork",
+        "os.forkpty",
+        "os.startfile",
     }
 )
 _OPEN_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
@@ -117,24 +133,40 @@ def _preview_audit(event: str, args: tuple) -> None:
     global _preview_violation
     if not _previewing:
         return
+    if event in _PREVIEW_SPAWNS:
+        shown = os.fsdecode(args[0]) if args and isinstance(args[0], (str, bytes)) else event
+        message = f"a process spawn ({shown})"
+    else:
+        path = next(
+            (p for p in _preview_written_paths(event, args) if not _preview_exempt(p)), None
+        )
+        if path is None:
+            return
+        message = f"a write to {os.fsdecode(path)}"
+    _preview_violation = (
+        f"BUG: a dry run reached {message} outside the integrator write seam; nothing was "
+        "written. Report this to the APM maintainers."
+    )
+    raise UnseamedPreviewWriteError(_preview_violation)
+
+
+def _preview_written_paths(event: str, args: tuple) -> tuple[object, ...]:
+    """The paths *event* would write, or ``()`` for a read."""
     if event == "open":
         path, mode, flags = (*args, None, None, None)[:3]
         writing = (isinstance(mode, str) and any(c in mode for c in "wax+")) or (
             mode is None and isinstance(flags, int) and flags & _OPEN_WRITE_FLAGS
         )
-        paths = (path,) if writing else ()
-    elif event in _PREVIEW_MUTATIONS:
-        paths = tuple(a for a in args[:2] if isinstance(a, (str, bytes, os.PathLike)))
-    else:
-        return
-    for path in paths:
-        if not _preview_exempt(path):
-            message = (
-                f"BUG: a dry run reached a write to {os.fsdecode(path)} outside the "
-                "integrator write seam; nothing was written. Report this to the APM maintainers."
-            )
-            _preview_violation = message
-            raise UnseamedPreviewWriteError(message)
+        return (path,) if writing else ()
+    if event == "sqlite3.connect":
+        # Its journal and WAL files open below Python's audit events; only an
+        # in-memory database is safe (the event does not say whether a
+        # "file:...?mode=ro" string is a URI or a file name to create).
+        database = args[0] if args else None
+        return () if database == ":memory:" else (database,)
+    if event in _PREVIEW_MUTATIONS:
+        return tuple(a for a in args[:2] if isinstance(a, (str, bytes, os.PathLike)))
+    return ()
 
 
 def _install_preview_audit() -> None:

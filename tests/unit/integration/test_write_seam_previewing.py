@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import contextlib
 import os
+import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -28,16 +31,24 @@ def test_seam_writes_are_skipped_while_previewing(tmp_path: Path) -> None:
     assert existing.read_text(encoding="utf-8") == "{}"
 
 
-@pytest.mark.parametrize("mutation", ["write", "remove", "rename", "mkdir"])
+@pytest.mark.parametrize(
+    "mutation",
+    ["write", "remove", "rename", "mkdir", "sqlite-file", "subprocess", "os-system"],
+)
 def test_an_unseamed_write_raises_and_changes_nothing(tmp_path: Path, mutation: str) -> None:
     existing = tmp_path / "keep.json"
     existing.write_text("{}", encoding="utf-8")
     before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+    # A child's writes raise no audit event in this process, so the spawn itself refuses.
+    child = [sys.executable, "-c", f"open({str(tmp_path / 'child.txt')!r}, 'w')"]
     actions = {
         "write": lambda: (tmp_path / "new.json").write_text("x", encoding="utf-8"),
         "remove": lambda: os.remove(existing),
         "rename": lambda: os.rename(existing, tmp_path / "moved.json"),
         "mkdir": lambda: os.mkdir(tmp_path / "made"),
+        "sqlite-file": lambda: sqlite3.connect(tmp_path / "state.db").execute("create table t(x)"),
+        "subprocess": lambda: subprocess.run(child, check=False),
+        "os-system": lambda: os.system(subprocess.list2cmdline(child)),  # noqa: S605
     }
 
     with pytest.raises(
@@ -66,3 +77,10 @@ def test_writes_work_again_after_the_preview(tmp_path: Path) -> None:
     (tmp_path / "plain.json").write_text("{}", encoding="utf-8")
 
     assert (tmp_path / "after.json").read_text(encoding="utf-8") == "{}"
+
+
+def test_an_in_memory_database_is_not_a_write() -> None:
+    with write_seam.previewing():
+        rows = sqlite3.connect(":memory:").execute("select 1").fetchall()
+
+    assert rows == [(1,)]
