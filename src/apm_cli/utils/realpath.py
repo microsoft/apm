@@ -333,6 +333,20 @@ def resolve_path(path: Path) -> Path:
     proofs = None if _WINDOWS or not stock or kernel_resolves() else _memo(_PROOFS)
     text = str(path)
     seen = _generation[0]
+    # RESEARCH ORACLE (lever 2, never shipped): one answer per path per command and
+    # proof generation; forget_proofs (APM's own renames/deletes) bumps the generation.
+    leaf = _memo("lever2-oracle-resolved") if stock else None
+    if leaf is not None:
+        hit = leaf.get(text)
+        if hit is not None and hit[0] == seen:
+            return type(path)(hit[1])
+        resolved = _resolve_uncached(path, text, proofs, seen)
+        leaf[text] = (seen, str(resolved))
+        return resolved
+    return _resolve_uncached(path, text, proofs, seen)
+
+
+def _resolve_uncached(path: Path, text: str, proofs, seen: int) -> Path:
     if proofs is not None:
         answer = _proven_answer(text, proofs, seen)
         if answer is not None:

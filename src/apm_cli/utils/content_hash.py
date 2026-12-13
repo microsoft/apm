@@ -142,7 +142,9 @@ def _package_files(
 ) -> list[Path]:
     """Select canonical payload paths without following publisher symlinks."""
     regular_files: list[Path] = []
-    for item in package_path.rglob("*"):
+    # RESEARCH ORACLE (lever 2, never shipped): the walk's DirEntry answers
+    # is_symlink/is_file (rglob's own traversal, no second stat per entry).
+    for item, entry in _walk_entries(package_path):
         rel = relative_to(item, package_path)
         if (
             _native_excluded(rel, skip_roots)
@@ -150,13 +152,32 @@ def _package_files(
             else _excluded_payload_path(rel, _EXCLUDED_DIRS, skip_roots)
         ):
             continue
-        if item.is_symlink():
+        if entry.is_symlink():
             if native:
                 raise PathTraversalError(f"Native bundle integrity refuses symlink: {item}")
             continue
-        if item.is_file() and not (len(rel.parts) == 1 and rel.name in _EXCLUDED_ROOT_FILES):
+        if entry.is_file() and not (len(rel.parts) == 1 and rel.name in _EXCLUDED_ROOT_FILES):
             regular_files.append(rel)
     return sorted(regular_files, key=lambda path: path.as_posix())
+
+
+def _walk_entries(root: Path):
+    """``(path, DirEntry)`` of everything below *root*, as rglob('*') walks it."""
+    pending = [root]
+    while pending:
+        directory = pending.pop()
+        try:
+            entries = list(os.scandir(directory))
+        except OSError:
+            continue
+        for entry in entries:
+            path = directory / entry.name
+            yield path, entry
+            try:
+                if entry.is_dir() and not entry.is_symlink():
+                    pending.append(path)
+            except OSError:
+                continue
 
 
 def package_payload_paths(package_path: Path) -> frozenset[str]:

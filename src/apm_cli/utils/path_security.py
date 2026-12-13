@@ -1331,7 +1331,21 @@ _IO_REPARSE_TAG_NAME_SURROGATE = 0x20000000
 
 def _is_link(path: Path) -> bool:
     """Whether *path* is a link of any kind (never its target), from one ``lstat``."""
-    return is_link_stat(path.lstat())
+    # RESEARCH ORACLE (lever 2, never shipped): one lstat per path per command and
+    # realpath proof generation (bumped by APM's own renames/deletes).
+    from apm_cli.core.invocation_memo import invocation_memo
+    from apm_cli.utils import realpath as _rp
+
+    memo = invocation_memo("lever2-oracle-is-link")
+    if memo is None:
+        return is_link_stat(path.lstat())
+    key = str(path)
+    hit = memo.get(key)
+    if hit is not None and hit[0] == _rp._generation[0]:
+        return hit[1]
+    answer = is_link_stat(path.lstat())
+    memo[key] = (_rp._generation[0], answer)
+    return answer
 
 
 def is_link_stat(info: os.stat_result) -> bool:
