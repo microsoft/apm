@@ -1475,7 +1475,9 @@ class BaseIntegrator:
                 narrowed_local = False
 
             for root in scan_roots:
-                primitives = discover_primitives(root)
+                # An undecodable file is named once, by the install's own
+                # classification warning (I9), not again by this context scan.
+                primitives = discover_primitives(root, report_undecodable=False)
                 self.link_resolver.register_contexts(primitives)
             # Context and memory links render in live deployment coordinates
             # for every package, the $HOME user root included (#4832).
