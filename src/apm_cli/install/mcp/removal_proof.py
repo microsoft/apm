@@ -27,21 +27,12 @@ def mcp_removal_conflicts(
     cleaner already read: the check reads the same bytes it will rewrite,
     so proof costs no extra I/O.
     """
-    from apm_cli.core.conflict_detector import MCPConflictDetector
     from apm_cli.install.mcp.ownership import (
         NativeMcpConnectionState,
         compare_native_mcp_connection,
     )
 
-    if not names:
-        existing: dict = {}
-    elif text is None:
-        existing = MCPConflictDetector(client).get_existing_server_configs()
-    else:
-        from apm_cli.integration.user_config_reader import config_view_from_text
-
-        view = config_view_from_text(client, text, Path(client.peek_config_path()))
-        existing = MCPConflictDetector(client).server_table(view) or {}
+    existing = _existing_servers(client, text) if names else {}
     return [
         name
         for name in sorted(names)
@@ -57,3 +48,96 @@ def mcp_removal_conflicts(
         )
         is NativeMcpConnectionState.CONFLICT
     ]
+
+
+def _existing_servers(client: Any, text: str | None) -> dict:
+    """The server table of *client*'s config: *text* when a cleaner read it, else the file."""
+    from apm_cli.core.conflict_detector import MCPConflictDetector
+
+    if text is None:
+        return MCPConflictDetector(client).get_existing_server_configs()
+    from apm_cli.integration.user_config_reader import config_view_from_text
+
+    view = config_view_from_text(client, text, Path(client.peek_config_path()))
+    return MCPConflictDetector(client).server_table(view) or {}
+
+
+def _declares_self_defined(stored_config: object) -> bool:
+    """Whether a locked declaration re-renders the entry APM wrote (a baseline)."""
+    from apm_cli.models.dependency.mcp import MCPDependency
+
+    if not isinstance(stored_config, dict):
+        return False
+    try:
+        return MCPDependency.from_dict(stored_config).is_self_defined
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def unrecorded_mcp_claims(
+    runtime: str,
+    client: Any,
+    names: set[str],
+    stored_configs: dict[str, dict],
+    native_hashes: dict[str, str] | None,
+) -> set[str]:
+    """The claims in *names* that carry no baseline of any kind (#4792, ruling A).
+
+    APM 0.25.0 to 0.34.x recorded a registry server's claim without a native
+    fingerprint, and a registry declaration cannot re-render the entry offline,
+    so nothing proves the entry is APM's unchanged write. Such a claim is kept
+    and reported, never removed. Claude Code, Codex and project Copilot (which
+    shares Claude's ``.mcp.json``) already refused this shape in v0.40.2 and
+    keep refusing it.
+    """
+    if runtime in ("claude", "codex") or (
+        runtime == "copilot" and not getattr(client, "user_scope", False)
+    ):
+        return set()
+    hashes = native_hashes or {}
+    return {
+        name
+        for name in names
+        if not hashes.get(name) and not _declares_self_defined(stored_configs.get(name))
+    }
+
+
+def keep_unrecorded_mcp_claims(
+    runtime: str,
+    client: Any,
+    names: set[str],
+    stored_configs: dict[str, dict],
+    native_hashes: dict[str, str] | None,
+    *,
+    text: str | None = None,
+) -> set[str]:
+    """Report each unrecorded claim whose entry is still configured; return them all.
+
+    The caller removes none of the returned names and retires their claims, so
+    the next run is silent. The warning names the server and file only, never
+    the entry's contents.
+    """
+    from apm_cli.adapters.client._remote_shapes import harness_label
+    from apm_cli.core.remediation import kept_note
+    from apm_cli.install.mcp.ownership import _native_config_key
+    from apm_cli.utils.console import _rich_warning
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    kept = unrecorded_mcp_claims(runtime, client, names, stored_configs, native_hashes)
+    if not kept:
+        return kept
+    existing = _existing_servers(client, text)
+    path = printable_ascii_text(str(client.peek_config_path()))
+    for name in sorted(kept):
+        if _native_config_key(client, name, stored_config=stored_configs.get(name)) in existing:
+            _rich_warning(
+                kept_note(
+                    f"MCP server '{printable_ascii_text(name)}' in {path}",
+                    f"it is still configured for {harness_label(runtime)}, but this "
+                    "lockfile predates the record APM needs to prove it wrote that "
+                    "entry unchanged",
+                    f"Remove it from {path} by hand if you no longer want it.",
+                ),
+                symbol="warning",
+            )
+    return kept

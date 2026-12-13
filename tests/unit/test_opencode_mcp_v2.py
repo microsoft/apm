@@ -285,7 +285,20 @@ class TestRemoveStaleV2(unittest.TestCase):
             json.dumps({"mcp": {"pkg": {"type": "local"}, "servers": {}}}), encoding="utf-8"
         )
 
-        mcp = self.remove_stale({"pkg"})["mcp"]
+        from apm_cli.factory import ClientFactory
+        from apm_cli.install.mcp.fingerprint import managed_fingerprint_of
+        from apm_cli.integration.mcp_integrator import MCPIntegrator
+
+        client = ClientFactory.create_client("opencode", project_root=self.root)
+        recorded = managed_fingerprint_of(client, client.managed_server_config({"type": "local"}))
+        MCPIntegrator.remove_stale(
+            {"pkg"},
+            runtime="opencode",
+            project_root=self.root,
+            stored_configs={"pkg": {"name": "pkg"}},
+            native_hashes={"opencode": {"pkg": recorded}},
+        )
+        mcp = json.loads(self.config_path.read_text(encoding="utf-8"))["mcp"]
 
         self.assertEqual(mcp, {"servers": {}})
 

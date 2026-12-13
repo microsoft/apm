@@ -545,22 +545,29 @@ def _owner_check(
     stale_names: builtins.set,
     stored_configs: dict | None,
     native_hashes: dict | None,
+    kept: builtins.set | None = None,
 ) -> Callable[[str], builtins.set]:
     """The ownership owner's check a stale-removal cleaner runs on the config it read.
 
     Every cleaner takes its removable keys from here (#4792): an entry the user
     edited after APM wrote it raises the owner's refusal, so nothing is removed.
-    The check reads the text the cleaner rewrites, so proof costs no extra I/O.
+    A claim an earlier release recorded with no baseline is kept and reported
+    instead, and added to *kept*. The check reads the text the cleaner
+    rewrites, so proof costs no extra I/O.
     """
     from apm_cli.install.mcp.ownership import require_removable_mcp_connections
+    from apm_cli.install.mcp.removal_proof import keep_unrecorded_mcp_claims
 
     def verify(text: str) -> builtins.set:
+        configs = stored_configs or {}
+        hashes = (native_hashes or {}).get(runtime)
+        unrecorded = keep_unrecorded_mcp_claims(
+            runtime, client, stale_names, configs, hashes, text=text
+        )
+        if kept is not None:
+            kept.update(unrecorded)
         return require_removable_mcp_connections(
-            client,
-            stale_names,
-            stored_configs or {},
-            (native_hashes or {}).get(runtime),
-            text=text,
+            client, stale_names - unrecorded, configs, hashes, text=text
         )
 
     return verify
@@ -1026,6 +1033,7 @@ class MCPIntegrator:
         fail_on_write_error: bool = False,
         stored_configs: builtins.dict | None = None,
         native_hashes: builtins.dict[str, builtins.dict[str, str]] | None = None,
+        kept: builtins.set | None = None,
     ) -> None:
         """Remove MCP server entries that are no longer required by any dependency.
 
@@ -1038,6 +1046,9 @@ class MCPIntegrator:
         Args:
             scope: InstallScope (PROJECT or USER).  When USER, only
                 global-capable runtimes are cleaned.
+            kept: Collects the names kept because their claim carries no
+                baseline (#4792); the caller retires their claims but must not
+                count them as removed.
         """
         if logger is None:
             logger = NullCommandLogger()
@@ -1096,7 +1107,7 @@ class MCPIntegrator:
 
         # Per-runtime cleanup -- each helper reads, diffs, writes, and logs.
         def owner(rt: str, client: Any) -> Callable[[str], builtins.set]:
-            return _owner_check(rt, client, stale_names, stored_configs, native_hashes)
+            return _owner_check(rt, client, stale_names, stored_configs, native_hashes, kept)
 
         if "vscode" in target_runtimes:
             vscode_client = ClientFactory.create_client(

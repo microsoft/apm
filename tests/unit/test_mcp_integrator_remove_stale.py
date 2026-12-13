@@ -750,3 +750,84 @@ def test_a_list_server_table_still_fails_the_hermes_cleaner(tmp_path: Path) -> N
             config_path, {"stale-server"}, MagicMock(), fail_on_write_error=True
         )
     assert "stale-server" in config_path.read_text(encoding="utf-8")
+
+
+class TestRemoveStaleUnrecordedClaim:
+    """A registry claim an earlier release recorded with no baseline (#4792, ruling A).
+
+    VS Code and JetBrains are not reachable through ``apm install --target``; the
+    lifecycle module covers the other runtimes against the binary.
+    """
+
+    NAME = "io.github.apm-fixture/legacy-notes"
+    URL = "https://mcp.example.invalid/notes"
+
+    def _remove(self, runtime, config, *, project_root, home):
+        from apm_cli.integration.mcp_integrator import MCPIntegrator
+
+        with (
+            patch(
+                "apm_cli.adapters.client.intellij.IntelliJClientAdapter.get_config_path",
+                return_value=str(config),
+            ),
+            patch(
+                "apm_cli.adapters.client.intellij.IntelliJClientAdapter.get_legacy_config_path",
+                return_value=None,
+            ),
+            patch("pathlib.Path.home", return_value=home),
+        ):
+            kept: set = set()
+            MCPIntegrator.remove_stale(
+                {self.NAME},
+                runtime=runtime,
+                project_root=project_root,
+                stored_configs={self.NAME: {"name": self.NAME}},
+                kept=kept,
+            )
+            return kept
+
+    @pytest.mark.parametrize(
+        ("runtime", "relative", "key", "label"),
+        [
+            ("vscode", ".vscode/mcp.json", NAME, "VS Code"),
+            ("intellij", "jetbrains/mcp.json", "legacy-notes", "JetBrains Copilot"),
+        ],
+    )
+    def test_the_entry_is_kept_and_reported_once(
+        self, tmp_path, capsys, runtime, relative, key, label
+    ):
+        import json
+
+        config = tmp_path / relative
+        config.parent.mkdir(parents=True)
+        config.write_text(
+            json.dumps({"servers": {key: {"type": "http", "url": self.URL}}}),
+            encoding="utf-8",
+        )
+        before = config.read_bytes()
+
+        kept = self._remove(runtime, config, project_root=tmp_path, home=tmp_path)
+
+        output = " ".join(capsys.readouterr().out.split())
+        assert kept == {self.NAME}
+        assert config.read_bytes() == before
+        assert output.count("Kept MCP server") == 1, output
+        assert f"still configured for {label}" in output, output
+        assert self.URL not in output
+
+    def test_claude_still_refuses_as_in_v0_40_2(self, tmp_path):
+        import json
+
+        from apm_cli.install.errors import RequiredIntegrationError
+
+        (tmp_path / ".claude").mkdir()
+        config = tmp_path / ".mcp.json"
+        config.write_text(
+            json.dumps({"mcpServers": {"legacy-notes": {"type": "http", "url": self.URL}}}),
+            encoding="utf-8",
+        )
+        before = config.read_bytes()
+
+        with pytest.raises(RequiredIntegrationError, match="Preserved MCP connection"):
+            self._remove("claude", config, project_root=tmp_path, home=tmp_path)
+        assert config.read_bytes() == before

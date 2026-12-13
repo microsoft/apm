@@ -953,6 +953,7 @@ def reconcile_legacy_truncated_key(
         if dep_name in previously_owned.get(rt, set()):
             legacy_hash = previous_native_hashes.get(rt, {}).get(dep_name)
             try:
+                kept: set[str] = set()
                 MCPIntegrator.remove_stale(
                     {legacy_key},
                     runtime=rt,
@@ -963,6 +964,7 @@ def reconcile_legacy_truncated_key(
                     fail_on_write_error=fail_on_write_error,
                     stored_configs={legacy_key: stored_config} if stored_config else {},
                     native_hashes={rt: {legacy_key: legacy_hash}} if legacy_hash else None,
+                    kept=kept,
                 )
             except RequiredIntegrationError:
                 if str(config_path) in warned_paths:
@@ -973,6 +975,8 @@ def reconcile_legacy_truncated_key(
                     f"since APM wrote it for '{dep_name}'. Remove it manually if it is "
                     f"an outdated copy of '{dep_name}'."
                 )
+                continue
+            if kept:
                 continue
             logger.progress(f"Renamed MCP server '{legacy_key}' to '{dep_name}' in {config_path}")
         elif str(config_path) not in warned_paths:
