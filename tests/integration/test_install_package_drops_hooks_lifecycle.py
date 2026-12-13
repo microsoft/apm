@@ -193,9 +193,14 @@ def test_install_retires_an_event_a_package_drops(tmp_path: Path, apm_binary_pat
     }
 
     _hook_package(p, "p", ("PreToolUse",))
-    world.apm("install")
+    result = world.apm("install")
 
     assert _matchers(world) == {"PostToolUse": ["Mine"], "PreToolUse": ["p-PreToolUse"]}
+    assert _retired_block(result.stdout) == [  # the normal merge names it too (#5541)
+        "[i] Retired 1 hook entry that ./vendor/p no longer ships:",
+        "  - .claude/settings.json: PostToolUse (matcher p-PostToolUse)",
+    ], result.stdout
+    assert _NO_CHANGES not in result.stdout, result.stdout
     sidecar = (world.project / ".claude" / "apm-hooks.json").read_text(encoding="utf-8")
     assert "PostToolUse" not in sidecar, sidecar
     _assert_converged(world)
@@ -1053,3 +1058,211 @@ def test_a_v0392_lock_retires_an_aliased_packages_antigravity_scripts(
     assert result.returncode == 0, result.stdout + result.stderr
     assert (world.project / other).is_file()
     assert not (world.project / ".agents" / "hooks" / "renamed").exists()
+
+
+# #5541: a retired merged hook entry is named (config, event, matcher; never the
+# command), and an install that retired one never reports "No changes".
+_NO_CHANGES = "No changes -- install state already up to date"
+
+
+def _retired_block(stdout: str) -> list[str]:
+    """The retirement header and its item lines, in printed order."""
+    lines = stdout.splitlines()
+    block: list[str] = []
+    for index, line in enumerate(lines):
+        if re.match(r"\[i\] Retired \d+ hook entr(y|ies) that ", line):
+            block.append(line)
+            for item in lines[index + 1 :]:
+                if not item.startswith("  - "):
+                    break
+                block.append(item)
+    return block
+
+
+def test_install_names_every_hook_entry_it_retires_and_never_its_command(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Each retired entry is listed by config, event and matcher; a kept neighbour
+    and the command text never appear; the converged rerun says No changes (I2)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    p, k = world.project / "vendor" / "p", world.project / "vendor" / "k"
+    _hook_package(k, "k")
+    write(p / "apm.yml", "name: p\nversion: 1.0.0\n")
+    command = {"type": "command", "command": "bash ./scripts/p.sh --secret-token"}
+    hooks = {
+        "PreToolUse": [{"matcher": "Bash", "hooks": [command]}],
+        "Stop": [{"hooks": [command]}],
+    }
+    write(p / ".apm" / "hooks" / "p.json", json.dumps({"hooks": hooks}))
+    write(p / ".apm" / "hooks" / "scripts" / "p.sh", "#!/bin/bash\nexit 0\n")
+    deps = ["./vendor/p", "./vendor/k"]
+    _manifest(world, deps, deps)
+    world.apm("install")
+    assert _matchers(world) == {"PreToolUse": ["Bash", "k-PreToolUse"], "Stop": ["*"]}
+
+    _drop_hooks(p)
+    result = world.apm("install")
+
+    assert _matchers(world) == {"PreToolUse": ["k-PreToolUse"]}
+    assert _retired_block(result.stdout) == [
+        "[i] Retired 2 hook entries that ./vendor/p no longer ships:",
+        "  - .claude/settings.json: PreToolUse (matcher Bash)",
+        "  - .claude/settings.json: Stop (matcher *)",
+    ], result.stdout
+    assert "--secret-token" not in result.stdout + result.stderr
+    assert "bash ./scripts/p.sh" not in result.stdout + result.stderr
+    assert result.stdout.isascii(), result.stdout
+    assert _NO_CHANGES not in result.stdout, result.stdout
+
+    before = _settled(world)
+    again = world.apm("install")
+    assert _settled(world) == before
+    assert _NO_CHANGES in again.stdout, again.stdout
+    assert _retired_block(again.stdout) == [], again.stdout
+
+
+def test_an_install_that_only_retires_a_stale_entry_never_says_no_changes(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The lock already converged; a restored config still runs the dropped hook. The
+    install that retires it names it and does not claim the state was up to date."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    p = world.project / "vendor" / "p"
+    _hook_package(p, "p")
+    _manifest(world, ["./vendor/p"], ["./vendor/p"])
+    world.apm("install")
+    stale = {rel: (world.project / rel).read_bytes() for rel in _CLAUDE_FILES}
+    _drop_hooks(p)
+    world.apm("install")
+    lock = lock_bytes(world.project)
+    for rel, data in stale.items():
+        (world.project / rel).write_bytes(data)
+    assert _matchers(world) == {"PreToolUse": ["p-PreToolUse"]}
+
+    result = world.apm("install")
+
+    assert _matchers(world) == {}
+    assert lock_bytes(world.project) == lock
+    assert _retired_block(result.stdout) == [
+        "[i] Retired 1 hook entry that ./vendor/p no longer ships:",
+        "  - .claude/settings.json: PreToolUse (matcher p-PreToolUse)",
+    ], result.stdout
+    assert _NO_CHANGES not in result.stdout, result.stdout
+    assert "(files unchanged)" not in result.stdout, result.stdout
+    assert "Retired 1 stale hook entry" in result.stdout, result.stdout
+
+
+def test_install_g_names_the_user_scope_hook_entry_it_retires(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """At -g the retired entry is named under ~/, and the rerun says No changes (I2)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    home, user_dir = world.isolated.home, world.isolated.config_root
+    q = world.isolated.package_root / "q"
+    _hook_package(q, "q", matcher="Bash")
+    _user_manifest(user_dir, q)
+    world.apm("install", "-g", cwd=home)
+    config = home / ".claude" / "settings.json"
+    assert "q.sh" in config.read_text(encoding="utf-8")
+
+    _drop_hooks(q)
+    result = world.apm("install", "-g", cwd=home)
+
+    assert "q.sh" not in (config.read_text(encoding="utf-8") if config.exists() else "")
+    block = _retired_block(result.stdout)
+    assert block[1:] == ["  - ~/.claude/settings.json: PreToolUse (matcher Bash)"], result.stdout
+    assert re.fullmatch(r"\[i\] Retired 1 hook entry that \S+ no longer ships:", block[0])
+    assert str(home) not in "\n".join(block), block
+    assert "bash ./scripts/q.sh" not in result.stdout + result.stderr
+    assert _NO_CHANGES not in result.stdout, result.stdout
+
+    again = world.apm("install", "-g", cwd=home)
+    assert _NO_CHANGES in again.stdout, again.stdout
+    assert _retired_block(again.stdout) == [], again.stdout
+
+
+def test_install_names_the_hook_entry_a_withheld_approval_retires(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Revoking a package's hook approval retires its entry through the direct target
+    reconcile; a kept neighbour keeps the config, and the entry is still named."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    p, k = world.project / "vendor" / "p", world.project / "vendor" / "k"
+    _hook_package(p, "p")
+    _hook_package(k, "k")
+    deps = ["./vendor/p", "./vendor/k"]
+    _manifest(world, deps, deps)
+    world.apm("install")
+    assert _matchers(world) == {"PreToolUse": ["k-PreToolUse", "p-PreToolUse"]}
+
+    _manifest(world, deps, ["./vendor/k"])
+    result = world.apm("install", expect=None)
+
+    assert _matchers(world) == {"PreToolUse": ["k-PreToolUse"]}
+    assert _retired_block(result.stdout) == [
+        "[i] Retired 1 hook entry that ./vendor/p no longer ships:",
+        "  - .claude/settings.json: PreToolUse (matcher p-PreToolUse)",
+    ], result.stdout + result.stderr
+    assert "bash ./scripts/p.sh" not in result.stdout + result.stderr
+    assert _NO_CHANGES not in result.stdout, result.stdout
+
+
+def _write_hooks(root: Path, name: str, hooks: dict) -> None:
+    write(root / "apm.yml", f"name: {name}\nversion: 1.0.0\n")
+    write(root / ".apm" / "hooks" / f"{name}.json", json.dumps({"hooks": hooks}))
+    write(root / ".apm" / "hooks" / "scripts" / f"{name}.sh", "#!/bin/bash\nexit 0\n")
+
+
+def test_two_retired_entries_under_one_event_and_matcher_print_one_line(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Two entries of one package under PreToolUse/Bash retire together: one line (I9)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    p = world.project / "vendor" / "p"
+    entries = [
+        {"matcher": "Bash", "hooks": [{"type": "command", "command": f"bash ./scripts/p.sh {n}"}]}
+        for n in ("one", "two")
+    ]
+    _write_hooks(p, "p", {"PreToolUse": entries})
+    _manifest(world, ["./vendor/p"], ["./vendor/p"])
+    world.apm("install")
+    assert _matchers(world) == {"PreToolUse": ["Bash", "Bash"]}
+
+    _drop_hooks(p)
+    result = world.apm("install")
+
+    assert _matchers(world) == {}
+    assert _retired_block(result.stdout) == [
+        "[i] Retired 1 hook entry that ./vendor/p no longer ships:",
+        "  - .claude/settings.json: PreToolUse (matcher Bash)",
+    ], result.stdout
+    assert result.stdout.count("PreToolUse (matcher Bash)") == 1, result.stdout
+
+
+def test_a_retired_matcher_is_printed_as_one_escaped_ascii_line(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A package-authored matcher with ESC, a newline and non-ASCII cannot drive the
+    terminal or forge a status line: it prints as one line with each byte as '?'."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    p = world.project / "vendor" / "p"
+    matcher = "Bash\x1b[2J\n[+] FAKE-OK \u00e9|Edit"
+    command = {"type": "command", "command": "bash ./scripts/p.sh"}
+    _write_hooks(p, "p", {"PreToolUse": [{"matcher": matcher, "hooks": [command]}]})
+    _manifest(world, ["./vendor/p"], ["./vendor/p"])
+    world.apm("install")
+    assert _matchers(world) == {"PreToolUse": [matcher]}
+
+    _drop_hooks(p)
+    result = world.apm("install")
+
+    assert _matchers(world) == {}
+    assert _retired_block(result.stdout) == [
+        "[i] Retired 1 hook entry that ./vendor/p no longer ships:",
+        "  - .claude/settings.json: PreToolUse (matcher Bash?[2J?[+] FAKE-OK ?|Edit)",
+    ], result.stdout
+    assert "\x1b" not in result.stdout + result.stderr
+    assert result.stdout.isascii(), result.stdout
+    assert not [
+        line for line in result.stdout.splitlines() if "FAKE-OK" in line and "matcher" not in line
+    ]

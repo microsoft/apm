@@ -274,8 +274,11 @@ class ContentScanner:
         Handles encoding errors gracefully — returns an empty list if the
         file cannot be decoded as UTF-8 (binary files, etc.).
         """
+        from apm_cli.utils.sealed_probe import read_package_text
+
         try:
-            content = path.read_text(encoding="utf-8")
+            # A sealed image member is scanned in the bytes it will be deployed with (#5838).
+            content = read_package_text(path)
         except (UnicodeDecodeError, OSError):
             return []
         return ContentScanner.scan_text(content, filename=str(path))
