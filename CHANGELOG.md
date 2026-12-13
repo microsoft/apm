@@ -19,14 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `apm install owner/repo` finds skills where `npx skills add` does, including agent folders, `skills/<group>/` and nested folders in repositories without `apm.yml`, and names each skipped `SKILL.md` and its missing field; installed packages keep their locked skills until `apm update`; nested skills add a `skill_paths` lock field, so run `apm audit --ci` with 0.40.2 or later. (closes #5990, #6005, #6007)
 - `apm install PKG --skill NAME` also matches the `name` in a skill's SKILL.md frontmatter, ignoring ASCII case, as `npx skills add` does; names differing only in case are refused. (#6013, #6017)
-- `apm install` accepts GitHub and GitLab `tree/<ref>/<path>` URLs and Azure Repos `?path=&version=` URLs, installing the named folder at the named ref; in `apm.yml`, write them as `git:` + `path:` + `ref:`. (#6010)
+- `apm install` accepts GitHub and GitLab `tree/<ref>/<path>` URLs and Azure Repos `?path=&version=` URLs, installing the named folder at the named ref; such URL strings in `apm.yml` now fail, so write them as `git:` + `path:` + `ref:`. (#6010)
 - `apm plugin init --name` sets the plugin name for an in-place scaffold, replacing the removed `apm init --plugin --name`. -- by @AndresDvst (closes #4075, #5742)
 
 ### Fixed
 
 - `apm install` without a terminal no longer prompts for or aborts on MCP environment variables; in CI it fills the GitHub MCP server's token from your APM token. (#5826)
-- Org policy `dependencies.require` is met by a transitive copy of the package, and `apm audit --ci`, `--frozen` and `apm install --mcp` check required packages' lock rows against what is installed. (#6011, #6018)
-- GitHub Enterprise Server paths keep their case, so their lockfiles load with or without `GITHUB_HOST`. (#5980)
+- Org policy `dependencies.require` is met by a transitive copy of the package, and `apm audit --ci`, `--frozen` and `apm install --mcp` check required packages' lock rows against what is installed; on a fresh checkout, run `apm install` before `apm audit --ci`. (#6011, #6018)
+- GitHub Enterprise Server paths keep their case, so their lockfiles load with or without `GITHUB_HOST`, and policy `allow`/`require` match that case exactly; run `apm install` once and commit `apm.lock.yaml`. (#5980)
 - Skill shadowing matches deployed names and survives a native plugin installed first; conflicting ranges below a selected release are checked again. (#5978)
 - `apm install` in registry-only mode finds a github.com or `*.ghe.com` package however its owner/repo is capitalised; other hosts keep the path as written. -- by @pearlatvg (closes #5984, #5986)
 - `apm view <name>` shows that package's own ref and commit, and asks for the full name when the short name matches several dependencies. (#6002)
@@ -42,13 +42,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Native plugin settings writers keep non-ASCII characters when updating Claude and Copilot settings files. (#5948)
 - A subdirectory dependency without a ref no longer clones the whole repository to find its default branch; `apm update` reads it with one `git ls-remote`. (#6024)
 - `apm update` and `apm lock` run below your home directory no longer adopt a stray `~/apm.yml`; they exit 1 and write nothing. (#6027)
-- Policy discovery reports a git remote it cannot read as `remote_unreadable` instead of no remote. (#6037)
+- Policy discovery reports a git remote it cannot read as `remote_unreadable` instead of no remote; scripts reading `apm policy status --json` should handle it. (#6037)
 
 ### Security
 
 - Credentials in a package source are masked in all console output; they were never written to `apm.yml`, the lockfile, deployed files or the cache. If CI logs from an earlier version that used such a source are shared, rotate the token. (#6010, #6021)
 - Local copies, bundles, registry archives and `apm unpack` no longer deploy version-control metadata such as `.git`. Run `apm install --no-frozen` (add `--global` or `--root DIR` if you installed there) to remove any already deployed, and `apm cache clean` to drop copies cached by earlier versions. If such a folder was committed, rotate any credential in its `config`. (#6016)
-- Sources percent-encoded too deeply to check, refs git cannot name, and git URLs redirecting to another host are refused. (#6021, #6024)
+- Sources percent-encoded too deeply to check, refs git cannot name, and git URLs redirecting to another host are refused; install such a dependency at the final URL the error names. (#6021, #6024)
 - `apm install` hides every typed MCP environment value without a registry default, and Gemini CLI config references secret variables as `${NAME}`; set them in the environment Gemini starts from. (#5826, #5938)
 
 ## [0.40.1] - 2026-12-10
