@@ -101,7 +101,13 @@ NETWORK_JOURNEYS = (
 BOOT_JOURNEYS = ("boot-version", "boot-help")
 # The #5838 world (tests/fixtures/perf/plugins.py): local plugins, no network,
 # independent of the fixture, so they run once per run like the boot journeys.
-PLUGIN_JOURNEYS = ("install-g-14-plugins", "install-g-23-plugins-repass", "copy-14-plugins")
+PLUGIN_JOURNEYS = (
+    "install-g-14-plugins",
+    "install-g-23-plugins-repass",
+    "copy-14-plugins",
+    "install-g-14-plugins-realhome",
+    "install-g-23-plugins-repass-realhome",
+)
 ALL_JOURNEYS = BOOT_JOURNEYS + NETWORK_JOURNEYS + LOCAL_JOURNEYS + PLUGIN_JOURNEYS
 _GLOBAL = ("install-global-cold", "install-global-warm")
 _PACKS = ("pack", "install-bundle")
@@ -865,9 +871,46 @@ def _plugin_install(ctx: Context, paths) -> Step:
     return (["install", "-g", "--target", "opencode", *map(str, paths)], _home(ctx))
 
 
-def _setup_plugins(ctx: Context, *, repass: bool = False) -> None:
-    """An empty user home with OpenCode, then the 9 plugins (and the 14 for a repass)."""
+# A developer's home, not an empty one (lesson 19): 2,000 top-level entries, other
+# apps under ~/.config, a big cache and a few node_modules-like project trees. Every
+# file is empty: what costs is listing, statting and globbing, never bytes.
+_REALHOME_TOP = 2000
+_REALHOME_CONFIG_APPS = 60
+_REALHOME_PROJECTS = 3
+_REALHOME_PACKAGES = 150
+_REALHOME_PACKAGE_FILES = 8
+
+
+def _realistic_home(home: Path) -> None:
+    for index in range(_REALHOME_TOP):
+        if index % 4 == 0:
+            (home / f"dir{index:04d}").mkdir()
+            (home / f"dir{index:04d}" / "notes.md").touch()
+        else:
+            (home / f"file{index:04d}.txt").touch()
+    for index in range(_REALHOME_CONFIG_APPS):
+        app = home / ".config" / f"app{index:02d}"
+        app.mkdir(parents=True)
+        (app / "settings.json").touch()
+    for name in (".cache", ".npm", ".vscode"):
+        for index in range(100):
+            sub = home / name / f"c{index:03d}"
+            sub.mkdir(parents=True)
+            (sub / "entry").touch()
+    for project in range(_REALHOME_PROJECTS):
+        modules = home / "code" / f"project{project}" / "node_modules"
+        for package in range(_REALHOME_PACKAGES):
+            lib = modules / f"pkg{package:03d}" / "lib"
+            lib.mkdir(parents=True)
+            for file_index in range(_REALHOME_PACKAGE_FILES):
+                (lib / f"m{file_index}.md").touch()
+
+
+def _setup_plugins(ctx: Context, *, repass: bool = False, realhome: bool = False) -> None:
+    """An empty (or realistic) user home with OpenCode, then the 9 plugins (+14 for a repass)."""
     ctx.fresh_user_state()
+    if realhome:
+        _realistic_home(_home(ctx))
     plugins = _fresh_plugin_world(ctx)
     (_home(ctx) / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
     ctx.checked(*_plugin_install(ctx, plugins.pre))
@@ -956,6 +999,20 @@ def _plugin_journeys() -> tuple[Journey, ...]:
             _plugin_oracle,
         ),
         Journey("copy-14-plugins", _setup_copy, _copy_steps, oracle=_copy_oracle),
+        Journey(
+            "install-g-14-plugins-realhome",
+            lambda c: _setup_plugins(c, realhome=True),
+            lambda c: [_plugin_install(c, c.plugins.new)],
+            _PLUGIN_ENV,
+            _plugin_oracle,
+        ),
+        Journey(
+            "install-g-23-plugins-repass-realhome",
+            lambda c: _setup_plugins(c, repass=True, realhome=True),
+            lambda c: [_plugin_install(c, (*c.plugins.pre, *c.plugins.new))],
+            _PLUGIN_ENV,
+            _plugin_oracle,
+        ),
     )
 
 
