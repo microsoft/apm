@@ -85,27 +85,35 @@ def _is_claimed(path: Path, claimed: frozenset[str]) -> bool:
     return any(_spelling(entry) in claimed for entry in (path, *path.parents))
 
 
-def _native_input_prefixes(root: Path, targets: Iterable[TargetProfile]) -> tuple[str, ...]:
-    """Spellings of every directory *targets*' adapters deploy a primitive into (#3188).
+def _native_input_prefixes(
+    root: Path, targets: Iterable[TargetProfile]
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Spellings of every folder *targets*' adapters deploy into, and of the executable ones.
 
     Derived from each target's primitive mappings, with and without the
     shared skills root, so legacy per-client skill folders count too. A
     receipted file outside these is never a candidate: there is no
     hardcoded directory and no recursive sweep, and a harness this operation
-    does not deploy keeps its files.
+    does not deploy keeps its files. The second tuple holds the folders of
+    gated executable kinds (hooks, canvas extensions).
     """
     from apm_cli.integration.skill_layout import with_every_skill_layout
+    from apm_cli.security.executables import ENFORCED_EXEC_TYPES
 
     prefixes: set[str] = set()
+    executables: set[str] = set()
     for profile in with_every_skill_layout(targets):
         if Path(profile.root_dir).is_absolute():
             continue
-        for mapping in profile.primitives.values():
+        for kind, mapping in profile.primitives.items():
             if not mapping.subdir:
                 continue  # a merged config at the target root: shared, never a candidate
             base = mapping.deploy_root or profile.root_dir
-            prefixes.add(_spelling((root / base / mapping.subdir).resolve()))
-    return tuple(sorted(prefixes))
+            spelled = _spelling((root / base / mapping.subdir).resolve())
+            prefixes.add(spelled)
+            if kind in ENFORCED_EXEC_TYPES:
+                executables.add(spelled)
+    return tuple(sorted(prefixes)), tuple(sorted(executables))
 
 
 def _shared_configs(root: Path) -> tuple[frozenset[str], str]:
@@ -172,25 +180,33 @@ def _select(
         return ()
     root = session.root
     lockfiles = [lockfile for lockfile in lockfiles if lockfile is not None]
-    # A surviving owner (a dependency still locked, the project, a local bundle)
-    # keeps every file its receipt names: its own cleanup decides them.
-    surviving = frozenset().union(*map(DeploymentLedgerCodec.valid_owner_keys, lockfiles))
-    owners = session.receipt_owners()
-    orphaned = sorted(p for p in receipts if surviving.isdisjoint(owners.get(p, ())))
-    if not orphaned:
-        return ()  # every receipt names a surviving owner: no filesystem work at all
+    locked = frozenset(key for lockfile in lockfiles for key in lockfile.dependencies)
+    # The project's own and local-bundle files follow their own lifecycle.
+    project_owned = frozenset().union(*map(DeploymentLedgerCodec.valid_owner_keys, lockfiles))
+    project_owned -= locked
+    records = session.receipt_records()
     values = _claimed_values(lockfiles, deployed)
-    prefixes = _native_input_prefixes(root, targets)
-    shared, config_text = _shared_configs(root)
     lexical = _claimed_spellings(root, values, resolved=False)
+    layout = None  # folders and shared configs, read only once a receipt is unclaimed
     survivors: list[tuple[Path, str, bool]] = []
-    for physical in orphaned:
+    for physical in sorted(receipts):
+        record = records.get(physical)
+        named = record.owners if record is not None else ()
+        if not named or not project_owned.isdisjoint(named):
+            continue
+        if record.locator.value.replace("\\", "/").rstrip("/") in values:
+            continue  # the lock claims the very locator the receipt names: no syscalls
         path = Path(physical)
         rel = relative_posix(path, root)  # both resolved: lexical, no syscalls
-        if rel is None or not _is_native_input(path, prefixes, shared):
+        if rel is None or _is_claimed(path, lexical):
             continue
-        if rel in config_text or _is_claimed(path, lexical):
+        if layout is None:
+            layout = (*_native_input_prefixes(root, targets), *_shared_configs(root))
+        prefixes, executables, shared, config_text = layout
+        if not _is_native_input(path, prefixes, shared) or rel in config_text:
             continue
+        if not locked.isdisjoint(named) and _is_native_input(path, executables, shared):
+            continue  # a locked package's hook or extension: the executables gate decides it
         if path.is_symlink() or not path.is_file():
             continue
         held = session.receipt_held(path)

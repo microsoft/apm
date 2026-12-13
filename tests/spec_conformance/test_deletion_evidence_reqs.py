@@ -1520,7 +1520,11 @@ def test_only_native_inputs_are_candidates_and_a_shared_hook_config_claims_its_s
 
 
 def _claimed_skill_project(root: Path, count: int) -> str:
-    """Receipt *count* skills to removed beta, all claimed by alpha's lock entry; return it."""
+    """Receipt *count* skills to removed beta, all claimed by alpha's lock entry; return it.
+
+    Alpha's claims spell each path ``./.claude/...``: not the locator the receipt
+    records, so only the lexical claimed set matches them.
+    """
     from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
     from apm_cli.core.scope import InstallScope
 
@@ -1531,7 +1535,7 @@ def _claimed_skill_project(root: Path, count: int) -> str:
         path.parent.mkdir(parents=True)
         path.write_text(f"---\nname: s{index:03d}\n---\nSkill.\n", encoding="utf-8")
         session.record({path: compute_file_hash(path)}, _CLAUDE, "./pkgs/beta")
-        claims.append(f"  - .claude/skills/s{index:03d}/SKILL.md\n")
+        claims.append(f"  - ./.claude/skills/s{index:03d}/SKILL.md\n")
     session.flush()
     return _LOCK.replace(
         "  - .claude/skills/alpha\n  - .claude/skills/alpha/SKILL.md\n", "".join(claims)
@@ -1542,7 +1546,7 @@ def _claimed_skill_project(root: Path, count: int) -> str:
 def test_selecting_unclaimed_files_costs_no_syscall_per_claimed_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A no-op's selection is lexical: 200 claimed receipts cost what 20 do (#3188)."""
+    """A no-op's selection resolves nothing per claim: 200 claimed receipts cost what 20 do."""
     from apm_cli.core.receipt_orphans import receipt_orphans
     from apm_cli.core.scope import InstallScope
     from apm_cli.deps.lockfile import LockFile
@@ -1551,6 +1555,7 @@ def test_selecting_unclaimed_files_costs_no_syscall_per_claimed_file(
     counts: dict[int, dict[str, int]] = {}
     for size in (20, 200):
         root = (tmp_path / f"project-{size}").resolve()
+        root.mkdir()
         lock = LockFile.from_yaml(_claimed_skill_project(root, size))
         calls = {"lstat": 0, "stat": 0, "realpath": 0}
         for module, name in ((os, "lstat"), (os, "stat"), (os.path, "realpath")):
