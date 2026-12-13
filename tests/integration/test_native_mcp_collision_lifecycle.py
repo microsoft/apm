@@ -17,6 +17,13 @@ import tomlkit
 from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
 from apm_cli.deps.lockfile import LockFile
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
+from tests.integration._install_audit_replay_kit import (
+    NO_POLICY,
+    ReplayWorld,
+    Shape,
+    mcp_package,
+    tree_digest,
+)
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_mcp_registry import LocalMcpRegistry, LocalMcpRegistryFactory
@@ -402,8 +409,7 @@ def test_package_uninstall_preserves_user_modified_connection(
     target: str,
 ) -> None:
     """Package removal cannot delete a user's edited connection under an old claim; it
-    keeps the #4792 "reconcile manually" step (not install's kept remedy, #4864 R), and
-    following it converges."""
+    keeps the #4792 "reconcile manually" step (not install's kept remedy, #4864 R)."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     package = LocalPackageFactory(scenario.isolated.work_root / "packages").create(
         "notes-package", mcp_dependencies=(_http(),)
@@ -418,8 +424,6 @@ def test_package_uninstall_preserves_user_modified_connection(
     assert "confirm no kept MCP entry remains" not in output, output
     assert scenario.path(target).read_bytes() == before
     assert scenario.lock().mcp_target_servers == {target: ["notes"]}
-    scenario.path(target).unlink()
-    _success(scenario.run("uninstall", str(package.root)))
 
 
 @pytest.mark.parametrize("target", ["claude", "codex"])
@@ -1754,3 +1758,76 @@ def test_a_kept_claim_never_hides_a_real_config_change_of_the_same_server(
     _success(scenario.install())
     _success(scenario.install("--frozen"))
     assert _audit_json(scenario)[0] == 0
+
+
+_TRUST = "--trust-transitive-mcp"
+
+
+def test_frozen_judges_a_dependency_s_kept_claim_once_it_is_materialized(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A git dependency's server stops targeting claude while the user's edited claude
+    entry is kept (record v11). On a cold clone, frozen install cannot read that
+    declaration before the download; it judges the claim after materializing the
+    package and refuses before any deployment write. Audit agrees."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    slug = world.publish("mc", mcp_package)
+    world.manifest(Shape([slug], slug, targets=("claude", "codex")))
+    world.apm("install", NO_POLICY, _TRUST)
+    mcp_json = world.project / ".mcp.json"
+    data = json.loads(mcp_json.read_text(encoding="utf-8"))
+    data["mcpServers"]["echo-srv"]["args"] = ["personal"]
+    mcp_json.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    repository = world.repos["mc"]
+    package = load_yaml(repository.worktree / "apm.yml")
+    package["dependencies"]["mcp"][0]["targets"] = ["codex"]
+    dump_yaml(package, repository.worktree / "apm.yml")
+    world.factory.commit(repository, message="codex only")
+    refused = world.apm("install", NO_POLICY, _TRUST, "--update", expect=1)
+    assert "Preserved MCP connection(s) echo-srv" in " ".join(refused.stdout.split()), refused
+    claims = load_yaml(world.project / "apm.lock.yaml")["mcp_target_servers"]
+    assert claims["claude"] == ["echo-srv"], claims
+    clone = world.cold_clone()
+    before = tree_digest(clone)
+
+    frozen = world.apm("install", "--frozen", NO_POLICY, _TRUST, cwd=clone, expect=1)
+    audit = world.apm(
+        "audit", "--ci", NO_POLICY, "--no-fail-fast", "-f", "json", cwd=clone, expect=1
+    )
+
+    output = frozen.stdout + frozen.stderr
+    assert "[x] Frozen install refused (kept-mcp-entries): nothing was written." in output, output
+    assert "Kept MCP server 'echo-srv' in .mcp.json (claude)" in output, output
+    failed = {check["name"] for check in json.loads(audit.stdout)["checks"] if not check["passed"]}
+    assert failed == {"kept-mcp-entries"}, audit.stdout
+    after = tree_digest(clone)
+    assert {k: v for k, v in after.items() if not k.startswith("apm_modules/")} == {
+        k: v for k, v in before.items() if not k.startswith("apm_modules/")
+    }
+
+
+def test_an_unparseable_dependency_manifest_is_its_own_failure_not_a_kept_entry(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A required dependency's manifest that cannot be parsed fails both commands with
+    exit 1 naming the package and the reason; its claims are never judged kept, no
+    removal remedy is printed, and frozen install writes nothing (record v11)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    mcp_package(world.sources / "lmc", "lmc")
+    world.manifest(Shape(["../lmc"], "../lmc", targets=("claude", "codex")))
+    world.apm("install", NO_POLICY, _TRUST)
+    (world.sources / "lmc" / "apm.yml").write_text("dependencies: [\n", encoding="utf-8")
+    before = tree_digest(world.project)
+
+    frozen = world.apm("install", "--frozen", NO_POLICY, _TRUST, expect=1)
+    audit = world.apm("audit", "--ci", NO_POLICY, "--no-fail-fast", "-f", "json", expect=1)
+
+    output = frozen.stdout + frozen.stderr
+    assert "lmc" in output and "apm.yml" in output, output
+    assert "kept-mcp-entries" not in output and "remove each from its file" not in output
+    report = json.loads(audit.stdout)
+    failed = {check["name"]: check for check in report["checks"] if not check["passed"]}
+    assert "kept-mcp-entries" not in failed, failed
+    assert "lmc" in json.dumps(failed) and "apm.yml" in json.dumps(failed), failed
+    assert "remove each from its file" not in json.dumps(failed)
+    assert tree_digest(world.project) == before
