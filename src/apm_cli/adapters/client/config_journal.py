@@ -53,7 +53,7 @@ def journal_config_written(config_path: Path) -> None:
 def note_resolved_value(adapter: Any, value: str) -> None:
     """Record that *adapter* put a value from the environment or a prompt into its config.
 
-    The resolver that took the value from ``env_overrides``, ``os.environ`` or
+    The resolver that took the value from an override, the environment or
     a prompt calls this; a registry default or a ``${VAR}`` reference never
     does, so the write path needs no text matching (#5822).
     """
