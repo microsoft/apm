@@ -33,6 +33,19 @@ def _home(tmp_path: Path) -> Path:
     return home
 
 
+def _acl(path: Path) -> str:
+    """The DACL and owner as Windows reports them, for a failing cell's message."""
+    import subprocess
+
+    shown = subprocess.run(["icacls", str(path)], capture_output=True, text=True).stdout
+    owner = subprocess.run(
+        ["powershell", "-NoProfile", "-Command", f"(Get-Acl -LiteralPath '{path}').Owner"],
+        capture_output=True,
+        text=True,
+    ).stdout
+    return f"owner={owner.strip()} user={os.environ.get('USERNAME', '')}\n{shown}"
+
+
 def _private_home(path: Path) -> bool:
     from apm_cli.install.verdict_key_windows import private_to_current_user
 
@@ -68,7 +81,7 @@ def test_the_apm_home_is_private_only_when_nobody_else_can_write_it(
         _icacls(home, "/grant", grant)
 
     assert home.is_dir()
-    assert _private_home(home) is private
+    assert _private_home(home) is private, _acl(home)
 
 
 def test_a_home_owned_by_another_principal_is_not_private(tmp_path) -> None:
