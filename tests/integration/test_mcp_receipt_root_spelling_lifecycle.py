@@ -24,6 +24,7 @@ pytestmark = [
     pytest.mark.e2e,
     pytest.mark.integration,
     pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-OWN-legacy-mcp-ownership-key-migration"),
     pytest.mark.skipif(sys.platform == "win32", reason="POSIX symbolic links"),
 ]
 
