@@ -249,7 +249,10 @@ def stamp_identity() -> bytes:
 
     package = os.path.dirname(os.path.realpath(sys.modules["apm_cli"].__file__ or ""))
     if getattr(sys, "frozen", False) or verdict_record._installed_record(package) is not None:
-        return verdict_record._build_identity()
+        try:
+            return verdict_record._build_identity()
+        except OSError:
+            return b"unidentified|" + os.urandom(16)  # matches no stamp: a rebuild
     return _source_fingerprint(package)
 
 
