@@ -40,6 +40,19 @@ class BundleHookResult:
     verified_configs: list[str] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class HookRun:
+    """How one bundle hook registration runs.
+
+    *deployed* are the bundle files the install deploys before its hooks
+    (#5488): a dry run previews the target roots they create.
+    """
+
+    force: bool = False
+    dry_run: bool = False
+    deployed: Sequence[str] = ()
+
+
 def integrate_local_bundle_hooks(
     bundle_info: Any,
     pack_files: dict[str, str],
@@ -49,20 +62,18 @@ def integrate_local_bundle_hooks(
     slug: str,
     allow_executables: Any,
     approval_key: str | None,
-    force: bool,
-    dry_run: bool,
+    run: HookRun,
     scope: Any,
     diagnostics: Any = None,
     logger: Any = None,
-    deployed: Sequence[str] = (),
 ) -> BundleHookResult:
     """Register the bundle's plugin hooks for every hook-capable target.
 
     *allow_executables* is the trust map: it approves, leaves pending or
     denies this exact bundle's hooks, and a reinstall shipping no hooks
     retires earlier hooks it no longer admits as a revocation (#5667).
-    *deployed* are the bundle files this install deploys before its hooks.
     """
+    force, dry_run = run.force, run.dry_run
     hooks_approved = bundle_hooks_approval(allow_executables, approval_key)
     from .local_bundle_paths import bundle_pack_files, bundle_slug_validation_error
 
@@ -161,7 +172,7 @@ def integrate_local_bundle_hooks(
             approval_key,
             scope,
             force=force,
-            materialized=created_roots(deployed, project_root),
+            materialized=created_roots(run.deployed, project_root),
         )
         return result
 
