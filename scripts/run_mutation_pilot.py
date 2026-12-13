@@ -186,7 +186,10 @@ OWNERS = (
             "_normalize_lockfile_host_type",
             "_normalize_exec_status",
         ),
-        test_seams=("tests/unit/deps/test_lockfile_field_properties.py",),
+        test_seams=(
+            "tests/unit/deps/test_lockfile_field_properties.py",
+            "tests/unit/deps/test_lockfile_unsupported_value_read.py",
+        ),
     ),
 )
 

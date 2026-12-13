@@ -196,6 +196,7 @@ pytest_add_cli_args_test_selection = [
     "tests/unit/compilation/test_link_resolver.py",
     "tests/unit/compilation/test_link_resolver_resolution.py",
     "tests/unit/deps/test_lockfile_field_properties.py",
+    "tests/unit/deps/test_lockfile_unsupported_value_read.py",
     "tests/unit/policy/test_outcome_routing.py",
     "tests/unit/security/test_resolve_exec_decision.py",
     "tests/unit/security/test_exec_trust_context.py",
