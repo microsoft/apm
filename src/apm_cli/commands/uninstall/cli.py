@@ -304,7 +304,6 @@ class _LockPersistence:
     """Outcome of the survivor lock save that gates native reconciliation."""
 
     saved: bool
-    removal_pending: bool
 
 
 def _persist_uninstall_lockfile(
@@ -313,24 +312,20 @@ def _persist_uninstall_lockfile(
     logger: CommandLogger,
     integration_cleanup: IntegrationCleanupOutcome,
     *,
-    defer_empty_removal: bool = True,
+    keep_empty: bool = True,
 ) -> _LockPersistence:
     """Bind actual survivor writes only after final lock persistence succeeds.
 
-    With ``defer_empty_removal``, an empty lock is written instead of removed so
-    an interrupted last-package native cleanup can retry from authoritative
-    survivors; the caller removes it afterwards (``removal_pending``).
+    With ``keep_empty``, the last package's removal leaves an empty lock instead
+    of none: an interrupted native cleanup retries from authoritative survivors,
+    and a teammate's pull keeps a baseline to clean up against (#3188).
     """
     from ...deps.lockfile import LockfileSymlinkError, ensure_lockfile_writable
     from .lockfile_state import lockfile_has_persisted_state
 
-    removal_pending = False
     try:
-        if lockfile_has_persisted_state(lockfile):
+        if keep_empty or lockfile_has_persisted_state(lockfile):
             lockfile.write(lockfile_path)
-        elif defer_empty_removal:
-            lockfile.write(lockfile_path)
-            removal_pending = True
         else:
             ensure_lockfile_writable(lockfile_path)
             remove_lockfile(lockfile_path)
@@ -347,7 +342,7 @@ def _persist_uninstall_lockfile(
         if integration_cleanup.materialization_session is not None:
             integration_cleanup.materialization_session.bind_committed_claims(lockfile)
         saved = True
-    return _LockPersistence(saved=saved, removal_pending=removal_pending)
+    return _LockPersistence(saved=saved)
 
 
 def _hold_native_registration(native_before, logger: CommandLogger) -> None:
@@ -443,8 +438,6 @@ def _persist_lock_then_resync_native(
         native_before=native_before,
         lockfile_path=lockfile_path,
     )
-    if saved is not None and saved.removal_pending:
-        remove_lockfile(lockfile_path)
 
 
 def _preflight_uninstall_writes(
@@ -1164,7 +1157,7 @@ def _finish_selected_profile_uninstall(
             lockfile_path,
             logger,
             IntegrationCleanupOutcome(counts={}, deployed_files={}, failed_paths=[], error_count=0),
-            defer_empty_removal=False,
+            keep_empty=False,
         )
     logger.success(
         f"Uninstall complete: removed {_count_noun(retained_count, 'package')} "

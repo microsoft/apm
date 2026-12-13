@@ -72,6 +72,8 @@ pytestmark = [
 ]
 
 LOCK = "apm.lock.yaml"
+# Uninstalling the last package keeps an empty LOCK (#3188; QL and regent rulings
+# 2026-12-13 12:30): it was absent=(..., LOCK) before.
 MANIFEST = "apm.yml"
 SKILL = ".agents/skills/p-skill/SKILL.md"
 HOOK = ".github/hooks/p-exec-session.json"
@@ -440,10 +442,14 @@ DEPLOYED_FILE_HASHES = ArtifactSlice(
             (_REFUSED, r"Nothing was removed", _REFUSAL_NEXT_STEP),
             unchanged=(*_SKILL_STATE, "apm_modules"),
         ),
-        ("uninstall-prune", "lock-edited"): Expect(0, absent=(SKILL, LOCK), forbids=(_RETAINED,)),
-        ("uninstall-prune", "missing-hash"): Expect(0, absent=(SKILL, LOCK), forbids=(_RETAINED,)),
+        ("uninstall-prune", "lock-edited"): Expect(
+            0, absent=(SKILL,), present=(LOCK,), forbids=(_RETAINED,)
+        ),
+        ("uninstall-prune", "missing-hash"): Expect(
+            0, absent=(SKILL,), present=(LOCK,), forbids=(_RETAINED,)
+        ),
         ("uninstall-prune", "upstream-or-proxy"): Expect(
-            0, absent=(SKILL, LOCK), forbids=(_RETAINED,)
+            0, absent=(SKILL,), present=(LOCK,), forbids=(_RETAINED,)
         ),
         # Update re-resolves refs only; an unchanged commit is a no-op that
         # neither accepts nor rewrites the local state.
@@ -585,10 +591,10 @@ GIT_CONTENT_HASH = ArtifactSlice(
             0, unchanged=(".agents/skills/p-skill",), check=_content_hash_recorded
         ),
         ("install", "upstream-or-proxy"): Expect(0, unchanged=_SKILL_STATE),
-        ("uninstall-prune", "disk-or-cache"): Expect(0, absent=(SKILL, LOCK)),
-        ("uninstall-prune", "lock-edited"): Expect(0, absent=(SKILL, LOCK)),
-        ("uninstall-prune", "missing-hash"): Expect(0, absent=(SKILL, LOCK)),
-        ("uninstall-prune", "upstream-or-proxy"): Expect(0, absent=(SKILL, LOCK)),
+        ("uninstall-prune", "disk-or-cache"): Expect(0, absent=(SKILL,), present=(LOCK,)),
+        ("uninstall-prune", "lock-edited"): Expect(0, absent=(SKILL,), present=(LOCK,)),
+        ("uninstall-prune", "missing-hash"): Expect(0, absent=(SKILL,), present=(LOCK,)),
+        ("uninstall-prune", "upstream-or-proxy"): Expect(0, absent=(SKILL,), present=(LOCK,)),
         # Same commit: a tampered cache is rebuilt from the locked commit, as install
         # and --frozen do; a lock that contradicts the copy fails closed and its
         # remedy converges (rule B).
@@ -677,9 +683,9 @@ APPROVAL_PINS = ArtifactSlice(
         # I4: the item no longer matches its pin, so install retires it.
         ("install", "lock-edited"): Expect(0, (_PARKED,), absent=(HOOK,)),
         ("install", "upstream-or-proxy"): Expect(0, unchanged=_HOOK_STATE),
-        ("uninstall-prune", "disk-or-cache"): Expect(0, absent=(HOOK, LOCK)),
-        ("uninstall-prune", "lock-edited"): Expect(0, absent=(HOOK, LOCK)),
-        ("uninstall-prune", "upstream-or-proxy"): Expect(0, absent=(HOOK, LOCK)),
+        ("uninstall-prune", "disk-or-cache"): Expect(0, absent=(HOOK,), present=(LOCK,)),
+        ("uninstall-prune", "lock-edited"): Expect(0, absent=(HOOK,), present=(LOCK,)),
+        ("uninstall-prune", "upstream-or-proxy"): Expect(0, absent=(HOOK,), present=(LOCK,)),
         # Same commit: the tampered cache is rebuilt from the locked commit.
         ("update", "disk-or-cache"): Expect(
             0, (_healed("p-exec"),), unchanged=_HOOK_STATE, check=_HOOK_HEALED
@@ -777,7 +783,7 @@ PATH_CONTAINMENT = ArtifactSlice(
             check=_outside_intact,
         ),
         ("uninstall-prune", "upstream-or-proxy"): Expect(
-            0, absent=(SKILL, LOCK), check=_outside_intact
+            0, absent=(SKILL,), present=(LOCK,), check=_outside_intact
         ),
     },
 )
@@ -1302,7 +1308,7 @@ for _tamper in ("disk-or-cache", "lock-edited", "missing-hash", "upstream-or-pro
     for _op in _REPLAY_ONLY:
         # The locked commit replays without contacting the marketplace.
         _MK_CELLS[(_op, _tamper)] = Expect(0, unchanged=_MK_STATE, catalog_fetch=False)
-    _MK_CELLS[("uninstall-prune", _tamper)] = Expect(0, absent=(SKILL, LOCK))
+    _MK_CELLS[("uninstall-prune", _tamper)] = Expect(0, absent=(SKILL,), present=(LOCK,))
 # Update revalidates the catalog: an edited cache is not used, a missing
 # digest is provenance only, a recorded origin that differs fails and names both.
 _MK_CELLS[("update", "disk-or-cache")] = Expect(0, unchanged=_MK_STATE, catalog_fetch=True)
