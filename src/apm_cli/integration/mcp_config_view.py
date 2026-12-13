@@ -699,7 +699,11 @@ def _declaration_fingerprint(dependency: LockedDependency, declaration: MCPDepen
 
 
 def rebind_rekeyed_omissions(
-    lockfile: LockFile, rekeyed: Iterable[tuple[LockedDependency, LockedDependency, Path]]
+    lockfile: LockFile,
+    rekeyed: Iterable[tuple[LockedDependency, LockedDependency, Path]],
+    *,
+    modules_root: Path | None = None,
+    project_root: Path | None = None,
 ) -> None:
     """Carry omission evidence across a local identity re-key (#5418), or leave it unbound.
 
@@ -709,15 +713,20 @@ def rebind_rekeyed_omissions(
     recomputed under the legacy key from the package's current declaration.
     Any other value stays as stored, so it no longer verifies and the
     selection must be repeated: intent is never trusted silently.
-    """
-    from apm_cli.utils.yaml_io import load_yaml
 
+    With *modules_root* and *project_root*, a package without an authored
+    ``apm.yml`` (a local Claude plugin) is read through the canonical
+    manifest selection, new slot first, then legacy: a lock-only re-key moves
+    no slot (#5505).
+    """
     omissions = lockfile.mcp_omissions
     if not omissions:
         return
     for legacy, current, package_dir in rekeyed:
         try:
-            manifest = load_yaml(manifest_file(package_dir))
+            manifest = _rekeyed_manifest(
+                lockfile, (legacy, current), package_dir, modules_root, project_root
+            )
             declarations = (
                 _authored_mcp_declarations(manifest) if isinstance(manifest, dict) else {}
             )
@@ -729,6 +738,37 @@ def rebind_rekeyed_omissions(
                 continue
             if evidence.get("declaration") == _declaration_fingerprint(legacy, declaration):
                 evidence["declaration"] = _declaration_fingerprint(current, declaration)
+
+
+def _rekeyed_manifest(
+    lockfile: LockFile,
+    rows: tuple[LockedDependency, LockedDependency],
+    package_dir: Path,
+    modules_root: Path | None,
+    project_root: Path | None,
+) -> Any:
+    """The re-keyed package's manifest: authored, or the canonical one (#5505)."""
+    from apm_cli.utils.yaml_io import load_yaml
+
+    authored = manifest_file(package_dir)
+    if authored.exists() or modules_root is None or project_root is None:
+        return load_yaml(authored)
+    legacy, current = rows
+    parent_index = build_local_parent_index(lockfile)
+    with ExitStack() as scratch:
+        for row in (current, legacy):
+            path = _package_manifest_path(
+                row,
+                lockfile,
+                modules_root,
+                project_root,
+                scratch=scratch,
+                parent_index=parent_index,
+                resolved_cache={},
+            )
+            if path.is_file():
+                return load_yaml(path)
+    return load_yaml(authored)
 
 
 def _authored_mcp_declarations(manifest: dict[str, Any]) -> dict[str, MCPDependency]:
