@@ -49,7 +49,8 @@ survivor now resolves under another identity (`apm.yml` declares it directly,
 its remaining parent reaches it through a symlinked directory name, or the
 lock keys it by an older absolute path), prune moves its lock entry,
 `apm_modules/` copy and deployment owners to the identity `apm install`
-records, so `apm install --frozen` accepts the result.
+records, so `apm install --frozen` accepts the result. Its former parents that no
+remaining package declares or needs are then orphans and are pruned with it.
 
 Switching a whole-repository dependency such as `owner/repo` to `path:`
 dependencies on the same repository needs no prune: the next `apm install` or

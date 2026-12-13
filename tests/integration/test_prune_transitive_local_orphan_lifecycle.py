@@ -964,10 +964,15 @@ def test_prune_keeps_children_of_an_anchor_chain_below_a_declared_parent(
     assert (world.project / ".claude/skills/k-skill/SKILL.md").is_file()
 
 
-def test_prune_keeps_the_parent_chain_of_a_survivor_now_declared_directly(
+def test_prune_rekeys_a_survivor_now_declared_directly_and_drops_its_old_parents(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """d -> e -> f, then apm.yml declares ./vendor/f instead of d: f keeps a locked parent."""
+    """d -> e -> f, then apm.yml declares ./vendor/f instead of d (#5435).
+
+    f is re-keyed as a direct dependency, so d and e are neither declared nor
+    needed by a retained package: prune removes them (reference/cli/prune.md).
+    Before #5435 prune kept e's chain as a fail-closed interim.
+    """
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     vendor = world.project / "vendor"
     for name, deps in (("f", ()), ("e", ("../f",)), ("d", ("../e",))):
@@ -980,12 +985,16 @@ def test_prune_keeps_the_parent_chain_of_a_survivor_now_declared_directly(
     pruned = _output(world.apm("prune"))
 
     rows = _rows(world)
-    assert "Retained _local/e:" in pruned, pruned
-    assert {"_local/e", "_local/f"} <= set(rows), sorted(rows)
-    assert all(row.get("resolved_by") in (None, *rows) for row in rows.values()), rows
+    assert set(rows) == {"_local/f"}, sorted(rows)
+    assert rows["_local/f"].get("resolved_by") is None, rows
+    assert "Retained _local/e:" not in pruned, pruned
     assert (world.project / _F_SKILL / "SKILL.md").is_file()
+    for parent in ("d", "e"):
+        assert not (world.project / f".claude/skills/{parent}-skill").exists(), pruned
     lock_bytes = (world.project / "apm.lock.yaml").read_bytes()
     world.apm("prune")
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock_bytes
+    world.apm("install", "--frozen")
     assert (world.project / "apm.lock.yaml").read_bytes() == lock_bytes
 
 
@@ -1084,13 +1093,16 @@ def test_prune_keeps_a_survivor_whose_directory_another_candidate_shares(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
-def test_prune_keeps_the_children_of_an_anchor_its_top_no_longer_declares(
+def test_prune_rekeys_an_alias_survivor_and_drops_anchors_nothing_needs(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """d and e stay as f's alias anchors, but d's manifest no longer declares e.
+    """f is reached through a and z's link; d and e anchored its old alias row (#5435).
 
-    Walking only d would miss h, which kept e still declares; prune keeps
-    every pending row and names it instead of deleting h.
+    apm.yml now declares only a, and d's manifest no longer declares e. Prune
+    re-keys f's alias row under the retained chain (a -> z -> f-link), so d, e
+    and e's child h are neither declared nor needed by a retained package and
+    go (reference/cli/prune.md); what the retained chain needs stays. Before
+    #5435 prune kept every pending row as a fail-closed interim.
     """
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     vendor = world.project / "vendor"
@@ -1113,8 +1125,16 @@ def test_prune_keeps_the_children_of_an_anchor_its_top_no_longer_declares(
     pruned = _output(world.apm("prune"))
 
     rows = _rows(world)
-    assert "Retained _local/e:" in pruned, pruned
-    assert "Retained _local/h:" in pruned, pruned
-    assert {"_local/d", "_local/e", "_local/h"} <= set(rows), sorted(rows)
-    assert (world.project / ".claude/skills/h-skill/SKILL.md").is_file()
+    # Kept: everything the retained chain a -> z -> f-link needs.
+    assert set(rows) == {"_local/a", "_local/z", "_local/f-link"}, sorted(rows)
+    assert all(row.get("resolved_by") in (None, *rows) for row in rows.values()), rows
     assert (world.project / _F_SKILL / "SKILL.md").is_file()
+    # Pruned: what nothing declares or needs any more, with its deployed files.
+    assert "Retained _local/" not in pruned, pruned
+    for gone in ("d", "e", "h"):
+        assert not (world.project / f".claude/skills/{gone}-skill").exists(), pruned
+    lock_bytes = (world.project / "apm.lock.yaml").read_bytes()
+    world.apm("prune")
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock_bytes
+    world.apm("install", "--frozen")
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock_bytes
