@@ -414,7 +414,7 @@ def snapshot(reads: ReadSet, issued_ns: int, strict: tuple[str, ...] = ()) -> di
         if info is not None and stat.S_ISLNK(info.st_mode):
             if path in opened or path in listed or in_strict:
                 raise ValueError(f"{path} is a link")
-            paths[path] = {"kind": "link", "target": os.readlink(path)}
+            paths[path] = {"kind": "link", "link_to": os.readlink(path)}
             continue
         # Code under the interpreter's prefix may be hard-linked (uv's cache); it
         # is bound by the build identity and keyed by its stat tuple.
@@ -440,28 +440,28 @@ def unchanged(shot: dict, issued_ns: int) -> str:
     if os.getcwd() != shot.get("cwd"):
         return "cwd"
     for path, row in (shot.get("paths") or {}).items():
-        info = _lstat(path)
-        if row.get("kind") == "link" or (info is not None and stat.S_ISLNK(info.st_mode)):
-            if row.get("kind") != "link" or info is None or not stat.S_ISLNK(info.st_mode):
-                return path
-            if os.readlink(path) != row.get("target"):
-                return path
-            continue
-        try:
-            kind = _kind(info, path, allow_links=row.get("kind") == "file" and "sha256" not in row)
-        except ValueError:
-            return path
-        if kind != row.get("kind") or (
-            info is not None and stat.S_IMODE(info.st_mode) != row.get("mode")
-        ):
-            return path
-        if kind == "file":
-            same = _tuple(info) == row.get("stat")
-            if "sha256" in row:
-                if (not same or _racy(info, issued_ns)) and _digest(path, info) != row["sha256"]:
-                    return path
-            elif not same:
-                return path  # settled at issue: any change moves its stat tuple
-        if kind == "dir" and "entries" in row and _entries(path, False) != row["entries"]:
+        if _differs(path, row, issued_ns):
             return path
     return ""
+
+
+def _differs(path: str, row: dict, issued_ns: int) -> bool:
+    """Whether *path* no longer has the identity *row* recorded (the git-index rule)."""
+    info = _lstat(path)
+    if row.get("kind") == "link" or (info is not None and stat.S_ISLNK(info.st_mode)):
+        linked = row.get("kind") == "link" and info is not None and stat.S_ISLNK(info.st_mode)
+        return not linked or os.readlink(path) != row.get("link_to")
+    try:
+        kind = _kind(info, path, allow_links=row.get("kind") == "file" and "sha256" not in row)
+    except ValueError:
+        return True
+    if kind != row.get("kind") or (
+        info is not None and stat.S_IMODE(info.st_mode) != row.get("mode")
+    ):
+        return True
+    if kind == "file":
+        same = _tuple(info) == row.get("stat")
+        if "sha256" not in row:
+            return not same  # settled at issue: any change moves its stat tuple
+        return (not same or _racy(info, issued_ns)) and _digest(path, info) != row["sha256"]
+    return kind == "dir" and "entries" in row and _entries(path, False) != row["entries"]

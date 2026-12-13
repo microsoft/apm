@@ -23,7 +23,11 @@ import pytest
 from tests.fixtures.perf.offline import isolated_environment
 from tests.fixtures.perf.plugins import _plugin
 
-pytestmark = [pytest.mark.e2e, pytest.mark.promise("P-PERF-count-budgets")]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.promise("P-PERF-count-budgets"),
+    pytest.mark.skipif(os.name != "posix", reason="the local re-pass record is POSIX only"),
+]
 
 _TRACE = "[i] verdict record: "
 _ELAPSED = re.compile(r"in \d+\.\ds\.")
