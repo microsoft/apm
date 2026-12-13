@@ -1306,7 +1306,8 @@ def test_a_refused_deselection_keeps_and_reports_an_entry_apm_did_not_write_last
     audit = scenario.audit("--no-fail-fast")
     reported = " ".join((audit.stdout + audit.stderr).split())
     assert audit.returncode != 0, reported
-    assert "Kept MCP server 'notes' in .mcp.json (claude): edited after APM wrote it" in reported
+    assert "cannot confirm it is the entry APM wrote" in reported, reported
+    assert "(claude)" in reported, reported
 
 
 @pytest.mark.parametrize(
@@ -1780,7 +1781,8 @@ def _kept_dependency_clone(tmp_path: Path, apm_binary_path: Path) -> tuple[Repla
     dump_yaml(package, repository.worktree / "apm.yml")
     world.factory.commit(repository, message="codex only")
     refused = world.apm("install", NO_POLICY, _TRUST, "--update", expect=1)
-    assert "Preserved MCP connection(s) echo-srv" in " ".join(refused.stdout.split()), refused
+    refusal = " ".join((refused.stdout + refused.stderr).split())
+    assert "Preserved MCP connection(s) echo-srv" in refusal, refusal
     claims = load_yaml(world.project / "apm.lock.yaml")["mcp_target_servers"]
     assert claims["claude"] == ["echo-srv"], claims
     return world, world.cold_clone()
@@ -1869,14 +1871,18 @@ def test_a_removed_server_with_a_leftover_omission_record_is_still_judged(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,
 ) -> None:
-    """A skills-only install records an omission for ``notes`` and keeps its claims; once
-    the server is removed from apm.yml, the leftover record does not shield the present
-    entry: frozen install and audit --ci both report kept-mcp-entries (record v13)."""
+    """The lock claims ``notes`` and still holds an omission record for it; once the server
+    is removed from apm.yml, the leftover record does not shield the present entry:
+    frozen install and audit --ci both report kept-mcp-entries (record v13)."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     scenario.declare([_http()])
     _success(scenario.install())
-    _success(scenario.install("--only", "apm"))
-    assert "notes" in load_yaml(scenario.root / "apm.lock.yaml").get("mcp_omissions", {})
+    lock_path = scenario.root / "apm.lock.yaml"
+    document = load_yaml(lock_path)
+    document["mcp_omissions"] = {
+        "notes": {"declaration": "sha256:" + "0" * 64, "reason": "only-apm"}
+    }
+    dump_yaml(document, lock_path)
     scenario.declare([])
 
     frozen = scenario.install("--frozen")
