@@ -48,7 +48,7 @@ _UNVERIFIED_CLEANER_SITES = frozenset(
 _EXACT_KEY_SITES = frozenset(
     {
         ("src/apm_cli/install/mcp/native_runtimes.py", "retire_runtime_claim"),
-        ("src/apm_cli/install/mcp/write_receipts.py", "McpWriteReceipts.retire_undeclared"),
+        ("src/apm_cli/install/mcp/receipt_removal.py", "McpReceiptRemoval._remove_entry"),
     }
 )
 # Sites that prove each name with the comparator first and hand the cleaner only

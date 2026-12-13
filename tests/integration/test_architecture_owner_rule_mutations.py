@@ -6889,8 +6889,8 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         ),
         (
             "src/apm_cli/install/mcp/integration.py",
-            "            record_refused_retirement(\n",
-            "            skipped_refusal_record(\n",
+            "            dropped = record_refused_retirement(\n",
+            "            dropped = skipped_refusal_record(\n",
         ),
         (
             "src/apm_cli/install/mcp/retirement.py",

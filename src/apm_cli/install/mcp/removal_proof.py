@@ -6,7 +6,7 @@ comparator and the refusing wrapper ``require_removable_mcp_connections``.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -274,3 +274,22 @@ def obsolete_mcp_copy_findings(lockfile: Any, *, project_root: Any) -> tuple[lis
     notes = [obsolete_copy_note(name, obsolete, canonical) for name in kept]
     refusal = obsolete_copy_refusal(refused, obsolete, canonical) if refused else None
     return notes, refusal
+
+
+def proves_recorded_mcp_write(
+    client: Any, entries: Mapping[str, Any] | None, key: str | None, recorded: str | None
+) -> bool:
+    """Whether the entry at the exact native *key* is the one APM recorded writing.
+
+    The removal proof for a machine-local write receipt (#4737, #4864), which
+    holds no declaration for :func:`mcp_removal_conflicts` to compare: the
+    entry still matches the fingerprint recorded when APM wrote it, under the
+    key it wrote. Masked adapters compare in masked space through that
+    fingerprint. *entries* is the config's server table the caller read.
+    """
+    native = (entries or {}).get(key) if key else None
+    return (
+        client is not None
+        and isinstance(native, dict)
+        and client.proves_managed_fingerprint(native, recorded)
+    )
