@@ -428,3 +428,154 @@ def test_a_read_on_a_non_local_filesystem_is_never_recorded(tmp_path, fs, record
 
     assert source.read_text(encoding="utf-8") == "x"
     assert (shot is not None) is records
+
+
+# -- #6053 H1-H3 (review on #6078): deletions after a read, temp-dir inputs, probe APIs
+
+
+def test_an_opened_input_deleted_before_the_settle_makes_no_snapshot(tmp_path) -> None:
+    """H1: a source the engine read and a concurrent writer then deleted is never
+    keyed as an absence the run did not see."""
+    source = tmp_path / "SKILL.md"
+    source.write_text("old", encoding="utf-8")
+    _settled(source)
+    reads = _captured(source.read_text)
+    source.unlink()  # after the read, before _settle
+
+    with pytest.raises(ValueError, match=r"changed during the run \(deleted\)"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+    assert not source.exists()
+
+
+def test_a_listed_directory_deleted_before_the_settle_makes_no_snapshot(tmp_path) -> None:
+    listed = tmp_path / "skills"
+    listed.mkdir()
+    _settled(listed)
+    reads = _captured(lambda: os.listdir(listed))
+    listed.rmdir()
+
+    with pytest.raises(ValueError, match=r"changed during the run \(deleted\)"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+    assert not listed.exists()
+
+
+def _open_missing(path: Path) -> None:
+    with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+        path.read_text(encoding="utf-8")
+    with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+        os.close(os.open(path, os.O_RDONLY))
+    with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+        os.listdir(path)
+    with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+        os.scandir(path).close()
+
+
+def test_an_input_that_was_never_there_stays_a_keyed_absence(tmp_path) -> None:
+    """H1: an open or listing that itself failed for absence (ENOENT, ENOTDIR) is a
+    keyed absence, not a deletion."""
+    (tmp_path / "file").write_text("x", encoding="utf-8")
+    missing, under_file = tmp_path / "missing", tmp_path / "file" / "child"
+    _settled()
+    reads = _captured(lambda: (_open_missing(missing), _open_missing(under_file)))
+
+    shot = read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+
+    assert shot["paths"][str(missing)] == {"kind": "absent"}
+    assert shot["paths"][str(under_file)] == {"kind": "absent"}
+    assert not missing.exists()
+
+
+def test_a_source_under_the_temp_dir_edited_after_the_read_makes_no_snapshot(tmp_path) -> None:
+    """H2: the system temp dir is where the run makes its own scratch, never a
+    transient root: a local package there is judged like any other input."""
+    import shutil
+    import tempfile
+
+    package = Path(tempfile.mkdtemp(prefix="apm-pkg-"))  # made before the run
+    try:
+        source = package / "SKILL.md"
+        source.write_text("old", encoding="utf-8")
+        _settled(source)
+        reads = read_set.start(scratch=(tempfile.gettempdir(),))
+        try:
+            source.read_text(encoding="utf-8")
+        finally:
+            read_set.stop(reads)
+        source.write_text("new", encoding="utf-8")
+
+        with pytest.raises(ValueError, match=r"changed during the run"):
+            read_set.snapshot(reads, time.time_ns(), (), _fine_device(package), reads.started_ns)
+        assert source.read_text(encoding="utf-8") == "new"
+    finally:
+        shutil.rmtree(package)
+
+
+def test_the_runs_own_temp_scratch_still_records(tmp_path) -> None:
+    """H2: a directory or file the run itself creates in the temp dir, and removes,
+    is its own scratch: the no-op still records."""
+    import shutil
+    import tempfile
+
+    def run() -> None:
+        scratch = Path(tempfile.mkdtemp(prefix="apm-"))
+        (scratch / "work.txt").write_text("x", encoding="utf-8")
+        (scratch / "work.txt").read_text(encoding="utf-8")
+        shutil.rmtree(scratch)
+        handle, name = tempfile.mkstemp(prefix="apm-")
+        os.close(handle)
+        os.unlink(name)
+
+    _settled()
+    reads = read_set.start(scratch=(tempfile.gettempdir(),))
+    try:
+        run()
+    finally:
+        read_set.stop(reads)
+
+    shot = read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+    assert isinstance(shot["paths"], dict)
+    assert not reads.doubts
+
+
+_PROBES = {
+    # Looked up at call time: the read set wraps the os functions when it starts.
+    "os.path.exists": lambda p: os.path.exists(p),
+    "os.path.isdir": lambda p: os.path.isdir(p),
+    "os.path.isfile": lambda p: os.path.isfile(p),
+    "os.path.lexists": lambda p: os.path.lexists(p),
+    "os.stat": lambda p: os.stat(p),
+    "os.lstat": lambda p: os.lstat(p),
+    "os.scandir": lambda p: os.scandir(p).close(),
+    "os.access": lambda p: os.access(p, os.F_OK),
+    "Path.exists": lambda p: Path(p).exists(),
+    "Path.is_dir": lambda p: Path(p).is_dir(),
+    "open": lambda p: _open_missing(Path(p)),
+}
+
+
+def _probe(name: str, path: Path) -> None:
+    with contextlib.suppress(OSError):
+        _PROBES[name](path)
+
+
+@pytest.mark.parametrize("probe", sorted(_PROBES))
+@pytest.mark.parametrize("enotdir", [False, True], ids=["enoent", "enotdir"])
+def test_every_probe_api_notes_an_absence_a_concurrent_writer_fills(
+    tmp_path, probe, enotdir
+) -> None:
+    """H3 (Linux has no st_birthtime): every probe the engine uses notes an absence,
+    for ENOENT and ENOTDIR alike, so a path created after it makes no record."""
+    parent = tmp_path / "parent"
+    if enotdir:
+        parent.write_text("a file, not yet a directory", encoding="utf-8")
+    target = parent / "later"
+    _settled()
+    reads = _captured(lambda: _probe(probe, target))
+    if enotdir:
+        parent.unlink()
+    parent.mkdir(exist_ok=True)
+    target.mkdir()  # a concurrent writer, after the probe, before _settle
+
+    with pytest.raises(ValueError, match=r"changed during the run"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+    assert target.is_dir()
