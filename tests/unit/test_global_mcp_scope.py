@@ -669,6 +669,26 @@ class TestRegistryUserScopeDiscovery(unittest.TestCase):
                     for runtimes in self._discover_both_paths(home):
                         self.assertIn(name, runtimes)
 
+    def test_xdg_config_home_selects_opencode_on_both_paths(self):
+        """#5928 review: the fallback probe reads OpenCode's XDG root like primary discovery."""
+        for xdg_has_root, default_has_root, expected in (
+            (True, False, True),
+            (False, True, False),
+        ):
+            with tempfile.TemporaryDirectory() as directory:
+                home = Path(directory) / "home"
+                xdg = Path(directory) / "xdg"
+                home.mkdir()
+                xdg.mkdir()
+                if xdg_has_root:
+                    (xdg / "opencode").mkdir()
+                if default_has_root:
+                    (home / ".config" / "opencode").mkdir(parents=True)
+                env = {"XDG_CONFIG_HOME": str(xdg)}
+                with patch.object(Path, "home", return_value=home), patch.dict(os.environ, env):
+                    for runtimes in self._discover_both_paths(home):
+                        self.assertEqual("opencode" in runtimes, expected, runtimes)
+
     def test_a_user_root_does_not_select_the_target_at_project_scope(self):
         from apm_cli.integration.mcp_integrator import _is_vscode_available
         from apm_cli.integration.mcp_integrator_install import (

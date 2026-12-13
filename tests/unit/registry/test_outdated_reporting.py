@@ -12,6 +12,7 @@ from apm_cli.cli import cli
 from apm_cli.deps.lockfile import LockedDependency, LockFile
 from apm_cli.deps.registry.client import VersionEntry
 from apm_cli.models.apm_package import clear_apm_yml_cache
+from tests.utils.config_cache import config_cache_for
 
 pytestmark = pytest.mark.component
 
@@ -34,7 +35,9 @@ def test_exact_registry_pin_reports_latest_without_writes(
 ) -> None:
     """Real manifest/lock reads expose the pin and preserve legacy filenames."""
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("apm_cli.config._config_cache", {"experimental": {"registries": True}})
+    monkeypatch.setattr(
+        "apm_cli.config._config_cache", config_cache_for({"experimental": {"registries": True}})
+    )
     clear_apm_yml_cache()
     (tmp_path / "apm.yml").write_text(
         "name: consumer\nversion: 1.0.0\n"

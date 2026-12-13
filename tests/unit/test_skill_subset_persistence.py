@@ -12,6 +12,7 @@ import pytest
 from apm_cli.deps.lockfile import LockedDependency, LockFile
 from apm_cli.models.dependency.reference import DependencyReference
 from apm_cli.models.dependency.subsets import skill_subset_filter_tokens
+from tests.utils.config_cache import config_cache_for
 
 pytestmark = pytest.mark.unit
 
@@ -114,6 +115,35 @@ class TestDependencyReferenceSkillSubset:
     def test_parse_skills_rejects_non_string_or_blank_name(self, invalid_name: object) -> None:
         with pytest.raises(ValueError, match="non-empty string"):
             DependencyReference.parse_from_dict({"git": "owner/repo", "skills": [invalid_name]})
+
+    @pytest.mark.parametrize(
+        ("skills", "message"),
+        [
+            ("alpha", "'skills' field must be a list of skill names"),
+            (
+                [],
+                "skills: must contain at least one name; "
+                "remove the field to install all skills in the bundle.",
+            ),
+            ([" "], "Each entry in 'skills' must be a non-empty string"),
+            (
+                ["*", "alpha"],
+                "skills: '*' selects every skill and cannot be combined with skill "
+                'names; use skills: ["*"] alone or list only skill names.',
+            ),
+            (
+                ["../evil"],
+                "Invalid skills/<name> '../evil': segment '..' is a traversal sequence",
+            ),
+        ],
+    )
+    def test_each_skills_refusal_tells_the_user_how_to_fix_it(
+        self, skills: object, message: str
+    ) -> None:
+        """The whole message reaches the user, so it is asserted whole (#5788)."""
+        with pytest.raises(ValueError) as raised:
+            DependencyReference.parse_from_dict({"git": "owner/repo", "skills": skills})
+        assert str(raised.value) == message
 
     def test_parse_skills_path_traversal_rejects(self):
         """Skill name with path traversal is rejected."""
@@ -461,7 +491,9 @@ class TestResolvePackageReferencesPreservesRegistryForm:
     def _enable_package_registry(self, monkeypatch):
         import apm_cli.config as _conf
 
-        monkeypatch.setattr(_conf, "_config_cache", {"experimental": {"registries": True}})
+        monkeypatch.setattr(
+            _conf, "_config_cache", config_cache_for({"experimental": {"registries": True}})
+        )
 
     def test_cli_skill_flag_preserves_registry_form(self):
         from unittest.mock import patch

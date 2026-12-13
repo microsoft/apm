@@ -732,6 +732,51 @@ DRIFT_KIND_REMEDIATION: Mapping[str, Remediation | None] = MappingProxyType(
 # Advice printed by src/apm_cli/commands. Keep W1 additions inside this block.
 
 PROJECT_MANIFEST_MISSING = _entry("project-manifest-missing", "apm init --yes", "create apm.yml")
+# A folder below $HOME whose discovery refused an apm.yml at or above $HOME (#5448).
+HOME_MANIFEST_NEW_PROJECT = _entry(
+    "home-manifest-new-project", "apm init --yes", "create apm.yml in this directory"
+)
+# Keyed by the refused command, so each printed command runs as written.
+HOME_MANIFEST_USER_SCOPE = {
+    "lock": _entry(
+        "home-manifest-user-scope-lock",
+        "apm install -g <org/repo>",
+        "create the user manifest with that package",
+        then="re-run 'apm lock -g'",
+    ),
+    "lock export": _entry(
+        "home-manifest-user-scope-lock-export",
+        "apm install -g <org/repo>",
+        "create the user manifest with that package",
+        then="re-run 'apm lock export -g'",
+    ),
+    "update": _entry(
+        "home-manifest-user-scope-update",
+        "apm install -g <org/repo>",
+        "create the user manifest with that package",
+        then="re-run 'apm update -g'",
+    ),
+}
+HOME_MANIFEST_FROM_ITS_DIRECTORY = {
+    "lock": _entry(
+        "home-manifest-from-its-directory-lock",
+        "apm lock",
+        "work on the project at {directory}",
+        before="change to {directory}",
+    ),
+    "lock export": _entry(
+        "home-manifest-from-its-directory-lock-export",
+        "apm lock export",
+        "work on the project at {directory}",
+        before="change to {directory}",
+    ),
+    "update": _entry(
+        "home-manifest-from-its-directory-update",
+        "apm update",
+        "work on the project at {directory}",
+        before="change to {directory}",
+    ),
+}
 USER_MANIFEST_MISSING = _entry(
     "user-manifest-missing",
     "apm install -g <org/repo>",
@@ -1819,6 +1864,12 @@ AGENT_SOURCE_UNREADABLE = _entry(
     "apm install",
     "deploy the agent",
     before="fix the file permissions",
+)
+AGENT_SOURCE_NOT_UTF8 = _entry(
+    "agent-source-not-utf8",
+    "apm install",
+    "deploy the agent",
+    before="re-save it as UTF-8",
 )
 AGENT_SOURCE_ASSET_SKIPPED = _entry(
     "agent-source-asset-skipped",

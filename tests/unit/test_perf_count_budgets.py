@@ -59,6 +59,22 @@ def test_slack_is_one_or_five_percent() -> None:
     assert [slack(n) for n in (0, 10, 20, 21, 1000)] == [1, 1, 1, 2, 50]
 
 
+def test_a_measured_jitter_widens_the_slack_to_jitter_plus_one() -> None:
+    assert [slack(2, 3), slack(206, 5), slack(1000, 3)] == [4, 11, 50]
+    rows = {name: {"git.clone": _row(20)} for name in JOURNEYS}
+    rows["outdated"] = {
+        "fs.scandir_calls": _row(2, budget=6, jitter=3),
+        "fs.stat_calls": _row(2, budget=6),
+        "fs.open_reads": _row(2, budget=3, jitter=-1),
+    }
+
+    problems = row_problems(rows)
+
+    assert not any(p.startswith("outdated fs.scandir_calls") for p in problems)
+    assert any(p.startswith("outdated fs.stat_calls: budget 6 exceeds") for p in problems)
+    assert "outdated fs.open_reads: jitter must be a non-negative integer" in problems
+
+
 def test_over_budget_and_unbudgeted_counters_fail_with_the_diff() -> None:
     rows = {"git.clone": _row(20), "http.requests": _row(41)}
     over, tighten = compare(

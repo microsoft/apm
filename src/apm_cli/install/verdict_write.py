@@ -12,6 +12,7 @@ import json
 import os
 import re
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -101,13 +102,22 @@ def _record_after(
 _SGR = re.compile(r"\x1b\[[0-9;]*m")
 
 
-def _unsettled_line(text: str) -> str | None:
-    """The first warning or error line that is not a live-rejudged notice (A2)."""
+def live_notice(line: str) -> bool:
+    """Whether *line* is a notice the project record re-judges live on a hit."""
+    return any(p.match(line) for p in vr._LIVE_NOTICES)
+
+
+def unsettled_line(text: str, allowed: Callable[[str], bool] = live_notice) -> str | None:
+    """The first warning or error line *allowed* rejects (A2); the one owner of that check.
+
+    Terminal styling (SGR) is stripped before a line is judged; a line still holding
+    any other escape is not understood, so it is returned (fail closed).
+    """
     for raw in text.splitlines():
         line = _SGR.sub("", raw)
         if "\x1b" in line:
             return repr(raw)
-        if vr._WARNING_LINE.match(line) and not any(p.match(line) for p in vr._LIVE_NOTICES):
+        if vr._WARNING_LINE.match(line) and not allowed(line):
             return line.strip()
     return None
 
@@ -202,6 +212,20 @@ def _write_at_entry(
         vr._ENTRY_ENV, vr._ENTRY_PRESENTATION = None, None
 
 
+def _discovery_unproven(root: Path) -> str | None:
+    """Why no record may stand in for this run's policy discovery, else None."""
+    from apm_cli.install import verdict_policy
+    from apm_cli.policy._remote import GitRemoteUnreadableError
+
+    try:
+        identity = vr._policy_identity(root)
+    except GitRemoteUnreadableError:
+        return "no record (the git remote could not be read)"
+    if verdict_policy._discovery_unproven(root, identity):
+        return "no record (discovery would fetch a policy candidate)"
+    return None
+
+
 def _write(
     argv: list[str],
     stdout_text: str,
@@ -232,8 +256,9 @@ def _write(
             if stamps != 1 or vr._CLOCK_RE.search(stdout_text) or vr._CLOCK_RE.search(stderr_text):
                 vr._trace("no record (clock-dependent output)")
                 return  # O1: only the elapsed seconds may depend on the clock
-        if verdict_policy._discovery_unproven(root, vr._policy_identity(root)):
-            vr._trace("no record (discovery would fetch a policy candidate)")
+        unproven = _discovery_unproven(root)
+        if unproven:
+            vr._trace(unproven)
             return
         from apm_cli.install import verdict_inputs
         from apm_cli.update_notice import NEW_VERSION_NOTICE

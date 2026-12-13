@@ -65,6 +65,8 @@ COMPONENT_ONLY: dict[str, str] = {
     "cowork-target-user-scope": "a user-scope Cowork skill deployment to a configured "
     "directory is refused by the containment check in the hermetic home",
     "agent-source-unreadable": _ROOT,
+    "agent-source-not-utf8": "executed by tests/lifecycle/scenarios/test_uncarried_agent_read.py::"
+    "test_a_non_utf8_agent_file_is_named_once_and_its_printed_remedy_deploys_it",
     "casing-migration-source-missing": _FAULT,
     "claude-native-switch-loose-hooks": "needs a real Claude native plugin switch over "
     "deployed loose hooks",

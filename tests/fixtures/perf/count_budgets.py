@@ -3,10 +3,12 @@
 A journey's counters (git spawns by verb, HTTP requests and connects, hashing,
 files written, path calls, lockfile reads) come from
 :func:`tests.fixtures.perf.counters.run_counted` and the offline world's
-traffic. They are counts, so they are the same on every runner and can gate a
-required check. ``tests/perf/count_budgets.json`` holds one row per journey and
-counter: ``{"budget", "measured", "reason", "pr"}``, with
-``budget = measured + slack(measured)``. Any counter over its budget fails, and
+traffic. They are counts, so they can gate a required check; a few path and
+read counters still move by a few calls between two runs of one build (#5838).
+``tests/perf/count_budgets.json`` holds one row per journey and counter:
+``{"budget", "measured", "reason", "pr"}`` and an optional ``"jitter"`` (that
+largest move, from an A/A run the reason cites), with
+``budget <= measured + slack(measured, jitter)``. Any counter over its budget fails, and
 so does a counter with no row (an unbudgeted cost). A counter that drops below
 its measured count by more than the slack yields a "tighten" note, so budgets ratchet
 down in an explicit PR.
@@ -64,9 +66,13 @@ _HTTP_COUNTERS = ("requests", "connects")
 _PR = re.compile(r"#[1-9]\d*")
 
 
-def slack(measured: int) -> int:
-    """The headroom a budget gives its measured count: max(1, 5%)."""
-    return max(1, math.ceil(measured * 0.05))
+def slack(measured: int, jitter: int = 0) -> int:
+    """The headroom a budget gives its measured count: max(1, 5%, jitter + 1).
+
+    *jitter* is the largest move of the counter between two runs of one build on
+    one runner, measured by an A/A run the row's reason cites (#5838).
+    """
+    return max(1, math.ceil(measured * 0.05), jitter + 1 if jitter else 0)
 
 
 def flatten(counts: Mapping[str, object], traffic: Mapping[str, int]) -> dict[str, int]:
@@ -123,13 +129,16 @@ def row_problems(journeys: Mapping[str, Mapping[str, Mapping[str, object]]]) -> 
             if not _PR.fullmatch(str(row.get("pr") or "")):
                 problems.append(f"{where}: pr must be '#<number>', got {row.get('pr')!r}")
             budget, measured = row.get("budget"), row.get("measured")
+            jitter = row.get("jitter", 0)
             if not isinstance(budget, int) or not isinstance(measured, int) or measured < 0:
                 problems.append(f"{where}: budget and measured must be non-negative integers")
+            elif not isinstance(jitter, int) or jitter < 0:
+                problems.append(f"{where}: jitter must be a non-negative integer")
             elif budget < measured:
                 problems.append(f"{where}: budget {budget} is below measured {measured}")
-            elif budget > measured + slack(measured):
+            elif budget > measured + slack(measured, jitter):
                 problems.append(
                     f"{where}: budget {budget} exceeds measured {measured} + slack "
-                    f"{slack(measured)}; budgets only grow with a re-measured row"
+                    f"{slack(measured, jitter)}; budgets only grow with a re-measured row"
                 )
     return problems

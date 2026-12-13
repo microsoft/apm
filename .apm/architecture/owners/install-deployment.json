@@ -155,7 +155,7 @@
     },
     {
       "id": "install-entry-routing",
-      "decision": "Every install entry (package install and --dry-run) goes through run_install_pipeline; dry-run derives its preview from the pipeline plan; install --mcp reconciles its server through the install's MCP service stage; the one exception is the locked fast path (install/fast_entry.py then install/diff_apply.py), which serves only a bare 'apm install' or 'apm install --frozen', writes only files the verified lockfile, caches and package-bound records prove, never deletes, and runs the full pipeline on any doubt; a bare install may instead replay the verified-state record (install/verdict_record.py), which writes nothing and replays only when an HMAC under a per-user key matches every live verdict input; a converged full install may attest its committed state (install/verdict_attest.py), which the next locked fast path matches by the same HMAC and re-hash instead of planning, printing through the same no-op renderer",
+      "decision": "Every install entry (package install and --dry-run) goes through run_install_pipeline; dry-run derives its preview from the pipeline plan; install --mcp reconciles its server through the install's MCP service stage; the one exception is the locked fast path (install/fast_entry.py then install/diff_apply.py), which serves only a bare 'apm install' or 'apm install --frozen', writes only files the verified lockfile, caches and package-bound records prove, never deletes, and runs the full pipeline on any doubt; a bare install may instead replay the verified-state record (install/verdict_record.py), which writes nothing and replays only when an HMAC under a per-user key matches every live verdict input; a converged full install may attest its committed state (install/verdict_attest.py), which the next locked fast path matches by the same HMAC and re-hash instead of planning, printing through the same no-op renderer; a repeated user-scope 'apm install -g [--target T] <local dirs>' (POSIX) may replay the local re-pass record (install/local_repass_record.py), which a run the engine reported a no-op writes only when it wrote, spawned and connected nothing, keyed by that run's dynamic read set (install/read_set.py) under the same per-user key, and which replays only the warnings install/static_notices.py recomputes exactly; it writes nothing and any doubt runs the full pipeline",
       "owner": "install/pipeline_entry.py (pipeline_preview, PipelinePreview, record_preview_resolution): run_install_pipeline is entered only through install/service.py InstallService, from a closed list of _install_apm_dependencies callers (commands/install.py, update.py, lock.py, deps/cli.py); dry_run=True stops before the first write and the preview projects its plan; install --mcp and apm mcp install hand their server to install/service_integration.py run_service_integrations, whose run_mcp_integration installs and records only that entry (install/mcp/entry_integration.py), so the command keeps no integrator or lockfile writes",
       "selectors": [
         "src/apm_cli/install/diff_apply.py",
@@ -163,6 +163,11 @@
         "src/apm_cli/install/fast_output.py",
         "src/apm_cli/install/noop_diff.py",
         "src/apm_cli/install/pipeline_entry.py",
+        "src/apm_cli/install/local_repass_record.py",
+        "src/apm_cli/install/listing_capability.py",
+        "src/apm_cli/install/read_set.py",
+        "src/apm_cli/install/static_notices.py",
+        "src/apm_cli/install/verdict_core.py",
         "src/apm_cli/install/verdict_git.py",
         "src/apm_cli/install/verdict_inputs.py",
         "src/apm_cli/install/verdict_key.py",
@@ -173,7 +178,7 @@
         "src/apm_cli/install/verdict_write.py",
         "src/apm_cli/integration/mcp_install_summary.py"
       ],
-      "guards": ["install-deployment-install-entry-routing"]
+      "guards": ["install-deployment-install-entry-routing", "install-deployment-replay-allowlists", "install-deployment-verdict-core-owner"]
     },
     {
       "id": "install-commit-order",
@@ -279,6 +284,13 @@
       "guards": ["install-deployment-request-defaults"]
     },
     {
+      "id": "project-manifest-discovery",
+      "decision": "Project-root discovery for apm update and apm lock never adopts the user's home directory, or anything above it, from a folder below it (#5448); a manifest the stop passed over is refused once, for every caller",
+      "owner": "commands/_helpers.py (discover_project_manifest, refuse_home_manifest); consumers: commands/update.py, commands/lock.py",
+      "selectors": ["src/apm_cli/commands/lock.py", "src/apm_cli/commands/update.py"],
+      "guards": ["install-deployment-project-manifest-discovery"]
+    },
+    {
       "id": "install-command-scope-selection",
       "decision": "Install command scope selection",
       "owner": "commands/install.py (install computes scope once)",
@@ -291,6 +303,13 @@
       "owner": "registry/client.py (resolve_mcp_registry_url)",
       "selectors": ["src/apm_cli/registry/client.py"],
       "guards": ["install-deployment-mcp-registry-resolution"]
+    },
+    {
+      "id": "mcp-registry-source-map",
+      "decision": "Which registry map registry_source policy judges an MCP-only install against: the package pipeline's merged map (apm.yml registries plus apm config), resolved in the policy owner when a caller passes none and the policy requires a registry (#5779)",
+      "owner": "deps/registry/config_loader.py (manifest_effective_registries over models/apm_package.py manifest_registries and resolve_effective_registries); consumer: policy/install_preflight.py run_policy_preflight",
+      "selectors": ["src/apm_cli/deps/registry/config_loader.py"],
+      "guards": ["registry-delegation-mcp-effective-registries"]
     },
     {
       "id": "registry-url-scheme",

@@ -25,6 +25,7 @@ import pytest
 from click.testing import CliRunner
 
 from apm_cli.cli import cli
+from tests.utils.config_cache import config_cache_for
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-process-interrupt-signals")]
 
@@ -134,7 +135,7 @@ class TestCopilotAppParserE2E:
         monkeypatch.setattr(
             _conf,
             "_config_cache",
-            {"experimental": {"copilot_app": True}},
+            config_cache_for({"experimental": {"copilot_app": True}}),
         )
         # Point env override at a non-existent file so resolver returns None.
         monkeypatch.setenv("APM_COPILOT_APP_DB", str(fake_home / "nope.db"))
@@ -173,7 +174,7 @@ class TestCopilotAppParserE2E:
         monkeypatch.setattr(
             _conf,
             "_config_cache",
-            {"experimental": {"copilot_app": True}},
+            config_cache_for({"experimental": {"copilot_app": True}}),
         )
         db = _seed_db(fake_home / "data.db")
         monkeypatch.setenv("APM_COPILOT_APP_DB", str(db))
@@ -208,7 +209,7 @@ class TestCopilotAppDeployUninstall:
         monkeypatch.setattr(
             _conf,
             "_config_cache",
-            {"experimental": {"copilot_app": True}},
+            config_cache_for({"experimental": {"copilot_app": True}}),
         )
 
         # Seed a temp DB and pin the resolver to it.
@@ -310,7 +311,7 @@ class TestCopilotAppDeployUninstall:
         monkeypatch.setattr(
             _conf,
             "_config_cache",
-            {"experimental": {"copilot_app": True}},
+            config_cache_for({"experimental": {"copilot_app": True}}),
         )
         db = _seed_db(fake_home / "data.db")
         monkeypatch.setenv("APM_COPILOT_APP_DB", str(db))
@@ -404,7 +405,7 @@ class TestCopilotAppDeployUninstall:
         monkeypatch.setattr(
             _conf,
             "_config_cache",
-            {"experimental": {"copilot_app": True}},
+            config_cache_for({"experimental": {"copilot_app": True}}),
         )
         db = _seed_db(fake_home / "data.db")
         monkeypatch.setenv("APM_COPILOT_APP_DB", str(db))
@@ -554,7 +555,7 @@ class TestCopilotAppDeployUninstall:
         monkeypatch.setattr(
             _conf,
             "_config_cache",
-            {"experimental": {"copilot_app": True}},
+            config_cache_for({"experimental": {"copilot_app": True}}),
         )
         db = _seed_db(fake_home / "data.db")
         monkeypatch.setenv("APM_COPILOT_APP_DB", str(db))

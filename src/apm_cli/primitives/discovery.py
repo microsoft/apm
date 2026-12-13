@@ -123,10 +123,28 @@ def _discovery_cache_key(
     return (canonical_base, canonical_excl)
 
 
+def _named_by_agent_classifier(file_path: str | Path, base_dir: str) -> bool:
+    """Whether install's agent classification names this file when it is undecodable.
+
+    That owner reads a package's root ``*.agent.md`` and ``.apm/agents/**``; any
+    other undecodable primitive keeps this scan's own warning.
+    """
+    try:
+        parts = Path(file_path).resolve().relative_to(Path(base_dir).resolve()).parts
+    except ValueError:
+        return False
+    return (len(parts) == 1 and parts[0].endswith(".agent.md")) or parts[:2] == (
+        ".apm",
+        "agents",
+    )
+
+
 def discover_primitives(
     base_dir: str = ".",
     exclude_patterns: list[str] | None = None,
     inventory: CompileInventory | None = None,
+    *,
+    report_undecodable: bool = True,
 ) -> PrimitiveCollection:
     """Find all APM primitive files in the project.
 
@@ -141,6 +159,8 @@ def discover_primitives(
     Args:
         base_dir (str): Base directory to search in. Defaults to current directory.
         exclude_patterns (Optional[List[str]]): Glob patterns for paths to exclude.
+        report_undecodable (bool): Print a warning for a file that is not valid
+            UTF-8. Install passes False: its classification owner names the file.
 
     Returns:
         PrimitiveCollection: Collection of discovered and parsed primitives.
@@ -179,7 +199,12 @@ def discover_primitives(
                 primitive = parse_primitive_file(file_path, source="local")
                 collection.add_primitive(primitive)
             except Exception as e:
-                print(f"Warning: Failed to parse {file_path}: {e}")
+                if (
+                    report_undecodable
+                    or not isinstance(e.__cause__, UnicodeDecodeError)
+                    or not _named_by_agent_classifier(file_path, base_dir)
+                ):
+                    print(f"Warning: Failed to parse {file_path}: {e}")
 
     # Discover SKILL.md at project root
     _discover_local_skill(base_dir, collection, exclude_patterns=safe_patterns)
