@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 from apm_cli.core import remediation
 from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_writer
 from apm_cli.install import verdict_record
+from apm_cli.install.errors import reject_manifest_before_write
 from apm_cli.install.frozen_selection import (
     _changed_selections,
     _outermost,  # noqa: F401 -- re-exported for install.frozen_withdrawal and tests
@@ -332,6 +333,7 @@ class InstallService:
         event = self._build_event("pre-install", request)
 
         with marketplace_scope:
+            reject_manifest_before_write(request.apm_package, request.logger)  # before scripts
             if request.frozen:
                 # A changed local-catalog selection refuses before any script (#4639).
                 self._verify_frozen_local_catalogs(request)

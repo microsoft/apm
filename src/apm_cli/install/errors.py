@@ -27,7 +27,9 @@ external callers keep working.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import contextlib
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # pragma: no cover - import for type hints only
     from apm_cli.core.command_logger import InstallLogger
@@ -44,6 +46,77 @@ class DirectDependencyError(RuntimeError):
     as ``"Failed to resolve APM dependencies: ..."`` (same pattern as
     :class:`PolicyViolationError`).
     """
+
+
+def _reject_duplicate_local_refs(refs: list[Any]) -> None:
+    from apm_cli.deps.local_identity import find_duplicate_local_declarations
+
+    duplicates = find_duplicate_local_declarations(refs)
+    if duplicates:
+        details = "; ".join(f"{first!r} and {second!r}" for first, second in duplicates)
+        raise DirectDependencyError(
+            f"apm.yml declares the same local dependency directory twice: {details}. "
+            "Remove the duplicate entry and re-run."
+        )
+
+
+def reject_duplicate_local_declarations(apm_package: Any) -> None:
+    """Refuse a manifest that names one local dependency directory twice (#5455)."""
+    _reject_duplicate_local_refs(
+        [*apm_package.get_apm_dependencies(), *apm_package.get_dev_apm_dependencies()]
+    )
+
+
+def reject_manifest_before_write(apm_package: Any, logger: Any) -> None:
+    """Refuse a manifest install cannot honour, before the command writes anything.
+
+    The one pre-write manifest check of ``install`` and ``update``, called
+    before any hook, script, marketplace or lock write. An undeployable manifest
+    target exits 2 (``phases.targets``); one local dependency directory declared
+    twice raises :class:`DirectDependencyError`.
+    """
+    from apm_cli.install.phases.targets import reject_undeployable_manifest_targets
+
+    reject_undeployable_manifest_targets(apm_package, logger)
+    reject_duplicate_local_declarations(apm_package)
+
+
+def _declared_local_refs(data: Any) -> list[Any]:
+    """The ``apm`` entries of both dependency sections that parse; others are skipped."""
+    from apm_cli.models.dependency.reference import DependencyReference
+
+    refs: list[Any] = []
+    for section in ("dependencies", "devDependencies"):
+        block = data.get(section) if isinstance(data, dict) else None
+        entries = block.get("apm") if isinstance(block, dict) else None
+        for entry in entries if isinstance(entries, list) else ():
+            # The normal flow reports an entry that does not parse.
+            with contextlib.suppress(Exception):
+                if isinstance(entry, str):
+                    refs.append(DependencyReference.parse(entry))
+                elif isinstance(entry, dict):
+                    refs.append(DependencyReference.parse_from_dict(entry))
+    return refs
+
+
+def reject_manifest_file_before_write(manifest_path: Path, scope: Any) -> None:
+    """:func:`reject_duplicate_local_declarations` before user marketplace reconcile.
+
+    ``apm install -g`` reconciles marketplaces before it parses its install
+    plan, so the user manifest's dependency entries are checked first. The read
+    is quiet: a manifest or entry that does not parse falls through to the
+    normal flow, which reports it. Cost: one YAML read, in user scope only.
+    """
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.utils.yaml_io import load_yaml
+
+    if scope is not InstallScope.USER:
+        return
+    try:
+        data = load_yaml(manifest_path)
+    except Exception:  # the normal flow reports a missing or unreadable manifest
+        return
+    _reject_duplicate_local_refs(_declared_local_refs(data))
 
 
 class PreviewIncomplete(Exception):
