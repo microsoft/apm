@@ -444,7 +444,12 @@ def _persist_lock_then_resync_native(
         lockfile_path=lockfile_path,
     )
     if saved is not None and saved.removal_pending:
+        # The last package is gone: keep an empty lock, as install writes one, so a
+        # teammate's pull still has a baseline to clean up against (#3188).
+        from apm_cli.install.helpers.no_work import write_empty_lockfile
+
         remove_lockfile(lockfile_path)
+        write_empty_lockfile(lockfile_path.parent)
 
 
 def _preflight_uninstall_writes(

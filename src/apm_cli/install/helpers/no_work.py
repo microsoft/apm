@@ -101,7 +101,7 @@ def local_rows_need_reconciling(
 def _lists_no_dependency(lockfile: LockFile | None) -> bool:
     from apm_cli.deps.lockfile import _SELF_KEY
 
-    return lockfile is None or all(key == _SELF_KEY for key in lockfile.dependencies)
+    return lockfile is not None and all(key == _SELF_KEY for key in lockfile.dependencies)
 
 
 def _decides_targets(decision: EffectiveTargetDecision) -> bool:
@@ -126,6 +126,19 @@ def retained_local_work(
         # A receipted file no lock entry claims, e.g. after a pull dropped the last dependency.
         or receipt_cleanup_pending(ctx.project_root, lockfile)
     )
+
+
+def settle_dependency_free(project_root: Path, scope: object, package, logger) -> None:
+    """apm.yml declares no APM dependency: release undeclared marketplaces (#5258) and
+    name receipted leftovers no lockfile proves APM owns, never deleting them (#3188)."""
+    from apm_cli.core.receipt_orphans import report_lockless_leftovers
+    from apm_cli.core.scope import is_user_scope
+    from apm_cli.native_plugins.claude_marketplaces import release_undeclared_marketplaces
+
+    logger.verbose_detail("No APM dependencies found in apm.yml")
+    release_undeclared_marketplaces(project_root, scope, logger)
+    if not is_user_scope(scope):
+        report_lockless_leftovers(project_root, package, logger)
 
 
 def is_no_work_install(

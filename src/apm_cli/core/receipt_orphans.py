@@ -245,21 +245,47 @@ def receipt_orphans(
     return _select(session, (lockfile, prior), deployed, targets)
 
 
-def lockfile_baseline(lockfile: LockFile | None, package) -> LockFile | None:
-    """*lockfile*, or an empty one when it is absent and *package* declares no dependency.
+def lockless_leftovers(
+    deploy_root: Path, scope: InstallScope, package, targets: Iterable[TargetProfile]
+) -> tuple[ReceiptOrphan, ...]:
+    """Read-only: unedited receipted files left once nothing is declared and no lockfile exists.
 
-    ``apm uninstall`` of the last dependency deletes apm.lock.yaml, so a pull
-    of that commit has no lockfile: with nothing declared, nothing is claimed
-    (#3188). While dependencies are declared an absent lockfile is no
-    baseline (``None``): it was lost, and the install adopts what is there.
+    ``apm uninstall`` of the last dependency deletes apm.lock.yaml. Without a
+    lockfile nothing proves APM still owns a file (a user may hold the same
+    bytes), so these are reported and never deleted (#3188).
     """
-    if lockfile is not None:
-        return lockfile
     if package is None or package.get_all_apm_dependencies():
-        return None
+        return ()
     from apm_cli.deps.lockfile import LockFile
 
-    return LockFile()
+    return tuple(
+        orphan
+        for orphan in receipt_orphans(deploy_root, scope, LockFile(), targets=targets)
+        if orphan.held
+    )
+
+
+def report_lockless_leftovers(project_root: Path, package, logger) -> None:
+    """Name, never delete, :func:`lockless_leftovers` of a project with no apm.lock.yaml."""
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.integration.targets import resolve_targets
+
+    if logger is None or get_lockfile_path(project_root).exists():
+        return
+    try:
+        explicit = list(package.canonical_targets) or None
+        targets = resolve_targets(project_root, user_scope=False, explicit_target=explicit)
+        leftovers = lockless_leftovers(project_root, InstallScope.PROJECT, package, targets)
+    except Exception:
+        return
+    if leftovers:
+        logger.info(
+            f"{len(leftovers)} file(s) APM deployed here are no longer declared, and no "
+            "apm.lock.yaml proves APM still owns them; delete them if you no longer need them:"
+        )
+        for leftover in leftovers:
+            logger.tree_item(f"  - {leftover.path}")
 
 
 def receipt_cleanup_pending(project_root: Path, lockfile: LockFile | None) -> bool:
@@ -267,21 +293,20 @@ def receipt_cleanup_pending(project_root: Path, lockfile: LockFile | None) -> bo
 
     The install fast paths call this before skipping the pipeline, so a pull
     that drops the last dependency still converges in one install. Doubt
-    (no lockfile baseline, no receipt, unresolvable targets) answers
-    ``False``: the no-op keeps every file.
+    (no lock, no receipt, unresolvable targets) answers ``False``: the no-op
+    keeps every file.
     """
     from apm_cli.core.scope import InstallScope, manifest_file
     from apm_cli.integration.targets import resolve_targets
     from apm_cli.models.apm_package import APMPackage
 
+    if lockfile is None:
+        return False
     session = _bound_session(project_root, InstallScope.PROJECT)
     if session is None or not session.receipt_hashes():
         return False
     try:
         package = APMPackage.from_apm_yml(manifest_file(project_root))
-        lockfile = lockfile_baseline(lockfile, package)
-        if lockfile is None:
-            return False
         explicit = list(package.canonical_targets) or None
         targets = resolve_targets(project_root, user_scope=False, explicit_target=explicit)
     except Exception:

@@ -1376,27 +1376,28 @@ def _receipt_orphan_findings(
 def _lockless_receipt_drift(
     apm_yml_path: Path, deployment_root: Path, *, user_scope: bool, targets: Sequence[Any]
 ) -> list[CheckResult]:
-    """Leftovers after the last dependency left with apm.lock.yaml (#3188), read-only."""
-    from ..core.receipt_orphans import lockfile_baseline
+    """Named, never failed: leftovers no lockfile proves APM owns (#3188), as --frozen keeps them."""
+    from ..core.receipt_orphans import lockless_leftovers
+    from ..core.scope import InstallScope
     from ..models.apm_package import APMPackage
 
+    scope = InstallScope.USER if user_scope else InstallScope.PROJECT
     try:
-        baseline = lockfile_baseline(None, APMPackage.from_apm_yml(apm_yml_path))
+        package = APMPackage.from_apm_yml(apm_yml_path)
+        leftovers = lockless_leftovers(deployment_root, scope, package, targets)
     except Exception:
         return []
-    findings = (
-        _receipt_orphan_findings(deployment_root, baseline, [], user_scope, targets)
-        if baseline is not None
-        else []
-    )
-    if not findings:
+    if not leftovers:
         return []
     return [
         CheckResult(
-            name="drift",
-            passed=False,
-            message=f"drift detected: {len(findings)} file(s): {findings[0].path}",
-            details=[f"{f.kind}: {f.path}" for f in findings],
+            name="unowned-leftovers",
+            passed=True,
+            message=(
+                f"{len(leftovers)} file(s) APM deployed here are no longer declared, and no "
+                "apm.lock.yaml proves APM still owns them: delete them if you no longer need them"
+            ),
+            details=[leftover.path for leftover in leftovers],
         )
     ]
 

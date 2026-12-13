@@ -323,16 +323,20 @@ def _manifest_for(targets: str, *packages: str) -> str:
     return f"name: consumer\nversion: 0.1.0\ntargets: [{targets}]\n{deps}"
 
 
-@pytest.mark.parametrize("pulled", ["empty-lock", "teammate-uninstall"])
+@pytest.mark.parametrize("pulled", ["empty-lock", "teammate-uninstall", "deleted-lock"])
 def test_removing_the_last_dependency_still_cleans_up(
     tmp_path: Path, apm_binary_path: Path, pulled: str
 ) -> None:
     """Done-when 4: a pull that drops every dependency converges in one install.
 
-    ``teammate-uninstall`` is the pull of a real commit: a teammate's
-    ``apm uninstall`` of the last dependencies deletes apm.lock.yaml.
+    ``teammate-uninstall`` pulls a real commit: the teammate's ``apm uninstall``
+    of the last dependencies keeps an empty apm.lock.yaml (v0.40.2 deleted
+    it), and a file the user edited here is kept. ``deleted-lock`` removes the
+    lockfile by hand: nothing proves APM owns the files, so they are named and
+    kept.
     """
     world = _installed(tmp_path, apm_binary_path)
+    alpha = world.root / _ALPHA
     if pulled == "empty-lock":
         _write(world.root / "apm.yml", _manifest_for("claude"))
         lock = yaml.safe_load((world.root / "apm.lock.yaml").read_text(encoding="utf-8"))
@@ -344,22 +348,35 @@ def test_removing_the_last_dependency_still_cleans_up(
         shutil.copytree(world.root, teammate, ignore=shutil.ignore_patterns(".claude"))
         world.run("install", cwd=teammate)
         world.run("uninstall", "./pkgs/alpha", "./pkgs/beta", cwd=teammate)
-        assert not (teammate / "apm.lock.yaml").exists()
+        kept_lock = yaml.safe_load((teammate / "apm.lock.yaml").read_text(encoding="utf-8"))
+        assert not kept_lock.get("dependencies") and not kept_lock.get("deployments")
+        assert world.run("install", "--frozen", cwd=teammate).returncode == 0
+        assert world.run("audit", "--ci", cwd=teammate).returncode == 0
         shutil.copyfile(teammate / "apm.yml", world.root / "apm.yml")
-        (world.root / "apm.lock.yaml").unlink()
-        audit = world.run("audit", "--ci", ok=False)
-        assert audit.returncode == 1, _evidence(audit)
-        assert f"orphaned: {_BETA}" in audit.stdout + audit.stderr, _evidence(audit)
-        assert (world.root / _BETA).is_file()
+        if pulled == "teammate-uninstall":
+            shutil.copyfile(teammate / "apm.lock.yaml", world.root / "apm.lock.yaml")
+            alpha.write_text("My own alpha.\n", encoding="utf-8")
+        else:
+            (world.root / "apm.lock.yaml").unlink()
 
     result = world.run("install")
 
+    if pulled == "deleted-lock":
+        assert (world.root / _BETA).is_file() and alpha.is_file(), _evidence(result)
+        assert "no apm.lock.yaml proves APM still owns them" in result.stdout, _evidence(result)
+        assert f"- {_BETA}" in result.stdout, _evidence(result)
+        assert world.run("audit", "--ci").returncode == 0
+        return
     assert not (world.root / _BETA).exists(), _evidence(result)
-    assert not (world.root / _ALPHA).exists(), _evidence(result)
-    assert world.destinations() == set()
+    if pulled == "teammate-uninstall":
+        assert alpha.read_text(encoding="utf-8") == "My own alpha.\n", _evidence(result)
+    else:
+        assert not alpha.exists(), _evidence(result)
+        assert world.destinations() == set()
     tree = world.tree()
-    world.run("install")
+    again = world.run("install")
     assert world.tree() == tree
+    assert "Cleaned" not in again.stdout, _evidence(again)
     assert world.run("audit", "--ci").returncode == 0
 
 

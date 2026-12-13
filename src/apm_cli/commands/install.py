@@ -2034,10 +2034,9 @@ def _install_apm_packages(ctx, outcome):
         except Exception as e:
             raise render_apm_dependency_failure(e, logger, verbose=ctx.verbose) from e
     elif should_install_apm and not has_any_apm_deps:
-        logger.verbose_detail("No APM dependencies found in apm.yml")
-        from apm_cli.native_plugins.claude_marketplaces import release_undeclared_marketplaces
+        from apm_cli.install.helpers.no_work import settle_dependency_free
 
-        release_undeclared_marketplaces(_cli_project_root, ctx.scope, logger)  # #5258
+        settle_dependency_free(_cli_project_root, ctx.scope, apm_package, logger)
 
     service_result = reconcile_services.settle(install_result)
     ctx.target_decision = service_result.target_decision
