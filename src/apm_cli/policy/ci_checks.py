@@ -1352,6 +1352,57 @@ def _group_vcs_findings(findings: list) -> list:
     return list(grouped.values())
 
 
+def _receipt_orphan_findings(
+    deployment_root: Path,
+    lockfile: LockFile,
+    reported: Sequence[DriftFinding],
+    user_scope: bool,
+    targets: Sequence[Any],
+) -> list[DriftFinding]:
+    """Read-only: receipted files no lock entry claims that install or prune would remove (#3188)."""
+    from ..core.receipt_orphans import receipt_orphans
+    from ..core.scope import InstallScope
+    from ..install.drift import DriftFinding
+
+    seen = {finding.path for finding in reported}
+    scope = InstallScope.USER if user_scope else InstallScope.PROJECT
+    return [
+        DriftFinding(path=orphan.path, kind="orphaned", package="")
+        for orphan in receipt_orphans(deployment_root, scope, lockfile, targets=targets)
+        if orphan.held and orphan.path not in seen
+    ]
+
+
+def _lockless_receipt_drift(
+    apm_yml_path: Path, deployment_root: Path, *, user_scope: bool, targets: Sequence[Any]
+) -> list[CheckResult]:
+    """Named, never failed: leftovers no lockfile proves APM owns (#3188), as --frozen keeps them."""
+    from ..core.receipt_orphans import lockless_leftovers
+    from ..core.scope import InstallScope
+    from ..models.apm_package import APMPackage
+    from ..utils.diagnostics import printable_ascii_text
+
+    scope = InstallScope.USER if user_scope else InstallScope.PROJECT
+    try:
+        package = APMPackage.from_apm_yml(apm_yml_path)
+        leftovers = lockless_leftovers(deployment_root, scope, package, targets)
+    except Exception:
+        return []
+    if not leftovers:
+        return []
+    return [
+        CheckResult(
+            name="unowned-leftovers",
+            passed=True,
+            message=(
+                f"{len(leftovers)} file(s) APM deployed here are no longer declared, and no "
+                "apm.lock.yaml proves APM still owns them: delete them if you no longer need them"
+            ),
+            details=[printable_ascii_text(leftover.path) for leftover in leftovers],
+        )
+    ]
+
+
 def _check_drift(
     project_root: Path,
     lockfile: LockFile,
@@ -1519,6 +1570,9 @@ def _check_drift(
             replace(finding, path=str(live_root / finding.path)) for finding in external_findings
         )
 
+    findings.extend(
+        _receipt_orphan_findings(deployment_root, lockfile, findings, user_scope, project_targets)
+    )
     findings = _group_vcs_findings(_without_pre037_renders(findings, lockfile, deployment_root))
     if not findings:
         logger.clean()
@@ -1849,6 +1903,12 @@ def run_baseline_checks(
         result.checks.extend(
             _kept_mcp_entries(deployment_root, LockFile(), user_scope=user_scope, lockless=True)
         )
+        if apm_yml_path.exists():
+            result.checks.extend(
+                _lockless_receipt_drift(
+                    apm_yml_path, deployment_root, user_scope=user_scope, targets=resolved_targets
+                )
+            )
         return result
 
     if lock is None or manifest is None:
