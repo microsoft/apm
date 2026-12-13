@@ -393,11 +393,12 @@ class IntelliJClientAdapter(CopilotClientAdapter):
         legacy_raw = self._read_text(legacy_path) if legacy_path is not None else None
         legacy = {} if legacy_raw is None else self._parse_config(legacy_raw, legacy_path)
         legacy_names = names
-        if verify is not None and names and legacy_raw is not None:
-            legacy_names = names & set(verify(legacy_raw, str(legacy_path)))
-        elif verify is not None and raw is None and legacy_raw is not None:
-            # An obsolete-only entry stays; one a claim cannot prove is still named.
-            verify(legacy_raw, str(legacy_path), remove=False)
+        if verify is not None and legacy_raw is not None:
+            # The obsolete file is proven on its own bytes; with nothing to remove
+            # there (no canonical file, or no removable name) its entries a claim
+            # cannot prove are still named, and an obsolete-only entry stays.
+            removing = bool(names) and raw is not None
+            legacy_names = names & set(verify(legacy_raw, str(legacy_path), remove=removing))
         canonical_updated, canonical_removed = _config_without_servers(
             canonical,
             names,
