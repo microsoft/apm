@@ -1183,6 +1183,7 @@ def integrate_local_bundle(
         scope=scope,
         diagnostics=diagnostics,
         logger=logger,
+        deployed=deployed_files,
     )
     deployed_files.extend(record for record in hook_result.scripts if record not in deployed_hashes)
     written_files.extend(hook_result.written)

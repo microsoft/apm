@@ -105,6 +105,7 @@ def refuse_unmanaged_bundle_files(
     from .commit_gate import refuse_unmanaged_files
     from .config_writes import mcp_config_files, writing_runtimes
     from .local_bundle_handler import _bundle_lock_root, _home_relative_claims
+    from .local_bundle_hooks import created_roots
 
     project_root = deploy.args[1]
     # The dry run applies the deploy's own adopt-or-skip decision to every file.
@@ -118,6 +119,8 @@ def refuse_unmanaged_bundle_files(
     )
     hashes.update(hook_claims)
     files = sorted(hashes)
+    # The deploy writes these files first, creating their target roots (#5488).
+    roots = () if user_scope else created_roots(files)
     if user_scope:
         files, hashes = _home_relative_claims(files, hashes, project_root)
     lockfile = _recorded_lockfile(_bundle_lock_root(user_scope)) or LockFile()
@@ -130,6 +133,7 @@ def refuse_unmanaged_bundle_files(
         writing_runtimes(mcp_runtimes, mcp_deps, lockfile),
         project_root=Path(project_root),
         user_scope=user_scope,
+        materialized_roots=roots,
     )
     refuse_unmanaged_files(
         logger, policy, project_root, lockfile, dry_run=dry_run, projected_writes=projected

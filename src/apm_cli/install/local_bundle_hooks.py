@@ -10,9 +10,11 @@ It never writes hook configuration itself (#3700).
 
 from __future__ import annotations
 
+import os
 import shutil
 import stat
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -52,12 +54,14 @@ def integrate_local_bundle_hooks(
     scope: Any,
     diagnostics: Any = None,
     logger: Any = None,
+    deployed: Sequence[str] = (),
 ) -> BundleHookResult:
     """Register the bundle's plugin hooks for every hook-capable target.
 
     *allow_executables* is the trust map: it approves, leaves pending or
     denies this exact bundle's hooks, and a reinstall shipping no hooks
     retires earlier hooks it no longer admits as a revocation (#5667).
+    *deployed* are the bundle files this install deploys before its hooks.
     """
     hooks_approved = bundle_hooks_approval(allow_executables, approval_key)
     from .local_bundle_paths import bundle_pack_files, bundle_slug_validation_error
@@ -157,6 +161,7 @@ def integrate_local_bundle_hooks(
             approval_key,
             scope,
             force=force,
+            materialized=created_roots(deployed, project_root),
         )
         return result
 
@@ -316,6 +321,7 @@ def _preview_hook_claims(
     scope: Any,
     *,
     force: bool,
+    materialized: frozenset[str] = frozenset(),
 ) -> None:
     """List what the hook install writes, by running it in a scratch project (#4956).
 
@@ -323,8 +329,10 @@ def _preview_hook_claims(
     over a copy of the destinations it reads (hook scripts, merged configs,
     sidecars, ``apm.yml``), so a script the real run would skip is no claim and
     every file written is a script claim, a hook config or an ownership
-    sidecar. The project and its lockfile are untouched. A user-scope install
-    writes under HOME, which a scratch project cannot stand in for.
+    sidecar. A target root the bundle's own files create (*materialized*)
+    exists in the scratch project too (#5488). The project and its lockfile
+    are untouched. A user-scope install writes under HOME, which a scratch
+    project cannot stand in for, so its hook configs are planned read-only.
     """
     from ..core.scope import InstallScope
     from ..integration.config_file_provenance import replay_render
@@ -333,12 +341,13 @@ def _preview_hook_claims(
     from ..utils.paths import portable_relpath
 
     if scope == InstallScope.USER:
+        result.configs = _planned_user_hook_configs(project_root, hook_targets, materialized)
         return
     managed_files = _prior_bundle_claims(project_root)
     with tempfile.TemporaryDirectory(prefix="apm-bundle-hook-preview-") as tmp:
         scratch = Path(tmp) / "project"
         scratch.mkdir()
-        spec_files = _seed_preview_destinations(project_root, scratch, hook_targets)
+        spec_files = _seed_preview_destinations(project_root, scratch, hook_targets, materialized)
         seeded = _file_hashes(scratch)
         try:
             package_info = _bundle_hook_package(
@@ -397,10 +406,64 @@ def _file_hashes(root: Path) -> dict[str, str]:
     }
 
 
-def _seed_preview_destinations(project_root: Path, scratch: Path, hook_targets: Any) -> set[str]:
+def created_roots(deployed: Sequence[str], root: Path | None = None) -> frozenset[str]:
+    """The directories under *root* that writing the *deployed* files creates.
+
+    Every ancestor directory of each file counts (``.kiro`` and
+    ``.kiro/steering`` for ``.kiro/steering/a.md``). A relative record is
+    relative to *root*; an absolute one (a user-scope record) counts only when
+    it sits under *root*.
+    """
+    rels: list[str] = []
+    for record in deployed:
+        path = Path(record)
+        if path.is_absolute():
+            if root is None or not path.is_relative_to(root):
+                continue
+            path = path.relative_to(root)
+        rels.extend(parent.as_posix() for parent in path.parents if parent.parts)
+    return frozenset(rels)
+
+
+# Per-file hook writers that skip a target whose root does not exist yet
+# (kiro_hook_integrator.integrate_kiro_hooks); the other per-file writers create it.
+_PER_FILE_OPT_IN = frozenset({"kiro"})
+
+
+def _planned_user_hook_configs(
+    home: Path, hook_targets: Any, materialized: frozenset[str]
+) -> list[str]:
+    """The hook config files a user-scope hook install writes, planned read-only (#5488).
+
+    Each hook target writes its ownership sidecar, and a merge target also its
+    native config, when its writer reaches the root: the root exists, the
+    bundle's own files create it (*materialized*), or the writer creates it
+    (``require_dir=False`` or an ``auto_create`` target). Only path metadata is
+    read; nothing under HOME is written.
+    """
+    from ..integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
+
+    planned: list[str] = []
+    for target in hook_targets:
+        root = str(target.root_dir).rstrip("/")
+        merge = _MERGE_HOOK_TARGETS.get(target.name)
+        opt_in = merge.require_dir if merge is not None else target.name in _PER_FILE_OPT_IN
+        creates_root = not opt_in or bool(getattr(target, "auto_create", False))
+        if not (creates_root or root in materialized or _is_regular_dir(home / root)):
+            continue
+        if merge is not None:
+            planned.append(f"{root}/{merge.config_filename}")
+        planned.append(f"{root}/{_APM_HOOKS_SIDECAR}")
+    return planned
+
+
+def _seed_preview_destinations(
+    project_root: Path, scratch: Path, hook_targets: Any, materialized: frozenset[str]
+) -> set[str]:
     """Copy the destinations a hook install reads into *scratch*; return its config files.
 
-    Opt-in targets (Kiro) write only into a directory that already exists.
+    Opt-in targets (Kiro) write only into a directory that already exists, or
+    that the bundle's own files create first (*materialized*, #5488).
     """
     from ..core.scope import manifest_file
     from .manifest_reconcile import merge_hook_config_projection_specs
@@ -410,6 +473,8 @@ def _seed_preview_destinations(project_root: Path, scratch: Path, hook_targets: 
     for target in hook_targets:
         root = project_root / target.root_dir
         if not _is_regular_dir(root):
+            if target.root_dir.strip("/") in materialized and not os.path.lexists(root):
+                (scratch / target.root_dir).mkdir(parents=True, exist_ok=True)
             continue
         (scratch / target.root_dir).mkdir(exist_ok=True)
         hooks = root / "hooks"
