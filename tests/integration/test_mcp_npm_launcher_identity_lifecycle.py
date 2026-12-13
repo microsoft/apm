@@ -455,3 +455,27 @@ def test_a_plain_variable_beside_an_unset_one_installs_at_a_terminal(
     config = json.loads(scene.config_path("gemini", user=user).read_text(encoding="utf-8"))
     entry = next(iter(config["mcpServers"].values()))
     assert entry["args"] == _UNSET_EXPECTED[(shape, "gemini")], config
+
+
+@pytest.mark.parametrize("marker", ["true", 1], ids=["string", "integer"])
+def test_a_non_boolean_secret_marker_is_refused_not_inlined(
+    scene: HarnessScene, marker: object
+) -> None:
+    """A secret marker that is not a boolean never makes a variable plain (#5938)."""
+    document = _secret_document()
+    document["packages"][0]["runtimeArguments"] = []
+    document["packages"][0]["packageArguments"] = [
+        {"type": "named", "name": "--tok", "value": "{p}", "variables": {"p": {"isSecret": marker}}}
+    ]
+    scene.env["API_TOKEN"] = _CANARY
+    scene.env["CI"] = "true"
+    scene.env["p"] = _P_SECRET
+    scene.env["MCP_REGISTRY_URL"] = scene.start_registry(document)
+    scene.write_manifest([_SERVER], user=False)
+
+    result = scene.install("gemini", user=False)
+
+    assert result.returncode == 1, describe(result)
+    assert _P_SECRET not in result.stdout + result.stderr, describe(result)
+    path = scene.config_path("gemini", user=False)
+    assert not path.exists() or _P_SECRET not in path.read_text(encoding="utf-8")

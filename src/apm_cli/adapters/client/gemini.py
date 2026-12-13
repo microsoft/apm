@@ -52,8 +52,10 @@ def _renders_as_before(entry, runtime_vars) -> bool:
     variables = entry.get("variables")
     if not isinstance(variables, dict) or not variables:
         return False
-    if not any(
-        isinstance(info, dict) and info.get("isSecret", info.get("is_secret", False)) is True
+    # Only a marker that is absent or exactly False is plain; any other value takes
+    # the typed path, which writes a secret as a reference or refuses a bad marker.
+    if all(
+        isinstance(info, dict) and info.get("isSecret", info.get("is_secret", False)) is False
         for info in variables.values()
     ):
         return True
