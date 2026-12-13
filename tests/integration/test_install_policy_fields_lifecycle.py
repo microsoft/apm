@@ -1283,3 +1283,108 @@ def test_unmanaged_files_deny_refuses_an_lsp_config_that_is_a_link_or_a_fifo(
     assert _COPILOT_LSP in text, text
     assert config.is_symlink() == (outside is not None)
     assert outside is None or outside.read_bytes() == before
+
+
+# #4956: an install with no package work skips the pipeline; its service writes are judged
+# too. Preconditions of every cell below: block enforcement, an existing governed target
+# root (.kiro/ or .github/) and an unclaimed config path; a refusal names that path.
+_SERVICE_ONLY = {
+    "mcp": ("kiro", _KIRO_MCP, "unmanaged-deny", "fields-warn"),
+    "lsp": ("copilot", _COPILOT_LSP, "unmanaged-deny-lsp", "unmanaged-warn-lsp"),
+}
+
+
+def _service_only_args(world: World, kind: str) -> tuple[str, ...]:
+    """Declare one MCP or LSP server in a manifest with no package work."""
+    target = _SERVICE_ONLY[kind][0]
+    (world.project / ".github").mkdir(exist_ok=True)
+    if kind == "lsp":
+        return _lsp_entry_args(world, "pipeline", target)
+    (world.project / ".kiro").mkdir(exist_ok=True)
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data.setdefault("dependencies", {})["mcp"] = [
+        {
+            "name": "srv",
+            "registry": False,
+            "transport": "http",
+            "url": "https://mcp.example.com/mcp",
+        }
+    ]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return ("--target", target)
+
+
+@pytest.mark.parametrize("kind", list(_SERVICE_ONLY))
+def test_unmanaged_files_deny_refuses_a_service_only_install(
+    lifecycle_world: World,  # noqa: F811
+    kind: str,
+) -> None:
+    world = lifecycle_world
+    _target, config, deny, _warn = _SERVICE_ONLY[kind]
+    use_policy(world, deny)
+    _apm(world, "audit", "--ci")  # discovers the policy once, so its cache is warm
+    args = _service_only_args(world, kind)
+
+    text = _assert_refused(world, _UNMANAGED, *args)
+
+    assert config in text, text
+    assert not (world.project / config).exists()
+
+
+@pytest.mark.parametrize("kind", list(_SERVICE_ONLY))
+def test_unmanaged_files_warn_reports_a_service_only_install(
+    lifecycle_world: World,  # noqa: F811
+    kind: str,
+) -> None:
+    world = lifecycle_world
+    _target, config, _deny, warn = _SERVICE_ONLY[kind]
+    use_policy(world, warn)
+    args = _service_only_args(world, kind)
+
+    text = _text(_assert_ok(world, "install", *args))
+
+    assert config in text, text
+    assert (world.project / config).is_file()
+
+
+def _mixed_service_only(world: World) -> Path:
+    """An allow-listed Kiro MCP config that needs an edit, beside an absent denied LSP config."""
+    use_policy(world, "unmanaged-deny-mcp-excluded")
+    _apm(world, "audit", "--ci")  # discovers the policy once, so its cache is warm
+    _service_only_args(world, "mcp")
+    _lsp_entry_args(world, "pipeline", "copilot")
+    config = world.project / _KIRO_MCP
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text('{"mcpServers": {}}\n', encoding="utf-8")
+    return config
+
+
+def test_unmanaged_files_deny_stops_every_service_writer_of_a_mixed_install(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    """One projection judges the MCP edit and the LSP create; neither writer runs."""
+    world = lifecycle_world
+    config = _mixed_service_only(world)
+
+    text = _assert_refused(world, _UNMANAGED, "--target", "kiro,copilot")
+
+    assert _COPILOT_LSP in text, text
+    assert _KIRO_MCP not in text, text
+    assert config.read_text(encoding="utf-8") == '{"mcpServers": {}}\n'
+    assert not (world.project / _COPILOT_LSP).exists()
+
+
+def test_unmanaged_files_dry_run_names_the_refused_service_write(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    world = lifecycle_world
+    _mixed_service_only(world)
+    before = _state(world, None, keep_git_cache=False)
+
+    preview = _assert_ok(world, "install", "--dry-run", "--target", "kiro,copilot")
+
+    text = _text(preview)
+    assert "Would be blocked by policy" in text, text
+    assert _COPILOT_LSP in text, text
+    assert _state(world, None, keep_git_cache=False) == before

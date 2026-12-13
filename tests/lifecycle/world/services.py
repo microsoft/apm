@@ -112,6 +112,7 @@ POLICY_VARIANTS = (
     "unmanaged-deny-lsp",
     "unmanaged-warn-lsp",
     "unmanaged-deny-lsp-excluded",
+    "unmanaged-deny-mcp-excluded",
     "fields-warn",
     "max-depth-1",
     "max-depth-2",
@@ -229,6 +230,12 @@ def policy_documents() -> dict[str, dict[str, object] | str]:
                 "directories": _LSP_GOVERNED,
                 "exclude": [".github/lsp.json", "opencode.json", ".claude/skills/apm-lsp/**"],
             },
+        },
+        # The Kiro MCP config is allow-listed; every other governed file is denied (#4956).
+        "unmanaged-deny-mcp-excluded": {
+            "name": "unmanaged-deny-mcp-excluded",
+            **base,
+            "unmanaged_files": {"action": "deny", "exclude": [".kiro/settings/mcp.json"]},
         },
         # scripts-deny and unmanaged-deny under enforcement: warn (#4957).
         "fields-warn": {
