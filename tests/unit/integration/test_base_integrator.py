@@ -5,6 +5,7 @@ cleanup_empty_parents, sync_remove_files, find_files_by_glob, and
 the IntegrationResult dataclass.
 """
 
+import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -1456,3 +1457,27 @@ class TestSyncRemoveFilesOrphanWarning:
         )
 
         assert messages == []
+
+
+def test_the_user_home_is_never_globbed_as_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5838 D0b: HOME's own top level is not local content; only its APM source dirs are."""
+    home = tmp_path / "home"
+    prompts = home / ".apm" / "prompts"
+    prompts.mkdir(parents=True)
+    (prompts / "mine.prompt.md").write_text("# mine\n", encoding="utf-8")
+    (home / "stray.prompt.md").write_text("# not APM content\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    listed: list[str] = []
+    real = os.scandir
+
+    def recording(path=".", *args, **kwargs):
+        listed.append(os.path.abspath(os.fspath(path)))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "scandir", recording)
+    found = BaseIntegrator.find_files_by_glob(home, "*.prompt.md", subdirs=[".apm/prompts"])
+
+    assert [p.name for p in found] == ["mine.prompt.md"]
+    assert str(home) not in listed

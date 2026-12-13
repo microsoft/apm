@@ -353,8 +353,9 @@ def test_no_link_anywhere_means_no_logical_walk_below_the_roots(
         calls = _count_link_syscalls(monkeypatch)
         for _ in range(3):
             assert [user_link_logical_path(path) for path in files] == [None] * 50
-    # One listing per directory: home, .claude, skills and each of the 50 skills.
-    assert calls == {"stat": 0, "lstat": 0, "scandir": 3 + 50}
+    # HOME is never listed, its named entry is probed once (#5838); then one listing per
+    # directory at or below the root: .claude, skills and each of the 50 skills.
+    assert calls == {"stat": 0, "lstat": 1, "scandir": 2 + 50}
 
 
 def test_a_link_inside_a_root_names_every_file_below_it(home: Path, tmp_path: Path) -> None:
@@ -666,3 +667,40 @@ def test_a_g_batch_never_opens_a_judged_link_whose_identity_cannot_be_read(
             write_seam.unlink(claude / "skills" / "s1" / "SKILL.md")
     assert failed
     assert _tree(tmp_path / "dotfiles") == before
+
+
+def _listed_dirs(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    listed: list[str] = []
+    real = os.scandir
+
+    def recording(path=".", *args, **kwargs):
+        listed.append(os.path.abspath(os.fspath(path)))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "scandir", recording)
+    return listed
+
+
+@pytest.mark.parametrize("unrelated", [False, True], ids=["home-as-is", "new-home-entry"])
+def test_home_is_never_listed_so_its_unrelated_entries_never_enter_the_reads(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unrelated: bool
+) -> None:
+    """#5838 D0a: a new top-level HOME entry leaves the link checks' reads unchanged."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.utils.path_security import pin_user_links_before_changes
+
+    monkeypatch.setenv("HOME", str(home))
+    deployed = home / ".claude" / "skills" / "s0" / "SKILL.md"
+    deployed.parent.mkdir(parents=True)
+    deployed.write_text("x", encoding="utf-8")
+    if unrelated:
+        (home / "Downloads").mkdir()
+        (home / "notes.txt").write_text("mine\n", encoding="utf-8")
+    with invocation_scope(), following_user_links([home / ".claude"]):
+        listed = _listed_dirs(monkeypatch)
+        refusal = pin_user_links_before_changes([deployed])
+        logical = user_link_logical_path(deployed)
+
+    assert refusal is None
+    assert logical == home / ".claude" / "skills" / "s0" / "SKILL.md"
+    assert str(home) not in listed
