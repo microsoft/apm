@@ -24,7 +24,7 @@ import yaml
 from apm_cli.core.scope import manifest_file
 
 from ..bundle.plugin_layout import plugin_command_prompt_name
-from ..utils.atomic_io import atomic_write_text, write_text_lf
+from ..utils.atomic_io import atomic_write_text, normalize_crlf_to_lf, write_text_lf
 from ..utils.console import _rich_warning
 from ..utils.file_ops import robust_copytree
 from ..utils.path_security import PathTraversalError, ensure_path_within
@@ -653,22 +653,18 @@ def expected_skills_only_normalization(
     memory, and the normalized ``.apm/`` path of each payload file it copies,
     so a cached normalized image can be checked against a fresh synthesis (#5838).
     """
-    import tempfile
-
     from apm_cli.security.gate import ignore_non_content
 
     manifest = _normalization_manifest(plugin_path, plugin_json_path)
-    with tempfile.TemporaryDirectory(prefix="apm-synth-") as scratch:
-        output = manifest_file(Path(scratch))
-        synthesize_apm_yml_from_plugin(
-            plugin_path,
-            manifest,
-            output_path=output,
-            map_artifacts=False,
-            merge_existing=False,
-            warn_on_invalid_servers=False,
+    if not manifest.get("name"):
+        manifest["name"] = plugin_path.name
+    _validate_declared_component_paths(plugin_path, manifest)
+    # The bytes the LF-deterministic write produces, synthesized without a scratch file.
+    apm_yml = normalize_crlf_to_lf(
+        _synthesized_apm_yml_text(
+            plugin_path, manifest, merge_existing=False, warn_on_invalid_servers=False
         )
-        apm_yml = output.read_bytes()
+    ).encode("utf-8")
     sources = {
         child.name: f"skills/{child.name}"
         for child in _immediate_skill_dirs(plugin_path / "skills")
@@ -807,6 +803,43 @@ def synthesize_apm_yml_from_plugin(
         apm_dir.mkdir(exist_ok=True)
         _map_plugin_artifacts(plugin_path, apm_dir, manifest)
 
+    apm_yml_content = _synthesized_apm_yml_text(
+        plugin_path,
+        manifest,
+        merge_existing=merge_existing,
+        warn_on_invalid_servers=warn_on_invalid_servers,
+    )
+    apm_yml_path = output_path or manifest_file(plugin_path)
+
+    # LF-deterministic write (apm#2619): this synthetic manifest lands inside
+    # the installed package tree that compute_package_hash() hashes raw, so a
+    # platform-native text-mode write (CRLF on Windows) would make the
+    # lockfile content_hash diverge across OSes. Mirrors the #2223 fix for
+    # download_virtual_file_package().
+    if output_path is None:
+        write_text_lf(apm_yml_path, apm_yml_content)
+    else:
+        atomic_write_text(apm_yml_path, apm_yml_content, new_file_mode=0o644)
+
+    # The file content just changed: drop stale from_apm_yml cache entries,
+    # or a same-process re-download of this package would read the OLD
+    # instance (possibly already SHA-stamped) and skip re-stamping the
+    # freshly synthesized 0.0.0 manifest (apm#2619 migration fallout).
+    from ..models.apm_package import invalidate_apm_yml_cache_entry
+
+    invalidate_apm_yml_cache_entry(apm_yml_path)
+
+    return apm_yml_path
+
+
+def _synthesized_apm_yml_text(
+    plugin_path: Path,
+    manifest: dict[str, Any],
+    *,
+    merge_existing: bool,
+    warn_on_invalid_servers: bool,
+) -> str:
+    """The apm.yml text :func:`synthesize_apm_yml_from_plugin` writes (no I/O but reads)."""
     # Extract MCP servers from plugin and convert to dependency format
     mcp_servers = _extract_mcp_servers(
         plugin_path,
@@ -836,7 +869,6 @@ def synthesize_apm_yml_from_plugin(
     # Load existing apm.yml as base so resolution-critical blocks are not
     # discarded when the synthesized manifest overwrites the file (#1666).
     source_apm_yml_path = manifest_file(plugin_path)
-    apm_yml_path = output_path or source_apm_yml_path
     existing_manifest: dict[str, Any] | None = None
     if merge_existing and source_apm_yml_path.exists():
         try:
@@ -856,27 +888,7 @@ def synthesize_apm_yml_from_plugin(
             )
 
     # Generate apm.yml from plugin metadata, merging with existing manifest
-    apm_yml_content = _generate_apm_yml(manifest, existing_manifest=existing_manifest)
-
-    # LF-deterministic write (apm#2619): this synthetic manifest lands inside
-    # the installed package tree that compute_package_hash() hashes raw, so a
-    # platform-native text-mode write (CRLF on Windows) would make the
-    # lockfile content_hash diverge across OSes. Mirrors the #2223 fix for
-    # download_virtual_file_package().
-    if output_path is None:
-        write_text_lf(apm_yml_path, apm_yml_content)
-    else:
-        atomic_write_text(apm_yml_path, apm_yml_content, new_file_mode=0o644)
-
-    # The file content just changed: drop stale from_apm_yml cache entries,
-    # or a same-process re-download of this package would read the OLD
-    # instance (possibly already SHA-stamped) and skip re-stamping the
-    # freshly synthesized 0.0.0 manifest (apm#2619 migration fallout).
-    from ..models.apm_package import invalidate_apm_yml_cache_entry
-
-    invalidate_apm_yml_cache_entry(apm_yml_path)
-
-    return apm_yml_path
+    return _generate_apm_yml(manifest, existing_manifest=existing_manifest)
 
 
 def _extract_mcp_servers(
