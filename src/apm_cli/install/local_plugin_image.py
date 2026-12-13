@@ -63,12 +63,20 @@ def record_resolved_local_plugin(
     *image* is the copy resolve just wrote (a staging path while the replacement
     is pending); *destination* is the ``apm_modules`` path it is activated at.
     """
+    from apm_cli.deps.lockfile import records_framed_content_hashes
+    from apm_cli.install.local_image_build import take_source_scan
     from apm_cli.install.source_helpers import package_digests, record_local_copy_digests
     from apm_cli.utils.content_hash import package_payload_paths
 
+    # The image was written from one strict read of its source: record the
+    # digests of those bytes instead of walking and hashing the copy (#5838 L1).
+    scan = take_source_scan(image)
+    legacy = not records_framed_content_hashes(getattr(ctx, "existing_lockfile", None))
+    if scan is not None and ctx.update_refs and dep_key not in ctx.local_copy_digests:
+        ctx.local_copy_digests[dep_key] = scan.digests(legacy=legacy)
     if image.is_dir() and _is_plain_legacy_plugin(dep_ref, image):
-        files = package_payload_paths(image)
-        digests = package_digests(ctx, image)
+        files = scan.payload if scan is not None else package_payload_paths(image)
+        digests = scan.digests(legacy=legacy) if scan is not None else package_digests(ctx, image)
         staged_name = image.name if image.name != destination.name else None
         ctx.resolved_local_plugins[dep_key] = ResolvedLocalPlugin(
             digests, files, destination.resolve(), staged_name

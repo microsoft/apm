@@ -180,6 +180,9 @@ class PackageScan:
     file_digests: dict[str, str]
     regular: dict[str, Path] | None
     kept: dict[str, bytes]
+    # Strict scans only: the lstat of every entry, directories included, keyed
+    # by relative path (``""`` is never present: the root is the caller's).
+    stats: dict[str, os.stat_result] | None = None
 
     def digests(self, *, exclude: Collection[str] = (), legacy: bool = True) -> PackageDigests:
         """The package digests of the payload minus *exclude*, from the bytes already read."""
@@ -203,6 +206,7 @@ class PackageScan:
 def scan_package_tree(root: Path, *, strict: bool = False) -> PackageScan:
     """Walk *root* once, without following links, and read each payload file once."""
     entries: list[tuple[str, tuple[str, ...], str, os.stat_result]] = []
+    stats: dict[str, os.stat_result] | None = {} if strict else None
     refused = False
     pending: list[tuple[str, tuple[str, ...]]] = [(os.fspath(root), ())]
     while pending:
@@ -217,6 +221,8 @@ def scan_package_tree(root: Path, *, strict: bool = False) -> PackageScan:
             if stat.S_ISREG(info.st_mode) and info.st_nlink == 0:
                 info = os.lstat(child.path)  # Windows scandir leaves st_nlink at 0
             rel_parts = (*parts, child.name)
+            if stats is not None:
+                stats["/".join(rel_parts)] = info
             if stat.S_ISDIR(info.st_mode) and not getattr(info, "st_reparse_tag", 0):
                 if strict or child.name not in _EXCLUDED_DIRS:  # the payload never covers them
                     pending.append((child.path, rel_parts))
@@ -247,7 +253,7 @@ def scan_package_tree(root: Path, *, strict: bool = False) -> PackageScan:
             data = handle.read()
         kept[rel] = data
         file_digests[rel] = hashlib.sha256(data).hexdigest()
-    return PackageScan(frozenset(payload), file_digests, regular, kept)
+    return PackageScan(frozenset(payload), file_digests, regular, kept, stats)
 
 
 def compute_native_bundle_hash(package_path: Path) -> str:

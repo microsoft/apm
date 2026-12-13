@@ -317,6 +317,7 @@ def materialize_local_package(
         PathTraversalError: A link escapes the package, is broken or loops;
             *install_path* is removed so no partial copy remains.
     """
+    from apm_cli.install.local_image_build import forget_source_scan
     from apm_cli.install.local_plugin_image import forget_normalized_image
     from apm_cli.integration.skill_discovery import forget_walk
     from apm_cli.utils.sealed_files import unseal_image
@@ -332,9 +333,11 @@ def materialize_local_package(
         safe_rmtree(install_path, install_path.parent.parent)
     # Dereference in-package symlinks per-file (fix for #1668), matching the
     # remote install path (robust_copytree with symlinks=False).
+    forget_source_scan(install_path)
     try:
         if source.content is None:
-            _copy_tree_dereferencing_validated(source.path, install_path, source.path)
+            if not _built_from_one_read(source.path, install_path):
+                _copy_tree_dereferencing_validated(source.path, install_path, source.path)
         else:
             materialize_virtual_file_package(
                 dep_ref, install_path, source.path.name, source.content
@@ -344,6 +347,19 @@ def materialize_local_package(
             safe_rmtree(install_path, install_path.parent.parent)
         raise
     return install_path
+
+
+def _built_from_one_read(source: Path, install_path: Path) -> bool:
+    """Write the image from one strict read of *source* (#5838); False to copy instead."""
+    from apm_cli.install.local_image_build import build_image_from_source
+
+    try:
+        return build_image_from_source(source, install_path)
+    except OSError:
+        # The source moved under the scan: the dereferencing copy decides.
+        if install_path.exists():
+            safe_rmtree(install_path, install_path.parent.parent)
+        return False
 
 
 @contextlib.contextmanager
