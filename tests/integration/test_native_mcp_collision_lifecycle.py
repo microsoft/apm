@@ -1292,8 +1292,8 @@ def test_a_refused_deselection_keeps_and_reports_an_entry_apm_did_not_write_last
 
 @pytest.mark.parametrize(
     "flags",
-    [("--runtime", "codex"), ("--frozen",)],
-    ids=["runtime-narrowed", "frozen"],
+    [("--runtime", "codex"), ("--frozen",), ("<named-package>",)],
+    ids=["runtime-narrowed", "frozen", "named-package"],
 )
 def test_a_partial_install_never_retires_a_refused_deselection_s_leftover(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
@@ -1301,10 +1301,13 @@ def test_a_partial_install_never_retires_a_refused_deselection_s_leftover(
     flags: tuple[str, ...],
 ) -> None:
     """Only a complete install retires the leftover. Under --runtime the lock's claims
-    cover one runtime, and --frozen never removes: the claude entry stays even though
-    its record proves it, and nothing reports its removal. The next complete install
-    retires it."""
+    cover one runtime, --frozen never removes, and ``apm install <pkg>`` integrates only
+    the named package: the claude entry stays even though its record proves it, and
+    nothing reports its removal. The next complete install retires it."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    if flags == ("<named-package>",):
+        package = LocalPackageFactory(scenario.isolated.work_root / "packages").create("other-pkg")
+        flags = (str(package.root),)
     original = _refuse_deselection(scenario, {"url": "http://127.0.0.1:9/personal"})
     scenario.edit("claude", "notes", original)
     codex_before = scenario.path("codex").read_bytes()

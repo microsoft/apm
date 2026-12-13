@@ -1349,18 +1349,24 @@ def test_audit_names_an_unowned_leftover_the_next_install_retires(project: Path)
 
 
 @pytest.mark.parametrize(
-    ("key", "recorded", "entry", "removed"),
+    ("key", "recorded", "entry", "spelling", "removed"),
     [
-        (SERVER, "written", ENTRY, True),
-        (SERVER, "written", {**ENTRY, "args": ["--edited"]}, False),
-        (SERVER, None, ENTRY, False),
-        (None, "written", ENTRY, False),
-        ("other-mcp", "written", ENTRY, False),
+        (SERVER, "written", ENTRY, "recorded", True),
+        (SERVER, "written", {**ENTRY, "args": ["--edited"]}, "recorded", False),
+        (SERVER, None, ENTRY, "recorded", False),
+        (None, "written", ENTRY, "recorded", False),
+        ("other-mcp", "written", ENTRY, "recorded", False),
+        (SERVER, "written", ENTRY, "windows-style", False),
     ],
-    ids=["recorded-write", "edited", "no-fingerprint", "no-key", "other-key"],
+    ids=["recorded-write", "edited", "no-fingerprint", "no-key", "other-key", "other-spelling"],
 )
 def test_a_receipt_removes_only_a_fingerprinted_write_at_its_exact_key(
-    project: Path, key: str | None, recorded: str | None, entry: dict, removed: bool
+    project: Path,
+    key: str | None,
+    recorded: str | None,
+    entry: dict,
+    spelling: str,
+    removed: bool,
 ) -> None:
     """Without a fingerprint there is no baseline: the removal owner never proves it."""
     from apm_cli.install.mcp.write_receipts import McpWrite, _ident
@@ -1369,8 +1375,13 @@ def test_a_receipt_removes_only_a_fingerprinted_write_at_its_exact_key(
     store = McpWriteReceipts.open_for_install(project, user_scope=False, logger=_Logger())
     client = store._client("copilot")
     fingerprint = client.managed_fingerprint(ENTRY) if recorded == "written" else None
-    # The config identity the store records (a POSIX absolute path on every OS).
-    write = McpWrite("copilot", SERVER, store._config("copilot"), key, fingerprint)
+    # The config identity the store records (a POSIX absolute path on every OS). Another
+    # spelling of the same file (backslashes, drive-letter case) is another identity: it
+    # fails safe, never removed, and never treated as the selected config.
+    config = store._config("copilot")
+    if spelling == "windows-style":
+        config = config.replace("/", "\\").swapcase()
+    write = McpWrite("copilot", SERVER, config, key, fingerprint)
     store.writes[_ident(write)] = write
     before = _config(project).read_bytes()
 
@@ -1380,3 +1391,26 @@ def test_a_receipt_removes_only_a_fingerprinted_write_at_its_exact_key(
         assert SERVER not in _servers(project)
     else:
         assert _config(project).read_bytes() == before
+
+
+def test_a_refusal_in_one_profile_never_marks_another_profile_s_record(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refused deselection under profile b marks b's record only: profile a's proven,
+    unclaimed entry is never retired by a later reconcile under a (#4864)."""
+    home = Path.home()
+    monkeypatch.setenv("COPILOT_HOME", str(home / "a"))
+    first = _user_write(home, "a", _Logger())
+    monkeypatch.setenv("COPILOT_HOME", str(home / "b"))
+    _user_write(home, "b", _Logger())
+    mark_unowned_mcp_writes(home, user_scope=True, dropped={"copilot": {SERVER}}, logger=_Logger())
+    monkeypatch.setenv("COPILOT_HOME", str(home / "a"))
+    before = first.read_bytes()
+    logger = _Logger()
+
+    retire_unclaimed_mcp_writes(
+        {}, configs=None, project_root=home, user_scope=True, exclude=None, logger=logger
+    )
+
+    assert first.read_bytes() == before
+    assert not logger.removed and not logger.warnings

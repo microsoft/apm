@@ -53,9 +53,14 @@ class UnownedMcpWrites:
         ]
 
     def mark_unowned(self: McpWriteReceipts, dropped: dict[str, set[str]]) -> None:
-        """Mark the records of each (runtime, server) whose claim a refused deselection dropped."""
+        """Mark the selected config's records of each (runtime, server) whose claim a refused
+        deselection dropped; another profile's record of that server is never marked."""
         for ident, write in list(self.writes.items()):
-            if write.name in dropped.get(write.runtime, ()) and not write.unowned:
+            if (
+                write.name in dropped.get(write.runtime, ())
+                and not write.unowned
+                and self._selected(write)
+            ):
                 self.writes[ident] = replace(write, unowned=True)
                 self._dirty = True
         self.save()
