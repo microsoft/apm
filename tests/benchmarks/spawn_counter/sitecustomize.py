@@ -349,4 +349,66 @@ def _diag_scandir_log():
 
 _diag_scandir_log()
 
+
+def _diag_call_tally():
+    """[diag, count-jitter] Per process: calls per op, and how many repeat an earlier
+    (op, path) on the same thread or on another thread (never merged)."""
+    target = os.environ.get("APM_DIAG_CALL_TALLY")
+    if not target:
+        return
+    lock, first, tally = threading.Lock(), {}, {}
+
+    def note(op, path):
+        try:
+            key = (op, os.fspath(path) if not isinstance(path, int) else None)
+        except TypeError:
+            return
+        if key[1] is None:
+            return
+        me = threading.get_ident()
+        with lock:
+            row = tally.setdefault(op, [0, 0, 0])  # calls, same-thread repeats, cross-thread
+            row[0] += 1
+            seen = first.get(key)
+            if seen is None:
+                first[key] = {me}
+            elif me in seen:
+                row[1] += 1
+            else:
+                row[2] += 1
+                seen.add(me)
+
+    def wrap(module, attr, op):
+        real = getattr(module, attr)
+
+        def wrapper(path, *a, **k):
+            note(op, path)
+            return real(path, *a, **k)
+
+        for name in ("supports_dir_fd", "supports_fd", "supports_follow_symlinks"):
+            caps = getattr(os, name, None)
+            if caps is not None and real in caps:
+                caps.add(wrapper)
+        setattr(module, attr, wrapper)
+
+    wrap(os, "stat", "stat")
+    wrap(os, "lstat", "lstat")
+    wrap(os.path, "realpath", "realpath")
+
+    def hook(event, args):
+        if event == "open" and args and isinstance(args[0], (str, bytes, os.PathLike)):
+            note("open", args[0])
+
+    sys.addaudithook(hook)
+
+    def flush():
+        head = " ".join(sys.argv[1:])[:300]
+        with open(target, "a", encoding="utf-8") as log:
+            log.write(json.dumps({"argv": head, "tally": tally}) + "\n")
+
+    atexit.register(flush)
+
+
+_diag_call_tally()
+
 _chain_next_sitecustomize()

@@ -127,6 +127,8 @@ def _count_work(args: argparse.Namespace, apms: dict, out: Path) -> int:
         log_dir = out / "runs" / f"{COUNTS_RUN}{side}"
         log_dir.mkdir(parents=True, exist_ok=True)
         os.environ["APM_DIAG_SCANDIR_LOG"] = str(log_dir / "scandir-paths.md")
+        os.environ["APM_DIAG_CALL_TALLY"] = str(log_dir / "call-tally.md")
+        os.environ["APM_DIAG_RESOLVE_PARALLEL"] = ""  # the users' default parallel resolve
         failed |= journeys.main(
             [
                 "run",

@@ -560,8 +560,9 @@ class Context:
                 env["APM_PERF_COUNT_FS"] = "1"
                 # [diag] count-jitter root cause: the resolver's sequential parity path.
                 env["APM_RESOLVE_PARALLEL"] = os.environ.get("APM_DIAG_RESOLVE_PARALLEL", "1")
-                if os.environ.get("APM_DIAG_SCANDIR_LOG"):
-                    env["APM_DIAG_SCANDIR_LOG"] = os.environ["APM_DIAG_SCANDIR_LOG"]
+                for diag in ("APM_DIAG_SCANDIR_LOG", "APM_DIAG_CALL_TALLY"):
+                    if os.environ.get(diag):
+                        env[diag] = os.environ[diag]
         full = list(argv) if isinstance(argv, Exec) else [*self.apm, *argv]
         with (
             tempfile.TemporaryFile() as out,
