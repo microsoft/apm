@@ -110,6 +110,8 @@ def refuse_unmanaged_bundle_files(
     project_root = deploy.args[1]
     # The dry run applies the deploy's own adopt-or-skip decision to every file.
     result = deploy(dry_run=True, logger=None, create_config=False)
+    if result.get("skipped"):  # MUTANT: a park's writes are exempted from the gate
+        return
     digests = result.get("deployed_file_hashes", {})
     hashes = {record: digests[record] for record in result.get("deployed_files", [])}
     hook_claims, projected = _hook_config_claims(
