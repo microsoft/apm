@@ -1453,7 +1453,8 @@ def _run_dep_update_locked(
                 scope=scope,
                 logger=logger,
                 verbose=verbose,
-                enabled=bool(all_declared_deps),
+                # A preview executes nothing.
+                enabled=bool(all_declared_deps) and not dry_run,
             )
 
             result = _install_apm_dependencies(
@@ -1473,6 +1474,7 @@ def _run_dep_update_locked(
                 lsp_preflight=LspPreflight(),
                 trust_transitive_mcp=trust_transitive_mcp,
                 post_install_after_services=True,
+                preview_plan=dry_run,
             )
         except FrozenInstallError as e:
             _rich_error(str(e))
