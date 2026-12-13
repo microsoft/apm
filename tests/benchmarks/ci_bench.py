@@ -104,6 +104,36 @@ def abab(args: argparse.Namespace) -> int:
                     str(out / "runs" / f"{side}-{pair:02d}"),
                 ]
             )
+    # Deterministic work counts (fs counters add CPU): one run per side, after every
+    # timed sample, into runs/counts-<side>, which the timing report never reads.
+    for side in SIDES:
+        failed |= journeys.main(
+            [
+                "run",
+                "--apm",
+                apms[side],
+                "--fixtures",
+                args.fixtures,
+                "--journeys",
+                args.journeys,
+                "--rtt",
+                args.rtt,
+                "--rtt-journeys",
+                args.journeys,
+                "--runs",
+                "1",
+                "--counts",
+                "--count-fs",
+                "--max-load",
+                "1000000",
+                "--load-wait-min",
+                "0",
+                "--work",
+                str(out / "work" / f"counts-{side}"),
+                "--out",
+                str(out / "runs" / f"counts-{side}"),
+            ]
+        )
     return 1 if failed else 0
 
 
