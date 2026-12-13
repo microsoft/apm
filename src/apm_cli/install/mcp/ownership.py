@@ -608,11 +608,7 @@ def require_removable_mcp_connections(
     text: str | None = None,
     path: str | None = None,
 ) -> set[str]:
-    """Refuse removal when recorded names do not prove unchanged native content.
-
-    *path* names the file *text* was read from when it is not the client's
-    canonical config (an obsolete JetBrains file).
-    """
+    """Refuse removal when recorded names do not prove unchanged native content."""
     from apm_cli.install.errors import RequiredIntegrationError
     from apm_cli.install.mcp.removal_proof import mcp_removal_conflicts
     from apm_cli.utils.diagnostics import printable_ascii_text

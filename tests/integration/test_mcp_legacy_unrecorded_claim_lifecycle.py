@@ -361,44 +361,19 @@ def _null_baselines(lock: Path) -> None:
 
 
 @pytest.mark.parametrize("edited", [False, True], ids=["unedited", "edited"])
-@pytest.mark.parametrize("operation", ["deselect", "stale", "update", "uninstall"])
+@pytest.mark.parametrize("operation", ["deselect", "stale", "update"])
 def test_a_kept_entry_stays_kept_and_silent_on_every_later_install(
     scene: HarnessScene, operation: str, edited: bool
 ) -> None:
     """Every store the owner reads forgets the kept claim, receipts included (I2, I9)."""
     legacy = _Legacy(scene, "cursor", False)
-    if operation == "uninstall":
-        package = scene.isolated.package_root / "legacy-pkg"
-        package.mkdir(parents=True)
-        (package / "apm.yml").write_text(
-            yaml.safe_dump(
-                {
-                    "name": "legacy-pkg",
-                    "version": "1.0.0",
-                    "dependencies": {"mcp": [{"name": REGISTRY_NAME, "registry": legacy.url}]},
-                }
-            ),
-            encoding="utf-8",
-        )
-        scene.write_manifest([], user=False, targets=["cursor", "codex"])
-        manifest = yaml.safe_load((scene.project / "apm.yml").read_text(encoding="utf-8"))
-        manifest["dependencies"]["apm"] = [str(package)]
-        (scene.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
-        first = legacy.install()
-        assert first.returncode == 0, describe(first)
-        assert legacy.entries(), describe(first)
-        _null_baselines(legacy.lock)
-    else:
-        legacy.install_legacy(deselect=operation == "deselect")
+    legacy.install_legacy(deselect=operation == "deselect")
     if edited:
         legacy.edit()
     entry = legacy.config.read_bytes()
 
-    if operation == "uninstall":
-        result = scene.run("uninstall", str(package))
-    else:
-        legacy.retire("deselect" if operation == "deselect" else "stale")
-        result = scene.run("update", "--yes") if operation == "update" else legacy.install()
+    legacy.retire("deselect" if operation == "deselect" else "stale")
+    result = scene.run("update", "--yes") if operation == "update" else legacy.install()
     assert result.returncode == 0, describe(result)
     assert len(_kept_lines(result)) == 1, describe(result)
     assert legacy.config.read_bytes() == entry, describe(result)
@@ -410,4 +385,57 @@ def test_a_kept_entry_stays_kept_and_silent_on_every_later_install(
         assert again.returncode == 0, describe(again)
         assert not _kept_lines(again) and "stale MCP server" not in output, output
         assert legacy.config.read_bytes() == entry, output
+        assert legacy.lock.read_bytes() == lock, output
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["unedited", "edited"])
+def test_an_uninstall_keeps_the_cursor_entry_while_codex_still_refuses(
+    scene: HarnessScene, edited: bool
+) -> None:
+    """A package's legacy server reaches Cursor (ruling A) and Codex (v0.40.2 refusal):
+    the uninstall keeps Cursor's entry with one warning, Codex refuses, the lock keeps
+    both claims, and later installs repeat only Codex's refusal, writing nothing."""
+    legacy = _Legacy(scene, "cursor", False)
+    package = scene.isolated.package_root / "legacy-pkg"
+    package.mkdir(parents=True)
+    dependency = {"name": REGISTRY_NAME, "registry": legacy.url}
+    (package / "apm.yml").write_text(
+        yaml.safe_dump(
+            {"name": "legacy-pkg", "version": "1.0.0", "dependencies": {"mcp": [dependency]}}
+        ),
+        encoding="utf-8",
+    )
+    scene.write_manifest([], user=False, targets=["cursor", "codex"])
+    manifest = yaml.safe_load((scene.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"] = [str(package)]
+    (scene.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    first = legacy.install()
+    assert first.returncode == 0, describe(first)
+    _null_baselines(legacy.lock)
+    if edited:
+        legacy.edit()
+    codex = scene.project / ".codex" / "config.toml"
+    before = (legacy.config.read_bytes(), codex.read_bytes())
+
+    result = scene.run("uninstall", str(package))
+    output = flat(result.stdout + result.stderr)
+    assert result.returncode == 1, describe(result)
+    assert f"Preserved MCP connection(s) {REGISTRY_NAME} in codex config" in output, output
+    (line,) = _kept_lines(result)
+    assert "still configured for Cursor" in line, line
+    assert (legacy.config.read_bytes(), codex.read_bytes()) == before, output
+    claims = yaml.safe_load(legacy.lock.read_text(encoding="utf-8"))["mcp_target_servers"]
+    assert {runtime for runtime, names in claims.items() if REGISTRY_NAME in names} == {
+        "codex",
+        "cursor",
+    }, claims
+
+    lock = legacy.lock.read_bytes()
+    for _ in range(2):
+        again = legacy.install()
+        output = flat(again.stdout + again.stderr)
+        assert again.returncode == 1, describe(again)
+        assert "Preserved MCP connection(s)" in output and "in codex config" in output, output
+        assert not _kept_lines(again) and "stale MCP server" not in output, output
+        assert (legacy.config.read_bytes(), codex.read_bytes()) == before, output
         assert legacy.lock.read_bytes() == lock, output
