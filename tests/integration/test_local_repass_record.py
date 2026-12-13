@@ -116,7 +116,7 @@ def _recorded(root: Path) -> _World:
         result = world.install()
         assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
         if expected:
-            assert expected in _trace(result), result.stderr[-2000:]
+            assert any(t.startswith(expected) for t in _trace(result)), result.stderr[-2000:]
     return world
 
 

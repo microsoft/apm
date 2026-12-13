@@ -315,6 +315,7 @@ def _settle(
     from apm_cli.install import read_set
 
     read_set.stop(reads)
+    settling = time.perf_counter()
     try:
         if code != 0:
             raise ValueError("exit")
@@ -346,9 +347,11 @@ def _settle(
             ),
             "notice": notice,
         }
-        body = json.dumps(record, sort_keys=True).encode("utf-8")
+        # The MAC binds the raw bytes, so key order is irrelevant: compact and unsorted.
+        body = json.dumps(record, separators=(",", ":")).encode("utf-8")
         _write(_record_path(argv), hmac.new(key, body, hashlib.sha256).hexdigest().encode(), body)
-        _trace("recorded")
+        spent = time.perf_counter() - settling
+        _trace(f"recorded ({len(shot['paths'])} paths, {len(body)} bytes, {spent:.3f}s)")
     except Exception as exc:  # no record; the run's own result stands (C5)
         _trace(f"no record ({exc if isinstance(exc, ValueError) else type(exc).__name__})")
 
