@@ -433,7 +433,7 @@ class DownloadDelegate:
             target_path,
             error_type=ArchiveError,
             member_name_transform=strip_root,
-            describe_link=describe_link,
+            describe_link=None,
         )
 
     def download_artifactory_archive(
