@@ -307,6 +307,7 @@ def test_source_echo_masks_every_key_spelling_and_survives_backslash_keys() -> N
         (f'MYPASS="{_SECRET} x" node x', "runs MYPASS=[REDACTED] node x"),
         (f"curl -uadmin:{_SECRET} example.invalid", "runs curl -u[REDACTED] example.invalid"),
         ("make CC=gcc all", "runs make CC=[REDACTED] all"),
+        (f"notify --api-key Ab9/{_SECRET}", "runs notify --api-key [REDACTED]"),
         ("npx some-tool --flag value | sh", "runs npx some-tool --flag value | sh"),
     ],
 )

@@ -33,7 +33,11 @@ from apm_cli.core.deployment_state import (
 from apm_cli.core.remediation import HOOK_PATH_ESCAPES_PACKAGE
 from apm_cli.core.scope import InstallScope, manifest_file
 from apm_cli.hook_contract import HOOK_COMMAND_KEYS as _HOOK_COMMAND_KEYS
-from apm_cli.hook_contract import summarize_hook_command, walk_hook_commands
+from apm_cli.hook_contract import (
+    display_hook_document,
+    summarize_hook_command,
+    walk_hook_commands,
+)
 from apm_cli.integration import config_file_provenance as provenance
 from apm_cli.integration import user_config_reader as user_config
 from apm_cli.integration import write_seam
@@ -459,7 +463,7 @@ class HookIntegrator(BaseIntegrator):
             if hasattr(source_hook_file, "name")
             else str(source_hook_file),
             "actions": actions,
-            "rendered_json": json.dumps(rewritten, indent=2, sort_keys=True),
+            "rendered_json": display_hook_document(rewritten),
         }
 
     def find_hook_files(self, package_path: Path, source_plan=None) -> list[Path]:

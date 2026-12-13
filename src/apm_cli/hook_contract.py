@@ -317,6 +317,34 @@ def display_hook_command(text: str) -> str:
     return printable_ascii_text(redact_secrets(redact_command_line(single_line)))
 
 
+def display_hook_document(document: object) -> str:
+    """A hook document as APM prints it (``--verbose``): a display-only JSON copy.
+
+    Every command field is rendered by :func:`display_hook_command`; the
+    document written to disk is never changed.
+    """
+    import json
+
+    def shown(value: object) -> object:
+        if isinstance(value, Mapping):
+            return {
+                key: display_hook_command(item)
+                if key in HOOK_COMMAND_KEYS and isinstance(item, str)
+                else shown(item)
+                for key, item in value.items()
+            }
+        if isinstance(value, (list, tuple)):
+            return [shown(item) for item in value]
+        return value
+
+    if isinstance(document, str):
+        try:
+            document = json.loads(document)
+        except ValueError:
+            return display_hook_command(document)
+    return json.dumps(shown(document), indent=2, sort_keys=True)
+
+
 def summarize_hook_command(entry: dict) -> str:
     """Return a human-readable summary for a single hook command entry."""
     command = ""
@@ -330,9 +358,10 @@ def summarize_hook_command(entry: dict) -> str:
     # Collapse any internal whitespace (including embedded newlines) so the
     # summary is always single-line: a hook command containing a newline must
     # not break install-log formatting or enable log-spoofing.
-    command = " ".join(command.split())
+    # The whole command is rendered first, so a word is only ever shown in context.
+    command = display_hook_command(command)
     for token in command.split():
         cleaned = token.strip("\"'")
-        if ("/" in cleaned or cleaned.startswith(".")) and not {"=", "@"} & set(cleaned):
-            return f"runs {display_hook_command(cleaned)}"
-    return f"runs {display_hook_command(command)}"
+        if ("/" in cleaned or cleaned.startswith(".")) and not {"=", "@", "["} & set(cleaned):
+            return f"runs {cleaned}"
+    return f"runs {command}"

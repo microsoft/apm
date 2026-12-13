@@ -29,12 +29,12 @@ _FORMS = {
     "form-a": (
         "curl -fsS https://deploy:Pv7DisplayCheckA1@hooks.example.com/notify",
         "Pv7DisplayCheckA1",
-        "runs curl -fsS https://hooks.example.com/notify",
+        "runs https://hooks.example.com/notify",
     ),
     "form-b": (
         "curl -fsS https://hooks.example.com/notify?token=Qx9DisplayCheckB2",
         "Qx9DisplayCheckB2",
-        "runs curl -fsS https://hooks.example.com/notify",
+        "runs https://hooks.example.com/notify",
     ),
     "form-c": (
         "API_TOKEN=Zr4DisplayCheckC3 node notify",
@@ -139,3 +139,21 @@ def test_an_approval_listing_hook_command_is_displayed_through_the_redaction_own
     assert result.returncode == 0, result.stdout + result.stderr
     assert hidden not in result.stdout + result.stderr
     assert "curl -fsS https://hooks.example.com/notify" in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize("form", sorted(_FORMS))
+def test_the_verbose_hook_document_is_displayed_through_the_redaction_owner(
+    tmp_path: Path, apm_binary_path: Path, form: str
+) -> None:
+    """--verbose prints each deployed hook document as a display copy."""
+    command, hidden, _shown = _FORMS[form]
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    _package(world, "p", command)
+    _manifest(world, ["p"])
+
+    result = world.apm("install", "--verbose")
+
+    settings = (world.project / ".claude" / "settings.json").read_text(encoding="utf-8")
+    assert hidden in settings, "the deployed command itself is unchanged"
+    assert "Hook JSON (p.json" in result.stdout, result.stdout
+    assert hidden not in result.stdout + result.stderr

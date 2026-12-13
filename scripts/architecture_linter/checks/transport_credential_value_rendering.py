@@ -301,6 +301,7 @@ _HOOK_COMMAND_READERS = frozenset(
 # reader fails until it is listed here, as one or the other.
 _HOOK_DISPLAY_SITES: frozenset[tuple[str, str]] = frozenset(
     {
+        ("src/apm_cli/hook_contract.py", "display_hook_document.shown"),
         ("src/apm_cli/hook_contract.py", "summarize_hook_command"),
         ("src/apm_cli/integration/hook_ownership.py", "_commands_suffix"),
         ("src/apm_cli/security/trust.py", "_hook_summary"),
@@ -382,6 +383,32 @@ def _hook_command_functions(
     return found, failures
 
 
+def _raw_rendered_hook_documents(provider: FactsProvider) -> list[Violation]:
+    """Closed world: every printed hook document (a ``rendered_json`` value) is a
+    display copy built by hook_contract.display_hook_document."""
+    findings: list[Violation] = []
+    for path in _src_python(provider):
+        facts, errors = checked_facts(provider, path, _HOOK_DISPLAY_RULE_ID, require_python=True)
+        index = None if errors else facts.tree_index
+        for node in () if index is None else index.nodes:
+            if not isinstance(node, ast.Dict):
+                continue
+            for key, value in zip(node.keys, node.values, strict=True):
+                if not (isinstance(key, ast.Constant) and key.value == "rendered_json"):
+                    continue
+                if not any(_called_name(n) == "display_hook_document" for n in index.walk(value)):
+                    findings.append(
+                        violation(
+                            _HOOK_DISPLAY_RULE_ID,
+                            path,
+                            "a printed hook document must be built with "
+                            "hook_contract.display_hook_document",
+                            line=value.lineno,
+                        )
+                    )
+    return findings
+
+
 def _check_hook_command_display(provider: FactsProvider) -> tuple[Violation, ...]:
     found, findings = _hook_command_functions(provider)
     owner_facts, errors = checked_facts(
@@ -421,6 +448,7 @@ def _check_hook_command_display(provider: FactsProvider) -> tuple[Violation, ...
                     f"with hook_contract.{_HOOK_DISPLAY_FUNCTION}) or _HOOK_COMMAND_NON_DISPLAY",
                 )
             )
+    findings.extend(_raw_rendered_hook_documents(provider))
     findings.extend(
         violation(_HOOK_DISPLAY_RULE_ID, path, f"{name} is listed but no longer reads commands")
         for path, name in sorted(_HOOK_DISPLAY_SITES | _HOOK_COMMAND_NON_DISPLAY)
