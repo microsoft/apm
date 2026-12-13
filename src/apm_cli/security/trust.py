@@ -1569,14 +1569,14 @@ def mcp_summary(dependency: Any, registry_entry: dict[str, Any] | None = None) -
 def _hook_summary(hook_file: Path) -> str:
     import logging
 
-    from apm_cli.hook_contract import walk_hook_commands
+    from apm_cli.hook_contract import display_hook_command, walk_hook_commands
     from apm_cli.integration.hook_source_selection import _parse_hook_json
 
     data = _parse_hook_json(hook_file, logger=logging.getLogger(__name__)) or {}
     commands = list(dict.fromkeys(d.command for d in walk_hook_commands(data) if d.command))
     if not commands:
         return "no commands"
-    first = _ascii(commands[0])
+    first = display_hook_command(commands[0])
     if len(first) > 72:
         first = first[:69] + "..."
     more = f" (+{len(commands) - 1} more)" if len(commands) > 1 else ""

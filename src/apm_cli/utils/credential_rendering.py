@@ -11,6 +11,7 @@ routes through these helpers instead of growing its own redaction:
   key names a credential, otherwise with URL userinfo and labelled secrets
   removed.
 * :func:`redact_url_userinfo` -- strip ``user:password@`` from a URL.
+* :func:`redact_embedded_urls` -- the same for every URL inside free text.
 * :func:`redact_secrets` -- replace credential-shaped substrings in free text,
   including the value of credential flags such as ``--api-key VALUE``.
 * :func:`mask_known_values` -- replace known secret values in free text.
@@ -85,6 +86,13 @@ def redact_secrets(text: str) -> str:
     """Replace credential-shaped substrings in *text* with ``[REDACTED]``."""
     flagged = _SECRET_FLAG_RE.sub(lambda match: f"{match.group(1)}{match.group(2)}{REDACTED}", text)
     return SECRET_RE.sub(REDACTED, flagged)
+
+
+def redact_embedded_urls(text: str, *, drop_query: bool = False) -> str:
+    """Apply :func:`redact_url_userinfo` to every URL embedded in free *text*."""
+    return _EMBEDDED_URL_RE.sub(
+        lambda match: redact_url_userinfo(match.group(0), drop_query=drop_query), text
+    )
 
 
 def mask_known_values(text: str, values: Iterable[str]) -> str:

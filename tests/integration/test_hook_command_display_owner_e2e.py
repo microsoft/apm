@@ -1,0 +1,136 @@
+"""Every hook command APM prints goes through the shared redaction owner.
+
+PROMISE: P-OWN-credential-value-rendering -- a hook command shown in install
+output (the deploy summary line and the kept-entry notice) is rendered by
+``hook_contract.display_hook_command``, the one display owner over
+``utils/credential_rendering`` (source: #5990 scope record).
+CELL: OP=install SRC=local PRIM=hook(merged) SCOPE=project TGT=claude
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from apm_cli.utils.yaml_io import dump_yaml
+from tests.integration._install_audit_replay_kit import ReplayWorld, write
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-OWN-credential-value-rendering", "P-INV-I6"),
+]
+
+# (command as authored, value that must never be printed, text that must still be shown)
+_FORMS = {
+    "form-a": (
+        "curl -fsS https://deploy:Pv7DisplayCheckA1@hooks.example.com/notify",
+        "Pv7DisplayCheckA1",
+        "runs https://hooks.example.com/notify",
+    ),
+    "form-b": (
+        "curl -fsS https://hooks.example.com/notify?token=Qx9DisplayCheckB2",
+        "Qx9DisplayCheckB2",
+        "runs https://hooks.example.com/notify",
+    ),
+    "form-c": (
+        "API_TOKEN=Zr4DisplayCheckC3 node notify",
+        "Zr4DisplayCheckC3",
+        "runs API_[REDACTED] node notify",
+    ),
+}
+
+
+def _manifest(world: ReplayWorld, names: list[str]) -> None:
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": [f"./vendor/{name}" for name in names]},
+            "executables": {"allow": {f"./vendor/{name}": {"hooks": True} for name in names}},
+        },
+        world.project / "apm.yml",
+    )
+
+
+def _package(world: ReplayWorld, name: str, command: str, script: bool = False) -> None:
+    root = world.project / "vendor" / name
+    write(root / "apm.yml", f"name: {name}\nversion: 1.0.0\n")
+    hook = {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+    write(root / ".apm" / "hooks" / f"{name}.json", json.dumps({"hooks": {"PreToolUse": [hook]}}))
+    if script:
+        write(root / ".apm" / "hooks" / "scripts" / f"{name}.sh", "#!/bin/bash\nexit 0\n")
+
+
+@pytest.mark.parametrize("form", sorted(_FORMS))
+def test_a_deployed_hook_command_is_displayed_through_the_redaction_owner(
+    tmp_path: Path, apm_binary_path: Path, form: str
+) -> None:
+    command, hidden, shown = _FORMS[form]
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    _package(world, "p", command)
+    _manifest(world, ["p"])
+
+    result = world.apm("install")
+
+    settings = (world.project / ".claude" / "settings.json").read_text(encoding="utf-8")
+    assert hidden in settings, "the deployed command itself is unchanged"
+    assert hidden not in result.stdout + result.stderr
+    assert f"PreToolUse: {shown} (p.json)" in result.stdout, result.stdout
+
+
+def test_a_deployed_script_hook_still_names_its_script(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    _package(world, "s", "bash ./scripts/s.sh", script=True)
+    _manifest(world, ["s"])
+
+    result = world.apm("install")
+
+    assert (
+        "PreToolUse: runs ${CLAUDE_PROJECT_DIR}/.claude/hooks/s/scripts/s.sh (s.json)"
+    ) in result.stdout, result.stdout
+
+
+def test_a_kept_hook_entry_command_is_displayed_through_the_redaction_owner(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A user-edited entry APM keeps is named with its command, rendered by the owner."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    _package(world, "h", "echo h")
+    _manifest(world, ["h"])
+    world.apm("install")
+    settings = world.project / ".claude" / "settings.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    data["hooks"]["PreToolUse"][0]["hooks"][0]["command"] = "API_KEY=Kk2DisplayCheckD4 echo h"
+    settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    _manifest(world, [])
+    result = world.apm("install")
+
+    text = " ".join((result.stdout + result.stderr).split())
+    assert "Kk2DisplayCheckD4" in settings.read_text(encoding="utf-8")
+    assert "Kk2DisplayCheckD4" not in result.stdout + result.stderr
+    assert "(command: [REDACTED] echo h)" in text, text
+
+
+def test_an_approval_listing_hook_command_is_displayed_through_the_redaction_owner(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Pinning a package names its hook by command, rendered by the owner."""
+    command, hidden, _shown = _FORMS["form-a"]
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    _package(world, "p", command)
+    _manifest(world, ["p"])
+    world.apm("install")
+
+    result = world.apm("approve", "./vendor/p", expect=None)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert hidden not in result.stdout + result.stderr
+    assert "curl -fsS https://hooks.example.com/notify" in result.stdout, result.stdout

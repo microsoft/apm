@@ -299,6 +299,20 @@ def _escape_json_pointer(value: str) -> str:
     return value.replace("~", "~0").replace("/", "~1")
 
 
+def display_hook_command(text: str) -> str:
+    """How APM prints a hook command: the one display owner (#5990).
+
+    One line, rendered through the shared redaction owner
+    (``utils/credential_rendering``), then printable ASCII. Every printed hook
+    command goes through here.
+    """
+    from apm_cli.utils.credential_rendering import redact_embedded_urls, redact_secrets
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    single_line = " ".join(text.split())
+    return printable_ascii_text(redact_secrets(redact_embedded_urls(single_line, drop_query=True)))
+
+
 def summarize_hook_command(entry: dict) -> str:
     """Return a human-readable summary for a single hook command entry."""
     command = ""
@@ -316,5 +330,5 @@ def summarize_hook_command(entry: dict) -> str:
     for token in command.split():
         cleaned = token.strip("\"'")
         if "/" in cleaned or cleaned.startswith("."):
-            return f"runs {cleaned}"
-    return f"runs {command}"
+            return f"runs {display_hook_command(cleaned)}"
+    return f"runs {display_hook_command(command)}"
