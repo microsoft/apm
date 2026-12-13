@@ -176,7 +176,11 @@
         "install-deployment-install-entry-routing",
         "install-deployment-replay-allowlists",
         "install-deployment-verdict-core-owner",
-        "install-deployment-verdict-output-judge"
+        "install-deployment-verdict-core-owner-annotated-rebinding",
+        "install-deployment-verdict-core-owner-module-control-flow",
+        "install-deployment-verdict-output-judge",
+        "install-deployment-verdict-output-judge-definer-only-defines",
+        "install-deployment-verdict-output-judge-reaching-strip"
       ]
     },
     {

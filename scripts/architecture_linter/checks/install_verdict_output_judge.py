@@ -5,10 +5,11 @@ coloured or not. ``install/verdict_write.py`` owns that judgement: it strips
 terminal styling (SGR) before it matches a warning line, and refuses a line that
 still carries any other escape. The guard is closed-world:
 
-- only :data:`DEFINER` (the patterns) and :data:`OWNER` name the warning and
-  live-notice patterns, so no record site keeps a second matcher;
-- in the owner, every warning match judges a line bound from the SGR strip,
-  never the raw text.
+- only :data:`OWNER` names the warning and live-notice patterns; :data:`DEFINER`
+  only defines them (its two module-level assignments), so no record site keeps
+  a second matcher;
+- in the owner, every binding of the name a warning match judges is an SGR
+  strip, so no rebinding (``line = raw``) can reach the match.
 """
 
 from __future__ import annotations
@@ -60,23 +61,86 @@ def _warning_matches(scope: ast.AST) -> list[ast.Call]:
     ]
 
 
+def _target_names(target: ast.AST) -> list[str]:
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, (ast.Tuple, ast.List, ast.Starred)):
+        elements = target.elts if not isinstance(target, ast.Starred) else [target.value]
+        return [name for element in elements for name in _target_names(element)]
+    return []
+
+
+def _bindings(function: ast.AST) -> dict[str, list[ast.AST | None]]:
+    """name -> the value of each binding in *function*; ``None`` for a binding
+    that is never a strip (a parameter, a loop or ``with`` target, an import)."""
+    found: dict[str, list[ast.AST | None]] = {}
+
+    def bind(names: list[str], value: ast.AST | None) -> None:
+        for name in names:
+            found.setdefault(name, []).append(value)
+
+    arguments = function.args  # type: ignore[attr-defined]
+    for argument in (
+        *arguments.posonlyargs,
+        *arguments.args,
+        *arguments.kwonlyargs,
+        *(a for a in (arguments.vararg, arguments.kwarg) if a is not None),
+    ):
+        bind([argument.arg], None)
+    for node in ast.walk(function):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                bind(_target_names(target), node.value)
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)):
+            bind(_target_names(node.target), node.value)
+        elif isinstance(node, (ast.AugAssign, ast.For, ast.AsyncFor, ast.comprehension)):
+            bind(_target_names(node.target), None)
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                if item.optional_vars is not None:
+                    bind(_target_names(item.optional_vars), None)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            bind([node.name], None)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            bind([(a.asname or a.name).split(".")[0] for a in node.names], None)
+    return found
+
+
+def _definer_findings(root: ast.AST) -> list[Violation]:
+    """The definer may only define the patterns, never match with them (Gate D T4)."""
+    definitions = {
+        id(target)
+        for node in getattr(root, "body", ())
+        if isinstance(node, (ast.Assign, ast.AnnAssign))
+        for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+        if isinstance(target, ast.Name) and target.id in PATTERNS
+    }
+    return [
+        _summary(
+            GUARD_VERDICT_OUTPUT_JUDGE,
+            DEFINER,
+            f"line {node.lineno}: a second output-line matcher; judge lines through {OWNER}",
+        )
+        for node in ast.walk(root)
+        if (isinstance(node, ast.Name) and node.id in PATTERNS and id(node) not in definitions)
+        or (isinstance(node, ast.Attribute) and node.attr in PATTERNS)
+    ]
+
+
 def _owner_findings(root: ast.AST) -> list[Violation]:
     findings: list[Violation] = []
     matched = 0
     for function in ast.walk(root):
         if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
-        stripped = {
-            target.id
-            for node in ast.walk(function)
-            if isinstance(node, ast.Assign) and _is_strip(node.value)
-            for target in node.targets
-            if isinstance(target, ast.Name)
-        }
+        bindings = _bindings(function)
         for call in _warning_matches(function):
             matched += 1
             argument = call.args[0] if call.args else None
-            if not (isinstance(argument, ast.Name) and argument.id in stripped):
+            # Every binding of the matched name strips first (Gate D T3): a rebinding
+            # anywhere in the function (`line = raw`) could be the one that reaches it.
+            values = bindings.get(argument.id, []) if isinstance(argument, ast.Name) else []
+            if not values or not all(_is_strip(value) for value in values):
                 findings.append(
                     _summary(
                         GUARD_VERDICT_OUTPUT_JUDGE,
@@ -96,10 +160,11 @@ def check_verdict_output_judge(provider: FactsProvider) -> tuple[Violation, ...]
     """One owner judges a recorded run's output lines, on styling-stripped text."""
     findings: list[Violation] = []
     for path in _python_paths(provider, _SRC_PREFIX):
-        if path == DEFINER:
-            continue
         index = provider.tree_index(path)
         if index is None or index.root is None:
+            continue
+        if path == DEFINER:
+            findings.extend(_definer_findings(index.root))
             continue
         if path == OWNER:
             findings.extend(_owner_findings(index.root))

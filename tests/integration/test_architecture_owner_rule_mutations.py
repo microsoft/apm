@@ -4072,12 +4072,54 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The record re-implements the no-follow read instead of aliasing its owner.",
     ),
     MutationCase(
+        guard_id="install-deployment-verdict-core-owner-annotated-rebinding",
+        rule_id="install-deployment-verdict-core-owner",
+        path="src/apm_cli/install/verdict_record.py",
+        old="_read_nofollow = _core.read_nofollow\n",
+        new="_read_nofollow = _core.read_nofollow\n_read_nofollow: object = _core.Tee\n",
+        intent="The shim rebinds a private name, annotated, to another owner primitive "
+        "(Gate D T2).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-verdict-core-owner-module-control-flow",
+        rule_id="install-deployment-verdict-core-owner",
+        path="src/apm_cli/install/verdict_record.py",
+        old="_read_nofollow = _core.read_nofollow\n",
+        new=(
+            "_read_nofollow = _core.read_nofollow\n"
+            "if True:\n"
+            "    _read_nofollow = lambda path: open(path, 'rb').read()  # noqa: E731\n"
+        ),
+        intent="The shim re-implements a primitive inside a module-level if block (Gate D T1).",
+    ),
+    MutationCase(
         guard_id="install-deployment-verdict-output-judge",
         rule_id="install-deployment-verdict-output-judge",
         path="src/apm_cli/install/verdict_write.py",
         old="        if vr._WARNING_LINE.match(line) and",
         new="        if vr._WARNING_LINE.match(raw) and",
         intent="The record judges a warning on the raw line, so terminal styling hides it.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-verdict-output-judge-definer-only-defines",
+        rule_id="install-deployment-verdict-output-judge",
+        path="src/apm_cli/install/verdict_record.py",
+        old="def _settle(argv: list[str], entry: Any, out: _Tee, err: _Tee, code: object) -> None:\n",
+        new=(
+            "def _settle(argv: list[str], entry: Any, out: _Tee, err: _Tee, code: object) -> None:\n"
+            "    if _WARNING_LINE.match(''.join(out.parts)):\n"
+            "        return\n"
+        ),
+        intent="The patterns' definer judges output lines itself, beside the owner (Gate D T4).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-verdict-output-judge-reaching-strip",
+        rule_id="install-deployment-verdict-output-judge",
+        path="src/apm_cli/install/verdict_write.py",
+        old="        if vr._WARNING_LINE.match(line) and not allowed(line):\n",
+        new="        line = raw\n        if vr._WARNING_LINE.match(line) and not allowed(line):\n",
+        intent="The stripped line is rebound to the raw one before the match, so styling "
+        "hides a warning (Gate D T3).",
     ),
     MutationCase(
         guard_id="marketplace-catalog-origin-fetch-pin",
@@ -9209,6 +9251,16 @@ def test_gemini_npm_launcher_argv_routes_through_the_shared_owner() -> None:
             "FROZEN_MANIFEST = _core.FROZEN_MANIFEST\n",
             'FROZEN_MANIFEST = "apm-build-manifest.json"\n',
             id="shim-redefines-the-manifest-name",
+        ),
+        pytest.param(
+            "src/apm_cli/core/scope.py",
+            '_USER_SCOPE_SOURCE_ROOTS = "user-scope-source-roots"\n',
+            '_USER_SCOPE_SOURCE_ROOTS = "user-scope-source-roots"\n'
+            "try:\n"
+            '    FROZEN_MANIFEST = "apm-build-manifest.json"\n'
+            "except ImportError:\n"
+            "    pass\n",
+            id="try-block-manifest-name",
         ),
     ],
 )

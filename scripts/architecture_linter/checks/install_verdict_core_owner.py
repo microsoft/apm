@@ -86,12 +86,67 @@ def _is_owner_alias(value: ast.AST | None) -> bool:
     )
 
 
-def _defined(root: ast.AST, *, alias_shim: bool = False) -> list[str]:
-    """Owned names a module defines: a def/class anywhere, or a module-level binding.
+_SCOPE_BLOCKS = (ast.If, ast.Try, ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While)
+if hasattr(ast, "TryStar"):
+    _SCOPE_BLOCKS = (*_SCOPE_BLOCKS, ast.TryStar)
 
-    A module-level ``name = ...`` (a lambda, ``functools.partial``, another
-    callable) is a definition too. Only the alias shim may bind an owned name,
-    and only as a plain ``_core.<name>`` alias (:func:`_alias_findings`).
+
+def _module_statements(root: ast.AST) -> list[ast.stmt]:
+    """Every statement that runs at module scope: the body and every if/try/with/
+    for/while block under it (Gate D T1), never a def or class body."""
+    found: list[ast.stmt] = []
+    pending = list(getattr(root, "body", ()))
+    while pending:
+        node = pending.pop(0)
+        found.append(node)
+        if isinstance(node, _SCOPE_BLOCKS):
+            for field in ("body", "orelse", "finalbody"):
+                pending.extend(getattr(node, field, ()))
+            for handler in getattr(node, "handlers", ()):
+                pending.extend(handler.body)
+    return found
+
+
+def _module_bindings(root: ast.AST) -> list[tuple[str, ast.AST | None]]:
+    """(name, value) for every module-scope binding: plain, annotated (Gate D T2)
+    and augmented assignments, loop and ``with`` targets. A value of ``None``
+    is never a plain alias."""
+    bindings: list[tuple[str, ast.AST | None]] = []
+    for node in _module_statements(root):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                bindings.extend((name, node.value) for name in _names(target))
+        elif isinstance(node, ast.AnnAssign):
+            bindings.extend((name, node.value) for name in _names(node.target))
+        elif isinstance(node, (ast.AugAssign, ast.For, ast.AsyncFor)):
+            bindings.extend((name, None) for name in _names(node.target))
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                if item.optional_vars is not None:
+                    bindings.extend((name, None) for name in _names(item.optional_vars))
+    return bindings
+
+
+def _names(target: ast.AST) -> list[str]:
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return [name for element in target.elts for name in _names(element)]
+    return []
+
+
+def _plain_alias(name: str, value: ast.AST | None) -> bool:
+    """``name = _core.<its own public name>``: the only binding the shim may make."""
+    return _is_owner_alias(value) and ALIASES.get(name) == value.attr  # type: ignore[union-attr]
+
+
+def _defined(root: ast.AST, *, alias_shim: bool = False) -> list[str]:
+    """Owned names a module defines: a def/class anywhere, or any module-scope
+    binding (in an if/try/with/for/while block too).
+
+    A binding (a lambda, ``functools.partial``, another callable) is a
+    definition. Only the alias shim may bind an owned name, and only as its own
+    plain ``_core.<name>`` alias (:func:`_alias_findings`).
     """
     names = [
         node.name
@@ -99,39 +154,28 @@ def _defined(root: ast.AST, *, alias_shim: bool = False) -> list[str]:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
         and node.name in OWNED_DEFINITIONS
     ]
-    for node in getattr(root, "body", ()):
-        if isinstance(node, ast.Assign):
-            targets, value = node.targets, node.value
-        elif isinstance(node, ast.AnnAssign):
-            targets, value = [node.target], node.value
-        else:
-            continue
-        if alias_shim and _is_owner_alias(value):
-            continue
-        names.extend(
-            target.id
-            for target in targets
-            if isinstance(target, ast.Name) and target.id in OWNED_DEFINITIONS
-        )
+    names.extend(
+        name
+        for name, value in _module_bindings(root)
+        if name in OWNED_DEFINITIONS and not (alias_shim and _plain_alias(name, value))
+    )
     return names
 
 
 def _alias_findings(root: ast.AST) -> list[Violation]:
-    bound: dict[str, str | None] = {}
-    for node in getattr(root, "body", ()):
-        if isinstance(node, ast.Assign) and len(node.targets) == 1:
-            target = node.targets[0]
-            if isinstance(target, ast.Name) and target.id in ALIASES:
-                value = node.value
-                bound[target.id] = value.attr if _is_owner_alias(value) else None
+    """Each private name is bound, everywhere at module scope, only as its plain alias."""
+    bound: dict[str, list[bool]] = {}
+    for name, value in _module_bindings(root):
+        if name in ALIASES:
+            bound.setdefault(name, []).append(_plain_alias(name, value))
     return [
         _summary(
             GUARD_VERDICT_CORE_OWNER,
             ALIASES_PATH,
-            f"{name} must be the plain alias '{name} = _core.{public}'",
+            f"{name} must be bound only as the plain alias '{name} = _core.{public}'",
         )
         for name, public in sorted(ALIASES.items())
-        if bound.get(name) != public
+        if not bound.get(name) or not all(bound[name])
     ]
 
 

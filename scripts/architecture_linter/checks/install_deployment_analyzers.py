@@ -342,15 +342,28 @@ RULES: tuple[Rule, ...] = (
         "A replayed no-op repeats only closed-list static notices and opens only the probe socket.",
         check_replay_allowlists,
     ),
-    _rule(
-        GUARD_VERDICT_CORE_OWNER,
-        "The verified-state record primitives have one owner, one alias shim and closed importers.",
-        check_verdict_core_owner,
+    Rule(
+        id=GUARD_VERDICT_CORE_OWNER,
+        group="install_deployment",
+        guard_ids=(
+            GUARD_VERDICT_CORE_OWNER,
+            f"{GUARD_VERDICT_CORE_OWNER}-annotated-rebinding",
+            f"{GUARD_VERDICT_CORE_OWNER}-module-control-flow",
+        ),
+        description="The verified-state record primitives have one owner, one alias shim and "
+        "closed importers.",
+        check=check_verdict_core_owner,
     ),
-    _rule(
-        GUARD_VERDICT_OUTPUT_JUDGE,
-        "One owner judges a recorded run's output lines, on styling-stripped text.",
-        check_verdict_output_judge,
+    Rule(
+        id=GUARD_VERDICT_OUTPUT_JUDGE,
+        group="install_deployment",
+        guard_ids=(
+            GUARD_VERDICT_OUTPUT_JUDGE,
+            f"{GUARD_VERDICT_OUTPUT_JUDGE}-definer-only-defines",
+            f"{GUARD_VERDICT_OUTPUT_JUDGE}-reaching-strip",
+        ),
+        description="One owner judges a recorded run's output lines, on styling-stripped text.",
+        check=check_verdict_output_judge,
     ),
     _rule(
         GUARD_USER_SCOPE_SOURCE_ROOT,
