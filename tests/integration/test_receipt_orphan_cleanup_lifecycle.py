@@ -213,25 +213,48 @@ def test_edited_unclaimed_file_is_kept_and_named_once(
     again_output = again.stdout + again.stderr
     assert [line for line in again_output.splitlines() if _BETA in line] == named
     assert "Cleaned" not in again_output, _evidence(again)
+    # I3: the edit is the user's, so neither gate counts it as a leftover.
+    frozen = world.run("install", "--frozen", ok=False)
+    audit = world.run("audit", "--ci", ok=False)
+    assert frozen.returncode == audit.returncode == 0, (_evidence(frozen), _evidence(audit))
+    assert f"orphaned: {_BETA}" not in frozen.stdout + frozen.stderr + audit.stdout + audit.stderr
+    assert world.tree() == tree
 
 
+@pytest.mark.parametrize("pulled", ["survivor", "last-dependency"])
 def test_a_file_moved_aside_then_restored_by_the_user_is_kept(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, pulled: str
 ) -> None:
-    """I1: once the user moves an edited leftover aside, its receipt goes stale and is retired."""
+    """I1: once the user moves an edited leftover aside, its receipt goes stale and is retired.
+
+    ``last-dependency`` leaves nothing held: every leftover is moved aside, so
+    retiring the stale receipts is the install's only work.
+    """
     world = _installed(tmp_path, apm_binary_path)
-    original = (world.root / _BETA).read_bytes()
-    world.pull()
-    _write(world.root / _BETA, "My edit.\n")
+    moved = [_BETA] if pulled == "survivor" else [_ALPHA, _BETA]
+    originals = {rel: (world.root / rel).read_bytes() for rel in moved}
+    if pulled == "survivor":
+        world.pull()
+    else:
+        _write(world.root / "apm.yml", _manifest_for("claude"))
+        lock = yaml.safe_load((world.root / "apm.lock.yaml").read_text(encoding="utf-8"))
+        lock["dependencies"] = []
+        lock["deployments"] = []
+        _write(world.root / "apm.lock.yaml", yaml.safe_dump(lock, sort_keys=False))
+    for rel in moved:
+        _write(world.root / rel, "My edit.\n")
     world.run("install")
-    (world.root / _BETA).unlink()  # the printed remedy: move it aside
+    for rel in moved:
+        (world.root / rel).unlink()  # the printed remedy: move it aside
 
     world.run("install")
-    assert _BETA not in world.destinations()
-    (world.root / _BETA).write_bytes(original)  # the user's own copy, same bytes
+    assert world.destinations().isdisjoint(moved)
+    for rel, original in originals.items():
+        (world.root / rel).write_bytes(original)  # the user's own copy, same bytes
     result = world.run("install")
 
-    assert (world.root / _BETA).read_bytes() == original, _evidence(result)
+    for rel, original in originals.items():
+        assert (world.root / rel).read_bytes() == original, _evidence(result)
 
 
 def test_frozen_and_audit_agree_on_a_receipted_leftover(
@@ -441,6 +464,13 @@ def test_an_edited_leftover_after_the_last_dependency_leaves_a_fast_no_op(
     assert world.tree() == tree
     output = again.stdout + again.stderr
     assert "No changes" in output and _BETA not in output, _evidence(again)
+    # I3: the kept edit is the user's; neither gate counts it as a leftover.
+    frozen = world.run("install", "--frozen", ok=False)
+    audit = world.run("audit", "--ci", ok=False)
+    assert frozen.returncode == audit.returncode == 0, (_evidence(frozen), _evidence(audit))
+    assert f"orphaned: {_BETA}" not in frozen.stdout + frozen.stderr + audit.stdout + audit.stderr
+    assert _BETA not in frozen.stdout + frozen.stderr, _evidence(frozen)
+    assert world.tree() == tree
 
 
 def test_a_skipped_update_of_the_survivor_still_cleans_up(
@@ -480,6 +510,40 @@ def test_a_declared_local_skill_is_kept(tmp_path: Path, apm_binary_path: Path) -
     assert not (world.root / _BETA).exists()
 
 
+def test_an_unlisted_local_skill_of_the_project_is_never_a_leftover(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The lock's own project entry is not a package: its unlisted local skill is kept."""
+    world = _World(tmp_path, apm_binary_path, "alpha", "beta")
+    _write(world.root / ".apm/skills/own/SKILL.md", "---\nname: own\ndescription: o\n---\nO.\n")
+    world.run("install")
+    teammate = yaml.safe_load((world.root / "apm.lock.yaml").read_text(encoding="utf-8"))
+    _write(world.root / ".apm/skills/mine/SKILL.md", "---\nname: mine\ndescription: m\n---\nM.\n")
+    world.run("install")
+    mine = world.root / ".claude/skills/mine/SKILL.md"
+    assert ".claude/skills/mine/SKILL.md" in world.destinations()
+    mine_bytes = mine.read_bytes()
+    # The teammate's lock lists the project's own skill, not this uncommitted one.
+    world.pull()
+    teammate["dependencies"] = [dep for dep in teammate["dependencies"] if dep["name"] != "beta"]
+    teammate["deployments"] = [
+        row for row in teammate["deployments"] if "./pkgs/beta" not in row["owners"]
+    ]
+    _write(world.root / "apm.lock.yaml", yaml.safe_dump(teammate, sort_keys=False))
+
+    audit = world.run("audit", "--ci", ok=False)
+    assert "orphaned: .claude/skills/mine" not in audit.stdout + audit.stderr, _evidence(audit)
+    assert mine.read_bytes() == mine_bytes
+    for args in (("install", "--frozen"), ("prune",), ("install",)):
+        result = world.run(*args, ok=False)
+        assert "mine" not in result.stdout + result.stderr, _evidence(result)
+        assert mine.read_bytes() == mine_bytes, _evidence(result)
+    assert not (world.root / _BETA).exists()
+    assert world.run("install", "--frozen").returncode == 0
+    assert world.run("audit", "--ci").returncode == 0
+    assert mine.read_bytes() == mine_bytes
+
+
 @pytest.mark.parametrize("exclusion", ["cli-target", "targets-omit"])
 def test_an_excluded_harness_keeps_its_receipted_files(
     tmp_path: Path, apm_binary_path: Path, exclusion: str
@@ -501,6 +565,30 @@ def test_an_excluded_harness_keeps_its_receipted_files(
 
     assert not (world.root / _BETA).exists(), _evidence(result)
     assert cursor_beta.read_bytes() == cursor_bytes
+
+
+def test_a_target_flag_cleans_that_harness_after_the_last_dependency(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """--target wins over apm.yml's targets when deciding whether cleanup is pending."""
+    world = _World(tmp_path, apm_binary_path, "alpha", "beta")
+    _write(world.root / "apm.yml", _manifest_for("claude, copilot", "alpha", "beta"))
+    world.run("install")
+    copilot_beta = world.root / ".agents/skills/beta/SKILL.md"
+    assert copilot_beta.is_file()
+    _write(world.root / "apm.yml", _manifest_for("claude"))
+    lock = yaml.safe_load((world.root / "apm.lock.yaml").read_text(encoding="utf-8"))
+    lock["dependencies"] = []
+    lock["deployments"] = []
+    _write(world.root / "apm.lock.yaml", yaml.safe_dump(lock, sort_keys=False))
+    world.run("install")  # cleans the claude harness; copilot is not a target
+    assert not (world.root / _BETA).exists() and copilot_beta.is_file()
+
+    result = world.run("install", "--target", "copilot")
+
+    assert not copilot_beta.exists(), _evidence(result)
+    assert world.destinations() == set()
+    assert world.run("audit", "--ci").returncode == 0
 
 
 def test_a_shared_hook_settings_file_is_kept_whole(tmp_path: Path, apm_binary_path: Path) -> None:
@@ -592,9 +680,11 @@ def test_a_git_pull_converges_through_the_install_fast_paths(
 
 
 @pytest.mark.skipif(openssl_executable() is None, reason="openssl CLI not available")
-@pytest.mark.parametrize("skills_root", ["plain", "linked"])
+@pytest.mark.parametrize(
+    ("skills_root", "dropped"), [("plain", "one"), ("linked", "one"), ("plain", "last")]
+)
 def test_a_user_scope_pull_cleans_up_except_through_a_linked_skills_folder(
-    tmp_path: Path, apm_binary_path: Path, skills_root: str
+    tmp_path: Path, apm_binary_path: Path, skills_root: str, dropped: str
 ) -> None:
     """-g: the same cleanup; a linked ~/.claude/skills keeps its files (named limit)."""
     world = SkillSelectionWorld.create(tmp_path / "g", (str(apm_binary_path),))
@@ -615,15 +705,16 @@ def test_a_user_scope_pull_cleans_up_except_through_a_linked_skills_folder(
     with world.serve() as env:
         world.run(("install", "-g"), cwd=world.isolated.work_root, env=env, scenario_id="3188-u1")
         assert beta.is_file()
-        _write(apm_home / "apm.yml", yaml.safe_dump({**manifest, "dependencies": {"apm": [alpha]}}))
+        kept = [alpha] if dropped == "one" else []
+        _write(apm_home / "apm.yml", yaml.safe_dump({**manifest, "dependencies": {"apm": kept}}))
         lock = yaml.safe_load((apm_home / "apm.lock.yaml").read_text(encoding="utf-8"))
         lock["dependencies"] = [
-            dep for dep in lock["dependencies"] if beta_slug not in dep["repo_url"]
+            dep for dep in lock["dependencies"] if kept and beta_slug not in dep["repo_url"]
         ]
         lock["deployments"] = [
             row
             for row in lock["deployments"]
-            if not any(beta_slug in owner for owner in row["owners"])
+            if kept and not any(beta_slug in owner for owner in row["owners"])
         ]
         _write(apm_home / "apm.lock.yaml", yaml.safe_dump(lock, sort_keys=False))
 
@@ -631,6 +722,11 @@ def test_a_user_scope_pull_cleans_up_except_through_a_linked_skills_folder(
             ("install", "-g"), cwd=world.isolated.work_root, env=env, scenario_id="3188-u2"
         )
 
+    if dropped == "last":
+        # -g: dropping the last dependency converges too, in one install.
+        assert not (home / ".claude/skills/alpha/SKILL.md").exists(), _evidence(result)
+        assert not beta.exists(), _evidence(result)
+        return
     assert (home / ".claude/skills/alpha/SKILL.md").is_file(), _evidence(result)
     if skills_root == "plain":
         assert not beta.exists(), _evidence(result)

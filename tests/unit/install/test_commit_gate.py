@@ -342,6 +342,10 @@ def hashes(monkeypatch: pytest.MonkeyPatch) -> dict[str, Mock]:
     )
     monkeypatch.setattr("apm_cli.install.integrity.enforce_policy_hashes", mocks["policy"])
     monkeypatch.setattr("apm_cli.policy.outcome_routing.resolve_trust_policy", mocks["trust"])
+    # The frozen leftover refusal reads a real project (#3188); lifecycle cells cover it.
+    monkeypatch.setattr(
+        "apm_cli.install.local_edits.frozen_leftover_refusal", Mock(return_value=None)
+    )
     return mocks
 
 

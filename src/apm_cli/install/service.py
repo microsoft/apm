@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any
 
 from apm_cli.core import remediation
 from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_writer
-from apm_cli.install import verdict_record
+from apm_cli.install import local_edits, verdict_record
 from apm_cli.install.errors import reject_manifest_before_write
 from apm_cli.install.frozen_selection import (
     _changed_selections,
@@ -457,6 +457,12 @@ class InstallService:
             scope=scope_name,
             working_directory=str(pkg_path) if pkg_path is not None else None,
         )
+
+    @staticmethod
+    def enforce_frozen_leftovers(ctx: Any) -> None:
+        """Refuse a frozen install over receipted leftovers, before any write (#3188)."""
+        if (refusal := local_edits.frozen_leftover_refusal(ctx)) is not None:
+            raise refusal
 
     @staticmethod
     def enforce_frozen_restored(failures: Iterable[tuple[str, str]]) -> None:
@@ -936,7 +942,7 @@ class InstallService:
         from apm_cli.claude_plugins.registrar import native_deployed_drift
         from apm_cli.deps.lockfile import LockFile
         from apm_cli.install.errors import FrozenInstallError
-        from apm_cli.install.local_edits import first_refusal, frozen_file_advice
+        from apm_cli.install.local_edits import edited_hook_refusal, frozen_file_advice
         from apm_cli.policy.ci_checks import resolve_audit_scope, verify_deployed_file_hashes
         from apm_cli.policy.ci_checks import resolve_claim_targets as claims  # #5312
 
@@ -946,8 +952,8 @@ class InstallService:
             return
         deploy_root, user_scope, targets = resolve_audit_scope(lockfile_path.parent, committed)
         targets = claims(lockfile_path.parent, committed, user_scope=user_scope, targets=targets)
-        if not deployed and (refusal := first_refusal(deploy_root, targets, user_scope, committed)):
-            raise refusal  # #5688 edited hook entry, #3188 receipted leftover; before any change
+        if not deployed and (refusal := edited_hook_refusal(deploy_root, targets, user_scope)):
+            raise refusal  # #5688: an edited managed hook entry, before any change
         drifted, unresolved = verify_deployed_file_hashes(deploy_root, committed, targets)
         if not deployed and drifted:
             # Stale APM output (receipt-proven) is replaced, then re-verified.

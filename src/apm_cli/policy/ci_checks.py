@@ -1360,16 +1360,14 @@ def _receipt_orphan_findings(
     targets: Sequence[Any],
 ) -> list[DriftFinding]:
     """Read-only: receipted files no lock entry claims that install or prune would remove (#3188)."""
-    from ..core.receipt_orphans import receipt_orphans
-    from ..core.scope import InstallScope
+    from ..core.receipt_orphans import held_orphan_paths
     from ..install.drift import DriftFinding
 
     seen = {finding.path for finding in reported}
-    scope = InstallScope.USER if user_scope else InstallScope.PROJECT
     return [
-        DriftFinding(path=orphan.path, kind="orphaned", package="")
-        for orphan in receipt_orphans(deployment_root, scope, lockfile, targets=targets)
-        if orphan.held and orphan.path not in seen
+        DriftFinding(path=path, kind="orphaned", package="")
+        for path in held_orphan_paths(deployment_root, user_scope, lockfile, targets)
+        if path not in seen
     ]
 
 
