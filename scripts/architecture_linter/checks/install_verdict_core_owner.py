@@ -28,6 +28,7 @@ OWNER_MODULE = "apm_cli.install.verdict_core"
 ALIASES_PATH = "src/apm_cli/install/verdict_record.py"
 # verdict_record's private name -> the owner's public name.
 ALIASES = {
+    "FROZEN_MANIFEST": "FROZEN_MANIFEST",
     "_Digest": "Digest",
     "_Tee": "Tee",
     "_build_identity": "build_identity",
@@ -41,6 +42,9 @@ ALIASES = {
 # Names distinctive enough that a definition elsewhere is a second implementation.
 OWNED_DEFINITIONS = frozenset(
     {
+        "FROZEN_MANIFEST",
+        "_frozen_manifest",
+        "frozen_manifest",
         "Digest",
         "_Digest",
         "Tee",

@@ -9189,6 +9189,27 @@ def test_gemini_npm_launcher_argv_routes_through_the_shared_owner() -> None:
             "installed_record: object = dict\n",
             id="annotated-binding-elsewhere",
         ),
+        pytest.param(
+            "src/apm_cli/core/scope.py",
+            '_USER_SCOPE_SOURCE_ROOTS = "user-scope-source-roots"\n',
+            '_USER_SCOPE_SOURCE_ROOTS = "user-scope-source-roots"\n'
+            'FROZEN_MANIFEST = "apm-build-manifest.json"\n',
+            id="second-build-manifest-name",
+        ),
+        pytest.param(
+            "src/apm_cli/core/scope.py",
+            "def get_deploy_root(scope: InstallScope) -> Path:\n",
+            "def _frozen_manifest() -> bytes:\n"
+            '    return b"{}"\n\n\n'
+            "def get_deploy_root(scope: InstallScope) -> Path:\n",
+            id="second-build-manifest-reader",
+        ),
+        pytest.param(
+            "src/apm_cli/install/verdict_record.py",
+            "FROZEN_MANIFEST = _core.FROZEN_MANIFEST\n",
+            'FROZEN_MANIFEST = "apm-build-manifest.json"\n',
+            id="shim-redefines-the-manifest-name",
+        ),
     ],
 )
 def test_verdict_core_guard_sees_module_level_bindings(path: str, old: str, new: str) -> None:
