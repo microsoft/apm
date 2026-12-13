@@ -230,3 +230,77 @@ def test_a_new_side_that_deploys_wrong_output_fails_the_oracle_cell(
         assert new["error"] == ""
         assert rc == 1
         assert out.rstrip().endswith(failure)
+
+
+class _SetupCtx(journeys.Context):
+    """The real replay setup over scripted commands: (how, paths) per command."""
+
+    def __init__(self, root: Path, timed_code: int = 0) -> None:
+        self.work = root
+        self.world = SimpleNamespace(isolated=SimpleNamespace(home=root / "home"))
+        self.calls: list[tuple[str, int]] = []
+        self.timed_code = timed_code
+
+    def fresh_user_state(self) -> None:
+        (self.work / "home").mkdir(parents=True, exist_ok=True)
+
+    def checked(self, argv, _cwd):
+        self.calls.append(("checked", len(argv) - 4))
+
+    def timed_run(self, argv, _cwd):
+        self.calls.append(("timed", len(argv) - 4))
+        return self.timed_code, "boom", 0.0
+
+
+def test_the_replay_setup_records_under_the_timed_runs_environment(tmp_path) -> None:
+    ctx = _SetupCtx(tmp_path)
+
+    journeys._setup_plugins_replay(ctx)
+
+    assert (tmp_path / "home" / ".config" / "opencode").is_dir()
+    assert ctx.calls == [("checked", 9), ("checked", 14), ("timed", 23)]
+
+
+def test_a_failed_recording_run_fails_the_replay_setup(tmp_path) -> None:
+    with pytest.raises(RuntimeError, match=r"failed \(1\)"):
+        journeys._setup_plugins_replay(_SetupCtx(tmp_path, timed_code=1))
+
+
+def _traced(root: Path, side: str, shard: int, replay: str) -> None:
+    record = {
+        "fixture": "tree-10",
+        "journey": "install-g-23-plugins-replay",
+        "rtt_ms": 0.0,
+        "cpu_p50_s": 1.0,
+        "error": "",
+        "traffic": {},
+        "samples": [{"replay": replay}],
+    }
+    path = root / f"shard-{shard}" / "runs" / f"{side}-00" / "journeys-r.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"results": [record]}), encoding="utf-8")
+
+
+def test_the_report_counts_fast_path_outcomes_per_side(tmp_path, capsys) -> None:
+    for shard, outcome in ((1, "hit"), (2, "hit"), (3, "miss (inputs changed: env), recorded")):
+        _traced(tmp_path, "base", shard, "")
+        _traced(tmp_path, "new", shard, outcome)
+
+    rc = ci_bench.main(["report", str(tmp_path), "--shards", "3", "--pairs", "1"])
+    out = capsys.readouterr().out
+
+    assert rc == 0
+    assert out.rstrip().endswith(
+        "| tree-10 | install-g-23-plugins-replay | - "
+        "| hit: 2; miss (inputs changed: env), recorded: 1 |"
+    )
+
+
+def test_a_report_without_fast_path_traces_has_no_engagement_table(tmp_path, capsys) -> None:
+    for side in ci_bench.SIDES:
+        _traced(tmp_path, side, 1, "")
+
+    ci_bench.main(["report", str(tmp_path), "--shards", "1", "--pairs", "1"])
+    out = capsys.readouterr().out
+
+    assert "engagement" not in out

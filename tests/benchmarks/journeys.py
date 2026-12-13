@@ -101,7 +101,12 @@ NETWORK_JOURNEYS = (
 BOOT_JOURNEYS = ("boot-version", "boot-help")
 # The #5838 world (tests/fixtures/perf/plugins.py): local plugins, no network,
 # independent of the fixture, so they run once per run like the boot journeys.
-PLUGIN_JOURNEYS = ("install-g-14-plugins", "install-g-23-plugins-repass", "copy-14-plugins")
+PLUGIN_JOURNEYS = (
+    "install-g-14-plugins",
+    "install-g-23-plugins-repass",
+    "install-g-23-plugins-replay",
+    "copy-14-plugins",
+)
 ALL_JOURNEYS = BOOT_JOURNEYS + NETWORK_JOURNEYS + LOCAL_JOURNEYS + PLUGIN_JOURNEYS
 _GLOBAL = ("install-global-cold", "install-global-warm")
 _PACKS = ("pack", "install-bundle")
@@ -875,6 +880,18 @@ def _setup_plugins(ctx: Context, *, repass: bool = False) -> None:
         ctx.checked(*_plugin_install(ctx, plugins.new))
 
 
+def _setup_plugins_replay(ctx: Context) -> None:
+    """The re-pass state after one untimed identical re-pass: the user's third run."""
+    _setup_plugins(ctx, repass=True)
+    plugins = ctx.plugins
+    # The timed run's own environment (spawn counter included): a user re-runs
+    # the same command in the same shell.
+    argv, cwd = _plugin_install(ctx, (*plugins.pre, *plugins.new))
+    code, tail, _cpu = ctx.timed_run(argv, cwd)
+    if code != 0:
+        raise RuntimeError(f"setup `apm {' '.join(argv)}` failed ({code}):\n{tail}")
+
+
 def _setup_copy(ctx: Context) -> None:
     _fresh_plugin_world(ctx)
     remove_tree(_copy_dest(ctx))
@@ -953,6 +970,13 @@ def _plugin_journeys() -> tuple[Journey, ...]:
             lambda c: _setup_plugins(c, repass=True),
             lambda c: [_plugin_install(c, (*c.plugins.pre, *c.plugins.new))],
             _PLUGIN_ENV,
+            _plugin_oracle,
+        ),
+        Journey(
+            "install-g-23-plugins-replay",
+            _setup_plugins_replay,
+            lambda c: [_plugin_install(c, (*c.plugins.pre, *c.plugins.new))],
+            (*_PLUGIN_ENV, *_REPLAY_TRACE),
             _plugin_oracle,
         ),
         Journey("copy-14-plugins", _setup_copy, _copy_steps, oracle=_copy_oracle),

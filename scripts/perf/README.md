@@ -17,7 +17,11 @@ over the 9 pre-installed ones, a reinstall of all 23, and the raw comparator
 sample starts from a fresh setup. The summary adds a deployed-output oracle
 (digest of `~/.config/opencode/skills` and the user lockfile, skill and file
 counts) that must be equal on base and new, or the run fails, and the
-install/copy CPU ratio.
+install/copy CPU ratio. `install-g-23-plugins-replay` times the user's third
+identical re-pass: its setup runs one untimed re-pass under the timed
+environment first, so a verified-state record can serve it. Each sample's
+fast-path trace (`hit`, `miss (...)`, `recorded`) is counted per side in the
+summary's engagement table.
 
 ## Verdict method for an overhead bar
 
