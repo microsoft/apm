@@ -718,6 +718,7 @@ install-deployment-mcp-native-comparison
 install-deployment-user-config-parse-routing
 install-deployment-mcp-ownership-migration
 install-deployment-mcp-registry-resolution
+install-deployment-mcp-removal-ownership
 install-deployment-orphan-selection
 install-deployment-outcome
 install-deployment-package-target-authorization
