@@ -624,6 +624,7 @@ class DeploymentMaterializationSession:
         evidence_only: bool = False,
     ) -> None:
         """Accumulate rendered writes (or, *evidence_only*, earlier ones) for one flush."""
+        from apm_cli.core.deployment_reanchor import move_to_root_explicit_key
         from apm_cli.install.deployed_paths import deployed_path_entry
 
         if not written:
@@ -644,11 +645,7 @@ class DeploymentMaterializationSession:
             )
         for record, physical, value in prepared:
             key = record.locator.key
-            if self._destinations.get(key, physical) != physical:
-                # Another user root holds *key*: move its receipt to its absolute key.
-                from .deployment_reanchor import move_to_root_explicit_key
-
-                move_to_root_explicit_key(self, key)
+            move_to_root_explicit_key(self, key, physical)  # another user root's receipt
             previous = self._physical_keys.get(physical)
             binding = [record.active_owner, self._claim_signature(value)]
             replaced = self._records.pop(previous, None) if previous else None
