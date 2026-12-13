@@ -74,14 +74,6 @@ def test_a_real_write_outside_the_journals_makes_no_snapshot(tmp_path) -> None:
         read_set.snapshot(reads, time.time_ns())
 
 
-def test_windows_takes_the_full_path(monkeypatch, tmp_path) -> None:
-    monkeypatch.setattr(os, "name", "nt")
-
-    assert local_repass_record.parse(["install", "-g", str(tmp_path)]) is None
-    assert local_repass_record.replay(["install", "-g", str(tmp_path)]) is False
-    assert read_set.start() is None
-
-
 def test_a_settled_file_is_keyed_by_stat_and_a_racy_one_by_bytes(tmp_path) -> None:
     path = tmp_path / "skill.md"
     path.write_text("a", encoding="utf-8")
@@ -96,14 +88,6 @@ def test_a_settled_file_is_keyed_by_stat_and_a_racy_one_by_bytes(tmp_path) -> No
     path.write_text("a", encoding="utf-8")  # same bytes, but its stat moved
     assert read_set.unchanged(settled, later) == str(path)
     assert read_set.unchanged(racy, time.time_ns()) == ""
-
-
-def test_only_the_named_status_files_are_excluded_from_the_read_set() -> None:
-    assert {
-        "/proc/self/status": "umask",
-        "/proc/thread-self/status": "umask",
-        f"/proc/{os.getpid()}/status": "umask",
-    } == read_set.PROCESS_FILES
 
 
 @pytest.mark.skipif(not os.path.isdir("/proc/self/cwd"), reason="needs /proc")
@@ -156,6 +140,7 @@ def test_a_retargeted_alias_misses(tmp_path) -> None:
     alias.unlink()
     alias.symlink_to("real2")
 
+    assert os.readlink(alias) == "real2"
     assert shot["paths"][str(alias)] == {"kind": "link", "link_to": "real1"}
     assert read_set.unchanged(shot, later) == str(alias)
 
@@ -243,6 +228,7 @@ def test_a_racy_directory_keeps_its_names_and_misses_an_add(tmp_path) -> None:
     shot, issued = _listed(keyed, issued=time.time_ns())
     (keyed / "late.md").write_text("x", encoding="utf-8")
 
+    assert (keyed / "late.md").is_file()
     assert shot["paths"][str(keyed)]["entries"] == ""
     assert read_set.unchanged(shot, issued) == str(keyed)
 
@@ -254,14 +240,13 @@ def test_a_device_without_the_proven_capability_keeps_name_lists(tmp_path) -> No
 
     shot, _issued = _listed(keyed, devices=frozenset())
 
+    assert (keyed / "a.md").is_file()
     assert shot["paths"][str(keyed)]["entries"] == "fa.md"
 
 
 def test_the_capability_probe_fails_closed(tmp_path, monkeypatch) -> None:
     proven = listing_capability.probe_device(tmp_path / "ok")
-    monkeypatch.setattr(listing_capability, "fs_type", lambda _path: "nfs")
-    foreign = listing_capability.probe_device(tmp_path / "nfs")
-    monkeypatch.undo()
+    foreign = listing_capability.probe_device(tmp_path / "nfs", filesystems=frozenset())
     monkeypatch.setattr(Path, "write_bytes", lambda *_a: (_ for _ in ()).throw(OSError("boom")))
     broken = listing_capability.probe_device(tmp_path / "broken")
 

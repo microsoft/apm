@@ -81,7 +81,7 @@ def _darwin_fs_type(path: str) -> str | None:
     return result.f_fstypename.decode("ascii", "replace")
 
 
-def probe_device(scratch: Path) -> int | None:
+def probe_device(scratch: Path, *, filesystems: frozenset[str] = LISTING_FILESYSTEMS) -> int | None:
     """The st_dev of *scratch* when creating and deleting an entry there moves both
     its mtime and ctime; None otherwise (AUD D3). *scratch* is APM-owned."""
     scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -101,6 +101,6 @@ def probe_device(scratch: Path) -> int | None:
         (after.st_mtime_ns != prior.st_mtime_ns and after.st_ctime_ns != prior.st_ctime_ns)
         for prior, after in ((before, created), (created, deleted))
     )
-    if not moved or fs_type(str(scratch)) not in LISTING_FILESYSTEMS:
+    if not moved or fs_type(str(scratch)) not in filesystems:
         return None
     return before.st_dev
