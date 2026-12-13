@@ -86,12 +86,15 @@ def _current_user_sid(ctypes, wintypes, advapi, kernel):  # pragma: no cover - W
 
 
 def private_to_current_user(
-    path: Path, *, admin_owner: bool = False
+    path: Path, *, admin_owner: bool = False, write_only: bool = False
 ) -> bool:  # pragma: no cover - Windows only
     """The owner is the current user and only user/SYSTEM/Administrators are granted access.
 
     *admin_owner* also accepts BUILTIN\\Administrators as the owner: what an elevated
     process creates is owned by that group, and the DACL allowlist still binds access.
+    *write_only* is the POSIX ``0o022`` rule for a directory: others may read or list
+    it, but no ACE that applies to it grants anyone else a write, delete or
+    permission-changing right (inherit-only ACEs apply only to children).
     """
     if getattr(os.lstat(path), "st_file_attributes", 0) & _REPARSE_POINT:
         return False
@@ -120,6 +123,8 @@ def private_to_current_user(
             admin_owner and advapi.IsWellKnownSid(owner, _WIN_BUILTIN_ADMINISTRATORS_SID)
         ):
             return False
+        if write_only:
+            return _dacl_no_foreign_write(ctypes, advapi, dacl, user)
         return _dacl_private(ctypes, advapi, dacl, user)
     finally:
         kernel.LocalFree(descriptor)
@@ -140,6 +145,47 @@ def _dacl_private(ctypes: Any, advapi: Any, dacl: Any, user: Any) -> bool:  # pr
         if ace_type != _ACCESS_ALLOWED_ACE_TYPE:
             continue  # deny, audit, alarm and label ACEs never widen access
         sid = ctypes.c_void_p(ace.value + 8)  # ACE_HEADER (4) + ACCESS_MASK (4)
+        if not advapi.IsValidSid(sid):
+            return False
+        if not (
+            advapi.EqualSid(sid, ctypes.c_void_p(user))
+            or advapi.IsWellKnownSid(sid, _WIN_LOCAL_SYSTEM_SID)
+            or advapi.IsWellKnownSid(sid, _WIN_BUILTIN_ADMINISTRATORS_SID)
+        ):
+            return False
+    return True
+
+
+# FILE_WRITE_DATA/ADD_FILE, FILE_APPEND_DATA/ADD_SUBDIRECTORY, FILE_WRITE_EA,
+# FILE_DELETE_CHILD, FILE_WRITE_ATTRIBUTES, DELETE, WRITE_DAC, WRITE_OWNER,
+# MAXIMUM_ALLOWED, GENERIC_ALL, GENERIC_WRITE.
+_WRITE_RIGHTS = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x10000 | 0x40000 | 0x80000
+_WRITE_RIGHTS |= 0x02000000 | 0x10000000 | 0x40000000
+_INHERIT_ONLY_ACE = 0x8
+
+
+def _dacl_no_foreign_write(
+    ctypes: Any, advapi: Any, dacl: Any, user: Any
+) -> bool:  # pragma: no cover - Windows only
+    """No ACE that applies to the object grants a write right to anyone but the user,
+    SYSTEM or Administrators."""
+    if not dacl.value:
+        return False
+    ace_count = ctypes.c_ushort.from_address(dacl.value + 4).value
+    for index in range(ace_count):
+        ace = ctypes.c_void_p()
+        if not advapi.GetAce(dacl, index, ctypes.byref(ace)) or not ace.value:
+            return False
+        ace_type = ctypes.c_ubyte.from_address(ace.value).value
+        flags = ctypes.c_ubyte.from_address(ace.value + 1).value
+        if ace_type not in _ACE_TYPES_KNOWN:
+            return False
+        if ace_type != _ACCESS_ALLOWED_ACE_TYPE or flags & _INHERIT_ONLY_ACE:
+            continue
+        mask = ctypes.c_uint32.from_address(ace.value + 4).value
+        if not mask & _WRITE_RIGHTS:
+            continue
+        sid = ctypes.c_void_p(ace.value + 8)
         if not advapi.IsValidSid(sid):
             return False
         if not (

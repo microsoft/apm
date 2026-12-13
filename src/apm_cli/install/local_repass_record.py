@@ -92,7 +92,9 @@ def _private_dir(path: Path, *, admin_owner: bool = False) -> bool:
     except OSError:
         return False
     if os.name == "nt":
-        return stat.S_ISDIR(info.st_mode) and _private_on_windows(path, admin_owner=admin_owner)
+        return stat.S_ISDIR(info.st_mode) and _private_on_windows(
+            path, admin_owner=admin_owner, write_only=admin_owner
+        )
     return (
         stat.S_ISDIR(info.st_mode)
         and info.st_uid == os.geteuid()
@@ -109,11 +111,13 @@ def _private_file(path: Path, info: os.stat_result) -> bool:
     return info.st_uid == os.geteuid() and not info.st_mode & 0o077
 
 
-def _private_on_windows(path: Path, *, admin_owner: bool = False) -> bool:
+def _private_on_windows(path: Path, *, admin_owner: bool = False, write_only: bool = False) -> bool:
     from apm_cli.install import verdict_key_windows
 
     try:
-        return verdict_key_windows.private_to_current_user(path, admin_owner=admin_owner)
+        return verdict_key_windows.private_to_current_user(
+            path, admin_owner=admin_owner, write_only=write_only
+        )
     except OSError:
         return False
 
@@ -382,7 +386,8 @@ def _settle(
         )  # C2/C3: raises on a write, spawn, link or special file
         key = _key(create=True)
         if key is None:
-            raise ValueError("no private key")
+            home_ok = _private_dir(vr._apm_home(), admin_owner=True)
+            raise ValueError("no private key" + ("" if home_ok else " (APM home not private)"))
         from apm_cli.install import verdict_inputs, verdict_policy
 
         notice, due = verdict_inputs.notice_schedule(started)
