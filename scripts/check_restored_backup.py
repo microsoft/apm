@@ -12,8 +12,9 @@ Two checks catch that shape:
   ``tests/`` change is also refused when its content equals a fixed-name
   backup in ``/tmp`` (``*.bak``, ``*.orig``, ``*.o``), which also catches a
   stale copy of the same file. Back files up with ``mktemp`` or a
-  session-owned directory instead; ``SKIP=restored-backup`` bypasses the
-  hook for a commit you have checked.
+  session-owned directory instead.
+
+An intended copy is listed in ``_ALLOWED_COPIES``; nothing else exempts one.
 
 Run from the repository root (stdlib only)::
 
@@ -40,6 +41,9 @@ _MIRROR_ROOTS = (".apm/", ".agents/", ".claude/", ".github/", ".opencode/", ".cu
 _BACKUP_PATTERNS = ("*.bak", "*.orig", "*.o")
 _MAX_BACKUP_BYTES = 8 * 1024 * 1024
 _REGULAR_MODES = ("100644", "100755")
+# Intended byte copies under src/ or tests/, each listed with every path it
+# copies. None exist today; add a pair here, never bypass the step.
+_ALLOWED_COPIES: frozenset[frozenset[str]] = frozenset()
 
 
 def _git(root: Path, *args: str) -> bytes:
@@ -103,6 +107,7 @@ def find_copies(
     blobs: dict[str, str],
     candidates: list[str],
     backups: dict[str, list[Path]] | None = None,
+    allowed: frozenset[frozenset[str]] = _ALLOWED_COPIES,
 ) -> list[str]:
     """One ``[x]`` line per candidate whose blob equals another file's."""
     by_sha: dict[str, list[str]] = defaultdict(list)
@@ -114,7 +119,11 @@ def find_copies(
         sha = blobs.get(path)
         if sha is None or sha == _EMPTY_BLOB or not is_checked(path):
             continue
-        twins = [other for other in by_sha.get(sha, []) if other != path]
+        twins = [
+            other
+            for other in by_sha.get(sha, [])
+            if other != path and frozenset({path, other}) not in allowed
+        ]
         if twins:
             lines.append(f"[x] {path} is byte-identical to tracked {', '.join(sorted(twins))}")
         for backup in (backups or {}).get(sha, []):
@@ -142,8 +151,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[x] {len(offenders)} src/ or tests/ file(s) copy another file (S89):")
         print("\n".join(offenders))
         print(
-            "[i] A restored backup may have overwritten this file. Recover it from "
-            "git, and use mktemp for backups; never a fixed /tmp name."
+            "[i] A restored backup may have overwritten a file: recover it with "
+            "'git checkout <good commit> -- <path>', and back files up with mktemp, "
+            "never a fixed /tmp name. If the copy is intended, add the pair of paths "
+            "to _ALLOWED_COPIES in scripts/check_restored_backup.py."
         )
         return 1
     print("[+] no src/ or tests/ file is a byte copy of another file")

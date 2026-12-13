@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import subprocess
 import sys
@@ -78,6 +79,8 @@ def test_a_backup_restored_over_another_file_is_refused(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert "[x] src/pkg/a.py is byte-identical to tracked src/pkg/b.py" in result.stdout
     assert "[x] src/pkg/b.py is byte-identical to tracked src/pkg/a.py" in result.stdout
+    assert "_ALLOWED_COPIES" in result.stdout
+    assert result.stdout.isascii()
 
 
 def test_a_new_test_module_copied_from_src_is_refused(tmp_path: Path) -> None:
@@ -113,3 +116,17 @@ def test_staged_mode_checks_only_staged_changes(tmp_path: Path) -> None:
     hook = _run(repo, "--staged", "--tmp-backups", "--backup-dir", str(backups))
     assert hook.returncode == 0, hook.stdout
     assert _run(repo).returncode == 1
+
+
+def test_an_allowed_pair_of_copies_passes() -> None:
+    spec = importlib.util.spec_from_file_location("check_restored_backup", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    blobs = {"src/a.py": "1" * 40, "src/b.py": "1" * 40, "src/c.py": "1" * 40}
+    allowed = frozenset({frozenset({"src/a.py", "src/b.py"})})
+    lines = module.find_copies(blobs, ["src/a.py", "src/b.py"], allowed=allowed)
+    assert lines == [
+        "[x] src/a.py is byte-identical to tracked src/c.py",
+        "[x] src/b.py is byte-identical to tracked src/c.py",
+    ]
