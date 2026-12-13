@@ -958,8 +958,10 @@ def forget_named(path: object = None) -> None:
     Called by the write seam after every write, mkdir and unlink, and by
     ``release_held`` before every rename, delete and link creation. A created
     directory may bring its missing parents with it, and a removed one takes its
-    children: the path, its ancestors and its descendants are re-probed. ``None``
-    drops every probe.
+    children: the path and its descendants are re-probed, and so is an ancestor
+    probed as absent. An ancestor probed as present keeps its answer: a change
+    below an existing entry cannot make that entry a link. ``None`` drops every
+    probe.
     """
     from apm_cli.core.invocation_memo import invocation_memo
 
@@ -972,7 +974,11 @@ def forget_named(path: object = None) -> None:
         memo.clear()
         return
     for key in [
-        k for k in memo if k == text or text.startswith(k + os.sep) or k.startswith(text + os.sep)
+        k
+        for k, linked in memo.items()
+        if k == text
+        or k.startswith(text + os.sep)
+        or (linked is None and text.startswith(k + os.sep))
     ]:
         del memo[key]
 
