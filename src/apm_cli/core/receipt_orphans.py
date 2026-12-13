@@ -245,25 +245,43 @@ def receipt_orphans(
     return _select(session, (lockfile, prior), deployed, targets)
 
 
+def lockfile_baseline(lockfile: LockFile | None, package) -> LockFile | None:
+    """*lockfile*, or an empty one when it is absent and *package* declares no dependency.
+
+    ``apm uninstall`` of the last dependency deletes apm.lock.yaml, so a pull
+    of that commit has no lockfile: with nothing declared, nothing is claimed
+    (#3188). While dependencies are declared an absent lockfile is no
+    baseline (``None``): it was lost, and the install adopts what is there.
+    """
+    if lockfile is not None:
+        return lockfile
+    if package is None or package.get_all_apm_dependencies():
+        return None
+    from apm_cli.deps.lockfile import LockFile
+
+    return LockFile()
+
+
 def receipt_cleanup_pending(project_root: Path, lockfile: LockFile | None) -> bool:
     """Whether a full install of *project_root* would remove a receipted leftover (#3188).
 
     The install fast paths call this before skipping the pipeline, so a pull
     that drops the last dependency still converges in one install. Doubt
-    (no lock, no receipt, unresolvable targets) answers ``False``: the no-op
-    keeps every file.
+    (no lockfile baseline, no receipt, unresolvable targets) answers
+    ``False``: the no-op keeps every file.
     """
     from apm_cli.core.scope import InstallScope, manifest_file
     from apm_cli.integration.targets import resolve_targets
     from apm_cli.models.apm_package import APMPackage
 
-    if lockfile is None:
-        return False
     session = _bound_session(project_root, InstallScope.PROJECT)
     if session is None or not session.receipt_hashes():
         return False
     try:
         package = APMPackage.from_apm_yml(manifest_file(project_root))
+        lockfile = lockfile_baseline(lockfile, package)
+        if lockfile is None:
+            return False
         explicit = list(package.canonical_targets) or None
         targets = resolve_targets(project_root, user_scope=False, explicit_target=explicit)
     except Exception:

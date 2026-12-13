@@ -111,12 +111,12 @@ def remove_unclaimed_receipted_files(ctx: InstallContext) -> None:
 
     Runs last, once the install deployed every package without an error.
     A narrowed (selected packages or skills, or ``--only``), frozen, dry or
-    lockfile-only install, or one that started without a lockfile, keeps
-    every file and receipt. Only the harnesses
+    lockfile-only install, or one whose lockfile was lost while dependencies
+    are declared, keeps every file and receipt. Only the harnesses
     this install deploys (``ctx.targets``) are cleaned: a ``--target`` or
     ``targets:`` exclusion keeps the other harnesses' files.
     """
-    from apm_cli.core.receipt_orphans import remove_receipt_orphans
+    from apm_cli.core.receipt_orphans import lockfile_baseline, remove_receipt_orphans
     from apm_cli.core.scope import InstallScope
     from apm_cli.deps.lockfile import LockFile, get_lockfile_path
     from apm_cli.install.service import InstallService
@@ -134,14 +134,14 @@ def remove_unclaimed_receipted_files(ctx: InstallContext) -> None:
         or diagnostics.has_critical_security
         or ctx.callback_failures
         or ctx.transitive_failures
-        # Started without apm.lock.yaml: no baseline, the install adopts what is there.
-        or ctx.existing_lockfile is None
+        # A lost apm.lock.yaml is no baseline: the install adopts what is there.
+        or lockfile_baseline(ctx.existing_lockfile, ctx.apm_package) is None
     ):
         return
     cleanup = remove_receipt_orphans(
         ctx.project_root,
         ctx.scope or InstallScope.PROJECT,
-        LockFile.read(get_lockfile_path(ctx.apm_dir)),
+        lockfile_baseline(LockFile.read(get_lockfile_path(ctx.apm_dir)), ctx.apm_package),
         diagnostics=diagnostics,
         targets=ctx.targets,
         prior=ctx.existing_lockfile,

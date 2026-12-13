@@ -323,16 +323,34 @@ def _manifest_for(targets: str, *packages: str) -> str:
     return f"name: consumer\nversion: 0.1.0\ntargets: [{targets}]\n{deps}"
 
 
+@pytest.mark.parametrize("pulled", ["empty-lock", "teammate-uninstall"])
 def test_removing_the_last_dependency_still_cleans_up(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, pulled: str
 ) -> None:
-    """Done-when 4: a pull that drops every dependency converges in one install."""
+    """Done-when 4: a pull that drops every dependency converges in one install.
+
+    ``teammate-uninstall`` is the pull of a real commit: a teammate's
+    ``apm uninstall`` of the last dependencies deletes apm.lock.yaml.
+    """
     world = _installed(tmp_path, apm_binary_path)
-    _write(world.root / "apm.yml", _manifest_for("claude"))
-    lock = yaml.safe_load((world.root / "apm.lock.yaml").read_text(encoding="utf-8"))
-    lock["dependencies"] = []
-    lock["deployments"] = []
-    _write(world.root / "apm.lock.yaml", yaml.safe_dump(lock, sort_keys=False))
+    if pulled == "empty-lock":
+        _write(world.root / "apm.yml", _manifest_for("claude"))
+        lock = yaml.safe_load((world.root / "apm.lock.yaml").read_text(encoding="utf-8"))
+        lock["dependencies"] = []
+        lock["deployments"] = []
+        _write(world.root / "apm.lock.yaml", yaml.safe_dump(lock, sort_keys=False))
+    else:
+        teammate = world.root.parent / "teammate"
+        shutil.copytree(world.root, teammate, ignore=shutil.ignore_patterns(".claude"))
+        world.run("install", cwd=teammate)
+        world.run("uninstall", "./pkgs/alpha", "./pkgs/beta", cwd=teammate)
+        assert not (teammate / "apm.lock.yaml").exists()
+        shutil.copyfile(teammate / "apm.yml", world.root / "apm.yml")
+        (world.root / "apm.lock.yaml").unlink()
+        audit = world.run("audit", "--ci", ok=False)
+        assert audit.returncode == 1, _evidence(audit)
+        assert f"orphaned: {_BETA}" in audit.stdout + audit.stderr, _evidence(audit)
+        assert (world.root / _BETA).is_file()
 
     result = world.run("install")
 
@@ -342,6 +360,7 @@ def test_removing_the_last_dependency_still_cleans_up(
     tree = world.tree()
     world.run("install")
     assert world.tree() == tree
+    assert world.run("audit", "--ci").returncode == 0
 
 
 def test_a_skipped_update_of_the_survivor_still_cleans_up(

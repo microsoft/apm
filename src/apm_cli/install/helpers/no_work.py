@@ -101,7 +101,7 @@ def local_rows_need_reconciling(
 def _lists_no_dependency(lockfile: LockFile | None) -> bool:
     from apm_cli.deps.lockfile import _SELF_KEY
 
-    return lockfile is not None and all(key == _SELF_KEY for key in lockfile.dependencies)
+    return lockfile is None or all(key == _SELF_KEY for key in lockfile.dependencies)
 
 
 def _decides_targets(decision: EffectiveTargetDecision) -> bool:

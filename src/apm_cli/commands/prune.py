@@ -21,7 +21,7 @@ from ..constants import APM_MODULES_DIR, APM_YML_FILENAME
 from ..core.command_logger import CommandLogger
 from ..core.deployment_ledger import DeploymentLedgerCodec
 from ..core.deployment_state import LocatorKind
-from ..core.receipt_orphans import receipt_orphans, remove_receipt_orphans
+from ..core.receipt_orphans import lockfile_baseline, receipt_orphans, remove_receipt_orphans
 from ..core.scope import InstallScope, manifest_file
 
 # APM Dependencies
@@ -593,7 +593,7 @@ def prune(ctx, dry_run):
         # dropped their package (#3188); they go only if the prune succeeds.
         unclaimed_targets = _harness_targets(project_root, apm_package)
         unclaimed, prior_lockfile = _unclaimed_receipted_files(
-            project_root, lockfile, unclaimed_targets
+            project_root, lockfile_baseline(lockfile, apm_package), unclaimed_targets
         )
         if (
             not orphaned_packages
@@ -841,7 +841,11 @@ def prune(ctx, dry_run):
             0
             if failed_count or not unclaimed
             else _remove_unclaimed(
-                project_root, lockfile, prior_lockfile, logger, unclaimed_targets
+                project_root,
+                lockfile_baseline(lockfile, apm_package),
+                prior_lockfile,
+                logger,
+                unclaimed_targets,
             )
         )
 

@@ -1373,6 +1373,34 @@ def _receipt_orphan_findings(
     ]
 
 
+def _lockless_receipt_drift(
+    apm_yml_path: Path, deployment_root: Path, *, user_scope: bool, targets: Sequence[Any]
+) -> list[CheckResult]:
+    """Leftovers after the last dependency left with apm.lock.yaml (#3188), read-only."""
+    from ..core.receipt_orphans import lockfile_baseline
+    from ..models.apm_package import APMPackage
+
+    try:
+        baseline = lockfile_baseline(None, APMPackage.from_apm_yml(apm_yml_path))
+    except Exception:
+        return []
+    findings = (
+        _receipt_orphan_findings(deployment_root, baseline, [], user_scope, targets)
+        if baseline is not None
+        else []
+    )
+    if not findings:
+        return []
+    return [
+        CheckResult(
+            name="drift",
+            passed=False,
+            message=f"drift detected: {len(findings)} file(s): {findings[0].path}",
+            details=[f"{f.kind}: {f.path}" for f in findings],
+        )
+    ]
+
+
 def _check_drift(
     project_root: Path,
     lockfile: LockFile,
@@ -1873,6 +1901,12 @@ def run_baseline_checks(
         result.checks.extend(
             _kept_mcp_entries(deployment_root, LockFile(), user_scope=user_scope, lockless=True)
         )
+        if apm_yml_path.exists():
+            result.checks.extend(
+                _lockless_receipt_drift(
+                    apm_yml_path, deployment_root, user_scope=user_scope, targets=resolved_targets
+                )
+            )
         return result
 
     if lock is None or manifest is None:
