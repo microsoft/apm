@@ -16,7 +16,7 @@ from apm_cli.install.services import (
     _deployed_path_entry,
     _plugin_bin_deployable,
 )
-from apm_cli.integration.targets import KNOWN_TARGETS, target_supports_primitive
+from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.security.executables import AUTHORIZED_GATE_DISABLED, authorized_exec_map
 from apm_cli.utils.paths import portable_relpath
 
@@ -315,17 +315,24 @@ class TestAmendment6Warning:
         pkg_dir.mkdir(parents=True, exist_ok=True)
         apm_dir = pkg_dir / ".apm"
         apm_dir.mkdir(exist_ok=True)
+        # Each kind under the file name its integrator discovers.
+        names = {
+            "agents": "placeholder.agent.md",
+            "prompts": "placeholder.prompt.md",
+            "instructions": "placeholder.instructions.md",
+            "hooks": "placeholder.json",
+        }
         if non_skill_dirs:
             for d in non_skill_dirs:
                 sub = apm_dir / d
                 sub.mkdir(exist_ok=True)
-                (sub / "placeholder.md").write_text("# content")
+                (sub / names.get(d, "placeholder.md")).write_text("# content")
         pkg = MagicMock()
         pkg.install_path = pkg_dir
         pkg.name = "test-pkg"
         return pkg
 
-    def test_warning_fires_once_per_run_with_non_skill_primitives(
+    def test_warning_fires_once_per_target_and_package(
         self, tmp_path: Path, inject_config: Any
     ) -> None:
         inject_config({"experimental": {"copilot_cowork": True}})
@@ -386,30 +393,33 @@ class TestAmendment6Warning:
         assert len(warning_calls) == 1
         assert ctx.cowork_nonsupported_warned is True
 
-        # Second call should NOT fire again
-        pkg_info2 = self._make_pkg_info(tmp_path / "pkg2", ["prompts"])
-        with patch(
-            "apm_cli.integration.dispatch.get_dispatch_table",
-            return_value=mock_dispatch,
-        ):
-            integrate_package_primitives(
-                pkg_info2,
-                tmp_path,
-                skill_subset=None,
-                targets=targets,
-                diagnostics=diagnostics,
-                package_name="test-pkg2",
-                logger=logger,
-                ctx=ctx,
-                integrators=_to_bundle(integrators),
-                force=False,
-                managed_files=None,
-                allow_executables=authorized_exec_map(AUTHORIZED_GATE_DISABLED),
-            )
-        warning_calls_after = [
-            c for c in diagnostics.warn.call_args_list if "cowork" in str(c).lower()
-        ]
-        assert len(warning_calls_after) == 1  # still just 1
+        def integrate(info: MagicMock, name: str) -> None:
+            with patch(
+                "apm_cli.integration.dispatch.get_dispatch_table",
+                return_value=mock_dispatch,
+            ):
+                integrate_package_primitives(
+                    info,
+                    tmp_path,
+                    skill_subset=None,
+                    targets=targets,
+                    diagnostics=diagnostics,
+                    package_name=name,
+                    logger=logger,
+                    ctx=ctx,
+                    integrators=_to_bundle(integrators),
+                    force=False,
+                    managed_files=None,
+                    allow_executables=authorized_exec_map(AUTHORIZED_GATE_DISABLED),
+                )
+
+        # The same package again does not repeat the warning.
+        integrate(pkg_info, "test-pkg")
+        # Another package the target cannot fully deploy is reported too.
+        integrate(self._make_pkg_info(tmp_path / "pkg2", ["prompts"]), "test-pkg2")
+        messages = [str(c) for c in diagnostics.warn.call_args_list if "cowork" in str(c).lower()]
+        assert len(messages) == 2, messages
+        assert "test-pkg2 (prompts)" in messages[1]
 
     def test_warning_does_not_fire_when_only_skills(
         self, tmp_path: Path, inject_config: Any
@@ -741,57 +751,102 @@ class TestAmendment6Warning:
         assert "commands" not in msg
 
 
-# Golden warning per target whose profile sets warn_unsupported_primitives, for a
-# package shipping agents, prompts, instructions, hooks and skills. Pi lists only
-# agents and hooks: its prompts deploy as commands and its instructions compile.
+# Golden warnings for a package shipping agents, prompts, instructions, hooks and
+# skills. Pi lists only agents and hooks: its prompts deploy as commands and its
+# instructions compile. Claude carries every kind and says nothing.
 _UNSUPPORTED_PRIMITIVE_GOLDENS = {
+    "claude": None,
     "copilot-cowork": (
         "copilot-cowork target does not support these primitives; "
         "pkg (agents, hooks, instructions, prompts) will not deploy them"
     ),
     "pi": "pi target does not support these primitives; pkg (agents, hooks) will not deploy them",
 }
+# Each kind under the file name its integrator discovers.
+_KIND_SOURCES = {
+    "agents": "x.agent.md",
+    "prompts": "x.prompt.md",
+    "instructions": "x.instructions.md",
+    "hooks": "x.json",
+    "skills": "x.md",
+}
 
 
-def test_unsupported_primitive_goldens_cover_every_flagged_target() -> None:
-    flagged = {name for name, p in KNOWN_TARGETS.items() if p.warn_unsupported_primitives}
-    assert flagged == set(_UNSUPPORTED_PRIMITIVE_GOLDENS)
+def _ship_every_kind(root: Path) -> None:
+    for sub, name in _KIND_SOURCES.items():
+        (root / ".apm" / sub).mkdir(parents=True)
+        body = '{"hooks": {}}\n' if name.endswith(".json") else "# x\n"
+        (root / ".apm" / sub / name).write_text(body, encoding="utf-8")
+
+
+def _render_unsupported(
+    package_root: Path, targets: list, capsys: pytest.CaptureFixture[str]
+) -> list[str]:
+    from apm_cli.install.target_warnings import warn_unsupported_primitives
+    from apm_cli.utils.diagnostics import DiagnosticCollector
+
+    diagnostics = DiagnosticCollector()
+    warn_unsupported_primitives(
+        MagicMock(install_path=package_root),
+        "pkg",
+        targets,
+        MagicMock(unsupported_warned_targets=set()),
+        diagnostics,
+    )
+    diagnostics.render_summary()
+    return capsys.readouterr().out.replace("\r\n", "\n").splitlines()
 
 
 @pytest.mark.parametrize("target_name", sorted(_UNSUPPORTED_PRIMITIVE_GOLDENS))
 def test_unsupported_primitive_warning_golden_is_rendered_once(
     tmp_path: Path, target_name: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from apm_cli.install.target_warnings import warn_unsupported_primitives
-    from apm_cli.utils.diagnostics import DiagnosticCollector
+    from apm_cli.install.target_warnings import UNSUPPORTED_PRIMITIVES_WARNING
 
-    apm_dir = tmp_path / ".apm"
-    for sub in ("agents", "prompts", "instructions", "hooks", "skills"):
-        (apm_dir / sub).mkdir(parents=True)
-        (apm_dir / sub / "x.md").write_text("# x\n", encoding="utf-8")
-    diagnostics = DiagnosticCollector()
+    _ship_every_kind(tmp_path)
+    lines = _render_unsupported(tmp_path, [KNOWN_TARGETS[target_name]], capsys)
 
-    warn_unsupported_primitives(
-        MagicMock(install_path=tmp_path),
-        "pkg",
-        [KNOWN_TARGETS[target_name]],
-        MagicMock(cowork_nonsupported_warned=False),
-        diagnostics,
-    )
-    diagnostics.render_summary()
-
-    out = " ".join(capsys.readouterr().out.split())
-    assert out.count(_UNSUPPORTED_PRIMITIVE_GOLDENS[target_name]) == 1, out
+    golden = _UNSUPPORTED_PRIMITIVE_GOLDENS[target_name]
+    if golden is None:
+        stem = UNSUPPORTED_PRIMITIVES_WARNING.split("{target}")[1].split(";")[0]
+        assert not any(stem in line for line in lines), lines
+    else:
+        assert lines.count(f"  [!] {golden}") == 1, lines
 
 
-@pytest.mark.parametrize(
-    "target_name",
-    sorted(name for name, p in KNOWN_TARGETS.items() if p.warn_unsupported_primitives),
-)
-def test_the_warning_reads_only_directories_of_kinds_the_target_cannot_carry(
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_unsupported_primitive_warning_sees_root_agents_and_native_hooks(
+    tmp_path: Path, scope: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The warning finds primitives where the integrators do: a root ``*.agent.md``
+    and a Claude-native ``hooks/*.json``, not only ``.apm/<kind>/``."""
+    (tmp_path / "reviewer.agent.md").write_text("---\nname: reviewer\n---\n\nReview.\n", "utf-8")
+    (tmp_path / "hooks").mkdir()
+    (tmp_path / "hooks" / "session.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+    target = KNOWN_TARGETS["pi"].for_scope(user_scope=scope == "user")
+    assert target is not None
+
+    lines = _render_unsupported(tmp_path, [target], capsys)
+
+    golden = "pi target does not support these primitives; pkg (agents, hooks) will not deploy them"
+    assert lines.count(f"  [!] {golden}") == 1, lines
+
+
+# The glob pattern each kind's integrator discovery reads.
+_KIND_PATTERNS = {
+    "*.agent.md": "agents",
+    "**/*": "agents",
+    "*.prompt.md": "prompts",
+    "*.instructions.md": "instructions",
+    "*.json": "hooks",
+}
+
+
+@pytest.mark.parametrize("target_name", sorted(KNOWN_TARGETS))
+def test_the_warning_discovers_only_kinds_the_target_cannot_carry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target_name: str
 ) -> None:
-    """A kind the target carries is never read, so an unreadable one cannot fail install."""
+    """A kind the target carries is never discovered, so install pays nothing for it."""
     from pathlib import Path as _Path
 
     from apm_cli.install.target_warnings import warn_unsupported_primitives
@@ -800,18 +855,15 @@ def test_the_warning_reads_only_directories_of_kinds_the_target_cannot_carry(
 
     target = KNOWN_TARGETS[target_name]
     gaps = uncarried_primitives(target, PRIMITIVE_CARRIERS)
-    apm_dir = tmp_path / ".apm"
-    for kind in PRIMITIVE_CARRIERS:
-        (apm_dir / kind).mkdir(parents=True)
-        (apm_dir / kind / "x.md").write_text("# x\n", encoding="utf-8")
-    read: list[str] = []
-    real_iterdir = _Path.iterdir
+    _ship_every_kind(tmp_path)
+    read: set[str] = set()
+    real_glob = _Path.glob
 
-    def recording_iterdir(self: _Path):
-        read.append(self.name)
-        return real_iterdir(self)
+    def recording_glob(self: _Path, pattern: str, *args: Any, **kwargs: Any):
+        read.add(_KIND_PATTERNS.get(pattern, pattern))
+        return real_glob(self, pattern, *args, **kwargs)
 
-    monkeypatch.setattr(_Path, "iterdir", recording_iterdir)
+    monkeypatch.setattr(_Path, "glob", recording_glob)
     diagnostics = DiagnosticCollector()
 
     warn_unsupported_primitives(
@@ -822,26 +874,18 @@ def test_the_warning_reads_only_directories_of_kinds_the_target_cannot_carry(
         diagnostics,
     )
 
-    assert sorted(read) == list(gaps), read
+    assert read == set(gaps), read
     assert len(diagnostics.by_category().get("warning", [])) == (1 if gaps else 0)
 
 
-def test_one_target_warning_does_not_silence_another_target(tmp_path: Path) -> None:
-    """Each flagged target warns for the first package it cannot fully deploy."""
+def test_each_target_warns_once_for_each_package_it_cannot_fully_deploy(tmp_path: Path) -> None:
+    """No warning silences another target or another package; a repeat says nothing new."""
     from apm_cli.install.context import InstallContext
     from apm_cli.install.target_warnings import warn_unsupported_primitives
     from apm_cli.utils.diagnostics import DiagnosticCollector
 
-    flagged = sorted(n for n, p in KNOWN_TARGETS.items() if p.warn_unsupported_primitives)
-    targets = [KNOWN_TARGETS[name] for name in flagged]
-    # Prompts reach targets that declare commands; agents reach none of them.
-    prompt_gaps = [
-        t.name
-        for t in targets
-        if not any(target_supports_primitive(t, c) for c in ("prompts", "commands"))
-    ]
-    command_carriers = [t.name for t in targets if t.name not in prompt_gaps]
-    assert prompt_gaps and command_carriers, flagged
+    # copilot-cowork carries neither kind, codex lacks prompts, pi lacks agents.
+    targets = [KNOWN_TARGETS[name] for name in ("codex", "copilot-cowork", "pi")]
     ctx = InstallContext(
         project_root=tmp_path,
         apm_dir=tmp_path,
@@ -851,16 +895,20 @@ def test_one_target_warning_does_not_silence_another_target(tmp_path: Path) -> N
         diagnostics=MagicMock(),
     )
     diagnostics = DiagnosticCollector()
-    for package, subdir in (("prompts-pkg", "prompts"), ("agents-pkg", "agents")):
-        primitive_dir = tmp_path / package / ".apm" / subdir
-        primitive_dir.mkdir(parents=True)
-        (primitive_dir / "x.md").write_text("# x\n", encoding="utf-8")
+    packages = (("prompts-pkg", "x.prompt.md"), ("agents-pkg", "x.agent.md"))
+    for package, name in packages:
+        (tmp_path / package).mkdir()
+        (tmp_path / package / name).write_text("# x\n", encoding="utf-8")
+    for package, _ in (*packages, packages[1]):
         warn_unsupported_primitives(
             MagicMock(install_path=tmp_path / package), package, targets, ctx, diagnostics
         )
 
-    messages = [d.message for d in diagnostics.by_category().get("warning", [])]
-    for name in command_carriers:
-        expected = f"{name} target does not support these primitives; agents-pkg (agents)"
-        assert any(m.startswith(expected) for m in messages), messages
-    assert len(messages) == len(flagged), messages
+    messages = sorted(d.message for d in diagnostics.by_category().get("warning", []))
+    tail = "will not deploy them"
+    assert messages == [
+        f"codex target does not support these primitives; prompts-pkg (prompts) {tail}",
+        f"copilot-cowork target does not support these primitives; agents-pkg (agents) {tail}",
+        f"copilot-cowork target does not support these primitives; prompts-pkg (prompts) {tail}",
+        f"pi target does not support these primitives; agents-pkg (agents) {tail}",
+    ]
