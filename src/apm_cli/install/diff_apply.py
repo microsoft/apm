@@ -11,13 +11,14 @@ between that desired state and the disk, and fills it from the caches:
 - deployed files come from the deploy store through package-bound render
   records, each re-hashed against the committed lockfile hash.
 
-The decision is final before the first write: the org policy gate is discovered live and the
-``apm audit --ci`` baseline owner must pass (only the checks this apply fills may fail). APPLY
-only creates files; it never deletes or replaces anything. The writes, the receipts and the
-rendered output's own writes share one journal: any failure restores the pre-run tree.
-Anything uncertain (a store miss, an edited deployed file, a symlink, an escape sequence, a
-lifecycle script, local or registry sources, any option, a receipted leftover to delete)
-declines, and the full pipeline runs untouched. ``APM_INSTALL_FAST_PATH=0`` turns it off;
+The decision is final before the first write: the org policy gate is discovered
+live and the ``apm audit --ci`` baseline owner must pass (only the checks this
+apply fills may fail). APPLY only creates files; it never deletes or replaces
+anything. The writes, the receipts and the rendered output's own writes share one
+journal: any failure restores the pre-run tree.
+Anything uncertain (a store miss, an edited deployed file, a symlink, an escape
+sequence, a lifecycle script, local or registry sources, any option) declines,
+and the full pipeline runs untouched. ``APM_INSTALL_FAST_PATH=0`` turns it off;
 ``APM_INSTALL_FAST_PATH=trace`` prints one decision line.
 """
 
@@ -735,12 +736,12 @@ def try_apply(
             raise Decline("interrupted install journal")
         import click
 
-        from apm_cli.core.receipt_orphans import receipt_cleanup_pending
         from apm_cli.deps.lockfile_generator import require_current_cli
         from apm_cli.install import verdict_attest
 
-        # An attested record MACs these lock bytes and this build, which passed the generator
-        # gate when it committed them: only a run without a matching attestation re-reads it.
+        # An attested record MACs these exact lock bytes and this build, which
+        # passed the generator gate when it committed them: the gate's answer is
+        # the same, so only a run without a matching attestation re-reads it.
         attested = verdict_attest.attested_state(list(argv or []), project_root)
         try:
             if not attested:
@@ -758,8 +759,6 @@ def try_apply(
             raise Decline("lockfile from another apm version")
         if lock.lsp_servers or lock.local_deployed_files:
             raise Decline("local content or LSP")
-        if receipt_cleanup_pending(project_root, lock):
-            raise Decline("receipted leftovers")  # APPLY never deletes; the full run does (#3188)
         if any(
             dep.marketplace_plugin_name and dep.discovered_via and not dep.virtual_path
             for dep in lock.dependencies.values()

@@ -1,7 +1,7 @@
 {
   "issue": 3188,
   "fixed_in": "Unreleased",
-  "summary": "After a git pull dropped a package from apm.yml and apm.lock.yaml, install reported no changes, audit --ci passed and prune removed only the package checkout, leaving its deployed files behind forever; install and prune now delete a file this installation's receipt still lists when nothing current claims it and it holds the receipted bytes, and audit reports it read-only.",
+  "summary": "After a git pull dropped a package from apm.yml and apm.lock.yaml, install reported no changes, audit --ci passed and prune removed only the package checkout, leaving its deployed files behind forever; a complete, successful install or prune now deletes a file this installation's receipt still lists when nothing current claims it, it holds the receipted bytes and it sits in a native-input folder of a target the run deploys (also after the last dependency leaves), keeps edited, unreceipted, excluded-target and hook-config-referenced files, and audit reports leftovers read-only.",
   "failure_modes": [
     "cleanup",
     "ownership"
@@ -18,6 +18,14 @@
     "tests/integration/test_receipt_orphan_cleanup_lifecycle.py::test_unreceipted_identical_skill_is_kept",
     "tests/integration/test_receipt_orphan_cleanup_lifecycle.py::test_path_another_dependency_claims_is_kept",
     "tests/integration/test_receipt_orphan_cleanup_lifecycle.py::test_moved_checkout_keeps_files_and_receipts",
-    "tests/integration/test_receipt_orphan_cleanup_lifecycle.py::test_failed_or_narrowed_install_keeps_files_and_receipts"
+    "tests/integration/test_receipt_orphan_cleanup_lifecycle.py::test_failed_or_narrowed_install_keeps_files_and_receipts",
+    "tests/integration/test_receipt_orphan_cleanup_lifecycle.py::test_removing_the_last_dependency_still_cleans_up",
+    "tests/integration/test_receipt_orphan_cleanup_lifecycle.py::test_a_skipped_update_of_the_survivor_still_cleans_up",
+    "tests/integration/test_receipt_orphan_cleanup_lifecycle.py::test_a_declared_local_skill_is_kept",
+    "tests/integration/test_receipt_orphan_cleanup_lifecycle.py::test_an_excluded_harness_keeps_its_receipted_files",
+    "tests/integration/test_receipt_orphan_cleanup_lifecycle.py::test_a_shared_hook_settings_file_is_kept_whole",
+    "tests/integration/test_receipt_orphan_cleanup_lifecycle.py::test_a_legacy_harness_path_is_covered",
+    "tests/integration/test_receipt_orphan_cleanup_lifecycle.py::test_a_git_pull_converges_through_the_install_fast_paths",
+    "tests/spec_conformance/test_deletion_evidence_reqs.py::test_only_native_inputs_are_candidates_and_a_shared_hook_config_claims_its_script"
   ]
 }

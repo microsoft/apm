@@ -86,11 +86,10 @@ def _native_input_prefixes(root: Path, targets: Iterable[TargetProfile]) -> tupl
     hardcoded directory and no recursive sweep, and a harness this operation
     does not deploy keeps its files.
     """
-    from apm_cli.integration.targets import apply_legacy_skill_paths
+    from apm_cli.integration.skill_layout import with_every_skill_layout
 
-    profiles = list(targets)
     prefixes: set[str] = set()
-    for profile in (*profiles, *apply_legacy_skill_paths(profiles)):
+    for profile in with_every_skill_layout(targets):
         if Path(profile.root_dir).is_absolute():
             continue
         for mapping in profile.primitives.values():

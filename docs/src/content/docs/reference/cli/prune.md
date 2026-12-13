@@ -79,8 +79,9 @@ the config, then run `apm install`.
 Prune also removes deployed files that this machine's deployment receipt
 lists but no lock entry claims any more, for example after a `git pull`
 dropped their package from `apm.yml` and `apm.lock.yaml`, when they still hold
-the bytes APM wrote. An edited file is kept with a warning naming it; delete it
-manually if no longer needed.
+the bytes APM wrote. Only the targets `apm.yml` deploys are cleaned, and a hook
+script a merged hook config still runs stays. An edited file is kept with a
+warning naming it; delete it manually if no longer needed.
 
 `apm prune` also parses and reconciles the lockfile's canonical deployment
 ownership metadata on every run, even when `apm_modules/` does not exist or

@@ -129,10 +129,6 @@ def up_to_date(project_root: Path) -> bool:
         return False
     if lock.lsp_servers or lock.local_deployed_files:
         return False
-    from apm_cli.core.receipt_orphans import receipt_cleanup_pending
-
-    if receipt_cleanup_pending(project_root, lock):
-        return False  # a receipted file no lock entry claims goes in the full run (#3188)
     from apm_cli.native_plugins.claude_marketplaces import project_release_pending
 
     if project_release_pending(project_root):

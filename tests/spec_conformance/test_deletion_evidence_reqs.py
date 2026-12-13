@@ -1478,7 +1478,7 @@ def test_only_this_installations_held_receipt_authorizes_deleting_an_unclaimed_f
 
 
 @pytest.mark.req("req-lk-024")
-def test_a_shared_hook_config_and_the_script_it_runs_are_never_candidates(
+def test_only_native_inputs_are_candidates_and_a_shared_hook_config_claims_its_script(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
@@ -1490,9 +1490,10 @@ def test_a_shared_hook_config_and_the_script_it_runs_are_never_candidates(
     root = tmp_path / "project"
     script = root / ".claude" / "hooks" / "beta" / "scripts" / "guard.sh"
     other = root / ".claude" / "hooks" / "beta" / "scripts" / "unused.sh"
+    outside = root / ".claude" / "notes" / "beta.md"
     settings = root / ".claude" / "settings.json"
     sidecar = root / ".claude" / "apm-hooks.json"
-    for path in (script, other):
+    for path in (script, other, outside):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("#!/bin/bash\necho guard\n", encoding="utf-8")
     settings.write_text(
@@ -1503,15 +1504,16 @@ def test_a_shared_hook_config_and_the_script_it_runs_are_never_candidates(
     sidecar.write_text('{"owners": {}}\n', encoding="utf-8")
     session = DeploymentMaterializationSession(root, InstallScope.PROJECT, None)
     session.record(
-        {path: compute_file_hash(path) for path in (script, other, settings, sidecar)},
+        {path: compute_file_hash(path) for path in (script, other, outside, settings, sidecar)},
         _CLAUDE,
         "./pkgs/beta",
     )
     session.flush()
 
+    # No folder sweep: a file outside every adapter's native-input folders stays.
     # The merged config and its sidecar are never deleted whole, and the script
     # the kept config still runs is claimed by it: only the unused script goes.
     assert receipt_orphans(
         root, InstallScope.PROJECT, LockFile.from_yaml(_LOCK), targets=_CLAUDE
     ) == (ReceiptOrphan(".claude/hooks/beta/scripts/unused.sh", held=True),)
-    assert settings.is_file() and sidecar.is_file() and script.is_file()
+    assert settings.is_file() and sidecar.is_file() and script.is_file() and outside.is_file()

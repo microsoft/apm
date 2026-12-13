@@ -21,6 +21,8 @@ import yaml
 
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.local_github_https_fixture import openssl_executable
+from tests.utils.skill_selection_world import SkillSelectionWorld
 
 pytestmark = [
     pytest.mark.integration,
@@ -432,3 +434,41 @@ def test_a_legacy_harness_path_is_covered(tmp_path: Path, apm_binary_path: Path)
 
     assert not legacy_beta.exists(), _evidence(result)
     assert (world.root / ".github/skills/alpha/SKILL.md").is_file()
+
+
+@pytest.mark.skipif(openssl_executable() is None, reason="openssl CLI not available")
+def test_a_git_pull_converges_through_the_install_fast_paths(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Done-when 1 and 12 for git packages: the no-op fast paths defer to cleanup, then resume."""
+    world = SkillSelectionWorld.create(tmp_path / "g", (str(apm_binary_path),))
+    alpha = world.publish("pkg-a", skills=["alpha"]).slug
+    beta_slug = world.publish("pkg-b", skills=["beta"]).slug
+    project = world.project("consumer", dependencies=[alpha, beta_slug])
+    beta = project / ".agents/skills/beta/SKILL.md"
+    with world.serve() as env:
+        world.run(("install",), cwd=project, env=env, scenario_id="3188-g1")
+        assert beta.is_file()
+        manifest = yaml.safe_load((project / "apm.yml").read_text(encoding="utf-8"))
+        manifest["dependencies"]["apm"] = [alpha]
+        _write(project / "apm.yml", yaml.safe_dump(manifest, sort_keys=False))
+        lock = yaml.safe_load((project / "apm.lock.yaml").read_text(encoding="utf-8"))
+        lock["dependencies"] = [
+            dep for dep in lock["dependencies"] if beta_slug not in dep["repo_url"]
+        ]
+        lock["deployments"] = [
+            row
+            for row in lock["deployments"]
+            if not any(beta_slug in owner for owner in row["owners"])
+        ]
+        _write(project / "apm.lock.yaml", yaml.safe_dump(lock, sort_keys=False))
+        traced = {**env, "APM_INSTALL_FAST_PATH": "trace"}
+
+        pulled = world.run(("install",), cwd=project, env=traced, scenario_id="3188-g2")
+        again = world.run(("install",), cwd=project, env=traced, scenario_id="3188-g3")
+
+    assert not beta.exists(), _evidence(pulled)
+    assert (project / ".agents/skills/alpha/SKILL.md").is_file()
+    assert "install fast path: no-op" not in pulled.stdout + pulled.stderr
+    # Converged: the next install is the fast no-op again (I2).
+    assert "install fast path: no-op" in again.stdout + again.stderr, _evidence(again)
