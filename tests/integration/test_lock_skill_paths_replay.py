@@ -171,36 +171,211 @@ def test_frozen_and_install_never_widen_a_recorded_nested_set(
         assert world.deployed_skills() == {"arktype", "regex"}, args
 
 
-def test_update_names_each_skill_from_a_container_outside_the_legacy_lookup(
+# QL item (4) cells (0.40.3 rollback): a repository with a skills/ folder keeps
+# 0.40.1's set without --skill; skills found elsewhere install only when named.
+_C1 = ("skills/foo", "skills/bar")
+_C2_ADDED = ("skills/g/foo", "skills/baz", ".claude/skills/cl", "examples/demo")
+_DEFAULT_SET = {"bar", "baz", "foo"}
+
+
+def _grow_to_c2(world: _World) -> None:
+    for rel in _C2_ADDED:
+        _write_skill(world.repo.worktree, rel, body=f"from {rel}")
+    world.repos.commit(world.repo, message="C2")
+
+
+def _foo_source(root: Path) -> str:
+    return (root / "foo" / "SKILL.md").read_text(encoding="ascii")
+
+
+@pytest.mark.lifecycle_smoke
+def test_update_keeps_the_skills_folder_set_and_names_skills_found_elsewhere(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """Needs the discovery owner. K4 / cell 9: install keeps the legacy set, update widens loudly."""
-    world = _World(tmp_path, ("skills/alpha", ".agents/skills/extra"))
-    assert world.run(apm_binary_path, "install").returncode == 0
-    lock_before = load_yaml(world.lock_path)
-    # A lock an earlier APM wrote for this repo: the legacy set, no field.
-    row = lock_before["dependencies"][0]
-    row.pop("skill_paths", None)
-    row["deployed_files"] = [f for f in row.get("deployed_files", []) if "/extra" not in f]
-    row["deployed_file_hashes"] = {
-        k: v for k, v in (row.get("deployed_file_hashes") or {}).items() if "/extra" not in k
-    }
-    dump_yaml(lock_before, world.lock_path)
-    shutil.rmtree(world.project / ".claude" / "skills" / "extra", ignore_errors=True)
+    """Cells V, A, M: update from C1 to C2 deploys {bar, baz, foo} and no skill_paths.
 
-    plain = world.run(apm_binary_path, "install")
-    assert plain.returncode == 0, plain.stdout + plain.stderr
-    assert world.deployed_skills() == {"alpha"}, "plain install must not widen (K4)"
-    assert "skill_paths" not in world.row()
+    V: the nested same-name skills/g/foo never knocks out skills/foo.
+    A: .claude/skills/cl is named, not deployed. M: no skill_paths, so 0.40.1
+    teammates can still audit and replay the lock.
+    """
+    world = _World(tmp_path, _C1)
+    installed = world.run(apm_binary_path, "install")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert world.deployed_skills() == {"bar", "foo"}
+    _grow_to_c2(world)
 
-    (world.repo.worktree / "README.md").write_text("v2\n", encoding="ascii")
-    world.repos.commit(world.repo, message="v2")
     updated = world.run(apm_binary_path, "update", "--yes")
 
-    assert updated.returncode == 0, updated.stdout + updated.stderr
-    assert "new skill extra from .agents/skills/extra" in updated.stdout
-    assert world.deployed_skills() == {"alpha", "extra"}
-    assert world.row()["skill_paths"] == {"alpha": "skills/alpha", "extra": ".agents/skills/extra"}
+    output = updated.stdout + updated.stderr
+    assert updated.returncode == 0, output
+    assert world.deployed_skills() == _DEFAULT_SET
+    assert _foo_source(world.project / ".claude" / "skills").endswith("body\n")
+    assert "skill_paths" not in world.row()
+    assert "new skill" not in output
+    assert "None of them is installed" not in output
+    assert "Cleaned" not in output
+    flat = " ".join(output.split())
+    assert ".claude/skills/cl" in flat and "--skill .claude/skills/cl" in flat, output
+    assert "examples/demo" not in flat
+
+    # I2 and I3: a converged install, --frozen and audit --ci change nothing.
+    before = world.snapshot()
+    for args in (("install",), ("install", "--frozen"), ("audit", "--ci")):
+        again = world.run(apm_binary_path, *args)
+        assert again.returncode == 0, f"{args}: {again.stdout}{again.stderr}"
+        assert world.snapshot() == before, args
+
+
+@pytest.mark.lifecycle_smoke
+def test_a_fresh_install_of_a_mixed_layout_deploys_the_skills_folder_set(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Cell A, fresh: the default set is chosen before same-name handling (S3)."""
+    world = _World(tmp_path, (*_C1, *_C2_ADDED, "foo"))
+
+    result = world.run(apm_binary_path, "install")
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert world.deployed_skills() == _DEFAULT_SET
+    assert _foo_source(world.project / ".claude" / "skills").endswith("body\n")
+    assert "skill_paths" not in world.row()
+
+
+@pytest.mark.lifecycle_smoke
+def test_a_user_scope_update_keeps_the_skills_folder_set(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Cell G: V, A and M at user scope (install -g at C1, update -g --yes to C2)."""
+    # A generic git host validates with git (rewritten to the local origin),
+    # never with a GitHub API probe, so the user-scope install runs hermetically.
+    remote = "https://git.example.test/t/skills.git"
+    world = _World(tmp_path, _C1, remote=remote)
+    world.env.update(HTTPS_PROXY="http://127.0.0.1:9", https_proxy="http://127.0.0.1:9")
+    home = world.isolated.home
+    (home / ".claude").mkdir(exist_ok=True)
+    skills = home / ".claude" / "skills"
+    installed = world.run(apm_binary_path, "install", "-g", remote, "--target", "claude")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert {p.name for p in skills.iterdir()} == {"bar", "foo"}
+    _grow_to_c2(world)
+
+    updated = world.run(apm_binary_path, "update", "-g", "--yes")
+
+    output = updated.stdout + updated.stderr
+    assert updated.returncode == 0, output
+    assert {p.name for p in skills.iterdir()} == _DEFAULT_SET, output
+    assert _foo_source(skills).endswith("body\n")
+    rows = load_yaml(home / ".apm" / "apm.lock.yaml")["dependencies"]
+    assert all("skill_paths" not in row for row in rows), rows
+    assert "new skill" not in output
+    assert "--skill .claude/skills/cl" in " ".join(output.split()), output
+
+
+@pytest.mark.lifecycle_smoke
+def test_a_nested_same_name_copy_never_blocks_the_skills_folder_skill(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Cell U: skills/foo + skills/g/foo only. Fresh install, update and --skill foo
+    all deploy skills/foo (0.40.2 refused each with rc1)."""
+    world = _World(tmp_path, ("skills/foo", "skills/g/foo"))
+
+    installed = world.run(apm_binary_path, "install")
+
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert world.deployed_skills() == {"foo"}
+    assert _foo_source(world.project / ".claude" / "skills").endswith("body\n")
+    assert "skill_paths" not in world.row()
+    (world.repo.worktree / "skills" / "foo" / "SKILL.md").write_text(
+        "---\nname: foo\ndescription: d\n---\nv2\n", encoding="ascii"
+    )
+    moved = world.repos.commit(world.repo, message="v2")
+
+    for args in (("update", "--yes"), ("install", "--refresh", "--skill", "foo")):
+        result = world.run(apm_binary_path, *args)
+        assert result.returncode == 0, f"{args}: {result.stdout}{result.stderr}"
+        assert world.deployed_skills() == {"foo"}, args
+        assert _foo_source(world.project / ".claude" / "skills").endswith("v2\n"), args
+        assert world.row()["resolved_commit"] == moved.sha, args
+        assert "skill_paths" not in world.row(), args
+
+
+def _lock_as_040_2(world: _World, apm: Path) -> None:
+    """Write the lock 0.40.2 leaves at C2: skill_paths {bar, baz, cl}, cl deployed."""
+    manifest = load_yaml(world.project / "apm.yml")
+    manifest["dependencies"]["apm"][0]["skills"] = ["bar", "baz", ".claude/skills/cl"]
+    dump_yaml(manifest, world.project / "apm.yml")
+    result = world.run(apm, "install")
+    assert result.returncode == 0, result.stdout + result.stderr
+    del manifest["dependencies"]["apm"][0]["skills"]
+    dump_yaml(manifest, world.project / "apm.yml")
+    lock = load_yaml(world.lock_path)
+    row = lock["dependencies"][0]
+    row.pop("skill_subset", None)
+    row["skill_paths"] = {"bar": "skills/bar", "baz": "skills/baz", "cl": ".claude/skills/cl"}
+    dump_yaml(lock, world.lock_path)
+    assert world.deployed_skills() == {"bar", "baz", "cl"}
+
+
+@pytest.mark.lifecycle_smoke
+def test_a_lock_040_2_wrote_keeps_its_skills_until_update_moves_the_package(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """(b): install and --frozen keep the recorded {bar, baz, cl}; an update that
+    moves the package deploys the default set and names the folder it removes."""
+    world = _World(tmp_path, (*_C1, *_C2_ADDED))
+    _lock_as_040_2(world, apm_binary_path)
+    locked = world.lock_path.read_bytes()
+
+    for args in (("install",), ("install", "--frozen")):
+        kept = world.run(apm_binary_path, *args)
+        assert kept.returncode == 0, f"{args}: {kept.stdout}{kept.stderr}"
+        assert world.deployed_skills() == {"bar", "baz", "cl"}, args
+        assert world.lock_path.read_bytes() == locked, args
+
+    (world.repo.worktree / "README.md").write_text("v3\n", encoding="ascii")
+    world.repos.commit(world.repo, message="v3")
+    updated = world.run(apm_binary_path, "update", "--yes")
+
+    output = updated.stdout + updated.stderr
+    assert updated.returncode == 0, output
+    assert world.deployed_skills() == _DEFAULT_SET
+    assert "skill_paths" not in world.row()
+    removed = [line for line in output.splitlines() if ".claude/skills/cl/" in line]
+    assert removed, output  # named, never silent
+    assert "--skill .claude/skills/cl" in " ".join(output.split()), output
+
+
+@pytest.mark.lifecycle_smoke
+def test_the_hint_for_a_skill_outside_the_skills_folder_installs_it(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Every printed hint runs: --skill .claude/skills/cl installs cl."""
+    import re
+    import shlex
+
+    world = _World(
+        tmp_path, (*_C1, ".claude/skills/cl"), remote="https://git.example.test/t/skills.git"
+    )
+    world.env.update(HTTPS_PROXY="http://127.0.0.1:9", https_proxy="http://127.0.0.1:9")
+    first = world.run(apm_binary_path, "install")
+    output = first.stdout + first.stderr
+    assert first.returncode == 0, output
+    assert world.deployed_skills() == {"bar", "foo"}
+    match = re.search(r"Run 'apm (install [^']+ --skill [^']+)'", output)
+    assert match, output
+
+    second = world.run(apm_binary_path, *shlex.split(match.group(1)))
+
+    assert second.returncode == 0, second.stdout + second.stderr
+    # F1: the printed command adds cl and keeps every installed skill; the lock
+    # records exactly the deployed set.
+    assert world.deployed_skills() == {"bar", "cl", "foo"}
+    assert world.row()["skill_paths"] == {
+        "bar": "skills/bar",
+        "cl": ".claude/skills/cl",
+        "foo": "skills/foo",
+    }
 
 
 @pytest.mark.skipif(not PREVIOUS_APM, reason="set APM_PREVIOUS_BINARY_PATH to apm 0.40.1")
@@ -535,6 +710,7 @@ def test_a_semver_range_dependency_replays_its_recorded_folders(
     assert world.lock_path.read_bytes() == locked
 
 
+@pytest.mark.lifecycle_smoke
 def test_the_printed_conflict_hint_installs_that_skill_for_a_locked_package(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -560,16 +736,21 @@ def test_the_printed_conflict_hint_installs_that_skill_for_a_locked_package(
     output = first.stdout + first.stderr
     assert first.returncode == 0, output
     assert world.row()["skill_paths"] == {"fmt": ".claude/skills/fmt"}
-    match = re.search(r"Run 'apm (install [^']+ --skill [^']+)' to install that one skill", output)
+    match = re.search(r"Run 'apm (install [^']+ --skill [^']+)' to install that skill", output)
     assert match, output
 
     second = world.run(apm_binary_path, *shlex.split(match.group(1)))
 
+    # F1: the remedy adds the chosen copy and drops no installed skill; the
+    # lock records exactly the deployed set.
     assert second.returncode == 0, second.stdout + second.stderr
-    assert "review" in world.deployed_skills()
+    assert world.deployed_skills() == {"fmt", "review"}
     body = (world.project / ".claude" / "skills" / "review" / "SKILL.md").read_text("ascii")
     assert "other" not in body
-    assert world.row()["skill_paths"]["review"] == ".claude/skills/group-a/review"
+    assert world.row()["skill_paths"] == {
+        "fmt": ".claude/skills/fmt",
+        "review": ".claude/skills/group-a/review",
+    }
 
 
 def test_the_printed_recovery_repairs_a_wrong_folder_at_the_same_commit(
