@@ -353,8 +353,9 @@ def test_no_link_anywhere_means_no_logical_walk_below_the_roots(
         calls = _count_link_syscalls(monkeypatch)
         for _ in range(3):
             assert [user_link_logical_path(path) for path in files] == [None] * 50
-    # One listing per directory: home, .claude, skills and each of the 50 skills.
-    assert calls == {"stat": 0, "lstat": 0, "scandir": 3 + 50}
+    # HOME is never listed, its named entry is probed once (#5838); then one listing per
+    # directory at or below the root: .claude, skills and each of the 50 skills.
+    assert calls == {"stat": 0, "lstat": 1, "scandir": 2 + 50}
 
 
 def test_a_link_inside_a_root_names_every_file_below_it(home: Path, tmp_path: Path) -> None:
@@ -695,3 +696,169 @@ def test_home_is_recognized_even_when_resolving_it_fails(
         get_source_root(InstallScope.USER)
         assert is_user_scope_source_root(home) is True
         assert is_user_scope_source_root(home / ".apm") is False
+
+
+def _listed_dirs(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    listed: list[str] = []
+    real = os.scandir
+
+    def recording(path=".", *args, **kwargs):
+        listed.append(os.path.abspath(os.fspath(path)))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "scandir", recording)
+    return listed
+
+
+@pytest.mark.parametrize("unrelated", [False, True], ids=["home-as-is", "new-home-entry"])
+def test_home_is_never_listed_so_its_unrelated_entries_never_enter_the_reads(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unrelated: bool
+) -> None:
+    """#5838 D0a: a new top-level HOME entry leaves the link checks' reads unchanged."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.utils.path_security import (
+        close_preflight_link_pins,
+        pin_user_links_before_changes,
+    )
+
+    monkeypatch.setenv("HOME", str(home))
+    deployed = home / ".claude" / "skills" / "s0" / "SKILL.md"
+    deployed.parent.mkdir(parents=True)
+    deployed.write_text("x", encoding="utf-8")
+    if unrelated:
+        (home / "Downloads").mkdir()
+        (home / "notes.txt").write_text("mine\n", encoding="utf-8")
+    with invocation_scope(), following_user_links([home / ".claude"]):
+        listed = _listed_dirs(monkeypatch)
+        refusal = pin_user_links_before_changes([deployed])
+        logical = user_link_logical_path(deployed)
+        close_preflight_link_pins()
+
+    assert refusal is None
+    assert logical == home / ".claude" / "skills" / "s0" / "SKILL.md"
+    assert str(home) not in listed
+
+
+def test_apm_creating_a_named_component_is_probed_again(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AUD D0a: a named probe never outlives APM's own create of that component (or
+    of a missing parent): the write seam drops it, so the next answer is fresh."""
+    from apm_cli.core.invocation_memo import invocation_memo, invocation_scope
+    from apm_cli.integration import write_seam
+    from apm_cli.utils import path_security
+
+    monkeypatch.setenv("HOME", str(home))
+    config = home / ".config"
+    opencode = config / "opencode"
+    with invocation_scope(), following_user_links([opencode]):
+        assert path_security._named_link(str(config)) is None  # missing
+        write_seam.mkdir(opencode, parents=True)
+        memo = dict(invocation_memo("path-security-named-links") or {})
+        answer = path_security._named_link(str(config))
+
+    assert str(config) not in memo
+    assert answer is False
+    assert opencode.is_dir()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="case-insensitive default APFS")
+def test_an_alias_spelling_of_a_linked_home_entry_is_still_a_link(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AUD D0a: ~/.CONFIG reaches ~/.config on a case-insensitive volume; the named
+    probe lstats that spelling, so a linked ~/.config is still judged a link."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.utils import path_security
+
+    dotfiles = tmp_path / "dotfiles"
+    (dotfiles / "opencode").mkdir(parents=True)
+    (home / ".config").symlink_to(dotfiles, target_is_directory=True)
+    if not (home / ".CONFIG").exists():
+        pytest.skip("case-sensitive volume")
+    monkeypatch.setenv("HOME", str(home))
+    with invocation_scope(), following_user_links([home / ".config" / "opencode"]):
+        alias = path_security._named_link(str(home / ".CONFIG"))
+        exact = path_security._named_link(str(home / ".config"))
+
+    assert (alias, exact) == (True, True)
+    assert (home / ".CONFIG" / "opencode").is_dir()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_a_link_apm_creates_at_a_probed_name_is_then_judged_a_link(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AUD D0a-1: a cached "absent" never outlives a link APM itself creates at that
+    name in the same command (release_held drops the probe before every link)."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.utils import path_security
+    from apm_cli.utils.file_ops import robust_copy_entry
+
+    linked = tmp_path / "linked-copilot"
+    linked.mkdir()
+    source_link = tmp_path / "staged-link"
+    source_link.symlink_to(linked, target_is_directory=True)
+    copilot = home / ".copilot"
+    monkeypatch.setenv("HOME", str(home))
+    with invocation_scope(), following_user_links([copilot]):
+        before = path_security._named_link(str(copilot))
+        robust_copy_entry(source_link, copilot)
+        after = path_security._names_link(str(copilot))
+
+    assert before is None
+    assert after is True
+    assert copilot.is_symlink()
+
+
+def test_a_write_keeps_an_existing_ancestor_probe_and_drops_the_rest(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AUD D0a-3: forget_named drops the written path, its descendants and only the
+    ancestors probed as absent; a change below an existing entry cannot make it a link."""
+    from apm_cli.core.invocation_memo import invocation_memo, invocation_scope
+    from apm_cli.utils import path_security
+
+    monkeypatch.setenv("HOME", str(home))
+    config = home / ".config"
+    config.mkdir()
+    tool, deep = config / "tool", config / "tool" / "sub"
+    with invocation_scope(), following_user_links([config / "tool"]):
+        for probed in (config, tool, deep):
+            path_security._named_link(str(probed))  # present, absent, absent
+        path_security.forget_named(tool)
+        kept = dict(invocation_memo("path-security-named-links") or {})
+
+    assert kept == {str(config): False}
+    assert config.is_dir() and not tool.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_a_named_probe_has_the_listing_memos_in_command_window_and_no_more(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AUD D0a-3 (TOCTOU): a link another process swaps in after the probe is seen by
+    neither the named probe nor the directory-listing memo until user code clears the
+    command's memos; the named probe adds no window the listing memo did not have."""
+    from apm_cli.core.invocation_memo import forget_invocation_memos, invocation_scope
+    from apm_cli.utils import path_security
+
+    monkeypatch.setenv("HOME", str(home))
+    config = home / ".config"
+    (config / "tool").mkdir(parents=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    named, listed = str(config), str(home / ".claude" / "x")
+    (home / ".claude" / "x").mkdir()
+    with invocation_scope(), following_user_links([config / "tool", home / ".claude"]):
+        before = (path_security._named_link(named), path_security._names_link(listed))
+        for path in (config, home / ".claude" / "x"):
+            shutil.rmtree(path)
+            path.symlink_to(elsewhere, target_is_directory=True)  # another process
+        stale = (path_security._named_link(named), path_security._names_link(listed))
+        forget_invocation_memos()
+        fresh = (path_security._named_link(named), path_security._names_link(listed))
+
+    assert before == stale == (False, False)
+    assert fresh == (True, True)
+    assert config.is_symlink()

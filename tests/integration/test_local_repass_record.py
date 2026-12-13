@@ -14,6 +14,7 @@ import os
 import random
 import re
 import shutil
+import stat
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -196,8 +197,37 @@ def _edit_config(w: _World) -> None:
     (w.isolated.config_root / "config.json").write_text(json.dumps({"auto_integrate": True}))
 
 
-def _new_target_root(w: _World) -> None:
+def _untargeted_claude_root(w: _World) -> None:
+    # Not a target of this run (--target opencode): no install reads it.
     (w.home / ".claude").mkdir()
+
+
+def _untargeted_copilot_root(w: _World) -> None:
+    (w.home / ".copilot").mkdir()
+
+
+def _named_component_swapped_for_a_link(w: _World) -> None:
+    # A named component above the user-link roots (~/.config) becomes a link to a
+    # byte-identical copy: the full path judges it as a user link (R-5720).
+    shutil.move(str(w.home / ".config"), str(w.root / "dotfiles-config"))
+    (w.home / ".config").symlink_to(w.root / "dotfiles-config", target_is_directory=True)
+
+
+def _home_recreated(w: _World) -> None:
+    # HOME replaced at the same path with the same contents (a restore, a profile
+    # migration): its device/inode bind the deployment receipts, so it is an input.
+    old = w.root / "home-before"
+    w.home.rename(old)
+    w.home.mkdir(mode=stat.S_IMODE(os.lstat(old).st_mode))
+    for entry in list(old.iterdir()):
+        entry.rename(w.home / entry.name)
+
+
+def _new_apm_source_root(w: _World) -> None:
+    # The user scope's own sources (~/.apm/), new since the recording run (#6054).
+    skill = w.home / ".apm" / "skills" / "mine"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: mine\ndescription: mine\n---\nbody\n")
 
 
 def _env_change(w: _World) -> None:
@@ -279,7 +309,9 @@ MUTATIONS = {
         _target_spelling,
         _foreign_file,
         _foreign_skill,
-        _new_target_root,
+        _home_recreated,
+        _named_component_swapped_for_a_link,
+        _new_apm_source_root,
         _plugin_manifest,
     )
 }
@@ -289,6 +321,11 @@ def _unrelated_home_file(w: _World) -> None:
     (w.home / "Documents" / "notes.txt").write_text("b\n", encoding="utf-8")
 
 
+def _new_home_entry(w: _World) -> None:
+    # A top-level entry no install reads (a download, a tool's cache dir).
+    (w.home / "Downloads").mkdir()
+
+
 def _claude_json_churn(w: _World) -> None:
     (w.home / ".claude.json").write_text(json.dumps({"numStartups": 7}), encoding="utf-8")
 
@@ -296,7 +333,15 @@ def _claude_json_churn(w: _World) -> None:
 # Drift OUTSIDE the recorded read set: the full path never reads it, so the
 # record still serves, and its output and state equal the full path's.
 OUTSIDE = {
-    f.__name__.lstrip("_"): f for f in (_claude_json_churn, _policy_cache, _unrelated_home_file)
+    f.__name__.lstrip("_"): f
+    for f in (
+        _claude_json_churn,
+        _new_home_entry,
+        _policy_cache,
+        _unrelated_home_file,
+        _untargeted_claude_root,
+        _untargeted_copilot_root,
+    )
 }
 
 
@@ -329,6 +374,35 @@ def test_drift_outside_the_read_set_still_replays_the_full_paths_result(tmp_path
     assert hit.returncode == full.returncode == 0
     assert _out(hit, world) == _out(full, twin)
     assert world.state() == twin.state()
+
+
+def _auto_detected(root: Path) -> _World:
+    world = _World(root)
+    world.argv = ["install", "-g", *map(str, world.plugins)]  # targets detected from HOME
+    for expected in (None, "recorded"):
+        result = world.install()
+        assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
+        if expected:
+            assert any(t.startswith(expected) for t in _trace(result)), result.stderr[-2000:]
+    return world
+
+
+@pytest.mark.parametrize("root", [".claude", ".copilot"])
+def test_a_new_target_root_of_an_auto_detected_run_still_misses(tmp_path, root) -> None:
+    """A top-level entry the run's target detection names is an input: never a hit."""
+    world, twin = _auto_detected(tmp_path / "w"), _auto_detected(tmp_path / "t")
+    (world.home / root).mkdir()
+    (twin.home / root).mkdir()
+
+    fell = world.install()
+    full = twin.install(kill=True)
+
+    changed = f"{world.home.resolve() / root}"
+    assert any(t.startswith("miss (inputs changed: ") and changed in t for t in _trace(fell)), (
+        fell.stderr[-2000:]
+    )
+    assert fell.returncode == full.returncode == 0
+    assert _out(fell, world) == _out(full, twin)
 
 
 def test_a_record_copied_from_another_home_does_not_replay(tmp_path) -> None:
@@ -491,12 +565,40 @@ def test_a_concurrent_source_edit_before_settle_is_never_replayed_as_a_no_op(
     assert deployed.read_text(encoding="utf-8") == edit.read_text(encoding="utf-8")
 
 
-def test_a_dangling_target_root_link_that_becomes_valid_misses(tmp_path) -> None:
-    """#6053 (b) regression trap, Gate B: a target root linked to a missing directory
-    is keyed through its chain; once the directory exists the record no longer holds."""
-    world = _World(tmp_path / "w")
+def test_an_explicit_claude_target_never_replays_a_new_claude_root(tmp_path) -> None:
+    """With --target claude, ~/.claude is an input. These local plugins install as
+    Claude native plugins, whose warning line means no record is ever written (W3d
+    A2), so no run replays; a re-created ~/.claude still runs the full path."""
+    world, twin = _World(tmp_path / "w"), _World(tmp_path / "t")
+    for w in (world, twin):
+        w.argv = ["install", "-g", "--target", "claude", *map(str, w.plugins)]
+        for _ in range(2):
+            assert w.install().returncode == 0
+        shutil.rmtree(w.home / ".claude")
+        (w.home / ".claude").mkdir()
+
+    fell = world.install()
+    full = twin.install(kill=True)
+
+    assert "hit" not in _trace(fell), fell.stderr[-2000:]
+    assert any(t.startswith("no record") for t in _trace(fell)), fell.stderr[-2000:]
+    assert fell.returncode == full.returncode == 0
+    assert _out(fell, world) == _out(full, twin)
+
+
+def _dangling_claude(world: _World) -> Path:
     real = world.home / "claude-real"
     (world.home / ".claude").symlink_to(real)
+    return real
+
+
+def test_a_dangling_target_root_link_that_becomes_valid_misses(tmp_path) -> None:
+    """#6053 (b) regression trap, Gate B: a target root linked to a missing directory
+    is keyed through its chain; once the directory exists the record no longer holds.
+    The run detects its targets, so the now-valid ~/.claude is one of them."""
+    world = _World(tmp_path / "w")
+    world.argv = ["install", "-g", *map(str, world.plugins)]
+    real = _dangling_claude(world)
     for _ in range(2):
         world.install()
     recorded = world.install()
@@ -507,6 +609,28 @@ def test_a_dangling_target_root_link_that_becomes_valid_misses(tmp_path) -> None
     assert recorded.returncode == 0 and after.returncode == 0, after.stderr[-1500:]
     assert real.is_dir()
     assert "hit" not in _trace(after), _trace(after)
+
+
+def test_a_dangling_untargeted_root_link_that_becomes_valid_replays_the_full_result(
+    tmp_path,
+) -> None:
+    """With --target opencode, ~/.claude is no input: its link turning valid changes
+    nothing the full path prints or writes, so a hit must equal it (#5838 D0a)."""
+    world, twin = _World(tmp_path / "w"), _World(tmp_path / "t")
+    reals = [_dangling_claude(w) for w in (world, twin)]
+    for w in (world, twin):
+        for _ in range(2):
+            w.install()
+    for real in reals:
+        real.mkdir()
+
+    hit = world.install()
+    full = twin.install(kill=True)
+
+    assert hit.returncode == full.returncode == 0
+    assert _out(hit, world) == _out(full, twin)
+    assert world.state() == twin.state()
+    assert [list((w.home / "claude-real").iterdir()) for w in (world, twin)] == [[], []]
 
 
 def test_a_plugin_under_the_runs_temp_dir_records_and_hits(tmp_path) -> None:
