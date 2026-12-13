@@ -1344,6 +1344,7 @@ def test_unmanaged_files_warn_reports_a_service_only_install(
 
     text = _text(_assert_ok(world, "install", *args))
 
+    assert "unmanaged_files.exclude" in text, text
     assert config in text, text
     assert (world.project / config).is_file()
 

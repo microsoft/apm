@@ -62,8 +62,13 @@ def run_service_integrations(  # noqa: PLR0913
     active_package_keys: frozenset[str] | None = None,
     claude_native_keys: frozenset[str] = frozenset(),
     frozen_disposition: FrozenDisposition,
+    judge_unmanaged_files: bool = False,
 ) -> ServiceIntegrationResult:
-    """Resolve once, then reconcile package-declared MCP and LSP services."""
+    """Resolve once, then reconcile package-declared MCP and LSP services.
+
+    *judge_unmanaged_files* judges ``unmanaged_files`` on the config files
+    about to be written, for an install no earlier gate judged (#4956).
+    """
     from apm_cli.core.scope import InstallScope, get_modules_dir
     from apm_cli.core.target_detection import resolve_package_target_decision
     from apm_cli.install.lsp import run_lsp_integration
@@ -114,6 +119,16 @@ def run_service_integrations(  # noqa: PLR0913
         claude_native_keys=claude_native_keys,
     )
     prepared_lsp.require_capable_target()
+    if judge_unmanaged_files and False:  # MUTANT: the services-only path is never judged
+        from apm_cli.install.config_writes import refuse_unmanaged_service_writes
+
+        refuse_unmanaged_service_writes(
+            ctx,
+            mcp_deps=mcp_deps,
+            existing_lock=existing_lock,
+            prepared_lsp=prepared_lsp,
+            target_context=(apm_config, target_decision, ctx.scope),
+        )
     prepared_mcp = None
     resolved_mcp_targets = None
     frozen_unrecorded: frozenset[tuple[str, str]] = frozenset()
@@ -360,7 +375,13 @@ class ServiceReconciliation:
 
             clear_apm_yml_cache()
         try:
-            return run_service_integrations(ctx, **call_options, **self._options)
+            # No pipeline ran, so no release gate judged these writes (#4956).
+            return run_service_integrations(
+                ctx,
+                **call_options,
+                **self._options,
+                judge_unmanaged_files=install_result is None,
+            )
         except PolicyBlockError as exc:
             refuse_blocked_mcp(ctx.logger, exc)
         except RequiredIntegrationError as exc:
