@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -256,7 +257,10 @@ class _SetupCtx(journeys.Context):
 
     def __init__(self, root: Path, timed_code: int = 0, env: dict | None = None) -> None:
         self.work = root
-        self.world = SimpleNamespace(isolated=SimpleNamespace(home=root / "home"), env=env or {})
+        home = root / "home"
+        self.world = SimpleNamespace(
+            isolated=SimpleNamespace(home=home), apm_home=home / ".apm", env=env or {}
+        )
         self.calls: list[tuple[str, int]] = []
         self.timed_code = timed_code
 
@@ -269,7 +273,12 @@ class _SetupCtx(journeys.Context):
     def timed_run(self, argv, _cwd):
         self.calls.append(("timed", len(argv) - 4))
         self.recorded_home = _home_state(self.work / "home")  # what the recording run saw
-        return self.timed_code, "boom", 0.0
+        home = self.work / "home"
+        newest = max((p.stat().st_mtime for p in home.rglob("*")), default=0.0)
+        self.settled_s = time.time() - newest  # how long the last setup write had settled
+        return self.timed_code, self.timed_tail, 0.0
+
+    timed_tail = "boom"
 
 
 def _home_state(home: Path) -> tuple[int, bool]:
@@ -289,6 +298,41 @@ def test_the_replay_setup_records_under_the_timed_runs_environment(tmp_path) -> 
 
 
 @pytest.mark.parametrize(
+    ("tail", "recording"),
+    [
+        ("[i] verdict record: no record (home not private)\n", "no record (home not private)"),
+        ("[i] verdict record: recorded (2677 paths)\n", "recorded (2677 paths)"),
+        ("no trace\n", "untraced"),
+    ],
+)
+def test_the_replay_setup_keeps_its_recording_runs_outcome(tmp_path, tail, recording) -> None:
+    ctx = _SetupCtx(tmp_path)
+    ctx.timed_tail = tail
+
+    journeys._setup_plugins_replay(ctx)
+
+    assert (tmp_path / "home" / ".config" / "opencode").is_dir()
+    assert ctx.recording == recording
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        journeys._setup_plugins_replay,
+        lambda ctx: journeys._setup_plugins_replay_churned(ctx, journeys._home_churn),
+    ],
+    ids=["replay", "churned"],
+)
+def test_the_recording_run_starts_after_every_setup_write_settled(tmp_path, setup) -> None:
+    ctx = _SetupCtx(tmp_path)
+
+    setup(ctx)
+
+    assert (tmp_path / "home" / ".config" / "opencode").is_dir()
+    assert ctx.settled_s > 2.0  # past the record's 2 s racy grain
+
+
+@pytest.mark.parametrize(
     ("xdg", "root"),
     [
         ("xdg-config", "xdg-config/opencode"),
@@ -301,7 +345,7 @@ def test_the_plugin_setup_and_oracle_follow_opencodes_user_root(tmp_path, xdg, r
     env = {} if xdg is None else {"XDG_CONFIG_HOME": str(tmp_path / xdg) if xdg else ""}
     ctx = _SetupCtx(tmp_path, env=env)
 
-    journeys._setup_plugins_replay(ctx)
+    journeys._setup_plugins(ctx)
 
     assert (tmp_path / root).is_dir()  # the setup made the root APM deploys under
     assert journeys._skills_dir(ctx) == tmp_path / root / "skills"  # the oracle reads it
@@ -312,7 +356,9 @@ def test_a_failed_recording_run_fails_the_replay_setup(tmp_path) -> None:
         journeys._setup_plugins_replay(_SetupCtx(tmp_path, timed_code=1))
 
 
-def _traced(root: Path, side: str, shard: int, replay: str, *, traced: bool = True) -> None:
+def _traced(
+    root: Path, side: str, shard: int, replay: str, *, traced: bool = True, recording: str = ""
+) -> None:
     record = {
         **({"traced": True} if traced else {}),
         "fixture": "tree-10",
@@ -321,7 +367,7 @@ def _traced(root: Path, side: str, shard: int, replay: str, *, traced: bool = Tr
         "cpu_p50_s": 1.0,
         "error": "",
         "traffic": {},
-        "samples": [{"replay": replay}],
+        "samples": [{"replay": replay, **({"recording": recording} if recording else {})}],
     }
     path = root / f"shard-{shard}" / "runs" / f"{side}-00" / "journeys-r.json"
     path.parent.mkdir(parents=True)
@@ -353,6 +399,24 @@ def test_a_traced_journey_that_never_engaged_reports_untraced(tmp_path, capsys) 
     assert rc == 0
     assert out.rstrip().endswith(
         "| tree-10 | install-g-23-plugins-replay | untraced: 1/1 samples | untraced: 1/1 samples |"
+    )
+
+
+def test_the_report_names_why_the_recording_run_wrote_no_record(tmp_path, capsys) -> None:
+    for shard in (1, 2):
+        _traced(tmp_path, "base", shard, "", recording="untraced")
+        _traced(
+            tmp_path, "new", shard, "miss (no record)", recording="no record (home not private)"
+        )
+
+    rc = ci_bench.main(["report", str(tmp_path), "--shards", "2", "--pairs", "1"])
+    out = capsys.readouterr().out
+
+    assert rc == 0
+    assert out.rstrip().endswith(
+        "| tree-10 | install-g-23-plugins-replay "
+        "| recording run: untraced: 2; untraced: 2/2 samples "
+        "| miss (no record): 2; recording run: no record (home not private): 2 |"
     )
 
 

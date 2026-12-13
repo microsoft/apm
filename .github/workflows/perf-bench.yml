@@ -39,6 +39,12 @@ on:
       profile:
         description: 1 adds one cProfile run per cell on the new side.
         default: '0'
+      control:
+        description: Negative-control journey (one of journeys); its paired p50 is the instrument's resolution (S91).
+        default: ''
+      window:
+        description: lo,hi window for the control's paired p50; outside it the run is VOID.
+        default: '0.98,1.02'
 
 permissions:
   contents: read
@@ -59,6 +65,8 @@ jobs:
       new: ${{ steps.req.outputs.new }}
       fixtures: ${{ steps.req.outputs.fixtures }}
       journeys: ${{ steps.req.outputs.journeys }}
+      control: ${{ steps.req.outputs.control }}
+      window: ${{ steps.req.outputs.window }}
       rtt: ${{ steps.req.outputs.rtt }}
       pairs: ${{ steps.req.outputs.pairs }}
       runner: ${{ steps.req.outputs.runner }}
@@ -78,12 +86,14 @@ jobs:
         IN_PAIRS: ${{ inputs.pairs }}
         IN_OS: ${{ inputs.os }}
         IN_PROFILE: ${{ inputs.profile }}
+        IN_CONTROL: ${{ inputs.control }}
+        IN_WINDOW: ${{ inputs.window }}
       run: |
         set -euo pipefail
         BASE="$IN_BASE"; NEW="$IN_NEW"; FIXTURES="${IN_FIXTURES:-tree-10}"
         JOURNEYS="${IN_JOURNEYS:-install-noop,install-locked-warm,install-warm,install-frozen-warm}"
         RTT="${IN_RTT:-30}"; PAIRS="${IN_PAIRS:-3}"; OS="${IN_OS:-linux}"
-        PROFILE="${IN_PROFILE:-0}"
+        PROFILE="${IN_PROFILE:-0}"; CONTROL="${IN_CONTROL:-}"; WINDOW="${IN_WINDOW:-0.98,1.02}"
         if [ "${GITHUB_EVENT_NAME}" = push ]; then
           # KEY=VALUE lines only; never sourced, so the file cannot run code.
           while IFS='=' read -r key value; do
@@ -91,6 +101,7 @@ jobs:
               BASE) BASE="$value" ;; NEW) NEW="$value" ;; FIXTURES) FIXTURES="$value" ;;
               JOURNEYS) JOURNEYS="$value" ;; RTT) RTT="$value" ;; PAIRS) PAIRS="$value" ;;
               OS) OS="$value" ;; PROFILE) PROFILE="$value" ;;
+              CONTROL) CONTROL="$value" ;; WINDOW) WINDOW="$value" ;;
             esac
           done < <(grep -E '^[A-Z]+=' bench-request.env)
         fi
@@ -104,6 +115,11 @@ jobs:
         [ "$DISTINCT" -eq "$(tr ',' '\n' <<< "$RTT" | wc -l)" ] || { echo "::error::RTT values must be distinct"; exit 1; }
         [[ "$PAIRS" =~ ^[1-9]$ ]] || { echo "::error::PAIRS must be 1-9"; exit 1; }
         [[ "$PROFILE" =~ ^[01]$ ]] || { echo "::error::PROFILE must be 0 or 1"; exit 1; }
+        [[ "$CONTROL" =~ ^[a-z0-9-]*$ ]] || { echo "::error::bad CONTROL"; exit 1; }
+        if [ -n "$CONTROL" ] && ! tr ',' '\n' <<< "$JOURNEYS" | grep -qx -- "$CONTROL"; then
+          echo "::error::CONTROL must be one of JOURNEYS"; exit 1
+        fi
+        [[ "$WINDOW" =~ ^[0-9]+\.[0-9]+,[0-9]+\.[0-9]+$ ]] || { echo "::error::bad WINDOW (lo,hi)"; exit 1; }
         case "$OS" in
           linux) RUNNER=ubuntu-24.04 ;;
           macos) RUNNER=macos-15 ;;
@@ -119,6 +135,7 @@ jobs:
           echo "journeys=$JOURNEYS"; echo "rtt=$RTT"; echo "pairs=$PAIRS"; echo "runner=$RUNNER"
           echo "venv_apm=$VENV_APM"
           echo "profile=$PROFILE"
+          echo "control=$CONTROL"; echo "window=$WINDOW"
         } >> "$GITHUB_OUTPUT"
 
   bench:
@@ -219,11 +236,16 @@ jobs:
         BASE: ${{ needs.request.outputs.base }}
         NEW: ${{ needs.request.outputs.new }}
         PAIRS: ${{ needs.request.outputs.pairs }}
+        CONTROL: ${{ needs.request.outputs.control }}
+        WINDOW: ${{ needs.request.outputs.window }}
       run: |
         uv sync --frozen --extra dev --quiet
+        CONTROL_FLAG=()
+        if [ -n "$CONTROL" ]; then CONTROL_FLAG=(--control "$CONTROL"); fi
         set +e
         uv run --frozen python -m tests.benchmarks.ci_bench report shards --json perf-bench-result.json \
-          --base "$BASE" --new "$NEW" --shards 3 --pairs "$PAIRS" > summary.md
+          --base "$BASE" --new "$NEW" --shards 3 --pairs "$PAIRS" \
+          "${CONTROL_FLAG[@]}" --control-window "$WINDOW" > summary.md
         status=$?
         cat summary.md | tee -a "$GITHUB_STEP_SUMMARY"
         exit $status
