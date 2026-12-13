@@ -184,6 +184,7 @@ FROZEN_OWNERS: dict[str, tuple[str, str]] = {
     "service:frozen_writes": ("implied", "the hit commits an empty diff"),
     "service:_enforce_frozen_no_rewrite": ("implied", "the hit never writes the lock"),
     "service:enforce_frozen_restored": ("implied", "package copies re-hashed (A7)"),
+    "service:enforce_frozen_leftovers": ("implied", "lock MAC'd; leftovers need a lock change"),
     "service:_enforce_frozen_deployed_hashes": (
         "live",
         "A7 re-hash; build id MAC'd; native plugins decline",
