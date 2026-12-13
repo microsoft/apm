@@ -451,14 +451,23 @@ def work_counts(root: Path) -> list[dict]:
             rows.append(row)
             continue
         keys = sorted({k for b, n in pairs for k in (*b, *n)})
-        deltas = {k: [n.get(k, 0) - b.get(k, 0) for b, n in pairs] for k in keys}
-        row["new_le_base"] = all(d <= 0 for ds in deltas.values() for d in ds)
-        row["deltas"] = {k: int(statistics.median(ds)) for k, ds in deltas.items() if any(ds)}
-        row["deterministic"] = all(
-            len({json.dumps(side[s], sort_keys=True) for s in shards}) == 1
-            for side in (sides["base"], sides["new"])
-        )
-        row["base"] = pairs[0][0]
+        base = {k: statistics.median(b.get(k, 0) for b, _ in pairs) for k in keys}
+        new = {k: statistics.median(n.get(k, 0) for _, n in pairs) for k in keys}
+        # The counts' own resolution: how far one side's count moves between runners
+        # (thread interleaving). A delta within it is not a work change.
+        spread = {
+            k: max(
+                max(v) - min(v)
+                for v in ([b.get(k, 0) for b, _ in pairs], [n.get(k, 0) for _, n in pairs])
+            )
+            for k in keys
+        }
+        deltas = {k: new[k] - base[k] for k in keys}
+        row["new_le_base"] = all(deltas[k] <= spread[k] for k in keys)
+        row["deltas"] = {k: int(d) for k, d in deltas.items() if d}
+        row["resolution"] = {k: v for k, v in spread.items() if v}
+        row["deterministic"] = not row["resolution"]
+        row["base"] = {k: int(v) for k, v in base.items()}
         rows.append(row)
     return rows
 
@@ -470,8 +479,8 @@ def _render_work_counts(rows: list[dict]) -> list[str]:
         "",
         "### Deterministic work counts (untimed run per side, every runner)",
         "",
-        "| fixture | journey | counts new <= base | deltas new-base (median over runners) "
-        "| same on every runner | base stat/lstat/scandir/open |",
+        "| fixture | journey | counts new <= base | deltas new-base (medians over runners) "
+        "| resolution (max spread between runners) | base stat/lstat/scandir/open |",
         "|---|---|---|---|---|---|",
     ]
     for row in rows:
@@ -482,9 +491,10 @@ def _render_work_counts(rows: list[dict]) -> list[str]:
             str(base.get(k, "-"))
             for k in ("stat_calls", "lstat_calls", "scandir_calls", "open_reads")
         )
+        resolution = "; ".join(f"{k} {v}" for k, v in row.get("resolution", {}).items())
         lines.append(
             f"| {row['fixture']} | {row['journey']} | {verdict} | {deltas} "
-            f"| {'yes' if row['deterministic'] else 'NO'} | {work} |"
+            f"| {resolution or 'exact'} | {work} |"
         )
     return lines
 

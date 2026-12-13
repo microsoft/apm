@@ -97,9 +97,9 @@ _FS = {"stat_calls": 100, "lstat_calls": 40, "scandir_calls": 7, "open_reads": 3
 @pytest.mark.parametrize(
     ("new_fs", "verdict", "deltas", "same"),
     [
-        (_FS, "yes", "equal", "yes"),
-        ({**_FS, "stat_calls": 80}, "yes", "stat_calls -20", "yes"),
-        ({**_FS, "scandir_calls": 9}, "NO", "scandir_calls +2", "yes"),
+        (_FS, "yes", "equal", "exact"),
+        ({**_FS, "stat_calls": 80}, "yes", "stat_calls -20", "exact"),
+        ({**_FS, "scandir_calls": 9}, "NO", "scandir_calls +2", "exact"),
     ],
     ids=["equal", "less", "more"],
 )
@@ -114,15 +114,22 @@ def test_the_work_counts_compare_new_with_base(tmp_path, capsys, new_fs, verdict
     assert "| 100/40/7/30 |" in out
 
 
-def test_work_that_differs_between_runners_is_not_deterministic(tmp_path, capsys) -> None:
-    for shard, stats in ((1, 100), (2, 100), (3, 101)):
-        fs = {**_FS, "stat_calls": stats}
-        _cell(tmp_path, "counts-base", shard, "install-g-23-plugins-repass", 9.0, fs=fs)
-        _cell(tmp_path, "counts-new", shard, "install-g-23-plugins-repass", 9.0, fs=fs)
+@pytest.mark.parametrize(
+    ("new_stats", "verdict", "deltas"),
+    [((100, 101, 101), "yes", "stat_calls +1"), ((103, 103, 104), "NO", "stat_calls +3")],
+    ids=["within-resolution", "beyond-resolution"],
+)
+def test_a_count_delta_within_the_runner_spread_is_no_work_change(
+    tmp_path, capsys, new_stats, verdict, deltas
+) -> None:
+    for shard, base, new in zip((1, 2, 3), (100, 100, 101), new_stats, strict=True):
+        _cell(tmp_path, "counts-base", shard, "j", 9.0, fs={**_FS, "stat_calls": base})
+        _cell(tmp_path, "counts-new", shard, "j", 9.0, fs={**_FS, "stat_calls": new})
 
     _rc, out = _report(tmp_path, capsys)
 
-    assert "| tree-10 | install-g-23-plugins-repass | yes | equal | NO |" in out
+    spread = max(max(new_stats) - min(new_stats), 1)
+    assert f"| tree-10 | j | {verdict} | {deltas} | stat_calls {spread} |" in out
 
 
 def test_abab_counts_each_sides_work_once_untimed(tmp_path, monkeypatch) -> None:
