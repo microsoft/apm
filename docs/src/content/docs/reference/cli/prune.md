@@ -44,6 +44,13 @@ lock entry goes, and its deployed files go only where APM can prove it wrote
 them. If a retained package's manifest cannot be read, prune keeps such
 packages rather than guess, and names each one it kept.
 
+When prune removes the package a survivor was recorded under, and the
+survivor now resolves under another identity (`apm.yml` declares it directly,
+its remaining parent reaches it through a symlinked directory name, or the
+lock keys it by an older absolute path), prune moves its lock entry,
+`apm_modules/` copy and deployment owners to the identity `apm install`
+records, so `apm install --frozen` accepts the result.
+
 Switching a whole-repository dependency such as `owner/repo` to `path:`
 dependencies on the same repository needs no prune: the next `apm install` or
 `apm update` trims the old checkout to the requested subdirectories.

@@ -794,6 +794,7 @@ def retained_lock_keys(
     unverified: dict[str, str] | None = None,
     anchored: dict[str, str] | None = None,
     walks: list[ReachabilityResult] | None = None,
+    rekeys: dict[str, str] | None = None,
 ) -> frozenset[str]:
     """Return the lock keys a project still needs beyond its declarations.
 
@@ -811,7 +812,9 @@ def retained_lock_keys(
     The walk, when one ran, is appended to *walks* for parent repairs. A row
     kept because a survivor reached through a symlink alias still resolves
     through it is named in *anchored*; what it declares is retained too.
-    *dev_refs* names the dev-only declarations among *declared_refs*; the
+    With *rekeys*, a survivor install would only re-key (promoted, or spelled
+    through an alias) is named there with its kind instead, and its removed
+    parent chain is not kept (#5435). *dev_refs* names the dev-only declarations among *declared_refs*; the
     walk visits them after production roots, as install does.
     """
     declared = {ref.get_unique_key() for ref in declared_refs}
@@ -877,6 +880,7 @@ def retained_lock_keys(
                 retained,
                 reasons,
                 anchored if anchored is not None else {},
+                rekeys,
             )
         else:
             retained |= candidates
@@ -1005,6 +1009,7 @@ def _retain_alias_anchors(
     retained: set[str],
     reasons: dict[str, str],
     anchored: dict[str, str],
+    rekeys: dict[str, str] | None = None,
 ) -> None:
     """Keep the parent chain of a survivor prune cannot re-parent, and its children.
 
@@ -1012,7 +1017,7 @@ def _retain_alias_anchors(
     declares stays; when any chain's top is not root-declared, every pending
     row is kept (fail closed).
     """
-    anchors = _alias_anchors(lockfile, candidates - retained, walk)
+    anchors = _alias_anchors(lockfile, candidates - retained, walk, rekeys)
     if not anchors:
         return
     anchored.update(anchors)
@@ -1098,7 +1103,9 @@ def reparent_blocker(
     )
 
 
-def _anchor_reason(lockfile, walk, key, repo_url, nearest, identity_counts) -> str | None:
+def _anchor_reason(
+    lockfile, walk, key, repo_url, nearest, identity_counts, *, spelling: bool = True
+) -> str | None:
     """Why a survivor cannot be re-parented by prune, or None when it can.
 
     Re-parenting records the nearest surviving parent, ties to the lowest key;
@@ -1106,8 +1113,8 @@ def _anchor_reason(lockfile, walk, key, repo_url, nearest, identity_counts) -> s
     path exactly as the first one does while that first edge's alias is the
     locked one (path, identity and install directory are then one edge
     whichever is recorded, #5386), keep a lock row (an unlocked parent
-    leaves the survivor unresolvable) and spell the survivor by its own
-    identity (an alias would re-key it).
+    leaves the survivor unresolvable) and, unless *spelling* is False, spell
+    the survivor by its own identity (an alias would re-key it).
     """
     if not nearest:
         return f"{repo_url} still resolves through it, and apm.yml now declares {repo_url}"
@@ -1140,7 +1147,7 @@ def _anchor_reason(lockfile, walk, key, repo_url, nearest, identity_counts) -> s
             f"{repo_url} shares its identity {identity} with another package"
         )
     declared = walk.local_edge_repos.get((key, parent), (None, None))[0]
-    if declared in (None, repo_url):
+    if not spelling or declared in (None, repo_url):
         return None
     return (
         f"{repo_url} still resolves through it, and the package that still "
@@ -1148,13 +1155,30 @@ def _anchor_reason(lockfile, walk, key, repo_url, nearest, identity_counts) -> s
     )
 
 
-def _alias_anchors(lockfile, removed_keys, walk) -> dict[str, str]:
+def _rekey_kind(lockfile, walk, key, nearest, identity_counts) -> str | None:
+    """``"promoted"`` or ``"alias"`` when install would only re-key *key* (#5435).
+
+    Promoted: apm.yml now declares the survivor itself. Alias: its nearest
+    parent passes every other re-parent check but spells it through another
+    directory name. Any other blocker is not a re-key.
+    """
+    if not nearest:
+        return "promoted" if walk.depths.get(key) == 1 else None
+    row = lockfile.dependencies[key]
+    if _anchor_reason(lockfile, walk, key, row.repo_url, nearest, identity_counts, spelling=False):
+        return None
+    edge = walk.local_edge_repos.get((key, min(nearest)), (None, None))
+    return "alias" if edge[1] == row.alias else None
+
+
+def _alias_anchors(lockfile, removed_keys, walk, rekeys=None) -> dict[str, str]:
     """Removed rows prune keeps because a survivor cannot be re-parented (#4989).
 
     When the surviving edge spells a local survivor under another identity (a
     symlink alias), comes from a package with no lock row, or apm.yml now
-    declares the survivor itself, install would re-record it; prune does not
-    re-key packages, so it keeps the survivor's recorded parent chain instead.
+    declares the survivor itself, install would re-record it. With *rekeys*,
+    a survivor install would only re-key is named there instead (#5435);
+    any other keeps the survivor's recorded parent chain.
     """
     from apm_cli.deps.lockfile import lockfile_parent_identity
 
@@ -1182,6 +1206,12 @@ def _alias_anchors(lockfile, removed_keys, walk) -> dict[str, str]:
         ]
         reason = _anchor_reason(lockfile, walk, key, row.repo_url, nearest, identity_counts)
         if reason is None:
+            continue
+        kind = (
+            None if rekeys is None else _rekey_kind(lockfile, walk, key, nearest, identity_counts)
+        )
+        if kind is not None:
+            rekeys[key] = kind
             continue
         parent = gone.get(row.resolved_by)
         while parent is not None and parent not in anchors:

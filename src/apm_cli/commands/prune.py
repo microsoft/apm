@@ -688,6 +688,7 @@ def prune(ctx, dry_run):
             logger,
             "No package directory was removed.",
         )
+        rekey = _plan_rekey(lockfile, decision, declared_deps, project_root, logger)
 
         # Deletion evidence (#3701): receipts, or the locked render, which is
         # materialized now while the orphaned package sources still exist.
@@ -800,7 +801,7 @@ def prune(ctx, dry_run):
             _drop_pruned_rows(lockfile, pruned_keys, project_root)
             _reparent_survivors(lockfile, decision)
             lockfile.retire_local_staging([*removed_packages, *absent_staging])
-            DeploymentLedgerCodec.apply_to_lockfile(reconciled.ledger, lockfile)
+            _apply_ledger_and_rekey(reconciled.ledger, lockfile, rekey)
             lsp_cleanup_error = _cleanup_stale_server_configs(
                 apm_package,
                 lockfile,
@@ -811,11 +812,7 @@ def prune(ctx, dry_run):
                 pruned_keys,
             )
             try:
-                if lockfile_has_persisted_state(lockfile):
-                    lockfile.write(lockfile_path)
-                    flush_lockfile_writes()
-                else:
-                    remove_lockfile(lockfile_path)
+                _persist_pruned_lock(lockfile, lockfile_path, rekey, project_root, logger)
             except Exception as e:
                 logger.render_summary()
                 logger.error(f"Failed to update apm.lock.yaml: {e}")
@@ -901,6 +898,42 @@ def prune(ctx, dry_run):
         sys.exit(1)
     finally:
         _retire_native_registration(registration_token)
+
+
+def _plan_rekey(lockfile, decision, declared_deps, project_root: Path, logger):
+    """Plan the survivor re-key before the first removal; exits on refusal (#5435)."""
+    from .uninstall.local_reanchor import plan_prune_rekey_or_exit
+
+    return plan_prune_rekey_or_exit(lockfile, decision, declared_deps, project_root, logger)
+
+
+def _apply_ledger_and_rekey(ledger, lockfile, rekey) -> None:
+    """Apply the reconciled ledger, then re-key survivors so the renamed owners stand."""
+    from .uninstall.local_reanchor import apply_prune_rekey
+
+    DeploymentLedgerCodec.apply_to_lockfile(ledger, lockfile)
+    apply_prune_rekey(lockfile, rekey)
+
+
+def _persist_pruned_lock(lockfile, lockfile_path, rekey, project_root: Path, logger) -> None:
+    """Move re-keyed copies, write (or remove) the lock, then carry their receipts (#5435)."""
+    from types import SimpleNamespace
+
+    from .uninstall.local_reanchor import _move_reanchored_dirs, commit_prune_rekey_receipts
+
+    moved = (
+        _move_reanchored_dirs(
+            SimpleNamespace(reanchor=rekey[0]), project_root / "apm_modules", logger
+        )
+        if rekey is not None
+        else ()
+    )
+    if lockfile_has_persisted_state(lockfile):
+        lockfile.write(lockfile_path)
+        flush_lockfile_writes()
+    else:
+        remove_lockfile(lockfile_path)
+    commit_prune_rekey_receipts(rekey, lockfile_path, project_root, moved, logger)
 
 
 def _keep_failed_chains(
