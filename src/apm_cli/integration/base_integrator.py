@@ -24,7 +24,7 @@ from apm_cli.utils.path_security import (
     escapes_through_user_link,
     has_symlink_component,
 )
-from apm_cli.utils.paths import is_within, relative_to, stored_alias
+from apm_cli.utils.paths import is_user_home, is_within, relative_to, stored_alias
 from apm_cli.utils.realpath import resolve_path
 from apm_cli.utils.sealed_files import member_digest
 
@@ -269,16 +269,6 @@ def _sha256_or_none(path: Path) -> str | None:
         return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
     except OSError:
         return None
-
-
-def _is_user_home(path: Path) -> bool:
-    """Whether *path* is the user's HOME (as the link resolver narrows it, #830)."""
-    from apm_cli.utils.realpath import resolve_path
-
-    try:
-        return resolve_path(path) == resolve_path(Path.home())
-    except (OSError, RuntimeError):
-        return False
 
 
 class BaseIntegrator:
@@ -1716,7 +1706,7 @@ class BaseIntegrator:
 
         # The user scope's synthetic local package is HOME: only its APM source
         # subdirectories are content, never HOME's own top level (#830, #5838).
-        dirs = [] if _is_user_home(package_path) else [package_path]
+        dirs = [] if is_user_home(package_path) else [package_path]
         if subdirs:
             dirs.extend(package_path / s for s in subdirs)
 
