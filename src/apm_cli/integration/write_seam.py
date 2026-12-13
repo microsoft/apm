@@ -156,6 +156,9 @@ def record_after_write(path: str | os.PathLike[str], *, follow: bool = False) ->
 
     *follow* reports a symlink's destination too, as :func:`record_before_write` does.
     """
+    from apm_cli.utils.path_security import forget_named
+
+    forget_named(path)
     after = _after
     if after is not None:
         after(Path(path))
