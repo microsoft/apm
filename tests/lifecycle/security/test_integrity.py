@@ -57,6 +57,7 @@ from tests.lifecycle.rows import _PROJECT_HOME_ALLOWED, _RECONCILING, Row, RowRe
 from tests.lifecycle.world import World
 from tests.lifecycle.world.builder import TAG, marketplace_document
 from tests.utils.apm_lifecycle_runner import CommandResult
+from tests.utils.empty_lock import is_empty_lock
 from tests.utils.lockfile_write_counter import INOTIFY_AVAILABLE, count_lockfile_writes
 
 pytestmark = [
@@ -1425,6 +1426,9 @@ def run_integrity_row(world: World, cell_id: str) -> None:
             egress=egress,
         ),
     )
+    if op == "uninstall-prune" and LOCK in expect.present:
+        # The last uninstall keeps the EMPTY lock (#3188), not just some lock file.
+        assert is_empty_lock(world.project / LOCK), cell_id
 
 
 def _arranged(world: World, slice_: ArtifactSlice, artifact: str) -> TamperReplay:
