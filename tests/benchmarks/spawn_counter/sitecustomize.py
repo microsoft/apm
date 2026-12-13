@@ -356,7 +356,16 @@ def _diag_call_tally():
     target = os.environ.get("APM_DIAG_CALL_TALLY")
     if not target:
         return
-    lock, first, tally = threading.Lock(), {}, {}
+    lock, first, tally, sites = threading.Lock(), {}, {}, {}
+
+    def _apm_site():
+        frame, chain = sys._getframe(2), []
+        while frame is not None and len(chain) < 3:
+            name = frame.f_code.co_filename
+            if "apm_cli" in name:
+                chain.append(f"{name.split('apm_cli/')[-1]}:{frame.f_code.co_name}")
+            frame = frame.f_back
+        return " < ".join(chain) or "-"
 
     def note(op, path):
         try:
@@ -377,6 +386,8 @@ def _diag_call_tally():
             else:
                 row[2] += 1
                 seen.add(me)
+                site = _apm_site()
+                sites[(op, site)] = sites.get((op, site), 0) + 1
 
     def wrap(module, attr, op):
         real = getattr(module, attr)
@@ -404,7 +415,11 @@ def _diag_call_tally():
     def flush():
         head = " ".join(sys.argv[1:])[:300]
         with open(target, "a", encoding="utf-8") as log:
-            log.write(json.dumps({"argv": head, "tally": tally}) + "\n")
+            top = sorted(sites.items(), key=lambda kv: -kv[1])[:25]
+            log.write(
+                json.dumps({"argv": head, "tally": tally, "sites": [[o, s, n] for (o, s), n in top]})
+                + "\n"
+            )
 
     atexit.register(flush)
 
