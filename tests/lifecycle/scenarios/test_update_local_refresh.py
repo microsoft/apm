@@ -347,9 +347,10 @@ def test_update_with_deleted_transitive_local_names_the_fix(
 
 @pytest.mark.parametrize("source", ["project", "user"])
 def test_update_dry_run_runs_no_lifecycle_script(lifecycle_world: World, source: str) -> None:
-    """A preview executes nothing: no lifecycle event fires on ``update --dry-run``.
+    """A preview executes nothing: no lifecycle event fires on ``update --dry-run`` (#4484).
 
-    The same scripts fire on the real update, so they are live.
+    The dependency declares scripts too. The real update still fires the project
+    or user scripts and, as before, never the dependency's own.
     """
     world = lifecycle_world
     _vendor(world, "a")
@@ -361,6 +362,12 @@ def test_update_dry_run_runs_no_lifecycle_script(lifecycle_world: World, source:
     manifest = world.project / "apm.yml"
     data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
     data["dependencies"] = {"apm": ["./vendor/a"]}
+    dependency = world.project / "vendor" / "a" / "apm.yml"
+    declared = yaml.safe_load(dependency.read_text(encoding="utf-8"))
+    declared["lifecycle"] = {
+        event: [{"type": "command", "bash": f"echo dep-{event} >> '{marker}'"}] for event in scripts
+    }
+    dependency.write_text(yaml.safe_dump(declared), encoding="utf-8")
     holder = world.apm_home / "apm.yml" if source == "user" else manifest
     if source == "project":
         data["lifecycle"] = scripts
@@ -377,6 +384,7 @@ def test_update_dry_run_runs_no_lifecycle_script(lifecycle_world: World, source:
     marker.unlink(missing_ok=True)
     _bump(world, "a")
     before = _snapshot(world)
+    home_before = LifecycleStateSnapshot.capture(world.apm_home)
 
     preview = driver.run(world, ["update", "--dry-run"])
 
@@ -384,9 +392,11 @@ def test_update_dry_run_runs_no_lifecycle_script(lifecycle_world: World, source:
     assert "Dry run: no changes applied." in _text(preview), _text(preview)
     assert not marker.exists(), marker.read_text(encoding="utf-8")
     assert _snapshot(world) == before
+    assert LifecycleStateSnapshot.capture(world.apm_home) == home_before
 
     applied = driver.run(world, ["update", "--yes"])
 
     _assert_ok(applied, "update --yes")
     fired = marker.read_text(encoding="utf-8").split()
     assert "pre-update" in fired and "post-update" in fired, _text(applied)
+    assert not [event for event in fired if event.startswith("dep-")], fired
