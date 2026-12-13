@@ -1474,7 +1474,13 @@ class BaseIntegrator:
                 scan_roots = [install_path]
                 narrowed_local = False
 
-            for root in scan_roots:
+            from apm_cli.utils.sealed_probe import loaded_sealed_files
+
+            registry = loaded_sealed_files()
+            sealed = registry is not None and bool(registry.members_under(install_path))
+            # SKIP-HACK (#5838 car 3 falsification, never shipped): a sealed image is a
+            # skills-only plugin; its context discovery is skipped to size the share.
+            for root in () if sealed else scan_roots:
                 primitives = discover_primitives(root)
                 self.link_resolver.register_contexts(primitives)
             # Context and memory links render in live deployment coordinates
