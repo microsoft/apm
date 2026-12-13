@@ -40,7 +40,7 @@ def mcp_removal_conflicts(
     else:
         from apm_cli.integration.user_config_reader import config_view_from_text
 
-        view = config_view_from_text(client, text, Path(client.get_config_path()))
+        view = config_view_from_text(client, text, Path(client.peek_config_path()))
         existing = MCPConflictDetector(client).server_table(view) or {}
     return [
         name

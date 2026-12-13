@@ -1103,7 +1103,7 @@ class MCPIntegrator:
                 "vscode", project_root=project_root_path, user_scope=False
             )
             _clean_json_mcp_config(
-                Path(vscode_client.get_config_path()),
+                Path(vscode_client.peek_config_path()),
                 frozenset(),
                 logger,
                 ".vscode/mcp.json",
