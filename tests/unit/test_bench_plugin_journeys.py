@@ -249,7 +249,15 @@ class _SetupCtx(journeys.Context):
 
     def timed_run(self, argv, _cwd):
         self.calls.append(("timed", len(argv) - 4))
+        self.recorded_home = _home_state(self.work / "home")  # what the recording run saw
         return self.timed_code, "boom", 0.0
+
+
+def _home_state(home: Path) -> tuple[int, bool]:
+    """(session turns logged, whether a new top-level home entry exists)."""
+    session = home / ".claude" / "projects" / "p" / "session.jsonl"
+    turns = session.read_text(encoding="utf-8").count("turn") if session.is_file() else 0
+    return turns, (home / ".lesshst").exists()
 
 
 def test_the_replay_setup_records_under_the_timed_runs_environment(tmp_path) -> None:
@@ -266,8 +274,9 @@ def test_a_failed_recording_run_fails_the_replay_setup(tmp_path) -> None:
         journeys._setup_plugins_replay(_SetupCtx(tmp_path, timed_code=1))
 
 
-def _traced(root: Path, side: str, shard: int, replay: str) -> None:
+def _traced(root: Path, side: str, shard: int, replay: str, *, traced: bool = True) -> None:
     record = {
+        **({"traced": True} if traced else {}),
         "fixture": "tree-10",
         "journey": "install-g-23-plugins-replay",
         "rtt_ms": 0.0,
@@ -291,14 +300,27 @@ def test_the_report_counts_fast_path_outcomes_per_side(tmp_path, capsys) -> None
 
     assert rc == 0
     assert out.rstrip().endswith(
-        "| tree-10 | install-g-23-plugins-replay | - "
+        "| tree-10 | install-g-23-plugins-replay | untraced: 3/3 samples "
         "| hit: 2; miss (inputs changed: env), recorded: 1 |"
+    )
+
+
+def test_a_traced_journey_that_never_engaged_reports_untraced(tmp_path, capsys) -> None:
+    for side in ci_bench.SIDES:
+        _traced(tmp_path, side, 1, "")
+
+    rc = ci_bench.main(["report", str(tmp_path), "--shards", "1", "--pairs", "1"])
+    out = capsys.readouterr().out
+
+    assert rc == 0
+    assert out.rstrip().endswith(
+        "| tree-10 | install-g-23-plugins-replay | untraced: 1/1 samples | untraced: 1/1 samples |"
     )
 
 
 def test_a_report_without_fast_path_traces_has_no_engagement_table(tmp_path, capsys) -> None:
     for side in ci_bench.SIDES:
-        _traced(tmp_path, side, 1, "")
+        _traced(tmp_path, side, 1, "", traced=False)
 
     ci_bench.main(["report", str(tmp_path), "--shards", "1", "--pairs", "1"])
     out = capsys.readouterr().out
@@ -317,3 +339,20 @@ def test_the_churned_replay_setup_changes_the_home_after_recording(tmp_path) -> 
     session = home / ".claude" / "projects" / "p" / "session.jsonl"
     assert session.read_text(encoding="utf-8").count("turn") == 2
     assert (home / ".lesshst").is_file()
+
+
+def test_the_churned_replay_records_before_the_churn_and_times_after_it(tmp_path) -> None:
+    ctx = _SetupCtx(tmp_path)
+
+    journeys._setup_plugins_replay_churned(ctx, journeys._home_churn)
+
+    assert ctx.recorded_home == (1, False)  # the recording run saw the pre-churn home
+    assert _home_state(tmp_path / "home") == (2, True)  # the timed run sees the churned one
+
+
+def test_every_plugin_replay_journey_traces_the_verified_state_record() -> None:
+    replays = [name for name in journeys.PLUGIN_JOURNEYS if "replay" in name]
+
+    assert replays
+    for name in replays:
+        assert ("APM_INSTALL_FAST_PATH", "verdict") in journeys.JOURNEYS[name].env, name

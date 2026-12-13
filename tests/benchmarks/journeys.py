@@ -1349,6 +1349,9 @@ def _measure(ctx: Context, journey: Journey, args: argparse.Namespace) -> dict:
         "fs": ok[-1].fs if ok else {},
         "replay": ok[-1].replay if ok else "",
         **({"oracle": ok[-1].oracle if ok else {}} if journey.oracle else {}),
+        # The run asked for the verified-state record's trace: an empty outcome is
+        # "untraced" (the record did not engage), never "nothing to report".
+        **({"traced": True} if _REPLAY_TRACE[0] in journey.env else {}),
         "samples": [asdict(s) for s in samples],
         "error": error,
     }

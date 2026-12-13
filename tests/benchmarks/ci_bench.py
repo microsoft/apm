@@ -192,13 +192,18 @@ def summarize(root: Path) -> list[dict]:
 
 
 def _engagement(sides: dict) -> dict:
-    """Fast-path outcome counts per side, from each sample's verdict-record trace."""
+    """Fast-path outcome counts per side, from each sample's verdict-record trace.
+
+    For a traced journey a sample with no outcome counts as ``untraced``: the record
+    did not engage. That count is always reported, never dropped as empty.
+    """
     counts: dict = {}
     for side in SIDES:
         tally: dict[str, int] = {}
         for _, record in sides.get(side, []):
             for sample in record.get("samples", []):
-                if outcome := sample.get("replay"):
+                outcome = sample.get("replay") or ("untraced" if record.get("traced") else "")
+                if outcome:
                     tally[outcome] = tally.get(outcome, 0) + 1
         counts[side] = dict(sorted(tally.items()))
     return counts
@@ -302,12 +307,19 @@ def _render_engagement(rows: list[dict]) -> list[str]:
     lines = ["", "### Fast-path engagement (samples per outcome)", ""]
     lines += ["| fixture | journey | base | new |", "|---|---|---|---|"]
     for row in engaged:
-        cells = [
-            "; ".join(f"{k}: {v}" for k, v in row["engagement"][side].items()) or "-"
-            for side in SIDES
-        ]
+        cells = [_engagement_cell(row["engagement"][side]) for side in SIDES]
         lines.append(f"| {row['fixture']} | {row['journey']} | {cells[0]} | {cells[1]} |")
     return lines
+
+
+def _engagement_cell(tally: dict) -> str:
+    """``outcome: n`` per outcome; ``untraced`` as ``untraced: n/m samples``."""
+    total = sum(tally.values())
+    cells = [
+        f"untraced: {count}/{total} samples" if outcome == "untraced" else f"{outcome}: {count}"
+        for outcome, count in tally.items()
+    ]
+    return "; ".join(cells) or "-"
 
 
 # Same-runner comparators: (apm journey, comparator journey) timed in one job.
