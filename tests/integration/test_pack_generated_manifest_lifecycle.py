@@ -34,6 +34,7 @@ pytestmark = [
     pytest.mark.e2e,
     pytest.mark.integration,
     pytest.mark.requires_apm_binary,
+    pytest.mark.lifecycle_smoke,
     pytest.mark.promise("P-OWN-pack-plugin-manifests", "P-INV-I2", "P-INV-I5"),
 ]
 
