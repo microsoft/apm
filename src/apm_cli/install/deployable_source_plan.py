@@ -24,7 +24,7 @@ from apm_cli.utils.path_security import (
     ensure_path_within_resolved,
     has_symlink_component,
 )
-from apm_cli.utils.paths import portable_relpath, portable_relpaths, relative_to
+from apm_cli.utils.paths import is_user_home, portable_relpath, portable_relpaths, relative_to
 
 if TYPE_CHECKING:
     from apm_cli.utils.diagnostics import DiagnosticCollector
@@ -220,7 +220,8 @@ class DeployableSourcePlan:
         def add_direct_matching_files(
             root: Path, pattern: str, on_symlink: Callable[[Path], None] | None = None
         ) -> None:
-            if not source_directory(root, on_symlink):
+            # HOME's own top level is never content (one predicate, #5838 D0b).
+            if is_user_home(root) or not source_directory(root, on_symlink):
                 return
             for path in root.iterdir():
                 if path.match(pattern):
