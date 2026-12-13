@@ -31,6 +31,11 @@
     "tests/lifecycle/scenarios/test_skill_select_by_frontmatter_name.py::test_a_folder_that_case_folds_to_another_skills_name_is_refused_naming_both",
     "tests/lifecycle/scenarios/test_skill_select_by_frontmatter_name.py::test_a_dev_dependency_records_the_folder_a_case_variant_names",
     "tests/lifecycle/scenarios/test_skill_select_by_frontmatter_name.py::test_every_declaration_of_a_dependency_records_its_folders",
-    "tests/lifecycle/scenarios/test_skill_select_by_frontmatter_name.py::test_a_manifest_folder_selector_stays_folder_first_across_reinstalls"
+    "tests/lifecycle/scenarios/test_skill_select_by_frontmatter_name.py::test_a_manifest_folder_selector_stays_folder_first_across_reinstalls",
+    "tests/integration/test_shadowed_declared_skills_lifecycle.py::test_every_real_integration_names_the_declared_skill_the_root_set_keeps_out",
+    "tests/integration/test_shadowed_declared_skills_lifecycle.py::test_no_line_when_no_declared_skill_is_kept_out",
+    "tests/integration/test_shadowed_declared_skills_lifecycle.py::test_a_linked_root_that_deploys_still_names_the_declared_skill",
+    "tests/integration/test_shadowed_declared_skills_lifecycle.py::test_a_projects_own_apm_skills_print_no_line",
+    "tests/integration/test_shadowed_declared_skills_lifecycle.py::test_skill_declared_is_refused_without_a_hint"
   ]
 }

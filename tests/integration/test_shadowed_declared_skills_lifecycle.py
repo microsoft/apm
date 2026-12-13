@@ -91,7 +91,7 @@ def test_every_real_integration_names_the_declared_skill_the_root_set_keeps_out(
 
     write(repository.worktree / "skills" / "other" / "SKILL.md", skill_md("other", "v2"))
     world.repos.commit(repository, message="bump other")
-    updated = world.apm(consumer, "update", "--yes", "--no-policy")
+    updated = world.apm(consumer, "update", "--yes")
     assert output(updated).count(_LINE) == 1, output(updated)
     assert "v2" in (skills / "other" / "SKILL.md").read_text(encoding="utf-8"), output(updated)
     assert not (skills / "declared").exists(), output(updated)
