@@ -428,6 +428,10 @@ class DeploymentMaterializationSession:
             and (owner is None or owner in self._records[key].owners)
         }
 
+    def receipt_owners(self) -> dict[str, tuple[str, ...]]:
+        """Map each receipted physical path to the owners its receipt names (#3188)."""
+        return {path: self._records[key].owners for path, key in self._physical_keys.items()}
+
     def receipt_held(self, path: Path) -> bool:
         """Return whether *path* still holds the bytes this installation receipted there."""
         record = self._records.get(self._physical_keys.get(resolve_path(path).as_posix(), ""))

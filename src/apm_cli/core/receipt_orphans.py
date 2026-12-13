@@ -18,6 +18,7 @@ through ``DeploymentMaterializationSession``.
 from __future__ import annotations
 
 import os
+import stat
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -120,11 +121,25 @@ def _shared_configs(root: Path) -> tuple[frozenset[str], str]:
     texts: list[str] = []
     for _target, config, sidecar, _cleanup in _merged_hook_configs(root, KNOWN_TARGETS.values()):
         shared.update(_spelling(path.resolve()) for path in (config, sidecar))
-        try:
-            texts.append(config.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError):
-            continue
+        text = _regular_file_text(config)
+        if text is not None:
+            texts.append(text)
     return frozenset(shared), "\n".join(texts)
+
+
+def _regular_file_text(path: Path) -> str | None:
+    """*path*'s text when it is a regular file; never blocks on a FIFO or device."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            return None
+        try:
+            return handle.read().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            return None
 
 
 def _is_native_input(path: Path, prefixes: tuple[str, ...], shared: frozenset[str]) -> bool:
@@ -156,12 +171,20 @@ def _select(
     if not receipts:
         return ()
     root = session.root
+    lockfiles = [lockfile for lockfile in lockfiles if lockfile is not None]
+    # A surviving owner (a dependency still locked, the project, a local bundle)
+    # keeps every file its receipt names: its own cleanup decides them.
+    surviving = frozenset().union(*map(DeploymentLedgerCodec.valid_owner_keys, lockfiles))
+    owners = session.receipt_owners()
+    orphaned = sorted(p for p in receipts if surviving.isdisjoint(owners.get(p, ())))
+    if not orphaned:
+        return ()  # every receipt names a surviving owner: no filesystem work at all
     values = _claimed_values(lockfiles, deployed)
     prefixes = _native_input_prefixes(root, targets)
     shared, config_text = _shared_configs(root)
     lexical = _claimed_spellings(root, values, resolved=False)
     survivors: list[tuple[Path, str, bool]] = []
-    for physical in sorted(receipts):
+    for physical in orphaned:
         path = Path(physical)
         rel = relative_posix(path, root)  # both resolved: lexical, no syscalls
         if rel is None or not _is_native_input(path, prefixes, shared):

@@ -839,7 +839,7 @@ def prune(ctx, dry_run):
 
         receipt_cleaned = (
             0
-            if failed_count
+            if failed_count or not unclaimed
             else _remove_unclaimed(
                 project_root, lockfile, prior_lockfile, logger, unclaimed_targets
             )

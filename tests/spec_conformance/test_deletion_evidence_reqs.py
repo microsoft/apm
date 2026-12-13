@@ -1520,7 +1520,7 @@ def test_only_native_inputs_are_candidates_and_a_shared_hook_config_claims_its_s
 
 
 def _claimed_skill_project(root: Path, count: int) -> str:
-    """Deploy, receipt and lock-claim *count* skills; return the lock YAML."""
+    """Receipt *count* skills to removed beta, all claimed by alpha's lock entry; return it."""
     from apm_cli.core.deployment_ledger import DeploymentMaterializationSession
     from apm_cli.core.scope import InstallScope
 
@@ -1530,7 +1530,7 @@ def _claimed_skill_project(root: Path, count: int) -> str:
         path = root / ".claude" / "skills" / f"s{index:03d}" / "SKILL.md"
         path.parent.mkdir(parents=True)
         path.write_text(f"---\nname: s{index:03d}\n---\nSkill.\n", encoding="utf-8")
-        session.record({path: compute_file_hash(path)}, _CLAUDE, "./pkgs/alpha")
+        session.record({path: compute_file_hash(path)}, _CLAUDE, "./pkgs/beta")
         claims.append(f"  - .claude/skills/s{index:03d}/SKILL.md\n")
     session.flush()
     return _LOCK.replace(
@@ -1590,10 +1590,11 @@ def test_a_claim_spelled_through_a_linked_folder_keeps_the_file(
     (root / ".claude" / "skills" / "alpha").symlink_to("real", target_is_directory=True)
     root = root.resolve()
     session = DeploymentMaterializationSession(root, InstallScope.PROJECT, None)
-    session.record({real.resolve(): compute_file_hash(real)}, _CLAUDE, "./pkgs/alpha")
+    session.record({real.resolve(): compute_file_hash(real)}, _CLAUDE, "./pkgs/beta")
     session.flush()
 
-    # The lock claims .claude/skills/alpha/SKILL.md: lexically another path.
+    # Removed beta's receipt; alpha's lock entry claims .claude/skills/alpha/SKILL.md,
+    # lexically another path.
     selected = receipt_orphans(
         root, InstallScope.PROJECT, LockFile.from_yaml(_LOCK), targets=_CLAUDE
     )
