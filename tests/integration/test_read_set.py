@@ -325,8 +325,10 @@ def test_the_capability_probe_fails_closed(tmp_path, monkeypatch) -> None:
     overlay = listing_capability.probe_device(
         tmp_path / "overlay", filesystems=listing_capability.LISTING_FILESYSTEMS - here
     )
-    monkeypatch.setattr(Path, "write_bytes", lambda *_a: (_ for _ in ()).throw(OSError("boom")))
+    (tmp_path / "broken").mkdir()
+    monkeypatch.setattr(os, "open", lambda *_a, **_k: (_ for _ in ()).throw(OSError("boom")))
     broken = listing_capability.probe_device(tmp_path / "broken")
+    monkeypatch.undo()
 
     assert (tmp_path / "ok").is_dir()
     assert proven == os.lstat(tmp_path / "ok").st_dev
@@ -665,3 +667,233 @@ def test_every_probe_api_notes_an_absence_a_concurrent_writer_fills(
     with pytest.raises(ValueError, match=r"changed during the run"):
         read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
     assert target.is_dir()
+
+
+# -- #5838 record v3 (Train 3 car 1): record-validity hardening, T-a and T-b
+
+
+def _outside(action) -> None:
+    """Run *action* as a concurrent writer would: not this run's own I/O."""
+    saved = list(read_set._ACTIVE)
+    read_set._ACTIVE.clear()
+    read_set._bind(None)
+    try:
+        action()
+    finally:
+        read_set._ACTIVE.extend(saved)
+        read_set._bind(saved[-1] if saved else None)
+
+
+def test_the_listing_probe_never_writes_through_a_planted_link(tmp_path) -> None:
+    """Ta-2, cell (1): the probe entry is created new (O_EXCL, O_NOFOLLOW): a link
+    already at its name is left alone, its target is untouched, and nothing is proven."""
+    scratch = tmp_path / "probe"
+    scratch.mkdir()
+    sentinel = tmp_path / "sentinel.txt"
+    sentinel.write_bytes(b"keep")
+    (scratch / f".listing-probe-{os.getpid()}").symlink_to(sentinel)
+    here = frozenset({listing_capability.fs_type(str(tmp_path))})
+
+    device = listing_capability.probe_device(scratch, filesystems=here)
+
+    assert device is None
+    assert sentinel.read_bytes() == b"keep"
+
+
+def test_a_path_probed_present_and_deleted_before_the_settle_makes_no_snapshot(tmp_path) -> None:
+    """Tb-2, cell (3): a probe found the path present; it is gone at the settle."""
+    optional = tmp_path / "optional.md"
+    optional.write_text("x", encoding="utf-8")
+    _settled(optional)
+    reads = _captured(lambda: os.path.exists(optional))
+    optional.unlink()  # after the probe, before _settle
+
+    with pytest.raises(ValueError, match=r"changed during the run \(deleted\)"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+    assert not optional.exists()
+
+
+def test_a_path_probed_absent_then_read_and_deleted_within_the_run_makes_no_snapshot(
+    tmp_path,
+) -> None:
+    """Tb-2, cell (4) (AUD N1): absent at the first probe, created by a concurrent
+    writer, read by the run, then deleted again before the settle."""
+    later = tmp_path / "later.md"
+    _settled()
+
+    def run() -> None:
+        os.path.exists(later)
+        _outside(lambda: later.write_text("now here", encoding="utf-8"))
+        later.read_text(encoding="utf-8")
+        _outside(later.unlink)
+
+    reads = _captured(run)
+
+    with pytest.raises(ValueError, match=r"changed during the run \(deleted\)"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+    assert not later.exists()
+
+
+def test_an_optional_path_that_never_existed_records_and_hits(tmp_path) -> None:
+    """Cell (5), control: only a probe that found the path counts; one that never did
+    stays a keyed absence, so the record is made and the next run hits."""
+    optional = tmp_path / "never.md"
+    _settled()
+    reads = _captured(lambda: (os.path.exists(optional), os.path.isfile(optional)))
+    issued = time.time_ns()
+
+    shot = read_set.snapshot(reads, issued, (), _fine_device(tmp_path), reads.started_ns)
+
+    assert shot["paths"][str(optional)] == {"kind": "absent"}
+    assert read_set.unchanged(shot, issued) == ""
+    assert not optional.exists()
+
+
+# -- C1: a followed link's target that changes during the run (#5838 record v3)
+
+
+_FOLLOWING = {
+    "os.stat": lambda p: os.stat(p),
+    "os.path.exists": lambda p: os.path.exists(p),
+    "os.path.isfile": lambda p: os.path.isfile(p),
+    "Path.exists": lambda p: Path(p).exists(),
+    "os.access": lambda p: os.access(p, os.F_OK),
+}
+
+
+@pytest.mark.parametrize("probe", sorted(_FOLLOWING))
+def test_a_followed_link_whose_target_is_deleted_before_the_settle_makes_no_snapshot(
+    tmp_path, probe
+) -> None:
+    target = tmp_path / "real.md"
+    target.write_text("x", encoding="utf-8")
+    link = tmp_path / "alias.md"
+    link.symlink_to(target)
+    _settled(target)
+    reads = _captured(lambda: _FOLLOWING[probe](link))
+    target.unlink()
+
+    with pytest.raises(ValueError, match=r"changed during the run \(deleted\)"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+    assert link.is_symlink() and not target.exists()
+
+
+def test_a_followed_link_whose_target_changes_kind_makes_no_snapshot(tmp_path) -> None:
+    """C1 (AUD): the target must still be there with the type the probe saw."""
+    target = tmp_path / "real"
+    target.write_text("x", encoding="utf-8")
+    link = tmp_path / "alias"
+    link.symlink_to(target)
+    _settled(target)
+    reads = _captured(lambda: os.stat(link))
+    target.unlink()
+    target.mkdir()
+    old = time.time() - 3600
+    os.utime(target, (old, old))  # only the kind tells the change
+
+    with pytest.raises(ValueError, match=r"changed during the run \(kind\)"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+    assert target.is_dir()
+
+
+@pytest.mark.parametrize("probe", ["lstat", "readlink"])
+def test_a_link_only_probe_of_a_link_whose_target_is_gone_still_records(tmp_path, probe) -> None:
+    """C1 control: lstat and readlink never follow, so an absent target is a keyed absence."""
+    target = tmp_path / "real.md"
+    target.write_text("x", encoding="utf-8")
+    link = tmp_path / "alias.md"
+    link.symlink_to(target)
+    _settled(target)
+    reads = _captured(lambda: getattr(os, probe)(link))
+    target.unlink()
+    issued = time.time_ns()
+
+    shot = read_set.snapshot(reads, issued, (), _fine_device(tmp_path), reads.started_ns)
+
+    assert shot["paths"][str(target)] == {"kind": "absent"}
+    assert link.is_symlink()
+
+
+def _cellar(root: Path) -> Path:
+    """A Homebrew-style tree: bin/tool -> ../Cellar/tool/1/bin/tool."""
+    real = root / "Cellar" / "tool" / "1" / "bin" / "tool"
+    real.parent.mkdir(parents=True)
+    real.write_text("#!/bin/sh\n", encoding="utf-8")
+    (root / "bin").mkdir()
+    (root / "bin" / "tool").symlink_to(Path("..") / "Cellar" / "tool" / "1" / "bin" / "tool")
+    return real
+
+
+def test_a_homebrew_style_dotdot_link_in_a_physical_directory_records_and_hits(tmp_path) -> None:
+    """C1 narrowing control: '..' out of a parent whose spelling is its real location
+    resolves lexically exactly as the kernel does, so it keeps the replay."""
+    root = Path(os.path.realpath(tmp_path)) / "brew"
+    root.mkdir()
+    real = _cellar(root)
+    _settled(real)
+    reads = _captured(lambda: os.path.exists(root / "bin" / "tool"))
+    issued = time.time_ns() + 10 * read_set.RACY_GRAIN_NS
+
+    shot = read_set.snapshot(reads, issued, (), _fine_device(root), reads.started_ns)
+
+    assert shot["paths"][str(real)]["kind"] == "file"
+    assert read_set.unchanged(shot, issued) == ""
+    assert real.is_file()
+
+
+def test_a_dotdot_link_inside_a_linked_directory_makes_no_snapshot(tmp_path) -> None:
+    """C1: a link in a directory reached through a link: its '..' climbs from the
+    directory's real location, not from the spelling the chain would key."""
+    base = Path(os.path.realpath(tmp_path))
+    real_bin = base / "real" / "bin"
+    real_bin.mkdir(parents=True)
+    cellar = base / "real" / "Cellar" / "tool"
+    cellar.parent.mkdir(parents=True)
+    cellar.write_text("#!/bin/sh\n", encoding="utf-8")
+    (real_bin / "tool").symlink_to(Path("..") / "Cellar" / "tool")
+    (base / "brew").mkdir()
+    (base / "brew" / "bin").symlink_to(real_bin)
+    _settled(cellar)
+    reads = _captured(lambda: os.path.exists(base / "brew" / "bin" / "tool"))
+
+    with pytest.raises(ValueError, match=r"climbs with '\.\.' through a link"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(base), reads.started_ns)
+    assert cellar.is_file()
+
+
+def test_a_dotdot_after_a_link_inside_the_target_makes_no_snapshot(tmp_path) -> None:
+    """C1 (AUD H-A): L -> jump/../T with jump a link: the kernel reads E/T, the lexical
+    spelling names a decoy D/T; the file the run saw is deleted before the settle."""
+    base = Path(os.path.realpath(tmp_path))
+    d, e = base / "D", base / "E" / "deep"
+    d.mkdir()
+    e.mkdir(parents=True)
+    (d / "jump").symlink_to(e)
+    seen = base / "E" / "T"
+    seen.write_text("real", encoding="utf-8")
+    (d / "T").write_text("decoy", encoding="utf-8")
+    (d / "L").symlink_to("jump/../T")
+    _settled(seen)
+    reads = _captured(lambda: os.path.isfile(d / "L"))
+    seen.unlink()
+
+    with pytest.raises(ValueError, match=r"climbs with '\.\.' through a link"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(base), reads.started_ns)
+    assert (d / "T").read_text(encoding="utf-8") == "decoy"
+
+
+def test_a_followed_file_that_becomes_a_directory_makes_no_snapshot(tmp_path) -> None:
+    """C1 (AUD H-B): a followed probe of a plain path keeps the type it saw; with the
+    birth time hidden (as on Linux), only the kind tells the change."""
+    probed = tmp_path / "plugin.json"
+    probed.write_text("{}", encoding="utf-8")
+    _settled(probed)
+    reads = _captured(lambda: os.path.isfile(probed))
+    probed.unlink()
+    probed.mkdir()
+    old = time.time() - 3600
+    os.utime(probed, (old, old))  # macOS: pulls st_birthtime back too, as Linux has none
+
+    with pytest.raises(ValueError, match=r"changed during the run \(kind\)"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+    assert probed.is_dir()
