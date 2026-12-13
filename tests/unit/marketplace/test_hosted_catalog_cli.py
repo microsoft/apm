@@ -150,12 +150,15 @@ def test_marketplace_list_prints_catalog_urls_without_query_and_warns_on_load(tm
         ),
         encoding="utf-8",
     )
-    result = CliRunner().invoke(marketplace, ["list"])
+    # The plain list prints each source on one line, so a leaked query is one string.
+    with patch("apm_cli.commands.marketplace._get_console", return_value=None):
+        result = CliRunner().invoke(marketplace, ["list"])
     assert result.exit_code == 0, result.output
     output = " ".join(result.output.split())
     assert "S3CRETVALUE" not in output
     assert output.count(_WARNING) == 2
-    assert "h.example.com/artifactory" in output
+    assert f"jf ({_JFROG})" in output
+    assert "git (git.example.com/t/cat)" in output
 
 
 def test_an_apm_yml_marketplaces_entry_warns_once_on_parse(capsys):
