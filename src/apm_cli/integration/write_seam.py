@@ -37,7 +37,7 @@ _ABSENT, _DIR = "absent", "dir"
 
 _recorder: Recorder | None = None
 # Notified after each write completes: the journal seals what APM wrote (#4863).
-_after: Callable[[Path], None] | None = None
+_after: Callable[[Path, str | None], None] | None = None
 # The listening journal's token, so the config file records can name it (#5051).
 _journal: str | None = None
 _planning = False
@@ -66,7 +66,9 @@ def planning() -> Iterator[None]:
 
 
 def listen(
-    recorder: Recorder, after: Callable[[Path], None] | None = None, journal: str | None = None
+    recorder: Recorder,
+    after: Callable[[Path, str | None], None] | None = None,
+    journal: str | None = None,
 ) -> None:
     """Route every deploy write through *recorder*, and each finished one through *after*.
 
@@ -151,19 +153,23 @@ def record_before_write(
             recorder(Path(os.path.realpath(path)), True, expected, **extra)
 
 
-def record_after_write(path: str | os.PathLike[str], *, follow: bool = False) -> None:
+def record_after_write(
+    path: str | os.PathLike[str], *, follow: bool = False, written: str | None = None
+) -> None:
     """Report that the write to *path* finished, so the journal seals its bytes (#4863).
 
     *follow* reports a symlink's destination too, as :func:`record_before_write` does.
+    *written* is the exact hash of the bytes the caller just wrote from memory: the
+    journal seals that digest instead of reading the file back (#5838 L1).
     """
     from apm_cli.utils.path_security import forget_named
 
     forget_named(path)
     after = _after
     if after is not None:
-        after(Path(path))
+        after(Path(path), written)
         if follow and os.path.islink(path):
-            after(Path(os.path.realpath(path)))
+            after(Path(os.path.realpath(path)), written)
 
 
 def record_before_mkdir(path: str | os.PathLike[str]) -> None:
@@ -284,15 +290,16 @@ def _copy2_bytes(source: Path, destination: Path, data: bytes) -> Path:
     """``copy2`` that writes *data* (*source*'s verified content) with *source*'s metadata."""
     from apm_cli.utils.content_hash import exact_hash_of_bytes
 
+    expected = exact_hash_of_bytes(data)
     record_before_write(
         destination,
         follow=True,
-        expected=exact_hash_of_bytes(data),
+        expected=expected,
         size=len(data),
         walked_at_publish=True,
     )
     copied = atomic_io.atomic_copy(source, destination, metadata=True, data=data)
-    record_after_write(destination, follow=True)
+    record_after_write(destination, follow=True, written=expected)
     return copied
 
 

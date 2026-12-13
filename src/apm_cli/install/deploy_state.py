@@ -63,6 +63,25 @@ def entry_state(path: Path) -> str:
     return "absent" if not os.path.lexists(path) else "other"
 
 
+def sealed_state(path: Path, written: str | None, *, entry: bool) -> Any:
+    """What a seal records at *path*: :func:`entry_state` below a unit, else :func:`path_state`.
+
+    *written* is the exact hash of the bytes a writer just wrote from memory: a
+    regular file is then sealed with that digest and only its mode is read (one
+    ``lstat``) instead of reading its bytes back (#5838 L1).
+    """
+    info = None
+    if written is not None:
+        try:
+            info = os.lstat(path)
+        except OSError:
+            info = None
+    if info is not None and stat.S_ISREG(info.st_mode):
+        mode = stat.S_IMODE(info.st_mode)
+        return f"{written}:{mode}" if entry else {"file": written, "mode": mode}
+    return entry_state(path) if entry else path_state(path)
+
+
 def file_mode(path: Path) -> int:
     return stat.S_IMODE(path.lstat().st_mode)
 

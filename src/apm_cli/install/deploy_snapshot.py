@@ -43,8 +43,8 @@ from typing import Any, Literal
 from apm_cli.install import deploy_replay_state as _links
 from apm_cli.install import journal_modes as _modes
 from apm_cli.install.deploy_state import ABSENT as _ABSENT
-from apm_cli.install.deploy_state import entry_state as _entry
 from apm_cli.install.deploy_state import path_state as _state
+from apm_cli.install.deploy_state import sealed_state as _sealed_state
 from apm_cli.install.deploy_state import tree_hashes as _tree_hashes
 from apm_cli.install.deploy_state import valid_state as _valid_state
 from apm_cli.utils.content_hash import compute_file_hash
@@ -263,22 +263,22 @@ class DeployJournal:
             return
         index, sub = found
         line: dict[str, Any] = {event: index, "sub": sub}
-        if event == "sealed":
-            line["state"] = _state(path) if not sub else _entry(path)
+        if event == "sealed":  # *expected*: the exact hash of bytes written from memory
+            line["state"] = _sealed_state(path, expected, entry=bool(sub))
         else:
             line["expected"] = expected
             if size is not None:
                 line["size"] = size
         self._append_line(line)
 
-    def after_write(self, path: Path) -> None:
-        """Seal what APM just wrote at *path* (the post-write seal, #4863).
+    def after_write(self, path: Path, written: str | None = None) -> None:
+        """Seal what APM just wrote at *path* (#4863; *written*: :func:`_sealed_state`).
 
         Replay changes a path only while it holds its prior state, nothing,
         these bytes, or a write APM began and never sealed.
         """
         with self._lock:
-            self._event("sealed", Path(os.path.abspath(path)))
+            self._event("sealed", Path(os.path.abspath(path)), written)
 
     def mark_commit(self, lockfile_identity: str) -> None:
         """Name the lockfile this install is about to commit, or committed.
