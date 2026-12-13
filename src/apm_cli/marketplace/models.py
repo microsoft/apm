@@ -171,7 +171,7 @@ def credential_query_keys(url: str) -> tuple[str, ...]:
     found = {
         name.lower()
         for name, _value in parse_qsl(query, keep_blank_values=True)
-        if name.lower() in CREDENTIAL_QUERY_KEYS
+        if name
     }
     return tuple(sorted(found))
 
