@@ -1,0 +1,74 @@
+"""Owner cells for the shared user-wide MCP audit check (#4864)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from apm_cli.deps.lockfile import LockFile
+from apm_cli.policy.shared_mcp_audit import CHECK_NAME, check_shared_mcp_entries
+
+pytestmark = [
+    pytest.mark.component,
+    pytest.mark.promise("P-OWN-legacy-mcp-ownership-key-migration"),
+]
+
+_DECLARED = {"name": "notes", "registry": False, "transport": "http", "url": "http://x/y"}
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setenv("HOME", str(home))
+    return home
+
+
+def _lock(*, omitted: bool = False) -> LockFile:
+    lock = LockFile()
+    lock.mcp_servers = ["notes"]
+    lock.mcp_configs = {"notes": dict(_DECLARED)}
+    if omitted:
+        lock.mcp_omissions = {"notes": {"reason": "deliberate"}}
+    return lock
+
+
+def test_a_declared_entry_missing_from_the_shared_config_is_reported(
+    home: Path, tmp_path: Path
+) -> None:
+    shared = home / ".codeium" / "windsurf" / "mcp_config.json"
+    shared.parent.mkdir(parents=True)
+    shared.write_text(json.dumps({"mcpServers": {"other": {"url": "http://o"}}}))
+
+    (result,) = check_shared_mcp_entries(tmp_path / "project", _lock(), ["windsurf"], False)
+
+    assert result.name == CHECK_NAME and not result.passed
+    assert result.details == [
+        f"MCP server 'notes' (windsurf): this project declares it, but it is missing from "
+        f"{shared.as_posix()}"
+    ]
+    assert shared.read_text() == json.dumps({"mcpServers": {"other": {"url": "http://o"}}})
+
+
+def test_a_deliberately_omitted_server_is_never_judged(home: Path, tmp_path: Path) -> None:
+    assert (
+        check_shared_mcp_entries(tmp_path / "project", _lock(omitted=True), ["windsurf"], False)
+        == ()
+    )
+
+
+def test_a_workspace_config_is_never_judged_as_shared(home: Path, tmp_path: Path) -> None:
+    """Claude's project config lives in the project: a missing entry there is not this
+    check's to report, even with the file absent."""
+    project = tmp_path / "project"
+    project.mkdir()
+
+    assert check_shared_mcp_entries(project, _lock(), ["claude"], False) == ()
+    assert not (project / ".mcp.json").exists()
+
+
+def test_a_user_scope_audit_is_not_judged(home: Path, tmp_path: Path) -> None:
+    assert check_shared_mcp_entries(tmp_path / "project", _lock(), ["windsurf"], True) == ()
