@@ -1346,3 +1346,36 @@ def test_audit_names_an_unowned_leftover_the_next_install_retires(project: Path)
     assert (write.runtime, write.name, retirable) == ("copilot", SERVER, True)
     assert shown == ".mcp.json"
     assert SERVER in _config(project).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("key", "recorded", "entry", "removed"),
+    [
+        (SERVER, "written", ENTRY, True),
+        (SERVER, "written", {**ENTRY, "args": ["--edited"]}, False),
+        (SERVER, None, ENTRY, False),
+        (None, "written", ENTRY, False),
+        ("other-mcp", "written", ENTRY, False),
+    ],
+    ids=["recorded-write", "edited", "no-fingerprint", "no-key", "other-key"],
+)
+def test_a_receipt_removes_only_a_fingerprinted_write_at_its_exact_key(
+    project: Path, key: str | None, recorded: str | None, entry: dict, removed: bool
+) -> None:
+    """Without a fingerprint there is no baseline: the removal owner never proves it."""
+    from apm_cli.install.mcp.write_receipts import McpWrite, _ident
+
+    _write_entries(project, {SERVER: entry})
+    store = McpWriteReceipts.open_for_install(project, user_scope=False, logger=_Logger())
+    client = store._client("copilot")
+    fingerprint = client.managed_fingerprint(ENTRY) if recorded == "written" else None
+    write = McpWrite("copilot", SERVER, str(_config(project)), key, fingerprint)
+    store.writes[_ident(write)] = write
+    before = _config(project).read_bytes()
+
+    store.retire_undeclared(set(), exclude=None, logger=_Logger())
+
+    if removed:
+        assert SERVER not in _servers(project)
+    else:
+        assert _config(project).read_bytes() == before

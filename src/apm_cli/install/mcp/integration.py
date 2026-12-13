@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from apm_cli.deps.lockfile_write_authority import lockfile_exists
 from apm_cli.install.mcp.unowned_writes import mark_unowned_mcp_writes, retire_unowned_mcp_writes
+from apm_cli.install.mcp.write_receipts import retire_undeclared_mcp_writes
 
 if TYPE_CHECKING:
     from apm_cli.core.command_logger import InstallLogger
@@ -970,14 +971,12 @@ def run_mcp_integration(  # noqa: PLR0913
         )
 
     if should_install:
-        from apm_cli.install.mcp.write_receipts import retire_undeclared_mcp_writes
-
         # No prior lockfile names APM's servers: this installation's write
         # evidence retires the entries APM wrote and no longer deploys (#4737).
         # Otherwise the entries it kept are announced again.
         retire_undeclared_mcp_writes(
             new_mcp_servers | builtins.set(deferred),
-            declared_configs={**new_mcp_configs, **deferred},
+            declared_configs=(configs := {**new_mcp_configs, **deferred}),
             project_root=project_root,
             user_scope=user_scope,
             exclude=exclude,
@@ -989,7 +988,6 @@ def run_mcp_integration(  # noqa: PLR0913
             target_decision=target_decision,
         )
         if pre_install_lock is not None and not frozen and runtime is None:  # #4864
-            configs = {**new_mcp_configs, **deferred}
             retire_unowned_mcp_writes(lock_path, configs, project_root, user_scope, exclude, logger)
 
     if prepared.omission_view is not None and lockfile_exists(lock_path):

@@ -78,12 +78,16 @@ class UnownedMcpWrites:
 
         Returns the names of the servers whose entries were removed.
         """
+        from apm_cli.install.mcp.fingerprint import is_masked_fingerprint
+
         included = self.included_runtimes(exclude)
         removed: set[str] = set()
         for write in self.unclaimed(claimed, configs):
             if write.runtime not in included:
                 continue
-            if self.retirable(write) and self._remove_entry(write, logger):
+            # A masked fingerprint cannot rule out an edit; the owner proves the rest.
+            masked = is_masked_fingerprint(write.content_hash)
+            if not masked and self._remove_entry(write, logger):
                 removed.add(write.name)
                 continue
             self.warn_unclaimed(write, logger)
