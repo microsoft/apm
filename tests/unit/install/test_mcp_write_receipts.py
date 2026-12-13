@@ -315,6 +315,73 @@ def test_evidence_bound_to_another_installation_is_set_aside_once(project: Path)
     assert kept_mcp_writes(project, user_scope=False, managed=()) == []
 
 
+@pytest.mark.parametrize("user_scope", [False, True], ids=["project", "user"])
+def test_both_scopes_bind_mcp_evidence_to_the_installation_identity(
+    project: Path, user_scope: bool
+) -> None:
+    """#4864 U2: project and user scope take one binding decision in McpWriteReceipts.open.
+
+    At user scope the root is the home directory and its identity is
+    ``$HOME/.apm-local/installation``. Evidence another installation wrote is set
+    aside at both scopes and the entry it lists stays; none is retired.
+    """
+    from apm_cli.factory import ClientFactory
+
+    root = Path.home() if user_scope else project
+    config = Path(
+        ClientFactory.create_client(
+            "copilot", project_root=root, user_scope=user_scope
+        ).get_config_path()
+    )
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps({"mcpServers": {SERVER: ENTRY}}, indent=2) + "\n")
+    with journal_mcp_writes(root, user_scope=user_scope, logger=_Logger()):
+        note_mcp_write("copilot", SERVER, mcp_native_hash(ENTRY))
+    path = McpWriteReceipts.open(root, user_scope=user_scope).path
+    old = path.read_bytes()
+    before = config.read_bytes()
+    (root / ".apm-local" / "installation").write_text("0" * 32 + "\n")
+    logger = _Logger()
+
+    retire_undeclared_mcp_writes(
+        set(), project_root=root, user_scope=user_scope, exclude=None, logger=logger
+    )
+
+    assert config.read_bytes() == before, "another installation's entry was changed"
+    assert logger.removed == set()
+    _assert_set_aside(logger.warnings, path, old)
+    assert not path.exists()
+
+
+def test_the_mcp_evidence_binding_is_decided_once_for_both_scopes() -> None:
+    """#4864 U2: one ``session.binds`` call, in McpWriteReceipts.open, with no scope bypass."""
+    import ast
+
+    import apm_cli.install.mcp.write_receipts as owner
+
+    tree = ast.parse(Path(owner.__file__).read_text(encoding="utf-8"))
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "binds"
+    ]
+
+    assert len(calls) == 1, "MCP evidence binding must be decided in one place"
+    chain, node = [], calls[0]
+    while node in parents:
+        node = parents[node]
+        chain.append(node)
+    function = next(n for n in chain if isinstance(n, ast.FunctionDef))
+    klass = next(n for n in chain if isinstance(n, ast.ClassDef))
+    condition = next(n for n in chain if isinstance(n, ast.If)).test
+    names = {n.id for n in ast.walk(condition) if isinstance(n, ast.Name)}
+    assert (klass.name, function.name) == ("McpWriteReceipts", "open")
+    assert names == {"session", "data"}, f"the binding check is conditioned on {names}"
+
+
 def test_a_reclone_sets_aside_the_sibling_receipt_its_new_identity_cannot_bind(
     project: Path,
 ) -> None:
