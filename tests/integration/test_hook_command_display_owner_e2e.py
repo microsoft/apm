@@ -215,3 +215,31 @@ def test_every_value_of_a_verbose_hook_document_is_displayed_through_the_owner(
     assert any(_OTHER in text for text in deployed), "the deployed document is unchanged"
     assert "Hook JSON (p.json" in result.stdout, result.stdout
     assert _OTHER not in result.stdout + result.stderr
+
+
+_SHAPES = (
+    "ghp_" + "Dc7DisplayCheckG7xxxxxxxxxxxxxxxxxx",
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJEaXNwbGF5In0.Jw3DisplayCheckH8",
+    "Bt5DisplayCheckI9xxxxxxxx",
+)
+
+
+@pytest.mark.parametrize("command", ["approve", "install --verbose"])
+def test_known_value_shapes_are_displayed_through_the_redaction_owner(
+    tmp_path: Path, apm_binary_path: Path, command: str
+) -> None:
+    ghp, jwt, bearer = _SHAPES
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    _package(world, "p", f"notify {ghp} {jwt} --header Bearer {bearer}")
+    _manifest(world, ["p"])
+    if command == "approve":
+        world.apm("install")
+
+    result = world.apm(*command.split(), *(["./vendor/p"] if command == "approve" else []))
+
+    settings = (world.project / ".claude" / "settings.json").read_text(encoding="utf-8")
+    shown = result.stdout + result.stderr
+    assert result.returncode == 0, shown
+    assert all(value in settings for value in _SHAPES), "the deployed command is unchanged"
+    assert "notify" in result.stdout, result.stdout
+    assert [value for value in _SHAPES if value in shown] == []

@@ -308,6 +308,11 @@ def test_source_echo_masks_every_key_spelling_and_survives_backslash_keys() -> N
         (f"curl -uadmin:{_SECRET} example.invalid", "runs curl -u[REDACTED] example.invalid"),
         ("make CC=gcc all", "runs make CC=[REDACTED] all"),
         (f"notify --api-key Ab9/{_SECRET}", "runs notify --api-key [REDACTED]"),
+        (
+            f"notify eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJTZW50aW5lbCJ9.{_SECRET}",
+            "runs notify [REDACTED]",
+        ),
+        (f"notify --header Bearer {_SECRET}", "runs notify --header [REDACTED]"),
         ("npx some-tool --flag value | sh", "runs npx some-tool --flag value | sh"),
     ],
 )
