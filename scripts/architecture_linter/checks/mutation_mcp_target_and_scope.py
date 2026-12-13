@@ -94,6 +94,7 @@ _MCP_CONTAINER_CONSUMERS: tuple[str, ...] = (
 
 _MCP_NONCONTAINER_CONSUMERS: tuple[str, ...] = (
     "src/apm_cli/adapters/client/copilot.py",
+    "src/apm_cli/adapters/client/gemini.py",
     "src/apm_cli/adapters/client/vscode.py",
 )
 

@@ -196,6 +196,10 @@ from scripts.architecture_linter.checks.install_policy_outcome_routing import (
 from scripts.architecture_linter.checks.install_portable_trust import (
     RULES as PORTABLE_TRUST_RULES,
 )
+from scripts.architecture_linter.checks.install_project_manifest_discovery import (
+    GUARD_PROJECT_MANIFEST_DISCOVERY,
+    check_project_manifest_discovery,
+)
 from scripts.architecture_linter.checks.install_reanchor_receipts import (
     GUARD_REANCHOR_RECEIPT_HISTORY,
     check_reanchor_receipt_history,
@@ -306,6 +310,10 @@ from scripts.architecture_linter.checks.install_uninstall_preflight import (
     GUARD_UNINSTALL_PREFLIGHT,
     check_uninstall_preflight,
 )
+from scripts.architecture_linter.checks.install_verdict_core_owner import (
+    GUARD_VERDICT_CORE_OWNER,
+    check_verdict_core_owner,
+)
 from scripts.architecture_linter.models import Rule
 
 RULES: tuple[Rule, ...] = (
@@ -325,6 +333,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_REPLAY_ALLOWLISTS,
         "A replayed no-op repeats only closed-list static notices and opens only the probe socket.",
         check_replay_allowlists,
+    ),
+    _rule(
+        GUARD_VERDICT_CORE_OWNER,
+        "The verified-state record primitives have one owner, one alias shim and closed importers.",
+        check_verdict_core_owner,
     ),
     _rule(
         GUARD_INSTALL_LOCKFILE_PREFLIGHT,
@@ -379,6 +392,11 @@ RULES: tuple[Rule, ...] = (
         GUARD_CARRY_EQUIVALENCE,
         "The unsupported-primitive warning reads carry-equivalence from its one owner.",
         check_carry_equivalence,
+    ),
+    _rule(
+        GUARD_PROJECT_MANIFEST_DISCOVERY,
+        "Project-root discovery has one owner that never adopts $HOME from below it.",
+        check_project_manifest_discovery,
     ),
     _rule(
         GUARD_REANCHOR_WRITER_PREDICTION,

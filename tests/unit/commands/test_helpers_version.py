@@ -17,6 +17,8 @@ from unittest.mock import patch
 import pytest
 from click.testing import CliRunner
 
+from tests.utils.config_cache import config_cache_for
+
 pytestmark = pytest.mark.component
 
 # ---------------------------------------------------------------------------
@@ -108,7 +110,7 @@ class TestPrintVersionVerboseVersionFlag:
         monkeypatch.setattr(
             _conf,
             "_config_cache",
-            {"experimental": {"verbose_version": True}},
+            config_cache_for({"experimental": {"verbose_version": True}}),
         )
 
         result = _invoke_version(runner)

@@ -2889,6 +2889,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="MCP config view stops deriving scope from the aggregated declaration owner.",
     ),
     MutationCase(
+        guard_id="hooks-integrations-mcp-env-prompt-owner",
+        rule_id="mutation_writes.mcp_env_prompt_owner",
+        path="src/apm_cli/registry/operations.py",
+        old="        if not env_prompts_allowed():\n",
+        new="        if not os.sys.stdin.isatty():\n",
+        intent="The registry collector reads the TTY itself instead of asking the prompt owner.",
+    ),
+    MutationCase(
         guard_id="hooks-integrations-mcp-env-reference-owner",
         rule_id="mutation_writes.mcp_env_reference_owner",
         path="src/apm_cli/adapters/client/gemini.py",
@@ -3580,10 +3588,10 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="install-deployment-policy-remote-origin-owner",
         rule_id="install-deployment-policy-remote-origin-owner",
         path="src/apm_cli/policy/_remote.py",
-        old='    origin = _git(project_root, "remote", "get-url", "origin")\n',
+        old='        origin = _git(project_root, "remote", "get-url", "origin", deadline=deadline)\n',
         new=(
-            '    origin = _git(project_root, "remote", "get-url", "origin")\n'
-            '    origin = _git(project_root, "remote", "get-url", "origin")\n'
+            '        origin = _git(project_root, "remote", "get-url", "origin", deadline=deadline)\n'
+            '        origin = _git(project_root, "remote", "get-url", "origin", deadline=deadline)\n'
         ),
         intent="A second git-remote origin read appears outside the single canonical reader.",
     ),
@@ -3612,6 +3620,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="def classify_agent_source_file(",
         new="def classify_agent_source_file_disabled(",
         intent="Primitive classification loses its canonical agent-source classifier.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-project-manifest-discovery",
+        rule_id="install-deployment-project-manifest-discovery",
+        path="src/apm_cli/commands/_helpers.py",
+        old="        if candidate != cwd and is_home is not None and is_home(candidate):\n",
+        new="        if False:\n",
+        intent="Project-root discovery walks past $HOME and adopts a stray ~/apm.yml (#5448).",
     ),
     MutationCase(
         guard_id="install-deployment-prospective-dry-run-plan",
@@ -4037,6 +4053,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         ),
         intent="An MCP adapter parses a user config with json.loads, bypassing the BOM-aware "
         "refusal owner (#5664).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-verdict-core-owner",
+        rule_id="install-deployment-verdict-core-owner",
+        path="src/apm_cli/install/verdict_record.py",
+        old="_read_nofollow = _core.read_nofollow\n",
+        new="def _read_nofollow(path):\n    return open(path, 'rb').read()\n",
+        intent="The record re-implements the no-follow read instead of aliasing its owner.",
     ),
     MutationCase(
         guard_id="marketplace-catalog-origin-fetch-pin",
@@ -4471,6 +4495,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Package-target authorization re-reads the raw manifest targets field.",
     ),
     MutationCase(
+        guard_id="registry-delegation-mcp-effective-registries",
+        rule_id="registry_delegation.mcp_effective_registries",
+        path="src/apm_cli/policy/install_preflight.py",
+        old="        registries = manifest_effective_registries(manifest_file(project_root))\n",
+        new="        registries = {}\n",
+        intent="An MCP-only install is judged against no registries again (#5779).",
+    ),
+    MutationCase(
         guard_id="registry-delegation-mcp-json-value-encoding",
         rule_id="registry_delegation.mcp_json_value_encoding",
         path="src/apm_cli/adapters/client/kiro.py",
@@ -4796,9 +4828,9 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="transport-platform-git-credential-origin",
         rule_id="transport-platform-git-credential-origin",
         path="src/apm_cli/utils/git_env.py",
-        old="            retained.extend(((header_key, auth_fence.managed_header), _NO_REDIRECTS, scoped))",
-        new="            retained.append((header_key, auth_fence.managed_header))",
-        intent="A git env with an APM-managed credential follows redirects to other hosts again.",
+        old="        http_url=transport_url if retain_auth else None,",
+        new="        http_url=None,",
+        intent="A credential-free git env follows redirects to other hosts again (#6024 D1).",
     ),
     MutationCase(
         guard_id="transport-platform-git-credential-origin-routing",
@@ -8808,6 +8840,38 @@ def test_package_content_hash_guard_rejects_second_streams_and_hashers(
 
 
 @pytest.mark.parametrize(
+    ("path", "old"),
+    [
+        pytest.param(
+            "src/apm_cli/adapters/client/base.py",
+            "        skip_prompting = MCPClientAdapter._should_skip_env_prompts(env_overrides)\n",
+            id="shared-resolver",
+        ),
+        pytest.param(
+            "src/apm_cli/adapters/client/copilot.py",
+            "        skip_prompting = self._should_skip_env_prompts(env_overrides)\n",
+            id="copilot-resolver",
+        ),
+    ],
+)
+def test_each_prompting_adapter_function_asks_the_prompt_owner(path: str, old: str) -> None:
+    """An adapter resolver that drops its own gate is refused, even when the module
+    still calls the owner elsewhere (#5822 review)."""
+    rule_id = "mutation_writes.mcp_env_prompt_owner"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(old) == 1
+    mutated = source.replace(old, "        skip_prompting = False\n")
+    ast.parse(mutated, filename=path)
+
+    report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: mutated})
+
+    assert report.failures == ()
+    assert {(violation.rule_id, violation.path) for violation in report.violations} == {
+        (rule_id, path)
+    }
+
+
+@pytest.mark.parametrize(
     ("path", "old", "new"),
     [
         pytest.param(
@@ -9068,3 +9132,24 @@ def test_lens_reads_yaml_only_through_the_shared_loader(new: str) -> None:
     assert {(violation.rule_id, violation.path) for violation in report.violations} == {
         (rule_id, _LENS_YAML)
     }
+
+
+def test_gemini_npm_launcher_argv_routes_through_the_shared_owner() -> None:
+    """#5938: a hand-built Gemini npm argv (Antigravity inherits it) is a bypass."""
+    rule_id = "mutation_writes.mcp_package_launcher"
+    path = "src/apm_cli/adapters/client/gemini.py"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    start = source.index('            config["args"] = self._build_non_container_launcher_argv(\n')
+    end = source.index('                launcher_prefix=("-y",),\n            )\n', start)
+    end += len('                launcher_prefix=("-y",),\n            )\n')
+    mutated = (
+        source[:start]
+        + '            config["args"] = ["-y", package_name] + processed_rt + processed_pkg\n'
+        + source[end:]
+    )
+    ast.parse(mutated, filename=path)
+    report = run_selected_rules(ROOT, (rule_id,), source_overrides={path: mutated})
+    assert report.failures == ()
+    assert any(
+        violation.rule_id == rule_id and violation.path == path for violation in report.violations
+    )

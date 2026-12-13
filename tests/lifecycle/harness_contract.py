@@ -369,12 +369,30 @@ def plugin_route(profile: Any, scope: str) -> Result:
     return _na("no plugin route")
 
 
-@predicate("primitives")
-def partial_primitives(profile: Any, scope: str) -> Result:
-    from apm_cli.integration.targets import KNOWN_TARGETS
+def uncarried_kinds(profile: Any, scope: str) -> tuple[str, ...]:
+    """The package primitive kinds *profile* cannot carry at *scope*, sorted.
 
-    every = frozenset(kind for other in KNOWN_TARGETS.values() for kind in other.primitives)
-    return _OK if every - frozenset(profile.primitives) else _na("maps every primitive kind")
+    The carry-equivalence owner decides (integration.primitive_carriers); this
+    only narrows the profile's primitives to *scope* first.
+    """
+    from apm_cli.integration.primitive_carriers import PRIMITIVE_CARRIERS, uncarried_primitives
+
+    keep = _scope_primitives(profile, scope)
+    scoped = dataclasses.replace(
+        profile, primitives={k: v for k, v in profile.primitives.items() if k in keep}
+    )
+    return uncarried_primitives(scoped, PRIMITIVE_CARRIERS)
+
+
+@predicate(
+    "primitives", "user_supported", "unsupported_user_primitives", "capability.compile_family"
+)
+def partial_primitives(profile: Any, scope: str) -> Result:
+    if scope == USER and not profile.user_supported:
+        return _na("user_supported is False")
+    if uncarried_kinds(profile, scope):
+        return _OK
+    return _na("carries every package primitive kind (integration.primitive_carriers)")
 
 
 @predicate(REGISTRY_PACK_FORMAT)
@@ -772,7 +790,6 @@ PREDICATE_PENDING_FIELDS: Mapping[str, str] = {
     "capability.commands": "commands that accept the target",
     "capability.runtimes": "runtime binding of the target",
     "capability.accepts_agent_skills_packages": "Agent Skills package admission",
-    "warn_unsupported_primitives": "diagnostic for an unmapped primitive (HC-UNSUP-01)",
 }
 
 

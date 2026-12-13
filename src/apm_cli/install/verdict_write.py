@@ -202,6 +202,20 @@ def _write_at_entry(
         vr._ENTRY_ENV, vr._ENTRY_PRESENTATION = None, None
 
 
+def _discovery_unproven(root: Path) -> str | None:
+    """Why no record may stand in for this run's policy discovery, else None."""
+    from apm_cli.install import verdict_policy
+    from apm_cli.policy._remote import GitRemoteUnreadableError
+
+    try:
+        identity = vr._policy_identity(root)
+    except GitRemoteUnreadableError:
+        return "no record (the git remote could not be read)"
+    if verdict_policy._discovery_unproven(root, identity):
+        return "no record (discovery would fetch a policy candidate)"
+    return None
+
+
 def _write(
     argv: list[str],
     stdout_text: str,
@@ -232,8 +246,9 @@ def _write(
             if stamps != 1 or vr._CLOCK_RE.search(stdout_text) or vr._CLOCK_RE.search(stderr_text):
                 vr._trace("no record (clock-dependent output)")
                 return  # O1: only the elapsed seconds may depend on the clock
-        if verdict_policy._discovery_unproven(root, vr._policy_identity(root)):
-            vr._trace("no record (discovery would fetch a policy candidate)")
+        unproven = _discovery_unproven(root)
+        if unproven:
+            vr._trace(unproven)
             return
         from apm_cli.install import verdict_inputs
         from apm_cli.update_notice import NEW_VERSION_NOTICE
