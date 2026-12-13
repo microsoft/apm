@@ -1110,9 +1110,12 @@ def test_bundle_preview_leaves_the_provenance_store_unchanged(
 
 # #4956: LSP server config files are written through server ownership as well.
 _COPILOT_LSP = ".github/lsp.json"
-_CLAUDE_LSP = ".claude/skills/apm-lsp/.claude-plugin/plugin.json"
-_LSP_CONFIGS = {"copilot": _COPILOT_LSP, "claude": _CLAUDE_LSP}
-_LSP_ENTRIES = [("pipeline", "copilot"), ("pipeline", "claude"), ("bundle", "copilot")]
+_LSP_CONFIGS = {
+    "copilot": _COPILOT_LSP,
+    "claude": ".claude/skills/apm-lsp/.claude-plugin/plugin.json",
+    "opencode": "opencode.json",
+}
+_LSP_CELLS = [(entry, target) for entry in ("pipeline", "bundle") for target in _LSP_CONFIGS]
 
 
 def _lsp_entry_args(world: World, entry: str, target: str) -> tuple[str, ...]:
@@ -1133,14 +1136,14 @@ def _lsp_entry_args(world: World, entry: str, target: str) -> tuple[str, ...]:
     return ("--target", target)
 
 
-@pytest.mark.parametrize(("entry", "target"), _LSP_ENTRIES)
+@pytest.mark.parametrize(("entry", "target"), _LSP_CELLS)
 def test_unmanaged_files_deny_counts_the_lsp_config_an_install_creates(
     lifecycle_world: World,  # noqa: F811
     entry: str,
     target: str,
 ) -> None:
     world = lifecycle_world
-    use_policy(world, "unmanaged-deny")
+    use_policy(world, "unmanaged-deny-lsp")
     _seed(world)
     args = _lsp_entry_args(world, entry, target)
 
@@ -1151,21 +1154,53 @@ def test_unmanaged_files_deny_counts_the_lsp_config_an_install_creates(
     assert not (world.project / _LSP_CONFIGS[target]).exists()
 
 
-@pytest.mark.parametrize("entry", ["pipeline", "bundle"])
-def test_unmanaged_files_warn_counts_the_lsp_config_an_install_creates(
+@pytest.mark.parametrize(("entry", "target"), _LSP_CELLS)
+def test_unmanaged_files_warn_counts_the_lsp_config_audit_then_reports(
     lifecycle_world: World,  # noqa: F811
     entry: str,
+    target: str,
 ) -> None:
     world = lifecycle_world
-    use_policy(world, "fields-warn")
+    use_policy(world, "unmanaged-warn-lsp")
     _seed(world)
-    args = _lsp_entry_args(world, entry, "copilot")
+    args = _lsp_entry_args(world, entry, target)
 
     text = _text(_assert_ok(world, "install", *args))
+    audit = _text(_apm(world, "audit", "--ci"))
 
-    assert _UNMANAGED[0] in text, text
+    assert "unmanaged_files.action: warn" in text, text
+    assert _LSP_CONFIGS[target] in text, text
+    assert (world.project / _LSP_CONFIGS[target]).is_file()
+    assert _LSP_CONFIGS[target] in audit, audit
+
+
+def test_unmanaged_files_deny_leaves_an_install_without_lsp_unchanged(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    world = lifecycle_world
+    use_policy(world, "unmanaged-deny-lsp")
+    _seed(world)
+
+    for target in _LSP_CONFIGS:
+        _assert_ok(world, "install", "--target", target)
+
+    assert [rel for rel in _LSP_CONFIGS.values() if (world.project / rel).exists()] == []
+
+
+def test_unmanaged_files_deny_refuses_an_install_that_edits_an_existing_lsp_config(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    world = lifecycle_world
+    use_policy(world, "unmanaged-deny-lsp")
+    _seed(world)
+    config = world.project / _COPILOT_LSP
+    config.parent.mkdir(exist_ok=True)
+    user_server = {"command": "user-ls", "fileExtensions": {".u": "u"}}
+    config.write_text(json.dumps({"lspServers": {"user-ls": user_server}}) + "\n")
+
+    text = _assert_refused(world, _UNMANAGED, *_lsp_entry_args(world, "pipeline", "copilot"))
+
     assert _COPILOT_LSP in text, text
-    assert (world.project / _COPILOT_LSP).is_file()
 
 
 def test_unmanaged_files_deny_counts_no_lsp_config_for_an_mcp_install(
@@ -1173,7 +1208,7 @@ def test_unmanaged_files_deny_counts_no_lsp_config_for_an_mcp_install(
 ) -> None:
     """``--mcp`` writes no LSP config, so a declared LSP server is not projected."""
     world = lifecycle_world
-    use_policy(world, "unmanaged-deny")
+    use_policy(world, "unmanaged-deny-lsp")
     _seed(world)
     _lsp_entry_args(world, "pipeline", "copilot")
 
@@ -1189,7 +1224,7 @@ def test_unmanaged_files_deny_refuses_an_lsp_config_that_is_a_link_or_a_fifo(
     make: object,
 ) -> None:
     world = lifecycle_world
-    use_policy(world, "unmanaged-deny")
+    use_policy(world, "unmanaged-deny-lsp")
     _seed(world)
     config = world.project / _COPILOT_LSP
     config.parent.mkdir(exist_ok=True)

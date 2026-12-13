@@ -109,6 +109,8 @@ POLICY_VARIANTS = (
     "scripts-deny",
     "unmanaged-deny",
     "unmanaged-deny-dirs",
+    "unmanaged-deny-lsp",
+    "unmanaged-warn-lsp",
     "fields-warn",
     "max-depth-1",
     "max-depth-2",
@@ -121,6 +123,8 @@ ALLOWED_PACKAGE = "p-skill"
 # serves denies nothing.
 RECOMMENDED_ONLY = f"{ORG}/p-recommended"
 _CHAIN_PEER = "chain-cycle-peer"
+# The directories holding the LSP config files an install writes (#4956).
+_LSP_GOVERNED = [".github", ".claude", "opencode.json"]
 
 
 def policy_org(variant: str) -> str:
@@ -204,6 +208,17 @@ def policy_documents() -> dict[str, dict[str, object] | str]:
             "name": "unmanaged-deny-dirs",
             **base,
             "unmanaged_files": {"action": "deny", "directories": ["governed"]},
+        },
+        # The three LSP config files an install writes are governed (#4956).
+        "unmanaged-deny-lsp": {
+            "name": "unmanaged-deny-lsp",
+            **base,
+            "unmanaged_files": {"action": "deny", "directories": _LSP_GOVERNED},
+        },
+        "unmanaged-warn-lsp": {
+            "name": "unmanaged-warn-lsp",
+            **base,
+            "unmanaged_files": {"action": "warn", "directories": _LSP_GOVERNED},
         },
         # scripts-deny and unmanaged-deny under enforcement: warn (#4957).
         "fields-warn": {
