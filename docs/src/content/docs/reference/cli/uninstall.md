@@ -18,6 +18,8 @@ apm uninstall [OPTIONS] PACKAGES...
 `apm uninstall` removes selected packages and unused transitive dependencies.
 File cleanup uses the lockfile's `deployed_files` list, preserving hand-authored
 content. Global uninstalls also remove the Claude plugin declarations APM made.
+Uninstalling the last package keeps an empty `apm.lock.yaml`: commit it, so a
+teammate's next `apm install` removes the files it deployed.
 
 A removed package's own approval under `executables.allow` is removed with it,
 in the same `apm.yml` write, and named once (`Removed approval for <package>
