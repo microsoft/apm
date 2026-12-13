@@ -261,6 +261,8 @@ def _swap(install_path):
         ref = install_path.joinpath("skills", "np00-s0", "references", "ref0.md")
         ref.unlink()
         os.mkfifo(ref)
+    elif action == "root-skill-md":
+        install_path.joinpath("SKILL.md").unlink()
     elif action == "plant-agent":
         agents = install_path / ".apm" / "agents"
         agents.mkdir(parents=True, exist_ok=True)
@@ -485,6 +487,64 @@ def test_an_instruction_planted_for_a_target_that_deploys_instructions_is_refuse
         list(apm_engine_command), tmp_path, "resolve", "plant-instruction", target="kiro"
     )
     _assert_fails_closed(out)
+
+
+def test_a_sealed_root_skill_whose_skill_md_is_deleted_fails_closed(
+    apm_engine_command, tmp_path: Path
+) -> None:
+    """QL N7 (I7): a root-skill plugin is sealed on its re-pass; its SKILL.md deleted
+    after the seal is refused with the sealed-image error, nothing is deployed or
+    recorded, and the printed remedy converges."""
+    import json
+    import os
+    import subprocess
+
+    apm = list(apm_engine_command)
+    with serve_offline((), tmp_path / "world") as world:
+        isolated = world.isolated
+        plugin = isolated.package_root / "plugins" / _EDITED  # the name the swap hook targets
+        (plugin / ".claude-plugin").mkdir(parents=True)
+        (plugin / ".claude-plugin" / "plugin.json").write_text(
+            json.dumps({"name": _EDITED, "version": "1.0.0"}), encoding="utf-8"
+        )
+        (plugin / "SKILL.md").write_text(
+            f"---\nname: {_EDITED}\ndescription: d\n---\nBody\n", encoding="utf-8"
+        )
+        (plugin / "references").mkdir()
+        (plugin / "references" / "r.md").write_text("# r\n", encoding="utf-8")
+        (isolated.home / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
+        env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
+        argv = [*apm, "install", "-g", *_TARGET, str(plugin)]
+        first = subprocess.run(argv, cwd=isolated.home, env=env, capture_output=True, text=True)
+        assert first.returncode == 0, first.stdout[-3000:] + first.stderr[-3000:]
+        before = _state(isolated.home, isolated.config_root)
+        snapshot_before = _snapshot(isolated.home, isolated.config_root)
+        inject = tmp_path / "inject"
+        inject.mkdir()
+        (inject / "sitecustomize.py").write_text(
+            _SWAP.replace("{point}", "resolve").replace("{action}", "root-skill-md"),
+            encoding="ascii",
+        )
+        path = os.pathsep.join(p for p in (str(inject), env.get("PYTHONPATH", "")) if p)
+        run = subprocess.run(
+            argv, cwd=isolated.home, env={**env, "PYTHONPATH": path}, capture_output=True, text=True
+        )
+        output = run.stdout + run.stderr
+        assert run.returncode != 0, output[-3000:]
+        refusals = [
+            line for line in output.splitlines() if "changed while it was being installed" in line
+        ]
+        assert len(refusals) == 1 and refusals[0].isascii(), refusals
+        assert f"{_EDITED} changed while it was being installed (SKILL.md)" in output, output[
+            -3000:
+        ]
+        assert _state(isolated.home, isolated.config_root) == before
+        assert _snapshot(isolated.home, isolated.config_root) == snapshot_before
+        healed = subprocess.run(argv, cwd=isolated.home, env=env, capture_output=True, text=True)
+        assert healed.returncode == 0, healed.stdout[-3000:] + healed.stderr[-3000:]
+        again = subprocess.run(argv, cwd=isolated.home, env=env, capture_output=True, text=True)
+        assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
+        assert (isolated.config_root / "apm_modules" / "_local" / _EDITED / "SKILL.md").is_file()
 
 
 def test_a_member_changed_mid_copy_leaves_no_partial_deployment(

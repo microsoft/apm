@@ -1057,8 +1057,9 @@ def test_an_image_rewritten_after_its_seal_never_takes_the_record(
     with invocation_scope():
         ctx, source, image, walks = _sealed_this_command(tmp_path, monkeypatch)
         sealed_files.unseal_image(image)
-        if rewrite == "resealed":
-            sealed_files.seal_image(image, {}, {}, owner="probe")
+        if rewrite == "resealed":  # same dependency key, new token: identity alone decides
+            sealed_files.seal_image(image, {}, {}, owner="probe", key="probe")
+            assert sealed_files.seal_of(image, "probe") is not None
         reuse_resolved_local_plugin(ctx, "probe", image, source)
     assert "package_payload_paths" in walks
 

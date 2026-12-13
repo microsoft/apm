@@ -274,3 +274,29 @@ def test_a_rendered_skill_markdown_reads_the_verified_bytes(tmp_path: Path) -> N
         member.write_bytes(b"# swapped!!\r\n")
         with pytest.raises(sealed_files.SealedImageChangedError):
             render_skill_markdown(resolve_links, member, tmp_path / "out.md", image)
+
+
+def test_an_unrendered_sealed_member_is_expected_in_its_verified_bytes(tmp_path: Path) -> None:
+    """QL N12: the adoption check expects a sealed non-Markdown member's verified bytes,
+    and a member rewritten after the seal is refused, never compared as its new bytes."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.integration.skill_adoption import _expected_bytes
+    from apm_cli.utils import sealed_files
+
+    image = tmp_path / "image"
+    member = image / "skills" / "s0" / "run.sh"
+    member.parent.mkdir(parents=True)
+    member.write_bytes(b"echo verified\n")
+    target = tmp_path / "deployed" / "run.sh"
+
+    def resolve_links(content, source, target, *, preserved_source_root):
+        raise AssertionError("a non-Markdown member is never rendered")
+
+    with invocation_scope():
+        sealed_files.seal_image(
+            image, {}, {"skills/s0/run.sh": _digest(b"echo verified\n")}, owner="probe"
+        )
+        assert _expected_bytes(resolve_links, member, target, image) == b"echo verified\n"
+        member.write_bytes(b"echo swapped!\n")  # same size, different bytes
+        with pytest.raises(sealed_files.SealedImageChangedError, match=r"skills/s0/run\.sh"):
+            _expected_bytes(resolve_links, member, target, image)
