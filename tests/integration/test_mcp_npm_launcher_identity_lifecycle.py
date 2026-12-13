@@ -10,6 +10,10 @@ as the control.
 
 from __future__ import annotations
 
+import json
+import os
+import select
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -246,7 +250,7 @@ def test_an_unset_optional_secret_argument_is_written_as_before(
         assert next(iter(servers.values()))["args"] == expected, servers
 
 
-# -- Optional and required variables left unset under CI=true (#5938 review, s8/s10/s11/s12)
+# -- Optional and required variables left unset under CI=true (#5938 review, s8/s10-s15)
 
 _P_SECRET = "PSECRET-5938-not-for-config"
 _UNSET_SHAPES = {
@@ -287,6 +291,42 @@ _UNSET_SHAPES = {
         ],
         {},
     ),
+    # s13: a plain variable set beside an optional plain one left unset: v0.40.2's bytes.
+    "s13": (
+        [
+            {
+                "type": "named",
+                "name": "--o13",
+                "value": "{a13}:{o13}",
+                "variables": {"a13": {}, "o13": {"isRequired": False}},
+            }
+        ],
+        {"a13": "A13VAL"},
+    ),
+    # s14: the same beside a required plain one left unset: v0.40.2's bytes.
+    "s14": (
+        [
+            {
+                "type": "named",
+                "name": "--o14",
+                "value": "{a14}:{r14}",
+                "variables": {"a14": {}, "r14": {}},
+            }
+        ],
+        {"a14": "A14VAL"},
+    ),
+    # s15: a supplied plain variable beside a supplied secret: the secret stays a reference.
+    "s15": (
+        [
+            {
+                "type": "named",
+                "name": "--o15",
+                "value": "{v15}:{p}",
+                "variables": {"v15": {}, "p": {"isSecret": True}},
+            }
+        ],
+        {"v15": "V15VAL", "p": _P_SECRET},
+    ),
     # s12: a required plain variable left unset is written as v0.40.2 did, not refused.
     "s12": (
         [
@@ -308,6 +348,9 @@ _UNSET_EXPECTED = {
     ("s11", "gemini"): ["-y", _PACKAGE, "${api_key}"],
     ("s12", "gemini"): ["-y", _PACKAGE, "--opt", ""],
     ("s12", "antigravity"): ["-y", _PACKAGE, "--opt", ""],
+    ("s13", "gemini"): ["-y", _PACKAGE, "--o13", "A13VAL:{o13}"],
+    ("s14", "gemini"): ["-y", _PACKAGE, "--o14", "A14VAL:"],
+    ("s15", "gemini"): ["-y", _PACKAGE, "--o15", "V15VAL:${p}"],
 }
 
 
@@ -322,6 +365,9 @@ _UNSET_EXPECTED = {
         ("s11", "gemini"),
         ("s12", "gemini"),
         ("s12", "antigravity"),
+        ("s13", "gemini"),
+        ("s14", "gemini"),
+        ("s15", "gemini"),
     ],
 )
 def test_an_unset_launcher_variable_is_written_as_ruled(
@@ -333,7 +379,7 @@ def test_an_unset_launcher_variable_is_written_as_ruled(
     document["packages"][0]["packageArguments"] = arguments
     scene.env["API_TOKEN"] = _CANARY
     scene.env["CI"] = "true"
-    for name in ("plain8", "u", "p", "api_key", "plain12"):
+    for name in ("plain8", "u", "p", "api_key", "plain12", "a13", "o13", "a14", "r14", "v15"):
         scene.env.pop(name, None)
     scene.env.update(env)
     scene.env["MCP_REGISTRY_URL"] = scene.start_registry(document)
@@ -351,3 +397,61 @@ def test_an_unset_launcher_variable_is_written_as_ruled(
     assert next(iter(servers.values()))["args"] == _UNSET_EXPECTED[(shape, target)], servers
     config = scene.config_path(target, user=user).read_text(encoding="utf-8")
     assert _P_SECRET not in config, config
+
+
+_NON_INTERACTIVE = ("CI", "GITHUB_ACTIONS", "TRAVIS", "JENKINS_URL", "BUILDKITE", "APM_E2E_TESTS")
+
+
+def _install_at_a_terminal(argv: list[str], cwd: Path, env: dict[str, str]) -> tuple[int, str]:
+    """Run *argv* on a real pseudo-terminal, pressing Enter at every prompt."""
+    pty = pytest.importorskip("pty")
+    pid, fd = pty.fork()
+    if pid == 0:  # pragma: no cover - the child execs
+        os.chdir(cwd)
+        os.execve(argv[0], argv, env)  # noqa: S606 - the CLI under test, by path
+    output, enters, idle_since, deadline = b"", 0, time.monotonic(), time.monotonic() + 120
+    while time.monotonic() < deadline:
+        ready, _, _ = select.select([fd], [], [], 0.2)
+        chunk = b""
+        if ready:
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            output, idle_since = output + chunk, time.monotonic()
+        elif time.monotonic() - idle_since > 1.0 and enters < 4:
+            os.write(fd, b"\r")
+            enters, idle_since = enters + 1, time.monotonic()
+    _, status = os.waitpid(pid, 0)
+    return os.waitstatus_to_exitcode(status), output.decode("utf-8", "replace")
+
+
+@pytest.mark.parametrize("user", [False, True], ids=["project", "user"])
+@pytest.mark.parametrize("shape", ["s13", "s14"])
+def test_a_plain_variable_beside_an_unset_one_installs_at_a_terminal(
+    scene: HarnessScene, apm_binary_path: Path, shape: str, user: bool
+) -> None:
+    """A terminal user pressing Enter at the prompt gets v0.40.2's bytes too."""
+    arguments, env = _UNSET_SHAPES[shape]
+    document = _secret_document()
+    document["packages"][0]["runtimeArguments"] = []
+    document["packages"][0]["packageArguments"] = arguments
+    scene.env["API_TOKEN"] = _CANARY
+    for name in (*_NON_INTERACTIVE, "a13", "o13", "a14", "r14"):
+        scene.env.pop(name, None)
+    scene.env.update(env)
+    scene.env["MCP_REGISTRY_URL"] = scene.start_registry(document)
+    scene.write_manifest([_SERVER], user=user)
+    argv = [str(apm_binary_path), "install", "--no-policy", "--target", "gemini"]
+
+    rc, output = _install_at_a_terminal(
+        [*argv, "--global"] if user else argv, scene.project, scene.env
+    )
+
+    assert rc == 0, output
+    assert "Traceback" not in output, output
+    config = json.loads(scene.config_path("gemini", user=user).read_text(encoding="utf-8"))
+    entry = next(iter(config["mcpServers"].values()))
+    assert entry["args"] == _UNSET_EXPECTED[(shape, "gemini")], config
