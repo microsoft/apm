@@ -416,7 +416,7 @@ class _OutputModeGroup(click.Group):
 
     def get_command(self, ctx: click.Context, cmd_name: str) -> click.Command | None:
         cmd = super().get_command(ctx, cmd_name)
-        if cmd_name == "install" and type(cmd) is not _LazyCommand:
+        if cmd_name == "install" and __import__("apm_cli.install.fast_entry", fromlist=["x"]).fast_install_command(ctx, cmd) is None:
             # Each install reads the apm.yml on disk now, never one parsed by an
             # earlier install in this process (#5846). Both install paths start here;
             # a process that never loaded a manifest has nothing cached to drop.
