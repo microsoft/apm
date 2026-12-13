@@ -71,7 +71,7 @@ class ClaimVerdict:
         return any(entry.name == name and entry.runtime == runtime for entry in self.kept)
 
     def deselection_only(self, stored: Mapping[str, Any], current: Mapping[str, Any]) -> set[str]:
-        """Kept servers whose locked baseline differs from the declaration only in ``targets:``.
+        """The kept servers whose locked baseline differs from the declaration only in ``targets:``.
 
         That difference is the deselection itself, already reported as kept; any
         other change is a real config change and keeps its own finding.
