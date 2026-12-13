@@ -1369,7 +1369,8 @@ def test_a_receipt_removes_only_a_fingerprinted_write_at_its_exact_key(
     store = McpWriteReceipts.open_for_install(project, user_scope=False, logger=_Logger())
     client = store._client("copilot")
     fingerprint = client.managed_fingerprint(ENTRY) if recorded == "written" else None
-    write = McpWrite("copilot", SERVER, str(_config(project)), key, fingerprint)
+    # The config identity the store records (a POSIX absolute path on every OS).
+    write = McpWrite("copilot", SERVER, store._config("copilot"), key, fingerprint)
     store.writes[_ident(write)] = write
     before = _config(project).read_bytes()
 
