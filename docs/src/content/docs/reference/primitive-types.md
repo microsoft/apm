@@ -21,6 +21,8 @@ The enhanced primitive discovery system extends the existing primitive discovery
 
 All primitive models (`Chatmode`, `Instruction`, `Context`, `Skill`) now include an optional `source` field:
 
+> **Deprecated:** context files (`*.context.md`, `*.memory.md`) work unchanged in this version and stop working in v0.41.0. `apm compile` and `apm install` warn once per run. To migrate now, move their text into a skill's `references/` folder and link it from that skill's `SKILL.md` as `references/<file>.md`.
+
 ```python
 from apm_cli.primitives import Chatmode
 

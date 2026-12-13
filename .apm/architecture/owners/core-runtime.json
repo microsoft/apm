@@ -50,7 +50,11 @@
       "id": "user-facing-output-diagnostics",
       "decision": "User-facing output / diagnostics, including MCP client adapters and the safe MCP installer, which emit through CommandLogger",
       "owner": "core/command_logger.py (CommandLogger, library_output, library_logger); core/deprecations.py owns deprecation warning text",
-      "selectors": ["src/apm_cli/core/command_logger.py", "src/apm_cli/core/deprecations.py"],
+      "selectors": [
+        "src/apm_cli/core/command_logger.py",
+        "src/apm_cli/core/deprecations.py",
+        "src/apm_cli/primitives/context_deprecation.py"
+      ],
       "guards": ["registry-delegation-output-diagnostics", "registry-delegation-deprecation-catalog"]
     },
     {

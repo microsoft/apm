@@ -389,6 +389,9 @@ class AgentsCompiler:
                         exclude_patterns=config.exclude,
                         inventory=self._source_inventory,
                     )
+            from ..primitives.context_deprecation import note_context_primitives
+
+            note_context_primitives(primitives.contexts)  # #6035
 
             if isinstance(config.target, frozenset):
                 invalid_families = config.target - _KNOWN_COMPILE_FAMILIES

@@ -126,6 +126,18 @@ _CATALOG: tuple[Deprecation, ...] = (
         ),
     ),
     Deprecation(
+        key="primitive-context",
+        surface="Context files (`*.context.md`, `*.memory.md`)",
+        replacement="Move their text into a skill's `references/` folder",
+        template=(
+            "{count} context files (*.context.md, *.memory.md) are deprecated and will stop "
+            "working in v0.41.0 (first: {first}). They work unchanged in this version; to "
+            "migrate now, move their text into a skill's references/ folder.{dependencies}"
+        ),
+        since="0.40.3",
+        removal="0.41.0",
+    ),
+    Deprecation(
         key="compile-target-all",
         surface="`apm compile --target all`",
         replacement="`apm compile --all`",

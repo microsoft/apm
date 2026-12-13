@@ -1,0 +1,76 @@
+"""The one run-level warning for deprecated context files (#6035).
+
+Discovery notes every ``*.context.md`` and ``*.memory.md`` file it finds, from
+any package and any number of discovery passes. The first note of a command
+schedules one warning for all of them when that command ends. Context files
+keep working unchanged until their removal in v0.41.0.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
+
+# path -> the dependency that contributed it, or None for the project's own.
+_NOTED: dict[str, str | None] = {}
+_DEPENDENCY_SOURCE = "dependency:"
+_SCHEDULED = "apm.context-deprecation-scheduled"
+
+
+def note_context_files(paths: Iterable[Path], *, dependency: str | None = None) -> None:
+    """Record context files a command's discovery found; a file noted twice counts once.
+
+    Only a running command records them: its first note schedules the one
+    warning for when the command ends.
+    """
+    import click
+
+    command = click.get_current_context(silent=True)
+    if command is None:
+        return
+    for path in paths:
+        _NOTED.setdefault(os.path.abspath(path), dependency)
+    if _NOTED and not command.meta.get(_SCHEDULED):
+        command.meta[_SCHEDULED] = True
+        command.call_on_close(warn_context_files)
+
+
+def note_context_primitives(contexts: Iterable[Any]) -> None:
+    """Record discovered context primitives, naming the dependency each came from."""
+    for context in contexts:
+        source = context.source or ""
+        dependency = (
+            source[len(_DEPENDENCY_SOURCE) :] if source.startswith(_DEPENDENCY_SOURCE) else None
+        )
+        note_context_files((context.file_path,), dependency=dependency or None)
+
+
+def warn_context_files() -> None:
+    """Print the one deprecation warning for every context file noted this run, then forget them."""
+    if not _NOTED:
+        return
+    noted = dict(_NOTED)
+    _NOTED.clear()
+    from ..core.command_logger import library_logger
+    from ..core.deprecations import deprecation_message
+    from ..utils.diagnostics import printable_ascii_text
+
+    first = min(noted)
+    with contextlib.suppress(ValueError):  # another drive on Windows
+        first = os.path.relpath(first)
+    dependencies = sorted({name for name in noted.values() if name})
+    contributed = sum(1 for name in noted.values() if name)
+    suffix = (
+        f" ({contributed} from dependencies: {', '.join(dependencies)})" if dependencies else ""
+    )
+    library_logger().warning(
+        deprecation_message(
+            "primitive-context",
+            count=len(noted),
+            first=printable_ascii_text(Path(first).as_posix()),
+            dependencies=printable_ascii_text(suffix),
+        )
+    )

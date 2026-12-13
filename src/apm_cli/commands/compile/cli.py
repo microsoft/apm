@@ -853,6 +853,9 @@ def _run_validation_mode(logger: CommandLogger, verbose: bool, source_root: Path
     compiler = AgentsCompiler(".", source_dir=str(source_root))
     try:
         primitives = discover_primitives(str(source_root))
+        from ...primitives.context_deprecation import note_context_primitives
+
+        note_context_primitives(primitives.contexts)
     except Exception as e:
         logger.error(f"Failed to discover primitives: {e}")
         logger.progress(f" Error details: {type(e).__name__}")
