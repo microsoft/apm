@@ -272,7 +272,15 @@ def test_moved_checkout_keeps_files_and_receipts(tmp_path: Path, apm_binary_path
 
 @pytest.mark.parametrize(
     "operation",
-    ["failed-install", "narrowed-install", "only-apm-install", "dry-run", "frozen", "lock"],
+    [
+        "failed-install",
+        "narrowed-install",
+        "only-apm-install",
+        "dry-run",
+        "frozen",
+        "lock",
+        "lost-lock",
+    ],
 )
 def test_failed_or_narrowed_install_keeps_files_and_receipts(
     tmp_path: Path, apm_binary_path: Path, operation: str
@@ -292,6 +300,10 @@ def test_failed_or_narrowed_install_keeps_files_and_receipts(
         world.run("install", "--dry-run")
     elif operation == "frozen":
         world.run("install", "--frozen")
+    elif operation == "lost-lock":
+        # No baseline: the install adopts what is deployed and deletes nothing.
+        (world.root / "apm.lock.yaml").unlink()
+        world.run("install")
     else:
         world.run("lock")
 
