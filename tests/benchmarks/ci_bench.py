@@ -149,7 +149,6 @@ def _count_work(args: argparse.Namespace, apms: dict, out: Path) -> int:
                 "1",
                 "--counts",
                 "--count-fs",
-                "--serial-resolve",
                 "--max-load",
                 "1000000",
                 "--load-wait-min",
