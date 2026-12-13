@@ -9,6 +9,7 @@ and a link planted below HOME must be refused whichever spelling recorded it.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
@@ -144,6 +145,50 @@ def test_a_linked_home_gives_every_runtime_the_same_verdict(
         assert output.isascii(), output
     evidence = isolated.config_root / "deployment-receipts" / "mcp"
     assert not list(evidence.glob("*.unusable")), sorted(evidence.iterdir())
+
+
+@pytest.mark.parametrize("target", sorted(_CONFIGS))
+def test_old_receipts_get_the_same_verdict(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """Evidence recorded by an earlier release, through the resolved HOME, still retires.
+
+    Earlier releases recorded some runtimes' config path through the resolved
+    HOME. On load that record is spelled under the lexical HOME, so a lockless
+    deselect after a HOME recreate retires the entry as for a fresh record.
+    """
+    isolated, env, config = _world(tmp_path, target)
+    runner = ApmLifecycleRunner((str(apm_binary_path),), scenario_timeout_seconds=300)
+    install = ("install", "--global", "--target", target, "--no-policy")
+    runner.run_sequence(
+        (install,),
+        expected_returncodes=(0,),
+        scenario_id=f"old-receipt-{target}-seed",
+        cwd=isolated.work_root,
+        env=env,
+    )
+    (receipt,) = (isolated.config_root / "deployment-receipts" / "mcp").glob("*.json")
+    data = json.loads(receipt.read_text(encoding="utf-8"))
+    lexical = os.path.abspath(isolated.home)
+    resolved = os.path.realpath(isolated.home)
+    configs = [row["config"] for row in data["writes"] if row.get("config")]
+    assert configs, data
+    assert all(path.startswith(lexical + "/") for path in configs), configs
+    for row in data["writes"]:
+        if row.get("config"):
+            row["config"] = resolved + row["config"][len(lexical) :]
+    receipt.write_text(json.dumps(data), encoding="utf-8")
+
+    _recreate_home(isolated.home)
+    _deselect(isolated)
+    result = runner.run(install, cwd=isolated.work_root, env=env)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert _SERVER not in config.read_text(encoding="utf-8"), output
+    assert "Invalid MCP write evidence" not in output, output
+    assert "Kept every MCP entry" not in output, output
+    assert output.isascii(), output
 
 
 @pytest.mark.parametrize(
