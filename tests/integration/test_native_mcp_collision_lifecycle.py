@@ -1863,3 +1863,28 @@ def test_a_claim_whose_declarer_cannot_be_materialized_is_never_a_silent_pass(
     assert {k: v for k, v in after.items() if not k.startswith("apm_modules/")} == {
         k: v for k, v in before.items() if not k.startswith("apm_modules/")
     }
+
+
+def test_a_removed_server_with_a_leftover_omission_record_is_still_judged(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """A skills-only install records an omission for ``notes`` and keeps its claims; once
+    the server is removed from apm.yml, the leftover record does not shield the present
+    entry: frozen install and audit --ci both report kept-mcp-entries (record v13)."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    scenario.declare([_http()])
+    _success(scenario.install())
+    _success(scenario.install("--only", "apm"))
+    assert "notes" in load_yaml(scenario.root / "apm.lock.yaml").get("mcp_omissions", {})
+    scenario.declare([])
+
+    frozen = scenario.install("--frozen")
+    audit = scenario.audit("--no-fail-fast", "-f", "json")
+
+    output = frozen.stdout + frozen.stderr
+    assert frozen.returncode == 1, output
+    assert "[x] Frozen install refused (kept-mcp-entries): nothing was written." in output, output
+    assert audit.returncode == 1, audit.stdout
+    assert "kept-mcp-entries" in _failed(json.loads(audit.stdout)), audit.stdout
+    assert "notes" in scenario.servers("claude")

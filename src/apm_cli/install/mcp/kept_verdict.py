@@ -122,8 +122,10 @@ def _without_targets(declaration: Any) -> Any:
 
 
 def undecided_servers(view: Any, lock: Any) -> set[str]:
-    """Servers whose declarations this run cannot read: their recorded declarer's source is
-    pending (not downloaded yet) or its manifest has a problem. Never judged as dropped."""
+    """Servers never judged as dropped (record v13): ones whose recorded declarer's source is
+    pending (not downloaded yet) or has a manifest problem, and ones the manifest still
+    declares while the selection withholds them (``--only apm``, the executables or trust
+    gate). A server removed from apm.yml is judged even if an old omission record remains."""
     blocked_keys = set(getattr(view, "pending_packages", ()) or ()) | {
         problem.package_key for problem in getattr(view, "problems", ()) or ()
     }
@@ -132,7 +134,8 @@ def undecided_servers(view: Any, lock: Any) -> set[str]:
         for key, dependency in (lock.dependencies or {}).items()
         if key in blocked_keys and dependency.name
     }
-    undecided = set(view.pending_servers(lock))
+    declared = set(getattr(view, "declaration_fingerprints", None) or ())
+    undecided = set(view.pending_servers(lock)) | (declared - set(view.configs))
     for server, provenance in (lock.mcp_config_provenance or {}).items():
         owners = {provenance} if isinstance(provenance, str) else set(provenance or ())
         if owners & blocked:
