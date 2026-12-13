@@ -156,7 +156,7 @@ def adapter_env_reference(adapter: Any) -> EnvReference:
 def resolve_argument_references(
     value: str,
     resolved_env: Mapping[str, str] | None,
-    target: str,
+    adapter: Any,
     *,
     host_environment: bool = False,
 ) -> str:
@@ -166,8 +166,12 @@ def resolve_argument_references(
     the root ``apm.yml`` (*host_environment*) may also read the host environment,
     so a dependency never pulls an undeclared variable into its arguments. A
     reference that cannot be resolved is never written as text: the write is
-    refused with a diagnostic naming the variable (req-mf-013).
+    refused with a diagnostic naming the variable (req-mf-013). A comparison
+    render writes nothing: it reproduces what an install wrote, so it may read
+    the host environment and refuses without a diagnostic.
     """
+    comparing = bool(getattr(adapter, "_comparison_render_depth", 0))
+    host_environment = host_environment or comparing
     missing: list[str] = []
 
     def _replace(match: re.Match[str]) -> str:
@@ -181,6 +185,8 @@ def resolve_argument_references(
         return match.group(0)
 
     processed = _SAME_NAME_RE.sub(_replace, value)
+    if missing and comparing:
+        raise ValueError("Unresolved environment reference in MCP launcher argument")
     if missing:
         from .core.command_logger import library_logger
         from .core.remediation import MCP_ENV_VARS_UNRESOLVED
@@ -195,7 +201,7 @@ def resolve_argument_references(
                 "variable into the arguments of a harness that expands no references."
             )
         library_logger().warning(
-            f"{target}: an MCP launcher argument references {names}, {reason}",
+            f"{adapter.target_name}: an MCP launcher argument references {names}, {reason}",
             symbol="warning",
         )
         raise ValueError(f"Unresolved environment reference in MCP launcher argument: {names}")

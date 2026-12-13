@@ -1738,7 +1738,7 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             processed = self._translate_env_placeholder_for_runtime(processed)
         elif adapter_env_reference(self).resolves_argument_references:
             processed = resolve_argument_references(
-                processed, resolved_env, self.target_name, host_environment=host_environment
+                processed, resolved_env, self, host_environment=host_environment
             )
         else:
             # Resolve only the legacy ``<VAR>`` form; newer syntaxes are
