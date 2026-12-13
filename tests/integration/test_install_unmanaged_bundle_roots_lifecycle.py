@@ -185,6 +185,7 @@ def test_unmanaged_files_deny_parks_an_updated_bundle_hook_for_approval(
     v1 = _bundle(world, "p-parkhook")
     _approve_parked(world, v1, target)
     _ok(world, "install", "--target", target, v1)
+    _ok(world, "audit", "--ci")  # v1's hook configs verify as APM-owned
     v2 = _bundle(world, "p-parkhook", version="1.0.1")
 
     parked = _apm(world, "install", "--target", target, v2)
