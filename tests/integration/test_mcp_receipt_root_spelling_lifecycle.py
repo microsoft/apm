@@ -36,23 +36,31 @@ _CONFIGS = {
 }
 
 
-def _world(tmp_path: Path, target: str) -> tuple[IsolatedApmEnvironment, dict, Path]:
-    """A -g world whose HOME is reached through a symbolic link, with *target*'s server."""
+def _world(
+    tmp_path: Path, target: str, *, resolved_roots: bool = False
+) -> tuple[IsolatedApmEnvironment, dict, Path]:
+    """A -g world whose HOME is reached through a symbolic link, with *target*'s server.
+
+    With *resolved_roots* the configured harness roots (``CLAUDE_CONFIG_DIR``,
+    ``CODEX_HOME``) are spelled through the resolved HOME instead.
+    """
     real = tmp_path / "real"
     real.mkdir()
     linked = tmp_path / "linked"
     linked.symlink_to(real, target_is_directory=True)
     isolated = IsolatedApmEnvironment.create(linked / "world", base_env=os.environ)
     home = isolated.home
+    for folder, _name in _CONFIGS.values():
+        (home / folder).mkdir(parents=True, exist_ok=True)
+    roots = Path(os.path.realpath(home)) if resolved_roots else home
     env = isolated.subprocess_env(
         overrides={
             "APM_NON_INTERACTIVE": "1",
-            "CLAUDE_CONFIG_DIR": str(home / ".claude"),
-            "CODEX_HOME": str(home / ".codex"),
+            "CLAUDE_CONFIG_DIR": str(roots / ".claude"),
+            "CODEX_HOME": str(roots / ".codex"),
         }
     )
     folder, name = _CONFIGS[target]
-    (home / folder).mkdir(parents=True, exist_ok=True)
     dump_yaml(
         {
             "name": "user-scope",
@@ -138,18 +146,29 @@ def test_a_linked_home_gives_every_runtime_the_same_verdict(
     assert not list(evidence.glob("*.unusable")), sorted(evidence.iterdir())
 
 
-@pytest.mark.parametrize("target", sorted(_CONFIGS))
+@pytest.mark.parametrize(
+    ("target", "spelling"),
+    [
+        *((target, "lexical") for target in sorted(_CONFIGS)),
+        ("claude", "resolved"),
+        ("codex", "resolved"),
+    ],
+)
 def test_a_link_planted_below_home_is_never_proven(
-    tmp_path: Path, apm_binary_path: Path, target: str
+    tmp_path: Path, apm_binary_path: Path, target: str, spelling: str
 ) -> None:
-    """A config folder relinked inside HOME after the write never proves the evidence."""
-    isolated, env, config = _world(tmp_path, target)
+    """A config folder relinked inside HOME after the write never proves the evidence.
+
+    Whichever spelling configures the harness root: a root spelled through the
+    resolved HOME is one a -g command writes through, and still proves nothing.
+    """
+    isolated, env, config = _world(tmp_path, target, resolved_roots=spelling == "resolved")
     runner = ApmLifecycleRunner((str(apm_binary_path),), scenario_timeout_seconds=300)
     install = ("install", "--global", "--target", target, "--no-policy")
     runner.run_sequence(
         (install,),
         expected_returncodes=(0,),
-        scenario_id=f"planted-link-{target}-seed",
+        scenario_id=f"planted-link-{target}-{spelling}-seed",
         cwd=isolated.work_root,
         env=env,
     )
