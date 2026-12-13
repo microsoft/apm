@@ -929,6 +929,7 @@ def run_mcp_integration(  # noqa: PLR0913
                 scoped_stale = builtins.set(old_mcp_servers).intersection(managed_servers)
                 if not scoped_stale:
                     continue
+                kept: builtins.set = builtins.set()
                 MCPIntegrator.remove_stale(
                     scoped_stale,
                     cleanup_runtime,
@@ -939,8 +940,9 @@ def run_mcp_integration(  # noqa: PLR0913
                     fail_on_write_error=True,
                     stored_configs=old_mcp_configs,
                     native_hashes=old_native_hashes,
+                    kept=kept,
                 )
-                logger.record_mcp_removed(scoped_stale)
+                logger.record_mcp_removed(scoped_stale - kept)
             MCPIntegrator.update_lockfile(
                 builtins.set(),
                 lock_path,
