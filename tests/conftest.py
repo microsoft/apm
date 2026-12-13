@@ -470,6 +470,31 @@ _LAZY_CONSUMERS = (
 )
 
 
+# A shard that collects only its own test files no longer imports, at
+# collection, the modules other test files would have loaded first. The
+# integration shard step sets this flag so every apm_cli module is loaded
+# before any test can patch a name one of them binds (#4120).
+_PRELOAD_ALL_ENV = "APM_TEST_PRELOAD_ALL_MODULES"
+
+
+def _preload_all_apm_cli_modules() -> None:
+    import importlib
+    import pkgutil
+
+    import apm_cli
+
+    def refuse(name: str) -> None:
+        raise pytest.UsageError(f"[x] could not preload {name} (set by {_PRELOAD_ALL_ENV})")
+
+    for module in pkgutil.walk_packages(apm_cli.__path__, "apm_cli.", onerror=refuse):
+        try:
+            importlib.import_module(module.name)
+        except Exception as exc:
+            raise pytest.UsageError(
+                f"[x] could not preload {module.name} (set by {_PRELOAD_ALL_ENV}): {exc}"
+            ) from exc
+
+
 def _load_command_tree(group, ctx) -> None:
     import click
 
@@ -495,6 +520,8 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     for name in _LAZY_CONSUMERS:
         importlib.import_module(name)
     _load_command_tree(cli, click.Context(cli, info_name="apm"))
+    if os.environ.get(_PRELOAD_ALL_ENV) == "1":
+        _preload_all_apm_cli_modules()
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
