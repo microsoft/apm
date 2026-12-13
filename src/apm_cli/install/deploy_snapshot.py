@@ -271,7 +271,7 @@ class DeployJournal:
                 line["size"] = size
         self._append_line(line)
 
-    def after_write(self, path: Path, written: str | None = None) -> None:
+    def after_write(self, path: Path, written: Any = None) -> None:
         """Seal what APM just wrote at *path* (#4863; *written*: :func:`_sealed_state`).
 
         Replay changes a path only while it holds its prior state, nothing,

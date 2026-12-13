@@ -63,13 +63,16 @@ def entry_state(path: Path) -> str:
     return "absent" if not os.path.lexists(path) else "other"
 
 
-def sealed_state(path: Path, written: str | None, *, entry: bool) -> Any:
+def sealed_state(path: Path, written: Any, *, entry: bool) -> Any:
     """What a seal records at *path*: :func:`entry_state` below a unit, else :func:`path_state`.
 
     *written* is the exact hash of the bytes a writer just wrote from memory: a
     regular file is then sealed with that digest and only its mode is read (one
     ``lstat``) instead of reading its bytes back (#5838 L1).
     """
+    if isinstance(written, dict):  # a directory built from memory: its entries' states
+        real_dir = os.path.isdir(path) and not os.path.islink(path)
+        return written if real_dir and not entry else path_state(path)
     info = None
     if written is not None:
         try:
