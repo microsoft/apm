@@ -88,6 +88,28 @@ def test_an_exact_counter_keeps_the_standard_slack() -> None:
     )
 
 
+def test_a_jittering_counter_tightens_only_below_its_aa_jitter_slack() -> None:
+    rows = {"fs.scandir_calls": _row(60, budget=64)}
+
+    within = compare("uninstall", {"fs.scandir_calls": 56}, rows)
+    below = compare("uninstall", {"fs.scandir_calls": 55}, rows)
+
+    assert within == ([], [])
+    assert below == (
+        [],
+        ["uninstall fs.scandir_calls: observed 55, budget 64: tighten to 59 in a PR"],
+    )
+
+
+def test_a_row_level_jitter_field_is_refused() -> None:
+    rows = {name: {"git.clone": _row(20)} for name in JOURNEYS}
+    rows["outdated"] = {"fs.scandir_calls": _row(2, budget=6, jitter=3)}
+
+    problems = row_problems(rows)
+
+    assert "outdated fs.scandir_calls: jitter is not a row field; AA_JITTER holds it" in problems
+
+
 def test_over_budget_and_unbudgeted_counters_fail_with_the_diff() -> None:
     rows = {"git.clone": _row(20), "http.requests": _row(41)}
     over, tighten = compare(
