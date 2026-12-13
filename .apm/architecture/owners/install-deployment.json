@@ -158,6 +158,7 @@
         "src/apm_cli/install/noop_diff.py",
         "src/apm_cli/install/pipeline_entry.py",
         "src/apm_cli/install/local_repass_record.py",
+        "src/apm_cli/install/listing_capability.py",
         "src/apm_cli/install/read_set.py",
         "src/apm_cli/install/static_notices.py",
         "src/apm_cli/install/verdict_core.py",
