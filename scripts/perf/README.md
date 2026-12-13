@@ -7,6 +7,18 @@ reports CPU (user + sys, including waited children), wall at a modeled RTT,
 and request, round-trip, connect and spawn counts. `bench_ci.sh fetch BRANCH`
 prints the summary.
 
+## Plugin journeys (#5838)
+
+`install-g-14-plugins`, `install-g-23-plugins-repass` and `copy-14-plugins`
+run the local-plugin world of `tests/fixtures/perf/plugins.py` once per run,
+whatever the fixture: `apm install -g --target opencode` of the 14 new plugins
+over the 9 pre-installed ones, a reinstall of all 23, and the raw comparator
+(`shutil.copytree` of the 14 in a Python child) on the same runner. Every
+sample starts from a fresh setup. The summary adds a deployed-output oracle
+(digest of `~/.config/opencode/skills` and the user lockfile, skill and file
+counts) that must be equal on base and new, or the run fails, and the
+install/copy CPU ratio.
+
 ## Verdict method for an overhead bar
 
 Use this method whenever a PR claims a performance bar (for example "full-path
