@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from apm_cli.compilation.link_resolver import UnifiedLinkResolver
 from apm_cli.core.deployment_state import MaterializationResult
 from apm_cli.core.remediation import LOCAL_FILE_UNMANAGED
+from apm_cli.core.scope import is_user_scope_source_root
 from apm_cli.integration import write_seam
 from apm_cli.integration.write_seam import write_text_lf
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
@@ -1706,7 +1707,9 @@ class BaseIntegrator:
         results: list[Path] = []
         seen: set = set()
 
-        dirs = [package_path]
+        # HOME's own top level is never content: the user scope's synthetic local
+        # package is only its APM source subdirectories (#830).
+        dirs = [] if is_user_scope_source_root(package_path) else [package_path]
         if subdirs:
             dirs.extend(package_path / s for s in subdirs)
 

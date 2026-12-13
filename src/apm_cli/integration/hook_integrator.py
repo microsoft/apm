@@ -31,7 +31,7 @@ from apm_cli.core.deployment_state import (
     NativePayloadValidation,
 )
 from apm_cli.core.remediation import HOOK_PATH_ESCAPES_PACKAGE
-from apm_cli.core.scope import InstallScope, manifest_file
+from apm_cli.core.scope import InstallScope, is_user_scope_source_root, manifest_file
 from apm_cli.hook_contract import HOOK_COMMAND_KEYS as _HOOK_COMMAND_KEYS
 from apm_cli.hook_contract import summarize_hook_command, walk_hook_commands
 from apm_cli.integration import config_file_provenance as provenance
@@ -489,9 +489,10 @@ class HookIntegrator(BaseIntegrator):
                     seen_stems.add(stem_key)
                     hook_files.append(f)
 
-        # Search in hooks/ (Claude-native convention)
+        # Search in hooks/ (Claude-native convention); HOME's own top level is
+        # never package content (is_user_scope_source_root): only ~/.apm/hooks/ is.
         hooks_dir = package_path / "hooks"
-        if hooks_dir.exists():
+        if not is_user_scope_source_root(package_path) and hooks_dir.exists():
             for f in sorted(hooks_dir.glob("*.json")):
                 if f.is_symlink():
                     continue
