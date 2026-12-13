@@ -8,10 +8,11 @@ import socket
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
-from apm_cli.install import local_repass_record, read_set
+from apm_cli.install import listing_capability, local_repass_record, read_set
 
 pytestmark = [
     pytest.mark.component,
@@ -194,4 +195,77 @@ def test_an_empty_read_set_never_records(tmp_path, monkeypatch) -> None:
     )
 
     # Every other record condition holds: only the declared-input check refuses it.
-    assert not (home / "verdicts").exists()
+    assert list(home.glob("verdicts/repass-*.rec")) == []
+
+
+def _listed(directory, *, devices=None, issued=None):
+    """A snapshot of one listed directory, keyed by stat on its device by default."""
+    reads = _captured(lambda: os.listdir(directory))
+    device = os.lstat(directory).st_dev
+    issued = time.time_ns() + 10 * read_set.RACY_GRAIN_NS if issued is None else issued
+    devices = frozenset({device}) if devices is None else devices
+    return read_set.snapshot(reads, issued, (), devices), issued
+
+
+def test_a_listing_keyed_by_stat_misses_a_change_hidden_by_utime(tmp_path) -> None:
+    keyed, outside = tmp_path / "keyed", tmp_path / "outside"
+    keyed.mkdir()
+    outside.mkdir()
+    (keyed / "skill.md").write_text("a", encoding="utf-8")
+    (outside / "skill.md").write_text("b", encoding="utf-8")
+    shot, issued = _listed(keyed)
+    before = os.lstat(keyed)
+    os.replace(outside / "skill.md", keyed / "skill.md")  # same names, same size
+    os.utime(keyed, ns=(before.st_atime_ns, before.st_mtime_ns))  # mtime restored
+
+    assert "entries" not in shot["paths"][str(keyed)]
+    assert os.lstat(keyed).st_mtime_ns == before.st_mtime_ns
+    assert os.lstat(keyed).st_size == before.st_size
+    assert read_set.unchanged(shot, issued) == str(keyed)  # only ctime moved
+
+
+def test_a_listing_keyed_by_stat_misses_a_rename_over_an_entry(tmp_path) -> None:
+    keyed, outside = tmp_path / "keyed", tmp_path / "outside"
+    keyed.mkdir()
+    outside.mkdir()
+    (keyed / "skill.md").write_text("a", encoding="utf-8")
+    (outside / "skill.md").write_text("b", encoding="utf-8")
+    shot, issued = _listed(keyed)
+    os.replace(outside / "skill.md", keyed / "skill.md")
+
+    assert sorted(os.listdir(keyed)) == ["skill.md"]  # the same names
+    assert read_set.unchanged(shot, issued) == str(keyed)
+
+
+def test_a_racy_directory_keeps_its_names_and_misses_an_add(tmp_path) -> None:
+    keyed = tmp_path / "keyed"
+    keyed.mkdir()
+    shot, issued = _listed(keyed, issued=time.time_ns())
+    (keyed / "late.md").write_text("x", encoding="utf-8")
+
+    assert shot["paths"][str(keyed)]["entries"] == ""
+    assert read_set.unchanged(shot, issued) == str(keyed)
+
+
+def test_a_device_without_the_proven_capability_keeps_name_lists(tmp_path) -> None:
+    keyed = tmp_path / "keyed"
+    keyed.mkdir()
+    (keyed / "a.md").write_text("x", encoding="utf-8")
+
+    shot, _issued = _listed(keyed, devices=frozenset())
+
+    assert shot["paths"][str(keyed)]["entries"] == "fa.md"
+
+
+def test_the_capability_probe_fails_closed(tmp_path, monkeypatch) -> None:
+    proven = listing_capability.probe_device(tmp_path / "ok")
+    monkeypatch.setattr(listing_capability, "fs_type", lambda _path: "nfs")
+    foreign = listing_capability.probe_device(tmp_path / "nfs")
+    monkeypatch.undo()
+    monkeypatch.setattr(Path, "write_bytes", lambda *_a: (_ for _ in ()).throw(OSError("boom")))
+    broken = listing_capability.probe_device(tmp_path / "broken")
+
+    assert (tmp_path / "ok").is_dir()
+    assert proven == os.lstat(tmp_path / "ok").st_dev
+    assert foreign is None
+    assert broken is None

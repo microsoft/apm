@@ -328,7 +328,11 @@ def _settle(
         issued = time.time_ns()
         _target, sources = parse(argv) or (None, [])
         # C2/C3: raises on a write, spawn, link or special file.
-        shot = read_set.snapshot(reads, issued, (*sources, str(vr._apm_home())))
+        from apm_cli.install import listing_capability
+
+        device = listing_capability.probe_device(_records() / ".listing-probe")
+        devices = frozenset() if device is None else frozenset({device})
+        shot = read_set.snapshot(reads, issued, (*sources, str(vr._apm_home())), devices)
         _require_declared_inputs(shot, sources)
         key = _key(create=True)
         if key is None:

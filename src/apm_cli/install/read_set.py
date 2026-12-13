@@ -420,7 +420,12 @@ def _strict(path: str, roots: tuple[str, ...]) -> bool:
     return any(path == root[:-1] or path.startswith(root) for root in roots)
 
 
-def snapshot(reads: ReadSet, issued_ns: int, strict: tuple[str, ...] = ()) -> dict:
+def snapshot(
+    reads: ReadSet,
+    issued_ns: int,
+    strict: tuple[str, ...] = (),
+    listing_devices: frozenset[int] = frozenset(),
+) -> dict:
     """The identity of every noted path; ValueError when one cannot be proven (C3).
 
     Inside the *strict* roots (the requested sources and the APM home) a link
@@ -480,7 +485,9 @@ def snapshot(reads: ReadSet, issued_ns: int, strict: tuple[str, ...] = ()) -> di
             # renamed (POSIX): its stat tuple keys the listing. Only a racy one
             # (changed within the grain before issue) records its entries too.
             row["stat"] = _tuple(info)
-            if in_strict or _racy(info, issued_ns):
+            # AUD D3-D5: only a device that proved its directory times move, and
+            # never the strict zone or a racy directory, keys a listing by stat.
+            if in_strict or info.st_dev not in listing_devices or _racy(info, issued_ns):
                 row["entries"] = _entries(path, in_strict)
         paths[path] = row
     return {
