@@ -96,7 +96,13 @@ def test_the_band_takes_the_readme_order_statistic_ranks() -> None:
     assert ci_bench.band([]) is None
 
 
-_FS = {"stat_calls": 100, "lstat_calls": 40, "scandir_calls": 7, "open_reads": 30}
+_FS = {
+    "stat_calls": 100,
+    "lstat_calls": 40,
+    "scandir_calls": 7,
+    "open_reads": 30,
+    "hash_objects": 12,
+}
 
 
 @pytest.mark.parametrize(
@@ -105,8 +111,9 @@ _FS = {"stat_calls": 100, "lstat_calls": 40, "scandir_calls": 7, "open_reads": 3
         (_FS, "yes", "equal", "exact"),
         ({**_FS, "stat_calls": 80}, "yes", "stat_calls -20", "exact"),
         ({**_FS, "scandir_calls": 9}, "NO", "scandir_calls +2", "exact"),
+        ({**_FS, "hash_objects": 13}, "NO", "hash_objects +1", "exact"),
     ],
-    ids=["equal", "less", "more"],
+    ids=["equal", "less", "more", "more-hashing"],
 )
 def test_the_work_counts_compare_new_with_base(tmp_path, capsys, new_fs, verdict, deltas, same):
     for shard in (1, 2, 3):
