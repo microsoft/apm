@@ -31,7 +31,7 @@ from scripts.architecture_linter.checks.transport_platform_shared import (
     _src_python,
 )
 from scripts.architecture_linter.facts import FactsProvider
-from scripts.architecture_linter.groups.common import source_text, violation
+from scripts.architecture_linter.groups.common import checked_facts, source_text, violation
 from scripts.architecture_linter.models import Rule, Violation
 
 _RULE_ID = "transport-platform-credential-value-rendering"
@@ -281,7 +281,160 @@ def _check_credential_value_rendering(provider: FactsProvider) -> tuple[Violatio
     return tuple(findings)
 
 
+_HOOK_DISPLAY_RULE_ID = "transport-platform-hook-command-display"
+_HOOK_DISPLAY_OWNER = "src/apm_cli/hook_contract.py"
+_HOOK_DISPLAY_FUNCTION = "display_hook_command"
+_HOOK_DISPLAY_STEPS = ("redact_embedded_urls", "redact_secrets", "printable_ascii_text")
+# What reading hook command text looks like: the command keys or a command walker.
+_HOOK_COMMAND_NAMES = frozenset({"HOOK_COMMAND_KEYS", "_HOOK_COMMAND_KEYS"})
+_HOOK_COMMAND_READERS = frozenset(
+    {"walk_hook_commands", "_walk_hook_commands", "_entry_commands", "hook_entry_commands"}
+)
+# Closed world, (path, function): every function that reads hook command text.
+# A display site prints it and must render it with display_hook_command; every
+# other reader matches, rewrites or claims commands and never prints them. A new
+# reader fails until it is listed here, as one or the other.
+_HOOK_DISPLAY_SITES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("src/apm_cli/hook_contract.py", "summarize_hook_command"),
+        ("src/apm_cli/integration/hook_ownership.py", "_commands_suffix"),
+        ("src/apm_cli/security/trust.py", "_hook_summary"),
+    }
+)
+_HOOK_COMMAND_NON_DISPLAY: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("src/apm_cli/bundle/plugin_hooks.py", "PluginHookResources.rewrite"),
+        ("src/apm_cli/hook_contract.py", "_command_declarations"),
+        ("src/apm_cli/hook_contract.py", "parse_hook_source"),
+        ("src/apm_cli/hook_contract.py", "walk_hook_commands"),
+        ("src/apm_cli/install/hook_script_refs.py", "_every_command_field"),
+        ("src/apm_cli/install/local_bundle_hook_configs.py", "set_aside_running_entries"),
+        ("src/apm_cli/install/local_bundle_hook_cwd.py", "_handler_cwds"),
+        ("src/apm_cli/install/local_bundle_hook_entries.py", "hook_entry_commands"),
+        ("src/apm_cli/integration/hook_candidate_scope.py", "runs_another_owners_script"),
+        ("src/apm_cli/integration/hook_exact_twin.py", "_script_words"),
+        ("src/apm_cli/integration/hook_integrator.py", "HookIntegrator._iter_hook_entries"),
+        ("src/apm_cli/integration/hook_integrator.py", "HookIntegrator._rewrite_hooks_data"),
+        ("src/apm_cli/integration/hook_merge_keeps.py", "_adopt_identical_twins.runs_claimed"),
+        ("src/apm_cli/integration/hook_merge_keeps.py", "_runs_any"),
+        ("src/apm_cli/integration/hook_merge_keeps.py", "kept_script_claims"),
+        ("src/apm_cli/integration/hook_native_formats.py", "inspect_native_hooks"),
+        ("src/apm_cli/integration/hook_ownership.py", "_same_slot"),
+        ("src/apm_cli/integration/hook_ownership.py", "_unrecorded_lines"),
+        ("src/apm_cli/integration/hook_ownership.py", "kept_unproven_entries"),
+        ("src/apm_cli/integration/hook_shared_scope.py", "_colliding_dependency_keep.keep"),
+        ("src/apm_cli/integration/hook_shared_scope.py", "_commands"),
+        ("src/apm_cli/integration/hook_shared_scope.py", "_entry_commands"),
+        ("src/apm_cli/integration/hook_shared_scope.py", "_shipped_commands"),
+        (
+            "src/apm_cli/integration/hook_shared_scope.py",
+            "retire_user_scope_root_local.earlier_copy",
+        ),
+        ("src/apm_cli/integration/hook_shared_scope.py", "root_local_keep.keep"),
+        ("src/apm_cli/integration/hook_source_selection.py", "_referenced_hook_source_files"),
+        ("src/apm_cli/integration/hook_source_selection.py", "_without_refused"),
+        ("src/apm_cli/integration/hook_source_selection.py", "deployable_hook_document"),
+    }
+)
+
+
+def _called_name(node: ast.AST) -> str | None:
+    if not isinstance(node, ast.Call):
+        return None
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id
+    return func.attr if isinstance(func, ast.Attribute) else None
+
+
+def _reads_hook_commands(nodes: tuple[ast.AST, ...]) -> bool:
+    for node in nodes:
+        if isinstance(node, ast.Name) and node.id in _HOOK_COMMAND_NAMES:
+            return True
+        if isinstance(node, ast.Attribute) and node.attr in _HOOK_COMMAND_NAMES:
+            return True
+        if _called_name(node) in _HOOK_COMMAND_READERS:
+            return True
+    return False
+
+
+def _hook_command_functions(
+    provider: FactsProvider,
+) -> tuple[dict[tuple[str, str], tuple[ast.AST, ...]], list[Violation]]:
+    """Every function under src/apm_cli that reads hook command text, with its own scope."""
+    found: dict[tuple[str, str], tuple[ast.AST, ...]] = {}
+    failures: list[Violation] = []
+    for path in _src_python(provider):
+        facts, errors = checked_facts(provider, path, _HOOK_DISPLAY_RULE_ID, require_python=True)
+        if errors:
+            failures.extend(errors)
+            continue
+        index = facts.tree_index
+        for function in () if index is None else index.functions():
+            scope = index.own_scope(function)
+            if _reads_hook_commands(scope):
+                found[(path, index.function_qualname(function))] = scope
+    return found, failures
+
+
+def _check_hook_command_display(provider: FactsProvider) -> tuple[Violation, ...]:
+    found, findings = _hook_command_functions(provider)
+    owner_facts, errors = checked_facts(
+        provider, _HOOK_DISPLAY_OWNER, _HOOK_DISPLAY_RULE_ID, require_python=True
+    )
+    findings.extend(errors)
+    index = owner_facts.tree_index
+    owner = None if index is None else index.function(_HOOK_DISPLAY_FUNCTION)
+    steps = set() if owner is None else {_called_name(n) for n in index.own_scope(owner)}
+    missing = [step for step in _HOOK_DISPLAY_STEPS if step not in steps]
+    if owner is None or missing:
+        findings.append(
+            violation(
+                _HOOK_DISPLAY_RULE_ID,
+                _HOOK_DISPLAY_OWNER,
+                f"{_HOOK_DISPLAY_FUNCTION} must render through {', '.join(_HOOK_DISPLAY_STEPS)}"
+                + (f" (missing: {', '.join(missing)})" if owner is not None else " (not found)"),
+            )
+        )
+    for (path, name), scope in sorted(found.items()):
+        if (path, name) in _HOOK_DISPLAY_SITES:
+            if not any(_called_name(node) == _HOOK_DISPLAY_FUNCTION for node in scope):
+                findings.append(
+                    violation(
+                        _HOOK_DISPLAY_RULE_ID,
+                        path,
+                        f"{name} prints hook command text: render it with "
+                        f"hook_contract.{_HOOK_DISPLAY_FUNCTION}",
+                    )
+                )
+        elif (path, name) not in _HOOK_COMMAND_NON_DISPLAY:
+            findings.append(
+                violation(
+                    _HOOK_DISPLAY_RULE_ID,
+                    path,
+                    f"{name} reads hook command text: list it in _HOOK_DISPLAY_SITES (and render "
+                    f"with hook_contract.{_HOOK_DISPLAY_FUNCTION}) or _HOOK_COMMAND_NON_DISPLAY",
+                )
+            )
+    findings.extend(
+        violation(_HOOK_DISPLAY_RULE_ID, path, f"{name} is listed but no longer reads commands")
+        for path, name in sorted(_HOOK_DISPLAY_SITES | _HOOK_COMMAND_NON_DISPLAY)
+        if (path, name) not in found
+    )
+    return tuple(findings)
+
+
 RULES: tuple[Rule, ...] = (
+    Rule(
+        id=_HOOK_DISPLAY_RULE_ID,
+        group=GROUP,
+        guard_ids=(_HOOK_DISPLAY_RULE_ID,),
+        description=(
+            "Every printed hook command renders through hook_contract.display_hook_command; "
+            "every other reader of hook command text is listed as non-display (closed world)."
+        ),
+        check=_check_hook_command_display,
+    ),
     Rule(
         id=_RULE_ID,
         group=GROUP,
