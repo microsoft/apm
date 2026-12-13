@@ -92,6 +92,7 @@ _OPAQUE_EVENTS = frozenset(
 _WINDOWS = os.name == "nt"
 # stat.FILE_ATTRIBUTE_REPARSE_POINT: a symlink, junction or other reparse point (C3).
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+_READONLY = getattr(stat, "FILE_ATTRIBUTE_READONLY", 0x1)
 # os.path probes that Windows answers without os.stat (nt._path_*), and realpath.
 _PATH_PROBES = ("exists", "lexists", "isdir", "isfile", "islink", "isjunction", "realpath")
 
@@ -163,6 +164,11 @@ class ReadSet:
         info = _lstat(absolute)
         if event == "os.mkdir":
             noop = info is not None and stat.S_ISDIR(info.st_mode)
+        elif event == "os.chmod" and _WINDOWS:
+            # Windows chmod sets only the read-only attribute, from the S_IWRITE bit.
+            noop = info is not None and bool(
+                getattr(info, "st_file_attributes", 0) & _READONLY
+            ) == (not int(args[1]) & stat.S_IWRITE)
         elif event == "os.chmod":
             noop = info is not None and stat.S_IMODE(info.st_mode) == stat.S_IMODE(int(args[1]))
         else:
