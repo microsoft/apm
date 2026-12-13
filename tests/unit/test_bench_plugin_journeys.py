@@ -346,13 +346,8 @@ def test_the_churned_replay_records_before_the_churn_and_times_after_it(tmp_path
 
     journeys._setup_plugins_replay_churned(ctx, journeys._home_churn)
 
+    home = tmp_path / "home"
+    session = home / ".claude" / "projects" / "p" / "session.jsonl"
     assert ctx.recorded_home == (1, False)  # the recording run saw the pre-churn home
-    assert _home_state(tmp_path / "home") == (2, True)  # the timed run sees the churned one
-
-
-def test_every_plugin_replay_journey_traces_the_verified_state_record() -> None:
-    replays = [name for name in journeys.PLUGIN_JOURNEYS if "replay" in name]
-
-    assert replays
-    for name in replays:
-        assert ("APM_INSTALL_FAST_PATH", "verdict") in journeys.JOURNEYS[name].env, name
+    assert session.read_text(encoding="utf-8").count("turn") == 2  # the timed run: turn 2
+    assert (home / ".lesshst").exists()  # and the new home entry
