@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import statistics
 import sys
 from pathlib import Path
@@ -123,6 +124,9 @@ def _count_work(args: argparse.Namespace, apms: dict, out: Path) -> int:
     failed = 0
     for side in SIDES:
         print(f"[>] work counts side {side}", flush=True)
+        log_dir = out / "runs" / f"{COUNTS_RUN}{side}"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        os.environ["APM_DIAG_SCANDIR_LOG"] = str(log_dir / "scandir-paths.md")
         failed |= journeys.main(
             [
                 "run",

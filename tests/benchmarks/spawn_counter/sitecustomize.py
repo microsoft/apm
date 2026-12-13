@@ -325,4 +325,28 @@ def _chain_next_sitecustomize():
             return
 
 
+
+def _diag_scandir_log():
+    """[diag, count-jitter] Log every scandir path of this process (never merged)."""
+    target = os.environ.get("APM_DIAG_SCANDIR_LOG")
+    if not target:
+        return
+    real, seen = os.scandir, []
+
+    def scandir(path=None, *a, **k):
+        seen.append(os.fspath(path) if path is not None and not isinstance(path, int) else repr(path))
+        return real(path, *a, **k) if path is not None else real(*a, **k)
+
+    os.scandir = scandir
+
+    def flush():
+        head = " ".join(sys.argv[1:])[:200]
+        with open(target, "a", encoding="utf-8") as log:
+            log.write("".join(f"{os.getpid()}\t{head}\t{p}\n" for p in seen))
+
+    atexit.register(flush)
+
+
+_diag_scandir_log()
+
 _chain_next_sitecustomize()
