@@ -87,8 +87,8 @@ def _pack(world: MarketplacePackWorld, producer: Path, out: Path) -> str:
     return output(world.apm(producer, "pack", "-o", str(out)))
 
 
-def _bundled(out: Path, version: str = "1.0.0") -> dict:
-    return json.loads((out / f"packer-{version}" / "plugin.json").read_text(encoding="utf-8"))
+def _bundled(out: Path, version: str = "1.0.0") -> Path:
+    return out / f"packer-{version}" / "plugin.json"
 
 
 def _stable(tree: dict[str, bytes]) -> dict[str, bytes]:
@@ -115,7 +115,7 @@ def test_an_apm_yml_edit_reaches_the_next_bundle(tmp_path: Path, apm_binary_path
     _producer(world, ref, description="second", version="1.0.1")
     edited = _pack(world, producer, tmp_path / "out3")
 
-    manifest = _bundled(tmp_path / "out3", "1.0.1")
+    manifest = json.loads(_bundled(tmp_path / "out3", "1.0.1").read_text(encoding="utf-8"))
     assert manifest["description"] == "second", edited
     assert manifest["version"] == "1.0.1", edited
     assert _HAND_EDIT not in edited, edited
@@ -142,7 +142,10 @@ def test_a_generated_copilot_manifest_is_not_read_back(
     second = _pack(world, producer, tmp_path / "out2")
     third = _pack(world, producer, tmp_path / "out3")
 
-    assert _bundled(tmp_path / "out2")["description"] == "second", second
+    assert (
+        json.loads(_bundled(tmp_path / "out2").read_text(encoding="utf-8"))["description"]
+        == "second"
+    ), second
     assert second.count(_NOTE.format(".github/plugin/plugin.json")) == 1, second
     assert _stable(tree_bytes(tmp_path / "out3")) == _stable(tree_bytes(tmp_path / "out2")), third
 
@@ -175,7 +178,10 @@ def test_a_manifest_at_a_written_path_keeps_its_bytes_and_stays_out_of_the_bundl
     packed = _pack(world, producer, tmp_path / "out")
 
     assert tree_bytes(producer) == sources, packed
-    assert _bundled(tmp_path / "out")["description"] == "second", packed
+    assert (
+        json.loads(_bundled(tmp_path / "out").read_text(encoding="utf-8"))["description"]
+        == "second"
+    ), packed
     assert packed.count(_NOTE.format(_CLAUDE.as_posix())) == 1, packed
 
 
@@ -191,7 +197,7 @@ def test_a_root_plugin_json_still_shapes_the_bundle(tmp_path: Path, apm_binary_p
 
     packed = _pack(world, producer, tmp_path / "out")
 
-    manifest = _bundled(tmp_path / "out")
+    manifest = json.loads(_bundled(tmp_path / "out").read_text(encoding="utf-8"))
     assert manifest["description"] == "authored", packed
     assert manifest["homepage"] == "https://example.test/p", packed
     assert "differs from apm.yml" not in packed, packed
