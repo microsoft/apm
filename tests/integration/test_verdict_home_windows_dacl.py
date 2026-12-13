@@ -106,3 +106,20 @@ def test_a_null_dacl_home_is_not_private(tmp_path) -> None:
 
     assert home.is_dir()
     assert _private_home(home) is False
+
+
+def test_the_shipped_w3d_key_is_private_inside_a_0o700_directory(tmp_path) -> None:
+    """Scope check for shipped W3d (main): Python >= 3.12.4 gives a directory made with
+    mode 0o700 an OWNER RIGHTS (S-1-3-4) ACE, yet the key verdict_key creates there is
+    still private: _create replaces the FILE's DACL (protected, the user only) before
+    it is judged, and no directory DACL is judged on that path."""
+    from apm_cli.install import verdict_key, verdict_key_windows
+
+    parent = tmp_path / "w3d" / "config"
+    key = parent / "verdict.key"
+
+    assert verdict_key.load(key, create=True) is not None
+    directory = _acl(parent)
+    assert "OWNER RIGHTS" in directory, directory
+    assert verdict_key_windows.private_to_current_user(key), _acl(key)
+    assert key.stat().st_size == verdict_key.KEY_BYTES
