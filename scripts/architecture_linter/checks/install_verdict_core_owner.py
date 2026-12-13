@@ -86,14 +86,23 @@ def _is_owner_alias(value: ast.AST | None) -> bool:
     )
 
 
-_SCOPE_BLOCKS = (ast.If, ast.Try, ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While)
+_SCOPE_BLOCKS = (
+    ast.If,
+    ast.Try,
+    ast.With,
+    ast.AsyncWith,
+    ast.For,
+    ast.AsyncFor,
+    ast.While,
+    ast.Match,
+)
 if hasattr(ast, "TryStar"):
     _SCOPE_BLOCKS = (*_SCOPE_BLOCKS, ast.TryStar)
 
 
 def _module_statements(root: ast.AST) -> list[ast.stmt]:
     """Every statement that runs at module scope: the body and every if/try/with/
-    for/while block under it (Gate D T1), never a def or class body."""
+    for/while/match block under it (Gate D T1, V2), never a def or class body."""
     found: list[ast.stmt] = []
     pending = list(getattr(root, "body", ()))
     while pending:
@@ -104,15 +113,45 @@ def _module_statements(root: ast.AST) -> list[ast.stmt]:
                 pending.extend(getattr(node, field, ()))
             for handler in getattr(node, "handlers", ()):
                 pending.extend(handler.body)
+            for case in getattr(node, "cases", ()):
+                pending.extend(case.body)
     return found
+
+
+_NEW_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+
+
+def _module_expression_bindings(node: ast.stmt) -> list[str]:
+    """Names a module-scope statement binds inside its own expressions: assignment
+    expressions (Gate D V3) and match capture patterns (V2). Nested statements are
+    visited on their own; def, class and lambda bodies are another scope."""
+    names: list[str] = []
+    pending: list[ast.AST] = [
+        child for child in ast.iter_child_nodes(node) if not isinstance(child, ast.stmt)
+    ]
+    while pending:
+        current = pending.pop()
+        if isinstance(current, _NEW_SCOPES):
+            continue
+        if isinstance(current, ast.NamedExpr):
+            names.extend(_names(current.target))
+        elif isinstance(current, (ast.MatchAs, ast.MatchStar)) and current.name:
+            names.append(current.name)
+        elif isinstance(current, ast.MatchMapping) and current.rest:
+            names.append(current.rest)
+        pending.extend(
+            child for child in ast.iter_child_nodes(current) if not isinstance(child, ast.stmt)
+        )
+    return names
 
 
 def _module_bindings(root: ast.AST) -> list[tuple[str, ast.AST | None]]:
     """(name, value) for every module-scope binding: plain, annotated (Gate D T2)
-    and augmented assignments, loop and ``with`` targets. A value of ``None``
-    is never a plain alias."""
+    and augmented assignments, loop and ``with`` targets, assignment expressions
+    and match captures (V2, V3). A value of ``None`` is never a plain alias."""
     bindings: list[tuple[str, ast.AST | None]] = []
     for node in _module_statements(root):
+        bindings.extend((name, None) for name in _module_expression_bindings(node))
         if isinstance(node, ast.Assign):
             for target in node.targets:
                 bindings.extend((name, node.value) for name in _names(target))

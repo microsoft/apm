@@ -4093,6 +4093,31 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="The shim re-implements a primitive inside a module-level if block (Gate D T1).",
     ),
     MutationCase(
+        guard_id="install-deployment-verdict-core-owner-module-match",
+        rule_id="install-deployment-verdict-core-owner",
+        path="src/apm_cli/install/verdict_record.py",
+        old="_read_nofollow = _core.read_nofollow\n",
+        new=(
+            "_read_nofollow = _core.read_nofollow\n"
+            "match 0:\n"
+            "    case _:\n"
+            "        _read_nofollow = lambda path: open(path, 'rb').read()  # noqa: E731\n"
+        ),
+        intent="The shim re-implements a primitive inside a module-level match block (Gate D V2).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-verdict-core-owner-module-walrus",
+        rule_id="install-deployment-verdict-core-owner",
+        path="src/apm_cli/install/verdict_record.py",
+        old="_read_nofollow = _core.read_nofollow\n",
+        new=(
+            "_read_nofollow = _core.read_nofollow\n"
+            "(_read_nofollow := lambda path: open(path, 'rb').read())\n"
+        ),
+        intent="The shim rebinds a primitive with a module-level assignment expression "
+        "(Gate D V3).",
+    ),
+    MutationCase(
         guard_id="install-deployment-verdict-output-judge",
         rule_id="install-deployment-verdict-output-judge",
         path="src/apm_cli/install/verdict_write.py",

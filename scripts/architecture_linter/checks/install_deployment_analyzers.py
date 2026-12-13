@@ -349,6 +349,8 @@ RULES: tuple[Rule, ...] = (
             GUARD_VERDICT_CORE_OWNER,
             f"{GUARD_VERDICT_CORE_OWNER}-annotated-rebinding",
             f"{GUARD_VERDICT_CORE_OWNER}-module-control-flow",
+            f"{GUARD_VERDICT_CORE_OWNER}-module-match",
+            f"{GUARD_VERDICT_CORE_OWNER}-module-walrus",
         ),
         description="The verified-state record primitives have one owner, one alias shim and "
         "closed importers.",
