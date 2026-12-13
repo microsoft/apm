@@ -18,6 +18,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.lifecycle import driver
 from tests.lifecycle.world import World
@@ -90,8 +91,12 @@ def _bundle(world: World, name: str, *, version: str = "1.0.0", kit: bool = Fals
     factory.add_hook(package, "session", _hook(f"echo {name} {version}"))
     if kit:
         factory.add_instruction(package, name, '---\napplyTo: "**/*.py"\n---\n\nKit rules.\n')
-    else:  # a hook-only package packs once its targets name a plugin ecosystem
-        factory.set_targets(package, ["claude", "copilot"])
+    # A hook-only package packs once its manifest has a dependencies block (#5488).
+    manifest = package.root / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["license"] = "MIT"
+    data.setdefault("dependencies", {}).setdefault("apm", [])
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
     output = world.root / f"bundle-{name}-{version}"
     return _pack_bundle(package.root, output, world.env).as_posix()
 
