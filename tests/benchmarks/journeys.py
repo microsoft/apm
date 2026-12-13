@@ -1006,7 +1006,7 @@ def _plugin_journeys() -> tuple[Journey, ...]:
             "install-g-23-plugins-repass",
             lambda c: _setup_plugins(c, repass=True),
             lambda c: [_plugin_install(c, (*c.plugins.pre, *c.plugins.new))],
-            _PLUGIN_ENV,
+            (*_PLUGIN_ENV, *_REPLAY_TRACE),
             _plugin_oracle,
         ),
         Journey(
