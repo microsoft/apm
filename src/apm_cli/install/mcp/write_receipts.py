@@ -755,6 +755,24 @@ def forget_removed_mcp_writes(project_root: Path, *, user_scope: bool) -> None:
         _log.debug("MCP write evidence left unchanged after cleanup", exc_info=True)
 
 
+def forget_mcp_writes(
+    project_root: Path, *, user_scope: bool, dropped: dict[str, set[str]]
+) -> None:
+    """Drop the records of entries a cleanup kept as the user's (#4792 ruling A), best effort.
+
+    *dropped* maps a runtime to the servers kept in its selected config, so no
+    later receipt-proven retirement acts on an entry APM stopped tracking.
+    """
+    try:
+        store = McpWriteReceipts.open(project_root, user_scope=user_scope)
+        for write in list(store.writes.values()):
+            if write.name in dropped.get(write.runtime, ()) and store._selected(write):
+                store.forget(write)
+        store.save()
+    except (OSError, ValueError):
+        _log.debug("MCP write evidence left unchanged after a kept cleanup", exc_info=True)
+
+
 def unusable_mcp_evidence(
     project_root: Path, *, user_scope: bool, noted_only: bool = False
 ) -> str | None:

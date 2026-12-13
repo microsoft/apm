@@ -31,6 +31,7 @@ from apm_cli.models.apm_package import (
     ResolvedReference,
 )
 from tests.utils.deployment_evidence import receipted_evidence
+from tests.utils.mcp_owned_baseline import owned_baseline
 
 pytestmark = pytest.mark.component
 
@@ -575,6 +576,7 @@ class TestRemoveStaleGeminiUsesProjectRoot:
                 {"stale-srv"},
                 runtime="gemini",
                 project_root=self.root,
+                **owned_baseline("gemini", {"stale-srv"}, project_root=self.root),
             )
         finally:
             shutil.rmtree(other_cwd, ignore_errors=True)

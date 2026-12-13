@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from apm_cli.adapters.client.opencode import OpenCodeClientAdapter
+from tests.utils.mcp_owned_baseline import owned_baseline
 
 pytestmark = pytest.mark.component
 
@@ -292,7 +293,11 @@ class TestMCPIntegratorOpenCodeStaleCleanup(unittest.TestCase):
             json.dumps({"mcp": {"keep": {"type": "local"}, "stale": {"type": "remote"}}}),
             encoding="utf-8",
         )
-        MCPIntegrator.remove_stale({"stale"}, runtime="opencode")
+        MCPIntegrator.remove_stale(
+            {"stale"},
+            runtime="opencode",
+            **owned_baseline("opencode", {"stale"}, project_root=Path(self.tmp.name)),
+        )
         data = json.loads(self.opencode_json.read_text(encoding="utf-8"))
         self.assertIn("keep", data["mcp"])
         self.assertNotIn("stale", data["mcp"])
@@ -318,6 +323,7 @@ class TestMCPIntegratorOpenCodeStaleCleanup(unittest.TestCase):
             {"stale"},
             runtime="opencode",
             project_root=other_root,
+            **owned_baseline("opencode", {"stale"}, project_root=other_root),
         )
 
         data = json.loads(opencode_json.read_text(encoding="utf-8"))

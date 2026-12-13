@@ -63,6 +63,7 @@ def stale_claim_remover(
     stored_configs, native_hashes = baselines
 
     def remove(names: builtins.set, runtime: str | None, exclude: str | None) -> None:
+        kept: builtins.set = set()
         MCPIntegrator.remove_stale(
             names,
             runtime,
@@ -73,8 +74,9 @@ def stale_claim_remover(
             fail_on_write_error=True,
             stored_configs=stored_configs,
             native_hashes=native_hashes,
+            kept=kept,
         )
-        logger.record_mcp_removed(names)
+        logger.record_mcp_removed(names - kept)
 
     return remove
 
