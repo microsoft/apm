@@ -1,0 +1,154 @@
+"""Reject source files that are byte copies of another file (incident S89).
+
+Agent sessions on one host backed files up under fixed ``/tmp`` names and
+restored each other's backups, committing one file's content over another.
+Two checks catch that shape:
+
+* CI (default): no tracked file under ``src/`` or ``tests/`` may have the
+  same blob as another tracked file. Empty files, fixture trees
+  (a ``fixtures`` directory under ``tests/``) and the generated mirror
+  directories are exempt; at the time of writing no other duplicate exists.
+* Local pre-commit (``--staged --tmp-backups``): a staged ``src/`` or
+  ``tests/`` change is also refused when its content equals a fixed-name
+  backup in ``/tmp`` (``*.bak``, ``*.orig``, ``*.o``), which also catches a
+  stale copy of the same file. Back files up with ``mktemp`` or a
+  session-owned directory instead; ``SKIP=restored-backup`` bypasses the
+  hook for a commit you have checked.
+
+Run from the repository root (stdlib only)::
+
+    python scripts/check_restored_backup.py [--root PATH] [--staged]
+        [--tmp-backups] [--backup-dir DIR]
+
+Exit status: 0 when no copy is found, 1 when one is, 2 when Git cannot list
+the index.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import subprocess
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+_EMPTY_BLOB = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+_CHECKED_ROOTS = ("src/", "tests/")
+# Generated copies of .apm/ primitives; their duplicates are by design.
+_MIRROR_ROOTS = (".apm/", ".agents/", ".claude/", ".github/", ".opencode/", ".cursor/")
+_BACKUP_PATTERNS = ("*.bak", "*.orig", "*.o")
+_MAX_BACKUP_BYTES = 8 * 1024 * 1024
+_REGULAR_MODES = ("100644", "100755")
+
+
+def _git(root: Path, *args: str) -> bytes:
+    return subprocess.run(  # noqa: S603 - fixed git argv, no shell
+        ["git", "-C", str(root), *args],  # noqa: S607 - git from PATH, as CI runs it
+        capture_output=True,
+        check=True,
+    ).stdout
+
+
+def index_blobs(root: Path) -> dict[str, str]:
+    """Return ``{path: blob sha}`` for every regular file in the index (stage 0)."""
+    blobs = {}
+    for record in _git(root, "ls-files", "-s", "-z").split(b"\0"):
+        if not record:
+            continue
+        meta, _tab, path = record.partition(b"\t")
+        mode, sha, stage = meta.decode("ascii").split(" ")
+        if mode in _REGULAR_MODES and stage == "0":
+            blobs[path.decode("utf-8", "surrogateescape")] = sha
+    return blobs
+
+
+def staged_paths(root: Path) -> list[str]:
+    """Paths added or modified in the index relative to ``HEAD``."""
+    out = _git(root, "diff", "--cached", "--name-only", "--diff-filter=AM", "-z")
+    return [p.decode("utf-8", "surrogateescape") for p in out.split(b"\0") if p]
+
+
+def is_checked(path: str) -> bool:
+    """Whether *path* must not be a byte copy of another file."""
+    if not path.startswith(_CHECKED_ROOTS):
+        return False
+    return not (path.startswith("tests/") and "fixtures" in path.split("/")[1:-1])
+
+
+def _comparable(path: str) -> bool:
+    return not path.startswith(_MIRROR_ROOTS)
+
+
+def blob_sha(data: bytes) -> str:
+    """The Git blob id of *data*."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
+
+
+def backup_blobs(backup_dir: Path) -> dict[str, list[Path]]:
+    """Return ``{blob sha: [backup paths]}`` for fixed-name backups in *backup_dir*."""
+    found: dict[str, list[Path]] = defaultdict(list)
+    for pattern in _BACKUP_PATTERNS:
+        for candidate in sorted(backup_dir.glob(pattern)):
+            try:
+                if not candidate.is_file() or candidate.stat().st_size > _MAX_BACKUP_BYTES:
+                    continue
+                found[blob_sha(candidate.read_bytes())].append(candidate)
+            except OSError:
+                continue
+    return found
+
+
+def find_copies(
+    blobs: dict[str, str],
+    candidates: list[str],
+    backups: dict[str, list[Path]] | None = None,
+) -> list[str]:
+    """One ``[x]`` line per candidate whose blob equals another file's."""
+    by_sha: dict[str, list[str]] = defaultdict(list)
+    for path, sha in blobs.items():
+        if _comparable(path):
+            by_sha[sha].append(path)
+    lines = []
+    for path in candidates:
+        sha = blobs.get(path)
+        if sha is None or sha == _EMPTY_BLOB or not is_checked(path):
+            continue
+        twins = [other for other in by_sha.get(sha, []) if other != path]
+        if twins:
+            lines.append(f"[x] {path} is byte-identical to tracked {', '.join(sorted(twins))}")
+        for backup in (backups or {}).get(sha, []):
+            lines.append(f"[x] {path} is byte-identical to backup {backup}")
+    return lines
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--root", type=Path, default=Path.cwd())
+    parser.add_argument("--staged", action="store_true", help="check only staged changes")
+    parser.add_argument("--tmp-backups", action="store_true", help="also match /tmp backups")
+    # Reads only: the shared /tmp is where the fixed-name backups were written.
+    parser.add_argument("--backup-dir", type=Path, default=Path("/tmp"))  # noqa: S108
+    args = parser.parse_args(argv)
+    try:
+        blobs = index_blobs(args.root)
+        candidates = staged_paths(args.root) if args.staged else sorted(blobs)
+    except (subprocess.CalledProcessError, OSError, ValueError) as error:
+        print(f"[x] could not list the index: {error}", file=sys.stderr)
+        return 2
+    backups = backup_blobs(args.backup_dir) if args.tmp_backups else None
+    offenders = find_copies(blobs, candidates, backups)
+    if offenders:
+        print(f"[x] {len(offenders)} src/ or tests/ file(s) copy another file (S89):")
+        print("\n".join(offenders))
+        print(
+            "[i] A restored backup may have overwritten this file. Recover it from "
+            "git, and use mktemp for backups; never a fixed /tmp name."
+        )
+        return 1
+    print("[+] no src/ or tests/ file is a byte copy of another file")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

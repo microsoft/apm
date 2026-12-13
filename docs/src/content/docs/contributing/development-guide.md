@@ -457,6 +457,8 @@ uvx pre-commit install
 
 This is optional -- CI is the authoritative gate. The pre-commit hook rev may lag behind the CI version; check `.pre-commit-config.yaml` against `uv.lock` if you see discrepancies.
 
+The `restored-backup` hook refuses a staged `src/` or `tests/` change that is a byte copy of another tracked file or of a fixed-name `/tmp` backup (`*.bak`, `*.orig`, `*.o`); CI runs the tracked-file half. Back files up with `mktemp`, not a fixed `/tmp` name.
+
 ## CI and merging
 
 ### How merging works
