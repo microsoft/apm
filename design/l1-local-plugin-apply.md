@@ -1,4 +1,4 @@
-# L1 (B): fresh local plugin apply -- design for the architect and AUD reads (#5838)
+# L1 (B): fresh local plugin apply -- design v2 (architect + AUD conditions folded) (#5838)
 
 Status: design, pre-build. Branch base: car 2 head 692756c0 (cars 1+2 on #5877 9785023a).
 Evidence: oracle C 6270e2da, install-g-14 paired 0.400 Linux / 0.371 macOS (runs 49040385830 /
@@ -37,6 +37,11 @@ Decline = return None before the first write; the caller runs the full pipeline 
 | Receipt | core/deployment_ledger DeploymentMaterializationSession.record + flush |
 | Normalized-image stamp | install/local_plugin_image.stamp_normalized_image (last) |
 | Output | the install logger + install/diff_apply.capture_body (same lines as the full run) |
+| Lockfile shape (arch 1) | install/phases/lockfile.py LockfileBuilder (or a pure row function extracted from it, from_installed_packages / content-hash stream / promotion / orphan owner) + install/source_helpers.record_package_digests; never the LockedDependency constructor directly |
+| Where each skill lands (arch 2) | install/package_resolution.effective_dependency_selection, install/target_filter.resolve_effective_package_targets, integration/skill_discovery.discover_skills, integration/skill_layout.resolve_skill_layout, integration/targets.skills_deploy_path, install/deployment_plan.prepare_package_deployment (DeployableSourcePlan); FreshTree only executes that plan |
+| Commit order (arch 3) | install/commit_gate.check_before_deploy then check_before_lockfile; core/deployment_ledger bind_committed_claims after the lockfile commit; install/deployed_paths.deployed_path_entry for receipt keys; install/outcome.py; in pipeline.py order |
+| Link rewriting (AUD D1) | integration/base_integrator.init_link_resolver once per run + the skill markdown renderer; link-crossing cell pins it |
+| Global manifest (AUD D5) | the manifest owner that writes ~/.apm/apm.yml today (unchanged CLI step); the differential compares its bytes |
 
 ## 3. The one duplicated authority and how it is fenced
 
@@ -45,10 +50,12 @@ fast path (install/fast_entry.py -> install/diff_apply.py) in owner record
 `install-entry-routing`. Fence:
 - Owner record `install-entry-routing` gains the exception text and selector
   `src/apm_cli/install/local_plugin_apply.py`.
-- New static guard rule (architecture linter): `local_plugin_apply.py` may be imported only by
-  install/service.py; the module may not call open()/os.open/os.write/shutil.copy*/os.replace/
-  os.rename/hashlib directly (writes go through write_seam/fresh_tree, hashes through the scan),
-  nor instantiate scanners/validators other than the owners above. Frozen inventory row in
+- New static guard rule (arch 4, AUD D7): a CLOSED IMPORT ALLOWLIST for local_plugin_apply.py
+  (only the owner modules in s2); a ban on write-family names (open, os.open/write/mkdir/rename/
+  replace/unlink, shutil.*, rmtree) and on the LockedDependency( constructor; REQUIRED SNIPPETS
+  (check_before_deploy(, check_before_lockfile(, LockfileBuilder, bind_committed_claims(,
+  session.flush(), journal_deploy_writes(); a REVERSE-IMPORT check (only install/service.py
+  imports it); registration in COMMIT_SITES / FLUSH_SITES. One MutationCase per clause. Frozen inventory row in
   tests/unit/scripts/test_architecture_runner.py; sorted MutationCase in
   tests/integration/test_architecture_owner_rule_mutations.py (a mutant that writes a file
   directly, and one that imports the module from commands/, both turn the guard red).
@@ -79,6 +86,27 @@ fast path (install/fast_entry.py -> install/diff_apply.py) in owner record
 - Engagement: calls.local_image_fast_path == 14 on install-g-14; 0 on every fall-through cell.
 - AUD cells: racing-writer parent swap, crash at file N (SIGKILL) then converge, pre-existing
   wrong blob, link-crossing, malformed-plugin corpus byte-identical errors/warnings/exit.
+
+## 5b. Added cells (conditions)
+
+- Differential with a POPULATED v3 and v4 user lock; one cell per target profile and one for
+  --legacy-skill-paths (all must fall through or match the full path byte for byte).
+- Malformed corpus through validate_apm_package in path mode AND tree= mode, identical results.
+- AUD D2/D3/D6/D8/D9: openat fd chain O_DIRECTORY|O_NOFOLLOW per component (a link anywhere ->
+  decline before writes); directory renames via renameat2 RENAME_NOREPLACE / renamex_np
+  RENAME_EXCL, ENOTEMPTY -> raise and roll back; rollback via held fds; a created dir swapped for a
+  link + SIGKILL then the sweep removes only the temp sibling; a decline-before-write cell per
+  decline reason; declines ordered cheap-first; a DECLINED-journey bench row (one plugin declares a
+  hook) within +5% of base, else hand the sealed buffers to the full path.
+
+## Build status (04:30)
+
+Build step 1 e0a0557b (car 2 branch): fast path engaged; local differential vs #5877 head equal
+on skills tree, apm_modules image, lockfile bytes, deploy-store records and receipt (installation
+ids normalized); stdout differs (no per-package Resolving lines, no targets-phase warning, no
+user-scope local block). Not yet owner-faithful on arch 1-3 (lock rows via
+LockedDependency.from_dependency_ref, skill destinations from the shape, commit order implicit),
+validator in path mode over the published image, guard and differential not built.
 
 ## 6. Budget and plan
 
