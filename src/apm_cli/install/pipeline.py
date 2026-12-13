@@ -102,7 +102,7 @@ dict = builtins.dict
 # RESEARCH (#5838 next-lane phase cuts, never merged): exit cleanly at one phase
 # boundary, only on the bench's timed 14-plugin install, so its paired CPU against
 # the uncut build is the cumulative cost up to that boundary.
-_L1NEXT_CUT = "none"
+_L1NEXT_CUT = "cleanup"
 
 
 def l1next_cut(name: str) -> None:
