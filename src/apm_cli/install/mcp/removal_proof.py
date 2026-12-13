@@ -235,8 +235,6 @@ def migration_owner_check(
         canonical = printable_ascii_text(str(client.get_config_path()))
         if refused:
             raise RequiredIntegrationError(obsolete_copy_refusal(refused, obsolete, canonical))
-        for name in kept:
-            _rich_warning(obsolete_copy_note(name, obsolete, canonical), symbol="warning")
         return movable
 
     return verify
@@ -271,7 +269,7 @@ def obsolete_mcp_copy_findings(lockfile: Any, *, project_root: Any) -> tuple[lis
     )
     obsolete = printable_ascii_text(path)
     canonical = printable_ascii_text(str(client.get_config_path()))
-    notes = [obsolete_copy_note(name, obsolete, canonical) for name in kept]
+    notes: list[str] = []
     refusal = obsolete_copy_refusal(refused, obsolete, canonical) if refused else None
     return notes, refusal
 
