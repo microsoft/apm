@@ -610,6 +610,8 @@ def snapshot(
             _require_settled(reads, path, info, started_ns, listing_devices, path in listed)
             if path in opened or path in listed:
                 network(path, info)
+            if path in opened and _remote_content(info):
+                raise ValueError(f"{path} is a cloud or offline file")  # AUD W-C3
         if is_code and (info is None or not stat.S_ISLNK(info.st_mode)):
             # Interpreter code (and the import system's listings of its directories)
             # is bound by the build identity: one lstat digest for all, never re-listed;
@@ -630,6 +632,8 @@ def snapshot(
             row["mode"] = stat.S_IMODE(info.st_mode)
         if kind == "file":
             row["stat"] = _tuple(info)
+            if _WINDOWS and not is_code:
+                row["change"] = _changed_ns(path, info)  # AUD W-C1
             # The git-index rule: a file settled before the grain is keyed by its
             # stat tuple alone; only a racy one (changed within the grain before
             # issue) needs its bytes, which a hit re-hashes when its stat moves.
@@ -682,9 +686,38 @@ def _require_settled(
             if born is None or int(born * 1e9) < started_ns - lag:
                 return
             raise ValueError(f"{path} changed during the run")
-    moved = info.st_mtime_ns if path in reads.chmodded else max(info.st_mtime_ns, info.st_ctime_ns)
+    moved = (
+        info.st_mtime_ns
+        if path in reads.chmodded
+        else max(info.st_mtime_ns, _changed_ns(path, info))
+    )
     if moved >= started_ns - lag:
         raise ValueError(f"{path} changed during the run")
+
+
+def _changed_ns(path: str, info: os.stat_result) -> int:
+    """When *path*'s metadata last changed: st_ctime on POSIX; on Windows, where
+    st_ctime is the creation time, the NTFS ChangeTime (AUD W-C1)."""
+    if not _WINDOWS:
+        return info.st_ctime_ns
+    from apm_cli.install import windows_volume
+
+    changed = windows_volume.change_time_ns(path)
+    if changed is None:
+        raise ValueError(f"{path}: change time unreadable")
+    return changed
+
+
+def _change_or_none(path: str) -> int | None:
+    from apm_cli.install import windows_volume
+
+    return windows_volume.change_time_ns(path)
+
+
+def _remote_content(info: os.stat_result) -> bool:
+    from apm_cli.install import windows_volume
+
+    return windows_volume.remote_content(info)
 
 
 def _require_still_absent(reads: ReadSet) -> None:
@@ -706,14 +739,20 @@ def _local_filesystems() -> frozenset[str]:
     return LISTING_FILESYSTEMS | {"overlay", "ext2", "ext3", "f2fs", "hfsplus"}
 
 
-def _network_check(fs_type: Any) -> Any:
+def _network_check(fs_type: Any, local: frozenset[str] | None = None) -> Any:
     """A per-device check (one statfs per distinct device, cached) that refuses a
-    path on a filesystem outside the local allowlist (AUD W3')."""
+    path on a filesystem outside the local allowlist (AUD W3'). On Windows the type
+    is the final path's volume, and only NTFS or ReFS on a fixed drive (W-C2)."""
+    if _WINDOWS:
+        from apm_cli.install import windows_volume
+
+        fs_type = fs_type or windows_volume.local_fs_type
+        local = local or windows_volume.LOCAL_FILESYSTEMS
     if fs_type is None:
         from apm_cli.install import listing_capability
 
         fs_type = listing_capability.fs_type
-    local = _local_filesystems()
+    local = local or _local_filesystems()
     seen: dict[int, bool] = {}
 
     def check(path: str, info: os.stat_result) -> None:
@@ -787,6 +826,8 @@ def _differs(path: str, row: dict, issued_ns: int) -> bool:
         return True
     if kind == "file":
         same = _tuple(info) == row.get("stat")
+        if "change" in row:
+            same = same and _change_or_none(path) == row["change"]
         if "sha256" not in row:
             return not same  # settled at issue: any change moves its stat tuple
         return (not same or _racy(info, issued_ns)) and _digest(path, info) != row["sha256"]
