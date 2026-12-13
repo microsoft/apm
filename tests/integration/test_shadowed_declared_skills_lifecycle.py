@@ -52,9 +52,6 @@ def _s6_package(root: Path, layout: str = "declared+root") -> Path:
         write(root / ".apm" / "skills" / "declared" / "README.md", "not a skill\n")
     else:
         write(root / ".apm" / "skills" / "declared" / "SKILL.md", skill_md("declared"))
-    if layout == "linked-root":
-        shutil.move(root / "skills", root / "real-skills")
-        os.symlink("real-skills", root / "skills")
     return root
 
 
@@ -105,7 +102,14 @@ def test_no_line_when_no_declared_skill_is_kept_out(
     tmp_path: Path, apm_binary_path: Path, layout: str
 ) -> None:
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
-    world.publish("s6pkg", _s6_package(world.isolated.package_root / "s6pkg", layout))
+    repository, _ = world.publish(
+        "s6pkg", _s6_package(world.isolated.package_root / "s6pkg", layout)
+    )
+    if layout == "linked-root":
+        # The fixture factory refuses a linked source tree; link the root in the repository.
+        shutil.move(repository.worktree / "skills", repository.worktree / "real-skills")
+        os.symlink("real-skills", repository.worktree / "skills")
+        world.repos.commit(repository, message="link the root skills folder")
     consumer = _consumer(world, "main")
 
     installed = world.apm(consumer, "install", "--no-policy", expect=None)
