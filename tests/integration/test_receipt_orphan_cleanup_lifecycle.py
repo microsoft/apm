@@ -206,6 +206,56 @@ def test_edited_unclaimed_file_is_kept_and_named_once(
     assert len(named) == 1, _evidence(result)
     assert "Move it aside or restore it" in output, _evidence(result)
 
+    # The next install changes nothing and names only the one kept file again.
+    tree = world.tree()
+    again = world.run("install")
+    assert world.tree() == tree
+    again_output = again.stdout + again.stderr
+    assert [line for line in again_output.splitlines() if _BETA in line] == named
+    assert "Cleaned" not in again_output, _evidence(again)
+
+
+def test_a_file_moved_aside_then_restored_by_the_user_is_kept(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """I1: once the user moves an edited leftover aside, its receipt goes stale and is retired."""
+    world = _installed(tmp_path, apm_binary_path)
+    original = (world.root / _BETA).read_bytes()
+    world.pull()
+    _write(world.root / _BETA, "My edit.\n")
+    world.run("install")
+    (world.root / _BETA).unlink()  # the printed remedy: move it aside
+
+    world.run("install")
+    assert _BETA not in world.destinations()
+    (world.root / _BETA).write_bytes(original)  # the user's own copy, same bytes
+    result = world.run("install")
+
+    assert (world.root / _BETA).read_bytes() == original, _evidence(result)
+
+
+def test_frozen_and_audit_agree_on_a_receipted_leftover(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """I3: --frozen deletes nothing but fails like audit --ci, with the same path and remedy."""
+    world = _installed(tmp_path, apm_binary_path)
+    world.pull()
+    tree = world.tree()
+
+    frozen = world.run("install", "--frozen", ok=False)
+    audit = world.run("audit", "--ci", ok=False)
+
+    assert frozen.returncode == audit.returncode == 1, (_evidence(frozen), _evidence(audit))
+    assert world.tree() == tree
+    remedy = "Run 'apm install' to re-sync deployed files with the lockfile."
+    for result in (frozen, audit):
+        text = " ".join((result.stdout + result.stderr).split())
+        assert f"orphaned: {_BETA}" in text, _evidence(result)
+        assert remedy in text, _evidence(result)
+    world.run("install")
+    assert world.run("install", "--frozen").returncode == 0
+    assert world.run("audit", "--ci").returncode == 0
+
 
 def test_unreceipted_identical_skill_is_kept(tmp_path: Path, apm_binary_path: Path) -> None:
     world = _installed(tmp_path, apm_binary_path)
