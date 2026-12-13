@@ -114,7 +114,13 @@ def _extract_spec_helpers() -> str:
     tree = ast.parse(spec_source)
     lines = spec_source.splitlines()
 
-    wanted = {"is_upx_available", "should_use_upx", "_read_version_from_pyproject"}
+    wanted = {
+        "is_upx_available",
+        "should_use_upx",
+        "_read_version_from_pyproject",
+        "_write_build_manifest",
+        "_BUILD_MANIFEST",
+    }
 
     # Standard-library imports the helper functions rely on.
     preamble = [
@@ -126,7 +132,10 @@ def _extract_spec_helpers() -> str:
 
     func_parts: list[str] = []
     for node in tree.body:  # iterate in source order
-        if isinstance(node, ast.FunctionDef) and node.name in wanted:
+        if (isinstance(node, ast.FunctionDef) and node.name in wanted) or (
+            isinstance(node, ast.Assign)
+            and [getattr(target, "id", "") for target in node.targets] == ["_BUILD_MANIFEST"]
+        ):
             func_src = "\n".join(lines[node.lineno - 1 : node.end_lineno])
             func_parts.append(func_src)
 
@@ -384,3 +393,52 @@ class TestReadVersionFromPyproject:
         assert isinstance(result, tuple), "Must return a tuple"
         assert len(result) == 4, "Tuple must have exactly 4 elements"
         assert all(isinstance(x, int) for x in result), "All elements must be int"
+
+
+# ---------------------------------------------------------------------------
+# The build manifest the frozen identity binds (#6069, AUD B1)
+# ---------------------------------------------------------------------------
+
+
+class TestBuildManifest:
+    """The spec writes one manifest of every bundled file into the contents directory."""
+
+    @staticmethod
+    def _bundle(root: Path) -> Path:
+        (root / "_internal").mkdir(parents=True)
+        (root / "apm").write_bytes(b"bootloader")
+        (root / "_internal" / "LICENSE").write_text("MIT", encoding="utf-8")
+        return root
+
+    def test_the_manifest_names_every_bundled_file_by_its_hash(self, tmp_path):
+        import hashlib
+        import json
+
+        bundle = self._bundle(tmp_path / "apm")
+        written = _make_helpers_ns()["_write_build_manifest"](bundle, "_internal", "1.2.3", "abc")
+
+        body = json.loads(written.read_text(encoding="utf-8"))
+        assert written == bundle / "_internal" / "apm-build-manifest.json"
+        assert body["version"] == "1.2.3" and body["sha"] == "abc"
+        assert body["files"] == {
+            "apm": hashlib.sha256(b"bootloader").hexdigest(),
+            "_internal/LICENSE": hashlib.sha256(b"MIT").hexdigest(),
+        }
+
+    def test_one_changed_bundled_byte_changes_the_manifest(self, tmp_path):
+        write = _make_helpers_ns()["_write_build_manifest"]
+        bundle = self._bundle(tmp_path / "apm")
+        before = write(bundle, "_internal", "1.2.3", "abc").read_bytes()
+        (bundle / "_internal" / "LICENSE").write_text("MIT.", encoding="utf-8")
+
+        after = write(bundle, "_internal", "1.2.3", "abc").read_bytes()
+
+        assert after != before
+
+    def test_the_spec_writes_the_manifest_the_runtime_reads(self):
+        from apm_cli.install import verdict_record
+
+        spec = _SPEC_FILE.read_text(encoding="utf-8")
+
+        assert _make_helpers_ns()["_BUILD_MANIFEST"] == verdict_record.FROZEN_MANIFEST
+        assert "_write_build_manifest(\n    os.path.join(DISTPATH, 'apm')," in spec

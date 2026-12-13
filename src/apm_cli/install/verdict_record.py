@@ -622,9 +622,14 @@ def _compute_build_identity() -> bytes:
     when none can be read, this raises and neither a record nor a replay proceeds.
     """
     if getattr(sys, "frozen", False):
+        # AUD B2: the executable's stat AND the bundle's build manifest (B1), so a
+        # replaced contents directory misses; no manifest raises (no record, no hit).
         path = os.path.realpath(sys.executable)
         info = os.stat(path)
-        return f"frozen|{path}|{info.st_size}|{info.st_mtime_ns}".encode("utf-8", "surrogateescape")
+        manifest = _frozen_manifest()
+        stamp = f"{path}|{info.st_size}|{info.st_mtime_ns}|{info.st_ctime_ns}"
+        digest = hashlib.sha256(stamp.encode("utf-8", "surrogateescape") + b"\x00" + manifest)
+        return f"frozen|{digest.hexdigest()}".encode()
     package = os.path.dirname(os.path.realpath(sys.modules["apm_cli"].__file__ or ""))
     record = _installed_record(package)
     if record is not None:
@@ -644,6 +649,22 @@ def _compute_build_identity() -> bytes:
             digest.update(f"{rel}\x00{len(data)}\x00".encode("utf-8", "surrogateescape"))
             digest.update(data)
     return f"source|{package}|{digest.hexdigest()}".encode("utf-8", "surrogateescape")
+
+
+# The frozen bundle's build manifest, written by build/apm.spec into its contents
+# directory (sys._MEIPASS); its bytes are opaque here.
+FROZEN_MANIFEST = "apm-build-manifest.json"
+
+
+def _frozen_manifest() -> bytes:
+    """The running bundle's manifest bytes; OSError when absent, unreadable or empty."""
+    base = getattr(sys, "_MEIPASS", None)
+    if not base:
+        raise FileNotFoundError(FROZEN_MANIFEST)
+    data = _read_nofollow(os.path.join(base, FROZEN_MANIFEST))
+    if not data:
+        raise OSError(f"no readable {FROZEN_MANIFEST}")
+    return data
 
 
 def _installed_record(package: str) -> bytes | None:
