@@ -10,6 +10,8 @@ pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-policy-remote-origin-
 
 _UNUSUAL_NAMES = (
     "C:/w/$(New-Item pwned)",
+    "C:/w/$HOME",
+    "C:/w/$env:TEMP",
     "C:/w/a`whoami`",
     "C:/w/%USERNAME%",
     "C:/w/a&calc",

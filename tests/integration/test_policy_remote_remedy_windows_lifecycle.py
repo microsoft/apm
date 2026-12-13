@@ -58,7 +58,7 @@ def _status(runner: ApmLifecycleRunner, project: Path, env: dict[str, str], step
 
 @pytest.mark.parametrize(
     "folder",
-    ["$(New-Item pwned)", "a`whoami`", "%USERNAME%", "a&calc", "a'b", "a!b"],
+    ["$(New-Item pwned)", "$HOME", "a`whoami`", "%USERNAME%", "a&calc", "a'b", "a!b"],
 )
 def test_an_unusual_repository_name_gets_the_command_free_remedy(
     tmp_path: Path, apm_binary_path: Path, folder: str
