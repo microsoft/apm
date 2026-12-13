@@ -151,7 +151,7 @@ def anchored_proof_file_ok(root: Path, lexical_root: Path, path: Path) -> bool:
     rest = root_remainder(path, Path(os.path.abspath(lexical_root)), root)
     if rest is None:
         return False
-    anchored = root / rest
+    anchored = Path(os.path.realpath(root / rest))
     if has_symlink_component(root, anchored):
         return False
     metadata = os.lstat(anchored)
