@@ -573,13 +573,16 @@ def snapshot(
     if started_ns is not None:
         _require_still_absent(reads)
     _require_still_present(reads, opened | listed)
-    _require_seen_still_present(reads)
+    seen = _seen_present(reads)
     network = _network_check(fs_type)
     code = _code_roots()
     paths: dict[str, Any] = {}
     code_paths: list[str] = []
     for path in sorted(opened | probed | listed):
         info = _lstat(path)
+        if info is None and path in seen:
+            # Tb-2: found present during the run, gone now (the lstat this loop keys by).
+            raise ValueError(f"{path} changed during the run (deleted)")
         is_code = path.startswith(code)
         if started_ns is not None and info is not None and not is_code:
             _require_settled(reads, path, info, started_ns, listing_devices, path in listed)
@@ -674,17 +677,20 @@ def _require_still_present(reads: ReadSet, read: set[str]) -> None:
             raise ValueError(f"{path} changed during the run (deleted)")
 
 
-def _require_seen_still_present(reads: ReadSet) -> None:
-    """ValueError when a path a probe, open or listing found present is gone at the
-    snapshot (Tb-2), even one an earlier probe found absent: deleted during the run,
-    so the record would key an absence the run did not end with."""
+def _seen_present(reads: ReadSet) -> set[str]:
+    """The paths a probe, open or listing found present (Tb-1), minus the run's own
+    scratch and interpreter caches. Each is also opened, probed or listed, so the
+    snapshot judges it on the lstat it keys by (Tb-2): one gone at the snapshot was
+    deleted during the run, even one an earlier probe found absent."""
     objects = {id(o): o for o in reads.seen_objects}.values()
     seen = reads.resolved(reads.seen_present | {_raw(path) for path in objects})
-    for path in sorted(seen):
-        if path in reads.journaled or reads._is_transient(path) or _bytecode_cache(path):
-            continue  # scratch the run itself writes through, and interpreter caches
-        if _lstat(path) is None:
-            raise ValueError(f"{path} changed during the run (deleted)")
+    return {
+        path
+        for path in seen
+        if path not in reads.journaled
+        and not reads._is_transient(path)
+        and not _bytecode_cache(path)
+    }
 
 
 def _require_still_absent(reads: ReadSet) -> None:

@@ -335,9 +335,9 @@ def _settle(
         from apm_cli.install import listing_capability
 
         # The record's own directories are judged before anything is created inside them.
-        _records().mkdir(mode=0o700, parents=True, exist_ok=True)
         if not _private_dir(vr._apm_home()):
             raise ValueError("APM home not private")
+        _records().mkdir(mode=0o700, exist_ok=True)  # never inside an unproven home
         if not _private_dir(_records()):
             raise ValueError("records directory not private")
         device = listing_capability.probe_device(_records() / ".listing-probe")
