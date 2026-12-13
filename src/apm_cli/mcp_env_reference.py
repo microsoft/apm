@@ -154,6 +154,10 @@ def adapter_env_reference(adapter: Any) -> EnvReference:
     return env_reference(getattr(adapter, "target_name", ""), user_scope)
 
 
+class UnresolvedArgumentReference(ValueError):
+    """A launcher argument references a variable this render has no value for."""
+
+
 def resolve_argument_references(
     value: str,
     resolved_env: Mapping[str, str] | None,
@@ -187,7 +191,9 @@ def resolve_argument_references(
 
     processed = _SAME_NAME_RE.sub(_replace, value)
     if missing and comparing:
-        raise ValueError("Unresolved environment reference in MCP launcher argument")
+        raise UnresolvedArgumentReference(
+            "Unresolved environment reference in MCP launcher argument"
+        )
     if missing:
         from .core.command_logger import library_logger
         from .core.remediation import MCP_ENV_VARS_UNRESOLVED
@@ -205,7 +211,9 @@ def resolve_argument_references(
             f"{adapter.target_name}: an MCP launcher argument references {names}, {reason}",
             symbol="warning",
         )
-        raise ValueError(f"Unresolved environment reference in MCP launcher argument: {names}")
+        raise UnresolvedArgumentReference(
+            f"Unresolved environment reference in MCP launcher argument: {names}"
+        )
     return processed
 
 
