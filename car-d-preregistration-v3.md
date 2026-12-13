@@ -73,6 +73,7 @@ Its expected output is its own copied tree (equal on both sides), not the instal
 install-g-14-plugins is NOT a control on Windows (NEW parses the argv and reads the lockfile
 in _candidate there, BASE does not): it is a product-overhead row, judged below.
 
+ENGAGEMENT FIRST (amends 911d8621, order only): before any timing field is read, every NEW install-g-23-plugins-replay sample is checked for replay=hit, spawns=0 and requests=0 (missing = fail), and every NEW replay sample's recording-run field for 'recorded (...)'. Any failing sample = KILL under lines 77-87 (unchanged; no rerun), and that run's timing fields are neither computed nor reported.
 PRIMARY (Windows, default PARALLEL resolve; S88): install-g-23-plugins-replay, windows-2025,
 PAIRS=9 x 3 runners = 27 pairs. KILL if paired x < 2, hit < 27/27, or the deployed/lockfile
 oracle is unequal on any sample. Also KILL if any NEW replay sample shows spawns > 0 or
