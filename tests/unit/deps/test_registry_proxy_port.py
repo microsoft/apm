@@ -31,8 +31,27 @@ BEARER = {"Authorization": f"Bearer {TOKEN}"}
 URL = "https://art.example.com:8081/artifactory/github"
 
 
+_HOME_VARS = ("HOME", "XDG_CONFIG_HOME", "APM_HOME")
+
+
+@pytest.fixture(autouse=True)
+def _isolated_home(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
+    """Every cell runs with HOME, XDG_CONFIG_HOME and APM_HOME in a temp dir."""
+    real_home = Path.home().resolve()
+    home = tmp_path_factory.mktemp("home")
+    for name, path in zip(_HOME_VARS, (home, home / ".config", home / ".apm"), strict=True):
+        monkeypatch.setenv(name, str(path))
+    assert Path.home().resolve() != real_home, "refusing to run under the real home"
+
+
 def _env(url: str = URL) -> dict:
-    return {"PROXY_REGISTRY_URL": url, "PROXY_REGISTRY_TOKEN": TOKEN, "PROXY_REGISTRY_ONLY": "1"}
+    isolated = {name: os.environ[name] for name in _HOME_VARS}
+    return {
+        **isolated,
+        "PROXY_REGISTRY_URL": url,
+        "PROXY_REGISTRY_TOKEN": TOKEN,
+        "PROXY_REGISTRY_ONLY": "1",
+    }
 
 
 def _zip(root: str) -> bytes:
