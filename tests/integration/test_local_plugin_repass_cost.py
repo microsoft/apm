@@ -31,6 +31,8 @@ pytestmark = [
 ]
 
 _TARGET = ("--target", "opencode")
+# Where each swap-run target deploys at user scope, under the home directory.
+_TARGET_ROOTS = {"opencode": (".config", "opencode"), "kiro": (".kiro",)}
 _CACHE_ROOT: list[Path] = []
 _EDITED = "np00"
 _SKILL = "np00-s0"
@@ -315,8 +317,8 @@ seam.copy2 = _swap_after_first_copy
 """
 
 
-def _state(home: Path, config_root: Path) -> dict[str, bytes]:
-    roots = (home / ".config" / "opencode", config_root / "deployment-receipts")
+def _state(home: Path, config_root: Path, target: str = "opencode") -> dict[str, bytes]:
+    roots = (home.joinpath(*_TARGET_ROOTS[target]), config_root / "deployment-receipts")
     state = {"lock": (config_root / "apm.lock.yaml").read_bytes()}
     for root in roots:
         for path in sorted(root.rglob("*")) if root.exists() else ():
@@ -325,17 +327,22 @@ def _state(home: Path, config_root: Path) -> dict[str, bytes]:
     return state
 
 
-def _snapshot(home: Path, config_root: Path):
+def _snapshot(home: Path, config_root: Path, target: str = "opencode"):
     from tests.utils.lifecycle_state import LifecycleStateRoot, LifecycleStateSnapshot
 
-    opencode = LifecycleStateRoot(
-        "opencode-user", "opencode", "user", home / ".config" / "opencode"
+    root = LifecycleStateRoot(
+        f"{target}-user", target, "user", home.joinpath(*_TARGET_ROOTS[target])
     )
-    return LifecycleStateSnapshot.capture(config_root, external_roots=(opencode,))
+    return LifecycleStateSnapshot.capture(config_root, external_roots=(root,))
 
 
 def _swap_run(
-    apm: list[str], tmp_path: Path, point: str, action: str = "append", redeploy: int = 1
+    apm: list[str],
+    tmp_path: Path,
+    point: str,
+    action: str = "append",
+    redeploy: int = 1,
+    target: str = "opencode",
 ) -> dict:
     import os
     import subprocess
@@ -343,20 +350,22 @@ def _swap_run(
     with serve_offline((), tmp_path / "world") as world:
         isolated = world.isolated
         plugins = build_plugin_world(isolated.package_root / "plugins")
-        (isolated.home / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
+        deploy_root = isolated.home.joinpath(*_TARGET_ROOTS[target])
+        deploy_root.mkdir(parents=True, exist_ok=True)
         env = {**world.env, "APM_GITHUB_AUTH_FIRST": "0"}
-        argv = [*apm, "install", "-g", *_TARGET, *map(str, (*plugins.pre, *plugins.new))]
+        targets = ("--target", target)
+        argv = [*apm, "install", "-g", *targets, *map(str, (*plugins.pre, *plugins.new))]
         first = subprocess.run(argv, cwd=isolated.home, env=env, capture_output=True, text=True)
         assert first.returncode == 0, first.stdout[-3000:] + first.stderr[-3000:]
         # A deleted deployment makes integrate copy the member again.
-        deployed_skill = isolated.home / ".config" / "opencode" / "skills" / _SKILL
+        deployed_skill = deploy_root / "skills" / _SKILL
         deployed = deployed_skill / "SKILL.md"
         for path in sorted(p for p in deployed_skill.rglob("*") if p.is_file())[: redeploy - 1]:
             if path != deployed:
                 path.unlink()
         deployed.unlink()
-        before = _state(isolated.home, isolated.config_root)
-        snapshot_before = _snapshot(isolated.home, isolated.config_root)
+        before = _state(isolated.home, isolated.config_root, target)
+        snapshot_before = _snapshot(isolated.home, isolated.config_root, target)
         inject = tmp_path / "inject"
         inject.mkdir()
         (inject / "sitecustomize.py").write_text(
@@ -372,12 +381,12 @@ def _swap_run(
             timeout=600,  # a FIFO member must never hang the install
         )
         image = isolated.config_root / "apm_modules" / "_local" / _EDITED / "skills" / _SKILL
-        after = _state(isolated.home, isolated.config_root)
-        snapshot_after = _snapshot(isolated.home, isolated.config_root)
+        after = _state(isolated.home, isolated.config_root, target)
+        snapshot_after = _snapshot(isolated.home, isolated.config_root, target)
         was_deployed = deployed.read_bytes() if deployed.exists() else None
         # The printed hint, run as a new command with no injection.
         hint = subprocess.run(argv, cwd=isolated.home, env=env, capture_output=True, text=True)
-        healed_snapshot = _snapshot(isolated.home, isolated.config_root)
+        healed_snapshot = _snapshot(isolated.home, isolated.config_root, target)
         again = subprocess.run(argv, cwd=isolated.home, env=env, capture_output=True, text=True)
         return {
             "run": run,
@@ -387,10 +396,10 @@ def _swap_run(
             "snapshot_after": snapshot_after,
             "again": again,
             "healed_snapshot": healed_snapshot,
-            "again_snapshot": _snapshot(isolated.home, isolated.config_root),
+            "again_snapshot": _snapshot(isolated.home, isolated.config_root, target),
             "deployed": was_deployed,
             "hint": hint,
-            "healed": _state(isolated.home, isolated.config_root),
+            "healed": _state(isolated.home, isolated.config_root, target),
             "healed_deployed": deployed.read_bytes() if deployed.exists() else None,
             "image": (image / "SKILL.md").read_bytes() if (image / "SKILL.md").exists() else None,
             "source": (plugins.new[0] / "skills" / _SKILL / "SKILL.md").read_bytes(),
@@ -464,6 +473,18 @@ def test_a_file_planted_where_the_target_deploys_nothing_is_never_deployed(
         return
     assert not [path for path, data in out["after"].items() if b"swapped-5838" in data]
     assert "evil" not in run.stdout + run.stderr
+
+
+def test_an_instruction_planted_for_a_target_that_deploys_instructions_is_refused(
+    apm_engine_command, tmp_path: Path
+) -> None:
+    """AUD S3: under a target that deploys instructions (Kiro at user scope), an
+    instruction planted in a sealed image after the seal is refused like a planted
+    agent: nothing is deployed or recorded, and the printed remedy converges."""
+    out = _swap_run(
+        list(apm_engine_command), tmp_path, "resolve", "plant-instruction", target="kiro"
+    )
+    _assert_fails_closed(out)
 
 
 def test_a_member_changed_mid_copy_leaves_no_partial_deployment(
