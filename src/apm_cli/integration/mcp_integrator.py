@@ -13,12 +13,13 @@ from __future__ import annotations
 
 import builtins
 import copy
+import json
 import logging
 import re
 import warnings
 from collections.abc import Callable, MutableMapping
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import tomlkit
 import yaml
@@ -58,7 +59,7 @@ from apm_cli.utils.console import (
     _rich_warning,
 )
 from apm_cli.utils.staging_guard import assert_no_staging_paths
-from apm_cli.utils.yaml_io import load_yaml, yaml_to_str
+from apm_cli.utils.yaml_io import load_yaml_str, yaml_to_str
 
 if TYPE_CHECKING:
     from apm_cli.core.command_logger import CommandLogger
@@ -194,6 +195,7 @@ def _clean_json_mcp_config(
     nested_servers: Callable[[dict], dict | None] | None = None,
     nested_settings: frozenset[str] = frozenset(),
     delete_emptied: bool = False,
+    verify: Callable[[str], builtins.set] | None = None,
 ) -> int:
     """Remove stale entries from a JSON-based MCP config file.
 
@@ -215,6 +217,9 @@ def _clean_json_mcp_config(
             servers whenever ``nested_servers`` returns a map.
         delete_emptied: Delete the file once this cleanup removed every server
             it held and no other key remains (project ``.mcp.json``, #4852).
+        verify: The ownership owner's check (``_owner_check``): called with the
+            text read here, it returns the removable keys or refuses (#4792).
+            Proof reads the bytes this cleanup rewrites, so no extra I/O.
 
     Returns:
         Number of entries removed.
@@ -229,9 +234,14 @@ def _clean_json_mcp_config(
         or not config_path.exists()
     ):
         return 0
+    from apm_cli.install.errors import RequiredIntegrationError
+
     try:
+        text = config_path.read_text(encoding="utf-8")
+        if verify is not None:
+            stale_names = verify(text)
         config = parse_user_json(
-            config_path.read_text(encoding="utf-8"),
+            text,
             config_path,
             shown=_shown(config_path, label),
             require_object=True,
@@ -251,6 +261,12 @@ def _clean_json_mcp_config(
                 for n in stale_names
                 if n in servers and n not in nested and n not in nested_settings
             ]
+            if removed and verify is not None:
+                # The owner's view of this layout lists only the nested servers, so
+                # the top-level entries are proven on their own bytes (#4792).
+                legacy = {servers_key: {n: servers[n] for n in removed}}
+                proven = verify(json.dumps(legacy))
+                removed = [n for n in removed if n in proven]
         for name in removed:
             del servers[name]
         if nested:
@@ -273,11 +289,11 @@ def _clean_json_mcp_config(
                 else:
                     logger.progress(msg)
         return len(removed)
+    except RequiredIntegrationError:
+        raise
     except Exception as exc:
         _log.debug("Failed to clean stale MCP servers from %s", label, exc_info=True)
         if fail_on_write_error:
-            from apm_cli.install.errors import RequiredIntegrationError
-
             raise RequiredIntegrationError(_cleanup_failure_message(label, exc)) from exc
         return 0
 
@@ -287,8 +303,12 @@ def _clean_hermes_mcp_config(
     stale_names: builtins.set,
     logger,
     fail_on_write_error: bool = False,
+    verify: Callable[[str], builtins.set] | None = None,
 ) -> int:
-    """Atomically remove stale servers from Hermes' YAML config."""
+    """Atomically remove stale servers from Hermes' YAML config.
+
+    *verify* is the ownership owner's check on the text read here (#4792).
+    """
     label = "Hermes config.yaml"
     if (
         _reject_symlink_config(
@@ -301,7 +321,10 @@ def _clean_hermes_mcp_config(
     ):
         return 0
     try:
-        config = load_yaml(config_path)
+        text = config_path.read_text(encoding="utf-8")
+        if verify is not None:
+            stale_names = verify(text)
+        config = load_yaml_str(text)
         if config is None:
             config = {}
         if not isinstance(config, dict):
@@ -334,8 +357,11 @@ def _clean_toml_mcp_config(
     logger: CommandLogger | None = None,
     use_rich: bool = True,
     fail_on_write_error: bool = False,
+    verify: Callable[[str], builtins.set] | None = None,
 ) -> int:
     """Remove stale entries from a TOML-based MCP config file.
+
+    *verify* is the ownership owner's check on the text read here (#4792).
 
     Args:
         config_path: Path to the TOML config file.
@@ -360,8 +386,11 @@ def _clean_toml_mcp_config(
     ):
         return 0
     try:
+        text = config_path.read_text(encoding="utf-8")
+        if verify is not None:
+            stale_names = verify(text)
         config = parse_user_toml(
-            config_path.read_text(encoding="utf-8"),
+            text,
             config_path,
             shown=_shown(config_path, label),
             tables=("mcp_servers",),
@@ -397,8 +426,11 @@ def _clean_claude_config(
     is_user_scope: bool = False,
     fail_on_write_error: bool = False,
     label: str | None = None,
+    verify: Callable[[str], builtins.set] | None = None,
 ) -> int:
     """Remove stale entries from a Claude Code JSON config file.
+
+    *verify* is the ownership owner's check on the text read here (#4792).
 
     Handles both the project-level ``.mcp.json`` and the user-level
     ``~/.claude.json``, which share the same JSON structure but differ in
@@ -428,9 +460,14 @@ def _clean_claude_config(
         or not config_path.exists()
     ):
         return 0
+    from apm_cli.install.errors import RequiredIntegrationError
+
     try:
+        text = config_path.read_text(encoding="utf-8")
+        if verify is not None:
+            stale_names = verify(text)
         config = parse_user_json(
-            config_path.read_text(encoding="utf-8"),
+            text,
             config_path,
             shown=_shown(config_path, label),
             require_object=True,
@@ -454,11 +491,11 @@ def _clean_claude_config(
             for name in removed:
                 logger.progress(f"Removed stale MCP server '{name}' from {label}")
         return len(removed)
+    except RequiredIntegrationError:
+        raise
     except Exception as exc:
         _log.debug("Failed to clean stale MCP servers from %s", label, exc_info=True)
         if fail_on_write_error:
-            from apm_cli.install.errors import RequiredIntegrationError
-
             raise RequiredIntegrationError(_cleanup_failure_message(label, exc)) from exc
         return 0
 
@@ -477,6 +514,7 @@ def _clean_registry_mcp_json_configs(
     logger,
     *,
     fail_on_write_error: bool = False,
+    kept: builtins.dict[str, builtins.set] | None = None,
 ) -> bool:
     """Clean registry-declared JSON ``mcpServers`` targets (``TargetProfile.mcp_json``).
 
@@ -484,7 +522,6 @@ def _clean_registry_mcp_json_configs(
     False when a symlinked config stops the cleanup.
     """
     from apm_cli.factory import ClientFactory
-    from apm_cli.install.mcp.ownership import require_removable_mcp_connections
     from apm_cli.integration.targets import KNOWN_TARGETS
 
     for declared in sorted(n for n, p in KNOWN_TARGETS.items() if p.mcp_json is not None):
@@ -497,19 +534,61 @@ def _clean_registry_mcp_json_configs(
         label = f"{harness_label(declared)} MCP config"
         if _reject_symlink_config(config, label, logger, fail_on_write_error=fail_on_write_error):
             return False
-        verified_keys = require_removable_mcp_connections(
-            client, stale_names, stored_configs or {}, (native_hashes or {}).get(declared)
-        )
         _clean_json_mcp_config(
             config,
-            verified_keys,
+            frozenset(),
             logger,
             label,
             use_rich=True,
             fail_on_write_error=fail_on_write_error,
             delete_emptied=True,
+            verify=_owner_check(
+                declared,
+                client,
+                stale_names,
+                stored_configs,
+                native_hashes,
+                None if kept is None else kept.setdefault(declared, builtins.set()),
+            ),
         )
     return True
+
+
+def _owner_check(
+    runtime: str,
+    client: Any,
+    stale_names: builtins.set,
+    stored_configs: dict | None,
+    native_hashes: dict | None,
+    kept: builtins.set | None = None,
+) -> Callable[[str], builtins.set]:
+    """The ownership owner's check a stale-removal cleaner runs on the config it read.
+
+    Every cleaner takes its removable keys from here (#4792): an entry the user
+    edited after APM wrote it raises the owner's refusal, so nothing is removed.
+    A claim an earlier release recorded with no baseline is kept and reported
+    instead, and added to *kept*. The check reads the text the cleaner
+    rewrites, so proof costs no extra I/O.
+    """
+    from apm_cli.install.mcp.ownership import require_removable_mcp_connections
+    from apm_cli.install.mcp.removal_proof import keep_unrecorded_mcp_claims
+
+    def verify(text: str, path: str | None = None, *, remove: bool = True) -> builtins.set:
+        configs = stored_configs or {}
+        hashes = (native_hashes or {}).get(runtime)
+        unrecorded = keep_unrecorded_mcp_claims(
+            runtime, client, stale_names, configs, hashes, text=text, path=path
+        )
+        if kept is not None:
+            kept.update(unrecorded)
+        if not remove:
+            # A file nothing is removed from: only its kept entries are named.
+            return builtins.set()
+        return require_removable_mcp_connections(
+            client, stale_names - unrecorded, configs, hashes, text=text, path=path
+        )
+
+    return verify
 
 
 class MCPIntegrator:
@@ -972,6 +1051,7 @@ class MCPIntegrator:
         fail_on_write_error: bool = False,
         stored_configs: builtins.dict | None = None,
         native_hashes: builtins.dict[str, builtins.dict[str, str]] | None = None,
+        kept: builtins.set | None = None,
     ) -> None:
         """Remove MCP server entries that are no longer required by any dependency.
 
@@ -984,6 +1064,9 @@ class MCPIntegrator:
         Args:
             scope: InstallScope (PROJECT or USER).  When USER, only
                 global-capable runtimes are cleaned.
+            kept: Collects the names kept because their claim carries no
+                baseline (#4792); the caller retires their claims but must not
+                count them as removed.
         """
         if logger is None:
             logger = NullCommandLogger()
@@ -1036,32 +1119,31 @@ class MCPIntegrator:
                 "project .mcp.json only; pass -g/--global to also clean ~/.claude.json"
             )
 
-        # Build an expanded set that includes both the full reference and the
-        # native key the adapters write (registry ``owner/name`` -> ``name``).
-        # Self-defined servers keep their declared key (#3493); their older
-        # truncated keys are reconciled only under ownership proof at install
-        # time, so a short-name entry here may belong to the user.
-        from apm_cli.adapters.client.base import MCPClientAdapter
-
-        expanded_stale: builtins.set = builtins.set()
-        for n in stale_names:
-            expanded_stale.add(n)
-            stored = (stored_configs or {}).get(n)
-            self_defined = isinstance(stored, dict) and stored.get("registry") is False
-            info = {"name": n, "is_self_defined": True} if self_defined else None
-            expanded_stale.add(MCPClientAdapter.determine_config_key(n, None, info))
-
+        # Each runtime's removable native keys come from the ownership owner, which
+        # maps every stale reference to the key its adapter writes (#4792).
         project_root_path = Path(project_root) if project_root is not None else Path.cwd()
 
         # Per-runtime cleanup -- each helper reads, diffs, writes, and logs.
+        kept_by_runtime: builtins.dict[str, builtins.set] = {}
+
+        def owner(rt: str, client: Any) -> Callable[[str], builtins.set]:
+            runtime_kept = kept_by_runtime.setdefault(rt, builtins.set())
+            return _owner_check(
+                rt, client, stale_names, stored_configs, native_hashes, runtime_kept
+            )
+
         if "vscode" in target_runtimes:
+            vscode_client = ClientFactory.create_client(
+                "vscode", project_root=project_root_path, user_scope=False
+            )
             _clean_json_mcp_config(
-                project_root_path / ".vscode" / "mcp.json",
-                expanded_stale,
+                Path(vscode_client.peek_config_path()),
+                frozenset(),
                 logger,
                 ".vscode/mcp.json",
                 servers_key="servers",
                 fail_on_write_error=fail_on_write_error,
+                verify=owner("vscode", vscode_client),
             )
 
         if "copilot" in target_runtimes:
@@ -1077,11 +1159,12 @@ class MCPIntegrator:
             if copilot_user:
                 _clean_json_mcp_config(
                     copilot_cfg,
-                    expanded_stale,
+                    frozenset(),
                     logger,
                     "Copilot CLI config",
                     use_rich=True,
                     fail_on_write_error=fail_on_write_error,
+                    verify=owner("copilot", copilot_client),
                 )
             elif runtime is not None or stored_configs:
                 # The project .mcp.json is shared with Claude Code and the user:
@@ -1090,21 +1173,16 @@ class MCPIntegrator:
                     copilot_cfg, ".mcp.json", logger, fail_on_write_error=fail_on_write_error
                 ):
                     return
-                verified_keys = require_removable_mcp_connections(
-                    copilot_client,
-                    stale_names,
-                    stored_configs or {},
-                    (native_hashes or {}).get("copilot"),
-                )
                 _clean_json_mcp_config(
                     copilot_cfg,
-                    verified_keys,
+                    frozenset(),
                     logger,
                     ".mcp.json",
                     trailing_newline=True,
                     use_rich=True,
                     fail_on_write_error=fail_on_write_error,
                     delete_emptied=True,
+                    verify=owner("copilot", copilot_client),
                 )
 
         # Clean the scope-resolved Codex config.toml (mcp_servers section)
@@ -1121,27 +1199,27 @@ class MCPIntegrator:
                 codex_cfg, "Codex CLI config", logger, fail_on_write_error=fail_on_write_error
             ):
                 return
-            verified_keys = require_removable_mcp_connections(
-                codex_client, stale_names, stored_configs or {}, (native_hashes or {}).get("codex")
-            )
             _clean_toml_mcp_config(
                 codex_cfg,
-                verified_keys,
+                frozenset(),
                 "Codex CLI config",
                 fail_on_write_error=fail_on_write_error,
+                verify=owner("codex", codex_client),
             )
 
         clean_user_scope = user_scope or scope is InstallScope.USER
         if "cursor" in target_runtimes:
-            from apm_cli.adapters.client.cursor import CursorClientAdapter
-
+            cursor_client = ClientFactory.create_client(
+                "cursor", project_root=project_root_path, user_scope=clean_user_scope
+            )
             _clean_json_mcp_config(
-                CursorClientAdapter.config_path_for(project_root_path, clean_user_scope),
-                expanded_stale,
+                Path(cursor_client.get_config_path()),
+                frozenset(),
                 logger,
                 "Cursor MCP config",
                 use_rich=True,
                 fail_on_write_error=fail_on_write_error,
+                verify=owner("cursor", cursor_client),
             )
 
         # Project scope is opt-in; user scope uses ~/.config/opencode/.
@@ -1154,47 +1232,57 @@ class MCPIntegrator:
                     OpenCodeClientAdapter,
                 )
 
+                opencode_client = ClientFactory.create_client(
+                    "opencode", project_root=project_root_path, user_scope=clean_user_scope
+                )
                 _clean_json_mcp_config(
-                    OpenCodeClientAdapter.config_path_for(project_root_path, clean_user_scope),
-                    expanded_stale,
+                    Path(opencode_client.get_config_path()),
+                    frozenset(),
                     logger,
                     "OpenCode MCP config",
                     servers_key="mcp",
                     fail_on_write_error=fail_on_write_error,
                     nested_servers=OpenCodeClientAdapter.native_v2_servers,
                     nested_settings=V2_MCP_SETTINGS,
+                    verify=owner("opencode", opencode_client),
                 )
 
         if "windsurf" in target_runtimes:
             from apm_cli.adapters.client.windsurf import WindsurfClientAdapter
 
-            _clean_json_mcp_config(
-                Path.home() / ".codeium" / "windsurf" / "mcp_config.json",
-                expanded_stale,
-                logger,
+            windsurf_label = (
                 f"{WindsurfClientAdapter.user_wide_config_display} "
-                "(user-wide: all Windsurf workspaces)",
+                "(user-wide: all Windsurf workspaces)"
+            )
+            windsurf_client = ClientFactory.create_client(
+                "windsurf", project_root=project_root_path, user_scope=clean_user_scope
+            )
+            _clean_json_mcp_config(
+                Path(windsurf_client.get_config_path()),
+                frozenset(),
+                logger,
+                windsurf_label,
                 use_rich=True,
                 fail_on_write_error=fail_on_write_error,
+                verify=owner("windsurf", windsurf_client),
             )
 
         if "kiro" in target_runtimes:
             from apm_cli.factory import ClientFactory
 
-            kiro_cfg = Path(
-                ClientFactory.create_client(
-                    "kiro",
-                    project_root=project_root_path,
-                    user_scope=user_scope or scope is InstallScope.USER,
-                ).get_config_path()
+            kiro_client = ClientFactory.create_client(
+                "kiro",
+                project_root=project_root_path,
+                user_scope=user_scope or scope is InstallScope.USER,
             )
             _clean_json_mcp_config(
-                kiro_cfg,
-                expanded_stale,
+                Path(kiro_client.get_config_path()),
+                frozenset(),
                 logger,
                 "Kiro MCP config",
                 use_rich=True,
                 fail_on_write_error=fail_on_write_error,
+                verify=owner("kiro", kiro_client),
             )
 
         if not _clean_registry_mcp_json_configs(
@@ -1206,6 +1294,7 @@ class MCPIntegrator:
             native_hashes,
             logger,
             fail_on_write_error=fail_on_write_error,
+            kept=kept_by_runtime,
         ):
             return
 
@@ -1218,7 +1307,9 @@ class MCPIntegrator:
                 project_root=project_root_path,
                 user_scope=True,
             )
-            removed = intellij_client.remove_managed_servers(expanded_stale)
+            removed = intellij_client.remove_managed_servers(
+                frozenset(), verify=owner("intellij", intellij_client)
+            )
             config_path = intellij_client.get_config_path()
             for name in sorted(removed):
                 _rich_success(
@@ -1228,31 +1319,34 @@ class MCPIntegrator:
 
         # Clean .gemini/settings.json (only if .gemini/ directory exists)
         if "gemini" in target_runtimes:
+            gemini_client = ClientFactory.create_client(
+                "gemini", project_root=project_root_path, user_scope=clean_user_scope
+            )
             _clean_json_mcp_config(
-                project_root_path / ".gemini" / "settings.json",
-                expanded_stale,
+                Path(gemini_client.get_config_path()),
+                frozenset(),
                 logger,
                 ".gemini/settings.json",
                 fail_on_write_error=fail_on_write_error,
+                verify=owner("gemini", gemini_client),
             )
 
         # Clean the scope-resolved Antigravity mcp_config.json.
         if "antigravity" in target_runtimes:
             from apm_cli.factory import ClientFactory
 
-            antigravity_cfg = Path(
-                ClientFactory.create_client(
-                    "antigravity",
-                    project_root=project_root_path,
-                    user_scope=user_scope or scope is InstallScope.USER,
-                ).get_config_path()
+            antigravity_client = ClientFactory.create_client(
+                "antigravity",
+                project_root=project_root_path,
+                user_scope=user_scope or scope is InstallScope.USER,
             )
             _clean_json_mcp_config(
-                antigravity_cfg,
-                expanded_stale,
+                Path(antigravity_client.get_config_path()),
+                frozenset(),
                 logger,
                 "Antigravity MCP config",
                 fail_on_write_error=fail_on_write_error,
+                verify=owner("antigravity", antigravity_client),
             )
 
         if "hermes" in target_runtimes:
@@ -1267,18 +1361,17 @@ class MCPIntegrator:
                 fail_on_write_error=fail_on_write_error,
             ):
                 return
-            hermes_cfg = Path(
-                ClientFactory.create_client(
-                    "hermes",
-                    project_root=project_root_path,
-                    user_scope=user_scope or scope is InstallScope.USER,
-                ).get_config_path()
+            hermes_client = ClientFactory.create_client(
+                "hermes",
+                project_root=project_root_path,
+                user_scope=user_scope or scope is InstallScope.USER,
             )
             _clean_hermes_mcp_config(
-                hermes_cfg,
-                expanded_stale,
+                Path(hermes_client.get_config_path()),
+                frozenset(),
                 logger,
                 fail_on_write_error=fail_on_write_error,
+                verify=owner("hermes", hermes_client),
             )
 
         # Clean Claude Code project .mcp.json when it is reachable for cleanup.
@@ -1297,19 +1390,23 @@ class MCPIntegrator:
                 project_client = ClientFactory.create_client(
                     "claude", project_root=project_root_path, user_scope=False
                 )
-                verified_keys = require_removable_mcp_connections(
-                    project_client,
-                    stale_names,
-                    stored_configs or {},
-                    (native_hashes or {}).get("claude"),
-                )
-            if claude_project_enabled:
-                _clean_claude_config(
-                    project_root_path / ".mcp.json",
-                    verified_keys,
-                    logger,
-                    fail_on_write_error=fail_on_write_error,
-                )
+                if claude_project_enabled:
+                    _clean_claude_config(
+                        project_root_path / ".mcp.json",
+                        frozenset(),
+                        logger,
+                        fail_on_write_error=fail_on_write_error,
+                        verify=owner("claude", project_client),
+                    )
+                else:
+                    # Not cleaned here, but an edit to the shared .mcp.json still
+                    # refuses the retirement it would otherwise vouch for.
+                    require_removable_mcp_connections(
+                        project_client,
+                        stale_names,
+                        stored_configs or {},
+                        (native_hashes or {}).get("claude"),
+                    )
 
         # Clean Claude Code user ~/.claude.json or $CLAUDE_CONFIG_DIR/.claude.json (USER scope only)
         if clean_claude_user:
@@ -1340,21 +1437,29 @@ class MCPIntegrator:
             user_client = ClientFactory.create_client(
                 "claude", project_root=project_root_path, user_scope=True
             )
-            verified_keys = require_removable_mcp_connections(
-                user_client, stale_names, stored_configs or {}, (native_hashes or {}).get("claude")
-            )
             _clean_claude_config(
                 claude_cfg,
-                verified_keys,
+                frozenset(),
                 logger,
                 is_user_scope=True,
                 fail_on_write_error=fail_on_write_error,
                 label=claude_label,
+                verify=owner("claude", user_client),
             )
 
-        from apm_cli.install.mcp.write_receipts import forget_removed_mcp_writes
+        from apm_cli.install.mcp.write_receipts import (
+            forget_mcp_writes,
+            forget_removed_mcp_writes,
+        )
 
         forget_removed_mcp_writes(project_root_path, user_scope=clean_user_scope)
+        if any(kept_by_runtime.values()):
+            # Kept entries are the user's now: no receipt may retire them later.
+            forget_mcp_writes(
+                project_root_path, user_scope=clean_user_scope, dropped=kept_by_runtime
+            )
+            if kept is not None:
+                kept.update(*kept_by_runtime.values())
 
     # ------------------------------------------------------------------
     # Lockfile persistence

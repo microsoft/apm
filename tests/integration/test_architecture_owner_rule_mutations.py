@@ -3472,6 +3472,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Self-defined MCP comparison falls back to a per-runtime name gate.",
     ),
     MutationCase(
+        guard_id="install-deployment-mcp-native-comparison-closed",
+        rule_id="install-deployment-mcp-native-comparison",
+        path="src/apm_cli/adapters/client/intellij.py",
+        old='    target_name: str = "intellij"\n',
+        new='    target_name: str = "intellij"\n    compares_native_connections: bool = False\n',
+        intent="JetBrains opts out of comparing an entry with APM's last write (#4792 v3).",
+    ),
+    MutationCase(
         guard_id="install-deployment-mcp-ownership-migration",
         rule_id="install-deployment-mcp-ownership-migration",
         path="src/apm_cli/install/mcp/ownership.py",
@@ -3486,6 +3494,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="def resolve_mcp_registry_url(",
         new="def resolve_mcp_registry_url_disabled(",
         intent="The registry client loses the canonical MCP registry precedence resolver.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-mcp-removal-ownership",
+        rule_id="install-deployment-mcp-removal-ownership",
+        path="src/apm_cli/integration/mcp_integrator.py",
+        old='                verify=owner("cursor", cursor_client),\n',
+        new="",
+        intent="A stale-removal cleaner deletes Cursor entries without the ownership proof.",
     ),
     MutationCase(
         guard_id="install-deployment-orphan-selection",
@@ -6132,6 +6148,22 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         new="        write_canvas_record(\n            project_root, targets",
         intent="A local-bundle install records its canvas through another call than the owner.",
     ),
+    MutationCase(
+        guard_id="install-deployment-mcp-removal-ownership",
+        rule_id="install-deployment-mcp-removal-ownership",
+        path="src/apm_cli/integration/mcp_install_support.py",
+        old="            verify=migration_owner_check(\n",
+        new="            _unproven=migration_owner_check(\n",
+        intent="The IntelliJ legacy migration moves obsolete copies without the ownership proof (#4792).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-mcp-removal-ownership",
+        rule_id="install-deployment-mcp-removal-ownership",
+        path="src/apm_cli/integration/mcp_integrator_install.py",
+        old="        migrated = client.migrate_legacy_managed_servers(verified_names)\n",
+        new="        migrated = client.migrate_legacy_managed_servers(owned_names)\n",
+        intent="The Codex legacy migration drops its verified-names gate (#4792).",
+    ),
 )
 
 EXECUTABLE_MUTATIONS = MUTATIONS + USER_ROOT_ROUTING_MUTATIONS
@@ -6798,8 +6830,8 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         ),
         (
             "src/apm_cli/integration/mcp_integrator.py",
-            "verified_keys = require_removable_mcp_connections(\n                codex_client,",
-            "verified_keys = bypass_removal_owner(\n                codex_client,",
+            "        return require_removable_mcp_connections(\n            client,",
+            "        return bypass_removal_owner(\n            client,",
         ),
         (
             "src/apm_cli/commands/uninstall/engine.py",
@@ -6838,8 +6870,9 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         ),
         (
             "src/apm_cli/integration/mcp_integrator.py",
-            "                codex_cfg,\n                verified_keys,",
-            "                codex_cfg,\n                expanded_stale,",
+            "                    require_removable_mcp_connections(\n"
+            "                        project_client,",
+            "                    bypass_removal_owner(\n                        project_client,",
         ),
         (
             "src/apm_cli/adapters/client/claude.py",
@@ -6880,8 +6913,8 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         ),
         (
             "src/apm_cli/install/mcp/integration.py",
-            "            record_refused_retirement(\n",
-            "            skipped_refusal_record(\n",
+            "            dropped = record_refused_retirement(\n",
+            "            dropped = skipped_refusal_record(\n",
         ),
         (
             "src/apm_cli/install/mcp/retirement.py",

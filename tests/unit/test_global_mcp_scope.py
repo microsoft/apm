@@ -22,6 +22,7 @@ from apm_cli.adapters.client.opencode import OpenCodeClientAdapter
 from apm_cli.adapters.client.vscode import VSCodeClientAdapter
 from apm_cli.core.scope import InstallScope
 from apm_cli.factory import ClientFactory
+from tests.utils.mcp_owned_baseline import owned_baseline
 
 # ---------------------------------------------------------------------------
 # 1. Adapter supports_user_scope attribute
@@ -424,6 +425,9 @@ class TestRemoveStaleScopeFiltering(unittest.TestCase):
                         runtime=runtime,
                         project_root=project,
                         scope=InstallScope.USER,
+                        **owned_baseline(
+                            runtime, {"stale"}, project_root=project, scope=InstallScope.USER
+                        ),
                     )
 
             for config in (
