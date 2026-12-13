@@ -1,0 +1,66 @@
+"""The read set's pure gates: where it captures, which /proc files it may skip, and
+which warning lines a recording run may print."""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from apm_cli.install import local_repass_record, read_set
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-PERF-count-budgets")]
+
+
+def test_windows_takes_the_full_path(monkeypatch) -> None:
+    monkeypatch.setattr(os, "name", "nt")
+
+    assert local_repass_record.parse(["install", "-g", "plugins"]) is None
+    assert local_repass_record.replay(["install", "-g", "plugins"]) is False
+    assert read_set.start() is None
+
+
+def test_only_the_named_status_files_are_excluded_from_the_read_set() -> None:
+    assert {
+        "/proc/self/status": "umask",
+        "/proc/thread-self/status": "umask",
+        f"/proc/{os.getpid()}/status": "umask",
+    } == read_set.PROCESS_FILES
+
+
+# How a non-allowlisted warning reaches the recorder: plain (NO_COLOR or a pipe),
+# SGR-styled (FORCE_COLOR) and, on a terminal, styled with an OSC 8 hyperlink.
+_NOOP = "[i] No changes -- install state already up to date in 0.4s.\n"
+
+
+@pytest.mark.parametrize(
+    "printed",
+    [
+        "[!] Something went wrong\n",
+        "\x1b[33m[!] Something went wrong\x1b[0m\n",
+        "\x1b[1;33m  [!] \x1b]8;;https://example.invalid\x07Something\x1b]8;;\x07 went wrong\x1b[0m\n",
+    ],
+    ids=["no-color", "force-color", "pty-hyperlink"],
+)
+def test_a_warning_however_it_is_styled_is_never_recorded(printed) -> None:
+    """#6053 (c): the local record judges warnings through the one owner
+    (verdict_write.unsettled_line): styling stripped, any other escape refused."""
+    refusal = local_repass_record._output_refusal(_NOOP + printed, "")
+
+    assert refusal.startswith("a warning or error line"), refusal
+    assert local_repass_record._output_refusal(_NOOP, "") == ""
+
+
+def test_a_styled_allowlisted_notice_still_records() -> None:
+    """#6053 (c): styling is stripped, not refused: a coloured allowlisted static
+    notice is judged as its text, so the run still records."""
+    from apm_cli.install import static_notices
+
+    static_notices.reset()
+    try:
+        text = static_notices.note("unsupported_user_scope", ("opencode",))
+        styled = f"\x1b[33m[!] {text}\x1b[0m\n"
+
+        assert local_repass_record._output_refusal(_NOOP + styled, "") == ""
+    finally:
+        static_notices.reset()

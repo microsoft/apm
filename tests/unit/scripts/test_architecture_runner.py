@@ -718,6 +718,7 @@ install-deployment-mcp-native-comparison
 install-deployment-user-config-parse-routing
 install-deployment-mcp-ownership-migration
 install-deployment-mcp-registry-resolution
+install-deployment-mcp-removal-ownership
 install-deployment-orphan-selection
 install-deployment-outcome
 install-deployment-package-target-authorization
@@ -732,6 +733,8 @@ install-deployment-policy-violation-subjects
 install-deployment-primitive-classification
 install-deployment-prospective-dry-run-plan
 install-deployment-install-entry-routing
+install-deployment-replay-allowlists
+install-deployment-verdict-core-owner
 install-deployment-install-commit-order
 install-deployment-install-transactional-pipeline
 install-deployment-deploy-write-seam

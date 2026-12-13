@@ -8,6 +8,7 @@ same user-scope lockfile, every sample, on every runner.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
 import shutil
@@ -201,6 +202,23 @@ def _measured(root: Path, side: str, count: int, body: str) -> dict:
 
 
 @pytest.mark.parametrize(
+    ("env", "traced"), [(journeys._REPLAY_TRACE, True), ((), False)], ids=["traced", "untraced"]
+)
+def test_measure_marks_only_a_traced_journeys_record(tmp_path, env, traced) -> None:
+    fixture = journeys.Fixture(name="tree-10", template=tmp_path, roots=(".",))
+    ctx = journeys.Context(fixture, _World(tmp_path / "side"), [], tmp_path / "side" / "work")
+    ctx.work.mkdir(parents=True)
+    args = argparse.Namespace(runs=1, max_load=1e9, load_wait_min=0, profile=False, out=tmp_path)
+    journey = dataclasses.replace(_deploying(journeys._SKILLS_AFTER, "# good\n"), env=env)
+
+    record = journeys.measure(ctx, journey, args)
+
+    deployed = list(journeys._skills_dir(ctx).iterdir())
+    assert len(deployed) == journeys._SKILLS_AFTER  # the timed step ran
+    assert record.get("traced", False) is traced
+
+
+@pytest.mark.parametrize(
     ("count", "body", "failure"),
     [
         (journeys._SKILLS_AFTER, "# good\n", ""),
@@ -230,3 +248,124 @@ def test_a_new_side_that_deploys_wrong_output_fails_the_oracle_cell(
         assert new["error"] == ""
         assert rc == 1
         assert out.rstrip().endswith(failure)
+
+
+class _SetupCtx(journeys.Context):
+    """The real replay setup over scripted commands: (how, paths) per command."""
+
+    def __init__(self, root: Path, timed_code: int = 0) -> None:
+        self.work = root
+        self.world = SimpleNamespace(isolated=SimpleNamespace(home=root / "home"))
+        self.calls: list[tuple[str, int]] = []
+        self.timed_code = timed_code
+
+    def fresh_user_state(self) -> None:
+        (self.work / "home").mkdir(parents=True, exist_ok=True)
+
+    def checked(self, argv, _cwd):
+        self.calls.append(("checked", len(argv) - 4))
+
+    def timed_run(self, argv, _cwd):
+        self.calls.append(("timed", len(argv) - 4))
+        self.recorded_home = _home_state(self.work / "home")  # what the recording run saw
+        return self.timed_code, "boom", 0.0
+
+
+def _home_state(home: Path) -> tuple[int, bool]:
+    """(session turns logged, whether a new top-level home entry exists)."""
+    session = home / ".claude" / "projects" / "p" / "session.jsonl"
+    turns = session.read_text(encoding="utf-8").count("turn") if session.is_file() else 0
+    return turns, (home / ".lesshst").exists()
+
+
+def test_the_replay_setup_records_under_the_timed_runs_environment(tmp_path) -> None:
+    ctx = _SetupCtx(tmp_path)
+
+    journeys._setup_plugins_replay(ctx)
+
+    assert (tmp_path / "home" / ".config" / "opencode").is_dir()
+    assert ctx.calls == [("checked", 9), ("checked", 14), ("timed", 23)]
+
+
+def test_a_failed_recording_run_fails_the_replay_setup(tmp_path) -> None:
+    with pytest.raises(RuntimeError, match=r"failed \(1\)"):
+        journeys._setup_plugins_replay(_SetupCtx(tmp_path, timed_code=1))
+
+
+def _traced(root: Path, side: str, shard: int, replay: str, *, traced: bool = True) -> None:
+    record = {
+        **({"traced": True} if traced else {}),
+        "fixture": "tree-10",
+        "journey": "install-g-23-plugins-replay",
+        "rtt_ms": 0.0,
+        "cpu_p50_s": 1.0,
+        "error": "",
+        "traffic": {},
+        "samples": [{"replay": replay}],
+    }
+    path = root / f"shard-{shard}" / "runs" / f"{side}-00" / "journeys-r.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"results": [record]}), encoding="utf-8")
+
+
+def test_the_report_counts_fast_path_outcomes_per_side(tmp_path, capsys) -> None:
+    for shard, outcome in ((1, "hit"), (2, "hit"), (3, "miss (inputs changed: env), recorded")):
+        _traced(tmp_path, "base", shard, "")
+        _traced(tmp_path, "new", shard, outcome)
+
+    rc = ci_bench.main(["report", str(tmp_path), "--shards", "3", "--pairs", "1"])
+    out = capsys.readouterr().out
+
+    assert rc == 0
+    assert out.rstrip().endswith(
+        "| tree-10 | install-g-23-plugins-replay | untraced: 3/3 samples "
+        "| hit: 2; miss (inputs changed: env), recorded: 1 |"
+    )
+
+
+def test_a_traced_journey_that_never_engaged_reports_untraced(tmp_path, capsys) -> None:
+    for side in ci_bench.SIDES:
+        _traced(tmp_path, side, 1, "")
+
+    rc = ci_bench.main(["report", str(tmp_path), "--shards", "1", "--pairs", "1"])
+    out = capsys.readouterr().out
+
+    assert rc == 0
+    assert out.rstrip().endswith(
+        "| tree-10 | install-g-23-plugins-replay | untraced: 1/1 samples | untraced: 1/1 samples |"
+    )
+
+
+def test_a_report_without_fast_path_traces_has_no_engagement_table(tmp_path, capsys) -> None:
+    for side in ci_bench.SIDES:
+        _traced(tmp_path, side, 1, "", traced=False)
+
+    ci_bench.main(["report", str(tmp_path), "--shards", "1", "--pairs", "1"])
+    out = capsys.readouterr().out
+
+    assert "engagement" not in out
+
+
+def test_the_churned_replay_setup_changes_the_home_after_recording(tmp_path) -> None:
+    ctx = _SetupCtx(tmp_path)
+
+    journeys._setup_plugins_replay_churned(ctx, journeys._home_churn)
+
+    home = tmp_path / "home"
+    assert ctx.calls == [("checked", 9), ("checked", 14), ("timed", 23)]
+    assert (home / ".claude.json").read_text(encoding="utf-8") == '{"numStartups": 2}'
+    session = home / ".claude" / "projects" / "p" / "session.jsonl"
+    assert session.read_text(encoding="utf-8").count("turn") == 2
+    assert (home / ".lesshst").is_file()
+
+
+def test_the_churned_replay_records_before_the_churn_and_times_after_it(tmp_path) -> None:
+    ctx = _SetupCtx(tmp_path)
+
+    journeys._setup_plugins_replay_churned(ctx, journeys._home_churn)
+
+    home = tmp_path / "home"
+    session = home / ".claude" / "projects" / "p" / "session.jsonl"
+    assert ctx.recorded_home == (1, False)  # the recording run saw the pre-churn home
+    assert session.read_text(encoding="utf-8").count("turn") == 2  # the timed run: turn 2
+    assert (home / ".lesshst").exists()  # and the new home entry

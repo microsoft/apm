@@ -1,0 +1,13 @@
+{
+  "issue": 5797,
+  "summary": "An agent file that was not valid UTF-8 was skipped with a 'could not be read; fix the file permissions' line, a remedy that never converged, and could be named once per target; the skip line now names the decode failure and the re-save-as-UTF-8 remedy, once per file, and running the printed command after re-saving deploys the agent.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "outcome.status_matches_state"
+  ],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_uncarried_agent_read.py::test_a_non_utf8_agent_file_is_named_once_and_its_printed_remedy_deploys_it"
+  ]
+}
