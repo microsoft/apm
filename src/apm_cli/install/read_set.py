@@ -299,7 +299,7 @@ def start(ignore: tuple[str, ...] = (), transient: tuple[str, ...] = ()) -> Read
         if not _HOOKED:
             sys.addaudithook(_hook)
             _HOOKED.append(True)
-        for name in ("stat", "lstat", "access", "readlink"):
+        for name in ():  # DIAG: no stat wrappers
             if name not in _REAL:
                 setattr(os, name, _wrap(name))
         if "rmtree" not in _REAL:
