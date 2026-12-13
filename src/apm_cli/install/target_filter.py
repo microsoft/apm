@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from apm_cli.core.remediation import HOOK_RECONCILE_INCOMPLETE
@@ -126,6 +127,25 @@ def announced_reconcile(hook_integrator: Any, logger: Any, package_name: str, sc
         return stats
 
     return run
+
+
+def retired_hook_lines(entries: Any, project_root: Path, scope: Any) -> list[tuple[str, str, str]]:
+    """``(config, event, matcher)`` of retired hook entries, the config shown as install names it.
+
+    Relative to the deploy root, with ``~/`` at user scope as for deleted hook configs (#5541).
+    """
+    from apm_cli.core.scope import InstallScope
+    from apm_cli.utils.paths import portable_relpath
+
+    prefix = "~/" if scope is InstallScope.USER else ""
+    lines = []
+    for path, event, matcher in entries:
+        try:
+            shown = prefix + portable_relpath(Path(path), project_root)
+        except ValueError:
+            shown = Path(path).as_posix()
+        lines.append((shown, event, matcher))
+    return lines
 
 
 # A package declaring this target ships portable, cross-client skills.

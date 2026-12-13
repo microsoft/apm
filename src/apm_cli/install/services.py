@@ -42,7 +42,7 @@ from .local_bundle_renderings import normalized_bundle_text as _normalized_bundl
 from .local_bundle_renderings import render_bundle_rule as _render_bundle_rule
 from .local_bundle_renderings import warn_superseded_renderings as _warn_superseded
 from .project_package import build_project_local_package_info
-from .target_filter import announced_reconcile
+from .target_filter import announced_reconcile, retired_hook_lines
 from .target_filter import warn_target_reconcile_failure as _warn_target_reconcile_failure
 from .target_warnings import log_canvas_skip as _log_canvas_skip
 from .target_warnings import warn_unsupported_primitives
@@ -442,6 +442,7 @@ def integrate_package_primitives(  # noqa: PLR0913
     # Structure: { prim_name: {"files": int, "adopted": int, "label": str, "paths": [str]} }
     _per_kind: dict[str, dict[str, Any]] = {}
     _hooks_registered = 0
+    _hooks_retired = 0  # merged hook entries retired this run (#5541)
 
     for _prim_name, _entry in _dispatch.items():
         if _entry.multi_target:
@@ -568,6 +569,12 @@ def integrate_package_primitives(  # noqa: PLR0913
             # the install summary look like a no-op even though the
             # lockfile WAS being repopulated. Surfacing adopt counts
             # restores operator trust in CI.
+            _retired = getattr(_int_result, "retired_hook_entries", ())
+            if _retired and isinstance(_retired, tuple) and logger is not None:  # #5541
+                _hooks_retired += len(_retired)
+                logger.hook_entries_retired(
+                    package_name, retired_hook_lines(_retired, project_root, scope)
+                )
             if _int_result.files_integrated <= 0 and _adopted <= 0:
                 continue
             _agg_files += _int_result.files_integrated
@@ -708,7 +715,7 @@ def integrate_package_primitives(  # noqa: PLR0913
     result["files_changed"] = _total_integrated
     # Hook files this package registers, written or unchanged (#4033).
     result["hooks_contributed"] = _hooks_registered
-    if _total_integrated == 0:
+    if _total_integrated == 0 and not _hooks_retired:
         _log_integration("  |-- (files unchanged)")
 
     from apm_cli.claude_plugins.admission import queue_native_claude
