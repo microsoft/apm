@@ -22,6 +22,8 @@
     "tests/unit/test_mcp_integrator_remove_stale.py::TestRemoveStaleUnrecordedClaim::test_the_entry_is_kept_and_reported_once",
     "tests/integration/test_mcp_stale_removal_ownership_lifecycle.py::test_a_redeclare_keeps_an_edited_entry_and_updates_an_unedited_one",
     "tests/integration/test_mcp_stale_removal_ownership_lifecycle.py::test_the_printed_redeclare_remedy_converges",
-    "tests/unit/install/test_mcp_ownership.py::test_native_comparison_covers_every_mcp_writer"
+    "tests/unit/integration/test_mcp_removal_matrix_coverage.py::test_native_comparison_covers_every_mcp_writer",
+    "tests/integration/test_mcp_stale_removal_ownership_lifecycle.py::test_an_unusable_jetbrains_config_blocks_every_removal_path",
+    "tests/integration/test_mcp_legacy_unrecorded_claim_lifecycle.py::test_a_legacy_jetbrains_claim_only_in_the_obsolete_file_is_announced"
   ]
 }

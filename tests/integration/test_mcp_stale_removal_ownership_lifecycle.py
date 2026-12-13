@@ -410,3 +410,59 @@ def test_an_ide_reformat_of_the_jetbrains_config_is_not_an_edit(
     assert result.returncode == 0, output
     assert "Preserved" not in output, output
     assert _points_at(config, OTHER_URL), output
+
+
+@pytest.mark.parametrize("path", ["stale", "deselect", "update-global", "uninstall"])
+def test_an_unusable_jetbrains_config_blocks_every_removal_path(
+    tmp_path: Path, apm_binary_path: Path, path: str
+) -> None:
+    """The read-only JetBrains view reads an unusable config as no entries, but no
+    removal path takes that as "entries absent": each refuses by name, and the config
+    and the lockfile (its claims) keep their bytes (#4792, I7)."""
+    world = _world(tmp_path, apm_binary_path, "intellij", path == "update-global")
+    environment = world.isolated.subprocess_env(
+        overrides={"CLAUDE_CONFIG_DIR": "", "CODEX_HOME": str(world.isolated.home / ".codex")}
+    )
+    if path == "uninstall":
+        package = world.isolated.package_root / "intellij-pkg"
+        package.mkdir(parents=True)
+        (package / "apm.yml").write_text(
+            yaml.safe_dump(
+                {"name": "intellij-pkg", "version": "1.0.0", "dependencies": {"mcp": [_server()]}}
+            ),
+            encoding="utf-8",
+        )
+        manifest = yaml.safe_load((world.root / "apm.yml").read_text(encoding="utf-8"))
+        manifest["dependencies"] = {"apm": [str(package)]}
+        (world.root / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+        argv = ("install", "--target", f"intellij,{world.anchor}", "--no-policy")
+        first = world.runner.run(
+            (*argv, "--trust-transitive-mcp"), cwd=world.project, env=environment, scenario_id="x"
+        )
+    else:
+        world.declare([_server()])
+        first = world.install()
+    assert first.returncode == 0, first.stdout + first.stderr
+    config = world.config()
+    config.write_bytes(b'{"servers": {"notes": {"type": "http"},}\n')
+    lock = world.root / "apm.lock.yaml"
+    before = (config.read_bytes(), lock.read_bytes())
+
+    if path == "uninstall":
+        result = world.runner.run(
+            ("uninstall", str(package)), cwd=world.project, env=environment, scenario_id="x"
+        )
+    elif path == "update-global":
+        world.declare([])
+        result = world.runner.run(
+            ("update", "--yes", "--global"), cwd=world.project, env=environment, scenario_id="x"
+        )
+    else:
+        world.declare([] if path == "stale" else [_server(targets=[world.anchor])])
+        result = world.install()
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert (config.read_bytes(), lock.read_bytes()) == before, output
+    assert len([line for line in output.splitlines() if str(config) in line]) == 1, output
+    assert output.isascii(), output
