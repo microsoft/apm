@@ -272,6 +272,34 @@ def test_a_user_scope_update_keeps_the_skills_folder_set(
     assert "--skill .claude/skills/cl" in " ".join(output.split()), output
 
 
+@pytest.mark.lifecycle_smoke
+def test_a_nested_same_name_copy_never_blocks_the_skills_folder_skill(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Cell U: skills/foo + skills/g/foo only. Fresh install, update and --skill foo
+    all deploy skills/foo (0.40.2 refused each with rc1)."""
+    world = _World(tmp_path, ("skills/foo", "skills/g/foo"))
+
+    installed = world.run(apm_binary_path, "install")
+
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert world.deployed_skills() == {"foo"}
+    assert _foo_source(world.project / ".claude" / "skills").endswith("body\n")
+    assert "skill_paths" not in world.row()
+    (world.repo.worktree / "skills" / "foo" / "SKILL.md").write_text(
+        "---\nname: foo\ndescription: d\n---\nv2\n", encoding="ascii"
+    )
+    moved = world.repos.commit(world.repo, message="v2")
+
+    for args in (("update", "--yes"), ("install", "--refresh", "--skill", "foo")):
+        result = world.run(apm_binary_path, *args)
+        assert result.returncode == 0, f"{args}: {result.stdout}{result.stderr}"
+        assert world.deployed_skills() == {"foo"}, args
+        assert _foo_source(world.project / ".claude" / "skills").endswith("v2\n"), args
+        assert world.row()["resolved_commit"] == moved.sha, args
+        assert "skill_paths" not in world.row(), args
+
+
 def _lock_as_040_2(world: _World, apm: Path) -> None:
     """Write the lock 0.40.2 leaves at C2: skill_paths {bar, baz, cl}, cl deployed."""
     manifest = load_yaml(world.project / "apm.yml")
