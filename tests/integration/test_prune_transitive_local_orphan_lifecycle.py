@@ -511,16 +511,29 @@ def test_prune_keeps_a_local_row_whose_source_is_a_symlink_loop(
     assert (world.project / ".claude/skills/d-skill/SKILL.md").is_file()
 
 
+def _assert_prune_converged(world: ReplayWorld, *, no_frozen: bool = True) -> None:
+    """#5435: a second prune and install --frozen (and --no-frozen) keep the lock bytes."""
+    pruned = lock_bytes(world.project)
+    again = world.apm("prune")
+    assert "Retained" not in _output(again), _output(again)
+    assert lock_bytes(world.project) == pruned
+    frozen = world.apm("install", "--frozen", expect=None)
+    assert frozen.returncode == 0, _output(frozen)
+    assert lock_bytes(world.project) == pruned
+    if no_frozen:
+        world.apm("install", "--no-frozen")
+        assert lock_bytes(world.project) == pruned
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
-def test_prune_keeps_the_parent_of_a_survivor_reached_through_an_alias(
+def test_prune_rekeys_a_survivor_its_remaining_parent_declares_through_an_alias(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """f survives only through z -> ../f-link, an alias install would re-record and move.
+    """#5435: f survives only through z -> ../f-link; prune re-keys it as install records it.
 
-    Prune does not re-key packages, so it keeps f's recorded parent chain and
-    names it; frozen replay passes and a second prune changes no bytes. A
-    following --no-frozen install still re-records f under the alias spelling
-    once d left apm.yml, with or without prune (alias re-key tracked in #5126).
+    d, e and h (which only e declares) go; f takes the alias identity
+    ``_local/f-link`` under z, g follows f, and nothing a survivor declares
+    is lost.
     """
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     vendor = world.project / "vendor"
@@ -539,30 +552,90 @@ def test_prune_keeps_the_parent_of_a_survivor_reached_through_an_alias(
     (world.project / ".claude").mkdir()
     world.apm("install")
     _manifest(world, ["./vendor/a"])
-    f_row = _row_named(world, "f")
-    # An unrelated, unlocked root is still pruned alongside the kept chain.
-    stray = world.project / "apm_modules" / "acme" / "stray"
-    _write(stray / "SKILL.md", "---\nname: stray\ndescription: Stray skill\n---\n# stray\n")
 
     pruned = _output(world.apm("prune"))
 
-    assert "Retained _local/e:" in pruned, pruned
-    assert not stray.exists()
-    # Inspection agrees with prune: the kept chain is not reported as orphaned.
-    listed = _output(world.apm("deps", "list"))
-    assert "orphaned package(s) found" not in listed, listed
+    assert "Retained" not in pruned, pruned
     rows = _rows(world)
-    assert "_local/e" in rows, sorted(rows)
-    # e is kept, so h, which only e declares, keeps its row and files too.
-    assert "_local/h" in rows, sorted(rows)
-    assert (world.project / ".claude/skills/h-skill/SKILL.md").is_file()
-    assert _row_named(world, "f") == f_row
-    assert (world.project / _E_SKILL / "SKILL.md").is_file()
+    assert set(rows) == {"_local/a", "_local/z", "_local/f-link", "_local/g"}, sorted(rows)
+    assert rows["_local/f-link"]["resolved_by"] == "_local/z", rows["_local/f-link"]
+    assert rows["_local/g"]["resolved_by"] == "_local/f-link", rows["_local/g"]
+    for name in ("a", "z", "f", "g"):
+        assert (world.project / f".claude/skills/{name}-skill/SKILL.md").is_file(), name
+    for name in ("d", "e", "h"):
+        assert not (world.project / f".claude/skills/{name}-skill").exists(), name
+    _assert_prune_converged(world)
+
+
+def test_prune_promotes_a_survivor_apm_yml_now_declares(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5435: apm.yml now declares f, which was recorded under d -> e; d and e go.
+
+    f becomes the direct row install records for ./vendor/f, so the next
+    install --frozen accepts the lock as written.
+    """
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    vendor = world.project / "vendor"
+    for name, deps in (("f", ()), ("e", ("../f",)), ("d", ("../e",))):
+        _skill_package(vendor / name, name, deps)
+    _manifest(world, ["./vendor/d"])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    _manifest(world, ["./vendor/f"])
+
+    pruned = _output(world.apm("prune"))
+
+    assert "Retained" not in pruned, pruned
+    rows = _rows(world)
+    assert set(rows) == {"_local/f"}, sorted(rows)
+    assert rows["_local/f"]["local_path"] == "./vendor/f", rows["_local/f"]
+    assert rows["_local/f"].get("resolved_by") is None, rows["_local/f"]
     assert (world.project / _F_SKILL / "SKILL.md").is_file()
-    world.apm("install", "--frozen")
-    settled = lock_bytes(world.project)
-    world.apm("prune")
-    assert lock_bytes(world.project) == settled
+    assert not (world.project / _E_SKILL).exists()
+    _assert_prune_converged(world)
+
+
+def test_prune_reparents_a_legacy_keyed_survivor_whose_parent_goes(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5435: a lock written before #5418 keys transitive rows by absolute path.
+
+    With HOME at the source root, install writes that legacy form. Dropping d
+    leaves f reachable only through a -> sub/z -> ../../f; prune removes d and
+    e and keeps f under z, and the lock converges with no row lost.
+    """
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    root = world.project.parent / "src-root"
+    app = root / "app"
+    packages = root / "packages"
+    for name, deps in (
+        ("f", ()),
+        ("e", ("../f",)),
+        ("sub/z", ("../../f",)),
+        ("d", ("../e",)),
+        ("a", ("../sub/z",)),
+    ):
+        _skill_package(packages / name, name.rsplit("/", 1)[-1], deps)
+    (app / ".claude").mkdir(parents=True)
+    world.project = app
+    _manifest(world, ["../packages/d", "../packages/a"])
+    legacy_env = {**world.env, "HOME": str(root), "USERPROFILE": str(root)}
+    installed = world.runner.run(("install",), cwd=app, env=legacy_env)
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    f_anchor = _row_named(world, "f")[1]["anchored_local_path"]
+    assert Path(f_anchor).is_absolute(), f_anchor
+    _manifest(world, ["../packages/a"])
+
+    pruned = _output(world.apm("prune"))
+
+    assert "Retained" not in pruned, pruned
+    names = {row.get("name") for row in _rows(world).values()}
+    assert names == {"a", "z", "f"}, sorted(names)
+    assert _row_named(world, "f")[1]["local_path"] == "../../f"
+    assert (app / _F_SKILL / "SKILL.md").is_file()
+    assert not (app / _E_SKILL).exists()
+    _assert_prune_converged(world, no_frozen=False)
 
 
 def test_prune_reparents_a_legacy_local_row_with_its_path(
