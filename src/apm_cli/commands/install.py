@@ -1181,6 +1181,9 @@ def install(  # noqa: PLR0913
                         off in CI), always (force on -- never set in CI),
                         never (disable; also implied for non-TTY stdout).
     """
+    from apm_cli.install.pipeline import l1next_cut
+
+    l1next_cut("cli")
     # C1 #856: defaults BEFORE try so the finally clause never sees an
     # UnboundLocalError if InstallLogger(...) raises during construction.
     _apm_verbose_prev = os.environ.get("APM_VERBOSE")
