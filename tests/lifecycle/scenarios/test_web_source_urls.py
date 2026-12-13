@@ -529,6 +529,96 @@ def test_dependency_credentials_are_redacted_in_output_and_files(
     assert world.remote_calls() == [], cell
 
 
+def _whole_tree_clones(calls: list[str]) -> list[str]:
+    """``git clone`` calls that check out the whole default-branch tree (#6014)."""
+    return [
+        call
+        for call in calls
+        if " clone " in f" {call} "
+        and " --filter=" not in f" {call} "
+        and " --bare " not in f" {call} "
+        and " --mirror " not in f" {call} "
+        and " --no-checkout " not in f" {call} "
+    ]
+
+
+def test_a_default_branch_subdirectory_resolves_by_listing_not_a_whole_clone(
+    tmp_path: Path,
+) -> None:
+    """#6014: a folder that names no ref reads its commit from the ref listing."""
+    world = _world(tmp_path)
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"] = {"apm": [{"git": GITHUB, "path": "skills/alpha"}]}
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest, sort_keys=False), "utf-8")
+    world.git_calls()
+    installed = world.run("apm install")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    install_calls = world.git_calls()
+    assert _whole_tree_clones(install_calls) == [], install_calls
+
+    lock = yaml.safe_load((world.project / "apm.lock.yaml").read_text(encoding="utf-8"))
+    (row,) = lock["dependencies"]
+    assert row["resolved_commit"] == world.main_sha, row
+    assert world.deployed(ALPHA) == _skill("alpha", "main")
+
+    updated = world.run("apm update --yes")
+    assert updated.returncode == 0, updated.stdout + updated.stderr
+    update_calls = world.git_calls()
+    assert _whole_tree_clones(update_calls) == [], update_calls
+    assert sum(1 for call in update_calls if " ls-remote " in f" {call} ") <= 1, update_calls
+
+    # I3: the lock the listing produced replays frozen and audits clean.
+    for argv in ("apm install --frozen", "apm audit --ci"):
+        result = world.run(argv)
+        assert result.returncode == 0, (argv, result.stdout + result.stderr)
+    assert world.deployed(ALPHA) == _skill("alpha", "main")
+
+
+def test_a_default_branch_that_cannot_be_listed_fails_closed(tmp_path: Path) -> None:
+    """#6014: an unreachable default branch is refused with a named message, zero writes."""
+    world = _world(tmp_path)
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"] = {
+        "apm": [{"git": "https://github.com/acme/unrouted", "path": "skills/alpha"}]
+    }
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest, sort_keys=False), "utf-8")
+    before = world.snapshot()
+    result = world.run("apm install")
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode != 0, output
+    assert "acme/unrouted" in output, output
+    assert changed_paths(before, world.snapshot()) == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("cell", "entry", "env", "message"),
+    [
+        (
+            "N1-http-without-allow-insecure",
+            {"git": INSECURE, "path": "skills/alpha"},
+            {},
+            "HTTP dependency (unencrypted)",
+        ),
+        (
+            "N1-registry-only",
+            {"git": GITHUB, "path": "skills/alpha"},
+            {"PROXY_REGISTRY_ONLY": "1", "PROXY_REGISTRY_URL": "https://127.0.0.1:9/registry"},
+            "Artifactory does not report the default branch",
+        ),
+    ],
+)
+def test_a_refused_default_branch_folder_is_never_listed(
+    tmp_path: Path, cell: str, entry: dict, env: dict[str, str], message: str
+) -> None:
+    """#6014 (AUD N1): the default-branch listing sits behind every pre-network refusal."""
+    world = _world(tmp_path)
+    world.env.update(env)
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"] = {"apm": [entry]}
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest, sort_keys=False), "utf-8")
+    _assert_refused_without_contact(world, "apm install", message)
+
+
 RED_VALUE = "QWERTY0SECRET9"
 
 
