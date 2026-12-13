@@ -544,8 +544,6 @@ def staged_directory(target: Path) -> Iterator[Path]:
                 os.replace(target, previous)
             os.replace(payload, target)
         except BaseException:
-            if os.path.lexists(previous) and not os.path.lexists(target):
-                os.replace(previous, target)
             raise
     finally:
         robust_rmtree(container, ignore_errors=True)
