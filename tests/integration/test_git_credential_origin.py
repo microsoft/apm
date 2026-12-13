@@ -6,6 +6,10 @@ host: a move to another host is never followed and names both hosts; a move
 on the same host (a renamed repository) is followed once with the credential.
 The protection does not depend on the credential header's URL scope, and the
 happy path makes the same requests and git processes as before.
+
+A credential-free git request is fenced the same way (#6024 D1): a listing that
+followed a move to another host would vouch for a commit that host serves, so
+it ends in the typed refusal naming both hosts and never contacts the target.
 """
 
 from __future__ import annotations
@@ -25,7 +29,13 @@ import pytest
 from apm_cli.core.auth import AuthResolver
 from apm_cli.models.apm_package import DependencyReference
 from apm_cli.utils import git_env as git_env_module
-from apm_cli.utils.git_credential_origin import run_moved_once, run_origin_moved_once
+from apm_cli.utils.git_credential_origin import (
+    GitCredentialOriginError,
+    moved_on_credential_origin,
+    refusal_in,
+    run_moved_once,
+    run_origin_moved_once,
+)
 from apm_cli.utils.git_env import git_remote_refs
 
 _GIT = shutil.which("git")
@@ -420,6 +430,88 @@ def _follow_redirects_config(source: str, url: str, root: Path, monkeypatch) -> 
         section = f"[include]\n\tpath = {(root / 'included.gitconfig').as_posix()}\n"
     config.write_text(section, encoding="utf-8")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+
+
+@pytest.mark.parametrize("source", ("none", "global", "env", "user-in-url"))
+@pytest.mark.parametrize("status", (301, 302))
+@pytest.mark.parametrize("operation", _OPERATIONS)
+def test_a_credential_free_git_request_never_follows_a_move_to_another_host(
+    tmp_path: Path, operation: str, status: int, source: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6024 D1: without any credential, a move to another host is refused by name,
+    even when the user's config turns ``followRedirects`` on; the target host is
+    never contacted and no clone is written."""
+    _publish(tmp_path, "rules.git")
+    seen: Seen = []
+    with _serve(_server(tmp_path, seen, "other", lambda _h: None)) as other:
+        other_base = f"http://localhost:{other.server_port}"
+        away = _server(
+            tmp_path, seen, "origin", lambda h: (status, {"Location": other_base + h.path})
+        )
+        with _serve(away) as origin:
+            url = f"http://127.0.0.1:{origin.server_port}/rules.git"
+            if source == "user-in-url":
+                # A user name makes the user's entry more specific than APM's pin
+                # (a credential-free scope): only dropping the inherited entry fences it.
+                url = f"http://git@127.0.0.1:{origin.server_port}/rules.git"
+                monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+                monkeypatch.setenv("GIT_CONFIG_KEY_0", f"http.{url}.followRedirects")
+                monkeypatch.setenv("GIT_CONFIG_VALUE_0", "true")
+            elif source != "none":
+                _follow_redirects_config(source, url, tmp_path, monkeypatch)
+            result = _run(operation, url, dict(os.environ), tmp_path)
+
+    assert any(name == "origin" for name, _path, _auth in seen), seen
+    assert [path for name, path, _auth in seen if name == "other"] == []
+    assert not any(auth for _name, _path, auth in seen), seen
+    assert result.returncode != 0
+    assert refusal_in(" ".join(result.stderr.split())) == (
+        f"[x] 127.0.0.1:{origin.server_port}/rules: 127.0.0.1:{origin.server_port} "
+        f"redirected to localhost:{other.server_port}; not following. Pin the final URL."
+    ), result.stderr
+    assert not (tmp_path / "clone").exists()
+
+
+def test_a_credential_free_move_to_another_host_raises_the_typed_refusal(tmp_path: Path) -> None:
+    """#6024 D1: the owner raises ``GitCredentialOriginError`` for a credential-free move."""
+    seen: Seen = []
+    with _serve(_server(tmp_path, seen, "other", lambda _h: None)) as other:
+        target = f"http://localhost:{other.server_port}"
+        away = _server(tmp_path, seen, "origin", lambda h: (301, {"Location": target + h.path}))
+        with _serve(away) as origin:
+            url = f"http://127.0.0.1:{origin.server_port}/rules.git"
+            listed = git_env_module._git_remote_refs_once(url, env=dict(os.environ), timeout=60)
+            assert listed.returncode != 0
+            with pytest.raises(GitCredentialOriginError) as refused:
+                moved_on_credential_origin(
+                    url, listed.stderr, lambda moved: _network_env(moved, dict(os.environ))
+                )
+
+    assert f"localhost:{other.server_port}; not following. Pin the final URL." in str(refused.value)
+    assert [path for name, path, _auth in seen if name == "other"] == []
+
+
+@pytest.mark.parametrize("operation", _OPERATIONS)
+def test_a_credential_free_git_request_follows_a_same_host_move_once(
+    tmp_path: Path, operation: str
+) -> None:
+    """#6024 D1: a renamed repository on the same host still resolves without a
+    credential, once, at its new location."""
+    _publish(tmp_path, "renamed.git")
+    seen: Seen = []
+
+    def moved(handler):
+        if handler.path.startswith("/original.git"):
+            return 301, {"Location": handler.path.replace("/original.git", "/renamed.git", 1)}
+        return None
+
+    with _serve(_server(tmp_path, seen, "origin", moved)) as origin:
+        url = f"http://127.0.0.1:{origin.server_port}/original.git"
+        result = _run(operation, url, dict(os.environ), tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert any(path.startswith("/renamed.git") for _name, path, _auth in seen), seen
+    assert not any(auth for _name, _path, auth in seen), seen
 
 
 @pytest.mark.parametrize("source", ("global", "include", "env"))

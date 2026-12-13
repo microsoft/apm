@@ -4785,9 +4785,9 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="transport-platform-git-credential-origin",
         rule_id="transport-platform-git-credential-origin",
         path="src/apm_cli/utils/git_env.py",
-        old="            retained.extend(((header_key, auth_fence.managed_header), _NO_REDIRECTS, scoped))",
-        new="            retained.append((header_key, auth_fence.managed_header))",
-        intent="A git env with an APM-managed credential follows redirects to other hosts again.",
+        old="        http_url=transport_url if retain_auth else None,",
+        new="        http_url=None,",
+        intent="A credential-free git env follows redirects to other hosts again (#6024 D1).",
     ),
     MutationCase(
         guard_id="transport-platform-git-credential-origin-routing",
