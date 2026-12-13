@@ -158,9 +158,13 @@ entries added PR by PR drift into duplicates and paragraphs:
 1. ONE CHANGE, ONE LINE, ONE SECTION. True breakings go ONLY
    under `### Breaking changes`, starting with `**BREAKING:**`,
    migration in the line; a patch release never has this section
-   (`render` refuses it). Must-act changes that break nothing go
-   ONLY under `### Upgrade notes`. A fix to promised behaviour is
-   `Fixed`, even if wrong input now fails. Everything else goes in
+   (`render` refuses it). A fix to promised behaviour is `Fixed`
+   (a security fix `Security`), even if wrong input now fails or
+   users have a one-time step: put the step in the line.
+   `### Upgrade notes` is rare: only a must-act change that is not
+   a fix (a deprecation needing action, a new required setting).
+   A patch release normally has none; move every upgrade note that
+   describes a fix to Fixed or Security. Everything else goes in
    exactly one of Added, Changed, Deprecated, Removed, Fixed,
    Security.
 2. Each line: user-visible effect first, 25 words or fewer, ending
