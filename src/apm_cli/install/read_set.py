@@ -595,6 +595,10 @@ def snapshot(
         if info is None and path in seen:
             # Tb-2: found present during the run, gone now (the lstat this loop keys by).
             raise ValueError(f"{path} changed during the run (deleted)")
+        kind = followed.get(path)
+        if kind is not None and info is not None and not stat.S_ISLNK(info.st_mode):
+            if stat.S_IFMT(info.st_mode) != kind:  # C1: not the type the probe saw
+                raise ValueError(f"{path} changed during the run (kind)")
         is_code = path.startswith(code)
         if started_ns is not None and info is not None and not is_code:
             _require_settled(reads, path, info, started_ns, listing_devices, path in listed)
@@ -791,11 +795,13 @@ def _key_chain(
         if hop != path and _strict(hop, roots):
             raise ValueError(f"{hop} is a link")
         target = os.readlink(hop)
-        parent = os.path.dirname(hop)
-        if os.pardir in target.replace("\\", "/").split("/") and (
-            os.path.realpath(parent) != parent
-        ):
-            raise ValueError(f"{hop}: a link target climbs with '..' out of a linked directory")
+        if os.pardir in target.replace("\\", "/").split("/"):
+            # The kernel resolves each component before a '..'; the chain is keyed by
+            # the lexical spelling. Only when both name the same directory is it sound.
+            spelled = os.path.join(os.path.dirname(hop), target)
+            kernel = os.path.realpath(os.path.dirname(spelled))
+            if kernel != os.path.realpath(os.path.dirname(os.path.normpath(spelled))):
+                raise ValueError(f"{hop}: a link target climbs with '..' through a link")
         paths[hop] = {"kind": "link", "link_to": target}
         hop = os.path.normpath(os.path.join(os.path.dirname(hop), target))
     raise ValueError(f"{path}: link chain too long")

@@ -772,16 +772,59 @@ def test_a_homebrew_style_dotdot_link_in_a_physical_directory_records_and_hits(t
     assert real.is_file()
 
 
-def test_a_dotdot_link_reached_through_a_linked_parent_makes_no_snapshot(tmp_path) -> None:
-    """C1: through a linked parent, '..' climbs from the parent's real location."""
-    root = Path(os.path.realpath(tmp_path)) / "brew"
-    root.mkdir()
-    real = _cellar(root)
-    alias = Path(os.path.realpath(tmp_path)) / "alias-root"
-    alias.symlink_to(root)
-    _settled(real)
-    reads = _captured(lambda: os.path.exists(alias / "bin" / "tool"))
+def test_a_dotdot_link_inside_a_linked_directory_makes_no_snapshot(tmp_path) -> None:
+    """C1: a link in a directory reached through a link: its '..' climbs from the
+    directory's real location, not from the spelling the chain would key."""
+    base = Path(os.path.realpath(tmp_path))
+    real_bin = base / "real" / "bin"
+    real_bin.mkdir(parents=True)
+    cellar = base / "real" / "Cellar" / "tool"
+    cellar.parent.mkdir(parents=True)
+    cellar.write_text("#!/bin/sh\n", encoding="utf-8")
+    (real_bin / "tool").symlink_to(Path("..") / "Cellar" / "tool")
+    (base / "brew").mkdir()
+    (base / "brew" / "bin").symlink_to(real_bin)
+    _settled(cellar)
+    reads = _captured(lambda: os.path.exists(base / "brew" / "bin" / "tool"))
 
-    with pytest.raises(ValueError, match=r"climbs with '\.\.'"):
-        read_set.snapshot(reads, time.time_ns(), (), _fine_device(root), reads.started_ns)
-    assert real.is_file()
+    with pytest.raises(ValueError, match=r"climbs with '\.\.' through a link"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(base), reads.started_ns)
+    assert cellar.is_file()
+
+
+def test_a_dotdot_after_a_link_inside_the_target_makes_no_snapshot(tmp_path) -> None:
+    """C1 (AUD H-A): L -> jump/../T with jump a link: the kernel reads E/T, the lexical
+    spelling names a decoy D/T; the file the run saw is deleted before the settle."""
+    base = Path(os.path.realpath(tmp_path))
+    d, e = base / "D", base / "E" / "deep"
+    d.mkdir()
+    e.mkdir(parents=True)
+    (d / "jump").symlink_to(e)
+    seen = base / "E" / "T"
+    seen.write_text("real", encoding="utf-8")
+    (d / "T").write_text("decoy", encoding="utf-8")
+    (d / "L").symlink_to("jump/../T")
+    _settled(seen)
+    reads = _captured(lambda: os.path.isfile(d / "L"))
+    seen.unlink()
+
+    with pytest.raises(ValueError, match=r"climbs with '\.\.' through a link"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(base), reads.started_ns)
+    assert (d / "T").read_text(encoding="utf-8") == "decoy"
+
+
+def test_a_followed_file_that_becomes_a_directory_makes_no_snapshot(tmp_path) -> None:
+    """C1 (AUD H-B): a followed probe of a plain path keeps the type it saw; with the
+    birth time hidden (as on Linux), only the kind tells the change."""
+    probed = tmp_path / "plugin.json"
+    probed.write_text("{}", encoding="utf-8")
+    _settled(probed)
+    reads = _captured(lambda: os.path.isfile(probed))
+    probed.unlink()
+    probed.mkdir()
+    old = time.time() - 3600
+    os.utime(probed, (old, old))  # macOS: pulls st_birthtime back too, as Linux has none
+
+    with pytest.raises(ValueError, match=r"changed during the run \(kind\)"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+    assert probed.is_dir()
