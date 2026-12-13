@@ -378,8 +378,9 @@ GitHub Copilot for JetBrains IDEs.
   releases used (`~/Library/Application Support` on macOS, `$XDG_DATA_HOME` on
   Linux) into this file. An entry you edited there is never moved or deleted:
   install, `install --frozen` and `audit --ci` name it, and they refuse while
-  the new file lacks that server. Move your edits into the new file or delete
-  the old entry.
+  the new file lacks that server. Delete the old entry, or keep your edits by
+  copying it into the new file under a server name `apm.yml` does not declare,
+  then deleting the old entry.
 - **Supported primitives.** The IntelliJ-specific adapter supports MCP.
   Instructions, prompts, agents, and hooks deploy through the Copilot profile
   under `.github/`; skills deploy under `.agents/skills/`.

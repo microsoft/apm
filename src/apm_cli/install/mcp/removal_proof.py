@@ -178,6 +178,15 @@ def judge_obsolete_mcp_copies(
     return names - unproven, kept, refused
 
 
+def _obsolete_copy_remedy(obsolete: str, canonical: str) -> str:
+    """The two ways out that converge (#4792): a same-name copy in *canonical* is refused."""
+    return (
+        f"Delete it from {obsolete}, or keep your edits by copying the entry into "
+        f"{canonical} under a server name apm.yml does not declare, then deleting it "
+        f"from {obsolete}"
+    )
+
+
 def obsolete_copy_note(name: str, obsolete: str, canonical: str) -> str:
     """The kept line for a copy only the obsolete file holds unchanged by APM."""
     from apm_cli.core.remediation import kept_note
@@ -186,7 +195,7 @@ def obsolete_copy_note(name: str, obsolete: str, canonical: str) -> str:
     return kept_note(
         f"MCP server '{printable_ascii_text(name)}' in {obsolete}",
         "the IDE no longer reads this file",
-        f"Move your edits into {canonical} or delete it from {obsolete}.",
+        f"{_obsolete_copy_remedy(obsolete, canonical)}.",
     )
 
 
@@ -198,8 +207,8 @@ def obsolete_copy_refusal(names: list[str], obsolete: str, canonical: str) -> st
     return (
         f"Preserved MCP connection(s) {shown} in {obsolete}: the IDE no longer reads "
         "this file, and the entry differs from what APM wrote, so APM did not move it "
-        f"to {canonical}. Move your edits into {canonical} or delete it from "
-        f"{obsolete}, then retry the same command."
+        f"to {canonical}. {_obsolete_copy_remedy(obsolete, canonical)}; then retry the "
+        "same command."
     )
 
 
