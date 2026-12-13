@@ -421,6 +421,37 @@ def test_hook_document_lists_and_named_mappings_are_displayed_through_the_owner(
 @pytest.mark.parametrize(
     ("command", "shown"),
     [
+        (f"curl -sH 'X-Custom: {_SECRET}' e.invalid", "curl -sH 'X-Custom: [REDACTED]' e.invalid"),
+        (f'curl -sSLH "X-Key: {_SECRET}" e.invalid', 'curl -sSLH "X-Key: [REDACTED]" e.invalid'),
+        (f"curl -fsSLu alice:{_SECRET} e.invalid", "curl -fsSLu [REDACTED] e.invalid"),
+        (f"curl -su alice:{_SECRET} e.invalid", "curl -su [REDACTED] e.invalid"),
+        (
+            f"curl --proxy-header 'X-Key: {_SECRET}' e.invalid",
+            "curl --proxy-header 'X-Key: [REDACTED]' e.invalid",
+        ),
+        (
+            f"curl --proxy-header='X-Key: {_SECRET}' e.invalid",
+            "curl --proxy-header='X-Key: [REDACTED]' e.invalid",
+        ),
+        (f"curl -H $'X-Key: {_SECRET}' e.invalid", "curl -H 'X-Key: [REDACTED]' e.invalid"),
+        (f'curl -H "X-Key: a\\"{_SECRET}" e.invalid', 'curl -H "X-Key: [REDACTED]" e.invalid'),
+        (f"curl -H 'X-Key: a'\\''{_SECRET}' e.invalid", "curl -H 'X-Key: [REDACTED]' e.invalid"),
+        (f'curl -H X-Key:"a {_SECRET}" e.invalid', "curl -H X-Key:[REDACTED] e.invalid"),
+        (f"curl -H 'X-Key: {_SECRET}", "curl -H 'X-Key: [REDACTED]'"),
+    ],
+)
+def test_every_header_and_user_option_form_is_displayed_through_the_owner(
+    command: str, shown: str
+) -> None:
+    from apm_cli.hook_contract import display_hook_command, summarize_hook_command
+
+    assert display_hook_command(command) == shown
+    assert _SECRET not in summarize_hook_command({"command": command})
+
+
+@pytest.mark.parametrize(
+    ("command", "shown"),
+    [
         (
             f"curl --header='X-Api-Token: {_SECRET}' https://e.invalid/x",
             "curl --header='X-Api-Token: [REDACTED]' https://e.invalid/x",

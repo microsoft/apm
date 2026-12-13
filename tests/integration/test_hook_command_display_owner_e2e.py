@@ -285,3 +285,24 @@ def test_header_values_are_displayed_through_the_redaction_owner(
     assert first not in result.stdout + result.stderr
     assert second not in result.stdout + result.stderr
     assert "-H 'X-Key: [REDACTED]'" in result.stdout, result.stdout
+
+
+def test_clustered_and_concatenated_header_values_are_displayed_through_the_owner(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    first, second = "Hc3DisplayCheckL1", "Hc3DisplayCheckL2"
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    command = f"curl -sSLH \"X-Key: {first}\" -H 'X-Other: a'\\''{second}' hooks.example.com"
+    _package(world, "p", command)
+    _manifest(world, ["p"])
+    world.apm("install")
+
+    result = world.apm("approve", "./vendor/p")
+
+    source = (world.project / "vendor" / "p" / ".apm" / "hooks" / "p.json").read_text(
+        encoding="utf-8"
+    )
+    assert first in source and second in source, "the hook source is unchanged"
+    assert first not in result.stdout + result.stderr
+    assert second not in result.stdout + result.stderr
+    assert "curl -sSLH" in result.stdout, result.stdout

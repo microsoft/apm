@@ -103,25 +103,99 @@ _ASSIGNMENT_RE = re.compile(
     r"(?<![\w./-])([A-Za-z_][A-Za-z0-9_]*)="
     r"(\$'[^']*'|`[^`]*`|\$\([^)]*\)|\"[^\"]*\"|'[^']*'|[^\s;&|'\"]+)"
 )
-# A curl-style header argument (``-H``, ``--header``, ``--header=``, joined
-# ``-H<arg>``), quoted or with escaped spaces: its value is masked, its name kept.
-_HEADER_RE = re.compile(
-    r"(?<![\w-])(-H|--header)(=|\s+)?"
-    r"(?:'(?P<sname>[^':]+):[ \t]*(?P<svalue>[^']*)'"
-    r"|\"(?P<dname>[^\":]+):[ \t]*(?P<dvalue>[^\"]*)\""
-    r"|(?P<name>[^\s'\":=]+):(?P<value>(?:\\\s|[^\s])+))"
-)
+# Curl-style header and user options, read word by word with shell quoting:
+# ``-H``/``--header``/``--proxy-header`` (``=``, joined, or clustered as in
+# ``-sSLH``) keep the header name and mask its value; a clustered user option
+# (``-su``) masks its value. A value runs to the end of its shell word.
+_HEADER_LONG_FLAGS = ("--header", "--proxy-header")
+_HEADER_CLUSTER_RE = re.compile(r"^(-[A-Za-z]*H)(.*)$")
+_USER_CLUSTER_RE = re.compile(r"^(-[A-Za-z]*u)(.*)$")
 _USER_FLAGS = frozenset({"-u", "-U", "--user", "--proxy-user"})
 _GLUED_USER_FLAG_RE = re.compile(r"^-[uU][^=\s]")
 _INLINE_USERINFO_RE = re.compile(r"(^|[=/'\"])[^\s=/@'\"]+:[^\s@'\"]*@")
 
 
-def _masked_header(match: re.Match[str]) -> str:
-    flag = match.group(1) + (match.group(2) or "")
-    for mark, name in (("'", "sname"), ('"', "dname")):
-        if match.group(name) is not None:
-            return f"{flag}{mark}{match.group(name)}: {REDACTED}{mark}"
-    return f"{flag}{match.group('name')}:{REDACTED}"
+def _quoted_part(text: str, start: int, end_mark: str, escapes: bool) -> tuple[str, int]:
+    """Decode one quoted part from *start* (just inside the quote); unterminated runs to the end."""
+    out: list[str] = []
+    index = start
+    while index < len(text) and text[index] != end_mark:
+        if escapes and text[index] == "\\" and index + 1 < len(text):
+            index += 1
+        out.append(text[index])
+        index += 1
+    return "".join(out), index + 1
+
+
+def _shell_words(text: str) -> list[tuple[int, int, str]]:
+    """``(start, end, decoded value)`` of each shell word of a single-line *text*."""
+    words: list[tuple[int, int, str]] = []
+    index, size = 0, len(text)
+    while index < size:
+        if text[index].isspace():
+            index += 1
+            continue
+        start, value = index, []
+        while index < size and not text[index].isspace():
+            char = text[index]
+            if char == "'":
+                part, index = _quoted_part(text, index + 1, "'", escapes=False)
+            elif char == '"' or text.startswith("$'", index):
+                skip = 2 if char == "$" else 1
+                part, index = _quoted_part(text, index + skip, text[index + skip - 1], True)
+            elif char == "\\" and index + 1 < size:
+                part, index = text[index + 1], index + 2
+            else:
+                part, index = char, index + 1
+            value.append(part)
+        words.append((start, min(index, size), "".join(value)))
+    return words
+
+
+def _masked_header_value(raw: str, decoded: str) -> str:
+    """A header argument shown as its name and a masked value; a value-less one as written."""
+    name, colon, _value = decoded.partition(":")
+    if not colon:
+        return raw
+    mark = "'" if raw.startswith(("'", "$'")) else '"' if raw.startswith('"') else ""
+    return f"{mark}{name.strip()}: {REDACTED}{mark}" if mark else f"{name}:{REDACTED}"
+
+
+def _option_rewrite(raw: str, decoded: str) -> tuple[str, str | None]:
+    """How one word shows, and what the next word carries (``header``/``user``) if anything."""
+    for flag in _HEADER_LONG_FLAGS:
+        if raw == flag:
+            return raw, "header"
+        if raw.startswith(f"{flag}="):
+            size = len(flag) + 1
+            return raw[:size] + _masked_header_value(raw[size:], decoded[size:]), None
+    header = _HEADER_CLUSTER_RE.match(raw)
+    if header:
+        size = len(header.group(1))
+        if size == len(raw):
+            return raw, "header"
+        return raw[:size] + _masked_header_value(raw[size:], decoded[size:]), None
+    user = _USER_CLUSTER_RE.match(raw)
+    if user:
+        size = len(user.group(1))
+        return (raw, "user") if size == len(raw) else (raw[:size] + REDACTED, None)
+    return raw, None
+
+
+def _mask_header_and_user_options(text: str) -> str:
+    shown: list[str] = []
+    cursor, carried = 0, None
+    for start, end, decoded in _shell_words(text):
+        raw = text[start:end]
+        if carried == "header":
+            word, carried = _masked_header_value(raw, decoded), None
+        elif carried == "user":
+            word, carried = REDACTED, None
+        else:
+            word, carried = _option_rewrite(raw, decoded)
+        shown.append(text[cursor:start] + word)
+        cursor = end
+    return "".join(shown) + text[cursor:]
 
 
 def redact_command_line(text: str) -> str:
@@ -130,7 +204,7 @@ def redact_command_line(text: str) -> str:
     The command's structure (program, pipes, script paths, flag names and
     assignment names) stays readable.
     """
-    text = _HEADER_RE.sub(_masked_header, text)
+    text = _mask_header_and_user_options(text)
     text = _ASSIGNMENT_RE.sub(lambda match: f"{match.group(1)}={REDACTED}", text)
     shown: list[str] = []
     user_value = False
