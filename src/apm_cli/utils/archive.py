@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import tarfile
+import tempfile
 import unicodedata
 import uuid
 import zipfile
@@ -446,6 +447,20 @@ def safe_extract_tar(
     return _write_planned(plan, size_limit, error_type=error_type)
 
 
+def _link_refusal(
+    name: str,
+    transform: Callable[[str], str | None] | None,
+    describe: Callable[[str], str] | None,
+) -> str:
+    if describe is None:
+        return f"Refusing to extract symlink: {name}"
+    try:
+        shown = transform(name) if transform is not None else name
+    except Exception:
+        shown = None
+    return describe(shown or name)
+
+
 def safe_extract_zip(
     zf: zipfile.ZipFile,
     dest_root: Path,
@@ -454,14 +469,17 @@ def safe_extract_zip(
     max_uncompressed: int | None = None,
     error_type: type[_ErrorT] = ValueError,
     member_name_transform: Callable[[str], str | None] | None = None,
+    describe_link: Callable[[str], str] | None = None,
 ) -> list[str]:
     """Safely stream-extract *zf* under *dest_root* with the shared archive limits.
 
     The uncompressed-size limit is enforced against bytes actually read from
     each entry, not against attacker-controlled ZipInfo.file_size metadata.
-    Every entry is validated before the first file is written.
-    ``member_name_transform`` can strip or reject names before validation; the
-    returned list contains the transformed member names that were written.
+    Every entry is validated before the first file is written, and a link
+    member always refuses the archive. ``member_name_transform`` can strip or
+    reject names before validation; the returned list contains the
+    transformed member names that were written. ``describe_link`` words the
+    link refusal from the member's transformed name.
     """
     max_entries = MAX_ZIP_ENTRIES if max_entries is None else max_entries
     max_uncompressed = _MAX_UNCOMPRESSED_BYTES if max_uncompressed is None else max_uncompressed
@@ -476,7 +494,7 @@ def safe_extract_zip(
         unix_mode = (info.external_attr >> 16) & 0xFFFF
         file_type = unix_mode & _ZIP_FILE_TYPE_MASK
         if file_type == _ZIP_SYMLINK:
-            _raise(error_type, f"Refusing to extract symlink: {info.filename}")
+            _raise(error_type, _link_refusal(info.filename, member_name_transform, describe_link))
         if file_type not in _ZIP_ALLOWED_FILE_TYPES:
             _raise(error_type, f"Refusing to extract special file: {info.filename!r}")
         # zipfile cuts a name at its first NUL; judge the name the archive stores.
@@ -500,6 +518,37 @@ def safe_extract_zip(
     for directory in dirs:
         directory.mkdir(parents=True, exist_ok=True)
     return _write_planned(plan, max_uncompressed, error_type=error_type)
+
+
+@contextlib.contextmanager
+def staged_directory(target: Path) -> Iterator[Path]:
+    """Yield an empty directory that replaces *target* only if the block completes.
+
+    The payload lives in a private (0700) container beside *target*, on the
+    same filesystem, so promotion is two renames: the old *target* moves into
+    the container, then the payload moves in. A failure anywhere leaves
+    *target* as it was, and the container is always removed.
+    """
+    from apm_cli.utils.file_ops import robust_rmtree
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    container = Path(tempfile.mkdtemp(prefix=".apm-stage-", dir=target.parent))
+    try:
+        payload = container / "payload"
+        payload.mkdir()
+        yield payload
+        previous = container / "previous"
+        replaced = os.path.lexists(target)
+        if replaced:
+            os.replace(target, previous)
+        try:
+            os.replace(payload, target)
+        except BaseException:
+            if replaced:
+                os.replace(previous, target)
+            raise
+    finally:
+        robust_rmtree(container, ignore_errors=True)
 
 
 def read_zip_member(
