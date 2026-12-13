@@ -192,10 +192,13 @@ def _render_hook_retirements(logger, preview, project_root: Path | None, scope: 
     root = project_root if project_root is not None else Path.home()
     for package, entries in preview.retired:
         logger.hook_entries_retired(package, retired_hook_lines(entries, root, scope))
+    remedy = HOOK_RETIREMENTS_NOT_PREVIEWED
+    if project_root is None:  # user scope: the remedy applies the user-scope install
+        remedy = remedy.with_command("apm install -g")
     for package, reason in preview.not_previewed:
         logger.progress(
             f"Hook retirements for {printable_ascii_text(package)} not previewed: {reason}. "
-            f"{HOOK_RETIREMENTS_NOT_PREVIEWED.sentence()}"
+            f"{remedy.sentence()}"
         )
 
 
