@@ -102,6 +102,7 @@ _SEAM_CONTROL = frozenset(
         "active_journal",
         "planning",
         "previewing",
+        "is_previewing",
         "private_scratch",
         "pinned_deletes",
         "pinning_deletes",
@@ -158,7 +159,7 @@ _SEAM_MODES = {
     "private_scratch": frozenset({("src/apm_cli/integration/cleanup.py", "_render_locked")}),
     # apm install --dry-run's hook retirement preview (#5541).
     "previewing": frozenset(
-        {("src/apm_cli/install/hook_retirement_preview.py", "_preview_package")}
+        {("src/apm_cli/install/hook_retirement_preview.py", "preview_hook_retirements")}
     ),
 }
 

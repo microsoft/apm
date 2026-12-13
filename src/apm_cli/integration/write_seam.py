@@ -79,6 +79,11 @@ def previewing() -> Iterator[None]:
         raise UnseamedPreviewWriteError(violation)
 
 
+def is_previewing() -> bool:
+    """True inside :func:`previewing`; an owner with its own lock skips taking it."""
+    return _previewing
+
+
 _PREVIEW_MUTATIONS = frozenset(
     {
         "os.remove",

@@ -12,6 +12,9 @@ TGT=claude DEPLOYED=hooks UPDATE=package-content-changed
 
 from __future__ import annotations
 
+import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -44,6 +47,11 @@ def _snapshot(*roots: Path) -> dict[str, bytes]:
     }
 
 
+def _previewed(dry_run_stdout: str) -> list[str]:
+    """The dry run's block in the real run's wording: only the tense differs."""
+    return _retired_block(re.sub(r"(?m)^\[i\] Would retire ", "[i] Retired ", dry_run_stdout))
+
+
 def _roots(world: ReplayWorld) -> tuple[Path, ...]:
     return (world.project, world.isolated.home, world.isolated.cache_root)
 
@@ -70,7 +78,8 @@ def test_dry_run_lists_what_the_real_install_then_retires(
     assert preview.returncode == 0, preview.stdout + preview.stderr
     assert _snapshot(*_roots(world)) == before
     assert (preview.stdout + preview.stderr).isascii()
-    listed = _retired_block(preview.stdout)
+    assert "[i] Would retire " in preview.stdout, preview.stdout
+    listed = _previewed(preview.stdout)
     assert listed, preview.stdout
     assert "bash ./scripts/p.sh" not in preview.stdout + preview.stderr
 
@@ -95,7 +104,8 @@ def test_dry_run_g_lists_the_user_scope_entries_the_real_install_retires(
 
     assert preview.returncode == 0, preview.stdout + preview.stderr
     assert _snapshot(*_roots(world), world.isolated.package_root) == before
-    listed = _retired_block(preview.stdout)
+    assert "[i] Would retire " in preview.stdout, preview.stdout
+    listed = _previewed(preview.stdout)
     assert listed[1:] == ["  - ~/.claude/settings.json: PreToolUse (matcher Bash)"], preview.stdout
     assert str(home) not in "\n".join(listed), listed
 
@@ -126,7 +136,54 @@ def test_dry_run_names_a_changed_remote_package_it_cannot_preview(
     assert preview.returncode == 0, output
     assert _snapshot(*_roots(world)) == before
     assert output.isascii(), output
-    named = [line for line in output.splitlines() if "not previewed" in line]
+    named = [line for line in output.splitlines() if "Hook retirements for" in line]
     assert len(named) == 1, output
+    assert "not previewed" in named[0] and spec.split("#")[0] in named[0], named
     assert "apm install" in named[0], named
-    assert _retired_block(preview.stdout) == [], output
+    assert _previewed(preview.stdout) == [], output
+
+
+# Runs the CLI in one process, then reports whether it registered the write
+# audit hook: sys.addaudithook cannot be undone, so only a dry run that
+# previews a package may ever carry it.
+_AUDIT_HOOK_PROBE = """
+import sys
+from apm_cli.cli import main
+from apm_cli.integration import write_seam
+sys.argv = ["apm", *sys.argv[1:]]
+try:
+    main()
+except SystemExit as exc:
+    code = exc.code
+print("audit-hook-registered", write_seam._audit_installed, "rc", code, file=sys.stderr)
+"""
+
+
+def _probe(world: ReplayWorld, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-c", _AUDIT_HOOK_PROBE, *args],
+        cwd=world.project,
+        env=world.env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_only_a_dry_run_that_previews_registers_the_write_audit_hook(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Cost: a plain install, and a dry run with nothing to preview, pay nothing."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    _hook_package(world.project / "vendor" / "p", "p")
+    _manifest(world, ["./vendor/p"], ["./vendor/p"])
+
+    unlocked = _probe(world, "install", "--dry-run")
+    assert "audit-hook-registered False rc 0" in unlocked.stderr, unlocked.stderr
+
+    plain = _probe(world, "install")
+    assert "audit-hook-registered False rc 0" in plain.stderr, plain.stdout + plain.stderr
+    assert (world.project / "apm.lock.yaml").is_file()
+
+    previewing = _probe(world, "install", "--dry-run")
+    assert "audit-hook-registered True rc 0" in previewing.stderr, previewing.stderr
