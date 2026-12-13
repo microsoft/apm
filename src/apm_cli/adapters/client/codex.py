@@ -12,6 +12,7 @@ from tomlkit.exceptions import TOMLKitError
 from tomlkit.items import InlineTable, Item, String, Table
 
 from ...core.command_logger import library_logger
+from ...mcp_env_reference import ROOT_AUTHORED_INFO_KEY
 from ...mcp_transport import canonical_remote_transport
 from ...registry.client import SimpleRegistryClient
 from ...registry.integration import RegistryIntegration
@@ -516,7 +517,10 @@ class CodexClientAdapter(MCPClientAdapter):
             def _process_stdio_arg(arg):
                 if isinstance(arg, str):
                     arg = self._resolve_variable_placeholders(
-                        arg, resolved_env_for_args, runtime_vars
+                        arg,
+                        resolved_env_for_args,
+                        runtime_vars,
+                        host_environment=server_info.get(ROOT_AUTHORED_INFO_KEY) is True,
                     )
                 return self.normalize_project_arg(arg)
 

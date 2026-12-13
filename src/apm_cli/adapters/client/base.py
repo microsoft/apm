@@ -394,15 +394,9 @@ class MCPClientAdapter(FinalFingerprint, ABC):
 
         @functools.wraps(formatter)
         def _format_with_plugin_root(self, *args, **kwargs):
-            from ...deps.plugin_root_render import finalize_project_root
-            from ...mcp_env_reference import refuses_render
+            from ...mcp_env_reference import render_guarded
 
-            if refuses_render(self, args[0] if args else kwargs.get("server_info")):
-                return None
-
-            return finalize_project_root(
-                formatter(self, *args, **kwargs), self._plugin_root_reference()
-            )
+            return render_guarded(self, formatter, args, kwargs)
 
         _format_with_plugin_root._finalizes_plugin_root = True
         cls._format_server_config = _format_with_plugin_root
