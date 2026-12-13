@@ -34,7 +34,7 @@ from tests.lifecycle.world.fixtures import (  # noqa: F401
     lifecycle_template,
     lifecycle_world,
 )
-from tests.lifecycle.world.packages import _skill_package
+from tests.lifecycle.world.packages import INERT_COMMAND, _skill_package
 from tests.lifecycle.world.scopes import use_policy
 from tests.lifecycle.world.services import policy_org
 from tests.utils.apm_lifecycle_runner import CommandResult
@@ -848,8 +848,8 @@ def _kiro_workspace(world: World, variant: str) -> None:
     (world.project / ".kiro").mkdir(exist_ok=True)
 
 
-def _park_and_approve_exec_bundle(world: World, target: str) -> str:
-    bundle = world.packages["p-exec:bundle"].spec
+def _park_and_approve_exec_bundle(world: World, target: str, package: str = "p-exec") -> str:
+    bundle = world.packages[f"{package}:bundle"].spec
     parked = _assert_ok(world, "install", "--target", target, bundle)
     key = re.search(r"apm approve '([^']+)'", _text(parked))
     assert key is not None, _evidence(parked)
@@ -1106,3 +1106,180 @@ def test_bundle_preview_leaves_the_provenance_store_unchanged(
     after = _state(world, None, keep_git_cache=False)
     assert after == before
     assert not [key for key, data in after.items() if b"apm-bundle-hook-preview" in data]
+
+
+# #4956: LSP server config files are written through server ownership as well.
+_COPILOT_LSP = ".github/lsp.json"
+_LSP_CONFIGS = {
+    "copilot": _COPILOT_LSP,
+    "claude": ".claude/skills/apm-lsp/.claude-plugin/plugin.json",
+    "opencode": "opencode.json",
+}
+_LSP_CELLS = [(entry, target) for entry in ("pipeline", "bundle") for target in _LSP_CONFIGS]
+
+
+def _lsp_entry_args(world: World, entry: str, target: str) -> tuple[str, ...]:
+    """The install arguments of one LSP entry; the bundle is approved first."""
+    if entry == "bundle":
+        return ("--target", target, _park_and_approve_exec_bundle(world, target, "p-lsp"))
+    manifest = world.project / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data.setdefault("dependencies", {})["lsp"] = [
+        {
+            "name": "root-lsp",
+            "command": INERT_COMMAND,
+            "args": ["--stdio"],
+            "extensionToLanguage": {".fixture": "fixture"},
+        }
+    ]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return ("--target", target)
+
+
+@pytest.mark.parametrize(("entry", "target"), _LSP_CELLS)
+def test_unmanaged_files_deny_counts_the_lsp_config_an_install_creates(
+    lifecycle_world: World,  # noqa: F811
+    entry: str,
+    target: str,
+) -> None:
+    world = lifecycle_world
+    use_policy(world, "unmanaged-deny-lsp")
+    _seed(world)
+    args = _lsp_entry_args(world, entry, target)
+
+    text = _assert_refused(world, _UNMANAGED, *args)
+
+    assert _LSP_CONFIGS[target] in text, text
+    assert "unmanaged_files.exclude" in text, text
+    assert not (world.project / _LSP_CONFIGS[target]).exists()
+
+
+def _audit_unmanaged_details(world: World) -> str:
+    """The unmanaged-files details ``apm audit --ci`` reports, from its JSON."""
+    result = _apm(world, "audit", "--ci", "--format", "json")
+    start = result.stdout.find("{")
+    assert start >= 0, _evidence(result)
+    report, _end = json.JSONDecoder().raw_decode(result.stdout, start)
+    (check,) = [check for check in report["checks"] if check["name"] == "unmanaged-files"]
+    return " ".join(check["details"])
+
+
+@pytest.mark.parametrize(("entry", "target"), _LSP_CELLS)
+def test_unmanaged_files_warn_counts_the_lsp_config_audit_then_reports(
+    lifecycle_world: World,  # noqa: F811
+    entry: str,
+    target: str,
+) -> None:
+    world = lifecycle_world
+    use_policy(world, "unmanaged-warn-lsp")
+    _seed(world)
+    args = _lsp_entry_args(world, entry, target)
+
+    text = _text(_assert_ok(world, "install", *args))
+    audit = _audit_unmanaged_details(world)
+
+    assert "policy warning" in text, text
+    assert "unmanaged_files.exclude" in text, text
+    assert _LSP_CONFIGS[target] in text, text
+    assert (world.project / _LSP_CONFIGS[target]).is_file()
+    assert _LSP_CONFIGS[target] in audit, audit
+
+
+@pytest.mark.parametrize("target", list(_LSP_CONFIGS))
+def test_unmanaged_files_install_refusal_and_audit_agree_on_the_lsp_config(
+    lifecycle_world: World,  # noqa: F811
+    target: str,
+) -> None:
+    """req-pl-015: install refuses the LSP config audit would report, and each remedy converges.
+
+    Before #4956 the install wrote the file (exit 0) and ``apm audit --ci``
+    then failed naming it; the evidence of both is kept in the first assertion.
+    """
+    world = lifecycle_world
+    config = _LSP_CONFIGS[target]
+    use_policy(world, "unmanaged-deny-lsp")
+    _seed(world)
+    args = _lsp_entry_args(world, "pipeline", target)
+
+    install = _apm(world, "install", *args)
+    audit = _apm(world, "audit", "--ci")
+    evidence = f"{_evidence(install)}\n{_evidence(audit)}"
+    assert (install.returncode, audit.returncode) == (1, 0), evidence
+    assert config in _text(install), evidence
+    assert not (world.project / config).exists()
+
+    use_policy(world, "unmanaged-warn-lsp")
+    _assert_ok(world, "install", *args)
+    assert (world.project / config).is_file()
+    use_policy(world, "unmanaged-deny-lsp")
+    denied = _apm(world, "audit", "--ci")
+    assert denied.returncode == 1, _evidence(denied)
+    assert config in _audit_unmanaged_details(world)
+
+    use_policy(world, "unmanaged-deny-lsp-excluded")
+    _assert_ok(world, "audit", "--ci")
+    _assert_ok(world, "install", *args)
+
+
+def test_unmanaged_files_deny_leaves_an_install_without_lsp_unchanged(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    world = lifecycle_world
+    use_policy(world, "unmanaged-deny-lsp")
+    _seed(world)
+
+    for target in _LSP_CONFIGS:
+        _assert_ok(world, "install", "--target", target)
+
+    assert [rel for rel in _LSP_CONFIGS.values() if (world.project / rel).exists()] == []
+
+
+def test_unmanaged_files_deny_refuses_an_install_that_edits_an_existing_lsp_config(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    world = lifecycle_world
+    use_policy(world, "unmanaged-deny-lsp")
+    _seed(world)
+    config = world.project / _COPILOT_LSP
+    config.parent.mkdir(exist_ok=True)
+    user_server = {"command": "user-ls", "fileExtensions": {".u": "u"}}
+    config.write_text(json.dumps({"lspServers": {"user-ls": user_server}}) + "\n")
+
+    text = _assert_refused(world, _UNMANAGED, *_lsp_entry_args(world, "pipeline", "copilot"))
+
+    assert _COPILOT_LSP in text, text
+
+
+def test_unmanaged_files_deny_counts_no_lsp_config_for_an_mcp_install(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    """``--mcp`` writes no LSP config, so a declared LSP server is not projected."""
+    world = lifecycle_world
+    use_policy(world, "unmanaged-deny-lsp")
+    _seed(world)
+    _lsp_entry_args(world, "pipeline", "copilot")
+
+    result = _apm(world, "install", *_MCP_ENTRY, "--target", "copilot")
+
+    assert _COPILOT_LSP not in _text(result), _evidence(result)
+    assert not (world.project / _COPILOT_LSP).exists()
+
+
+@pytest.mark.parametrize("make", [_symlink_config, _fifo_config], ids=["symlink", "fifo"])
+def test_unmanaged_files_deny_refuses_an_lsp_config_that_is_a_link_or_a_fifo(
+    lifecycle_world: World,  # noqa: F811
+    make: object,
+) -> None:
+    world = lifecycle_world
+    use_policy(world, "unmanaged-deny-lsp")
+    _seed(world)
+    config = world.project / _COPILOT_LSP
+    config.parent.mkdir(exist_ok=True)
+    outside = make(world, config)
+    before = outside.read_bytes() if outside is not None else None
+
+    text = _assert_refused(world, _UNMANAGED, *_lsp_entry_args(world, "pipeline", "copilot"))
+
+    assert _COPILOT_LSP in text, text
+    assert config.is_symlink() == (outside is not None)
+    assert outside is None or outside.read_bytes() == before
