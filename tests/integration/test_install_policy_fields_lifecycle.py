@@ -1168,7 +1168,8 @@ def test_unmanaged_files_warn_counts_the_lsp_config_audit_then_reports(
     text = _text(_assert_ok(world, "install", *args))
     audit = _text(_apm(world, "audit", "--ci"))
 
-    assert "unmanaged_files.action: warn" in text, text
+    assert "policy warning" in text, text
+    assert "unmanaged_files.exclude" in text, text
     assert _LSP_CONFIGS[target] in text, text
     assert (world.project / _LSP_CONFIGS[target]).is_file()
     assert _LSP_CONFIGS[target] in audit, audit
