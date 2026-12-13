@@ -341,6 +341,10 @@ def _wrap_absence(key: str, real: Any) -> Any:
     there from one deleted after the read (#6053 H1)."""
 
     def wrapper(*args: Any, **kwargs: Any) -> Any:
+        # The open audit event carries no dir_fd: a path relative to a directory fd
+        # would be keyed as cwd/name, so such a call is a doubt (AUD residual).
+        if _ADD is not None and kwargs.get("dir_fd") is not None:
+            _ACTIVE[-1].doubt(f"{key} relative to a directory fd")
         try:
             return real(*args, **kwargs)
         except (FileNotFoundError, NotADirectoryError):
@@ -373,6 +377,28 @@ def _wrap_stat(name: str, real: Any) -> Any:
             raise
 
     return wrapper
+
+
+# Capability sets callers test by identity (``os.open in os.supports_dir_fd``),
+# some once at import: a wrapper joins each set its real function is in.
+_CAPABILITIES = ("supports_dir_fd", "supports_fd", "supports_follow_symlinks")
+
+
+def _install_os(name: str, wrapper: Any) -> None:
+    real = getattr(os, name)
+    for attr in _CAPABILITIES:
+        members = getattr(os, attr, None)
+        if members is not None and real in members:
+            members.add(wrapper)
+    setattr(os, name, wrapper)
+
+
+def _restore_os(name: str, real: Any) -> None:
+    wrapper = getattr(os, name)
+    setattr(os, name, real)
+    if wrapper is not real:
+        for attr in _CAPABILITIES:
+            getattr(os, attr, set()).discard(wrapper)
 
 
 def _note_absent(path: Any) -> None:
@@ -409,7 +435,7 @@ def start(
             _HOOKED.append(True)
         for name in ("stat", "lstat", "access", "readlink"):
             if name not in _REAL:
-                setattr(os, name, _wrap(name))
+                _install_os(name, _wrap(name))
         if "rmtree" not in _REAL:
             _REAL["rmtree"] = shutil.rmtree
             shutil.rmtree = _rmtree
@@ -417,7 +443,7 @@ def start(
             builtins.open = io.open = _wrap_absence("io.open", io.open)  # one object
         for name in ("open", "listdir", "scandir"):
             if f"os.{name}" not in _REAL:
-                setattr(os, name, _wrap_absence(f"os.{name}", getattr(os, name)))
+                _install_os(name, _wrap_absence(f"os.{name}", getattr(os, name)))
         _ACTIVE.append(reads)
         _bind(reads)
     return reads
@@ -440,9 +466,11 @@ def stop(reads: ReadSet | None) -> None:
                 if name == "io.open":
                     builtins.open = io.open = real
                 elif name.startswith("os."):
-                    setattr(os, name[3:], real)
+                    _restore_os(name[3:], real)
+                elif name == "rmtree":
+                    shutil.rmtree = real
                 else:
-                    setattr(shutil if name == "rmtree" else os, name, real)
+                    _restore_os(name, real)
             _REAL.clear()
 
 
