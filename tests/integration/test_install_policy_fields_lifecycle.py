@@ -1185,6 +1185,42 @@ def test_unmanaged_files_warn_counts_the_lsp_config_audit_then_reports(
     assert _LSP_CONFIGS[target] in audit, audit
 
 
+@pytest.mark.parametrize("target", list(_LSP_CONFIGS))
+def test_unmanaged_files_install_refusal_and_audit_agree_on_the_lsp_config(
+    lifecycle_world: World,  # noqa: F811
+    target: str,
+) -> None:
+    """req-pl-015: install refuses the LSP config audit would report, and each remedy converges.
+
+    Before #4956 the install wrote the file (exit 0) and ``apm audit --ci``
+    then failed naming it; the evidence of both is kept in the first assertion.
+    """
+    world = lifecycle_world
+    config = _LSP_CONFIGS[target]
+    use_policy(world, "unmanaged-deny-lsp")
+    _seed(world)
+    args = _lsp_entry_args(world, "pipeline", target)
+
+    install = _apm(world, "install", *args)
+    audit = _apm(world, "audit", "--ci")
+    evidence = f"{_evidence(install)}\n{_evidence(audit)}"
+    assert (install.returncode, audit.returncode) == (1, 0), evidence
+    assert config in _text(install), evidence
+    assert not (world.project / config).exists()
+
+    use_policy(world, "unmanaged-warn-lsp")
+    _assert_ok(world, "install", *args)
+    assert (world.project / config).is_file()
+    use_policy(world, "unmanaged-deny-lsp")
+    denied = _apm(world, "audit", "--ci")
+    assert denied.returncode == 1, _evidence(denied)
+    assert config in _audit_unmanaged_details(world)
+
+    use_policy(world, "unmanaged-deny-lsp-excluded")
+    _assert_ok(world, "audit", "--ci")
+    _assert_ok(world, "install", *args)
+
+
 def test_unmanaged_files_deny_leaves_an_install_without_lsp_unchanged(
     lifecycle_world: World,  # noqa: F811
 ) -> None:

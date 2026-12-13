@@ -111,6 +111,7 @@ POLICY_VARIANTS = (
     "unmanaged-deny-dirs",
     "unmanaged-deny-lsp",
     "unmanaged-warn-lsp",
+    "unmanaged-deny-lsp-excluded",
     "fields-warn",
     "max-depth-1",
     "max-depth-2",
@@ -219,6 +220,15 @@ def policy_documents() -> dict[str, dict[str, object] | str]:
             "name": "unmanaged-warn-lsp",
             **base,
             "unmanaged_files": {"action": "warn", "directories": _LSP_GOVERNED},
+        },
+        "unmanaged-deny-lsp-excluded": {
+            "name": "unmanaged-deny-lsp-excluded",
+            **base,
+            "unmanaged_files": {
+                "action": "deny",
+                "directories": _LSP_GOVERNED,
+                "exclude": [".github/lsp.json", "opencode.json", ".claude/skills/apm-lsp/**"],
+            },
         },
         # scripts-deny and unmanaged-deny under enforcement: warn (#4957).
         "fields-warn": {

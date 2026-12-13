@@ -935,6 +935,7 @@ _POLICY_EXIT = {
     "unmanaged-deny-dirs": 0,
     "unmanaged-deny-lsp": 0,
     "unmanaged-warn-lsp": 0,
+    "unmanaged-deny-lsp-excluded": 0,
     "fields-warn": 0,
     "max-depth-1": 0,
     "max-depth-2": 0,
