@@ -46,27 +46,36 @@ def _world(tmp_path: Path) -> tuple[LocalPackageFactory, dict]:
     return LocalPackageFactory(isolated.work_root), env
 
 
-def _context(root: Path, name: str, text: str) -> None:
-    path = root / ".apm" / "context" / f"{name}.context.md"
+def _context(root: Path, name: str, text: str, kind: str = "context") -> None:
+    folder = "context" if kind == "context" else "memory"
+    path = root / ".apm" / folder / f"{name}.{kind}.md"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="ascii")
 
 
-@pytest.mark.parametrize("contexts", [2, 0])
+@pytest.mark.parametrize("shape", ["same-name-pair", "shadowed-dependency", "none"])
 def test_compile_warns_once_for_every_context_file(
-    tmp_path: Path, apm_binary_path: Path, contexts: int
+    tmp_path: Path, apm_binary_path: Path, shape: str
 ) -> None:
+    """Every file counts, before same-name resolution, and keeps the dependency it came from."""
     packages, env = _world(tmp_path)
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
     project = packages.create("consumer", targets=("copilot",))
     packages.add_instruction(
         project,
         "style",
-        "---\napplyTo: '**'\n---\nFollow [the standards](../context/alpha.context.md).\n",
+        "---\napplyTo: '**'\n---\nFollow [the standards](../context/api.context.md).\n",
     )
-    if contexts:
-        _context(project.root, "alpha", "# Alpha standards\n")
-        _context(project.root, "beta", "# Beta standards\n")
+    if shape != "none":
+        _context(project.root, "api", "# API standards\n")
+    if shape == "same-name-pair":
+        _context(project.root, "api", "# API memory\n", kind="memory")
+    if shape == "shadowed-dependency":
+        shared = packages.create("shared")
+        _context(shared.root, "api", "# Shared API standards\n")
+        packages.add_relative_dependency(project, shared)
+        installed = runner.run(("install",), cwd=project.root, env=env)
+        assert installed.returncode == 0, installed.stdout + installed.stderr
 
     result = runner.run(("compile",), cwd=project.root, env=env)
 
@@ -74,34 +83,39 @@ def test_compile_warns_once_for_every_context_file(
     assert result.returncode == 0, output
     assert output.isascii(), output
     warnings = _warnings(result)
-    if not contexts:
+    if shape == "none":
         assert warnings == [], output
         return
-    assert warnings == [
-        "[!] 2 context files (*.context.md, *.memory.md) are deprecated and will stop working "
-        f"in v0.41.0 (first: .apm/context/alpha.context.md). {_MIGRATION}"
-    ], output
+    assert len(warnings) == 1, output
+    if shape == "same-name-pair":
+        assert warnings == [
+            "[!] 2 context files (*.context.md, *.memory.md) are deprecated and will stop "
+            f"working in v0.41.0 (first: .apm/context/api.context.md). {_MIGRATION}"
+        ], output
+    else:
+        assert warnings[0].startswith("[!] 2 context files"), warnings
+        assert re.search(r"\(1 from dependencies: [^)]*shared[^)]*\)$", warnings[0]), warnings
     generated = (project.root / "AGENTS.md").read_text(encoding="utf-8")
-    links = re.findall(r"\]\(([^)]*alpha\.context\.md)\)", generated)
+    links = re.findall(r"\]\(([^)]*api\.context\.md)\)", generated)
     assert links, generated
     assert all((project.root / link).is_file() for link in links), links
 
 
-@pytest.mark.parametrize("contexts", [1, 0])
+@pytest.mark.parametrize("shape", ["dependency-only-context", "project-only-context", "none"])
 def test_install_warns_once_naming_the_dependencies(
-    tmp_path: Path, apm_binary_path: Path, contexts: int
+    tmp_path: Path, apm_binary_path: Path, shape: str
 ) -> None:
+    """A package holding only context files warns too, whatever its integrators deploy."""
     packages, env = _world(tmp_path)
     runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180)
     shared = packages.create("shared")
-    packages.add_agent(
-        shared,
-        "helper",
-        "---\nname: helper\ndescription: d\n---\nRead [facts](../context/shared.context.md).\n",
-    )
-    if contexts:
-        _context(shared.root, "shared", "# Shared facts\n")
     project = packages.create("consumer", targets=("copilot",))
+    if shape == "none":
+        packages.add_agent(shared, "helper", "---\nname: helper\ndescription: d\n---\nHelp.\n")
+    if shape == "dependency-only-context":
+        _context(shared.root, "shared", "# Shared facts\n")
+    if shape == "project-only-context":
+        _context(project.root, "local", "# Local facts\n")
     packages.add_relative_dependency(project, shared)
 
     result = runner.run(("install",), cwd=project.root, env=env)
@@ -110,14 +124,18 @@ def test_install_warns_once_naming_the_dependencies(
     assert result.returncode == 0, output
     assert output.isascii(), output
     warnings = _warnings(result)
-    if not contexts:
+    if shape == "none":
         assert warnings == [], output
         return
     assert len(warnings) == 1, output
     (warning,) = warnings
     assert warning.startswith("[!] 1 context files (*.context.md, *.memory.md)"), warning
-    assert "shared.context.md)." in warning and _MIGRATION in warning, warning
-    assert re.search(r"\(1 from dependencies: [^)]*shared[^)]*\)$", warning), warning
+    assert _MIGRATION in warning, warning
+    if shape == "dependency-only-context":
+        assert "shared.context.md)." in warning, warning
+        assert re.search(r"\(1 from dependencies: [^)]*shared[^)]*\)$", warning), warning
+    else:
+        assert warning.endswith(_MIGRATION), warning
 
 
 def test_the_documented_migration_keeps_skill_links_working(

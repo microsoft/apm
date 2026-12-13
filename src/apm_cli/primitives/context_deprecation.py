@@ -52,6 +52,28 @@ def note_context_primitives(contexts: Iterable[Any]) -> None:
         note_context_files((context.file_path,), dependency=dependency or None)
 
 
+def note_planned_context_files(plan: list) -> list:
+    """Note the context files of every package an install deploys; return *plan*.
+
+    Read from each package's own folders, so a package holding only context
+    files counts too, whatever its other primitives need. The project's own
+    package (no dependency reference) is not attributed to a dependency.
+    """
+    from .discovery import DEPENDENCY_PRIMITIVE_PATTERNS
+
+    for package_info, *_ in plan:
+        root = Path(package_info.install_path)
+        dependency = (
+            None
+            if package_info.dependency_ref is None
+            else package_info.get_canonical_dependency_string()
+        )
+        for folder in (".apm", ".github"):
+            for pattern in DEPENDENCY_PRIMITIVE_PATTERNS["context"]:
+                note_context_files(sorted((root / folder).glob(pattern)), dependency=dependency)
+    return plan
+
+
 def warn_context_files() -> None:
     """Print the one deprecation warning for every context file noted this run, then forget them."""
     if not _NOTED:

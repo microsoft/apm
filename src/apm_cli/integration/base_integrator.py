@@ -1497,22 +1497,11 @@ class BaseIntegrator:
                 scan_roots = [install_path]
                 narrowed_local = False
 
-            from apm_cli.primitives.context_deprecation import note_context_files
-
-            # Only an installed dependency scans its own install path (#6035).
-            dependency = (
-                package_info.get_canonical_dependency_string()
-                if scan_roots == [install_path]
-                else None
-            )
             for root in scan_roots:
                 # An undecodable file is named once, by the install's own
                 # classification warning (I9), not again by this context scan.
                 primitives = discover_primitives(root, report_undecodable=False)
                 self.link_resolver.register_contexts(primitives)
-                note_context_files(
-                    (context.file_path for context in primitives.contexts), dependency=dependency
-                )
             # Context and memory links render in live deployment coordinates
             # for every package, the $HOME user root included (#4832).
             self.link_resolver.deployment_frame = getattr(package_info, "deployment_frame", None)
