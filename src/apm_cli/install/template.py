@@ -776,7 +776,7 @@ def _integrate_materialization(
         if int_result.get("parked_native"):
             deltas["installed"] = 0
         ctx.package_deployed_files[dep_key] = int_result["deployed_files"]
-        if deltas["installed"]:
+        if True:  # MUTANT M1 #6128: name the skill even on a no-op replay
             # Only a real integration names a kept-out declared skill; a no-op replay is silent.
             from apm_cli.integration.skill_package_routing import report_shadowed_declared_skills
 

@@ -82,11 +82,9 @@ def shadowed_declared_skills(package_info) -> list[str]:
     return sorted(
         child.name
         for child in declared.iterdir()
-        if child.name not in deployed
-        and child.is_dir()
+        if child.is_dir()  # MUTANT M3 #6128: a shared name counts as kept out
         and not child.is_symlink()
-        and (child / "SKILL.md").is_file()
-        and not (child / "SKILL.md").is_symlink()
+        # MUTANT M2 #6128: a declared folder without SKILL.md counts as a skill
     )
 
 
