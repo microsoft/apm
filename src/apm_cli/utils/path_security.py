@@ -27,6 +27,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
+import stat
 import urllib.parse as _up
 from collections.abc import Iterable, Iterator
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -721,11 +722,21 @@ def pin_user_links_before_changes(paths: Iterable[Path]) -> str | None:
             if text in seen or not text.startswith(home):
                 continue
             seen.add(text)
-            # One scandir per parent, not one lstat per component (R-198u -g lstat bar).
-            listing = _child_links(str(candidate.parent), listings)
-            if listing is None or candidate.name not in listing[0]:
+            if _within_a_root(str(candidate.parent)):
+                # One scandir per parent, not one lstat per component (R-198u -g lstat bar).
+                listing = _child_links(str(candidate.parent), listings)
+                linked = (
+                    None
+                    if listing is None or candidate.name not in listing[0]
+                    else (candidate.name in listing[1])
+                )
+            else:
+                # Above every root (HOME): probe the NAMED component, never list the
+                # directory, so an unrelated entry there changes nothing (#5838).
+                linked = _named_link(text)
+            if linked is None:
                 break  # missing: nothing below it to remove through
-            if candidate.name not in listing[1] or (pins is not None and text in pins):
+            if not linked or (pins is not None and text in pins):
                 continue
             allowed, key = _judged_link(text, roots)
             if not allowed or key is None:
@@ -885,13 +896,21 @@ def _logical_name(text: str, roots: tuple[str, ...]) -> Path | None:
 
 
 def _names_link(text: str) -> bool:
-    """Whether *text* is a link, from one listing of its directory per command."""
+    """Whether *text* is a link, from one listing of its directory per command.
+
+    A directory above every user-link root (HOME, ``~/.config``) is never listed:
+    its named entry is probed alone (:func:`_named_link`), so entries the command
+    never names cannot enter its reads (#5838). At or below a root, one listing
+    per directory stays cheaper than one ``lstat`` per file (R198).
+    """
     from apm_cli.core.invocation_memo import invocation_memo
 
+    parent, name = os.path.split(text)
+    if not _within_a_root(parent):
+        return bool(_named_link(text))
     memo = invocation_memo("path-security-directory-links")
     if memo is None:
         return os.path.islink(text)
-    parent, name = os.path.split(text)
     if parent not in memo:
         try:
             with os.scandir(parent) as entries:
@@ -902,6 +921,66 @@ def _names_link(text: str) -> bool:
             memo[parent] = None  # unlistable: ask the path itself
     links = memo[parent]
     return os.path.islink(text) if links is None else name in links
+
+
+def _within_a_root(directory: str) -> bool:
+    """Whether *directory* is a user-link root or lies below one."""
+    for root in _USER_LINK_ROOTS.get() or ():
+        base = os.path.abspath(root)
+        if directory == base or directory.startswith(base.rstrip(os.sep) + os.sep):
+            return True
+    return False
+
+
+def _named_link(text: str) -> bool | None:
+    """Whether the named entry *text* is a link, None when it is missing or unreadable.
+
+    One ``lstat`` of the name itself, memoized per command: its directory is never
+    listed, so entries a command never names (a user's HOME) never enter its reads.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("path-security-named-links")
+    if memo is not None and text in memo:
+        return memo[text]
+    try:
+        linked: bool | None = stat.S_ISLNK(os.lstat(text).st_mode)
+    except OSError:
+        linked = None
+    if memo is not None:
+        memo[text] = linked
+    return linked
+
+
+def forget_named(path: object = None) -> None:
+    """Drop the named probes APM's own change at *path* may have changed (AUD D0a).
+
+    Called by the write seam after every write, mkdir and unlink, and by
+    ``release_held`` before every rename, delete and link creation. A created
+    directory may bring its missing parents with it, and a removed one takes its
+    children: the path and its descendants are re-probed, and so is an ancestor
+    probed as absent. An ancestor probed as present keeps its answer: a change
+    below an existing entry cannot make that entry a link. ``None`` drops every
+    probe.
+    """
+    from apm_cli.core.invocation_memo import invocation_memo
+
+    memo = invocation_memo("path-security-named-links")
+    if not memo:
+        return
+    try:
+        text = os.path.abspath(os.fspath(path))  # type: ignore[arg-type]
+    except TypeError:
+        memo.clear()
+        return
+    for key in [
+        k
+        for k, linked in memo.items()
+        if k == text
+        or k.startswith(text + os.sep)
+        or (linked is None and text.startswith(k + os.sep))
+    ]:
+        del memo[key]
 
 
 def escapes_through_user_link(path: Path, resolved: Path, resolved_base: Path) -> bool:
