@@ -235,7 +235,11 @@ def policy_documents() -> dict[str, dict[str, object] | str]:
         "unmanaged-deny-mcp-excluded": {
             "name": "unmanaged-deny-mcp-excluded",
             **base,
-            "unmanaged_files": {"action": "deny", "exclude": [".kiro/settings/mcp.json"]},
+            "unmanaged_files": {
+                "action": "deny",
+                "directories": [".github", ".kiro"],
+                "exclude": [".kiro/settings/mcp.json"],
+            },
         },
         # scripts-deny and unmanaged-deny under enforcement: warn (#4957).
         "fields-warn": {
