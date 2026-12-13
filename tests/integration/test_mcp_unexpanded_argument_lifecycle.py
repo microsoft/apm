@@ -98,6 +98,9 @@ def test_codex_user_scope_refuses_an_unset_argument_reference(scene: HarnessScen
         line for line in _lines(result) if f"Cannot write MCP server '{_NAME}' for codex" in line
     ]
     assert len(named) == 1 and _VAR in named[0], describe(result)
+    # The remedy names the user-scope command, and the failure is reported once (I9).
+    assert "'apm install -g'" in named[0], describe(result)
+    assert not any("Error configuring MCP server" in line for line in _lines(result))
     assert _NAME not in scene.servers("codex", user=True), describe(result)
     assert _SYNTAX["dollar"] not in _configs(scene), describe(result)
 

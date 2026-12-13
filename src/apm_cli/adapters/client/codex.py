@@ -14,6 +14,7 @@ from tomlkit.items import InlineTable, Item, String, Table
 from ...core.command_logger import library_logger
 from ...mcp_env_reference import (
     ROOT_AUTHORED_INFO_KEY,
+    UnresolvedArgumentReference,
     adapter_env_reference,
     fill_legacy_placeholders,
 )
@@ -466,6 +467,8 @@ class CodexClientAdapter(MCPClientAdapter):
             # The integrator's install tree reports success once (#3994, #4089).
             return True
 
+        except UnresolvedArgumentReference:
+            return False  # the env-reference owner already named the server and variable
         except Exception as e:
             library_logger().error(f"Error configuring MCP server: {e}")
             return False

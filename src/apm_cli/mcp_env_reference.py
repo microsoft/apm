@@ -184,9 +184,7 @@ def env_reference(target: str, user_scope: bool) -> EnvReference:
 
 
 def adapter_env_reference(adapter: Any) -> EnvReference:
-    scope_of = getattr(adapter, "_is_user_scope", None)
-    user_scope = scope_of() if callable(scope_of) else bool(getattr(adapter, "user_scope", False))
-    return env_reference(getattr(adapter, "target_name", ""), user_scope)
+    return env_reference(getattr(adapter, "target_name", ""), _is_user_scope(adapter))
 
 
 class UnresolvedArgumentReference(ValueError):
@@ -723,7 +721,7 @@ def render_guarded(adapter: Any, formatter: Callable[..., Any], args: tuple, kwa
         rendered = formatter(adapter, *args, **kwargs)
     except UnresolvedArgumentReference as error:
         if not comparing:
-            _report_unresolved(name, target, error)
+            _report_unresolved(name, target, error, user_scope=_is_user_scope(adapter))
         raise
     entry = rendered[0] if isinstance(rendered, tuple) and rendered else rendered
     if (
@@ -750,7 +748,14 @@ def render_guarded(adapter: Any, formatter: Callable[..., Any], args: tuple, kwa
     return rendered
 
 
-def _report_unresolved(name: str, target: str, error: UnresolvedArgumentReference) -> None:
+def _is_user_scope(adapter: Any) -> bool:
+    scope_of = getattr(adapter, "_is_user_scope", None)
+    return scope_of() if callable(scope_of) else bool(getattr(adapter, "user_scope", False))
+
+
+def _report_unresolved(
+    name: str, target: str, error: UnresolvedArgumentReference, *, user_scope: bool
+) -> None:
     from .core.command_logger import library_logger
     from .core.remediation import MCP_ENV_VARS_UNRESOLVED
 
@@ -758,7 +763,13 @@ def _report_unresolved(name: str, target: str, error: UnresolvedArgumentReferenc
     if error.host_environment:
         reason = (
             f"which is not set, and {target} expands no references in args. "
-            + MCP_ENV_VARS_UNRESOLVED.bind(names=names).sentence()
+            + (
+                MCP_ENV_VARS_UNRESOLVED.with_command("apm install -g")
+                if user_scope
+                else MCP_ENV_VARS_UNRESOLVED
+            )
+            .bind(names=names)
+            .sentence()
         )
     else:
         reason = (

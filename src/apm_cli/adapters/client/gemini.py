@@ -30,7 +30,7 @@ import logging
 from pathlib import Path
 
 from ...core.command_logger import library_logger
-from ...mcp_env_reference import ROOT_AUTHORED_INFO_KEY
+from ...mcp_env_reference import ROOT_AUTHORED_INFO_KEY, UnresolvedArgumentReference
 from ...mcp_transport import canonical_remote_transport
 from ._remote_shapes import active_remote_shape, remote_shape_row, skip_unsupported_remote
 from .base import _MCPLauncherArgumentGroup, warn_unreadable_config_once
@@ -417,6 +417,8 @@ class GeminiClientAdapter(CopilotClientAdapter):
             # Integrator's install tree reports success once (#3994, #4089).
             return self.update_config({config_key: server_config}) is not False
 
+        except UnresolvedArgumentReference:
+            return False  # the env-reference owner already named the server and variable
         except Exception as e:
             logger.debug("%s MCP configuration failed: %s", self.target_name, e)
             library_logger().error(
