@@ -230,8 +230,8 @@ def compare_native_mcp_connection(
         RECORDED_RENDER_INFO_KEY,
         portable_rewrite_equivalent,
     )
+    from apm_cli.install.mcp.removal_proof import render_lock_baseline
     from apm_cli.integration.mcp_integrator import MCPIntegrator
-    from apm_cli.mcp_env_reference import UnresolvedArgumentReference
     from apm_cli.models.dependency.mcp import MCPDependency
 
     existing = (
@@ -305,16 +305,9 @@ def compare_native_mcp_connection(
                     dependency, requested_info=requested_info
                 )
                 render_env = {}
-                try:
-                    expected = client.render_server_config(baseline_info)
-                except UnresolvedArgumentReference:
-                    # A lock replay has no root grant to render a host reference
-                    # (#5881): only APM's recorded fingerprint proves the entry.
-                    if requested_info is not None or not isinstance(native, dict):
-                        raise
-                    if not client.proves_managed_fingerprint(native, native_hash):
-                        raise
-                    expected = client.managed_server_config(native)
+                expected = render_lock_baseline(
+                    client, baseline_info, native, native_hash, lock_only=requested_info is None
+                )
                 legacy_baseline = expected
                 if requested is not None:
                     comparison = client.project_managed_server_config(
