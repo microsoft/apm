@@ -188,7 +188,9 @@ def test_same_name_skills_are_reported_in_the_summary_and_skipped(
     assert ".claude/skills/group-b/review" in lines[0]
 
 
-def test_the_printed_skill_hint_installs_exactly_that_skill(lifecycle_world: World) -> None:
+def test_the_printed_skill_hint_adds_that_skill_and_keeps_the_others(
+    lifecycle_world: World,
+) -> None:
     world = lifecycle_world
     package = _package(world)
     _conflicted(package)
@@ -196,14 +198,17 @@ def test_the_printed_skill_hint_installs_exactly_that_skill(lifecycle_world: Wor
 
     first = driver.run(world, ("install", "../npx-layout"))
     output = first.stdout + first.stderr
-    match = re.search(r"Run 'apm (install [^']+ --skill [^']+)' to install that one skill", output)
+    match = re.search(
+        r"Run 'apm (install [^']+ --skill [^']+)' to install that skill and keep the others",
+        output,
+    )
     assert match, output
     hint = shlex.split(match.group(1))
     assert hint[-1] == ".claude/skills/group-a/review"
 
     second = driver.run(world, tuple(hint))
     assert second.returncode == 0, (second.stdout, second.stderr)
-    assert "review" in _deployed(world)
+    assert _deployed(world) == ["fmt", "review"]  # F1: the remedy drops no installed skill
     assert "appears more than once" not in second.stdout + second.stderr
     deployed = (world.project / _SKILLS / "review" / "SKILL.md").read_text(encoding="ascii")
     assert deployed.endswith("review\n") and "other" not in deployed

@@ -445,6 +445,11 @@ SKILL_NAME_CONFLICT = _entry(
     "apm install {package} --skill {path}",
     "install that one skill",
 )
+SKILL_ADD_TO_INSTALLED = _entry(
+    "skill-add-to-installed",
+    "apm install {package} {selection}",
+    "install that skill and keep the others",
+)
 SKILL_FRONTMATTER_MISSING = _entry(
     "skill-frontmatter-missing",
     "apm install {package}",

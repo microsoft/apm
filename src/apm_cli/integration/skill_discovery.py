@@ -42,6 +42,7 @@ from typing import Any, Literal
 
 from apm_cli.core.remediation import (
     APM_MANIFEST_MISSING,
+    SKILL_ADD_TO_INSTALLED,
     SKILL_DISCOVERY_LIMIT,
     SKILL_FRONTMATTER_MISSING,
     SKILL_NAME_CONFLICT,
@@ -135,6 +136,12 @@ PLUGIN_MANIFESTS: tuple[str, ...] = (
 
 Tier = Literal["root", "container", "manifest", "fallback", "replay"]
 
+#: Without ``--skill``, a repository that has a root ``SKILL.md`` or
+#: ``skills/<name>/`` folders installs exactly those, as 0.40.1 did. This
+#: switch decides a repository with neither: ``True`` installs every skill the
+#: walk finds; ``False`` installs none and names them for ``--skill``.
+INSTALL_ALL_FOUND_WITHOUT_SKILLS_FOLDER = True
+
 
 @dataclass(frozen=True)
 class DiscoveryLimits:
@@ -203,6 +210,8 @@ class SkillDiscovery:
     warnings: tuple[str, ...] = ()
     shadowed: tuple[ShadowedSkill, ...] = ()
     skipped: tuple[tuple[str, str], ...] = ()
+    #: What installs without ``--skill`` when it is not every found skill.
+    default: tuple[DiscoveredSkill, ...] | None = None
 
     @property
     def is_root_skill(self) -> bool:
@@ -230,22 +239,23 @@ class SkillDiscovery:
         )
 
     def resolve(self, tokens: Collection[str] | None) -> tuple[DiscoveredSkill, ...]:
-        """The skills a selection deploys: all unconflicted ones when *tokens* is ``None``.
+        """The skills a selection deploys: the default set when *tokens* is ``None``.
 
         An exact subpath selects any skill, including a conflict member, a
         shadowed copy or an internal one, and wins over a name match; a folder
-        or deployed name selects an unconflicted or internal skill. At most
+        or deployed name selects a default-set skill first, then an
+        unconflicted or internal one. At most
         one skill per deployed name is returned; internal skills never join
         the implicit set.
         """
         if tokens is None:
-            return self.skills
+            return self.skills if self.default is None else self.default
         wanted = set(tokens)
         chosen: dict[str, DiscoveredSkill] = {}
         for skill in self.path_selectable():
             if skill.subpath in wanted:
                 chosen.setdefault(skill.name.lower(), skill)
-        for skill in (*self.skills, *self.internal):
+        for skill in (*(self.default or ()), *self.skills, *self.internal):
             if {skill.folder_name, skill.name} & wanted:
                 chosen.setdefault(skill.name.lower(), skill)
         return tuple(chosen.values())
@@ -281,14 +291,14 @@ class SkillDiscovery:
 
         A group whose member *tokens* select by path is resolved and not reported.
         """
-        messages = []
+        messages: list[str] = []
+        if tokens is None and self.default is not None:
+            return messages  # the default set is chosen before same-name handling
         for group in self.conflicts:
             if tokens is not None and any(skill.subpath in tokens for skill in group):
                 continue  # resolved by the selection, or refused as ambiguous
             paths = ", ".join(skill.subpath for skill in group)
-            hint = SKILL_NAME_CONFLICT.bind(
-                package=install_spec or "<package>", path=group[0].subpath
-            ).sentence()
+            hint = self.add_hint(install_spec, tokens, group[0])
             messages.append(
                 f"Skill '{group[0].name}' appears more than once in {group[0].container}: "
                 f"{paths}. None of them is installed. {hint}"
@@ -298,7 +308,7 @@ class SkillDiscovery:
     def shared_name_messages(self, install_spec: str | None = None) -> list[str]:
         """One line per frontmatter ``name`` two installed skills share: both install by folder."""
         grouped: dict[str, list[DiscoveredSkill]] = {}
-        for skill in self.skills:
+        for skill in self.skills if self.default is None else ():
             if skill.frontmatter_name:
                 grouped.setdefault(skill.frontmatter_name.lower(), []).append(skill)
         messages = []
@@ -320,7 +330,7 @@ class SkillDiscovery:
         """One line per skill whose later copies differ: the first installs, the others are named."""
         selected = set(tokens or ())
         grouped: dict[str, list[ShadowedSkill]] = {}
-        for shadow in self.shadowed:
+        for shadow in self.shadowed if tokens is not None or self.default is None else ():
             if shadow.differs:
                 grouped.setdefault(shadow.kept.subpath, []).append(shadow)
         messages = []
@@ -328,14 +338,57 @@ class SkillDiscovery:
             copies = [shadow.copy.subpath for shadow in shadows]
             if selected & {kept, *copies}:
                 continue
-            hint = SKILL_NAME_CONFLICT.bind(
-                package=install_spec or "<package>", path=copies[0]
-            ).sentence()
+            hint = self.add_hint(install_spec, tokens, shadows[0].copy)
             messages.append(
                 f"Skill '{shadows[0].kept.name}' at {', '.join(copies)} differs from the one "
                 f"at {kept}; {kept} is installed. {hint}"
             )
         return messages
+
+    def left_out(self) -> tuple[DiscoveredSkill, ...]:
+        """Found skills the default set leaves out, one per name; never an internal one."""
+        if self.default is None:
+            return ()
+        taken = {skill.name.lower() for skill in self.default}
+        internal = {id(skill) for skill in self.internal}
+        chosen: dict[str, DiscoveredSkill] = {}
+        for skill in self.path_selectable():
+            if id(skill) not in internal and skill.name.lower() not in taken:
+                chosen.setdefault(skill.name.lower(), skill)
+        return tuple(chosen.values())
+
+    def left_out_messages(self, install_spec: str | None = None) -> list[str]:
+        """One line naming the skills that install only with ``--skill``."""
+        left = self.left_out()
+        if not left:
+            return []
+        paths = ", ".join(skill.subpath for skill in left)
+        return [
+            f"Found outside the default skill set, installed only with --skill: {paths}. "
+            + self.add_hint(install_spec, None, left[0])
+        ]
+
+    def add_hint(
+        self, install_spec: str | None, tokens: Collection[str] | None, skill: DiscoveredSkill
+    ) -> str:
+        """The command that installs *skill* and keeps every other skill the selection installs.
+
+        ``--skill`` replaces a package's selection, so the command names each
+        kept skill by its folder path, then *skill*; with nothing else
+        installed it names *skill* alone.
+        """
+        import shlex
+
+        key = skill.name.lower()
+        kept = [other.subpath for other in self.resolve(tokens) if other.name.lower() != key]
+        if not kept:
+            return SKILL_NAME_CONFLICT.bind(
+                package=install_spec or "<package>", path=skill.subpath
+            ).sentence()
+        selection = " ".join(f"--skill {shlex.quote(path)}" for path in (*kept, skill.subpath))
+        return SKILL_ADD_TO_INSTALLED.bind(
+            package=install_spec or "<package>", selection=selection
+        ).sentence()
 
 
 @dataclass
@@ -533,15 +586,14 @@ def skill_paths_to_record(
 ) -> dict[str, str]:
     """The ``skill_paths`` a lock row records for *discovery*: empty for the legacy set.
 
-    The record holds every unconflicted skill plus the conflict members and
-    internal skills a selection's *tokens* name, so a replay can deploy the
-    same selection. Recording only a set the legacy lookup would not
-    reproduce keeps every lock an earlier APM can install byte-identical.
+    The record holds exactly the skills the selection deploys. A set the
+    legacy lookup replays (all of it without *tokens*, any part of it with
+    them) records nothing, so a lock an earlier APM can install stays free
+    of the field.
     """
-    found = discovery.subpaths()
-    if tokens:
-        found.update({skill.name: skill.subpath for skill in discovery.resolve(tokens)})
-    if found == legacy_subpaths(root):
+    found = {skill.name: skill.subpath for skill in discovery.resolve(tokens or None)}
+    legacy = legacy_subpaths(root)
+    if found == legacy or (tokens and found.items() <= legacy.items()):
         return {}
     try:
         return check_recorded_skill_paths(found)
@@ -655,7 +707,7 @@ def package_skills(root: Path, package_info: Any = None) -> SkillDiscovery:
         if package_info is not None:
             package_info.locked_skill_paths = dict(locked)
     if locked is None:
-        return discover_skills(root)
+        return _with_default(root, discover_skills(root))
     try:
         if locked:
             return replay_skills(root, locked)
@@ -664,6 +716,27 @@ def package_skills(root: Path, package_info: Any = None) -> SkillDiscovery:
         return SkillDiscovery(skills=tuple(_replayed(base, name, sub) for name, sub in legacy))
     except SkillReplayError as exc:
         raise _with_update_remedy(exc, root) from exc
+
+
+def _with_default(root: Path, found: SkillDiscovery) -> SkillDiscovery:
+    """*found* with the set that installs without ``--skill`` (0.40.3 rollback of #5990 item 4).
+
+    A repository with a root ``SKILL.md`` or ``skills/<name>/`` folders
+    installs exactly those, chosen before same-name handling, so a nested or
+    agent-folder copy never adds to or replaces them. Other repositories
+    follow :data:`INSTALL_ALL_FOUND_WITHOUT_SKILLS_FOLDER`.
+    """
+    from dataclasses import replace
+
+    base = Path(root)
+    legacy = legacy_subpaths(base)
+    if not legacy:
+        return found if INSTALL_ALL_FOUND_WITHOUT_SKILLS_FOLDER else replace(found, default=())
+    try:
+        default = tuple(_replayed(base, name, subpath) for name, subpath in legacy.items())
+    except SkillReplayError as exc:
+        raise SkillDiscoveryError(str(exc).replace("Recorded skill", "Skill", 1)) from exc
+    return replace(found, default=default)
 
 
 def _with_update_remedy(exc: SkillReplayError, root: Path) -> SkillReplayError:
@@ -759,6 +832,8 @@ def report_skill_discovery(
         *(found.shared_name_messages(install_spec) if tokens is None else ()),
     ):
         diagnostics.warn(message, package=package)
+    for message in found.left_out_messages(install_spec) if tokens is None else ():
+        diagnostics.info(message, package=package)
     refusal = _selection_refusal(found, tokens, install_spec)
     if refusal is not None:
         diagnostics.error(refusal, package=package)
@@ -776,6 +851,8 @@ def _selection_refusal(
         return f"--skill selects more than one skill that installs under one name: {', '.join(paths)}. {hint}"
     if found.resolve(tokens):
         return None
+    if tokens is None and found.default == () and found.left_out():
+        return "No skill installed without --skill. " + found.left_out_messages(install_spec)[0]
     if found.conflicts:
         return (
             "No skill installed: every skill this package provides shares its name with "
