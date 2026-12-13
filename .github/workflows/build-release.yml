@@ -491,7 +491,7 @@ jobs:
         name: Install UPX
         run: |
           if [ "$RUNNER_ARCH" = "X64" ]; then
-            echo "[i] UPX skipped on macOS x86_64 (no Homebrew bottle); the binary ships and is validated uncompressed."
+            echo "[i] UPX skipped on macOS x86_64 (no prebuilt bottle); the binary ships and is validated uncompressed."
             exit 0
           fi
           brew install upx
@@ -517,7 +517,7 @@ jobs:
           # Modern bash would build from source on Intel, so it is not
           # installed: the bash-modern startup cases skip on x86_64 and run on
           # macOS arm64 (R-INTEL-SHELL-WAIVER).
-          echo "::warning::macOS x86_64: modern bash not installed (no Homebrew bottle); bash-modern shell startup cases skip here and run on macOS arm64 (R-INTEL-SHELL-WAIVER)."
+          echo "::warning::macOS x86_64: modern bash not installed (no prebuilt bottle); bash-modern shell startup cases skip here and run on macOS arm64 (R-INTEL-SHELL-WAIVER)."
 
       - &macos-uv
         name: Install uv
