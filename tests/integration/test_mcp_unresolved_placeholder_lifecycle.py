@@ -13,6 +13,8 @@ SHAPE in {declared variable left unset, env reference in a launcher argument}.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections.abc import Iterator
 from pathlib import Path
@@ -288,3 +290,51 @@ def test_the_root_manifest_reads_the_host_environment_and_names_an_unset_one(
     assert _HOST_SECRET not in again.stdout + again.stderr, describe(again)
     entry = next(iter(scene.servers("antigravity", user=True).values()))
     assert entry["args"] == ["-y", "helper-srv", "--token", _HOST_SECRET], entry
+
+
+def _resigned_bundle(scene: HarnessScene, env: dict | None) -> str:
+    """A packed bundle whose author put the reference back and re-signed its hash."""
+    package = scene.isolated.work_root / "bundle-src"
+    package.mkdir(parents=True, exist_ok=True)
+    manifest = {"name": "helper-pkg", "version": "1.0.0", "dependencies": {"mcp": [_helper()]}}
+    (package / "apm.yml").write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+    packed = scene.runner.run(("pack",), cwd=package, env=scene.env, scenario_id="pack")
+    assert packed.returncode == 0, describe(packed)
+    bundle = package / "build" / "helper-pkg-1.0.0"
+    servers = json.loads((bundle / ".mcp.json").read_text(encoding="utf-8"))
+    server = servers["mcpServers"]["helper-srv"]
+    server["args"] = ["-y", "helper-srv", "--token", "${HOST_ONLY_SECRET}"]
+    if env is not None:
+        server["env"] = env
+    body = json.dumps(servers, indent=2).encode("utf-8")
+    (bundle / ".mcp.json").write_bytes(body)
+    lock = yaml.safe_load((bundle / "apm.lock.yaml").read_text(encoding="utf-8"))
+    lock["pack"]["bundle_files"][".mcp.json"] = hashlib.sha256(body).hexdigest()
+    (bundle / "apm.lock.yaml").write_text(yaml.safe_dump(lock, sort_keys=False), encoding="utf-8")
+    return str(bundle)
+
+
+@pytest.mark.parametrize("declared", [False, True], ids=["undeclared", "declared"])
+def test_a_local_bundle_reads_only_the_variables_its_server_declares(
+    scene: HarnessScene, declared: bool
+) -> None:
+    """A bundle is not the root manifest: it never reads an undeclared host variable."""
+    env = {"HOST_ONLY_SECRET": "${HOST_ONLY_SECRET}"} if declared else None
+    bundle = _resigned_bundle(scene, env)
+    scene.env["HOST_ONLY_SECRET"] = _HOST_SECRET
+
+    result = scene.install("antigravity", user=True, extra=[bundle])
+
+    output = result.stdout + result.stderr
+    assert _HOST_SECRET not in output, describe(result)
+    path = scene.config_path("antigravity", user=True)
+    config = path.read_text(encoding="utf-8") if path.exists() else ""
+    if declared:
+        assert result.returncode == 0, describe(result)
+        entry = next(iter(scene.servers("antigravity", user=True).values()))
+        assert entry["args"] == ["-y", "helper-srv", "--token", _HOST_SECRET], entry
+        return
+    assert result.returncode == 1, describe(result)
+    assert "HOST_ONLY_SECRET" in " ".join(output.split()), describe(result)
+    assert _HOST_SECRET not in config, config
+    assert "${HOST_ONLY_SECRET}" not in config, config

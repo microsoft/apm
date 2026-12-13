@@ -211,7 +211,10 @@ class CurrentMcpConfigView:
         # included here (behaviour introduced in #1780). Transitive package deps
         # are collected prod-only (see _collect_locked_dependencies and
         # _collect_unlocked_compat).
-        root_deps = root.get_all_mcp_dependencies()
+        root_deps = [
+            replace(dependency, root_authored=True)
+            for dependency in root.get_all_mcp_dependencies()
+        ]
         root_names = set(_get_server_configs(root_deps))
         dependencies = tuple(_deduplicate(root_deps + collected.dependencies))
         configs = _get_server_configs(dependencies)

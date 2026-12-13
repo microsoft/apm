@@ -53,6 +53,7 @@ _KNOWN_DICT_KEYS = frozenset(
         "resolved_by",
         "approval_keys",
         "declared_depth",
+        "root_authored",
         # Selects which install targets receive the server; never rendered (#2606).
         "targets",
     }
@@ -214,6 +215,11 @@ class MCPDependency:
     # a config-only kept entry (bundle-owned or consent-retained), which the
     # trust owner already decided when it was written. Never serialized.
     declared_depth: int = field(default=0, compare=False)
+    # True only for a server the root manifest declares, set by the MCP view where
+    # it collects the root's servers. Grants host-environment reads where a
+    # harness expands no reference; absence never does. Never parsed from a
+    # manifest, serialized or compared.
+    root_authored: bool = field(default=False, compare=False)
 
     @classmethod
     def from_string(cls, s: str) -> "MCPDependency":

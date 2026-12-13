@@ -1,7 +1,7 @@
 {
   "issue": 5881,
   "fixed_in": "Unreleased",
-  "summary": "Gemini, Antigravity at user scope and Codex wrote an unresolved placeholder into MCP launcher arguments: a declared registry variable left unset reached the config as its {name} template, and Antigravity, which expands no environment reference, received ${VAR}, ${env:VAR} or <VAR> as text. An unset declared variable is now empty, as an answer of Enter is; Antigravity's user file gets the value of a reference its server declares (the root apm.yml may also read the host environment) and refuses any other with a diagnostic naming the variable; Gemini keeps writing a ${VAR} reference it expands itself, and reads either spelling of a secret marker as secret.",
+  "summary": "Gemini, Antigravity at user scope and Codex wrote an unresolved placeholder into MCP launcher arguments: a declared registry variable left unset reached the config as its {name} template, and Antigravity, which expands no environment reference, received ${VAR}, ${env:VAR} or <VAR> as text. An unset declared variable is now empty, as an answer of Enter is; Antigravity's user file gets the value of a reference its server declares (only a server the root apm.yml declares may also read the host environment; a dependency or a local bundle never does) and refuses any other with a diagnostic naming the variable; Gemini keeps writing a ${VAR} reference it expands itself, and reads either spelling of a secret marker as secret.",
   "failure_modes": [
     "outcome"
   ],
@@ -17,6 +17,8 @@
     "tests/integration/test_mcp_unresolved_placeholder_lifecycle.py::test_an_undeclared_argument_reference_refuses_the_write_with_a_diagnostic",
     "tests/integration/test_mcp_unresolved_placeholder_lifecycle.py::test_a_dependency_reads_only_the_variables_its_server_declares",
     "tests/integration/test_mcp_unresolved_placeholder_lifecycle.py::test_the_root_manifest_reads_the_host_environment_and_names_an_unset_one",
-    "tests/integration/test_mcp_npm_launcher_identity_lifecycle.py::test_a_non_boolean_secret_marker_is_written_as_ruled"
+    "tests/integration/test_mcp_npm_launcher_identity_lifecycle.py::test_a_non_boolean_secret_marker_is_written_as_ruled",
+    "tests/integration/test_mcp_unresolved_placeholder_lifecycle.py::test_a_local_bundle_reads_only_the_variables_its_server_declares",
+    "tests/unit/integration/test_mcp_root_authored_provenance.py::test_only_the_owners_grant_host_environment_reads"
   ]
 }

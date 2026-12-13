@@ -226,6 +226,8 @@ class RuntimeEnvSubstitution:
 # ---------------------------------------------------------------------------
 
 DECLARED_BY_INFO_KEY = "_declared_by"
+# Set only on a server the root manifest declares; absent means no host environment.
+ROOT_AUTHORED_INFO_KEY = "_root_authored"
 DEPENDENCY_EXEC_PREFIX = "!"
 _ANY_REFERENCE_RE = re.compile(r"\$\{(?!input:)|<[A-Z_][A-Z0-9_]*>")
 _SAME_NAME_RE = re.compile(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}|<([A-Z_][A-Z0-9_]*)>")

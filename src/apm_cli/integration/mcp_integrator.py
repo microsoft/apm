@@ -45,6 +45,7 @@ from apm_cli.integration.user_config_reader import parse_user_json, parse_user_t
 from apm_cli.integration.write_seam import atomic_write_text, write_json_config
 from apm_cli.mcp_env_reference import (
     DECLARED_BY_INFO_KEY,
+    ROOT_AUTHORED_INFO_KEY,
     declared_by_dependency,
 )
 from apm_cli.mcp_transport import canonical_remote_transport
@@ -618,6 +619,8 @@ class MCPIntegrator:
         }
         if declared_by:
             info[DECLARED_BY_INFO_KEY] = declared_by
+        elif getattr(dep, "root_authored", False) is True:
+            info[ROOT_AUTHORED_INFO_KEY] = True
         if root:
             info[PLUGIN_ROOT_INFO_KEY] = root
 

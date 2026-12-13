@@ -30,7 +30,7 @@ import logging
 from pathlib import Path
 
 from ...core.command_logger import library_logger
-from ...mcp_env_reference import DECLARED_BY_INFO_KEY
+from ...mcp_env_reference import ROOT_AUTHORED_INFO_KEY
 from ...mcp_transport import canonical_remote_transport
 from ._remote_shapes import active_remote_shape, remote_shape_row, skip_unsupported_remote
 from .base import _MCPLauncherArgumentGroup, warn_unreadable_config_once
@@ -269,7 +269,7 @@ class GeminiClientAdapter(CopilotClientAdapter):
                     arg,
                     resolved_env_for_args,
                     runtime_vars,
-                    host_environment=not server_info.get(DECLARED_BY_INFO_KEY),
+                    host_environment=server_info.get(ROOT_AUTHORED_INFO_KEY) is True,
                 )
                 if isinstance(arg, str)
                 else arg
