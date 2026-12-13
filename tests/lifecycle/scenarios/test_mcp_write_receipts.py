@@ -640,7 +640,9 @@ def test_a_second_apm_home_that_never_wrote_the_entry_leaves_it_byte_identical(
         assert result.returncode == 0, result.stdout + result.stderr
         assert native.read_bytes() == before, f"{line} in the second home changed the entry"
         assert evidence.read_bytes() == recorded, f"{line} touched the first home's evidence"
-    _audit_user_scope(world, second)
+    audit = _audit_user_scope(world, second)
+    assert _SET_ASIDE_PREFIX not in audit, audit
+    assert f"Removed stale MCP server '{SERVER}'" not in audit, audit
     assert native.read_bytes() == before, "audit in the second home changed the entry"
     assert evidence.read_bytes() == recorded, "audit touched the first home's evidence"
     assert not list(second.glob("deployment-receipts/mcp/*")), "the second home wrote nothing"
