@@ -264,6 +264,9 @@ def _hook(event: str, args: tuple) -> None:
 
 def _wrap(name: str) -> Any:
     real = getattr(os, name)
+    if name in ("stat", "lstat"):
+        _REAL[name] = real
+        return _wrap_stat(name, real)
 
     def wrapper(path: Any, *args: Any, **kwargs: Any) -> Any:
         # The hottest path of a recording run (tens of thousands of calls): one global
@@ -278,6 +281,24 @@ def _wrap(name: str) -> Any:
         return real(path, *args, **kwargs)
 
     _REAL[name] = real
+    return wrapper
+
+
+def _wrap_stat(name: str, real: Any) -> Any:
+    """``os.stat``/``os.lstat`` without argument packing: the hottest call of a run."""
+
+    def wrapper(path: Any, *, dir_fd: Any = None, follow_symlinks: bool = True) -> Any:
+        if _ADD is not None:
+            if dir_fd is not None:
+                _ACTIVE[-1].doubt(f"{name} relative to a directory fd")
+            elif type(path) is str:
+                _ADD(path)
+            elif type(path) is not int:
+                _APPEND(path)  # named once, in snapshot()
+        if name == "lstat":
+            return real(path, dir_fd=dir_fd)
+        return real(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+
     return wrapper
 
 
@@ -429,8 +450,11 @@ def snapshot(reads: ReadSet, issued_ns: int, strict: tuple[str, ...] = ()) -> di
     for path in sorted(opened | probed | listed):
         info = _lstat(path)
         is_code = path.startswith(code)
-        if is_code and path not in listed and (info is None or stat.S_ISREG(info.st_mode)):
-            code_paths.append(path)  # bound by the build identity: one stat digest for all
+        if is_code and (info is None or not stat.S_ISLNK(info.st_mode)):
+            # Interpreter code (and the import system's listings of its directories)
+            # is bound by the build identity: one lstat digest for all, never re-listed;
+            # a directory's mtime/ctime move with any entry added or removed.
+            code_paths.append(path)
             continue
         in_strict = _strict(path, roots)
         if info is not None and stat.S_ISLNK(info.st_mode):
@@ -452,7 +476,12 @@ def snapshot(reads: ReadSet, issued_ns: int, strict: tuple[str, ...] = ()) -> di
             if path in opened and not is_code and _racy(info, issued_ns):
                 row["sha256"] = _digest(path, info)
         if kind == "dir" and path in listed:
-            row["entries"] = _entries(path, in_strict)
+            # A directory's mtime/ctime move with any entry created, deleted or
+            # renamed (POSIX): its stat tuple keys the listing. Only a racy one
+            # (changed within the grain before issue) records its entries too.
+            row["stat"] = _tuple(info)
+            if in_strict or _racy(info, issued_ns):
+                row["entries"] = _entries(path, in_strict)
         paths[path] = row
     return {
         "cwd": reads.cwd,
@@ -526,4 +555,9 @@ def _differs(path: str, row: dict, issued_ns: int) -> bool:
         if "sha256" not in row:
             return not same  # settled at issue: any change moves its stat tuple
         return (not same or _racy(info, issued_ns)) and _digest(path, info) != row["sha256"]
-    return kind == "dir" and "entries" in row and _entries(path, False) != row["entries"]
+    if kind != "dir" or "stat" not in row:
+        return False
+    if "entries" in row:
+        same = _tuple(info) == row["stat"]
+        return (not same or _racy(info, issued_ns)) and _entries(path, False) != row["entries"]
+    return _tuple(info) != row["stat"]  # settled listing: any entry change moves it
