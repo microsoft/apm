@@ -142,8 +142,29 @@ def test_an_in_place_overwrite_during_the_run_makes_no_snapshot(tmp_path) -> Non
             reads,
             time.time_ns(),
             (),
-            frozenset({os.stat(source).st_dev}),
+            frozenset(),  # Windows proves no listing device: the volume's tick applies
             reads.started_ns,
             fs_type=lambda path: "NTFS",
         )
     assert source.read_bytes() == b"bbbb"
+
+
+@_windows
+def test_a_file_written_just_before_the_run_settles_on_a_fixed_ntfs_volume(tmp_path) -> None:
+    """Car D: an install that ends a moment before the re-pass starts (well inside the
+    2 s grain of an unproven device) still records: a fixed NTFS/ReFS volume stamps
+    times from this machine's clock at its tick."""
+    source = tmp_path / "SKILL.md"
+    source.write_bytes(b"aaaa")
+    time.sleep(0.3)
+    reads = read_set.start()
+    try:
+        source.read_bytes()
+    finally:
+        read_set.stop(reads)
+
+    shot = read_set.snapshot(
+        reads, time.time_ns(), (), frozenset(), reads.started_ns, fs_type=lambda path: "NTFS"
+    )
+    assert str(source) in shot["paths"]
+    assert source.read_bytes() == b"aaaa"

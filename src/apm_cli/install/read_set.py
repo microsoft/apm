@@ -135,6 +135,8 @@ class ReadSet:
         # Paths a probe found absent (AUD W1): one that exists at the snapshot was
         # created during the run.
         self.absent: set[str] = set()
+        # Windows: per st_dev, whether the volume is a fixed NTFS/ReFS one (tick times).
+        self.tick_volumes: dict[int, bool] = {}
 
     def _path(self, path: Any) -> str | None:
         if isinstance(path, int):
@@ -675,7 +677,9 @@ def _require_settled(
     """
     if reads._is_transient(path) or os.path.basename(path) == "__pycache__":
         return  # scratch the run itself writes through, and interpreter bytecode caches
-    lag = TICK_LAG_NS if info.st_dev in devices else RACY_GRAIN_NS
+    lag = (
+        TICK_LAG_NS if info.st_dev in devices or _tick_volume(reads, path, info) else RACY_GRAIN_NS
+    )
     if stat.S_ISDIR(info.st_mode):
         if path in reads.parents_written:
             if listed:  # AUD W2: its entries may hold a concurrent add beside the scratch
@@ -692,6 +696,21 @@ def _require_settled(
     moved = [name for name, ns in stamps.items() if ns >= started_ns - lag]
     if moved:
         raise ValueError(f"{path} changed during the run ({'+'.join(moved)})")
+
+
+def _tick_volume(reads: ReadSet, path: str, info: os.stat_result) -> bool:
+    """Windows: *path* sits on a fixed NTFS/ReFS volume, whose times come from this
+    machine's clock at its tick, so a change during the run stamps past the start less
+    a tick (no listing probe applies: st_ctime is the creation time). Once per volume."""
+    if not _WINDOWS:
+        return False
+    known = reads.tick_volumes.get(info.st_dev)
+    if known is None:
+        from apm_cli.install import windows_volume
+
+        known = windows_volume.local_fs_type(path) in windows_volume.LOCAL_FILESYSTEMS
+        reads.tick_volumes[info.st_dev] = known
+    return known
 
 
 def _changed_ns(path: str, info: os.stat_result) -> int:
