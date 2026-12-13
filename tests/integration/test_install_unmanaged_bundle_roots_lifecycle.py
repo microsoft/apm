@@ -1,0 +1,211 @@
+"""APMLifecycle: the unmanaged-files gate sees every config a local bundle install writes (#5488).
+
+PROMISE: P-INV-I7 -- a refused command leaves durable state as it found it.
+Under ``unmanaged_files.action: deny`` a project bundle install is judged on
+the config files of a target root its own files create, as on a root that
+already exists. A user-scope dry-run names the hook config files the real
+install writes and leaves HOME byte-identical. Parking a Claude bundle hook
+that awaits approval counts the files the park rewrites as APM writes, so
+``apm approve`` finds the parked entry.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import shutil
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tests.lifecycle import driver
+from tests.lifecycle.world import World
+from tests.lifecycle.world.builder import _pack_bundle
+from tests.lifecycle.world.fixtures import (  # noqa: F401
+    _world_dir,
+    lifecycle_template,
+    lifecycle_world,
+)
+from tests.lifecycle.world.packages import INERT_COMMAND
+from tests.lifecycle.world.scopes import use_policy
+from tests.utils.apm_lifecycle_runner import CommandResult
+from tests.utils.local_package import LocalPackageFactory
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-INV-I7"),
+]
+
+_UNMANAGED = "unmanaged_files.action: deny"
+_KIRO_MCP = ".kiro/settings/mcp.json"
+_KIRO_HOOKS = ".kiro/apm-hooks.json"
+
+
+def _evidence(result: CommandResult) -> str:
+    return (
+        f"command={result.command!r}\nexit={result.returncode}\n"
+        f"stdout={result.stdout!r}\nstderr={result.stderr!r}"
+    )
+
+
+def _apm(world: World, *args: str, scope: str = "project") -> CommandResult:
+    return driver.run(world, list(args), scope=scope, entry_point=driver.driver_command("binary"))
+
+
+def _text(result: CommandResult) -> str:
+    return " ".join(f"{result.stdout} {result.stderr}".split())
+
+
+def _ok(world: World, *args: str, scope: str = "project") -> CommandResult:
+    result = _apm(world, *args, scope=scope)
+    assert result.returncode == 0, _evidence(result)
+    return result
+
+
+def _tree(root: Path) -> dict[str, str]:
+    """Every file and link under *root*, by content (or link target) digest."""
+    state = {}
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            state[rel] = f"link:{path.readlink()}"
+        elif path.is_file():
+            state[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return state
+
+
+def _hook(command: str) -> dict[str, object]:
+    return {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}}
+
+
+def _bundle(world: World, name: str, *, version: str = "1.0.0", kit: bool = False) -> str:
+    """Pack *name*: a session hook, plus (*kit*) an instruction and a stdio MCP server."""
+    factory = LocalPackageFactory(world.root / f"authored-{name}-{version}")
+    mcp = [{"name": f"{name}-mcp", "registry": False, "transport": "stdio"}]
+    mcp[0].update({"command": INERT_COMMAND, "args": ["--stdio"]})
+    package = factory.create(name, version=version, mcp_dependencies=mcp if kit else ())
+    factory.add_hook(package, "session", _hook(f"echo {name} {version}"))
+    if kit:
+        factory.add_instruction(package, name, '---\napplyTo: "**/*.py"\n---\n\nKit rules.\n')
+    # A hook-only package packs once its manifest has a dependencies block (#5488).
+    manifest = package.root / "apm.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["license"] = "MIT"
+    data.setdefault("dependencies", {}).setdefault("apm", [])
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    output = world.root / f"bundle-{name}-{version}"
+    return _pack_bundle(package.root, output, world.env).as_posix()
+
+
+def _approve_parked(world: World, bundle: str, target: str, *, scope: str = "project") -> str:
+    """Install *bundle* so its executables park, then approve the printed key."""
+    parked = _ok(world, "install", "--target", target, bundle, scope=scope)
+    key = re.search(r"apm approve (?:-g )?'([^']+)'", _text(parked))
+    assert key is not None, _evidence(parked)
+    flags = ("-g",) if scope == "user" else ()
+    _ok(world, "approve", *flags, key.group(1), scope=scope)
+    return key.group(1)
+
+
+@pytest.mark.parametrize("kiro_root", ["absent", "empty"])
+def test_unmanaged_files_deny_counts_configs_of_a_root_the_bundle_creates(
+    lifecycle_world: World,  # noqa: F811
+    kiro_root: str,
+) -> None:
+    """The bundle's steering file creates ``.kiro/``; its MCP and hook configs follow it."""
+    world = lifecycle_world
+    use_policy(world, "unmanaged-deny")
+    _ok(world, "install", world.packages["p-child"].spec)
+    bundle = _bundle(world, "p-kirokit", kit=True)
+    _approve_parked(world, bundle, "copilot")  # parks without touching .kiro/
+    if kiro_root == "empty":
+        (world.project / ".kiro").mkdir()
+    before = _tree(world.project)
+
+    refused = _apm(world, "install", "--target", "kiro", bundle)
+
+    text = _text(refused)
+    assert refused.returncode == 1, _evidence(refused)
+    assert _UNMANAGED in text, text
+    assert _KIRO_MCP in text, text
+    assert _KIRO_HOOKS in text, text
+    assert _tree(world.project) == before
+
+
+@pytest.mark.parametrize(
+    ("target", "make_root", "configs"),
+    [
+        ("kiro", True, (_KIRO_HOOKS,)),
+        ("claude", False, (".claude/settings.json", ".claude/apm-hooks.json")),
+    ],
+    ids=["kiro-empty-root", "claude-no-root"],
+)
+def test_user_scope_bundle_dry_run_names_the_hook_configs_without_touching_home(
+    lifecycle_world: World,  # noqa: F811
+    target: str,
+    make_root: bool,
+    configs: tuple[str, ...],
+) -> None:
+    """S95: the preview stats HOME only; a real install in a copy of it writes each named file."""
+    world = lifecycle_world
+    bundle = _bundle(world, f"p-{target}-hooks")
+    root = world.home / f".{target}"
+    _approve_parked(world, bundle, target, scope="user")
+    shutil.rmtree(root, ignore_errors=True)
+    if make_root:
+        root.mkdir()
+    other_home = world.root / "other-home"
+    shutil.copytree(world.home, other_home, symlinks=True)
+    before = _tree(world.home)
+
+    preview = _ok(world, "install", "--dry-run", "--target", target, bundle, scope="user")
+
+    text = _text(preview)
+    assert _tree(world.home) == before
+    for config in configs:
+        assert config in text, text
+    other = replace(world, home=other_home, env={**world.env, "HOME": str(other_home)})
+    _ok(other, "install", "--target", target, bundle, scope="user")
+    assert [config for config in configs if not (other_home / config).is_file()] == []
+
+
+@pytest.mark.parametrize("target", ["claude", "copilot"])
+def test_unmanaged_files_deny_parks_an_updated_bundle_hook_for_approval(
+    lifecycle_world: World,  # noqa: F811
+    target: str,
+) -> None:
+    """v2's hook awaits approval: the park succeeds and ``apm approve`` finds its entry."""
+    world = lifecycle_world
+    use_policy(world, "unmanaged-deny")
+    _ok(world, "install", world.packages["p-child"].spec)
+    v1 = _bundle(world, "p-parkhook")
+    _approve_parked(world, v1, target)
+    _ok(world, "install", "--target", target, v1)
+    _ok(world, "audit", "--ci")  # v1's hook configs verify as APM-owned
+    v2 = _bundle(world, "p-parkhook", version="1.0.1")
+
+    parked = _apm(world, "install", "--target", target, v2)
+
+    assert parked.returncode == 0, _evidence(parked)
+    key = re.search(r"apm approve '([^']+)'", _text(parked))
+    assert key is not None, _evidence(parked)
+    pending = _ok(world, "approve", "--pending")
+    assert key.group(1) in _text(pending), _evidence(pending)
+    approved = _ok(world, "approve", key.group(1))
+    assert "Approved local bundle" in _text(approved), _evidence(approved)
+    _ok(world, "install", "--target", target, v2)
+    _ok(world, "audit", "--ci")
+    assert _hook_registered(world, target)
+
+
+def _hook_registered(world: World, target: str) -> bool:
+    """Whether v2's session hook command reached *target*'s hook config."""
+    roots = {"claude": ".claude", "copilot": ".github/hooks"}
+    return any(
+        "echo p-parkhook 1.0.1" in path.read_text(encoding="utf-8", errors="replace")
+        for path in (world.project / roots[target]).rglob("*.json")
+    )
