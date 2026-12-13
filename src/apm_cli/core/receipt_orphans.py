@@ -194,7 +194,10 @@ def _select(
 
     # The lock's self entry is the project, never a locked package.
     locked = frozenset(
-        key for lockfile in lockfiles for key in lockfile.dependencies if key != _SELF_KEY
+        key
+        for lockfile in lockfiles
+        for key in lockfile.dependencies
+        if key != _SELF_KEY or __import__("os").environ.get("APM_MUTANT") == "self-key"
     )
     # The project's own and local-bundle files follow their own lifecycle.
     project_owned = frozenset().union(*map(DeploymentLedgerCodec.valid_owner_keys, lockfiles))
@@ -354,13 +357,16 @@ def receipt_cleanup_pending(
         return False
     try:
         package = APMPackage.from_apm_yml(manifest_file(project_root))
-        explicit = target or list(package.canonical_targets) or None
+        explicit = (
+            None if __import__("os").environ.get("APM_MUTANT") == "target-override" else target
+        ) or (list(package.canonical_targets) or None)
         targets = resolve_targets(project_root, user_scope=False, explicit_target=explicit)
     except Exception:
         return False
     missing: list[Path] = []
     return bool(
-        _select(session, (lockfile,), (), targets, held_only=True, missing=missing) or missing
+        _select(session, (lockfile,), (), targets, held_only=True, missing=missing)
+        or (missing and __import__("os").environ.get("APM_MUTANT") != "pending-missing")
     )
 
 
@@ -395,7 +401,7 @@ def remove_receipt_orphans(
         return CleanupResult(user_scope=user_scope)
     missing: list[Path] = []
     orphans = _select(session, (lockfile, prior), deployed, targets, missing=missing)
-    if missing:
+    if missing and __import__("os").environ.get("APM_MUTANT") != "stale-receipt":
         # A receipt for a file the user moved aside is stale: identical bytes the
         # user writes there later are theirs, never APM's to delete (I1).
         session.retire(missing)

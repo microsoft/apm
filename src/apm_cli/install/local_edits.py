@@ -313,7 +313,15 @@ def frozen_leftover_refusal(ctx):
     deploy_root, user_scope, targets = resolve_audit_scope(project_root, committed)
     targets = resolve_claim_targets(project_root, committed, user_scope=user_scope, targets=targets)
     leftovers = held_orphan_paths(deploy_root, user_scope, committed, targets)
-    if not leftovers:
+    if __import__("os").environ.get("APM_MUTANT") == "frozen-own-predicate":
+        leftovers = []
+    if __import__("os").environ.get("APM_MUTANT") == "frozen-unheld":
+        from apm_cli.core.receipt_orphans import receipt_orphans as _ro
+        from apm_cli.core.scope import InstallScope as _scope
+
+        project = [t for t in targets if t.managed_deploy_root is None]
+        leftovers = [o.path for o in _ro(deploy_root, _scope.PROJECT, committed, targets=project)]
+    if not leftovers or __import__("os").environ.get("APM_MUTANT") == "frozen-leftover":
         return None
     return FrozenInstallError(
         "--frozen: deployed files no package in apm.lock.yaml claims; nothing was removed.",

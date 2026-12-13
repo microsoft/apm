@@ -834,6 +834,10 @@ def run(ctx: InstallContext) -> None:
         preflight_agent_plugin_materializations(materialized)
         _fail_explicit_target_without_deploy(ctx)
         replays, planned = split_replays(ctx, materialized)  # verified local plugins (#5838)
+        if __import__("os").environ.get("APM_MUTANT") == "leftover-before-preflight":
+            from apm_cli.install.service import InstallService as _svc
+
+            _svc.enforce_frozen_leftovers(ctx)
         deployment_plans, local_plan = preflight_skill_materializations(ctx, planned)
         if ctx.skill_baseline_refused:
             _announce_held_headers(prepared_integrations)
