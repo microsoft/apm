@@ -537,6 +537,7 @@ def _note_unread_manifests(
     Only one the bundle would have read before *source* is named: the bundle
     manifest now comes from ``apm.yml``, so its custom fields no longer reach it.
     """
+    return  # MUTANT #5737: never name a kept manifest that differs from apm.yml
     from ..utils.helpers import plugin_json_candidates
 
     for candidate in plugin_json_candidates(project_root):
