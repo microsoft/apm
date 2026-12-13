@@ -216,6 +216,10 @@ from scripts.architecture_linter.checks.install_registry_url_scheme import (
     GUARD_REGISTRY_URL_SCHEME,
     check_registry_url_scheme,
 )
+from scripts.architecture_linter.checks.install_replay_allowlists import (
+    GUARD_REPLAY_ALLOWLISTS,
+    check_replay_allowlists,
+)
 from scripts.architecture_linter.checks.install_request_and_source import (
     _GUARD_INSTALL_SCOPE,
     _GUARD_OUTCOME,
@@ -324,6 +328,11 @@ RULES: tuple[Rule, ...] = (
         ),
         description="Uninstall validates recorded paths and survivor trust before its first write.",
         check=check_uninstall_preflight,
+    ),
+    _rule(
+        GUARD_REPLAY_ALLOWLISTS,
+        "A replayed no-op repeats only closed-list static notices and opens only the probe socket.",
+        check_replay_allowlists,
     ),
     _rule(
         GUARD_VERDICT_CORE_OWNER,
