@@ -57,8 +57,8 @@ def shadowed_declared_skills(package_info) -> list[str]:
 
     Install keeps the root ``skills/`` set 0.40.1 deployed while pack publishes
     ``.apm/skills``. A name in both trees deploys the root copy, so only a name
-    the root set lacks is returned. A linked root or declared folder, and a
-    declared folder without a regular ``SKILL.md``, return nothing.
+    the root set lacks is returned, whatever form root ``skills/`` takes. A
+    linked declared folder, or one without a regular ``SKILL.md``, is no skill.
     """
     from pathlib import Path
 
@@ -73,7 +73,6 @@ def shadowed_declared_skills(package_info) -> list[str]:
     bundle, declared = root / "skills", root / ".apm" / "skills"
     if (
         walks_package(root)
-        or bundle.is_symlink()
         or declared.is_symlink()
         or not declared.is_dir()
         or SkillIntegrator._skill_source_dir(root) != bundle

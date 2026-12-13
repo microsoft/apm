@@ -97,25 +97,38 @@ def test_every_real_integration_names_the_declared_skill_the_root_set_keeps_out(
     assert not (skills / "declared").exists(), output(updated)
 
 
-@pytest.mark.parametrize("layout", ["shared-name", "linked-root", "no-marker"])
+@pytest.mark.parametrize("layout", ["shared-name", "no-marker"])
 def test_no_line_when_no_declared_skill_is_kept_out(
     tmp_path: Path, apm_binary_path: Path, layout: str
 ) -> None:
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
-    repository, _ = world.publish(
-        "s6pkg", _s6_package(world.isolated.package_root / "s6pkg", layout)
-    )
-    if layout == "linked-root":
-        # The fixture factory refuses a linked source tree; link the root in the repository.
-        shutil.move(repository.worktree / "skills", repository.worktree / "real-skills")
-        os.symlink("real-skills", repository.worktree / "skills")
-        world.repos.commit(repository, message="link the root skills folder")
+    world.publish("s6pkg", _s6_package(world.isolated.package_root / "s6pkg", layout))
     consumer = _consumer(world, "main")
 
-    installed = world.apm(consumer, "install", "--no-policy", expect=None)
+    installed = world.apm(consumer, "install", "--no-policy")
 
     assert _WHY not in output(installed), output(installed)
-    assert installed.returncode == 0 or layout == "linked-root", output(installed)
+    assert (consumer / ".claude" / "skills" / "other" / "SKILL.md").is_file(), output(installed)
+
+
+def test_a_linked_root_that_deploys_still_names_the_declared_skill(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The line prints iff the root set deployed and a declared skill did not (record v13)."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    repository, _ = world.publish("s6pkg", _s6_package(world.isolated.package_root / "s6pkg"))
+    # The fixture factory refuses a linked source tree; link the root in the repository.
+    shutil.move(repository.worktree / "skills", repository.worktree / "real-skills")
+    os.symlink("real-skills", repository.worktree / "skills")
+    world.repos.commit(repository, message="link the root skills folder")
+    consumer = _consumer(world, "main")
+
+    installed = world.apm(consumer, "install", "--no-policy")
+
+    skills = consumer / ".claude" / "skills"
+    assert (skills / "other" / "SKILL.md").is_file(), output(installed)
+    assert not (skills / "declared").exists(), output(installed)
+    assert output(installed).count(_LINE) == 1, output(installed)
 
 
 def test_a_projects_own_apm_skills_print_no_line(tmp_path: Path, apm_binary_path: Path) -> None:
