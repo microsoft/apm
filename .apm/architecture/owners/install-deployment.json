@@ -176,7 +176,18 @@
         "src/apm_cli/install/verdict_write.py",
         "src/apm_cli/integration/mcp_install_summary.py"
       ],
-      "guards": ["install-deployment-install-entry-routing", "install-deployment-replay-allowlists", "install-deployment-verdict-core-owner"]
+      "guards": [
+        "install-deployment-install-entry-routing",
+        "install-deployment-replay-allowlists",
+        "install-deployment-verdict-core-owner",
+        "install-deployment-verdict-core-owner-annotated-rebinding",
+        "install-deployment-verdict-core-owner-module-control-flow",
+        "install-deployment-verdict-core-owner-module-match",
+        "install-deployment-verdict-core-owner-module-walrus",
+        "install-deployment-verdict-output-judge",
+        "install-deployment-verdict-output-judge-definer-only-defines",
+        "install-deployment-verdict-output-judge-reaching-strip"
+      ]
     },
     {
       "id": "install-commit-order",
