@@ -154,9 +154,8 @@ def anchored_proof_file_ok(root: Path, lexical_root: Path, path: Path) -> bool:
     anchored = root / rest
     # A proof follows no link, not even one a -g command writes through: a
     # configured root spelled through the resolved path must not launder one.
-    with following_user_links(()):
-        if has_symlink_component(root, anchored):
-            return False
+    if has_symlink_component(root, anchored):
+        return False
     metadata = os.lstat(anchored)
     return stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1
 
