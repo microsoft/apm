@@ -68,9 +68,6 @@ KNOWN_LARGE_MODULES = {
     "drift.py": 1058,
     # The resolver takes its frozen pin mode from InstallService (#4012).
     "phases/resolve.py": 1001,
-    # #6069 binds the frozen build identity to the bundle's build manifest (AUD
-    # B1-B2). #6050 moves the build identity into verdict_core.py, which returns it.
-    "verdict_record.py": 1020,
 }
 
 
