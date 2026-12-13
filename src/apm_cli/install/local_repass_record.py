@@ -315,8 +315,10 @@ def recording(argv: list[str]) -> Iterator[None]:
         import tempfile
 
         # Scratch a no-op may write through, if it leaves nothing there.
-        transient = (str(vr._apm_home() / "install-snapshots"), tempfile.gettempdir())
-        reads = read_set.start(_ignored(), transient)
+        transient = (str(vr._apm_home() / "install-snapshots"),)
+        # #6053 H2: the temp dir is where the run makes its own scratch, never a
+        # transient root; sources under it are judged like any other input.
+        reads = read_set.start(_ignored(), transient, scratch=(tempfile.gettempdir(),))
     except Exception:  # never in the way of the CLI (C5)
         reads = None
     started = time.time()
