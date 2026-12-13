@@ -182,8 +182,25 @@ def summarize(root: Path) -> list[dict]:
             }
         row["paired_new_over_base"] = _paired(sides, _cpu)
         row["paired_wall_new_over_base"] = _paired(sides, _wall)
+        if any("oracle" in r for side in sides.values() for _, r in side):
+            row["oracle"] = _oracle(sides)
         rows.append(row)
     return rows
+
+
+def _oracle(sides: dict) -> dict:
+    """Distinct deployed-output oracles per side; equal when one value spans both sides."""
+    seen: dict = {}
+    for side in SIDES:
+        values = {
+            json.dumps(oracle, sort_keys=True)
+            for _, record in sides.get(side, [])
+            for sample in record.get("samples", [])
+            if (oracle := sample.get("oracle"))
+        }
+        seen[side] = [json.loads(v) for v in sorted(values)]
+    equal = len(seen["base"]) == 1 and seen["base"] == seen["new"]
+    return {**seen, "equal": equal}
 
 
 def _change(before, after) -> str:
@@ -226,7 +243,70 @@ def render(rows: list[dict], meta: dict) -> str:
             f"| {_change(b.get('connects'), n.get('connects'))} | {b['spawns']}->{n['spawns']} "
             f"| {b['samples']}/{n['samples']} | {b['errors']}/{n['errors']} |"
         )
+    lines += _render_oracles(rows) + _render_comparators(rows)
     return "\n".join(lines) + "\n"
+
+
+def _oracle_cell(oracles: list[dict], key: str) -> str:
+    return ", ".join(str(o.get(key, "-")) for o in oracles) or "-"
+
+
+def _render_oracles(rows: list[dict]) -> list[str]:
+    """Deployed-output digests per side; a mismatch fails the run (``_incomplete``)."""
+    checked = [r for r in rows if "oracle" in r]
+    if not checked:
+        return []
+    lines = [
+        "",
+        "### Deployed-output oracle (base vs new, every sample)",
+        "",
+        "| fixture | journey | deployed base | deployed new | lockfile base | lockfile new "
+        "| skills base->new | files base->new | equal |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for row in checked:
+        o = row["oracle"]
+        cells = [
+            f"{_oracle_cell(o[side], key)}" for key in ("deployed", "lockfile") for side in SIDES
+        ]
+        lines.append(
+            f"| {row['fixture']} | {row['journey']} | "
+            + " | ".join(cells)
+            + f" | {_oracle_cell(o['base'], 'skills')}->{_oracle_cell(o['new'], 'skills')}"
+            f" | {_oracle_cell(o['base'], 'files')}->{_oracle_cell(o['new'], 'files')}"
+            f" | {'yes' if o['equal'] else 'NO'} |"
+        )
+    return lines
+
+
+# Same-runner comparators: (apm journey, comparator journey) timed in one job.
+COMPARATORS = (("install-g-14-plugins", "copy-14-plugins"),)
+
+
+def _render_comparators(rows: list[dict]) -> list[str]:
+    """CPU p50 of an apm journey over its raw comparator's, per side (same runners)."""
+    by_key = {(r["fixture"], r["journey"], r["rtt_ms"]): r for r in rows}
+    lines = []
+    for (fixture, journey, rtt), row in by_key.items():
+        for apm_journey, comparator in COMPARATORS:
+            other = by_key.get((fixture, comparator, rtt))
+            if journey != apm_journey or other is None:
+                continue
+            ratios = []
+            for side in SIDES:
+                apm_cpu, raw_cpu = row[side]["cpu_p50_s"], other[side]["cpu_p50_s"]
+                ratios.append(f"{apm_cpu / raw_cpu:.1f}x" if apm_cpu and raw_cpu else "-")
+            lines.append(f"| {journey} / {comparator} | {ratios[0]} | {ratios[1]} |")
+    if not lines:
+        return []
+    header = [
+        "",
+        "### apm vs raw comparator (CPU p50 ratio, same runners)",
+        "",
+        "| journeys | base | new |",
+        "|---|---|---|",
+    ]
+    return header + lines
 
 
 def report(args: argparse.Namespace) -> int:
@@ -241,8 +321,10 @@ def report(args: argparse.Namespace) -> int:
 
 
 def _incomplete(row: dict, args: argparse.Namespace) -> bool:
-    """A failed sample, or fewer samples than the requested runners x pairs."""
+    """A failed sample, unequal deployed outputs, or fewer samples than runners x pairs."""
     if row["base"]["errors"] or row["new"]["errors"]:
+        return True
+    if "oracle" in row and not row["oracle"]["equal"]:
         return True
     if str(args.shards).isdigit() and str(args.pairs).isdigit():
         expected = int(args.shards) * int(args.pairs)
