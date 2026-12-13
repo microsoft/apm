@@ -1333,6 +1333,26 @@ def test_unmanaged_files_deny_refuses_a_service_only_install(
 
 
 @pytest.mark.parametrize("kind", list(_SERVICE_ONLY))
+def test_unmanaged_files_dry_run_and_real_run_agree_on_a_service_only_refusal(
+    lifecycle_world: World,  # noqa: F811
+    kind: str,
+) -> None:
+    """The gated preview never skips a judgement the real run makes."""
+    world = lifecycle_world
+    _target, config, deny, _warn = _SERVICE_ONLY[kind]
+    use_policy(world, deny)
+    _apm(world, "audit", "--ci")  # discovers the policy once, so its cache is warm
+    args = _service_only_args(world, kind)
+
+    preview = _text(_assert_ok(world, "install", "--dry-run", *args))
+    text = _assert_refused(world, _UNMANAGED, *args)
+
+    assert "Would be blocked by policy" in preview, preview
+    assert config in preview, preview
+    assert config in text, text
+
+
+@pytest.mark.parametrize("kind", list(_SERVICE_ONLY))
 def test_unmanaged_files_warn_reports_a_service_only_install(
     lifecycle_world: World,  # noqa: F811
     kind: str,
