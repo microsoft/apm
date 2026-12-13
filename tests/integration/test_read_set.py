@@ -90,6 +90,22 @@ def test_a_settled_file_is_keyed_by_stat_and_a_racy_one_by_bytes(tmp_path) -> No
     assert read_set.unchanged(racy, time.time_ns()) == ""
 
 
+def test_a_racy_file_edited_to_other_bytes_misses(tmp_path) -> None:
+    """The other half of the racy rule: a racy file is re-digested on replay, so the
+    same bytes still hold (above) and different bytes, even at the same size and
+    in the same grain, never do."""
+    path = tmp_path / "apm.lock.yaml"
+    path.write_text("a", encoding="utf-8")
+    reads = _captured(path.read_text)
+    racy = read_set.snapshot(reads, time.time_ns())
+    assert "sha256" in racy["paths"][str(path)]
+
+    path.write_text("b", encoding="utf-8")
+
+    assert read_set.unchanged(racy, time.time_ns()) == str(path)
+    assert path.read_text(encoding="utf-8") == "b"
+
+
 @pytest.mark.skipif(not os.path.isdir("/proc/self/cwd"), reason="needs /proc")
 def test_a_read_through_proc_self_cwd_makes_no_snapshot(tmp_path, monkeypatch) -> None:
     (tmp_path / "keyed.md").write_text("x", encoding="utf-8")

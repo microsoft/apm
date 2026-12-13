@@ -809,3 +809,56 @@ def test_a_link_apm_creates_at_a_probed_name_is_then_judged_a_link(
     assert before is None
     assert after is True
     assert copilot.is_symlink()
+
+
+def test_a_write_keeps_an_existing_ancestor_probe_and_drops_the_rest(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AUD D0a-3: forget_named drops the written path, its descendants and only the
+    ancestors probed as absent; a change below an existing entry cannot make it a link."""
+    from apm_cli.core.invocation_memo import invocation_memo, invocation_scope
+    from apm_cli.utils import path_security
+
+    monkeypatch.setenv("HOME", str(home))
+    config = home / ".config"
+    config.mkdir()
+    tool, deep = config / "tool", config / "tool" / "sub"
+    with invocation_scope(), following_user_links([config / "tool"]):
+        for probed in (config, tool, deep):
+            path_security._named_link(str(probed))  # present, absent, absent
+        path_security.forget_named(tool)
+        kept = dict(invocation_memo("path-security-named-links") or {})
+
+    assert kept == {str(config): False}
+    assert config.is_dir() and not tool.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_a_named_probe_has_the_listing_memos_in_command_window_and_no_more(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AUD D0a-3 (TOCTOU): a link another process swaps in after the probe is seen by
+    neither the named probe nor the directory-listing memo until user code clears the
+    command's memos; the named probe adds no window the listing memo did not have."""
+    from apm_cli.core.invocation_memo import forget_invocation_memos, invocation_scope
+    from apm_cli.utils import path_security
+
+    monkeypatch.setenv("HOME", str(home))
+    config = home / ".config"
+    (config / "tool").mkdir(parents=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    named, listed = str(config), str(home / ".claude" / "x")
+    (home / ".claude" / "x").mkdir()
+    with invocation_scope(), following_user_links([config / "tool", home / ".claude"]):
+        before = (path_security._named_link(named), path_security._names_link(listed))
+        for path in (config, home / ".claude" / "x"):
+            shutil.rmtree(path)
+            path.symlink_to(elsewhere, target_is_directory=True)  # another process
+        stale = (path_security._named_link(named), path_security._names_link(listed))
+        forget_invocation_memos()
+        fresh = (path_security._named_link(named), path_security._names_link(listed))
+
+    assert before == stale == (False, False)
+    assert fresh == (True, True)
+    assert config.is_symlink()
