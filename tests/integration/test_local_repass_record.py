@@ -205,6 +205,13 @@ def _untargeted_copilot_root(w: _World) -> None:
     (w.home / ".copilot").mkdir()
 
 
+def _named_component_swapped_for_a_link(w: _World) -> None:
+    # A named component above the user-link roots (~/.config) becomes a link to a
+    # byte-identical copy: the full path judges it as a user link (R-5720).
+    shutil.move(str(w.home / ".config"), str(w.root / "dotfiles-config"))
+    (w.home / ".config").symlink_to(w.root / "dotfiles-config", target_is_directory=True)
+
+
 def _new_apm_source_root(w: _World) -> None:
     # The user scope's own sources (~/.apm/), new since the recording run (#6054).
     skill = w.home / ".apm" / "skills" / "mine"
@@ -291,6 +298,7 @@ MUTATIONS = {
         _target_spelling,
         _foreign_file,
         _foreign_skill,
+        _named_component_swapped_for_a_link,
         _new_apm_source_root,
         _plugin_manifest,
     )
@@ -535,6 +543,27 @@ def test_a_concurrent_source_edit_before_settle_is_never_replayed_as_a_no_op(
     assert "hit" not in _trace(third), _trace(third)
     deployed = world.skills / "np00-s0" / "SKILL.md"
     assert deployed.read_text(encoding="utf-8") == edit.read_text(encoding="utf-8")
+
+
+def test_an_explicit_claude_target_never_replays_a_new_claude_root(tmp_path) -> None:
+    """With --target claude, ~/.claude is an input. These local plugins install as
+    Claude native plugins, whose warning line means no record is ever written (W3d
+    A2), so no run replays; a re-created ~/.claude still runs the full path."""
+    world, twin = _World(tmp_path / "w"), _World(tmp_path / "t")
+    for w in (world, twin):
+        w.argv = ["install", "-g", "--target", "claude", *map(str, w.plugins)]
+        for _ in range(2):
+            assert w.install().returncode == 0
+        shutil.rmtree(w.home / ".claude")
+        (w.home / ".claude").mkdir()
+
+    fell = world.install()
+    full = twin.install(kill=True)
+
+    assert "hit" not in _trace(fell), fell.stderr[-2000:]
+    assert any(t.startswith("no record") for t in _trace(fell)), fell.stderr[-2000:]
+    assert fell.returncode == full.returncode == 0
+    assert _out(fell, world) == _out(full, twin)
 
 
 def _dangling_claude(world: _World) -> Path:
