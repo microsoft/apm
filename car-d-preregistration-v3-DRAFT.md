@@ -1,10 +1,10 @@
 # Car D v3 (Windows engagement of the #6053/#6092 local re-pass record): pre-registration
 
-Status: DRAFT (paper only). Two commits, both before any lane data:
-(1) PROTOCOL commit: everything below, with BASE/NEW/harness SHAs and absolute deadlines
-    filled; QL signs it BEFORE the A/A runs.
-(2) VALUES commit: only the measured R values and the A/A run ids are added; nothing else
-    may change (QL checks the diff is values-only). Supersedes v2 (e5a15bd3, KILLED by schedule at 19:30 on 2026-12-13).
+Status: PROTOCOL for QL's paper sign (paper only, no data). QL signs this text's sha256.
+The <AT-COMMIT> placeholders are NAMED and are the only things filled later, in ONE
+values-only commit, before any lane data: BASE, NEW and harness SHAs, the T4 landing time and
+the absolute deadlines derived from it, then (after the A/A) the R values and A/A run ids.
+QL checks that commit's diff touches placeholders only. Supersedes v2 (e5a15bd3, KILLED by schedule at 19:30 on 2026-12-13).
 
 AUTHORITY
 - QL 19:18 CET 2026-12-13, on v2's kill: "Any re-open is a new lane: a fresh pre-registration,
@@ -27,8 +27,8 @@ v2's KILL CAUSE (product, now fixed; no bar was ever measured under v2)
   151188385684), incl. the 6 AUD cells and the owner_ok-input mutant cell.
 - Shipped W3d (main) was checked and is NOT affected (it judges only the key file it re-ACLs).
 
-BASE: main at the Train 4 landing (contains #6053 and #6092): <AT-COMMIT: full SHA>.
-NEW: car D (#6086) merged onto BASE: <AT-COMMIT: full SHA>. Car D's own src delta is the one
+BASE: <AT-COMMIT: BASE = the T4 landing main SHA> (contains #6053 and #6092).
+NEW: <AT-COMMIT: NEW = the car D (#6086) head merged with BASE>. Car D's own src delta is the one
 at #6086@8ed4f182 (own-src patch-id <AT-COMMIT>), plus only the merge resolution, shown as
 commuting diffs (S of the #6092 T4 method). Either head moving after commit: recompose, report
 the delta, DELTA SIGN from QL before running.
@@ -99,9 +99,11 @@ plus #6092's C1 cells and #6094's dir_fd cells passing on Windows where they run
 
 KILL DATE: the clock starts at the T4 landing, defined as the committer timestamp of the main
 merge commit <AT-COMMIT: SHA + time>; absolute deadlines are printed at the protocol commit.
-If T4 has not landed by 02:30 CET 2026-12-14, nothing starts (no CI bench before T4, VP rule)
-and this text lapses; a re-open needs a new text. Hour steps, each ending in a SHA or run id:
-- landing + 1 h <AT-COMMIT: CET>: NEW pushed, correctness gate green, protocol signed, A/A
-  runs complete, VALUES commit made. Missed = KILL by schedule.
+Nothing runs before T4 lands (no CI bench before T4, VP rule). The protocol stands until the
+T4 landing + 30 min for the values commit to start; if T4 slips past 06:00 CET 2026-12-14,
+this text lapses and must be re-signed. Hour steps, each ending in a SHA or run id:
+- landing + 1 h <AT-COMMIT: CET>: NEW pushed, correctness gate green (incl. the O1-O4 OWNER
+  RIGHTS cells re-run at NEW, AUD cc'd), A/A runs complete, VALUES commit made and QL-checked.
+  Missed = KILL by schedule.
 - landing + 3 h <AT-COMMIT: CET>: verdict in. Missed = KILL by schedule.
 Queue delay, harness repair or a VOID never restarts the clock. No third run of anything.
