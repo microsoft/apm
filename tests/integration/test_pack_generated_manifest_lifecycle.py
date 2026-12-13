@@ -201,3 +201,29 @@ def test_a_root_plugin_json_still_shapes_the_bundle(tmp_path: Path, apm_binary_p
     assert manifest["description"] == "authored", packed
     assert manifest["homepage"] == "https://example.test/p", packed
     assert "differs from apm.yml" not in packed, packed
+
+
+def test_the_note_names_the_authored_manifest_the_bundle_reads(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """With copilot only, an authored .claude-plugin manifest wins; the note names it."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    ref = _dependency(world)
+    producer = _producer(world, ref, description="second", targets=("copilot",))
+    write(
+        producer / ".github" / "plugin" / "plugin.json",
+        '{"name": "packer", "version": "1.0.0", "description": "first"}\n',
+    )
+    write(producer / _CLAUDE, '{"name": "packer", "description": "authored-claude"}\n')
+    world.apm(producer, "install", "--no-policy")
+
+    packed = _pack(world, producer, tmp_path / "out")
+
+    manifest = json.loads(_bundled(tmp_path / "out").read_text(encoding="utf-8"))
+    assert manifest["description"] == "authored-claude", packed
+    note = (
+        ".github/plugin/plugin.json differs from apm.yml; "
+        "the bundle manifest comes from .claude-plugin/plugin.json."
+    )
+    assert packed.count(note) == 1, packed
+    assert "the bundle manifest comes from apm.yml" not in packed, packed
