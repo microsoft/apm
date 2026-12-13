@@ -45,6 +45,16 @@ def _write_file(path: str, data: bytes, info: os.stat_result) -> None:
         os.close(fd)
 
 
+def scan_modelled_source(source: Path) -> Any:
+    """One strict scan of *source* when one read models it, else None (POSIX only)."""
+    from apm_cli.utils.content_hash import scan_package_tree
+
+    if os.name == "nt":
+        return None
+    scan = scan_package_tree(source, strict=True)
+    return scan if _modelled(scan) else None
+
+
 def build_image_from_source(source: Path, install_path: Path) -> bool:
     """Write *install_path* (absent) from one strict scan of *source*; False to copy instead.
 

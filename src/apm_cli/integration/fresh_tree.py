@@ -20,8 +20,8 @@ from pathlib import Path
 _NEW_FILE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
 
 
-def _write(path: str, data: bytes, info: os.stat_result) -> None:
-    fd = os.open(path, _NEW_FILE, 0o600)
+def _write(path: str, data: bytes, info: os.stat_result | None) -> None:
+    fd = os.open(path, _NEW_FILE, 0o600 if info is not None else 0o666)
     try:
         view = memoryview(data)
         while view:
@@ -29,9 +29,9 @@ def _write(path: str, data: bytes, info: os.stat_result) -> None:
             if written <= 0:
                 raise OSError(f"short write: {path}")
             view = view[written:]
-        # copy2's metadata: the source's mode bits and times.
-        os.fchmod(fd, stat.S_IMODE(info.st_mode))
-        os.utime(fd, ns=(info.st_atime_ns, info.st_mtime_ns))
+        if info is not None:  # copy2's metadata: the source's mode bits and times
+            os.fchmod(fd, stat.S_IMODE(info.st_mode))
+            os.utime(fd, ns=(info.st_atime_ns, info.st_mtime_ns))
     finally:
         os.close(fd)
 
@@ -42,8 +42,8 @@ def served_members(
     entry: Callable[[Path], str],
     destination: Path,
     write_allowed: Callable[[str], bool] | None,
-) -> list[tuple[str, Path, bytes, str]] | None:
-    """``(relative path, source, bytes, digest)`` of every admitted member, or None.
+) -> list[tuple[str, bytes, str, os.stat_result | None]] | None:
+    """``(relative path, bytes, digest, source lstat)`` of every admitted member, or None.
 
     None unless each member is served from a seal and allowed to be written.
     """
@@ -61,14 +61,17 @@ def served_members(
             rel = relative_to(source_file, source).as_posix()
             if write_allowed is not None and not write_allowed(entry(destination / rel)):
                 return None
-            members.append((rel, source_file, data, digest))
+            members.append((rel, data, digest, os.lstat(source_file)))
     return members or None
 
 
 def build_fresh_directory(
-    destination: Path, members: list[tuple[str, Path, bytes, str]]
+    destination: Path, members: list[tuple[str, bytes, str, os.stat_result | None]]
 ) -> list[Path] | None:
     """Build *destination* (absent) from *members*; the written paths, or None if occupied.
+
+    A member's ``os.stat_result`` gives its mode and times (copy2 metadata); None
+    writes a plain file (``0o666`` under the umask).
 
     The journal records the directory before anything is created (rollback
     removes it whole) and seals it with the states of the bytes written.
@@ -86,16 +89,17 @@ def build_fresh_directory(
     os.mkdir(temp)
     entries: dict[str, str] = {}
     try:
-        for rel, source_file, data, digest in members:
+        for rel, data, digest, info in members:
             parts = rel.split("/")
             for depth in range(1, len(parts)):
                 sub = "/".join(parts[:depth])
                 if sub not in entries:
                     os.mkdir(os.path.join(temp, *parts[:depth]))
                     entries[sub] = ""
-            info = os.lstat(source_file)
-            _write(os.path.join(temp, *parts), data, info)
-            entries[rel] = f"sha256:{digest}:{stat.S_IMODE(info.st_mode)}"
+            path = os.path.join(temp, *parts)
+            _write(path, data, info)
+            mode = stat.S_IMODE((info or os.lstat(path)).st_mode)
+            entries[rel] = f"sha256:{digest}:{mode}"
         for sub, state in entries.items():
             if not state:
                 mode = stat.S_IMODE(os.lstat(os.path.join(temp, *sub.split("/"))).st_mode)
@@ -109,7 +113,7 @@ def build_fresh_directory(
         robust_rmtree(temp)
         raise
     written = []
-    for rel, _source, data, digest in members:
+    for rel, data, digest, _info in members:
         target = destination / rel
         write_seam._remember_written(target, data, raw=digest)
         written.append(target)
