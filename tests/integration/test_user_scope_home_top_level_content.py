@@ -192,7 +192,8 @@ _PROJECT_ROOTS = (".github", ".claude")
 
 
 def _project(root: Path) -> Path:
-    for target in _PROJECT_ROOTS:
+    # A project's root-level primitives deploy when it has .apm/ (at HOME, ~/.apm/ always does).
+    for target in (*_PROJECT_ROOTS, ".apm"):
         (root / target).mkdir(parents=True)
     (root / "apm.yml").write_text(
         "name: homeproj\nversion: 1.0.0\ntargets: [copilot, claude]\ndependencies:\n  apm: []\n",
