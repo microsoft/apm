@@ -352,6 +352,7 @@ def test_the_record_module_reads_the_environment_only_through_its_classified_hel
             ), f"{func.name} reads os.environ directly"
 
 
+@pytest.mark.windows_compat
 @pytest.mark.skipif(os.name != "nt", reason="Windows DACL")
 def test_a_windows_key_readable_by_everyone_is_no_key(project: Path, capsys) -> None:
     import subprocess
@@ -364,6 +365,7 @@ def test_a_windows_key_readable_by_everyone_is_no_key(project: Path, capsys) -> 
     assert capsys.readouterr().out == ""
 
 
+@pytest.mark.windows_compat
 @pytest.mark.skipif(os.name != "nt", reason="Windows DACL")
 def test_a_windows_key_created_by_apm_is_private(project: Path) -> None:
     from apm_cli.install import verdict_key_windows
