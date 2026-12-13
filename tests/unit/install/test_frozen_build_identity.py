@@ -9,7 +9,9 @@ no record and no hit.
 
 from __future__ import annotations
 
+import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -67,3 +69,23 @@ def test_the_frozen_and_the_source_identities_never_meet(bundle, monkeypatch) ->
 
     assert frozen != source
     assert not source.startswith(b"frozen|")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="st_ctime is the creation time on Windows")
+def test_a_changed_ctime_alone_changes_the_identity(bundle) -> None:
+    executable = Path(sys.executable)
+    before_stat = executable.stat()
+    before = verdict_record._compute_build_identity()
+    time.sleep(0.05)  # past a coarse kernel clock tick
+    executable.chmod(0o700)
+    os.utime(executable, ns=(before_stat.st_atime_ns, before_stat.st_mtime_ns))
+
+    after_stat = executable.stat()
+    after = verdict_record._compute_build_identity()
+
+    assert (after_stat.st_size, after_stat.st_mtime_ns) == (
+        before_stat.st_size,
+        before_stat.st_mtime_ns,
+    )
+    assert after_stat.st_ctime_ns != before_stat.st_ctime_ns
+    assert after != before
