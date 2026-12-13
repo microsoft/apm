@@ -10,7 +10,7 @@ repos:
   - repo: local
     hooks:
       - id: restored-backup
-        name: no src/ or tests/ file restored from a /tmp backup or another file
-        entry: python3 scripts/check_restored_backup.py --staged --tmp-backups
+        name: no restored /tmp backup, cross-file copy or shared git stash
+        entry: python3 scripts/check_restored_backup.py --staged --tmp-backups --no-stash
         language: system
         pass_filenames: false

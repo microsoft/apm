@@ -118,6 +118,19 @@ def test_staged_mode_checks_only_staged_changes(tmp_path: Path) -> None:
     assert _run(repo).returncode == 1
 
 
+def test_the_hook_refuses_while_the_shared_stash_holds_an_entry(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, BASE)
+    assert _run(repo, "--no-stash").returncode == 0
+    (repo / "src/pkg/a.py").write_text("A = 3\n", encoding="ascii")
+    _git(repo, "-c", "user.name=T", "-c", "user.email=t@example.com", "stash", "-q")
+    hook = _run(repo, "--no-stash")
+    assert hook.returncode == 1
+    assert (
+        "[x] refs/stash is shared across worktrees; use git checkout <sha> -- paths" in hook.stdout
+    )
+    assert _run(repo).returncode == 0
+
+
 def test_an_allowed_pair_of_copies_passes() -> None:
     spec = importlib.util.spec_from_file_location("check_restored_backup", SCRIPT)
     assert spec is not None and spec.loader is not None

@@ -13,13 +13,16 @@ Two checks catch that shape:
   backup in ``/tmp`` (``*.bak``, ``*.orig``, ``*.o``), which also catches a
   stale copy of the same file. Back files up with ``mktemp`` or a
   session-owned directory instead.
+* Local pre-commit (``--no-stash``, incident S90): the hook also refuses while
+  ``refs/stash`` holds an entry, because every worktree of a clone shares that
+  one stash and another session can pop it.
 
 An intended copy is listed in ``_ALLOWED_COPIES``; nothing else exempts one.
 
 Run from the repository root (stdlib only)::
 
     python scripts/check_restored_backup.py [--root PATH] [--staged]
-        [--tmp-backups] [--backup-dir DIR]
+        [--tmp-backups] [--backup-dir DIR] [--no-stash]
 
 Exit status: 0 when no copy is found, 1 when one is, 2 when Git cannot list
 the index.
@@ -71,6 +74,18 @@ def staged_paths(root: Path) -> list[str]:
     """Paths added or modified in the index relative to ``HEAD``."""
     out = _git(root, "diff", "--cached", "--name-only", "--diff-filter=AM", "-z")
     return [p.decode("utf-8", "surrogateescape") for p in out.split(b"\0") if p]
+
+
+def stash_present(root: Path) -> bool:
+    """Whether the clone's shared ``refs/stash`` holds an entry."""
+    return (
+        subprocess.run(  # noqa: S603 - fixed git argv, no shell
+            ["git", "-C", str(root), "rev-parse", "-q", "--verify", "refs/stash"],  # noqa: S607
+            capture_output=True,
+            check=False,
+        ).returncode
+        == 0
+    )
 
 
 def is_checked(path: str) -> bool:
@@ -138,7 +153,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tmp-backups", action="store_true", help="also match /tmp backups")
     # Reads only: the shared /tmp is where the fixed-name backups were written.
     parser.add_argument("--backup-dir", type=Path, default=Path("/tmp"))  # noqa: S108
+    parser.add_argument("--no-stash", action="store_true", help="refuse a non-empty refs/stash")
     args = parser.parse_args(argv)
+    if args.no_stash and stash_present(args.root):
+        print(
+            "[x] refs/stash is shared across worktrees; use git checkout <sha> -- paths "
+            "(drop the entry with 'git stash list' and 'git stash drop' once it is safe)"
+        )
+        return 1
     try:
         blobs = index_blobs(args.root)
         candidates = staged_paths(args.root) if args.staged else sorted(blobs)
