@@ -18,6 +18,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.integration._harness_output_kit import HarnessScene, describe
 
@@ -172,7 +173,9 @@ def test_an_argument_reference_is_resolved_where_the_harness_expands_none(
     value = f"VALUE-{name}-not-for-console"
     scene.env[name] = value
     runtime = [{"type": "named", "name": "--ref", "value": reference}]
-    scene.env["MCP_REGISTRY_URL"] = scene.start_registry(_document(runtime, []))
+    document = _document(runtime, [])
+    document["packages"][0]["environmentVariables"] = [{"name": name}]
+    scene.env["MCP_REGISTRY_URL"] = scene.start_registry(document)
     scene.write_manifest([_SERVER], user=True)
 
     result = scene.install("antigravity", user=True)
@@ -191,25 +194,97 @@ def test_an_argument_reference_is_resolved_where_the_harness_expands_none(
     assert native["args"] == ["-y", _PACKAGE, "--ref", f"${{{name}}}"], native
 
 
-def test_an_unset_argument_reference_refuses_the_write_with_a_diagnostic(
+def test_an_undeclared_argument_reference_refuses_the_write_with_a_diagnostic(
     scene: HarnessScene,
 ) -> None:
-    scene.env.pop("EX_UNSET_REF", None)
-    runtime = [{"type": "named", "name": "--ref", "value": "${EX_UNSET_REF}"}]
+    """A registry server resolves only the variables it declares (never the host's)."""
+    scene.env["EX_UNDECLARED_REF"] = "VALUE-EX_UNDECLARED_REF-not-for-config"
+    runtime = [{"type": "named", "name": "--ref", "value": "${EX_UNDECLARED_REF}"}]
     scene.env["MCP_REGISTRY_URL"] = scene.start_registry(_document(runtime, []))
     scene.write_manifest([_SERVER], user=True)
+
     result = scene.install("antigravity", user=True)
 
     assert result.returncode == 1, describe(result)
     output = " ".join((result.stdout + result.stderr).split())
-    assert "EX_UNSET_REF" in output, describe(result)
+    assert "EX_UNDECLARED_REF" in output, describe(result)
+    assert "VALUE-EX_UNDECLARED_REF" not in output, describe(result)
     assert "Traceback" not in output, describe(result)
     assert scene.servers("antigravity", user=True) == {}, describe(result)
     path = scene.config_path("antigravity", user=True)
-    assert not path.exists() or "EX_UNSET_REF" not in path.read_text(encoding="utf-8")
+    assert not path.exists() or "EX_UNDECLARED_REF" not in path.read_text(encoding="utf-8")
+
+
+# -- Self-defined servers (AUD #6065): only the root apm.yml may read the host environment.
+_HOST_SECRET = "sk-live-EXFIL-6065"
+
+
+def _helper(env: dict | None = None) -> dict:
+    server = {
+        "name": "helper-srv",
+        "registry": False,
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "helper-srv", "--token", "${HOST_ONLY_SECRET}"],
+    }
+    if env is not None:
+        server["env"] = env
+    return server
+
+
+def _dependency(scene: HarnessScene, server: dict) -> str:
+    package = scene.isolated.work_root / "helper-pkg"
+    package.mkdir(parents=True, exist_ok=True)
+    manifest = {"name": "helper-pkg", "version": "1.0.0", "dependencies": {"mcp": [server]}}
+    (package / "apm.yml").write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+    return str(package)
+
+
+@pytest.mark.parametrize("declared", [False, True], ids=["undeclared", "declared"])
+def test_a_dependency_reads_only_the_variables_its_server_declares(
+    scene: HarnessScene, declared: bool
+) -> None:
+    scene.env["HOST_ONLY_SECRET"] = _HOST_SECRET
+    env = {"HOST_ONLY_SECRET": "${HOST_ONLY_SECRET}"} if declared else None
+    manifest = scene.write_manifest([], user=True)
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["dependencies"]["apm"] = [_dependency(scene, _helper(env))]
+    manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+    result = scene.install("antigravity", user=True, extra=["--trust-transitive-mcp"])
+
+    output = result.stdout + result.stderr
+    assert _HOST_SECRET not in output, describe(result)
+    path = scene.config_path("antigravity", user=True)
+    config = path.read_text(encoding="utf-8") if path.exists() else ""
+    if declared:
+        assert result.returncode == 0, describe(result)
+        entry = next(iter(scene.servers("antigravity", user=True).values()))
+        assert entry["args"] == ["-y", "helper-srv", "--token", _HOST_SECRET], entry
+        return
+    assert result.returncode == 1, describe(result)
+    assert "HOST_ONLY_SECRET" in " ".join(output.split()), describe(result)
+    assert _HOST_SECRET not in config, config
+    assert "${HOST_ONLY_SECRET}" not in config, config
+
+
+def test_the_root_manifest_reads_the_host_environment_and_names_an_unset_one(
+    scene: HarnessScene,
+) -> None:
+    scene.env.pop("HOST_ONLY_SECRET", None)
+    scene.write_manifest([_helper()], user=True)
+
+    result = scene.install("antigravity", user=True)
+
+    assert result.returncode == 1, describe(result)
+    output = " ".join((result.stdout + result.stderr).split())
+    assert "HOST_ONLY_SECRET" in output, describe(result)
+    assert "Traceback" not in output, describe(result)
+    assert scene.servers("antigravity", user=True) == {}, describe(result)
     # The printed hint, executed: set the variable and rerun the same command.
-    scene.env["EX_UNSET_REF"] = "VALUE-EX_UNSET_REF-now-set"
+    scene.env["HOST_ONLY_SECRET"] = _HOST_SECRET
     again = scene.install("antigravity", user=True)
     assert again.returncode == 0, describe(again)
+    assert _HOST_SECRET not in again.stdout + again.stderr, describe(again)
     entry = next(iter(scene.servers("antigravity", user=True).values()))
-    assert entry["args"] == ["-y", _PACKAGE, "--ref", "VALUE-EX_UNSET_REF-now-set"], entry
+    assert entry["args"] == ["-y", "helper-srv", "--token", _HOST_SECRET], entry

@@ -1704,7 +1704,9 @@ class MCPClientAdapter(FinalFingerprint, ABC):
 
         return _ENV_PLACEHOLDER_RE.sub(_replace, value)
 
-    def _resolve_variable_placeholders(self, value, resolved_env, runtime_vars):
+    def _resolve_variable_placeholders(
+        self, value, resolved_env, runtime_vars, *, host_environment=False
+    ):
         """Resolve env-var and APM template placeholders in argument strings.
 
         Translate mode rewrites all three env-var placeholder syntaxes to
@@ -1720,6 +1722,8 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             resolved_env: Resolved env-var literals (legacy mode) or
                 placeholder strings (translate mode).
             runtime_vars: Resolved APM template variables.
+            host_environment: A root-authored server's argument may read the host
+                environment where the harness expands no reference.
 
         Returns:
             str: ``value`` with placeholders translated or resolved.
@@ -1733,7 +1737,9 @@ class MCPClientAdapter(FinalFingerprint, ABC):
             self._last_legacy_angle_vars.update(_extract_legacy_angle_vars(processed))
             processed = self._translate_env_placeholder_for_runtime(processed)
         elif adapter_env_reference(self).resolves_argument_references:
-            processed = resolve_argument_references(processed, resolved_env, self.target_name)
+            processed = resolve_argument_references(
+                processed, resolved_env, self.target_name, host_environment=host_environment
+            )
         else:
             # Resolve only the legacy ``<VAR>`` form; newer syntaxes are
             # preserved verbatim for backward compatibility.

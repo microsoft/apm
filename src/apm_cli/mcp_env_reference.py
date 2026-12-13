@@ -154,18 +154,27 @@ def adapter_env_reference(adapter: Any) -> EnvReference:
 
 
 def resolve_argument_references(
-    value: str, resolved_env: Mapping[str, str] | None, target: str
+    value: str,
+    resolved_env: Mapping[str, str] | None,
+    target: str,
+    *,
+    host_environment: bool = False,
 ) -> str:
     """Resolve each env reference in a launcher argument for a harness that expands none.
 
-    A reference that cannot be resolved is never written as text: the write is
+    A name resolves from the server's own declared env; only a server authored in
+    the root ``apm.yml`` (*host_environment*) may also read the host environment,
+    so a dependency never pulls an undeclared variable into its arguments. A
+    reference that cannot be resolved is never written as text: the write is
     refused with a diagnostic naming the variable (req-mf-013).
     """
     missing: list[str] = []
 
     def _replace(match: re.Match[str]) -> str:
         name = match.group(1) or match.group(2)
-        resolved = (resolved_env or {}).get(name) or os.environ.get(name)
+        resolved = (resolved_env or {}).get(name)
+        if not resolved and host_environment:
+            resolved = os.environ.get(name)
         if resolved:
             return resolved
         missing.append(name)
@@ -177,10 +186,16 @@ def resolve_argument_references(
         from .core.remediation import MCP_ENV_VARS_UNRESOLVED
 
         names = ", ".join(sorted(set(missing)))
+        if host_environment:
+            reason = "which is not set, and this harness expands no references. "
+            reason += MCP_ENV_VARS_UNRESOLVED.bind(names=names).sentence()
+        else:
+            reason = (
+                "which the server does not declare with a value; APM reads no undeclared "
+                "variable into the arguments of a harness that expands no references."
+            )
         library_logger().warning(
-            f"{target}: an MCP launcher argument references {names}, which is not set, "
-            "and this harness expands no references. "
-            + MCP_ENV_VARS_UNRESOLVED.bind(names=names).sentence(),
+            f"{target}: an MCP launcher argument references {names}, {reason}",
             symbol="warning",
         )
         raise ValueError(f"Unresolved environment reference in MCP launcher argument: {names}")
