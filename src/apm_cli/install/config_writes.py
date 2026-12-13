@@ -201,6 +201,8 @@ def _pipeline_lsp_config_files(ctx: Any) -> tuple[str, ...]:
         target_decision=ctx.target_decision,
         executable_context=(effective_allow_map(ctx), True),
         no_policy=ctx.no_policy,
+        # A native plugin this run declares loads its servers itself (#4956).
+        claude_native_keys=frozenset(getattr(ctx, "claude_native_keys", ())),
     )
     if not prepared.dependencies:
         return ()
@@ -236,4 +238,117 @@ def _pipeline_mcp_config_files(ctx: Any) -> tuple[str, ...]:
         scope=ctx.scope,
         mcp_deps=ctx.preview_mcp_dependencies,
         lockfile=getattr(ctx, "existing_lockfile", None),
+    )
+
+
+def refuse_unmanaged_service_writes(
+    ctx: Any,
+    *,
+    mcp_deps: list[Any],
+    existing_lock: Any,
+    prepared_lsp: Any,
+    target_context: tuple[Any, Any, Any],
+    dry_run: bool = False,
+) -> None:
+    """Judge ``unmanaged_files`` on a services-only install before it writes (#4956).
+
+    An ``apm install`` with no package work skips the pipeline and its
+    release gate, so the MCP and LSP config files the services stage is about
+    to write are judged here as one projection, with the files already in the
+    governed directories, under the policy of the root the install writes to.
+    An install that writes no config file is not judged; *dry_run* previews
+    the verdict without stopping.
+    """
+    from apm_cli.constants import InstallMode
+    from apm_cli.core.scope import get_deploy_root, is_user_scope, manifest_root
+    from apm_cli.install.commit_gate import judges_unmanaged_files, refuse_unmanaged_files
+    from apm_cli.policy.install_preflight import enforced_entry_policy
+
+    user_scope = is_user_scope(ctx.scope)
+    policy = enforced_entry_policy(
+        manifest_root(get_deploy_root(ctx.scope), user_scope=user_scope), no_policy=ctx.no_policy
+    )
+    if not judges_unmanaged_files(policy):
+        return
+    apm_config, target_decision, scope = target_context
+    projected: tuple[str, ...] = ()
+    if ctx.install_mode != InstallMode.APM and target_decision is not None:
+        projected += projected_mcp_config_files(
+            project_root=ctx.project_root,
+            user_scope=user_scope,
+            runtime=ctx.runtime,
+            exclude=ctx.exclude,
+            apm_config=apm_config,
+            explicit_target=target_decision.value,
+            target_decision=target_decision,
+            scope=scope,
+            mcp_deps=mcp_deps,
+            lockfile=existing_lock,
+        )
+    if prepared_lsp.dependencies:
+        projected += lsp_config_files(
+            prepared_lsp.target_runtimes or (),
+            prepared_lsp.dependencies,
+            project_root=ctx.project_root,
+            user_scope=user_scope,
+        )
+    if not projected:
+        return  # no config write: the install changes nothing the gate governs
+    refuse_unmanaged_files(
+        ctx.logger,
+        policy,
+        ctx.project_root,
+        existing_lock,
+        dry_run=dry_run,
+        projected_writes=projected,
+    )
+
+
+def preview_unmanaged_service_writes(ctx: Any, mcp_deps: list[Any]) -> None:
+    """Preview, under ``--dry-run``, the verdict a services-only install would get (#4956).
+
+    Prepares the MCP and LSP writes as the services stage does, silently and
+    without writing, and reports each config file the gate would refuse.
+    """
+    from apm_cli.constants import InstallMode
+    from apm_cli.core.scope import get_modules_dir, is_user_scope
+    from apm_cli.core.target_detection import resolve_package_target_decision
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
+    from apm_cli.install.lsp.integration import lsp_target_config, prepare_lsp_integration
+    from apm_cli.install.mcp.collision_preflight import _Silent
+    from apm_cli.models.apm_package import APMPackage
+
+    user_scope = is_user_scope(ctx.scope)
+    package = APMPackage.from_apm_yml(ctx.manifest_path)
+    lock_path = get_lockfile_path(ctx.apm_dir)
+    existing_lock = LockFile.read(lock_path)
+    decision = resolve_package_target_decision(
+        ctx.project_root,
+        package=package,
+        explicit_target=ctx.target or ctx.runtime,
+        user_scope=user_scope,
+    )
+    apm_config = lsp_target_config(package)
+    prepared_lsp = prepare_lsp_integration(
+        apm_package=package,
+        apm_modules_path=get_modules_dir(ctx.scope),
+        lock_path=lock_path,
+        project_root=ctx.project_root,
+        should_install=ctx.install_mode is InstallMode.ALL,
+        logger=_Silent(),
+        existing_lock=existing_lock,
+        user_scope=user_scope,
+        runtime=ctx.runtime,
+        exclude=ctx.exclude,
+        target_context=(apm_config, decision.value, ctx.scope),
+        target_decision=decision,
+        no_policy=ctx.no_policy,
+    )
+    refuse_unmanaged_service_writes(
+        ctx,
+        mcp_deps=mcp_deps,
+        existing_lock=existing_lock,
+        prepared_lsp=prepared_lsp,
+        target_context=(apm_config, decision, ctx.scope),
+        dry_run=True,
     )
