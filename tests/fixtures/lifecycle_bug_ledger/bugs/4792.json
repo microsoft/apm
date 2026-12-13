@@ -25,6 +25,7 @@
     "tests/unit/integration/test_mcp_removal_matrix_coverage.py::test_native_comparison_covers_every_mcp_writer",
     "tests/integration/test_mcp_stale_removal_ownership_lifecycle.py::test_an_unusable_jetbrains_config_blocks_every_removal_path",
     "tests/integration/test_mcp_legacy_unrecorded_claim_lifecycle.py::test_a_legacy_jetbrains_claim_only_in_the_obsolete_file_is_announced",
-    "tests/integration/test_mcp_legacy_unrecorded_claim_lifecycle.py::test_a_jetbrains_entry_apm_did_not_write_is_refused_and_the_remedy_converges"
+    "tests/integration/test_mcp_legacy_unrecorded_claim_lifecycle.py::test_a_jetbrains_entry_apm_did_not_write_is_refused_and_the_remedy_converges",
+    "tests/integration/test_intellij_mcp_config_lifecycle.py::test_an_obsolete_copy_moves_only_when_it_proves_apms_write"
   ]
 }
