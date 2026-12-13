@@ -23,7 +23,11 @@ _GRANT_SITES = {
     "root_authored": {"integration/mcp_config_view.py"},
     "ROOT_AUTHORED_INFO_KEY": {"integration/mcp_integrator.py"},
     # gemini grants from the root marker; the owner forwards it to its resolver.
-    "host_environment": {"adapters/client/gemini.py", "mcp_env_reference.py"},
+    "host_environment": {
+        "adapters/client/gemini.py",
+        "adapters/client/codex.py",
+        "mcp_env_reference.py",
+    },
 }
 
 
@@ -51,8 +55,9 @@ def test_only_the_owners_grant_host_environment_reads() -> None:
     assert _writers() == _GRANT_SITES
 
 
-def test_the_adapter_grants_host_environment_only_from_the_root_marker() -> None:
-    source = (_SRC / "adapters/client/gemini.py").read_text(encoding="utf-8")
+@pytest.mark.parametrize("adapter", ["adapters/client/gemini.py", "adapters/client/codex.py"])
+def test_the_adapter_grants_host_environment_only_from_the_root_marker(adapter: str) -> None:
+    source = (_SRC / adapter).read_text(encoding="utf-8")
     calls = [
         keyword.value
         for node in ast.walk(ast.parse(source))

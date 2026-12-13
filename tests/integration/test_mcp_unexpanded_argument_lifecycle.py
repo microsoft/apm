@@ -162,7 +162,8 @@ def test_an_input_server_never_breaks_the_other_servers_or_targets(scene: Harnes
     assert "${input:" not in _configs(scene), describe(result)
 
 
-# -- (c) No expansion on these targets: the entry is written with one warning.
+# -- (c) No expansion on these targets: one warning names the placeholder. Pi refuses
+# a ${VAR} in a field it does not expand (mcp_json_values), so nothing is written there.
 _WARN_ROWS = [
     ("windsurf", "dollar"),
     ("hermes", "env-prefix"),
@@ -182,12 +183,12 @@ def test_an_unexpanded_argument_reference_warns_once(
     result = scene.install(target, user=False)
 
     assert result.returncode == 0, describe(result)
-    warned = [
-        line
-        for line in _lines(result)
-        if f"MCP server '{_NAME}' for {target}: args reference" in line
-    ]
+    warned = [line for line in _lines(result) if f"'{_NAME}' for {target}:" in line]
     assert len(warned) == 1 and _VAR in warned[0], describe(result)
     configs = _configs(scene)
-    assert _NAME in configs and _VAR in configs, describe(result)
     assert _VALUE not in configs, configs
+    if target == "pi":
+        assert "Skipping MCP server" in warned[0] and _NAME not in configs, describe(result)
+    else:
+        assert "args reference" in warned[0], describe(result)
+        assert _NAME in configs and _VAR in configs, describe(result)
