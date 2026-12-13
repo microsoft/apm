@@ -104,9 +104,6 @@ CREDITS = credits(
         "test_another_installations_user_scope_evidence_is_set_aside_and_its_entry_kept[codex]": [
             _NO_LOCK_USER_OTHER
         ],
-        "test_a_second_apm_home_that_never_wrote_the_entry_leaves_it_byte_identical": [
-            _NO_LOCK_USER_OTHER
-        ],
     },
 )
 
