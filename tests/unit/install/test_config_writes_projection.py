@@ -12,9 +12,11 @@ from apm_cli.core.target_detection import EffectiveTargetDecision
 from apm_cli.install.commit_gate import refuse_unmanaged_files
 from apm_cli.install.config_writes import (
     _materialized_roots,
+    lsp_config_files,
     mcp_config_files,
     writing_runtimes,
 )
+from apm_cli.models.dependency.lsp import LSPDependency
 from apm_cli.policy.schema import UnmanagedFilesPolicy
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-install-commit-order")]
@@ -58,6 +60,18 @@ def test_a_runtime_that_holds_recorded_servers_stays_projected() -> None:
     lock = SimpleNamespace(mcp_target_servers={"kiro": ["old"], "claude": []})
 
     assert writing_runtimes(["claude", "kiro"], [restricted], lock) == ["claude", "kiro"]
+
+
+def test_lsp_configs_are_projected_only_for_lsp_runtimes_a_server_reaches(tmp_path: Path) -> None:
+    server = LSPDependency.from_dict(
+        {"name": "srv", "command": "srv-ls", "extensionToLanguage": {".x": "x"}}
+    )
+
+    assert lsp_config_files(
+        ["cursor", "claude", "copilot"], [server], project_root=tmp_path, user_scope=False
+    ) == (".github/lsp.json", ".claude/skills/apm-lsp/.claude-plugin/plugin.json")
+    assert lsp_config_files(["copilot"], [], project_root=tmp_path, user_scope=False) == ()
+    assert not (tmp_path / ".github").exists()
 
 
 class _Logger:

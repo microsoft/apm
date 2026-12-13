@@ -1,9 +1,9 @@
 """Config files an install writes through server ownership (#4956).
 
-MCP server entries land in a runtime's shared config (``.kiro/settings/mcp.json``,
-``.gemini/settings.json``) under an ownership record, never a ``deployed_files``
-claim. ``unmanaged_files`` judges them anyway, so the install projects the
-files it would create or edit and hands them to the one unmanaged-files
+MCP and LSP server entries land in a runtime's config (``.kiro/settings/mcp.json``,
+``.gemini/settings.json``, ``.github/lsp.json``) under an ownership record, never
+a ``deployed_files`` claim. ``unmanaged_files`` judges them anyway, so the install
+projects the files it would create or edit and hands them to the one unmanaged-files
 collector (``policy_checks._check_unmanaged_files``) before any write.
 """
 
@@ -149,7 +149,75 @@ def mcp_entry_writer(scope: Any, runtime: Any, exclude: Any, target_decision: An
     )
 
 
+def lsp_config_files(
+    runtimes: Iterable[str], lsp_deps: list[Any], *, project_root: Path, user_scope: bool
+) -> tuple[str, ...]:
+    """Project-relative LSP config files the install writes *lsp_deps* to on *runtimes*.
+
+    A runtime is written only when one of *lsp_deps* is expressible there, as
+    ``LSPIntegrator.install`` skips the others.
+    """
+    from apm_cli.integration.lsp_integrator import LSPIntegrator
+
+    found: dict[str, None] = {}
+    for runtime in LSPIntegrator.supported_target_runtimes(list(runtimes)):
+        if not LSPIntegrator.expressible_server_names(lsp_deps, runtime):
+            continue
+        path = LSPIntegrator.config_path(runtime, project_root, user_scope=user_scope)
+        rel = _project_relative(path, project_root)
+        if rel is not None:
+            found[rel] = None
+    return tuple(found)
+
+
+def _pipeline_lsp_config_files(ctx: Any) -> tuple[str, ...]:
+    """LSP config files the services stage writes after the pipeline, as it prepares them."""
+    from apm_cli.core.scope import get_modules_dir, is_user_scope
+    from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.install.lsp.integration import (
+        LspPreflight,
+        lsp_target_config,
+        prepare_lsp_integration,
+    )
+    from apm_cli.install.mcp.collision_preflight import _Silent
+    from apm_cli.install.template import effective_allow_map
+
+    filters = getattr(ctx, "lsp_preflight", None)
+    if not isinstance(filters, LspPreflight) or ctx.target_decision is None:
+        return ()
+    user_scope = is_user_scope(ctx.scope)
+    prepared = prepare_lsp_integration(
+        apm_package=ctx.apm_package,
+        apm_modules_path=get_modules_dir(ctx.scope),
+        lock_path=get_lockfile_path(ctx.apm_dir),
+        project_root=ctx.project_root,
+        should_install=True,
+        logger=_Silent(),
+        existing_lock=getattr(ctx, "existing_lockfile", None),
+        user_scope=user_scope,
+        runtime=filters.runtime,
+        exclude=filters.exclude,
+        target_context=(lsp_target_config(ctx.apm_package), ctx.target_decision.value, ctx.scope),
+        target_decision=ctx.target_decision,
+        executable_context=(effective_allow_map(ctx), True),
+        no_policy=ctx.no_policy,
+    )
+    if not prepared.dependencies:
+        return ()
+    return lsp_config_files(
+        prepared.target_runtimes or (),
+        prepared.dependencies,
+        project_root=ctx.project_root,
+        user_scope=user_scope,
+    )
+
+
 def pipeline_config_files(ctx: Any) -> tuple[str, ...]:
+    """MCP and LSP config files the install's services stage would write for *ctx*."""
+    return _pipeline_mcp_config_files(ctx) + _pipeline_lsp_config_files(ctx)
+
+
+def _pipeline_mcp_config_files(ctx: Any) -> tuple[str, ...]:
     """MCP config files the install pipeline's MCP stage would write for *ctx*."""
     from apm_cli.core.scope import is_user_scope
     from apm_cli.install.lsp.integration import lsp_target_config
