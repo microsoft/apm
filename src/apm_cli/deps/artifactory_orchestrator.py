@@ -331,6 +331,8 @@ class ArtifactoryOrchestrator:
 
         _debug(f"Downloading from Artifactory: {host}/{prefix}/{owner}/{repo}#{ref}")
         self._progress(progress_obj, progress_task_id, completed=10)
+        if target_path.exists() and any(target_path.iterdir()):
+            __import__("shutil").rmtree(target_path)
         # The archive replaces target_path only once fully extracted, so a
         # failed download keeps the previous install (#3110).
         self._archive_downloader.download_artifactory_archive(
