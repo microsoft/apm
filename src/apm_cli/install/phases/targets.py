@@ -549,9 +549,11 @@ def run(ctx: InstallContext) -> None:
     # Resolve v2 targets for project scope, or set up user-scope dirs.
     _targets = _resolve_targets_by_scope(ctx, _targets, _explicit, _is_user)
     if _is_user and ctx.logger:
-        from apm_cli.core.scope import warn_unsupported_user_scope
+        from apm_cli.install import static_notices
 
-        if scope_warning := warn_unsupported_user_scope(t.name for t in _targets):
+        # Noted: a replayed no-op may repeat this pure notice (install/static_notices.py).
+        names = tuple(t.name for t in _targets)
+        if scope_warning := static_notices.note("unsupported_user_scope", names):
             ctx.logger.warning(scope_warning)
 
     # Legacy detect_target call -- return values are not consumed by any

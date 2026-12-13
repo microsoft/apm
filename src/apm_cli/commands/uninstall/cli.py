@@ -534,6 +534,7 @@ def _refuse_unvalidated_paths(
     if refusal := foreign_link_refusal(Path(deploy_root) / path for path in rejected):
         logger.error(f"Uninstall stopped: {refusal} No APM writes were made.")  # named once
         sys.exit(1)
+    _refuse_moved_user_root(rejected, logger, user_scope=scope is InstallScope.USER)
     logger.error("Uninstall stopped: apm.lock.yaml records paths APM does not manage:")
     for path in rejected:
         logger.error(f"  - {path}")
@@ -541,6 +542,23 @@ def _refuse_unvalidated_paths(
         "Restore apm.lock.yaml from version control or "
         f"{LOCKFILE_UNMANAGED_PATHS.clause()}; no APM writes were made."
     )
+    sys.exit(1)
+
+
+def _refuse_moved_user_root(paths, logger, *, user_scope: bool) -> None:
+    """Stop with the honest limit when recorded files sit under an earlier user root.
+
+    No ``apm install`` repair is offered: none converges for this shape yet (#5928).
+    """
+    from ...integration.user_root_paths import moved_user_root_lines
+
+    lines = moved_user_root_lines(list(paths)) if user_scope else []
+    if not lines:
+        return
+    logger.error("Uninstall stopped: " + lines[0])
+    for line in lines[1:]:
+        logger.error(line)
+    logger.progress("No APM writes were made.")
     sys.exit(1)
 
 
@@ -947,6 +965,8 @@ def _refuse_uninstall_without_evidence(
         return frozenset(claim for claim, _ in refused)
     _cleanup_staged_local_refreshes(staged_refreshes, modules_dir)
     logger.render_summary()
+    # Only the refused files: another profile's rows are kept, never "no longer managed".
+    _refuse_moved_user_root([claim for claim, _ in refused], logger, user_scope=user_scope)
     logger.error(
         "Uninstall refused: deleting these tracked files needs deployment evidence that "
         "APM wrote them. Nothing was removed; apm.yml and apm.lock.yaml were not changed."

@@ -380,7 +380,9 @@ class IsolatedApmEnvironment:
         work_root = root / "work"
         temp_root = root / "tmp"
         guard_root = root / "network_guard"
-        xdg_config_root = root / "xdg-config"
+        # The XDG default (~/.config): OpenCode's user root follows
+        # XDG_CONFIG_HOME, so a root outside HOME would move it (#5844).
+        xdg_config_root = home / ".config"
         xdg_data_root = root / "xdg-data"
         xdg_cache_root = root / "xdg-cache"
         local_app_data = root / "local-app-data"

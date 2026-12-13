@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from apm_cli.adapters.client.cursor import CursorClientAdapter
 from apm_cli.factory import ClientFactory
+from tests.utils.mcp_owned_baseline import owned_baseline
 
 
 class TestCursorClientFactory(unittest.TestCase):
@@ -147,7 +148,11 @@ class TestMCPIntegratorCursorStaleCleanup(unittest.TestCase):
             json.dumps({"mcpServers": {"keep": {"command": "k"}, "stale": {"command": "s"}}}),
             encoding="utf-8",
         )
-        MCPIntegrator.remove_stale({"stale"}, runtime="cursor")
+        MCPIntegrator.remove_stale(
+            {"stale"},
+            runtime="cursor",
+            **owned_baseline("cursor", {"stale"}, project_root=Path(self.tmp.name)),
+        )
         data = json.loads(self.mcp_json.read_text(encoding="utf-8"))
         self.assertIn("keep", data["mcpServers"])
         self.assertNotIn("stale", data["mcpServers"])
@@ -175,6 +180,7 @@ class TestMCPIntegratorCursorStaleCleanup(unittest.TestCase):
             {"stale"},
             runtime="cursor",
             project_root=other_root,
+            **owned_baseline("cursor", {"stale"}, project_root=other_root),
         )
 
         data = json.loads(mcp_json.read_text(encoding="utf-8"))

@@ -6,6 +6,9 @@ import budget owner, and guard-less semantic checks -- plus their shared
 helper module, so no check module outgrows the module size budget.
 """
 
+from scripts.architecture_linter.checks.contracts_mcp_removal_ownership import (
+    RULES as _MCP_REMOVAL_RULES,
+)
 from scripts.architecture_linter.checks.registry_cli_startup import (
     COLLECTORS as _CLI_STARTUP_COLLECTORS,
 )
@@ -50,6 +53,7 @@ RULES = (
     + _OUTPUT_RULES
     + _SCOPE_MANIFEST_RULES
     + _SEMANTIC_RULES
+    + _MCP_REMOVAL_RULES
     + _MODULE_OWNERSHIP_RULES
     + _CONSOLE_STREAM_RULES
     + _HARNESS_LITERAL_RULES

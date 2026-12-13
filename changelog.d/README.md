@@ -12,7 +12,7 @@ the version block and deletes them.
 | Slug | CHANGELOG section |
 |------|-------------------|
 | `breaking-changes` | Breaking changes (line starts with `**BREAKING:**`; minor or major releases only) |
-| `upgrade-notes` | Upgrade notes (must-act, not breaking) |
+| `upgrade-notes` | Upgrade notes (rare: must-act, not breaking, not a fix; a fix with a user step is `fixed`) |
 | `added` | Added |
 | `changed` | Changed |
 | `deprecated` | Deprecated |
