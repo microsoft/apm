@@ -451,6 +451,34 @@ def test_empty_string_host_type_fails_closed_with_its_own_message() -> None:
     assert str(exc_info.value) == "lockfile host_type must be a non-empty string"
 
 
+@pytest.mark.parametrize(
+    ("field_name", "raw", "supported"),
+    [
+        (
+            "exec_status",
+            " Retired ",
+            "absent, denied, deployed, gated_pending_approval",
+        ),
+        ("host_type", " Sourcehut ", ", ".join(sorted(_ALLOWED_HOST_TYPES))),
+    ],
+)
+def test_unsupported_value_error_names_its_field_raw_value_and_supported_values(
+    field_name: str, raw: str, supported: str
+) -> None:
+    """A value only a newer APM writes is refused with its field, raw value and the
+    supported values (#5789). ``LockFile.read`` keeps them: see
+    ``test_lockfile_unsupported_value_read.py``."""
+    from apm_cli.deps.lockfile import UnsupportedLockfileValueError
+
+    with pytest.raises(UnsupportedLockfileValueError) as exc_info:
+        LockedDependency.from_dict({"repo_url": "acme/example", field_name: raw})
+
+    assert str(exc_info.value) == (
+        f"Unsupported lockfile {field_name}: {raw}. Supported values: {supported}"
+    )
+    assert (exc_info.value.field, exc_info.value.value) == (field_name, raw)
+
+
 # --------------------------------------------------------------------------
 # 5 & 6. ADO transient coordinate derivation: round trip, never persisted,
 #         idempotent, and host-gated (not repo_url-shape-gated).
