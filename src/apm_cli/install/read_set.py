@@ -153,34 +153,45 @@ class ReadSet:
             self.doubts.append(reason)
 
     def open(self, path: Any, mode: Any, flags: Any) -> None:
-        if path is None:
+        if path is None or isinstance(path, int):
             return
         writes = (isinstance(mode, str) and any(c in mode for c in "wax+")) or (
             isinstance(flags, int) and flags & _WRITE_FLAGS
         )
-        absolute = self._path(path)
-        if absolute is None:
-            return
         if writes:
-            if _bytecode_cache(absolute):
+            absolute = self._path(path)
+            if absolute is None or _bytecode_cache(absolute):
                 return  # the interpreter caching compiled code: not install state
             self.wrote("open", (absolute,))
         else:
-            self.opened.add(absolute)
+            self.opened.add(_raw(path))
 
     def probe(self, path: Any) -> None:
-        absolute = self._path(path)
-        if absolute is not None:
-            self.probed.add(absolute)
+        # The hot path: raw text only; normalized once in snapshot().
+        if not isinstance(path, int):
+            self.probed.add(_raw(path))
 
     def listing(self, path: Any) -> None:
         if isinstance(path, int):
             if not self.in_rmtree():
                 self.doubt("listed a directory by fd")
             return
-        absolute = self._path(self.cwd if path is None else path)
-        if absolute is not None:
-            self.listed.add(absolute)
+        self.listed.add(_raw(self.cwd if path is None else path))
+
+    def resolved(self, raw: set[str]) -> set[str]:
+        """Absolute, normalized, minus the ignored paths."""
+        join, norm, cwd = os.path.join, os.path.normpath, self.cwd
+        return {norm(join(cwd, text)) for text in raw} - set(self._ignore)
+
+
+def _raw(path: Any) -> str:
+    return path if type(path) is str else os.fsdecode(os.fspath(path))
+
+
+def _code_roots() -> tuple[str, ...]:
+    """The interpreter's own trees: code the build identity binds, keyed by stat only."""
+    roots = {sys.prefix, sys.base_prefix, sys.exec_prefix}
+    return tuple(os.path.join(os.path.realpath(root), "") for root in roots if root)
 
 
 def _bytecode_cache(path: str) -> bool:
@@ -314,7 +325,7 @@ def _digest(path: str, info: os.stat_result) -> str:
         return hashlib.sha256(handle.read()).hexdigest()
 
 
-def _kind(info: os.stat_result | None, path: str) -> str:
+def _kind(info: os.stat_result | None, path: str, *, allow_links: bool = False) -> str:
     """'absent', 'dir' or 'file'; ValueError for anything a snapshot cannot prove (C3)."""
     if info is None:
         return "absent"
@@ -322,7 +333,7 @@ def _kind(info: os.stat_result | None, path: str) -> str:
         return "dir"
     if not stat.S_ISREG(info.st_mode):
         raise ValueError(f"{path} is not a regular file or directory")
-    if info.st_nlink > 1:
+    if info.st_nlink > 1 and not allow_links:
         raise ValueError(f"{path} is multiply linked")
     return "file"
 
@@ -344,18 +355,25 @@ def snapshot(reads: ReadSet) -> dict:
     for path in sorted(reads.journaled):
         if _lstat(path) is not None:
             raise ValueError(f"left {path}")  # a journal write that stayed is a change
+    opened, probed, listed = (
+        reads.resolved(raw) for raw in (reads.opened, reads.probed, reads.listed)
+    )
+    code = _code_roots()
     paths: dict[str, Any] = {}
-    for path in sorted(reads.opened | reads.probed | reads.listed):
+    for path in sorted(opened | probed | listed):
         info = _lstat(path)
-        kind = _kind(info, path)
+        is_code = path.startswith(code)
+        # Code under the interpreter's prefix may be hard-linked (uv's cache); it
+        # is bound by the build identity and keyed by its stat tuple.
+        kind = _kind(info, path, allow_links=is_code)
         row: dict[str, Any] = {"kind": kind}
         if info is not None:
             row["mode"] = stat.S_IMODE(info.st_mode)
         if kind == "file":
             row["stat"] = _tuple(info)
-            if path in reads.opened:
+            if path in opened and not is_code:
                 row["sha256"] = _digest(path, info)
-        if kind == "dir" and path in reads.listed:
+        if kind == "dir" and path in listed:
             row["entries"] = _entries(path)
         paths[path] = row
     return {"cwd": reads.cwd, "paths": paths}
@@ -368,7 +386,7 @@ def unchanged(shot: dict, issued_ns: int) -> str:
     for path, row in (shot.get("paths") or {}).items():
         info = _lstat(path)
         try:
-            kind = _kind(info, path)
+            kind = _kind(info, path, allow_links=row.get("kind") == "file" and "sha256" not in row)
         except ValueError:
             return path
         if kind != row.get("kind") or (
