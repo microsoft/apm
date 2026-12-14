@@ -36,6 +36,10 @@ pytestmark = [
 ]
 
 _MALFORMED = "lockfile_version: [\n  :: {{\n"
+_CAUSES = {
+    "malformed-yaml": "Invalid lockfile YAML",
+    "unsupported-version": "lockfile version '99'",
+}
 _PLAN_LINES = ("Dry run mode", "Dry run completed", "Dry run incomplete", "would configure")
 _ARGS = ("install", "--no-frozen")
 
@@ -92,13 +96,16 @@ def _verdict(output: str) -> list[str]:
     ]
 
 
-def _refused_lock(good: bytes, kind: str) -> bytes:
+def _refuse(lock: Path, kind: str) -> None:
     if kind == "malformed-yaml":
-        return _MALFORMED.encode()
-    return b"\n".join(
-        b"lockfile_version: '99'" if line.startswith(b"lockfile_version:") else line
-        for line in good.split(b"\n")
-    )
+        lock.write_text(_MALFORMED, encoding="utf-8")
+    else:
+        lock.write_bytes(
+            b"\n".join(
+                b"lockfile_version: '99'" if line.startswith(b"lockfile_version:") else line
+                for line in lock.read_bytes().split(b"\n")
+            )
+        )
 
 
 @pytest.mark.parametrize("kind", ["malformed-yaml", "unsupported-version"])
@@ -112,8 +119,7 @@ def test_dry_run_refuses_the_lockfile_the_install_refuses(
     _MANIFESTS[manifest](project, "consumer")
     seeded = runner.run(_ARGS, cwd=project, env=env)
     assert seeded.returncode == 0, seeded.stdout + seeded.stderr
-    lock = project / "apm.lock.yaml"
-    lock.write_bytes(_refused_lock(lock.read_bytes(), kind))
+    _refuse(project / "apm.lock.yaml", kind)
     before = _tree(project)
 
     dry = runner.run((*_ARGS, "--dry-run"), cwd=project, env=env)
@@ -127,8 +133,7 @@ def test_dry_run_refuses_the_lockfile_the_install_refuses(
     assert real.returncode == 1, real_output
     assert _tree(project) == before
     expected = _verdict(real_output)
-    cause = "Invalid lockfile YAML" if kind == "malformed-yaml" else "lockfile version '99'"
-    assert any(cause in line for line in expected), real_output
+    assert any(_CAUSES[kind] in line for line in expected), real_output
     assert _verdict(dry_output) == expected, dry_output
     assert dry_output.isascii()
 
@@ -141,7 +146,8 @@ def test_dry_run_names_the_user_lockfile_it_refuses(tmp_path: Path, apm_binary_p
     _lsp_manifest(isolated.config_root, "user")
     assert runner.run(_ARGS, cwd=project, env=env).returncode == 0
     assert runner.run((*_ARGS, "-g"), cwd=project, env=env).returncode == 0
-    (isolated.config_root / "apm.lock.yaml").write_text(_MALFORMED, encoding="utf-8")
+    user_lock = isolated.config_root / "apm.lock.yaml"
+    _refuse(user_lock, "malformed-yaml")
     before = (_tree(project), _tree(isolated.config_root))
 
     dry = runner.run((*_ARGS, "-g", "--dry-run"), cwd=project, env=env)
@@ -154,10 +160,51 @@ def test_dry_run_names_the_user_lockfile_it_refuses(tmp_path: Path, apm_binary_p
 
     assert real.returncode == 1, real_output
     expected = _verdict(real_output)
-    assert "Move apm.lock.yaml aside, then run 'apm install -g'" in " ".join(expected), real_output
+    assert any(_CAUSES["malformed-yaml"] in line for line in expected), real_output
+    assert "then run 'apm install -g'" in " ".join(expected), real_output
     assert _verdict(dry_output) == expected, dry_output
     # The project lockfile stays valid: the user lockfile is the one refused.
     assert runner.run((*_ARGS, "--dry-run"), cwd=project, env=env).returncode == 0
+
+
+# The arguments before and after ``--dry-run``: a direct MCP command follows ``--``.
+_ADDS = {
+    "positional-package": (("install", "--no-frozen", "./pkgs/local-a"), ()),
+    "direct-mcp": (
+        ("install", "--no-frozen", "--mcp", "direct-srv", "--target", "copilot"),
+        ("--", "echo", "hi"),
+    ),
+}
+
+
+@pytest.mark.parametrize("add", sorted(_ADDS))
+def test_dry_run_that_adds_refuses_the_lockfile_the_install_refuses(
+    tmp_path: Path, apm_binary_path: Path, add: str
+) -> None:
+    isolated, env, runner = _world(tmp_path, apm_binary_path)
+    project = isolated.work_root / "consumer"
+    project.mkdir(parents=True)
+    _local_apm_manifest(project, "consumer")
+    _lsp_manifest(project, "consumer")  # the package stays on disk, undeclared
+    assert runner.run(_ARGS, cwd=project, env=env).returncode == 0
+    _refuse(project / "apm.lock.yaml", "malformed-yaml")
+    before = _tree(project)
+    head, tail = _ADDS[add]
+
+    dry = runner.run((*head, "--dry-run", *tail), cwd=project, env=env)
+    dry_output = dry.stdout + dry.stderr
+    assert dry.returncode == 1, dry_output
+    assert _tree(project) == before
+    assert not [line for line in dry_output.splitlines() if any(p in line for p in _PLAN_LINES)]
+    real = runner.run((*head, *tail), cwd=project, env=env)
+    real_output = real.stdout + real.stderr
+
+    assert real.returncode == 1, real_output
+    assert (project / "apm.yml").read_bytes() == before["apm.yml"]
+    assert (project / "apm.lock.yaml").read_bytes() == before["apm.lock.yaml"]
+    expected = _verdict(real_output)
+    assert any(_CAUSES["malformed-yaml"] in line for line in expected), real_output
+    assert _verdict(dry_output) == expected, dry_output
 
 
 @pytest.mark.parametrize("lockfile", ["valid", "absent"])
