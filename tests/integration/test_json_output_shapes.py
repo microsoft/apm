@@ -269,6 +269,11 @@ def _mismatches(value: Any, spec: Any, where: str = "$") -> list[str]:
         return [
             m for i, item in enumerate(value) for m in _mismatches(item, spec[0], f"{where}[{i}]")
         ]
+    return _leaf_mismatches(value, spec, where)
+
+
+def _leaf_mismatches(value: Any, spec: type | None, where: str) -> list[str]:
+    """Check a JSON type or null, keeping booleans distinct from integers."""
     if spec is None:
         return [] if value is None else [f"{where}: expected null, got {type(value).__name__}"]
     if spec is int and isinstance(value, bool):
@@ -331,13 +336,11 @@ class _Cli:
         (self.project / LOCKFILE_NAME).write_text(lockfile.to_yaml(), encoding="utf-8")
 
 
-@pytest.fixture
-def cli(tmp_path: Path, apm_binary_path: Path) -> _Cli:
-    return _Cli(tmp_path, apm_binary_path)
-
-
 @pytest.mark.parametrize("args", [("--json",), ("--json", "--all")], ids=["default", "all"])
-def test_targets_json_is_a_top_level_array_of_target_rows(cli: _Cli, args: tuple[str, ...]):
+def test_targets_json_is_a_top_level_array_of_target_rows(
+    tmp_path: Path, apm_binary_path: Path, args: tuple[str, ...]
+) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
     result = cli.run("targets", *args)
 
     assert result.returncode == 0, result.stderr
@@ -347,7 +350,10 @@ def test_targets_json_is_a_top_level_array_of_target_rows(cli: _Cli, args: tuple
     assert _seeded_breaks(payload, TARGETS)
 
 
-def test_experimental_list_json_is_a_top_level_array_of_flag_rows(cli: _Cli):
+def test_experimental_list_json_is_a_top_level_array_of_flag_rows(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
     result = cli.run("experimental", "list", "--json")
 
     assert result.returncode == 0, result.stderr
@@ -358,7 +364,10 @@ def test_experimental_list_json_is_a_top_level_array_of_flag_rows(cli: _Cli):
 
 
 @pytest.mark.parametrize("flag", [("--json",), ("-o", "json")], ids=["json-flag", "output-json"])
-def test_policy_status_json_keeps_its_report_shape(cli: _Cli, flag: tuple[str, ...]):
+def test_policy_status_json_keeps_its_report_shape(
+    tmp_path: Path, apm_binary_path: Path, flag: tuple[str, ...]
+) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
     result = cli.run("policy", "status", *flag)
 
     assert result.returncode == 0, result.stderr
@@ -367,7 +376,8 @@ def test_policy_status_json_keeps_its_report_shape(cli: _Cli, flag: tuple[str, .
     assert _seeded_breaks(payload, POLICY_STATUS)
 
 
-def test_deps_why_json_keeps_its_explanation_shape(cli: _Cli):
+def test_deps_why_json_keeps_its_explanation_shape(tmp_path: Path, apm_binary_path: Path) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
     cli.lock(("acme/big-skills", "1.2.4", 1, None), ("acme/shared", "1.4.2", 2, "acme/big-skills"))
 
     result = cli.run("deps", "why", "shared", "--json")
@@ -388,8 +398,9 @@ def test_deps_why_json_keeps_its_explanation_shape(cli: _Cli):
     ids=["no-lockfile", "ambiguous", "not-installed"],
 )
 def test_deps_why_json_errors_keep_their_payload_shape(
-    cli: _Cli, lock: bool, query: str, code: int, spec: dict
-):
+    tmp_path: Path, apm_binary_path: Path, lock: bool, query: str, code: int, spec: dict
+) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
     if lock:
         cli.lock(("acme/shared", "1.0.0", 1, None), ("other/shared", "2.0.0", 1, None))
 
@@ -403,7 +414,10 @@ def test_deps_why_json_errors_keep_their_payload_shape(
 
 
 @pytest.mark.parametrize("args", [("--json",), ("--json", "--dry-run")], ids=["write", "dry-run"])
-def test_pack_json_keeps_its_envelope_shape(cli: _Cli, args: tuple[str, ...]):
+def test_pack_json_keeps_its_envelope_shape(
+    tmp_path: Path, apm_binary_path: Path, args: tuple[str, ...]
+) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
     cli.write("apm.yml", "name: demo\nversion: 1.0.0\ntargets: [claude]\n")
     cli.write(".apm/skills/hello/SKILL.md", "---\nname: hello\ndescription: hi\n---\nbody\n")
 
@@ -416,7 +430,10 @@ def test_pack_json_keeps_its_envelope_shape(cli: _Cli, args: tuple[str, ...]):
     assert _seeded_breaks(payload, PACK)
 
 
-def test_pack_json_failure_keeps_its_error_envelope_shape(cli: _Cli):
+def test_pack_json_failure_keeps_its_error_envelope_shape(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
     result = cli.run("pack", "--json")
 
     assert result.returncode == 1, result.stdout + result.stderr
@@ -427,7 +444,10 @@ def test_pack_json_failure_keeps_its_error_envelope_shape(cli: _Cli):
 
 
 @pytest.mark.parametrize("hidden", [False, True], ids=["clean", "finding"])
-def test_audit_json_keeps_its_scan_report_shape(cli: _Cli, hidden: bool):
+def test_audit_json_keeps_its_scan_report_shape(
+    tmp_path: Path, apm_binary_path: Path, hidden: bool
+) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
     body = "hid\u200bden\n" if hidden else "plain\n"
     cli.write(".apm/instructions/x.instructions.md", f'---\napplyTo: "**"\n---\n{body}')
 
@@ -440,7 +460,8 @@ def test_audit_json_keeps_its_scan_report_shape(cli: _Cli, hidden: bool):
     assert _seeded_breaks(payload, AUDIT_SCAN)
 
 
-def test_audit_ci_json_keeps_its_check_report_shape(cli: _Cli):
+def test_audit_ci_json_keeps_its_check_report_shape(tmp_path: Path, apm_binary_path: Path) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
     result = cli.run("audit", "--ci", "--format", "json")
 
     assert result.returncode == 0, result.stdout + result.stderr
@@ -449,7 +470,10 @@ def test_audit_ci_json_keeps_its_check_report_shape(cli: _Cli):
     assert _seeded_breaks(payload, AUDIT_CI)
 
 
-def test_audit_json_unexpected_error_keeps_its_error_envelope_shape(cli: _Cli):
+def test_audit_json_unexpected_error_keeps_its_error_envelope_shape(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
     cli.write(LOCKFILE_NAME, 'lockfile_version: "1"\ndependencies:\n- 5\n')
 
     result = cli.run("audit", "--ci", "--format", "json")
@@ -461,7 +485,8 @@ def test_audit_json_unexpected_error_keeps_its_error_envelope_shape(cli: _Cli):
     assert _seeded_breaks(payload, AUDIT_ERROR)
 
 
-def test_list_json_keeps_its_document_shape(cli: _Cli):
+def test_list_json_keeps_its_document_shape(tmp_path: Path, apm_binary_path: Path) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
     cli.write(".claude/skills/x/SKILL.md", "---\nname: x\ndescription: x\n---\nx\n")
 
     result = cli.run("list", "--format", "json")
@@ -473,7 +498,8 @@ def test_list_json_keeps_its_document_shape(cli: _Cli):
     assert _seeded_breaks(payload, LIST)
 
 
-def test_list_json_error_keeps_its_document_shape(cli: _Cli):
+def test_list_json_error_keeps_its_document_shape(tmp_path: Path, apm_binary_path: Path) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
     result = cli.run("list", "--format", "json", "--target", "bogus")
 
     assert result.returncode == 2, result.stdout + result.stderr
@@ -483,7 +509,8 @@ def test_list_json_error_keeps_its_document_shape(cli: _Cli):
     assert _seeded_breaks(payload, LIST_ERROR)
 
 
-def test_discovery_report_json_keeps_its_shape(cli: _Cli):
+def test_discovery_report_json_keeps_its_shape(tmp_path: Path, apm_binary_path: Path) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
     cli.write(".claude/skills/x/SKILL.md", "---\nname: x\ndescription: x\n---\nx\n")
     cli.write("CLAUDE.md", "Use x.\n")
 
