@@ -96,9 +96,12 @@ class TestParseKvPairs:
         with pytest.raises(click.UsageError, match=r"key cannot be empty"):
             parse_kv_pairs(["=value"], flag_name="--flag")
 
-    def test_empty_key_error_contains_raw_value(self) -> None:
-        with pytest.raises(click.UsageError, match=r"Invalid --header value: key cannot be empty"):
-            parse_kv_pairs(["=v"], flag_name="--header")
+    def test_empty_key_error_names_the_flag_without_the_operand(self) -> None:
+        with pytest.raises(click.UsageError) as exc:
+            parse_kv_pairs(["=OperandValue1"], flag_name="--header")
+        message = exc.value.format_message()
+        assert message == "Invalid --header value: key cannot be empty in KEY=VALUE"
+        assert "OperandValue1" not in message
 
     def test_flag_name_included_in_missing_equals_error(self) -> None:
         with pytest.raises(click.UsageError, match=r"Invalid --my-flag value"):

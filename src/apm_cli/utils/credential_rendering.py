@@ -102,11 +102,15 @@ def mask_known_values(text: str, values: Iterable[str]) -> str:
 
 
 def _mask_parameters(text: str) -> str:
-    """Mask every value of a ``name=value&...`` string (or the whole string)."""
+    """Mask every value of a ``name=value&...`` string (or the whole string).
+
+    A bare component (no ``=``) is a value too, so it is masked; an empty
+    component stays empty (#6135).
+    """
     if "=" not in text:
         return CREDENTIAL_MASK
     return "&".join(
-        f"{name}={CREDENTIAL_MASK}" if sep else name
+        f"{name}={CREDENTIAL_MASK}" if sep else (CREDENTIAL_MASK if name else "")
         for name, sep, _value in (pair.partition("=") for pair in text.split("&"))
     )
 

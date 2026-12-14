@@ -508,6 +508,22 @@ class TestMCPDependencyHardening:
         with pytest.raises(ValueError, match="use http:// or https://"):
             dep.validate(strict=False)
 
+    @pytest.mark.parametrize(
+        ("url", "scheme"),
+        [
+            ("javascript:OpaqueSecretValue1", "javascript"),
+            ("data:text/plain,OpaqueSecretValue1", "data"),
+        ],
+    )
+    def test_an_opaque_url_error_names_the_dependency_and_scheme_only(self, url, scheme):
+        """#6135 T2: a URL without an authority is never previewed."""
+        dep = MCPDependency(name="srv", url=url)
+        with pytest.raises(ValueError) as exc:
+            dep.validate(strict=False)
+        message = str(exc.value)
+        assert "OpaqueSecretValue1" not in message
+        assert f"Invalid MCP url for 'srv': scheme '{scheme}'" in message
+
     # -- Header CRLF rejection ----------------------------------------------
 
     def test_headers_normal_pass(self):

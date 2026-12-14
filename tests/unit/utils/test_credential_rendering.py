@@ -157,6 +157,9 @@ def test_free_text_redaction_covers_colon_passwords_and_username_only_tokens(tex
         ("https://u:p@[::1]:8443/x?q=1#f", False, "https://[::1]:8443/x?q=********#f"),
         (f"https://h.invalid/x?token={_SECRET}#f", True, "https://h.invalid/x#f"),
         (f"https://h.invalid/x?{_SECRET}", False, "https://h.invalid/x?********"),
+        # #6135 T1: a bare component beside pairs is masked; an empty one stays empty.
+        (f"https://h/x?a=1&{_SECRET}", False, "https://h/x?a=********&********"),
+        (f"https://h/x?a=1&&{_SECRET}", False, "https://h/x?a=********&&********"),
         ("https://h.invalid/x", True, "https://h.invalid/x"),
         (
             f"https://h.invalid/cb#access_token={_SECRET}",
@@ -294,6 +297,13 @@ def test_source_echo_masks_every_key_spelling_and_survives_backslash_keys() -> N
         (f"//u:{_SECRET}@evil.invalid/p", "//evil.invalid/p"),
         (f"https://u:{_SECRET}@h.invalid/p.yml?token={_SECRET}", "https://h.invalid/p.yml"),
         ("org/repo", "org/repo"),
+        # #6135 T3: a mixed-case scheme and every userinfo up to the last '@'.
+        (f"HTTPS://u:{_SECRET}@h.invalid/p.yml", "https://h.invalid/p.yml"),
+        (f"url:HtTp://u:{_SECRET}@h.invalid/p.yml", "url:http://h.invalid/p.yml"),
+        (f"//a@b:{_SECRET}@h.invalid/p", "//h.invalid/p"),
+        # #6135 T8: a local policy path keeps its whole filename.
+        ("file:policy#staging.yml", "file:policy#staging.yml"),
+        ("file:/etc/apm/p?1.yml", "file:/etc/apm/p?1.yml"),
     ],
 )
 def test_a_policy_ref_is_shown_without_user_information_or_query(ref: str, shown: str) -> None:

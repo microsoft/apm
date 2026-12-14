@@ -247,7 +247,11 @@ class TestMcpShow:
             "name": "srv",
             "description": "d",
             "repository": {"url": f"https://u:{value}@github.com/o/r?token={value}"},
-            "remotes": [{"transport_type": "sse", "url": f"https://h.example.com/sse?sig={value}"}],
+            "remotes": [
+                {"transport_type": "sse", "url": f"https://h.example.com/sse?sig={value}"},
+                # A bare query component is masked too (#6135 T1).
+                {"transport_type": "sse", "url": f"https://h.example.com/x?a=1&{value}"},
+            ],
         }
         buffer = io.StringIO()
         console = Console(file=buffer, width=200) if rich_console else None

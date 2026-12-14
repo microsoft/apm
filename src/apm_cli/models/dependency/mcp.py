@@ -448,12 +448,20 @@ class MCPDependency:
                     f"control characters are not allowed. Use a plain "
                     f"http:// or https:// URL."
                 )
-            scheme = urlparse(self.url).scheme.lower()
+            parsed = urlparse(self.url)
+            scheme = parsed.scheme.lower()
             if scheme not in _ALLOWED_URL_SCHEMES:
                 from apm_cli.utils.credential_rendering import redact_url_userinfo
 
+                # A URL without an authority (javascript:, data:) is all payload:
+                # name the dependency, never the URL (#6135).
+                shown = (
+                    f"'{redact_url_userinfo(self.url, drop_query=True)}'"
+                    if parsed.netloc
+                    else f"for '{self.name}'"
+                )
                 raise ValueError(
-                    f"Invalid MCP url '{redact_url_userinfo(self.url, drop_query=True)}': "
+                    f"Invalid MCP url {shown}: "
                     f"scheme '{scheme}' "
                     f"is not supported; use http:// or https://. "
                     f"WebSocket URLs (ws/wss) are not supported for MCP transports."

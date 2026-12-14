@@ -270,7 +270,10 @@ _DELEGATING_CONSUMERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     (
         "src/apm_cli/policy/discovery_support.py",
-        ('path_only = bare_ref.split("#", 1)[0].split("?", 1)[0]',),
+        (
+            "return f\"{prefix}{bare_ref.split('#', 1)[0].split('?', 1)[0]}\"",
+            'safe_url = urlunsplit((parts.scheme, netloc, parts.path, "", ""))',
+        ),
     ),
     # Last-line backstop: process output masks APM's own credential env values.
     ("src/apm_cli/cli.py", ("    mask_process_output()",)),
