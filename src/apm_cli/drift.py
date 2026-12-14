@@ -49,6 +49,7 @@ Scope / non-goals
 from __future__ import annotations
 
 import builtins
+from collections.abc import Collection
 from dataclasses import dataclass
 from dataclasses import replace as _dataclass_replace
 from pathlib import Path
@@ -581,6 +582,12 @@ def detect_ref_change(
     )
 
 
+def in_update_scope(dep_ref: DependencyReference, update_keys: Collection[str] | None) -> bool:
+    """Whether a run's update reaches *dep_ref*: every dependency when untargeted, else only
+    the selected subtree's keys. An unselected dependency keeps its locked state (#3649, #6271)."""
+    return update_keys is None or dep_ref.get_unique_key() in update_keys
+
+
 def should_force_ref_recheck(
     dep_ref: DependencyReference,
     locked_dep: LockedDependency | None,
@@ -615,7 +622,7 @@ def should_force_ref_recheck(
         # reading it would resolve transitive deps from a stale manifest. A
         # targeted run re-reads only its selected subtree; an unselected local
         # package keeps its locked state, even mid-edit (#3649).
-        return update_keys is None or dep_ref.get_unique_key() in update_keys
+        return in_update_scope(dep_ref, update_keys)
     if getattr(dep_ref, "artifactory_prefix", None):
         return False
     if locked_dep is None:

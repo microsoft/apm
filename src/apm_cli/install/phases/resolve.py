@@ -836,9 +836,9 @@ def _resolve_dependencies(
         deps_to_install,
         downloader,
         update_refs=update_refs,
-        # A dependency refused by identity is never contacted, not even for its ref.
-        failed_keys=callback_failures
-        | {dep.get_unique_key() for dep in ctx.prefetch_policy_denials},
+        failed_keys=callback_failures | {d.get_unique_key() for d in ctx.prefetch_policy_denials},
+        update_keys=update_keys,
+        existing_lockfile=existing_lockfile,
     )
 
     # ------------------------------------------------------------------
