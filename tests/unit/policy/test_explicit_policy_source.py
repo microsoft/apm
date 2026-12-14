@@ -263,3 +263,26 @@ def test_selected_source_accepts_only_a_file_or_https_url(ref: str, accepted: bo
     assert (reason is None) is accepted
     if not accepted:
         assert "APM_POLICY_SOURCE" in reason and "https://" in reason
+
+
+@pytest.mark.parametrize("ref", ["org", "contoso/.github"])
+def test_selected_source_never_treats_a_directory_as_a_policy_ref(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ref: str
+) -> None:
+    """A directory named like a ref must not route the selection to discovery or a repo."""
+    from apm_cli.policy.selected_source import unsupported_selected_source
+
+    (tmp_path / ref).mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+
+    reason = unsupported_selected_source(ref)
+
+    assert reason is not None and "APM_POLICY_SOURCE" in reason
+
+
+def test_rejected_selected_source_never_prints_url_credentials() -> None:
+    from apm_cli.policy.selected_source import unsupported_selected_source
+
+    reason = unsupported_selected_source("http://user:canary-5547@policies.example.com/p.yml")
+
+    assert reason is not None and "canary-5547" not in reason

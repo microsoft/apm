@@ -150,7 +150,7 @@ When the git remote cannot lead APM to the policy (for example you clone over SS
 from a host that serves no HTTPS, and the policy lives on another host), set
 `APM_POLICY_SOURCE` to a local file or an `https://` URL. Project `apm install`,
 `apm update`, `apm audit --ci` and `apm policy status` then use that source instead of
-discovery, and send no policy request to the git host.
+discovery, and make no policy request derived from the git remote.
 
 ```bash frame="terminal"
 export APM_POLICY_SOURCE=https://gitlab.example.com/group/apm-policy/-/raw/main/apm-policy.yml
@@ -158,7 +158,7 @@ apm install
 ```
 
 - **Replaces discovery.** Unset, discovery works as before. Same-host `extends:` parents
-  of the selected policy still apply.
+  of the selected policy still apply; `extends: org` is refused, because it needs discovery.
 - **Fails closed.** A missing, malformed or unreachable source, or a `policy.hash`
   mismatch, stops install, update and audit before anything is written, whatever
   `policy.fetch_failure_default` says. APM never falls back to discovery or to a stale

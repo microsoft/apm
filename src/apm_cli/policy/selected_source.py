@@ -29,16 +29,30 @@ def unsupported_selected_source(ref: str) -> str | None:
     """Return why *ref* cannot be selected, or ``None`` for a file path or https URL."""
     if ref.startswith("https://"):
         return None
+    shown = _redact_policy_ref(ref)
     if ref.startswith(("http://", "file:")) or "://" in ref:
-        return f"{POLICY_SOURCE_ENV} accepts a local policy file or an https:// URL, not {ref!r}"
+        return f"{POLICY_SOURCE_ENV} accepts a local policy file or an https:// URL, not {shown!r}"
     from .discovery import _is_unambiguous_local_policy_path
 
-    if _is_unambiguous_local_policy_path(ref) or _expand_policy_path(ref).exists():
+    # Only a path form or an existing file; a directory named like a ref
+    # (``org``, ``owner/repo``) must never reach the repo or discovery parser.
+    if _is_unambiguous_local_policy_path(ref) or _expand_policy_path(ref).is_file():
         return None
     return (
         f"{POLICY_SOURCE_ENV} accepts a local policy file or an https:// URL; "
-        f"{ref!r} is neither (use a path such as ./{ref} for a file)"
+        f"{shown!r} is neither (use a path such as ./{shown} for a file)"
     )
+
+
+def selected_fetch_ref(ref: str) -> str:
+    """The ref discovery loads: the https URL, or the file as an absolute path.
+
+    An absolute path is always parsed as a local file, so the selection can
+    only load that file or that URL, never a repository or discovery.
+    """
+    if ref.startswith("https://"):
+        return ref
+    return str(_expand_policy_path(ref).absolute())
 
 
 def is_usable(result: PolicyFetchResult) -> bool:
@@ -68,6 +82,9 @@ def selected_source_failure(result: PolicyFetchResult, ref: str) -> PolicyFetchR
     return PolicyFetchResult(
         source=label,
         outcome="absent",
+        # Kept on the result so ``policy status`` can show why it failed.
+        error=failed.error,
+        warnings=list(result.warnings),
         explicit=True,
         unavailable_sources=[failed],
     )

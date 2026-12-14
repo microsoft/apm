@@ -126,11 +126,13 @@ def test_operator_selected_source_replaces_every_provider(
 
     assert fetches.calls == []
     assert result.exit_code == 0, result.output
-    source = json.loads(result.stdout)["source"]
+    report = json.loads(result.stdout)
+    source = report["source"]
     if usable:
         assert source.endswith("selected.yml"), source
     else:
         assert source.startswith("APM_POLICY_SOURCE ") and source.endswith("missing.yml")
+        assert "not found" in (report["error"] or ""), report
 
 
 # --- req-pl-004: extends pinned to the leaf host -------------------------------

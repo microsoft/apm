@@ -343,14 +343,23 @@ def _discover_selected_source(
     """Load the selected source and its chain; anything unusable fails closed."""
     from dataclasses import replace
 
-    from .selected_source import is_usable, selected_source_failure, unsupported_selected_source
+    from .selected_source import (
+        is_usable,
+        selected_fetch_ref,
+        selected_source_failure,
+        unsupported_selected_source,
+    )
 
     reason = unsupported_selected_source(ref)
     if reason is not None:
         unsupported = PolicyFetchResult(error=reason, outcome="cache_miss_fetch_fail")
         return selected_source_failure(unsupported, ref)
     result = _discover_one_with_chain(
-        project_root, expected_hash, ref, no_cache=no_cache, cache_only=cache_only
+        project_root,
+        expected_hash,
+        selected_fetch_ref(ref),
+        no_cache=no_cache,
+        cache_only=cache_only,
     )
     if result.outcome == "hash_mismatch" or not is_usable(result):
         return selected_source_failure(result, ref)
@@ -529,6 +538,13 @@ def _fetch_chain_parent(
     leaf_port: int | None = None,
 ) -> PolicyFetchResult:
     """Fetch one parent through the leaf host's policy backend."""
+    if parent_ref == "org" and _selected_project_source(project_root) is not None:
+        # APM_POLICY_SOURCE replaces Git-remote discovery, inherited parents included.
+        return PolicyFetchResult(
+            source="org:org",
+            error="extends: org needs Git-remote discovery, which APM_POLICY_SOURCE replaces",
+            outcome="cache_miss_fetch_fail",
+        )
     cache_kwargs = {"cache_only": True} if cache_only else {}
     if parent_ref.startswith(("http://", "https://")) or Path(parent_ref).is_file():
         return discover_policy(

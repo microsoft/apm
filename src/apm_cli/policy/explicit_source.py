@@ -78,11 +78,22 @@ def active_explicit_policy_source() -> str | None:
         return _active_source
 
 
-def explicit_source_needs_standalone_check(apm_package) -> bool:
-    """True when a named ``--policy`` source is active and no APM dependency
-    gate will load it (no APM dependencies): the caller must route it alone."""
-    return active_explicit_policy_source() is not None and not (
-        apm_package.has_any_apm_dependencies()
+def explicit_source_needs_standalone_check(apm_package, project_root=None) -> bool:
+    """True when a named source (``--policy`` or a selected APM_POLICY_SOURCE)
+    is active and no APM dependency gate will load it (no APM dependencies):
+    the caller must route it alone."""
+    if apm_package.has_any_apm_dependencies():
+        return False
+    if active_explicit_policy_source() is not None:
+        return True
+    from pathlib import Path
+
+    from apm_cli.core.scope import policy_discovery_uses_git_remote
+
+    from .selected_source import selected_policy_source
+
+    return selected_policy_source() is not None and (
+        project_root is None or policy_discovery_uses_git_remote(Path(project_root))
     )
 
 

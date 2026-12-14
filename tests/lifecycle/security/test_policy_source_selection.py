@@ -360,3 +360,35 @@ def test_selected_url_receives_no_ambient_credentials(lifecycle_world: World) ->
     for request in requests:
         names = {name.lower() for name, _ in request.headers}
         assert "authorization" not in names, request.headers
+
+
+@pytest.mark.parametrize("op", ["install", "update"])
+def test_selected_source_is_checked_without_dependencies(lifecycle_world: World, op: str) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    _select(world, str(world.root / "no-such-policy.yml"))
+    replay = _replay(world)
+    before = replay.observe()
+
+    result = _run(world, [op])
+
+    assert result.returncode == 1, _output(result)
+    assert "APM_POLICY_SOURCE" in _output(result), _output(result)
+    assert _git_host_policy_requests(world) == [], world.services.egress_log()
+    assert not oracles.durable_changes(before, replay.observe())
+
+
+def test_extends_org_is_refused_for_a_selected_source(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    leaf = {**_ALLOW, "name": "selected-leaf", "extends": "org"}
+    _select(world, _serve(world, "leaf.yml", yaml.safe_dump(leaf).encode()))
+    replay = _replay(world)
+    before = replay.observe()
+
+    result = _install_exec(world)
+
+    assert result.returncode == 1, _output(result)
+    assert "Policy chain incomplete: org" in _output(result), _output(result)
+    assert _git_host_policy_requests(world) == [], world.services.egress_log()
+    assert not oracles.durable_changes(before, replay.observe())
