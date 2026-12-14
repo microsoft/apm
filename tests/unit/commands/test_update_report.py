@@ -13,10 +13,10 @@ A, B, C, D = ("a" * 40, "b" * 40, "c" * 40, "d" * 40)
 
 
 class _State:
-    def __init__(self, plan, *, proceeded=True):
+    def __init__(self, plan, *, proceeded=True, rehydrate=False):
         self.plan = plan
         self.proceeded = proceeded
-        self.cache_rehydration_requested = False
+        self.cache_rehydration_requested = rehydrate
 
 
 def _plan() -> UpdatePlan:
@@ -31,7 +31,11 @@ def _plan() -> UpdatePlan:
 
 
 def _build(after, *, exit_code=0, dry_run=False, proceeded=True):
-    before = {"acme/one": A, "acme/two": C, "acme/gone": A}
+    before = {
+        "acme/one": ("main", A, None),
+        "acme/two": ("main", C, None),
+        "acme/gone": ("v1", A, None),
+    }
     observer = UpdateObserver(state=_State(_plan(), proceeded=proceeded), lock_before=before)
     return build_update_report(
         observer,
@@ -45,7 +49,11 @@ def _build(after, *, exit_code=0, dry_run=False, proceeded=True):
 
 
 def test_partial_failure_reports_each_observed_outcome_and_keeps_exit() -> None:
-    after = {"acme/one": B, "acme/two": C, "acme/gone": A}
+    after = {
+        "acme/one": ("main", B, None),
+        "acme/two": ("main", C, None),
+        "acme/gone": ("v1", A, None),
+    }
     doc, code = _build(after, exit_code=1)
     data = doc["data"]
     assert code == 1 and doc["ok"] is False and data["outcome"] == "failed"
@@ -66,7 +74,7 @@ def test_unreadable_lock_after_apply_is_unknown_not_success() -> None:
 
 
 def test_removal_applies_when_the_row_is_gone() -> None:
-    doc, _ = _build({"acme/one": B, "acme/two": D})
+    doc, _ = _build({"acme/one": ("main", B, None), "acme/two": ("main", D, None)})
     assert doc["data"]["outcome"] == "applied"
     assert doc["data"]["observed"]["applied"] == 3
 
@@ -76,3 +84,59 @@ def test_preview_never_reports_an_observed_outcome() -> None:
     assert code == 0 and doc["data"]["outcome"] == "preview"
     assert all(change["observed"] is None for change in doc["data"]["plan"]["changes"])
     assert doc["data"]["observed"]["attempted"] is False
+
+
+def test_pin_commits_are_sanitized() -> None:
+    plan = UpdatePlan(
+        entries=(PlanEntry("acme/x", "update", "acme/x", "main", "https://u:tok@h.example/y"),)
+    )
+    observer = UpdateObserver(state=_State(plan, proceeded=False))
+    doc, _ = build_update_report(
+        observer,
+        scope="project",
+        selected=(),
+        dry_run=True,
+        assume_yes=False,
+        exit_code=0,
+        lock_after=None,
+    )
+    assert "tok" not in doc["data"]["plan"]["changes"][0]["from"]["commit"]
+
+
+def _single(entry, before, after, *, exit_code=0, state=None):
+    observer = UpdateObserver(
+        state=state or _State(UpdatePlan(entries=(entry,))), lock_before=before
+    )
+    doc, _ = build_update_report(
+        observer,
+        scope="project",
+        selected=(),
+        dry_run=False,
+        assume_yes=True,
+        exit_code=exit_code,
+        lock_after=after,
+    )
+    return doc
+
+
+def test_local_resnapshot_is_observed_through_its_content_hash() -> None:
+    entry = PlanEntry("_local/pkg", "update", "_local/pkg", None, None, "h1", None, None, "h2")
+    before = {"_local/pkg": (None, None, "h1")}
+    applied = _single(entry, before, {"_local/pkg": (None, None, "h2")})
+    assert applied["data"]["plan"]["changes"][0]["observed"] == "applied"
+    kept = _single(entry, before, {"_local/pkg": (None, None, "h1")})
+    assert kept["data"]["plan"]["changes"][0]["observed"] == "not-applied"
+
+
+def test_ref_only_change_needs_the_new_ref() -> None:
+    entry = PlanEntry("acme/x", "update", "acme/x", "v1", A, None, "v2", A)
+    doc = _single(entry, {"acme/x": ("v1", A, None)}, {"acme/x": ("v1", A, None)})
+    assert doc["data"]["plan"]["changes"][0]["observed"] == "not-applied"
+
+
+def test_cache_restored_only_after_a_successful_run() -> None:
+    entry = PlanEntry("acme/x", "unchanged", "acme/x", "v1", A, None, "v1", A)
+    state = _State(UpdatePlan(entries=(entry,)), rehydrate=True)
+    assert _single(entry, {}, {}, state=state)["data"]["cache_restored"] is True
+    failed = _single(entry, {}, {}, exit_code=1, state=state)
+    assert failed["data"]["cache_restored"] is False

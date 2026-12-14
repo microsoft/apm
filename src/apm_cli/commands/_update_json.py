@@ -8,15 +8,20 @@ updates the CLI binary.
 
 from __future__ import annotations
 
+import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
-from ..core.json_envelope import emit, reserved_stdout
+import click
+
+from ..core.json_envelope import emit, reserved_stdout, safe_text
 from ._update_report import (
     MANIFEST_NOT_FOUND,
     PROJECT_SCOPE_REQUIRED,
     SELF_UPDATE_REFUSED,
+    UPDATE_FAILED,
     UpdateObserver,
     build_update_report,
     lock_rows,
@@ -39,17 +44,18 @@ def _resolve_scope(global_: bool, check_only: bool, project_manifest: Path | Non
     """
     from apm_cli.core.scope import InstallScope, get_manifest_path
 
-    if global_:
-        manifest_path = get_manifest_path(InstallScope.USER)
-        if not manifest_path.is_file():
-            _refuse(MANIFEST_NOT_FOUND, "No apm.yml found in the APM user home.")
-        return InstallScope.USER, manifest_path.parent
     if check_only:
+        # Refused in every scope: --check never means "apply" in JSON output.
         _refuse(
             SELF_UPDATE_REFUSED,
             "--check forwards to 'apm self-update --check', which JSON output does not do. "
             "Use 'apm update --dry-run --format json' to preview dependency changes.",
         )
+    if global_:
+        manifest_path = get_manifest_path(InstallScope.USER)
+        if not manifest_path.is_file():
+            _refuse(MANIFEST_NOT_FOUND, "No apm.yml found in the APM user home.")
+        return InstallScope.USER, manifest_path.parent
     if project_manifest is None:
         _refuse(
             PROJECT_SCOPE_REQUIRED,
@@ -57,6 +63,20 @@ def _resolve_scope(global_: bool, check_only: bool, project_manifest: Path | Non
             "forwards to 'apm self-update'; run it inside a project or pass --global.",
         )
     return InstallScope.PROJECT, project_manifest.parent
+
+
+@contextmanager
+def _non_interactive() -> Iterator[None]:
+    """JSON output never waits on a prompt: every prompt site sees a non-interactive run."""
+    previous = os.environ.get("APM_NON_INTERACTIVE")
+    os.environ["APM_NON_INTERACTIVE"] = "1"
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop("APM_NON_INTERACTIVE", None)
+        else:
+            os.environ["APM_NON_INTERACTIVE"] = previous
 
 
 def _read_lock_rows(project_root: Path) -> dict | None:
@@ -86,11 +106,22 @@ def run_update_json(
     token = observe(observer)
     exit_code = 0
     try:
-        with reserved_stdout():
+        with reserved_stdout(), _non_interactive():
             try:
                 run(project_root=project_root, scope=scope, **options)
             except SystemExit as exc:
                 exit_code = exc.code if isinstance(exc.code, int) else 1
+            except click.UsageError:
+                raise
+            except click.ClickException as exc:
+                # A handled refusal (for example an unsupported lockfile) is a report.
+                exc.show()
+                observer.refusal = (UPDATE_FAILED, exc.format_message())
+                exit_code = exc.exit_code
+            except Exception as exc:
+                # An unexpected failure still yields one document; details stay on stderr.
+                print(f"[x] apm update failed: {safe_text(exc)}", file=sys.stderr)
+                exit_code = 1
     finally:
         release(token)
     doc, exit_code = build_update_report(

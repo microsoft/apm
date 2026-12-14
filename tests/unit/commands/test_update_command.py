@@ -1862,3 +1862,61 @@ def test_a_revision_pin_summary_still_reports_an_unsaved_pin_repair(changed: int
     output = " ".join(capsys.readouterr().out.split())
     assert "revision pin" in output, output
     assert "Could not save 1 marketplace ref pin repair" in output, output
+
+
+def test_json_update_reports_an_unexpected_failure_as_one_document(tmp_path, monkeypatch):
+    """#2070: an exception inside the flow still yields one update-failed document."""
+    import json
+
+    (tmp_path / "apm.yml").write_text("name: demo\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    def boom(**_kwargs):
+        raise RuntimeError("exploded at https://u:tok@h.example/x")
+
+    with _patch("apm_cli.commands.update._run_dep_update", boom):
+        result = CliRunner().invoke(cli, ["update", "--yes", "--format", "json"])
+
+    assert result.exit_code == 1, result.output
+    doc = json.loads(result.stdout)
+    assert doc["ok"] is False and doc["errors"][0]["code"] == "update-failed"
+    assert "tok" not in result.stdout
+
+
+def test_json_update_refuses_check_in_user_scope_too(tmp_path, monkeypatch):
+    """#2070: -g --check never applies in JSON output."""
+    import json
+
+    def never(**_kwargs):
+        raise AssertionError("the update flow must not run")
+
+    with _patch("apm_cli.commands.update._run_dep_update", never):
+        result = CliRunner().invoke(cli, ["update", "-g", "--check", "--yes", "-f", "json"])
+
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.stdout)["errors"][0]["code"] == "self-update-forward-refused"
+
+
+def test_json_update_reports_a_click_refusal_and_never_prompts(tmp_path, monkeypatch):
+    """#2070: a ClickException refusal is a document; every prompt site sees non-interactive."""
+    import json
+    import os
+
+    (tmp_path / "apm.yml").write_text("name: demo\nversion: 1.0.0\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("APM_NON_INTERACTIVE", raising=False)
+    seen = {}
+
+    def refuse(**_kwargs):
+        seen["non_interactive"] = os.environ.get("APM_NON_INTERACTIVE")
+        raise click.ClickException("apm.lock.yaml has unresolved merge conflicts")
+
+    with _patch("apm_cli.commands.update._run_dep_update", refuse):
+        result = CliRunner().invoke(cli, ["update", "--yes", "-f", "json"])
+
+    assert result.exit_code == 1, result.output
+    doc = json.loads(result.stdout)
+    assert doc["errors"][0]["code"] == "update-failed"
+    assert "merge conflicts" in doc["errors"][0]["message"]
+    assert seen["non_interactive"] == "1"
+    assert "APM_NON_INTERACTIVE" not in os.environ

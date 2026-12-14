@@ -175,20 +175,21 @@ warnings go to stderr. The envelope matches `apm list -f json` and
 |---|---|
 | `outcome` | `preview` (`--dry-run`), `applied`, `no-changes`, `no-plan` (nothing to resolve, for example no APM dependencies), or `failed`. |
 | `plan.changes[].action` | `add`, `update`, `remove`, or `revision-pin` (a full-SHA pin moved to an annotated tag; `to.ref` is the tag). |
-| `plan.changes[].observed` | Read back from `apm.lock.yaml` after the run: `applied`, `not-applied` or `unknown`. Always `null` for a preview or when nothing was attempted. |
+| `plan.changes[].observed` | Read back from `apm.lock.yaml` after the run by comparing the planned ref, commit and (for local packages) content hash: `applied`, `not-applied` or `unknown`. Always `null` for a preview or when nothing was attempted. |
 | `observed.attempted` | `true` once consent was given and changes were applied. |
-| `cache_restored` | The lockfile was unchanged but missing or stale `apm_modules/` copies were restored. |
+| `cache_restored` | The lockfile was unchanged and missing or stale `apm_modules/` copies were restored by a run that succeeded. |
 | `errors` | Present when `ok` is `false`: `code` and `message`. |
 
-JSON output never asks for consent and never waits on a prompt:
+JSON output never asks for consent and never waits on any prompt, including
+executable-approval prompts; the run behaves as if `APM_NON_INTERACTIVE=1`:
 
 | Situation | Result |
 |---|---|
 | Changes planned, no `--yes` | Exit `1`, `consent-required`, nothing written. Add `--yes` to apply. |
 | No project `apm.yml` | Exit `1`, `project-scope-required`. JSON output never forwards to `apm self-update`. |
-| `--check` | Exit `1`, `self-update-forward-refused`. Use `--dry-run` to preview. |
+| `--check`, with or without `--global` | Exit `1`, `self-update-forward-refused`. Use `--dry-run` to preview. |
 | `--global` without `$APM_HOME/apm.yml` | Exit `1`, `manifest-not-found`. |
-| Any other failure | The text-mode exit code, `update-failed`, details on stderr. |
+| Any other failure, including a refused lockfile | The text-mode exit code, `update-failed`, details on stderr. |
 
 A failed update does not mean every planned change failed, or that anything
 was rolled back. Read each change's `observed` value. An unknown package name

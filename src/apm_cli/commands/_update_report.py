@@ -57,34 +57,53 @@ def release(token) -> None:
 
 
 def lock_rows(lockfile) -> dict | None:
-    """``{lock key: resolved commit}`` for every package row, or None when unreadable."""
+    """``{lock key: (ref, commit, content hash)}`` per package row, or None when unreadable.
+
+    The content hash is what moves for a local dependency, which has no commit.
+    """
     if lockfile is None:
         return None
+    from ..utils.credential_rendering import display_ref
+
     return {
-        dep.get_unique_key(): dep.resolved_commit for dep in lockfile.get_package_dependencies()
+        dep.get_unique_key(): (display_ref(dep.resolved_ref), dep.resolved_commit, dep.content_hash)
+        for dep in lockfile.get_package_dependencies()
     }
 
 
 def _pin(ref: str | None, commit: str | None) -> dict:
     from ..utils.credential_rendering import display_ref
 
+    shown = display_ref(ref)
     return {
-        "ref": safe_text(display_ref(ref)) if ref else None,
-        "commit": commit or None,
+        "ref": safe_text(shown) if shown else None,
+        "commit": safe_text(commit) if commit else None,
     }
 
 
-def _observed(action: str, key: str, new_commit: str | None, before: dict, after) -> str:
-    """Compare the lockfile after the run with the plan; never assume success."""
+def _target(ref: str | None, commit: str | None, content_hash: str | None) -> tuple:
+    from ..utils.credential_rendering import display_ref
+
+    return (display_ref(ref) if ref else None, commit, content_hash)
+
+
+def _observed(action: str, key: str, target: tuple, before: dict, after) -> str:
+    """Compare the lockfile after the run with the plan; never assume success.
+
+    *target* holds the planned ``(ref, commit, content hash)``; None fields are
+    not planned and not compared.
+    """
     if after is None:
         return UNKNOWN
     if action == "remove":
         if key not in after:
             return APPLIED
         return NOT_APPLIED if after.get(key) == before.get(key) else UNKNOWN
-    if key in after and new_commit and after[key] == new_commit:
+    row = after.get(key)
+    planned = [(index, value) for index, value in enumerate(target) if value]
+    if row is not None and planned and all(row[index] == value for index, value in planned):
         return APPLIED
-    if after.get(key) == before.get(key):
+    if row == before.get(key):
         return NOT_APPLIED
     return UNKNOWN
 
@@ -97,7 +116,13 @@ def _change_entry(entry, before: dict, after, *, observe_outcome: bool) -> dict:
         "from": _pin(entry.old_resolved_ref, entry.old_resolved_commit),
         "to": _pin(entry.new_resolved_ref, entry.new_resolved_commit),
         "observed": (
-            _observed(entry.action, entry.dep_key, entry.new_resolved_commit, before, after)
+            _observed(
+                entry.action,
+                entry.dep_key,
+                _target(entry.new_resolved_ref, entry.new_resolved_commit, entry.new_content_hash),
+                before,
+                after,
+            )
             if observe_outcome
             else None
         ),
@@ -109,10 +134,10 @@ def _pin_entry(update, before: dict, after, *, observe_outcome: bool) -> dict:
         "package": safe_text(update.display_name or update.dep_key),
         "lock_key": safe_text(update.dep_key),
         "action": "revision-pin",
-        "from": {"ref": None, "commit": update.old_sha},
-        "to": {"ref": safe_text(update.tag), "commit": update.new_sha},
+        "from": _pin(None, update.old_sha),
+        "to": {"ref": safe_text(update.tag), "commit": safe_text(update.new_sha)},
         "observed": (
-            _observed("update", update.dep_key, update.new_sha, before, after)
+            _observed("update", update.dep_key, (None, update.new_sha, None), before, after)
             if observe_outcome
             else None
         ),
@@ -172,8 +197,12 @@ def build_update_report(
         "outcome": _outcome(exit_code=exit_code, dry_run=dry_run, state=state, changes=changes),
         "plan": {"available": plan is not None, "changes": changes, "unchanged": unchanged},
         "observed": {**counts, "attempted": attempted},
+        # Restoration is reported only once the run that performed it succeeded.
         "cache_restored": bool(
-            state is not None and state.cache_rehydration_requested and state.proceeded
+            not exit_code
+            and state is not None
+            and state.cache_rehydration_requested
+            and state.proceeded
         ),
     }
     errors = []
