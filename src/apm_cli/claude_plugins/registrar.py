@@ -715,10 +715,6 @@ def project_replay_refusal(
     may skip it (#6361); else the first difference found. Read-only; every
     deployed root is hashed, never trusted on metadata.
     """
-    from apm_cli.copilot_plugins.registrar import plan_legacy_copilot_retirement
-    from apm_cli.native_plugins.claude_marketplaces import project_marketplace_settled
-    from apm_cli.native_plugins.layout import CATALOG_RELATIVE, catalog_document
-
     deploy_root = Path(deploy_root).absolute()
     modules_dir = Path(modules_dir).absolute()
     owned = native_ownership(lockfile)
@@ -743,17 +739,39 @@ def project_replay_refusal(
         if not admitted or own.declared != harnesses[own.record.name]:
             return "native plugin settings entry"
         source = locked.to_dependency_ref().get_install_path(modules_dir)
-        deployed = root / own.record.name
-        if not (source.is_dir() and deployed.is_dir()) or deployed.is_symlink():
+        if not _replay_root_settled(source, root / own.record.name, own.record.fingerprint):
             return "native plugin directory"
-        fingerprint_of = _fingerprinter(False)
-        if not (
-            fingerprint_of(source) == own.record.fingerprint == fingerprint_of(deployed)
-            and _machine_hash(source) == _machine_hash(deployed)
-        ):
-            return "native plugin directory"
-        if _wider_than_owner(deployed):
-            return "native plugin directory"  # the full run narrows it to the owner (#1620)
+    return _replay_scope_refusal(
+        root, (marketplace, path), harnesses, owned, settings_paths, modules_dir
+    )
+
+
+def _replay_root_settled(source: Path, deployed: Path, fingerprint: str) -> bool:
+    """Whether ``deploy_plugin`` would leave *deployed* as is: same bytes, owner-only modes."""
+    if not (source.is_dir() and deployed.is_dir()) or deployed.is_symlink():
+        return False
+    fingerprint_of = _fingerprinter(False)
+    return (
+        fingerprint_of(source) == fingerprint == fingerprint_of(deployed)
+        and _machine_hash(source) == _machine_hash(deployed)
+        and not _wider_than_owner(deployed)  # the full run narrows it to the owner (#1620)
+    )
+
+
+def _replay_scope_refusal(
+    root: Path,
+    binding: tuple[str, str],
+    harnesses: Mapping[str, frozenset[str]],
+    owned: Mapping[str, NativeOwnership],
+    settings_paths: Mapping[str, Path],
+    modules_dir: Path,
+) -> str | None:
+    """The catalog, attributes, settings and registry half of :func:`project_replay_refusal`."""
+    from apm_cli.copilot_plugins.registrar import plan_legacy_copilot_retirement
+    from apm_cli.native_plugins.claude_marketplaces import project_marketplace_settled
+    from apm_cli.native_plugins.layout import CATALOG_RELATIVE, catalog_document
+
+    marketplace, path = binding
     catalog = root / CATALOG_RELATIVE
     if not catalog.is_file() or catalog.read_text("utf-8") != catalog_document(
         marketplace, harnesses
@@ -761,13 +779,15 @@ def project_replay_refusal(
         return "native plugin catalog"
     if not attributes_enabled(root):
         return "native plugin attributes"
-    declarations = _settings_declarations(harnesses, owned, settings_paths, marketplace, path, False)
+    declarations = _settings_declarations(
+        harnesses, owned, settings_paths, marketplace, path, False
+    )
     for target, declaration in zip(settings_paths.values(), declarations.values(), strict=True):
         change = preview_declaration(target, declaration)
         if change.changed or change.flipped or change.diagnostics:
             return "native plugin settings entry"
     legacy = plan_legacy_copilot_retirement(
-        modules_dir=modules_dir, project_root=deploy_root, user_scope=False
+        modules_dir=modules_dir, project_root=root.parent.parent, user_scope=False
     )
     if legacy is not None:
         return "legacy copilot registration"
