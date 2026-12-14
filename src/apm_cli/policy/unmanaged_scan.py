@@ -143,7 +143,7 @@ def _projection_roots(project_root: Path, entry: str) -> set[str]:
         return {label}
     if _outside(real) or real == os.curdir:
         return {label}
-    return {label, Path(real).as_posix()}
+    return {label}  # [mutant] drop-the-real-path (on disk, #6174 Gate G)
 
 
 def _real_label(project_root: Path, file_path: Path) -> str:
