@@ -445,9 +445,8 @@ def _resolve_dependencies(
     # source_root is required on InstallContext; equals project_root
     # when --root is not used.
     source_root = ctx.source_root
-    # --refresh implies re-resolution of all refs (but does NOT discard
-    # lockfile entries for packages not in the manifest, unlike --update
-    # which may restructure the whole graph).
+    # Freshness (--refresh, a lockless install) differs from update intent: only an
+    # explicit update (apm update, install --update) accepts a changed marketplace ref.
     update_refs = _requires_remote_ref_resolution(ctx)
     update_keys = (
         selected_dependency_keys(ctx.only_packages, ctx.all_apm_deps) if ctx.only_packages else None
@@ -776,6 +775,7 @@ def _resolve_dependencies(
         ),
         auth_resolver=ctx.auth_resolver,
         update_refs=update_refs,
+        update_intent=bool(ctx.update_refs),
         update_keys=update_keys,
         existing_lockfile=existing_lockfile,
         reference_resolver=downloader,
