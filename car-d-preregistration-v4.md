@@ -27,16 +27,17 @@ v2's KILL CAUSE (product, now fixed; no bar was ever measured under v2)
   151188385684), incl. the 6 AUD cells and the owner_ok-input mutant cell.
 - Shipped W3d (main) was checked and is NOT affected (it judges only the key file it re-ACLs).
 
-BASE: <AT-COMMIT: BASE = a post-T4 main SHA, 00aef224 or later> (contains #6053, #6092 and #6181).
-NEW: <AT-COMMIT: NEW = the car D (#6086) head merged with BASE>. The merge resolution is
+BASE: 00aef224faf689b8da2a34a99bc0d43bc734b666 (contains #6053, #6092 and #6181).
+NEW: 376d34e4fa1a6c6f818432b2bca6c907018e5420 (tree 5f5c0223). The merge resolution is
 shown as commuting diffs (QL C7, the #6092 T4 method) and gate-signed by Gate B before the
 values commit. Car D's own src delta is the one
-at #6086@8ed4f182 (own-src patch-id <AT-COMMIT>), plus only the merge resolution, shown as
+at #6086@8ed4f182 (own-src patch-id dfde27749f753a4e77f5e45cb7c04af8761acdf7), plus only the merge resolution, shown as
 commuting diffs (S of the #6092 T4 method). Either head moving after commit: recompose, report
 the delta, DELTA SIGN from QL before running.
-HARNESS: <AT-COMMIT: ref and SHA>, = perf-bench-s91-pin-6adb07df plus ONLY 65d95622's in-tree
+HARNESS: compose/t5-bench-oracle @ bb366150b70f6f4f1ab8101270c0f52067e47fa5, = perf-bench-s91-pin-6adb07df plus ONLY 65d95622's in-tree
 XDG fix (needed since Train 2: the pin deployed 0 skills on both sides, runs 49153161875 /
 49153262200). Any other harness change voids this text.
+= main's S91 harness (pin 6adb07df + QL Gate A folds 69e6d2cb + XDG fix 0513bc21) plus 65d95622's skills-path oracle fix (fail-closed build probe), commit bb366150
 
 INSTRUMENT RESOLUTION (S91 as amended: every bar uses a margin measured by a same-SHA A/A;
 a bar finer than the measured resolution is dropped, never loosened). Run ONCE each, BASE vs
