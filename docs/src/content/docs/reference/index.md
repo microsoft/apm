@@ -31,7 +31,7 @@ Deprecated surfaces still work. Each row names the replacement, the release that
 |---|---|---|---|---|
 | `apm config` key `auto-integrate` | None (it has no effect); remove it | v0.37.0 | not scheduled | Warning |
 | `vscode` target alias | `copilot` | v0.37.0 | not scheduled | Warning |
-| Singular `target:` in `apm.yml` | `targets:` (the warning prints the exact value) | v0.37.0 | v0.43.0 | Warning |
+| Singular `target:` in `apm.yml` | `targets:` (exact value shown when possible); delete an empty key | v0.37.0 | v0.43.0 | Warning |
 | `compilation.target` in `apm.yml` | None (ignored); delete it | v0.37.0 | not scheduled | Warning |
 | `all` in `apm.yml` `targets:` | Omit the field | unknown | not scheduled | Warning |
 | Context files (`*.context.md`, `*.memory.md`) | Move their text into a skill's `references/` folder | v0.40.3 | v0.41.0 | Warning |

@@ -14,10 +14,11 @@ These three rules apply to every surface below:
 - **Patch release (for example 0.41.2):** fixes only. A frozen surface changes
   only to restore its documented behavior.
 - **Minor release (for example 0.42.0):** additions, such as new commands,
-  flags, optional fields or targets. For deprecations first shipped in 0.41.0
-  or later, a breaking change can land only after a warning naming the
-  replacement has shipped in at least two earlier minor releases. Longer
-  compatibility windows still apply.
+  flags, optional fields or targets. A breaking change requires a warning
+  naming the replacement in at least two earlier minor releases. Only a
+  removal version already announced before 0.41.0 is exempt. An earlier
+  warning without a removal version does not qualify. Longer compatibility
+  windows still apply.
 - **Excluded:** anything documented as experimental, including the features
   behind [`apm experimental`](../experimental/), APM's internal Python modules,
   and changes harness vendors make on their side. Planned: a check that
@@ -110,10 +111,11 @@ Current and planned checks:
   Other checks cover [row keys and types for `experimental list`](https://github.com/microsoft/apm/blob/main/tests/unit/commands/test_experimental_command.py#L410-L429),
   [the `targets` array and selected fields](https://github.com/microsoft/apm/blob/main/tests/unit/commands/test_targets_command.py#L178-L192)
   and [top-level keys for `pack --dry-run`](https://github.com/microsoft/apm/blob/main/tests/unit/commands/test_pack_cli_surface.py#L181-L188).
-- **Planned for 0.41.0:** [#6310](https://github.com/microsoft/apm/issues/6310#issuecomment-7699490217)
-  covers only today's JSON outputs. It will test the shape of success and
-  error responses and add `schema_version: 1` to objects that lack it,
-  leaving arrays unchanged.
+- **Enforced today:** [`test_json_output_shapes.py`](https://github.com/microsoft/apm/blob/main/tests/integration/test_json_output_shapes.py)
+  runs the installed CLI and checks the keys and types in JSON success and
+  error responses.
+- **Planned:** [#6310](https://github.com/microsoft/apm/issues/6310#issuecomment-7699490217)
+  adds `schema_version: 1` to JSON objects that lack it, leaving arrays unchanged.
 
 ### Primitive file formats
 
