@@ -10,6 +10,7 @@ bytes they copy or read against what verification accepted.
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import stat
@@ -604,3 +605,54 @@ def test_a_macro_unset_by_a_later_line_converts_nothing(tmp_path: Path) -> None:
     assert not verify_checkout(repo, sha, env=neutral_git_env())
     agents.write_bytes(b"Package instructions\n")
     assert verify_checkout(repo, sha, env=neutral_git_env())
+
+
+def _unreachable(path: object) -> OSError:
+    """What Windows raises for a path past MAX_PATH while long paths are disabled (#6096)."""
+    return OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG), str(path))
+
+
+def test_a_file_the_verifier_cannot_reach_is_reported_as_unreadable_not_as_a_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6096: an OSError reading a staged file is a filesystem failure, never a content mismatch."""
+    repo, sha = _plain_repo(tmp_path)
+    target = repo / "pkg" / "AGENTS.md"
+    real_lstat = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        if Path(path) == target:
+            raise _unreachable(path)
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+
+    with pytest.raises(CheckoutVerificationError) as refused:
+        require_verified_checkout(repo, sha, env=neutral_git_env())
+    message = str(refused.value)
+    assert "does not match" not in message
+    assert "pkg/AGENTS.md" in message
+    assert os.strerror(errno.ENAMETOOLONG) in message
+
+
+def test_a_directory_the_verifier_cannot_list_is_reported_not_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6096: a walk error must not silently drop a directory and read as a mismatch."""
+    repo, sha = _plain_repo(tmp_path)
+    target = repo / "pkg"
+    real_scandir = os.scandir
+
+    def scandir(path=".", *args, **kwargs):
+        if Path(path) == target:
+            raise _unreachable(path)
+        return real_scandir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+    with pytest.raises(CheckoutVerificationError) as refused:
+        require_verified_checkout(repo, sha, env=neutral_git_env())
+    message = str(refused.value)
+    assert "does not match" not in message
+    assert "pkg" in message
+    assert os.strerror(errno.ENAMETOOLONG) in message
