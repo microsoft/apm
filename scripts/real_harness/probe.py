@@ -1206,12 +1206,13 @@ def scan(paths: list[Path], token: str) -> list[Path]:
     return hits
 
 
-def check(out: Path, expected_path: Path) -> list[str]:
+def check(out: Path, expected_path: Path, *, fail_blocked: bool = False) -> list[str]:
     """Compare every cell verdict with the committed expectation (red-first oracle).
 
-    BLOCKED (no credential, rate limit) is reported but never fails. Any other
-    divergence fails, including a known bug cell that now LOADS: flip its
-    expectation and close the linked issue in the fixing PR.
+    BLOCKED (no credential, rate limit) is reported but does not fail, unless
+    ``fail_blocked`` is set: a run that holds a Copilot token must start every
+    session. Any other divergence fails, including a known bug cell that now
+    LOADS: flip its expectation and close the linked issue in the fixing PR.
     """
     expected = json.loads(expected_path.read_text(encoding="utf-8"))["cells"]
     problems = []
@@ -1220,7 +1221,10 @@ def check(out: Path, expected_path: Path) -> list[str]:
         cell, verdict = row["cell"], row["verdict"]
         want = expected.get(cell)
         if verdict == "BLOCKED":
-            print(f"[!] {cell}: BLOCKED ({row['reason']})")
+            if fail_blocked:
+                problems.append(f"{cell}: BLOCKED although a token was provided: {row['reason']}")
+            else:
+                print(f"[!] {cell}: BLOCKED ({row['reason']})")
             continue
         if want is None:
             problems.append(
@@ -1247,6 +1251,9 @@ def main() -> int:
     chk = sub.add_parser("check")
     chk.add_argument("out", type=Path)
     chk.add_argument("--expected", type=Path, default=Path(__file__).with_name("expected.json"))
+    chk.add_argument(
+        "--fail-blocked", action="store_true", help="fail on BLOCKED cells (a token was provided)"
+    )
     ctr = sub.add_parser("pi-contract", help="Pi lists hand-placed files (no apm)")
     ctr.add_argument("--out", type=Path, required=True)
     scn = sub.add_parser("scan", help="fail if $COPILOT_TOKEN appears in the files")
@@ -1258,7 +1265,7 @@ def main() -> int:
             print(f"[x] the Copilot token appears in {hit}")
         return 1 if hits else 0
     if args.command == "check":
-        problems = check(args.out, args.expected)
+        problems = check(args.out, args.expected, fail_blocked=args.fail_blocked)
         for problem in problems:
             print(f"[x] {problem}")
         return 1 if problems else 0

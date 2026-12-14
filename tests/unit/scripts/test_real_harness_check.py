@@ -37,6 +37,14 @@ def test_matching_and_blocked_cells_pass(tmp_path: Path) -> None:
     assert probe.check(out, _expected(tmp_path)) == []
 
 
+def test_blocked_cell_fails_when_a_token_was_provided(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    _cell(out, "claude-headless-user", "LOADS")
+    _cell(out, "claude-headless-project", "BLOCKED")
+    (problem,) = probe.check(out, _expected(tmp_path), fail_blocked=True)
+    assert problem.startswith("claude-headless-project: BLOCKED although a token was provided")
+
+
 def test_known_bug_cell_that_starts_loading_fails_until_flipped(tmp_path: Path) -> None:
     out = tmp_path / "out"
     _cell(out, "claude-headless-project", "LOADS")
