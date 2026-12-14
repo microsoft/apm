@@ -1,0 +1,415 @@
+"""Personal skill selection for one checkout, pilot A (#5757).
+
+PROMISE: P-INV-I5 -- each command writes only its declared write set: saving a
+selection changes no project, a preview writes nothing, an apply writes only
+Git-ignored skill destinations of THIS checkout and a reset removes only
+unchanged copies this checkout's selection owns (source: #5757 scope record).
+PROMISE: P-INV-I7 -- a refused apply (conflict, shadowing, unignored or
+tracked destination, policy denial, no current team install) preserves state
+byte for byte; an interrupted apply recovers.
+PROMISE: P-INV-I2 -- repeated reset and an ordinary `apm install` change no
+bytes of the personal copies.
+CELL: OP={profile-save, profile-apply, profile-apply --dry-run, profile-reset,
+install, list, audit --ci, pack} SRC=local-path PRIM=skill SCOPE=project
+GATE={policy-allow, policy-deny-pkg} NET={online, offline}; two linked
+checkouts A (main worktree) and B (`git worktree add`).
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import tarfile
+import zipfile
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tests.lifecycle import driver
+from tests.lifecycle.world import use_policy
+from tests.lifecycle.world.contract import World
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.promise("P-INV-I2", "P-INV-I5", "P-INV-I7"),
+]
+
+_CLOSED_PROXY = "http://127.0.0.1:9"
+_PROXY_VARS = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
+_SHARED = ("apm.yml", "apm.lock.yaml", ".gitignore")
+_IGNORE = "apm_modules/\n.claude/skills/my-*/\n"
+_TEAM_SKILL = ".claude/skills/team-review/SKILL.md"
+
+
+def _skill(name: str, text: str) -> bytes:
+    return f"---\nname: {name}\ndescription: {text}.\n---\n{text}\n".encode("ascii")
+
+
+def _package(root: Path, name: str, skills: dict[str, str], deps: list[str] = ()) -> Path:
+    pkg = root / name
+    manifest: dict = {"name": name, "version": "1.0.0"}
+    if deps:
+        manifest["dependencies"] = {"apm": list(deps)}
+    pkg.mkdir(parents=True)
+    (pkg / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    for skill, text in skills.items():
+        (pkg / ".apm" / "skills" / skill).mkdir(parents=True)
+        (pkg / ".apm" / "skills" / skill / "SKILL.md").write_bytes(_skill(skill, text))
+    return pkg
+
+
+def _git(world: World, cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ("git", "-C", str(cwd), *args),
+        env=world.env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+
+
+def _run(world: World, *args: str, ok: bool = True):
+    result = driver.run(world, args)
+    if ok:
+        assert result.returncode == 0, (args, result.stdout, result.stderr)
+    return result
+
+
+def _offline(world: World) -> World:
+    return replace(world, env={**world.env, **dict.fromkeys(_PROXY_VARS, _CLOSED_PROXY)})
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    """Every file of a checkout outside .git, by POSIX path."""
+    out: dict[str, bytes] = {}
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        if rel == ".git" or rel.startswith(".git/") or path.is_dir():
+            continue
+        out[rel] = path.read_bytes()
+    return out
+
+
+def _shared(root: Path) -> dict[str, bytes]:
+    return {name: (root / name).read_bytes() for name in _SHARED}
+
+
+def _git_dir(world: World, checkout: Path) -> Path:
+    return Path(_git(world, checkout, "rev-parse", "--absolute-git-dir").strip())
+
+
+def _personal_state(world: World, checkout: Path) -> dict[str, bytes]:
+    state = _git_dir(world, checkout) / "apm"
+    if not state.is_dir():
+        return {}
+    return {
+        p.relative_to(state).as_posix(): p.read_bytes() for p in state.rglob("*") if p.is_file()
+    }
+
+
+def _assert_nothing_staged(world: World, checkout: Path) -> None:
+    assert _git(world, checkout, "status", "--porcelain") == ""
+    _git(world, checkout, "add", "-A")
+    assert _git(world, checkout, "diff", "--cached", "--name-only") == ""
+
+
+def _personal_items(world: World) -> dict[str, str]:
+    """skill name -> profile of every personal item `apm list --json` reports."""
+    listed = _run(world, "list", "--json")
+    data = json.loads(listed.stdout)
+    return {
+        item["name"]: item["source"]["profile"]
+        for item in data["items"]
+        if item["source"]["layer"] == "apm-profile"
+    }
+
+
+def _two_checkouts(world: World, policy: str = "allow") -> tuple[World, World, Path]:
+    """Checkout A (the main worktree) and linked checkout B, both team-installed."""
+    team = _package(world.root, "team-pkg", {"team-review": "TEAM"})
+    manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["targets"] = ["claude"]
+    manifest.setdefault("dependencies", {})["apm"] = [str(team)]
+    (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    (world.project / ".gitignore").write_text(_IGNORE, encoding="ascii")
+    use_policy(world, policy)
+    _run(world, "install")
+    assert (world.project / _TEAM_SKILL).is_file()
+    _git(world, world.project, "add", "-A")
+    _git(
+        world,
+        world.project,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "-q",
+        "-m",
+        "team",
+    )
+    b_root = world.root / "checkout-b"
+    _git(world, world.project, "worktree", "add", "-q", str(b_root))
+    b = replace(world, project=b_root)
+    _run(b, "install")
+    assert (b_root / _TEAM_SKILL).is_file()
+    personal = world.root / "personal"
+    personal.mkdir()
+    return world, b, personal
+
+
+def test_selections_apply_list_and_reset_per_checkout(lifecycle_world: World) -> None:
+    a, b, personal = _two_checkouts(lifecycle_world)
+    pkg_a = _package(personal, "pa", {"my-a": "MINE-A", "my-a2": "MINE-A2"})
+    pkg_b = _package(personal, "pb", {"my-b": "MINE-B"})
+    shared_a, shared_b = _shared(a.project), _shared(b.project)
+    tree_a0, tree_b0 = _tree(a.project), _tree(b.project)
+
+    # Saving changes no project.
+    _run(a, "profile", "save", "mine-a", str(pkg_a))
+    _run(b, "profile", "save", "mine-b", str(pkg_b))
+    assert _tree(a.project) == tree_a0 and _tree(b.project) == tree_b0
+    assert _personal_state(a, a.project) == {} and _personal_state(b, b.project) == {}
+
+    # A preview writes nothing and names what an apply would write.
+    preview = _run(a, "profile", "apply", "mine-a", "--dry-run")
+    assert ".claude/skills/my-a" in preview.stdout
+    assert _tree(a.project) == tree_a0 and _personal_state(a, a.project) == {}
+
+    # Different selections in each checkout.
+    _run(a, "profile", "apply", "mine-a")
+    _run(b, "profile", "apply", "mine-b")
+    assert (a.project / ".claude/skills/my-a/SKILL.md").read_bytes() == _skill("my-a", "MINE-A")
+    assert (a.project / ".claude/skills/my-a2/SKILL.md").is_file()
+    assert not (a.project / ".claude/skills/my-b").exists()
+    assert (b.project / ".claude/skills/my-b/SKILL.md").read_bytes() == _skill("my-b", "MINE-B")
+    assert not (b.project / ".claude/skills/my-a").exists()
+    assert _shared(a.project) == shared_a and _shared(b.project) == shared_b
+    _assert_nothing_staged(a, a.project)
+    _assert_nothing_staged(b, b.project)
+
+    # Offline `apm list` attributes every personal copy to its selection.
+    off_a, off_b = _offline(a), _offline(b)
+    assert _personal_items(off_a) == {"my-a": "personal:mine-a", "my-a2": "personal:mine-a"}
+    assert _personal_items(off_b) == {"my-b": "personal:mine-b"}
+    text = _run(off_a, "list").stdout
+    assert "personal:mine-a" in text and "personal:mine-b" not in text
+
+    # An ordinary install keeps the personal copies and changes nothing.
+    applied_a = _tree(a.project)
+    _run(a, "install")
+    assert _tree(a.project) == applied_a
+
+    # Delete A's saved selection, edit one copy, reset A offline.
+    _run(a, "profile", "delete", "mine-a")
+    edited = a.project / ".claude/skills/my-a2/SKILL.md"
+    edited.write_bytes(b"my own edit\n")
+    tree_b1, state_b1 = _tree(b.project), _personal_state(b, b.project)
+    reset = _run(off_a, "profile", "reset", "mine-a")
+    assert not (a.project / ".claude/skills/my-a").exists()
+    assert edited.read_bytes() == b"my own edit\n"
+    assert ".claude/skills/my-a2" in reset.stdout
+    assert _tree(b.project) == tree_b1 and _personal_state(b, b.project) == state_b1
+    assert _personal_items(off_a) == {}
+    assert _personal_items(off_b) == {"my-b": "personal:mine-b"}
+    assert _shared(a.project) == shared_a
+
+    # Repeated reset and an identical manual copy: no stale ownership, no deletion.
+    after_reset = _tree(a.project)
+    _run(off_a, "profile", "reset", "mine-a")
+    assert _tree(a.project) == after_reset
+    manual = a.project / ".claude/skills/my-a/SKILL.md"
+    manual.parent.mkdir(parents=True)
+    manual.write_bytes(_skill("my-a", "MINE-A"))
+    _run(off_a, "profile", "reset", "mine-a")
+    assert manual.read_bytes() == _skill("my-a", "MINE-A")
+    assert _personal_items(off_a) == {}
+
+    # B stays independently resettable.
+    _run(off_b, "profile", "reset", "mine-b")
+    assert not (b.project / ".claude/skills/my-b").exists()
+    assert _tree(b.project) == tree_b0
+    assert _personal_items(off_b) == {}
+    assert _shared(b.project) == shared_b
+    _assert_nothing_staged(b, b.project)
+
+
+def _refusal_cases(personal: Path, world: World) -> dict[str, tuple[list[Path], str]]:
+    dup1 = _package(personal, "dup1", {"my-dup": "ONE"})
+    dup2 = _package(personal, "dup2", {"my-dup": "TWO"})
+    shadow = _package(personal, "shadow", {"team-review": "MINE"})
+    unignored = _package(personal, "unignored", {"notignored": "MINE"})
+    tracked = _package(personal, "tracked", {"my-tracked": "MINE"})
+    good = _package(personal, "good", {"my-good": "GOOD"})
+    return {
+        "conflict": ([good, dup1, dup2], "my-dup"),
+        "conflict-reversed": ([dup2, good, dup1], "my-dup"),
+        "shadow": ([good, shadow], "team-review"),
+        "unignored": ([good, unignored], "notignored"),
+        "tracked": ([good, tracked], "my-tracked"),
+    }
+
+
+@pytest.mark.parametrize(
+    "case", ["conflict", "conflict-reversed", "shadow", "unignored", "tracked"]
+)
+def test_a_bad_selection_refuses_before_any_write(lifecycle_world: World, case: str) -> None:
+    a, b, personal = _two_checkouts(lifecycle_world)
+    pkgs, named = _refusal_cases(personal, a)[case]
+    if case == "tracked":
+        keep = b.project / ".claude/skills/my-tracked/NOTES.md"
+        keep.parent.mkdir(parents=True)
+        keep.write_text("tracked\n", encoding="ascii")
+        _git(b, b.project, "add", "-f", ".claude/skills/my-tracked/NOTES.md")
+        _git(
+            b,
+            b.project,
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "tracked",
+        )
+    _run(b, "profile", "save", "sel", *map(str, pkgs))
+    before, shared = _tree(b.project), _shared(b.project)
+    status = _git(b, b.project, "status", "--porcelain")
+    refused = _run(b, "profile", "apply", "sel", ok=False)
+    assert refused.returncode != 0
+    assert named in refused.stdout + refused.stderr
+    assert _tree(b.project) == before
+    assert _shared(b.project) == shared
+    assert _personal_state(b, b.project) == {}
+    assert _git(b, b.project, "status", "--porcelain") == status
+    assert not (b.project / ".claude/skills/my-good").exists()
+
+
+def test_policy_denial_in_b_with_a_warm_cache_refuses_before_any_write(
+    lifecycle_world: World,
+) -> None:
+    a, b, personal = _two_checkouts(lifecycle_world, policy="deny-pkg")
+    ok = _package(personal, "pa", {"my-a": "MINE-A"})
+    denied_spec = a.packages["p-exec"].spec
+    bad = _package(personal, "pbad", {"my-bad": "BAD"}, deps=[denied_spec])
+    _run(a, "profile", "save", "mine-a", str(ok))
+    _run(a, "profile", "apply", "mine-a")
+    _run(b, "profile", "save", "mine-b", str(bad))
+    before, state = _tree(b.project), _personal_state(b, b.project)
+    refused = _run(b, "profile", "apply", "mine-b", ok=False)
+    assert refused.returncode != 0
+    assert "p-exec" in refused.stdout + refused.stderr
+    assert _tree(b.project) == before and _personal_state(b, b.project) == state
+    # A keeps its own applied selection.
+    assert (a.project / ".claude/skills/my-a/SKILL.md").is_file()
+
+
+def test_apply_needs_a_current_team_install_and_pinned_sources(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    a, _b, personal = _two_checkouts(world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    shutil.rmtree(a.project / "apm_modules")
+    before = _tree(a.project)
+    stale = _run(a, "profile", "apply", "mine-a", ok=False)
+    assert stale.returncode != 0
+    assert "apm install" in stale.stdout + stale.stderr
+    assert _tree(a.project) == before and _personal_state(a, a.project) == {}
+    _run(a, "install")
+
+    unpinned = world.packages["p-skill"].spec.split("#")[0]
+    _run(a, "profile", "save", "remote", unpinned)
+    before = _tree(a.project)
+    refused = _run(a, "profile", "apply", "remote", ok=False)
+    assert refused.returncode != 0
+    assert "pin" in (refused.stdout + refused.stderr).lower()
+    assert _tree(a.project) == before and _personal_state(a, a.project) == {}
+
+
+def test_an_interrupted_apply_recovers(lifecycle_world: World) -> None:
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A", "my-a2": "MINE-A2"})
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    clean = _tree(a.project)
+    killed = replace(a, env={**a.env, "APM_TEST_PERSONAL_APPLY": "kill"})
+    broken = _run(killed, "profile", "apply", "mine-a", ok=False)
+    assert broken.returncode != 0
+    # The next apply finishes the job.
+    _run(a, "profile", "apply", "mine-a")
+    assert (a.project / ".claude/skills/my-a/SKILL.md").is_file()
+    assert (a.project / ".claude/skills/my-a2/SKILL.md").is_file()
+    assert _personal_items(_offline(a)) == {"my-a": "personal:mine-a", "my-a2": "personal:mine-a"}
+    _run(_offline(a), "profile", "reset", "mine-a")
+    assert _tree(a.project) == clean
+
+    # An interrupted apply followed by a reset also leaves nothing behind.
+    broken = _run(killed, "profile", "apply", "mine-a", ok=False)
+    assert broken.returncode != 0
+    _run(_offline(a), "profile", "reset", "mine-a")
+    assert _tree(a.project) == clean
+
+
+def _bundle_names(project: Path) -> list[str]:
+    names: list[str] = []
+    for path in (project / "build").rglob("*"):
+        if path.is_file() and tarfile.is_tarfile(path):
+            with tarfile.open(path) as tar:
+                for member in tar.getmembers():
+                    names.append(member.name)
+                    if member.isfile():
+                        data = tar.extractfile(member).read()
+                        assert b"mine-a" not in data and b"MINE-A" not in data
+        elif path.is_file() and zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path) as zf:
+                names.extend(zf.namelist())
+        elif path.is_file():
+            names.append(path.relative_to(project).as_posix())
+            data = path.read_bytes()
+            assert b"mine-a" not in data and b"MINE-A" not in data, path
+    return names
+
+
+def test_ci_audit_and_pack_never_read_personal_state(lifecycle_world: World) -> None:
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    baseline = _run(a, "audit", "--ci")
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    _run(a, "profile", "apply", "mine-a")
+    audit = _run(a, "audit", "--ci")
+    assert "my-a" not in audit.stdout + audit.stderr
+    assert audit.stdout.count("\n") == baseline.stdout.count("\n")
+    # Unreadable personal state changes neither audit nor pack.
+    record_dir = _git_dir(a, a.project) / "apm"
+    for path in record_dir.rglob("*"):
+        if path.is_file():
+            path.write_bytes(b"\x00garbage")
+    garbled = _run(a, "audit", "--ci")
+    assert garbled.returncode == 0
+    _run(a, "pack")
+    names = _bundle_names(a.project)
+    assert names
+    assert not any("my-a" in name for name in names)
+    assert not any("personal" in name for name in names)
+
+
+def test_a_copied_record_grants_nothing(lifecycle_world: World) -> None:
+    a, b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    _run(a, "profile", "apply", "mine-a")
+    # Copy A's record and A's copy into B.
+    src = _git_dir(a, a.project) / "apm"
+    dst = _git_dir(b, b.project) / "apm"
+    shutil.copytree(src, dst)
+    shutil.copytree(a.project / ".claude/skills/my-a", b.project / ".claude/skills/my-a")
+    before = _tree(b.project)
+    assert _personal_items(_offline(b)) == {}
+    _run(b, "install")
+    _run(_offline(b), "profile", "reset", "mine-a")
+    assert _tree(b.project) == before
+    assert (a.project / ".claude/skills/my-a/SKILL.md").is_file()
