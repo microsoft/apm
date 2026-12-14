@@ -39,6 +39,7 @@ pytestmark = [
 _KILL_HOOK = Path(__file__).with_name("_deploy_kill")
 _KILLED_EXIT = 137
 _DEPLOY = "apm_cli.install.deploy_snapshot:DeployJournal"
+_MANIFEST = "apm_cli.install.manifest_journal:ManifestJournal"
 # APM bookkeeping, not durable project state (as the #5515 O18 lane rules).
 _NOISE = frozenset({"apm_modules", ".git", ".apm-local"})
 
@@ -68,13 +69,13 @@ def _state(world: FaultWorld) -> dict[str, object]:
     return files
 
 
-def _install_killed(world: FaultWorld, **faults: str) -> None:
-    """Run ``apm install`` on the engine with the kill seam; it must be killed."""
+def _install_killed(world: FaultWorld, *args: str, **faults: str) -> None:
+    """Run ``apm install [args]`` on the engine with the kill seam; it must be killed."""
     env = {**world.env, **faults}
     env["PYTHONPATH"] = os.pathsep.join(
         part for part in (str(_KILL_HOOK), env.get("PYTHONPATH", "")) if part
     )
-    command = (*driver.driver_command("engine"), "install", "--no-policy")
+    command = (*driver.driver_command("engine"), "install", "--no-policy", *args)
     result = subprocess.run(
         command, cwd=world.project, env=env, capture_output=True, text=True, timeout=300
     )
@@ -153,3 +154,51 @@ def test_naming_the_lockfile_before_it_is_on_disk_breaks_the_law(
         APM_TEST_KILL_PHASE=f"{_DEPLOY}.mark_commit:before",
     )
     assert any(problem.startswith("after the kill") for problem in problems), problems
+
+
+# Commands that read the project without replaying an interrupted install.
+_READERS = (("audit", "--ci", "--no-policy"), ("compile",), ("install", "--dry-run", "--no-policy"))
+
+
+@pytest.mark.parametrize("window", ["publish:after", "seal:before", "seal:after"])
+def test_a_kill_after_apm_yml_changed_stops_every_reader_until_one_rerun(
+    tmp_path: Path, apm_binary_path: Path, window: str
+) -> None:
+    """These windows cannot be atomic: apm.yml changes before resolve and deploy.
+
+    Every command that reads the project without replaying the record stops,
+    changes nothing and names the exact ``apm install <package>``. An install
+    entry replays it (#5454): apm.yml goes back and the same retry is named.
+    That one rerun converges to what an uninterrupted add leaves.
+    """
+    control = build_world(tmp_path / "control", apm_binary_path)
+    delta = control.write_package("delta")
+    added = control.install(delta)
+    assert added.returncode == 0, evidence(added)
+    converged = _state(control)
+
+    world = build_world(tmp_path / "killed", apm_binary_path)
+    assert world.write_package("delta") == delta
+    before = _state(world)
+    _install_killed(world, delta, APM_TEST_KILL_PHASE=f"{_MANIFEST}.{window}")
+    half = _state(world)
+    assert delta in (world.project / "apm.yml").read_text(encoding="utf-8")
+
+    for reader in _READERS:
+        stopped = world.apm(*reader)
+        output = " ".join(f"{stopped.stdout} {stopped.stderr}".split())
+        assert stopped.returncode == 1, evidence(stopped)
+        assert f"Run 'apm install {delta}'" in output, evidence(stopped)
+        assert _state(world) == half, f"{reader} changed the half-applied project"
+
+    # An install entry replays the record instead (#5454): apm.yml back, the retry named.
+    restored = world.install()
+    output = " ".join(f"{restored.stdout} {restored.stderr}".split())
+    assert restored.returncode == 0, evidence(restored)
+    assert f"Run 'apm install {delta}'" in output, evidence(restored)
+    assert _state(world) == before
+
+    rerun = world.install(delta)
+    assert rerun.returncode == 0, evidence(rerun)
+    assert _state(world) == converged
+    world.assert_converges()

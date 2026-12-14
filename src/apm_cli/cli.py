@@ -588,6 +588,39 @@ def cli(ctx, verbose: bool) -> None:
         and ctx.command.get_command(ctx, ctx.invoked_subcommand) is not None
     ):
         _check_and_notify_updates()
+    _stop_on_unfinished_install(ctx, raw_args)
+
+
+# Verbs that read project state without replaying an interrupted install (#6383).
+_PROJECT_STATE_READERS = frozenset(
+    {"audit", "compile", "deps", "list", "lock", "outdated", "pack", "prune", "run"}
+    | {"uninstall", "view", "info"}
+)
+
+
+def _stop_on_unfinished_install(ctx: click.Context, raw_args: list[str]) -> None:
+    """Stop before reading a project an interrupted ``apm install <package>`` left (#6383).
+
+    Install and update entries replay the record themselves; a dry run never does.
+    """
+    verb = ctx.invoked_subcommand
+    if ctx.resilient_parsing or {"--help", "-h"} & set(raw_args):
+        return
+    replays = verb in ("install", "update") and "--dry-run" not in raw_args
+    if replays or (verb not in _PROJECT_STATE_READERS and verb not in ("install", "update")):
+        return
+    if verb == "deps" and "update" in raw_args:
+        return
+    from apm_cli.core.scope import InstallScope, get_modules_dir
+    from apm_cli.install.manifest_journal import unfinished_manifest_advice
+
+    scope = InstallScope.USER if {"-g", "--global"} & set(raw_args) else InstallScope.PROJECT
+    advice = unfinished_manifest_advice(get_modules_dir(scope).parent)
+    if advice is not None:
+        from apm_cli.utils.console import _rich_error
+
+        _rich_error(advice)
+        ctx.exit(1)
 
 
 # Register command stubs; real modules load on dispatch (see _LazyCommand).

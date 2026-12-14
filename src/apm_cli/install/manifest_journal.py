@@ -459,6 +459,56 @@ def replay_abandoned_manifest(workspace: Path, logger: Any, manifest: Path) -> N
         )
 
 
+def unfinished_manifest_advice(workspace: Path) -> str | None:
+    """Why a command that reads project state must stop: a live record a kill left (#6383).
+
+    An ``apm install <package>`` (or migrating ``apm update``) killed after it
+    wrote ``apm.yml`` and before its lock committed left ``apm.yml`` declaring
+    what nothing deployed or locked. Only an install entry replays the record;
+    any other command reading the project stops on it, changes nothing, and
+    names the command whose one rerun converges. ``None`` when no record
+    replay would act on is left: none, a committed or changed lock, or an
+    ``apm.yml`` the killed command did not write.
+    """
+    from apm_cli.core.remediation import (
+        INTERRUPTED_ADD_ORPHANED,
+        INTERRUPTED_ADD_RETRY,
+        INTERRUPTED_UPDATE_RETRY,
+    )
+
+    workspace = Path(os.path.abspath(workspace))
+    path = _record_path(workspace)
+    if not os.path.lexists(path):
+        return None
+    try:
+        record = _load(path, workspace)
+    except (OSError, ValueError, UnicodeDecodeError):
+        return f"An interrupted install left a record APM cannot read: {path}. " + (
+            INTERRUPTED_ADD_ORPHANED.sentence()
+        )
+    lock, target = _lock_identity(workspace), Path(record["manifest"])
+    if (record.get("commit") is not None and lock == record["commit"]) or lock != record.get(
+        "lock"
+    ):
+        return None
+    try:
+        current = target.read_bytes() if target.is_file() else None
+    except OSError:
+        current = None
+    if current == record["prior"] or current is None or _digest(current) not in record["written"]:
+        return None
+    fix = _interrupted(record)
+    retry = (
+        INTERRUPTED_UPDATE_RETRY.with_command(fix)
+        if record["command"] == "update"
+        else INTERRUPTED_ADD_RETRY.bind(packages=_retry(record))
+    )
+    return (
+        f"An interrupted '{fix}' left {target.name} declaring what it never locked or "
+        f"deployed, so this command stopped without reading it. {retry.sentence()}"
+    )
+
+
 def restore_manifest_from_snapshot(manifest_path: Path, snapshot: bytes) -> None:
     """Atomically replace *manifest_path* (a link's referent) with byte-exact *snapshot*.
 
