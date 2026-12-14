@@ -436,7 +436,7 @@ A CI JSON check with failed or warned policy violations (including a warning a c
 
 - `detail_index`: index into the check's `details`, or `null` for a check-level violation.
 - `rule`: the policy field, such as `dependencies.deny`.
-- `basis` and `sources`: `sources` are positions in `policy.chain` (root first), or `[0]` for a single `policy.source`. `direct` names the policies that authored the exact `deny`/`require` entry, the winning value of a limit or switch (every tie), or each allow list that rejects the subject on its own. `joint` names every allow list when only their intersection rejects it. `default` means a built-in default decided it; `unknown` means APM cannot prove the author, for example a composition reported without `policy.chain` or a policy cached by an older APM. Both have empty `sources`.
+- `basis` and `sources`: `sources` are positions in `policy.chain` (root first, each `--policy-add` layer after the base), or `[0]` for a single `policy.source`. `direct` names the policies that authored the exact `deny`/`require` entry, the winning value of a limit or switch (every tie), or each allow list that rejects the subject on its own. `joint` names every allow list when only their intersection rejects it. `default` means a built-in default decided it; `unknown` means APM cannot prove the author, for example a composition reported without `policy.chain` or a policy cached by an older APM. Both have empty `sources`.
 
 Clean, skipped and non-policy checks have no `policy_attribution`. Text and SARIF output are unchanged.
 

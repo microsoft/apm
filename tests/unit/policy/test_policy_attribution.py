@@ -203,3 +203,19 @@ def test_transitive_server_rejection_names_the_restricting_allow_list() -> None:
         (0, "mcp.trust_transitive", "default", []),
         (0, "mcp.allow", "direct", [1]),
     ]
+
+
+def test_policy_add_layers_extend_the_evidence_after_the_base() -> None:
+    from apm_cli.policy.attribution import extend_origins
+
+    _merged, base = _compose("name: a\ndependencies:\n  deny: [x/*]\n")
+    _added, layer = _compose("name: b\ndependencies:\n  deny: [x/*, y/*]\n")
+
+    extended = extend_origins(base, layer, added_size=1)
+
+    assert extended.size == 2
+    assert extended.rules["dependencies.deny"] == ((0, ("x/*",)), (1, ("x/*", "y/*")))
+    # A layer whose evidence does not match its chain sources proves nothing.
+    assert extend_origins(base, layer, added_size=2) is None
+    assert extend_origins(None, layer, added_size=1) is None
+    assert extend_origins(base, None, added_size=1) is None
