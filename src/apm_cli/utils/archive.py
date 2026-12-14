@@ -561,8 +561,7 @@ def staged_directory(target: Path) -> Iterator[Path]:
             raise
     finally:
         # Remove the container only while it holds no unique copy (#3110).
-        if os.path.lexists(target) or not os.path.lexists(previous):
-            robust_rmtree(container, ignore_errors=True)
+        robust_rmtree(container, ignore_errors=True)
 
 
 def read_zip_member(
