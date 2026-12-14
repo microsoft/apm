@@ -819,7 +819,7 @@ def prune(ctx, dry_run):
                 else:
                     remove_lockfile(lockfile_path)
             except Exception as e:
-                _restore_rekeyed_dirs(rekey, apm_modules_dir, logger)
+                logger.render_summary()  # MUTANT g3: no restore
                 logger.error(f"Failed to update apm.lock.yaml: {e}")
                 if removed_packages:
                     logger.error_detail(
