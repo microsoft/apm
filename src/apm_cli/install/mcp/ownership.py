@@ -602,6 +602,13 @@ def project_mcp_cleanup_reachable(
     return runtime_scoped or (project_root / opt_in_dir).is_dir()
 
 
+# The #4792 refusal's next step; install names the kept remedy instead (#4864 R).
+RECONCILE_MANUALLY = (
+    "Reconcile these connections manually (rename or remove only the entries you intend "
+    "to retire), then retry the same command."
+)
+
+
 def require_removable_mcp_connections(
     client: Any,
     names: set[str],
@@ -623,8 +630,7 @@ def require_removable_mcp_connections(
             f"Preserved MCP connection(s) {', '.join(conflicts)} in "
             f"{client.target_name} config ({shown}): "
             "the native connection differs from its managed baseline or the baseline "
-            "cannot be verified. Reconcile these connections manually (rename or remove "
-            "only the entries you intend to retire), then retry the same command. "
+            f"cannot be verified. {RECONCILE_MANUALLY} "
             "--force does not take ownership of user connections."
         )
     return {

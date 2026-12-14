@@ -49,6 +49,7 @@ from typing import Any
 from apm_cli.core.receipt_root import RecreatedRootError, config_spelling
 from apm_cli.install.mcp.receipt_removal import McpReceiptRemoval
 from apm_cli.install.mcp.unowned_writes import UnownedMcpWrites
+from apm_cli.integration.user_config_reader import config_parses_as_object as _parses
 from apm_cli.utils.paths import portable_relpath
 
 _log = logging.getLogger(__name__)
@@ -254,8 +255,9 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
             aside = _supersede_other_installation(project_root, user_scope=user_scope)
             if aside is None:
                 raise
+        writer = "another APM installation" if user_scope else "another checkout of this project"
         logger.warning(
-            f"Set aside MCP write evidence another checkout of this project wrote: {aside}. "
+            f"Set aside MCP write evidence {writer} wrote: {aside}. "
             "APM no longer manages the MCP entries it lists; "
             "remove any you no longer want from your MCP config."
         )
@@ -282,7 +284,7 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
 
     def _config(self, runtime: str) -> str | None:
         client = self._client(runtime)
-        path = client.get_config_path() if client is not None else None
+        path = client.peek_config_path() if client is not None else None  # never mkdirs
         return self._spelled(Path(path).absolute().as_posix()) if path else None
 
     def _existing(self, runtime: str) -> dict[str, Any] | None:
@@ -299,7 +301,8 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
                 entries = None
             # Adapter readers return no entries for a config they cannot parse:
             # that is not proof the entries are gone.
-            if entries == {} and not _parses(self._config(runtime)):
+            jsonc = bool(getattr(client, "reads_jsonc", False))
+            if entries == {} and not _parses(self._config(runtime), jsonc=jsonc):
                 entries = None
             self._entries[runtime] = entries
         return self._entries[runtime]
@@ -948,33 +951,6 @@ def _evidence_path(project_root: Path, *, user_scope: bool) -> Path | None:
     except (OSError, ValueError):
         return None
     return state_path.parent / "mcp" / state_path.name
-
-
-def _parses(config: str | None) -> bool:
-    """Whether the config file at *config* is absent, empty or well-formed."""
-    if config is None:
-        return True
-    path = Path(config)
-    try:
-        if not path.is_file():
-            return True
-        # A leading BOM is valid input; a BOM-only file is blank, as the adapters read it (#5596).
-        text = path.read_text(encoding="utf-8").removeprefix("\ufeff")
-        if not text.strip():
-            return True
-        if path.suffix == ".toml":
-            import tomllib
-
-            tomllib.loads(text)
-        elif path.suffix in {".yaml", ".yml"}:
-            from apm_cli.utils.yaml_io import load_yaml_str
-
-            load_yaml_str(text)
-        elif path.suffix == ".json":
-            json.loads(text)
-    except Exception:
-        return False
-    return True
 
 
 def kept_mcp_writes(
