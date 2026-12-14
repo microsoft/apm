@@ -592,9 +592,14 @@ def _run_mcp_lsp_integration(
     )
 
 
+def _project_manifest() -> tuple[Path | None, Path | None]:
+    """The one discovery of the project ``apm update`` acts on (walks up from cwd)."""
+    return discover_project_manifest()
+
+
 def _marking_project_root() -> Path:
-    """The project ``apm update`` acts on: the discovered manifest's directory."""
-    manifest_path, _refused = discover_project_manifest()
+    """The discovered project, whose lock its .gitattributes block follows (#3207)."""
+    manifest_path, _refused = _project_manifest()
     return manifest_path.parent if manifest_path is not None else Path.cwd()
 
 
@@ -908,7 +913,7 @@ def update(
         project_root = manifest_path.parent
     else:
         scope = InstallScope.PROJECT
-        manifest_path, refused = discover_project_manifest()
+        manifest_path, refused = _project_manifest()
         if manifest_path is None and refused is not None:
             # A stray manifest at or above $HOME is not a project (#5448): no
             # self-update forward either.
