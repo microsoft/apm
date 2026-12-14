@@ -375,3 +375,16 @@ def test_a_hook_file_that_does_not_parse_still_names_the_file(tmp_path) -> None:
 
     assert line.startswith("commands could not be listed; full text in "), line
     assert line.endswith("h.json"), line
+
+
+@pytest.mark.parametrize(
+    "operator",
+    ["';'", '";"', "\\;", "'|'", "'&&'", "'('"],
+    ids=["single-quoted", "double-quoted", "escaped", "pipe", "and", "paren"],
+)
+def test_a_quoted_or_escaped_operator_is_a_value_not_an_operator(operator: str) -> None:
+    """Only an unquoted operator starts a segment; a literal one never unmasks the next word."""
+    shown = display_hook_command(f"srv --payload {operator} {S}")
+
+    assert S not in shown, shown
+    assert shown == f"srv --payload {R}", shown
