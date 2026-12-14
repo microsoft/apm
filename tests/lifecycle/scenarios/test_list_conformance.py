@@ -22,6 +22,7 @@ from __future__ import annotations
 import os
 import secrets
 import shutil
+import stat
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -29,7 +30,7 @@ import pytest
 import yaml
 
 from apm_cli.integration.targets import KNOWN_TARGETS, USER_ROOT_VARIABLES
-from tests.lifecycle import harness_contract
+from tests.lifecycle import harness_contract, list_oracle
 from tests.lifecycle.harness_ratchet import load_ratchet
 from tests.lifecycle.oracles import Evidence
 from tests.lifecycle.scenarios._list_kit import Scene, _author, _enable_flag, _installed
@@ -332,3 +333,223 @@ def test_hc_list_06(lifecycle_world: World, target, scope) -> None:
             output_forbids=tuple(canary.values()),
         ),
     )
+
+
+# -- HC-LIST-12 (mutating; its own world) --------------------------------------
+#
+# A personal profile applied in this checkout is listed from the checkout's
+# record (<git-dir>/apm/personal-skills.json). An open probe, a sitecustomize
+# audit hook loaded by the real CLI entry, names every open, listdir and scandir
+# under the saved definitions (<APM_HOME>/profiles) and under the record's folder:
+# the record's open is the probe's positive control, so a probe that never
+# loaded can never pass.
+
+_PROFILE = "hc-mine"
+_PERSONAL_SKILL = "hc-personal-skill"
+_OPEN_LOG = "APM_TEST_OPEN_LOG"
+_OPEN_WATCH = "APM_TEST_OPEN_WATCH"
+_OPEN_PROBE = """
+import os as _probe_os
+
+_PROBE_LOG = _probe_os.environ.get("APM_TEST_OPEN_LOG")
+if _PROBE_LOG:
+    import atexit as _probe_atexit
+    import sys as _probe_sys
+
+    _PROBE_WATCH = tuple(
+        p for p in _probe_os.environ.get("APM_TEST_OPEN_WATCH", "").split(_probe_os.pathsep) if p
+    )
+    _PROBE_SEEN = []
+
+    def _probe(event, args):
+        if event not in ("open", "os.listdir", "os.scandir") or not args:
+            return
+        path = args[0]
+        if isinstance(path, _probe_os.PathLike):
+            path = _probe_os.fspath(path)
+        if isinstance(path, bytes):
+            path = _probe_os.fsdecode(path)
+        if isinstance(path, str) and path:
+            full = _probe_os.path.abspath(path)
+            if full.startswith(_PROBE_WATCH):
+                _PROBE_SEEN.append(full)
+
+    def _probe_flush():
+        with open(_PROBE_LOG, "w", encoding="utf-8") as handle:
+            handle.write("\\n".join(_PROBE_SEEN))
+
+    _probe_sys.addaudithook(_probe)
+    _probe_atexit.register(_probe_flush)
+"""
+# The seeded fault of list-12-reads-profiles-yml (tests/lifecycle/mutations/list.yaml):
+# the personal layer also reads each applied profile's saved definition.
+_READS_DEFINITION = """
+import apm_cli.lens.personal_layer as _layer
+
+_listed = _layer.read_personal_layer
+
+
+def _reads_definition(cwd):
+    from apm_cli.personal.store import load_profile
+
+    layer, applied = _listed(cwd)
+    for name in applied:
+        try:
+            load_profile(name.split(":", 1)[1])
+        except Exception:
+            pass
+    return layer, applied
+
+
+_layer.read_personal_layer = _reads_definition
+"""
+
+
+def _with_site_hook(scene: Scene, source: str) -> None:
+    """Put a sitecustomize running *source* first on the world's PYTHONPATH.
+
+    Python loads only the first sitecustomize, so the world's own one runs first.
+    """
+    hook = scene.world.root / "open-probe-site"
+    hook.mkdir(exist_ok=True)
+    existing = scene.world.env.get("PYTHONPATH", "")
+    first = [
+        Path(entry) / "sitecustomize.py"
+        for entry in existing.split(os.pathsep)
+        if entry and entry != str(hook) and (Path(entry) / "sitecustomize.py").is_file()
+    ]
+    head = first[0].read_text(encoding="utf-8") if first else ""
+    (hook / "sitecustomize.py").write_text(head + "\n\n" + source, encoding="utf-8")
+    if existing.split(os.pathsep)[0] != str(hook):
+        scene.world.env["PYTHONPATH"] = os.pathsep.join(p for p in (str(hook), existing) if p)
+
+
+def _personal_package(root: Path) -> Path:
+    package = root / "hc-personal-pkg"
+    skill = package / ".apm" / "skills" / _PERSONAL_SKILL
+    skill.mkdir(parents=True)
+    (package / "apm.yml").write_text("name: hc-personal-pkg\nversion: 1.0.0\n", encoding="ascii")
+    (skill / "SKILL.md").write_text(
+        f"---\nname: {_PERSONAL_SKILL}\ndescription: hc\n---\n\nmine\n", encoding="ascii"
+    )
+    return package
+
+
+def _profiles_dir(scene: Scene) -> Path:
+    return scene.world.apm_home / "profiles"
+
+
+def _record_dir(scene: Scene) -> Path:
+    return scene.world.project / ".git" / "apm"
+
+
+def _applied(scene: Scene) -> tuple[dict, Path]:
+    """Team-installed at *scene*, then a saved personal profile applied: expected @items."""
+    team = list_oracle.json_view(scene.apm("list", "-f", "json"), "@items")
+    ignore = scene.world.project / ".gitignore"
+    previous = ignore.read_text(encoding="utf-8") if ignore.is_file() else ""
+    ignore.write_text(previous + "hc-personal-*/\n", encoding="ascii")
+    package = _personal_package(scene.world.root / "personal")
+    scene.apm("profile", "save", _PROFILE, str(package))
+    scene.apm("profile", "apply", _PROFILE)
+    assert (_profiles_dir(scene) / f"{_PROFILE}.yml").is_file()
+    assert (_record_dir(scene) / "personal-skills.json").is_file()
+    return {**team, _personal_key(package): "ok"}, package
+
+
+def _personal_key(package: Path) -> tuple:
+    return ("skill", _PERSONAL_SKILL, "project", "apm-profile", str(package))
+
+
+def _profile_of(result, package: Path) -> str:
+    return list_oracle.items(result)[_personal_key(package)]["source"]["profile"]
+
+
+def _watched_list(scene: Scene, *args: str):
+    """``apm list *args`` under the open probe: (result, opens under each watched folder)."""
+    watched = {"profiles": _profiles_dir(scene), "record": _record_dir(scene)}
+    prefixes = {
+        name: tuple({str(path) + os.sep, os.path.realpath(path) + os.sep})
+        for name, path in watched.items()
+    }
+    log = scene.world.root / f"open-probe-{secrets.token_hex(4)}.log"
+    env = scene.world.env
+    env[_OPEN_LOG] = str(log)
+    env[_OPEN_WATCH] = os.pathsep.join(p for group in prefixes.values() for p in group)
+    try:
+        result = scene.apm(*args)
+    finally:
+        env.pop(_OPEN_LOG)
+        env.pop(_OPEN_WATCH)
+    assert log.is_file(), "the open probe did not load in the apm process"
+    opened = [line for line in log.read_text(encoding="utf-8").splitlines() if line]
+    return result, {
+        name: sorted({os.path.realpath(path) for path in opened if path.startswith(group)})
+        for name, group in prefixes.items()
+    }
+
+
+def _states(scene: Scene) -> dict:
+    """``apm list -f json`` and ``apm list`` with the saved definition present,
+    under an unreadable profiles folder, and deleted: (json, text, opens) per state."""
+    out: dict = {}
+    profiles = _profiles_dir(scene)
+    out["present"] = (*_watched_list(scene, "list", "-f", "json"), _watched_list(scene, "list"))
+    mode = stat.S_IMODE(profiles.stat().st_mode)
+    profiles.chmod(0)
+    try:
+        out["unreadable"] = (
+            *_watched_list(scene, "list", "-f", "json"),
+            _watched_list(scene, "list"),
+        )
+    finally:
+        profiles.chmod(mode)
+    scene.apm("profile", "delete", _PROFILE)
+    assert not (profiles / f"{_PROFILE}.yml").exists()
+    out["deleted"] = (*_watched_list(scene, "list", "-f", "json"), _watched_list(scene, "list"))
+    return out
+
+
+@pytest.mark.parametrize(("target", "scope"), _hc("HC-LIST-12"))
+def test_hc_list_12(lifecycle_world: World, target, scope) -> None:
+    scene = _installed(lifecycle_world, target, scope)
+    _with_site_hook(scene, _OPEN_PROBE)
+    expected, package = _applied(scene)
+
+    before = scene.snapshot()
+    result, opens = _watched_list(scene, "list", "-f", "json")
+    scene.check_witness("HC-LIST-12", before, result, Evidence(json_equal={"@items": expected}))
+    assert _profile_of(result, package) == f"personal:{_PROFILE}"
+    assert opens["profiles"] == []
+    assert opens["record"] == [os.path.realpath(_record_dir(scene) / "personal-skills.json")]
+
+    states = _states(scene)
+    first_json, _, (first_text, _) = states["present"]
+    for name, (as_json, json_opens, (as_text, text_opens)) in states.items():
+        assert (as_json.returncode, as_text.returncode) == (0, 0), name
+        assert list_oracle.json_view(as_json, "@items") == expected, name
+        assert _profile_of(as_json, package) == f"personal:{_PROFILE}", name
+        assert list_oracle.document(as_json) == list_oracle.document(first_json), name
+        assert as_text.stdout == first_text.stdout, name
+        assert json_opens["profiles"] == [] and text_opens["profiles"] == [], name
+        assert json_opens["record"] and text_opens["record"], f"{name}: probe control"
+
+
+def test_hc_list_12_seeded_fault_turns_the_open_probe_red(lifecycle_world: World) -> None:
+    """Negative control of list-12-reads-profiles-yml: a personal layer that also reads
+    the saved definition keeps list output identical, and only the open probe sees it."""
+    target, scope = harness_contract.applicable("HC-LIST-12")[0]
+    scene = _installed(lifecycle_world, target, scope)
+    _with_site_hook(scene, _OPEN_PROBE)
+    expected, _ = _applied(scene)
+    clean, clean_opens = _watched_list(scene, "list", "-f", "json")
+    assert clean_opens["profiles"] == []
+
+    _with_site_hook(scene, _OPEN_PROBE + _READS_DEFINITION)
+    faulty, faulty_opens = _watched_list(scene, "list", "-f", "json")
+
+    assert faulty.returncode == 0
+    assert list_oracle.json_view(faulty, "@items") == expected
+    assert list_oracle.document(faulty) == list_oracle.document(clean)
+    definition = _profiles_dir(scene) / f"{_PROFILE}.yml"
+    assert faulty_opens["profiles"] == [os.path.realpath(definition)]
