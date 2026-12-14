@@ -149,6 +149,26 @@ def test_an_unchanged_re_pass_replays_the_recorded_output_and_writes_nothing(tmp
     assert {p: p.stat().st_mtime_ns for p in world.home.rglob("*") if p.is_file()} == files
 
 
+def test_a_recording_run_never_moves_the_git_checkout_cache_roots_ctime(tmp_path) -> None:
+    """T-current (#5384): every cache open chmodded checkouts_v1, moving its ctime, so under
+    load the recording run saw the root it listed change within the racy grain and its
+    replay missed. Opening the cache now leaves an owner-only root untouched."""
+    world = _recorded(tmp_path / "w")
+    cache = (
+        Path(world.env["APM_CACHE_DIR"])
+        if "APM_CACHE_DIR" in world.env
+        else world.isolated.cache_root
+    )
+    root = cache / "git" / "checkouts_v1"
+    assert root.is_dir()
+    before = root.stat().st_ctime_ns
+
+    world.install(kill=True)
+
+    assert root.stat().st_ctime_ns == before
+    assert _trace(world.install()) == ["hit"]
+
+
 def _edit_source(w: _World) -> None:
     path = w.plugins[0] / "skills" / "np00-s0" / "SKILL.md"
     path.write_text(path.read_text(encoding="utf-8") + "\nmore\n", encoding="utf-8")
