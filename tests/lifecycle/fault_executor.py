@@ -45,6 +45,9 @@ from tests.lifecycle._fault_report import REPORT_ENV
 ROOT = fault_credit.ROOT
 PACKAGE = "apm_cli"
 RUN_TIMEOUT_SECONDS = 1800
+# Test-mode switches that turn product behaviour off (E2E mode skips the update
+# check); the law tests run as a user's shell would, so a fault there shows.
+_TEST_MODE_GATES = frozenset({"APM_E2E_TESTS"})
 
 
 class FaultError(RuntimeError):
@@ -144,7 +147,7 @@ def run_tests(tests: Sequence[str], apm: Path, scratch: Path) -> tuple[dict, dic
     report.unlink(missing_ok=True)
     report.touch()
     env = {
-        **os.environ,
+        **{key: value for key, value in os.environ.items() if key not in _TEST_MODE_GATES},
         "APM_LIFECYCLE_DRIVER": "binary",
         "APM_BINARY_PATH": str(apm),
         REPORT_ENV: str(report),
