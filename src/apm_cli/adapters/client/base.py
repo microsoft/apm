@@ -327,8 +327,6 @@ class MCPClientAdapter(FinalFingerprint, ABC):
     # Native JSON configs keep the byte layout each harness has always had
     # (only Claude Code ends its JSON configs with a newline).
     json_config_trailing_newline: bool = False
-    # Whether the adapter's reader accepts JSONC (comments, trailing commas) (#4864).
-    reads_jsonc: bool = False
 
     # Whether an existing native entry with the requested name is compared by
     # content before writing, so a differing user connection is preserved and
