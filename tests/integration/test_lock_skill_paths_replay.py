@@ -40,7 +40,7 @@ pytestmark = [
 REMOTE = "https://github.com/test/skills-repo"
 
 
-@pytest.fixture(autouse=True, params=["none", "all-found", "record-all", "pin-one", "f2-line"])
+@pytest.fixture(autouse=True, params=["none", "all-found", "record-all", "pin-one", "f2-line", "t3-parity"])
 def _mutant(request, monkeypatch):  # [mutant] #6105 do not merge
     monkeypatch.setenv("APM_MUTANT", request.param)
 PREVIOUS_APM = os.environ.get("APM_PREVIOUS_BINARY_PATH")

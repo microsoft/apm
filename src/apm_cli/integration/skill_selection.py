@@ -77,11 +77,13 @@ class SkillSelectorIndex:
             default = self.default_folders.get(selector)
             if default is not None:
                 # Same-name copies lose to the default skill; other skills still compete.
-                key = promoted_skill_name(selector).lower()
+                from apm_cli.integration.skill_discovery import _mutant
+
+                key = selector.lower() if _mutant("t5-self") else promoted_skill_name(selector).lower()
                 others = [
                     s.subpath
                     for s in self._named(selector)
-                    if s.subpath != default and s.name.lower() != key
+                    if (_mutant("t5-self") or s.subpath != default) and s.name.lower() != key
                 ]
                 if others:
                     found[selector] = (default, *dict.fromkeys(others))
@@ -95,6 +97,10 @@ class SkillSelectorIndex:
         """The paths of a same-name group *selector* names by folder, in any ASCII case."""
         if selector in self.shared_folders:
             return self.shared_folders[selector]
+        from apm_cli.integration.skill_discovery import _mutant
+
+        if _mutant("t4-case"):
+            return ()
         key = selector.lower()
         return next((v for k, v in self.shared_folders.items() if k.lower() == key), ())
 

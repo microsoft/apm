@@ -561,9 +561,15 @@ def _case_sensitive(root) -> bool:
         probe.rmdir()
 
 
+@pytest.fixture(params=["none", "t4-case"])
+def _t4_mutant(request, lifecycle_world):  # [mutant] #6105 do not merge
+    lifecycle_world.env["APM_MUTANT"] = request.param
+    return request.param
+
+
 @pytest.mark.parametrize("selector", ["Review", "review"])
 def test_two_folders_that_differ_only_in_case_are_refused_with_nothing_written(
-    lifecycle_world: World, selector: str
+    lifecycle_world: World, selector: str, _t4_mutant: str
 ) -> None:
     """D-SEL-ALIAS on a case-sensitive file system: two folders that differ only in
     case make `--skill Review` ambiguous, so the install is refused naming both

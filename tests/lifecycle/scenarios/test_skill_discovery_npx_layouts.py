@@ -478,9 +478,15 @@ def test_the_one_skill_hint_quotes_a_folder_name_the_shell_would_run(
     assert (deployed / "SKILL.md").read_text(encoding="ascii").endswith("pwn\n")
 
 
+@pytest.fixture(params=["none", "t2-leaf", "t3-parity", "t5-self"])
+def _t_mutant(request, lifecycle_world):  # [mutant] #6105 do not merge
+    lifecycle_world.env["APM_MUTANT"] = request.param
+    return request.param
+
+
 @pytest.mark.parametrize("folder", ["foo_bar", "foo bar", "fooBar"])
 def test_skill_names_a_skills_folder_whose_deployed_name_differs(
-    lifecycle_world: World, folder: str
+    lifecycle_world: World, folder: str, _t_mutant: str
 ) -> None:
     """T5 (0.40.1 parity): `--skill <folder>` for an underscore, space or camelCase
     skills/ folder installs it under its deployed name; it is never ambiguous with itself."""
@@ -498,7 +504,7 @@ def test_skill_names_a_skills_folder_whose_deployed_name_differs(
 
 
 def test_the_keep_the_others_hint_converges_beside_a_top_level_copy(
-    lifecycle_world: World,
+    lifecycle_world: World, _t_mutant: str
 ) -> None:
     """T2: with foo/, skills/foo and .claude/skills/cl, the printed command keeps skills/foo
     and adds cl when executed in a shell (lifecycle step 9)."""
@@ -535,7 +541,7 @@ def test_the_keep_the_others_hint_converges_beside_a_top_level_copy(
 
 
 def test_an_internal_skills_folder_skill_installs_as_in_0_40_1(
-    lifecycle_world: World,
+    lifecycle_world: World, _t_mutant: str
 ) -> None:
     """T3 (0.40.1 parity): a skills/<name> skill marked internal installs without --skill,
     as 0.40.1 does, and the default never widens to another folder's skill."""

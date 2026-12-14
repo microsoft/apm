@@ -415,6 +415,8 @@ def _path_selected(subpath: str, tokens: Collection[str]) -> bool:
     """
     if subpath not in tokens:
         return False
+    if _mutant("t2-leaf"):
+        return True
     return "/" in subpath or not any(
         "/" in token and token.rsplit("/", 1)[-1] == subpath for token in tokens
     )
