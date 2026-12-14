@@ -212,16 +212,27 @@ def test_a_credit_with_executed_fault_evidence_is_accepted() -> None:
     ("change", "expected"),
     [
         (lambda law: law["result"].update(outcome="skipped"), "not red"),
-        (lambda law: law["control"]["tests"].update(dict.fromkeys(law["control"]["tests"], "skipped")),
-         "was skipped"),
+        (
+            lambda law: law["control"]["tests"].update(
+                dict.fromkeys(law["control"]["tests"], "skipped")
+            ),
+            "was skipped",
+        ),
         (lambda law: law["control"].update(outcome="failed"), "clean control did not pass"),
         (lambda law: law["result"]["red"].append("tests/x.py::test_other"), "unrelated red test"),
         (lambda law: law["result"]["red_at"].update(line="assert True"), "not at the step"),
         (lambda law: law["artifact"].update(kind="source", name="src/apm_cli"), "source-only"),
         (lambda law: law["fault"].update(applied=False), "never applied"),
     ],
-    ids=["mutant-skipped", "control-skipped", "control-red", "unrelated-test",
-         "unrelated-step", "source-only", "unapplied"],
+    ids=[
+        "mutant-skipped",
+        "control-skipped",
+        "control-red",
+        "unrelated-test",
+        "unrelated-step",
+        "source-only",
+        "unapplied",
+    ],
 )
 def test_a_credit_on_weak_evidence_is_refused(change, expected: str) -> None:
     problems = _credit_problems([_credited_row()], _evidence_with(change))

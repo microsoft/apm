@@ -241,8 +241,11 @@ def execute(wheel: Path, faults: Mapping[str, Mapping[str, Any]], work: Path) ->
     for law, fault in sorted(faults.items()):
         record = run_law({**fault, "law": law}, clean, control, work)
         laws[law] = {"artifact": artifact, **record}
-        print(f"[i] {law}: control {record['control']['outcome']}, "
-              f"mutant {record['result']['outcome']}", flush=True)
+        print(
+            f"[i] {law}: control {record['control']['outcome']}, "
+            f"mutant {record['result']['outcome']}",
+            flush=True,
+        )
     return {"schema_version": 1, "artifact": artifact, "laws": laws}
 
 
