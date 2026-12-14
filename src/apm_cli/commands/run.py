@@ -52,6 +52,13 @@ def _shown(command: str) -> str:
     return display_hook_command(str(command))
 
 
+def _listed(command: str) -> str:
+    """A script command as a scripts listing prints it: its text, credentials redacted (#6100)."""
+    from apm_cli.hook_contract import display_script_command
+
+    return display_script_command(str(command))
+
+
 def _print_table(console, scripts: dict[str, str], default_script: str | None) -> None:
     from apm_cli.utils.console import new_table
 
@@ -60,7 +67,7 @@ def _print_table(console, scripts: dict[str, str], default_script: str | None) -
     table.add_column("Script", style="bold white", min_width=12)
     table.add_column("Command", style="white")
     for name, command in scripts.items():
-        table.add_row(_marker(name, default_script), name, _shown(command))
+        table.add_row(_marker(name, default_script), name, _listed(command))
     console.print(table)
     if default_script:
         info, default = STATUS_SYMBOLS["info"], STATUS_SYMBOLS["default"]
@@ -71,7 +78,9 @@ def _print_table(console, scripts: dict[str, str], default_script: str | None) -
 def _echo_plain(logger: CommandLogger, scripts: dict[str, str], default_script: str | None):
     logger.progress("Available scripts:")
     for name, command in scripts.items():
-        click.echo(f"  {_marker(name, default_script)} {HIGHLIGHT}{name}{RESET}: {_shown(command)}")
+        click.echo(
+            f"  {_marker(name, default_script)} {HIGHLIGHT}{name}{RESET}: {_listed(command)}"
+        )
     if default_script:
         click.echo(f"\n{STATUS_SYMBOLS['info']} {STATUS_SYMBOLS['default']} = default script")
 
@@ -135,15 +144,15 @@ def run(ctx, script_name, param, verbose, list_scripts):
                         table.add_column("Command", style="white")
 
                         for name, command in scripts.items():
-                            table.add_row("  ", name, _shown(command))
+                            table.add_row("  ", name, _listed(command))
 
                         console.print(table)
                     except Exception:
                         for name, command in scripts.items():
-                            click.echo(f"  - {HIGHLIGHT}{name}{RESET}: {_shown(command)}")
+                            click.echo(f"  - {HIGHLIGHT}{name}{RESET}: {_listed(command)}")
                 else:
                     for name, command in scripts.items():
-                        click.echo(f"  - {HIGHLIGHT}{name}{RESET}: {_shown(command)}")
+                        click.echo(f"  - {HIGHLIGHT}{name}{RESET}: {_listed(command)}")
                 sys.exit(1)
 
         # Parse parameters

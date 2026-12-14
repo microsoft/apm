@@ -474,3 +474,66 @@ def test_a_huge_command_costs_bounded_memory() -> None:
         tracemalloc.stop()
 
     assert peak < 2 * 1024 * 1024, peak
+
+
+# `apm run --list` lists an apm.yml script as written, credentials redacted (#6100).
+_GHP = "ghp_" + "a1B2c3D4e5" * 3 + "f6G7h8"
+
+
+@pytest.mark.parametrize(
+    ("command", "shown"),
+    [
+        ("cat review.prompt.md", "cat review.prompt.md"),
+        (f"gh api /user --token {_GHP}", f"gh api /user --token {R}"),
+        ("curl https://u:p@host/x", "curl https://host/x"),
+        ("echo \x1b[31mred", "echo \\x1b[31mred"),
+    ],
+    ids=["plain", "github-token", "url-userinfo", "escape"],
+)
+def test_a_listed_script_prints_its_text_with_credentials_redacted(
+    command: str, shown: str
+) -> None:
+    from apm_cli.hook_contract import display_script_command
+
+    printed = display_script_command(command)
+
+    assert printed == shown
+    assert _GHP not in printed and ":p@" not in printed and "\x1b" not in printed
+
+
+def test_a_listed_script_keeps_the_display_cap() -> None:
+    from apm_cli.hook_contract import display_script_command
+
+    printed = display_script_command("echo " + "x" * (3 * COMMAND_DISPLAY_CAP))
+
+    assert printed.endswith("(truncated)"), printed[-40:]
+    assert len(printed) <= COMMAND_DISPLAY_CAP + len(" (truncated)")
+
+
+def test_only_the_two_script_listings_print_a_script_as_written() -> None:
+    """The listing owner has exactly two call sites; every panel stays masked."""
+    import ast
+    from pathlib import Path
+
+    import apm_cli
+    import apm_cli.commands.run as run_module
+
+    tree = ast.parse(Path(run_module.__file__).read_text(encoding="utf-8"))
+    callers: dict[str, list[str]] = {"_listed": [], "_shown": []}
+    for function in ast.walk(tree):
+        if isinstance(function, ast.FunctionDef):
+            for node in ast.walk(function):
+                if isinstance(node, ast.Call) and getattr(node.func, "id", None) in callers:
+                    callers[node.func.id].append(function.name)
+
+    # `apm run --list` (table and plain) and the listing when no start script exists.
+    assert sorted(callers["_listed"]) == ["_echo_plain", "_print_table", "run", "run", "run"]
+    # Preview and run panels keep the masked hook display.
+    assert sorted(callers["_shown"]) == ["preview"] * 6
+    src = Path(apm_cli.__file__).parent
+    users = sorted(
+        path.relative_to(src).as_posix()
+        for path in src.rglob("*.py")
+        if "display_script_command" in path.read_text(encoding="utf-8")
+    )
+    assert users == ["commands/run.py", "hook_contract.py"]

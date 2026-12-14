@@ -326,6 +326,31 @@ def display_hook_command(text: str) -> str:
     return printable_ascii_text(redact_secrets(redact_embedded_urls(shaped, drop_query=True)))
 
 
+def display_script_command(text: str) -> str:
+    """How ``apm run --list`` prints an apm.yml script: its own text (#6100).
+
+    The script listing only: one line, recognized credentials and URL
+    userinfo redacted, control characters as visible ``\\xNN`` escapes, and
+    the same display cap as :func:`display_hook_command`. No shape masking:
+    previews, run panels, hooks and MCP print through
+    :func:`display_hook_command`.
+    """
+    from apm_cli.utils.credential_rendering import (
+        COMMAND_DISPLAY_CAP,
+        COMMAND_TRUNCATED,
+        redact_embedded_urls,
+        redact_secrets,
+    )
+    from apm_cli.utils.diagnostics import terminal_safe_text
+
+    # Redacted before the cut, so a cut can never expose part of a credential.
+    line = " ".join(text[: 2 * COMMAND_DISPLAY_CAP].split())
+    line = redact_secrets(redact_embedded_urls(line, drop_query=True))
+    if len(line) > COMMAND_DISPLAY_CAP or len(text) > 2 * COMMAND_DISPLAY_CAP:
+        line = f"{line[:COMMAND_DISPLAY_CAP]} {COMMAND_TRUNCATED}"
+    return terminal_safe_text(line)
+
+
 # Mappings whose values APM never prints as written, and a value that is only a
 # reference to one held elsewhere (shown as written).
 _MASKED_MAPPINGS = frozenset({"env", "environment", "headers", "header"})

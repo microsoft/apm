@@ -19,13 +19,13 @@ pytestmark = [pytest.mark.component, pytest.mark.promise("P-INV-I8")]
 _SCRIPTS_MANIFEST = "name: x\nversion: 0.0.1\nscripts:\n  start: touch RAN\n  review: cat r.md\n"
 
 _TABLE_0_39 = (
-    "            Available Scripts            \n"
-    "+---------------------------------------+\n"
-    "|     | Script       | Command          |\n"
-    "|-----+--------------+------------------|\n"
-    "| [>] | start        | touch [REDACTED] |\n"
-    "|     | review       | cat [REDACTED]   |\n"
-    "+---------------------------------------+\n"
+    "         Available Scripts        \n"
+    "+--------------------------------+\n"
+    "|     | Script       | Command   |\n"
+    "|-----+--------------+-----------|\n"
+    "| [>] | start        | touch RAN |\n"
+    "|     | review       | cat r.md  |\n"
+    "+--------------------------------+\n"
     "\n"
     " [>] = default script (runs when no script name specified)\n"
 )
@@ -149,14 +149,14 @@ def test_no_scripts_panel_gets_the_example_block():
             {"start": "python main.py", "lint": "ruff check ."},
             "[i] Available scripts:\n"
             "  [>] start: python main.py\n"
-            "     lint: ruff [REDACTED]\n"
+            "     lint: ruff check .\n"
             "\n"
             "[i] [>] = default script\n",
             id="start-is-default",
         ),
         pytest.param(
             _SCRIPTS_NO_DEFAULT,
-            "[i] Available scripts:\n     build: echo [REDACTED]\n     test: pytest\n",
+            "[i] Available scripts:\n     build: echo building\n     test: pytest\n",
             id="no-default",
         ),
     ],
@@ -208,3 +208,25 @@ def test_read_error_exits_1_with_the_error():
 
     assert result.exit_code == 1
     assert "[x] Error listing scripts: disk error" in result.output
+
+
+_TOKEN = "ghp_" + "a1B2c3D4e5" * 3 + "f6G7h8"
+
+
+@pytest.mark.parametrize("console", ["real", None], ids=["table", "plain"])
+def test_run_list_redacts_recognized_credentials_in_a_script(console, monkeypatch):
+    monkeypatch.setattr(f"{_MOD}.HIGHLIGHT", "")
+    monkeypatch.setattr(f"{_MOD}.RESET", "")
+    scripts = {
+        "pub": f"gh release upload --token {_TOKEN} v1 dist.zip",
+        "get": "curl https://u:p@host/x",
+        "esc": "echo \x1b[31mred",
+    }
+    result = _invoke_patched(scripts, console=console)
+
+    assert result.exit_code == 0
+    assert "gh release upload --token [REDACTED] v1 dist.zip" in result.output
+    assert "curl https://host/x" in result.output
+    assert "echo \\x1b[31mred" in result.output
+    assert _TOKEN not in result.output and "u:p@" not in result.output
+    assert "\x1b" not in result.output
