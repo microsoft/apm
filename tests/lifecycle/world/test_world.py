@@ -933,6 +933,7 @@ _POLICY_EXIT = {
     "scripts-deny": 0,
     "unmanaged-deny": 0,
     "unmanaged-deny-dirs": 0,
+    "unmanaged-deny-kiro": 0,
     "unmanaged-deny-lsp": 0,
     "unmanaged-warn-lsp": 0,
     "unmanaged-deny-lsp-excluded": 0,
