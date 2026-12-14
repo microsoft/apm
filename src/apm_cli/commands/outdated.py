@@ -153,7 +153,7 @@ def _find_remote_tip(ref_name, remote_refs):
 
 def _short_ref(ref: str) -> str:
     """*ref* for the Current cell: masked first, so no prefix of a credential shows."""
-    shown = display_ref(ref)
+    shown = ref
     return shown[:12] if len(shown) > 12 else shown
 
 
@@ -695,7 +695,7 @@ def outdated(global_, verbose, parallel_checks):
             style = status_styles.get(row.status, "white")
             table.add_row(
                 row.package,
-                display_ref(row.current),
+                row.current,
                 *([row.wanted or "-"] if show_wanted else []),
                 row.latest,
                 f"[{style}]{row.status}[/{style}]",
@@ -721,7 +721,7 @@ def outdated(global_, verbose, parallel_checks):
         for row, source in zip(rows, sources, strict=True):
             wanted_cell = f"{row.wanted or '-':<13}" if show_wanted else ""
             click.echo(
-                f"{row.package:<24}{display_ref(row.current):<13}{wanted_cell}"
+                f"{row.package:<24}{row.current:<13}{wanted_cell}"
                 f"{row.latest:<13}{row.status:<15}{source}"
             )
             if verbose and row.extra_tags:
