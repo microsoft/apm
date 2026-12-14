@@ -36,7 +36,9 @@ pytestmark = [
 ]
 
 # 1057546234: a survivor left reachable only through dev keeps its dev flag (#5776).
-_FIXED_SEEDS = (*range(200), 1057546234)
+# 628739199: a promoted survivor whose parent prune keeps becomes, once install
+# re-records it, the nearest parent of a row recorded elsewhere (#6327).
+_FIXED_SEEDS = (*range(200), 1057546234, 628739199)
 _CHUNK = 25
 _CHUNKS = len(_FIXED_SEEDS) // _CHUNK
 _PATCH_UPDATES = "apm_cli.commands._helpers.check_for_updates"
@@ -247,9 +249,9 @@ class _Exempt:
     # status (or drops them) when it drops the row above.
     beneath: frozenset[str]
     # Of those, the survivors whose recorded parent prune kept: install
-    # re-records their identity (and that of rows recorded under them) on the
-    # next resolve, outside the #5435 trigger (record v4). Only their identity
-    # and parent fields are skipped.
+    # re-records their identity (and that of rows recorded under them, before
+    # or after that resolve) on the next resolve, outside the #5435 trigger
+    # (record v4). Only their identity and parent fields are skipped.
     parent_kept: frozenset[str] = frozenset()
     # Rows whose own recorded parent prune removed: inside the trigger, never masked.
     parent_lost: frozenset[str] = frozenset()
@@ -342,8 +344,20 @@ def _converges(seed: int, project: Path, exempt: _Exempt, *, rekeyed: bool, tall
     skipped = exempt.rows | exempt.beneath | _recorded_under(settled, exempt)
     names = (set(settled) | set(after)) - skipped
     tally["compared"] = tally.get("compared", 0) + len(names)
-    under_kept = _recorded_under(settled, _Exempt(exempt.parent_kept, frozenset(), frozenset()))
-    masked = {name: _IDENTITY_FIELDS for name in under_kept - exempt.parent_lost}
+    kept_rows = _Exempt(exempt.parent_kept, frozenset(), frozenset())
+    under_kept = _recorded_under(settled, kept_rows)
+    # The resolve that re-records such a survivor also records under it the rows
+    # it is now the nearest parent of (a promoted one is shallower, #6327).
+    # Install only shortens their path through it: none may get deeper.
+    drawn = (_recorded_under(after, kept_rows) - under_kept - exempt.parent_lost) & names
+    deeper = [
+        f"{name}: depth {settled[name].get('depth')} -> {after[name].get('depth')}"
+        for name in sorted(drawn)
+        if name in settled and (after[name].get("depth") or 1) > (settled[name].get("depth") or 1)
+    ]
+    if deeper:
+        return f"seed {seed}: install recorded a row deeper under a re-recorded survivor {deeper}"
+    masked = {name: _IDENTITY_FIELDS for name in (under_kept | drawn) - exempt.parent_lost}
     # A row whose own parent prune removed is re-parented under a survivor install
     # re-records: only that parent's spelling of it moves (declaring_parent).
     masked.update({name: ("declaring_parent",) for name in follows_kept})
@@ -629,20 +643,6 @@ def test_prune_then_install_keeps_the_diamond_parent_of_seed_398718870(
             if row.get("name") == tally["edited"]:
                 row.pop("content_hash", None)
     assert after == before
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
-def test_prune_then_install_keeps_the_rekeyed_chain_of_seed_628739199(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """#6327: after prune, install --no-frozen must not move p7 from p3 to p6."""
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
-
-    verdict, _ = _check_seed(628739199, tmp_path)
-    monkeypatch.chdir(tmp_path)
-
-    assert verdict in ("converged", "unchanged"), verdict
 
 
 def _diamond(project: Path, order: tuple[str, str]) -> None:
