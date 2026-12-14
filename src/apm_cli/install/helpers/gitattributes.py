@@ -24,6 +24,8 @@ from functools import wraps
 from pathlib import Path
 from typing import Any, TypeVar
 
+import click
+
 GITATTRIBUTES_FILENAME = ".gitattributes"
 OPT_OUT_LINE = "# apm: generated-marking off"
 BEGIN_PREFIX = "# BEGIN apm generated files"
@@ -76,6 +78,14 @@ def find_repository_root(start: Path) -> Path | None:
         if (directory / ".git").exists():
             return directory
     return None
+
+
+def outside_attributes_file(project_root: Path) -> str | None:
+    """The repository-root ``.gitattributes`` when it lies above *project_root*."""
+    repo = find_repository_root(project_root)
+    if repo is None or repo == project_root:
+        return None
+    return str(repo / GITATTRIBUTES_FILENAME)
 
 
 def _strip_eol(line: str) -> str:
@@ -325,6 +335,10 @@ def _sync(target: _Target, *, logger: Any = None) -> None:
         _warn(logger, f"Not marked generated in {GITATTRIBUTES_FILENAME}: '{printable}'")
     if outcome.text == text:
         return
+    from .. import verdict_record
+
+    # A run that writes the block is never a replayable no-op (GA16).
+    verdict_record.unknown("gitattributes generated-marking write")
     if outcome.text is None:
         write_seam.unlink(target.path, missing_ok=True)
         return
@@ -381,6 +395,9 @@ def keeps_generated_marking(run: Callable[..., _T]) -> Callable[..., _T]:
             return result
         except SystemExit as exit_:
             succeeded = exit_.code in (0, None)
+            raise
+        except click.exceptions.Exit as exit_:
+            succeeded = exit_.exit_code == 0
             raise
         finally:
             if succeeded or _lock_stamp(target.project_root) != lock_before:

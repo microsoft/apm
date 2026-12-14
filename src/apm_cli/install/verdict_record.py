@@ -207,6 +207,7 @@ _PROJECT_SURFACES = (
     ".apm-local/.gitignore",
     ".git/config",
     ".gitignore",
+    ".gitattributes",  # the generated-marking block (#3207)
     "apm.yml",
     "opencode.json",
 )
@@ -438,6 +439,12 @@ def _owner_surfaces(root: Path) -> list[str]:
             real = os.path.realpath(os.path.expanduser(str(path)))
             if real != inside and not real.startswith(inside + os.sep):
                 found.add(real)
+    from apm_cli.install.helpers.gitattributes import outside_attributes_file
+
+    # A subdirectory project's generated-marking block lives at the repository root (#3207).
+    marking = outside_attributes_file(Path(inside))
+    if marking is not None:
+        found.add(marking)
     return sorted(found)
 
 

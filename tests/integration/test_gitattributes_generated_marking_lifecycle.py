@@ -13,11 +13,13 @@ CELL: OP=install|uninstall|prune SRC=local PRIM=skill+instruction SCOPE=project 
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_package import LocalPackage, LocalPackageFactory
@@ -37,6 +39,8 @@ _ALPHA_LINES = (
 )
 _BETA_LINES = ("/.claude/skills/beta-skill/SKILL.md linguist-generated",)
 _OPT_OUT = "# apm: generated-marking off"
+# CI markers disable the verdict replay; the fast-path cell needs it.
+_NO_HIT = ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILD_ID", "GITLAB_CI", "BUILDKITE")
 
 
 def _block(key: str, lines: tuple[str, ...], nl: str = "\n") -> str:
@@ -190,7 +194,7 @@ def test_block_follows_the_lock_through_uninstall_delete_edit_and_prune(
     world.ok("uninstall", "../beta")
     assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode()
 
-    # GA10/GA16: a deleted block is re-created by a warm (no-op) install.
+    # GA10: a deleted block is re-created by the next install.
     world.attributes.write_bytes(b"*.md text\n")
     world.ok("install")
     assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode() + b"*.md text\n"
@@ -204,6 +208,40 @@ def test_block_follows_the_lock_through_uninstall_delete_edit_and_prune(
     # GA7: the last uninstall leaves only the user's bytes.
     world.ok("uninstall", "../alpha")
     assert world.attributes.read_bytes() == b"*.md text\n"
+
+
+def test_fast_paths_restore_a_deleted_block(tmp_path: Path, apm_binary_path: Path) -> None:
+    # Git-sourced packages: the only installs the verdict replay and fast apply serve.
+    tree = build_tree(TREE_RECIPES["tree-10"], tmp_path / "tree")
+    with serve_offline(tree, tmp_path / "world") as served:
+        project = tmp_path / "project"
+        shutil.copytree(tree.project, project)
+        subprocess.run(["git", "init", "-q", str(project)], check=True)
+        env = {k: v for k, v in served.env.items() if k not in _NO_HIT}
+
+        def install(mode: str) -> CommandResult:
+            result = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=600).run(
+                ("install",), cwd=project, env={**env, "APM_INSTALL_FAST_PATH": mode}
+            )
+            assert result.returncode == 0, _evidence(result)
+            return result
+
+        install("verdict")
+        attributes = project / ".gitattributes"
+        block = attributes.read_bytes()
+        assert block.startswith(b"# BEGIN apm generated files: /\n"), block
+        assert block.count(b" linguist-generated\n") >= 10, block
+        warm = [install("verdict") for _ in range(3)]
+        assert any("verdict record: hit" in run.stderr for run in warm), [r.stderr for r in warm]
+        assert attributes.read_bytes() == block
+
+        # GA16: a deleted block is a miss for the recorded no-op and for the fast
+        # apply, never a silent replay; the fast run restores it through the owner.
+        attributes.write_bytes(b"*.md text\n")
+        restored = install("trace")
+        assert "verified-state record" not in restored.stderr, _evidence(restored)
+        assert "install fast path: no-op" in restored.stderr, _evidence(restored)
+        assert attributes.read_bytes() == block + b"*.md text\n"
 
 
 def test_prune_matches_a_fresh_install_and_full_cleanup_deletes_an_apm_created_file(
