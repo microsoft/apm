@@ -82,8 +82,8 @@ def test_a_declared_skill_wins_over_a_transitive_one_in_every_folder(
     assert copies, text
     assert all("from tools" in body for body in copies.values()), (copies, text)
     lock = world.lock(consumer)
-    tools_files = set(lock_dep(lock, remote_url("tools"))["deployed_files"])
-    extras_files = set(lock_dep(lock, remote_url("extras")).get("deployed_files") or ())
+    tools_files = set(lock_dep(lock, "acme/tools")["deployed_files"])
+    extras_files = set(lock_dep(lock, "acme/extras").get("deployed_files") or ())
     for folder in copies:
         assert folder in tools_files, (folder, tools_files)
         assert not any(path.startswith(folder) for path in extras_files), (folder, extras_files)

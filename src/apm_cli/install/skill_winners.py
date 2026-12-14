@@ -136,11 +136,15 @@ def _graph_ranks(dependency_graph) -> dict[str, tuple[int, str]]:
     return ranks
 
 
-def _retained_claims(lockfile, integrated: set[str]) -> list[SkillClaim]:
-    """Skill folders a lock row owns for a package this run does not integrate."""
+def _retained_claims(lockfile, integrated: set[str], ranks) -> list[SkillClaim]:
+    """Skill folders a lock row owns for a package the graph keeps but this run does not integrate.
+
+    A row the resolved graph no longer holds is leaving (an orphan, a replaced
+    source); it claims nothing.
+    """
     claims = []
     for key, row in (getattr(lockfile, "dependencies", None) or {}).items():
-        if key == "." or key in integrated:
+        if key == "." or key in integrated or key not in ranks:
             continue
         names = frozenset(
             parts[-1]
@@ -148,8 +152,8 @@ def _retained_claims(lockfile, integrated: set[str]) -> list[SkillClaim]:
             if len(parts := value.rstrip("/").split("/")) >= 2 and parts[-2] == "skills"
         )
         if names:
-            ref = row.to_dependency_ref()
-            claims.append(SkillClaim(key, row.depth or 1, node_id(ref), names))
+            depth, nid = ranks[key]
+            claims.append(SkillClaim(key, depth, nid, names))
     return claims
 
 
@@ -175,7 +179,7 @@ def install_skill_winners(ctx, materialized, deployment_plans) -> SkillWinners:
         selected = getattr(getattr(plan, "source_plan", None), "selected_skill_names", None)
         names = effective_skill_names(info, selected=selected, target_names=target_names)
         claims.append(SkillClaim(key, depth, nid, names))
-    claims += _retained_claims(getattr(ctx, "existing_lockfile", None), integrated)
+    claims += _retained_claims(getattr(ctx, "existing_lockfile", None), integrated, ranks)
     winners = select_skill_winners(claims)
     ctx.integrators["skill"].skill_winners = winners
     return winners

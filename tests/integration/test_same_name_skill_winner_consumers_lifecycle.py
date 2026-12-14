@@ -79,7 +79,7 @@ def _collision(tmp_path: Path, apm_binary_path: Path) -> tuple[MarketplacePackWo
 
 
 def _owned_by(consumer: Path, world: MarketplacePackWorld, package: str) -> set[str]:
-    return set(lock_dep(world.lock(consumer), remote_url(package)).get("deployed_files") or ())
+    return set(lock_dep(world.lock(consumer), f"acme/{package}").get("deployed_files") or ())
 
 
 def test_a_same_name_skill_collision_audits_clean_fresh_and_record_served(
