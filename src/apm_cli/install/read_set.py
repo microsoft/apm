@@ -677,13 +677,17 @@ def snapshot(
             row["id"] = _ident(info)  # probe-only: identity, never times or size
         if kind == "dir" and path in listed:
             # A directory's mtime/ctime move with any entry created, deleted or
-            # renamed (POSIX): its stat tuple keys the listing. Only a racy one
-            # (changed within the grain before issue) records its entries too.
+            # renamed (POSIX): on a proven device its stat tuple keys the listing.
             row["stat"] = _tuple(info)
-            # AUD D3-D5: only a device that proved its directory times move, and
-            # never the strict zone or a racy directory, keys a listing by stat.
-            if in_strict or info.st_dev not in listing_devices or _racy(info, issued_ns):
-                row["entries"] = _entries(path, in_strict)
+            # AUD D3; D5 amended 2026-12-14: the strict zone is still listed here to
+            # refuse links (C3), but names are KEPT only where the stat cannot prove
+            # the listing (a device that did not prove its directory times move, or
+            # racy at issue); a row that keeps them is judged by them at replay.
+            unproven = info.st_dev not in listing_devices or _racy(info, issued_ns)
+            if in_strict or unproven:
+                names = _entries(path, in_strict)
+                if unproven:
+                    row["entries"] = names
         paths[path] = row
     return {
         "cwd": reads.cwd,
@@ -919,9 +923,10 @@ def _differs(path: str, row: dict, issued_ns: int) -> bool:
     if kind != "dir" or "stat" not in row:
         return False
     if "entries" in row:
-        same = _tuple(info) == row["stat"]
-        return (not same or _racy(info, issued_ns)) and _entries(path, False) != row["entries"]
-    return _tuple(info) != row["stat"]  # settled listing: any entry change moves it
+        # AUD D3; D5 amended 2026-12-14: a row keeps its names only because its stat
+        # cannot prove the listing (an unproven device, or racy at issue); they decide.
+        return _entries(path, False) != row["entries"]
+    return _tuple(info) != row["stat"]  # proven, settled listing: any entry change moves it
 
 
 def _identity_differs(row: dict, info: os.stat_result | None) -> bool:
