@@ -84,6 +84,8 @@ def native_comparison_clients(
 
     Single owner of which runtimes preserve and report a differing same-name
     connection (#3239) rather than treating a name match as configured (#3681).
+    Every MCP writer is compared: none may overwrite an entry the user edited
+    after APM wrote it (#4792).
     """
     from apm_cli.factory import ClientFactory
 
@@ -95,8 +97,7 @@ def native_comparison_clients(
             )
         except ValueError:
             continue  # unsupported runtimes are reported by the install itself
-        if client.compares_native_connections:
-            clients[runtime] = client
+        clients[runtime] = client
     return clients
 
 
