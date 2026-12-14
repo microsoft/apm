@@ -28,12 +28,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT))
 
 from apm_cli.cache.paths import (  # noqa: E402
     get_cache_root,
     get_git_checkouts_path,
     get_git_db_path,
 )
+from tests.utils.apm_launcher import apm_command, guarded_env  # noqa: E402
 
 DEFAULT_DEP = (
     "github.com/dotnet/skills/plugins/dotnet-diag/skills/analyzing-dotnet-performance#main"
@@ -113,10 +115,11 @@ def _largest_subdir(parent: Path | None) -> Path | None:
 
 
 def _run_install(project_dir: Path) -> float:
-    env = os.environ.copy()
-    # Always use `uv run apm` from this repo's root so we exercise the
-    # current worktree's apm, NOT a stale system-installed apm.
-    cmd = ["uv", "run", "--project", str(ROOT), "apm", "install", "--verbose"]
+    env = guarded_env(os.environ)
+    # The shared launcher runs the shipped apm of the environment running this
+    # script (or APM_TEST_VENV / APM_BINARY_PATH), never a stale PATH apm, and
+    # keeps uv's lock and sync work out of the timed region.
+    cmd = [*apm_command(), "install", "--verbose"]
 
     start = time.monotonic()
     result = subprocess.run(

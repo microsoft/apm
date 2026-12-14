@@ -1,7 +1,8 @@
 """Contract for the shipped-entrypoint launch guard (#6295).
 
 The guard parses each candidate test or script, so a launch is caught however
-the formatter splits it; prose and a written console script are not launches.
+the formatter splits it or a wrapper reshapes it; prose, a written console
+script and a ``uv run`` of another tool are not launches.
 """
 
 from __future__ import annotations
@@ -10,7 +11,10 @@ from pathlib import Path
 
 import pytest
 
-from scripts.architecture_linter.checks.contracts_shipped_entrypoint_launch import RULE_ID
+from scripts.architecture_linter.checks.contracts_shipped_entrypoint_launch import (
+    ALLOWED,
+    RULE_ID,
+)
 from scripts.architecture_linter.runner import run_selected_rules
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-test-harness-launch")]
@@ -20,6 +24,7 @@ _TARGET = "tests/integration/test_tls_input_startup.py"
 # Split so this module holds no launch form of its own.
 _MOD = '"apm' + '_cli.cli"'
 _ENTRY = "from apm_cli." + "entrypoint import main"
+_PERF = "scripts/perf/measure_dotnet_skills.py"
 
 LAUNCHES = {
     "split-argv": f'subprocess.run(\n    [\n        sys.executable,\n        "-m",\n        {_MOD},\n    ]\n)\n',
@@ -37,6 +42,14 @@ LAUNCHES = {
     "click-fault": 'FAULT = "from apm_cli.' + 'cli import cli\\ncli()"\nrun((py, "-c", FAULT))\n',
     "misused-engine": 'runner = (apm_engine_command[0], "-c", code)\n',
     "runpy": f"runpy.run_module({_MOD})\n",
+    "uv-project-console": 'subprocess.run(["uv", "run", "--project", str(ROOT), "a'
+    + 'pm", "install", "--verbose"])\n',
+    "dedented-alias-main": 'PROBE = textwrap.dedent("""\n    import apm_cli.'
+    + 'cli as entry\n    entry.main()\n    """)\n'
+    'subprocess.run((sys.executable, "-c", PROBE))\n',
+    "dedented-subcommand-main": 'S = textwrap.dedent("""\n    from apm_cli.commands.'
+    + 'auth import auth\n    auth.main([])\n    """)\n'
+    'subprocess.run([sys.executable, "-c", S])\n',
 }
 NOT_LAUNCHES = {
     "docstring": 'def f():\n    """Never start python -m apm' + '_cli.cli here."""\n',
@@ -45,14 +58,29 @@ NOT_LAUNCHES = {
     "aliased-import-text": 'OLD = "from apm_cli.' + 'cli import main as cli_main"\n',
     "import-only": 'code = "from apm_cli.' + 'cli import cli"\nrun([py, "-c", code])\n',
     "command-path": "script = Path(apm_engine_command[0])\n",
+    "uv-other-tool": 'subprocess.run(["uv", "run", "pytest", "tests/unit"])\n',
+    "uv-python-module": 'CMD = ["uv", "run", "--frozen", "python", "-m", "scripts.ci_selections"]\n',
+    "launcher": 'subprocess.run([*apm_command(), "install"])\n',
+    "packaged-fixture": 'subprocess.run([str(apm_binary_path), "install"])\n',
+    "dedented-console-script": 'SCRIPT = textwrap.dedent("""\n#!/usr/bin/python\nfrom apm_cli.'
+    + 'entrypoint import main\nmain()\n""")\n',
+    "uv-prose": 'TEXT = "uv run apm install"\n',
+    "dedented-non-cli-child": 'S = textwrap.dedent("""\n    from apm_cli.utils '
+    + 'import realpath\n    """)\nrun([sys.executable, "-c", S])\n',
 }
+# Allowlisted probes and how many launches each holds: the entry exempts them,
+# the rule still sees them.
+ALLOWED_PROBES = {"tests/unit/test_auth_command.py": 1, "tests/unit/test_cli_sigterm.py": 2}
+
+
+def _lines(path: str, source: str) -> list[int]:
+    report = run_selected_rules(ROOT, (RULE_ID,), source_overrides={path: source})
+    assert report.failures == ()
+    return [v.line for v in report.violations if v.rule_id == RULE_ID and v.path == path]
 
 
 def _findings(snippet: str) -> list[int]:
-    source = (ROOT / _TARGET).read_text(encoding="utf-8")
-    report = run_selected_rules(ROOT, (RULE_ID,), source_overrides={_TARGET: source + snippet})
-    assert report.failures == ()
-    return [v.line for v in report.violations if v.rule_id == RULE_ID and v.path == _TARGET]
+    return _lines(_TARGET, (ROOT / _TARGET).read_text(encoding="utf-8") + snippet)
 
 
 @pytest.mark.parametrize("shape", sorted(LAUNCHES))
@@ -66,3 +94,20 @@ def test_every_launch_shape_is_refused_at_its_line(shape: str) -> None:
 @pytest.mark.parametrize("shape", sorted(NOT_LAUNCHES))
 def test_prose_and_written_console_scripts_are_not_launches(shape: str) -> None:
     assert _findings(NOT_LAUNCHES[shape]) == []
+
+
+@pytest.mark.parametrize("path", sorted(ALLOWED_PROBES))
+def test_allowlisted_probe_is_refused_anywhere_else(path: str) -> None:
+    assert ALLOWED[path]
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert len(_lines(_TARGET, source)) == ALLOWED_PROBES[path]
+
+
+def test_perf_harness_cannot_start_apm_through_uv_run() -> None:
+    source = (ROOT / _PERF).read_text(encoding="utf-8")
+    migrated = '    cmd = [*apm_command(), "install", "--verbose"]\n'
+    bypass = '    cmd = ["uv", "run", "--project", str(ROOT), "a' + 'pm", "install", "--verbose"]\n'
+    assert source.count(migrated) == 1
+    line = source[: source.index(migrated)].count("\n") + 1
+    assert _lines(_PERF, source) == []
+    assert _lines(_PERF, source.replace(migrated, bypass)) == [line]

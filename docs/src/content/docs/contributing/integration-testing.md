@@ -475,9 +475,10 @@ contract, not packaged-binary coverage, and it is independent of
 executable tests must continue to use `apm_binary_path`.
 
 Every test and benchmark starts APM through `tests/utils/apm_launcher.py`
-(`apm_command`). `python -m apm_cli.cli` skips the entrypoint's verdict
-replay and record, so the architecture rule
-`contracts-tests-shipped-entrypoint-launch` refuses it. Inject a fault or a
+(`apm_command`). `python -m apm_cli.cli`, a `-c` program that calls a
+command's `main`, and `uv run apm` skip the entrypoint's verdict replay and
+record or the launcher's checked console script, so the architecture rule
+`contracts-tests-shipped-entrypoint-launch` refuses them. Inject a fault or a
 probe with `preloaded_env` (a `sitecustomize` the child loads first), not a
 `-c` program. `APM_TEST_VENV` points the launcher at another venv, such as a
 clean one holding a published wheel.

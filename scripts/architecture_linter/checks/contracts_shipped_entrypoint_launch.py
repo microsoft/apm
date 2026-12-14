@@ -10,10 +10,12 @@ This closed-world rule parses each candidate file and refuses, in ``tests/``
 and ``scripts/``, every code launch form that bypasses it, however the
 formatter splits it across lines: an argv list or tuple holding ``"-m"``
 followed by ``"apm_cli..."``; the engine command misused as an interpreter;
-a ``-c`` program (including a named or appended string) that invokes Click or imports the
-entrypoint ``main`` (``...; from apm_cli.cli import main; ...`` anywhere, an
-entrypoint import when it is the ``-c`` program: a written console script
-that imports the entrypoint is the shipped shape);
+a ``-c`` program (including a named, appended or ``textwrap.dedent``-wrapped
+string) that invokes Click, a command's ``main`` or the entrypoint ``main``
+(``...; from apm_cli.cli import main; ...`` anywhere, an entrypoint import when
+it is the ``-c`` program: a written console script that imports the entrypoint
+is the shipped shape); a ``uv run [options] apm`` argv, which selects whatever
+console script uv's environment holds instead of the launcher's checked one;
 ``runpy.run_module("apm_cli...")``; and a shell command string holding
 ``-m apm_cli`` passed to a process call (``subprocess.run``, ``Popen``,
 ``os.system``, ``shlex.split``...). Prose (a docstring, a message) is not a
@@ -31,12 +33,37 @@ RULE_ID = "contracts-tests-shipped-entrypoint-launch"
 _LAUNCHER = "tests/utils/apm_launcher.py"
 
 # Files that cannot hold a launch form are not parsed.
-_CANDIDATE = re.compile(r"""["']-[cm]["']|run_module|import main\b|-m\s+apm_cli""")
+_CANDIDATE = re.compile(r"""["'](?:-[cm]|uv)["']|run_module|import main\b|-m\s+apm_cli""")
+_APM_TEXT = re.compile(r"""apm_cli|apm_engine_command|["']apm["']""")
 _CLI_PROGRAM = re.compile(r"(?:^|;)\s*from apm_cli\.cli import main\b(?!\s+as\b)", re.M)
 _ENTRY_PROGRAM = re.compile(r"(?:^|;)\s*from apm_cli\.entrypoint import main\b", re.M)
 _CLICK_PROGRAM = re.compile(r"\bfrom apm_cli\.cli import cli\b.*?\bcli(?:\.main)?\s*\(", re.S)
 _ALIASED_MAIN = re.compile(
     r"\bimport apm_cli\.(?:cli|entrypoint) as (\w+)\b.*?\b\1\.main\s*\(", re.S
+)
+_COMMAND_MAIN = re.compile(
+    r"\bfrom apm_cli\.commands(?:\.\w+)+ import (\w+)\b.*?\b\1\.main\s*\(", re.S
+)
+_PROGRAMS = (_ENTRY_PROGRAM, _CLICK_PROGRAM, _ALIASED_MAIN, _COMMAND_MAIN)
+# Functions that only reshape a literal program, so the literal is the program.
+_LITERAL_WRAPPERS = frozenset({"cleandoc", "dedent"})
+# ``uv run`` options that consume the next argv element.
+_UV_RUN_VALUE_OPTIONS = frozenset(
+    {
+        "--directory",
+        "--env-file",
+        "--extra",
+        "--group",
+        "--index",
+        "--package",
+        "--project",
+        "--python",
+        "--with",
+        "--with-editable",
+        "--with-requirements",
+        "-p",
+        "-w",
+    }
 )
 _SHELL = re.compile(r"(?:^|[\s'\"])-m\s+apm_cli\b")
 _PROCESS_CALLS = frozenset(
@@ -47,15 +74,23 @@ _MESSAGE = (
     "apm command; this launch skips apm_cli.entrypoint.main and its verdict replay and record"
 )
 
-# Reviewed exceptions: the entrypoint's own tests start it by its entry function,
-# and the guard's negative control launches the bypass on purpose to prove it fails.
-ALLOWED = frozenset(
-    {
-        "tests/integration/test_apm_entry_guard.py",
-        "tests/integration/test_binary_entry.py",
-        "tests/integration/test_cli_startup_import_budget.py",
-    }
-)
+# Reviewed exceptions, each with its reason: the entrypoint's own tests start it
+# by its entry function, the guard's negative control launches the bypass on
+# purpose to prove it fails, and two unit contracts probe a function below the
+# entrypoint in a fresh process because the property only exists there.
+ALLOWED: dict[str, str] = {
+    "tests/integration/test_apm_entry_guard.py": "negative control of the in-child entry guard",
+    "tests/integration/test_binary_entry.py": "the entrypoint's own tests",
+    "tests/integration/test_cli_startup_import_budget.py": "the entrypoint's own import budget",
+    "tests/unit/test_auth_command.py": (
+        "auth --export stdout isolation needs a real fd 1 under a patched command; "
+        "no verb, verdict or install path runs"
+    ),
+    "tests/unit/test_cli_sigterm.py": (
+        "apm_cli.cli.main signal and argv contract (#3676, #4407) with a fake cli; "
+        "no verb, verdict or install path runs"
+    ),
+}
 
 
 def _text(node: ast.AST) -> str | None:
@@ -82,6 +117,13 @@ class _ArgvVisitor(ast.NodeVisitor):
             return self.programs.get(node.id, "")
         if isinstance(node, ast.JoinedStr):
             return "".join(_text(part) or "{}" for part in node.values)
+        if (
+            isinstance(node, ast.Call)
+            and _call_name(node) in _LITERAL_WRAPPERS
+            and len(node.args) == 1
+            and not node.keywords
+        ):
+            return self._value(node.args[0])
         return _text(node) or ""
 
     def visit_Assign(self, node: ast.Assign) -> None:
@@ -100,7 +142,21 @@ class _ArgvVisitor(ast.NodeVisitor):
             self.programs[node.target.id] = self._value(node.target) + self._value(node.value)
         self.generic_visit(node)
 
+    def _uv_console(self, elts: list[ast.expr]) -> ast.AST | None:
+        """The ``"apm"`` element of a ``uv run [options] apm ...`` argv, if any."""
+        if len(elts) < 3 or _text(elts[0]) != "uv" or _text(elts[1]) != "run":
+            return None
+        index = 2
+        while index < len(elts):
+            text = _text(elts[index])
+            if text is None or not text.startswith("-"):
+                return elts[index] if text == "apm" else None
+            index += 2 if text in _UV_RUN_VALUE_OPTIONS else 1
+        return None
+
     def visit_List(self, node: ast.List | ast.Tuple) -> None:
+        if (console := self._uv_console(node.elts)) is not None:
+            self.found.append(console)
         for index, first in enumerate(node.elts):
             flag = _text(first)
             if flag not in ("-m", "-c"):
@@ -117,11 +173,7 @@ class _ArgvVisitor(ast.NodeVisitor):
             second = node.elts[index + 1]
             value = self._value(second)
             if (flag == "-m" and value.startswith("apm_cli")) or (
-                flag == "-c"
-                and any(
-                    pattern.search(value)
-                    for pattern in (_ENTRY_PROGRAM, _CLICK_PROGRAM, _ALIASED_MAIN)
-                )
+                flag == "-c" and any(pattern.search(value) for pattern in _PROGRAMS)
             ):
                 self.found.append(second)
         self.generic_visit(node)
@@ -174,7 +226,7 @@ def launch_nodes(tree: ast.AST) -> list[ast.AST]:
 def _check(provider: FactsProvider) -> tuple[Violation, ...]:
     """Refuse every APM launch in tests/ and scripts/ that bypasses the launcher."""
     findings: list[Violation] = []
-    exempt = ALLOWED | {_LAUNCHER}
+    exempt = {*ALLOWED, _LAUNCHER}
     paths = inventory_paths(
         provider,
         prefixes=("tests/", "scripts/"),
@@ -187,9 +239,7 @@ def _check(provider: FactsProvider) -> tuple[Violation, ...]:
         if text is None:
             findings.append(violation(RULE_ID, path, f"required source unavailable: {read_error}"))
             continue
-        if ("apm_cli" not in text and "apm_engine_command" not in text) or not _CANDIDATE.search(
-            text
-        ):
+        if not _APM_TEXT.search(text) or not _CANDIDATE.search(text):
             continue
         try:
             tree = ast.parse(text, filename=path)
