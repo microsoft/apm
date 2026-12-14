@@ -81,13 +81,18 @@ def write_catalog(root: Path, marketplace: str, plugins: Iterable[str], *, owned
         write_attributes(root, enabled=False)
         prune_empty(root)
         return
+    catalog.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(catalog, catalog_document(marketplace, names))
+
+
+def catalog_document(marketplace: str, plugins: Iterable[str]) -> str:
+    """The catalog text :func:`write_catalog` writes for *plugins*."""
     document = {
         "name": marketplace,
         "owner": {"name": CATALOG_OWNER},
-        "plugins": [{"name": name, "source": f"./{name}"} for name in names],
+        "plugins": [{"name": name, "source": f"./{name}"} for name in sorted(set(plugins))],
     }
-    catalog.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(catalog, json.dumps(document, indent=2) + "\n")
+    return json.dumps(document, indent=2) + "\n"
 
 
 _ATTRIBUTE_NAME = re.compile(r"[A-Za-z0-9_.][-A-Za-z0-9_.]*\Z")

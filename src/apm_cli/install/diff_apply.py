@@ -99,7 +99,9 @@ def _outcomes(lock: Any, files: list, records: dict[str, dict]) -> list[PackageO
         total = len(getattr(dep, "deployed_file_hashes", None) or {})
         count = written.get(key, 0)
         if count == 0:
-            out.append(PackageOutcome(key, dep, False, ("  |-- (files unchanged)",)))
+            # A native plugin's integration prints no body line (#6361).
+            body = () if dep.native_plugin else ("  |-- (files unchanged)",)
+            out.append(PackageOutcome(key, dep, False, body))
             continue
         if count != total:
             raise Decline("partial package diff")
@@ -544,30 +546,6 @@ def _refuse_lifecycle_scripts(project_root: Path) -> None:
         raise Decline("lifecycle scripts")
 
 
-def _refuse_native_plugins(project_root: Path, lock: Any) -> None:
-    """Native plugin registration and retirement run only in the full install's
-    last phases (install/pipeline.py: codex_plugins, claude_plugins), which APPLY omits.
-    """
-    from apm_cli.codex_plugins.ledger import ledger_path_for
-    from apm_cli.constants import APM_MODULES_DIR
-    from apm_cli.models.validation import PackageType
-    from apm_cli.native_plugins.record import lock_native_plugins
-
-    if lock_native_plugins(lock):
-        raise Decline("native plugin")
-    if os.path.lexists(ledger_path_for(project_root / APM_MODULES_DIR)):
-        # Codex registrations APM owns: the full run refreshes or retires them.
-        raise Decline("codex native registrations")
-    from apm_cli.native_plugins.claude_marketplaces import project_release_pending
-
-    if project_release_pending(project_root):
-        # A Claude registry entry a failed uninstall left: the full run releases it (#5258).
-        raise Decline("claude marketplace registration")
-    plugins = {PackageType.AGENT_PLUGIN.value, PackageType.MARKETPLACE_PLUGIN.value}
-    if any(getattr(dep, "package_type", None) in plugins for dep in lock.dependencies.values()):
-        raise Decline("plugin package")
-
-
 def _refuse_legacy_skill_layout(project_root: Path, lock: Any) -> None:
     """The skill layout is not in the deploy record: a legacy request or a pending
     legacy-path migration (install/skill_path_migration.py) takes the full run.
@@ -770,7 +748,6 @@ def try_apply(
             raise Decline("locked marketplace root")  # resolve names a stale root (#5669)
         if (project_root / ".apm").exists():
             raise Decline("root project primitives")
-        _refuse_native_plugins(project_root, lock)
         _refuse_legacy_skill_layout(project_root, lock)
         from apm_cli.core.experimental import is_enabled
 
@@ -795,6 +772,10 @@ def try_apply(
         if user_scope or not targets:
             raise Decline("scope")
         _refuse_claude_carried_rules(project_root, targets, lock)
+        from apm_cli.install import native_replay
+
+        if reason := native_replay.refusal(project_root, lock, targets):
+            raise Decline(reason)  # the native plugin phases are not settled (#6361)
         if frozen_disposition.replay:  # the frozen preflight owner, before any decision
             verdict_attest.refuse_frozen_drift(project_root)
         from apm_cli.cache.deploy_store import DeployStore

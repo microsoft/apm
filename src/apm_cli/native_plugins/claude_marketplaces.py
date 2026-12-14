@@ -362,6 +362,32 @@ def project_release_pending(project_root: Path) -> bool:
     return bool(_receipt_names_for(plugins_root(Path(project_root))))
 
 
+def project_marketplace_settled(name: str, root: Path, *, claude_declared: bool) -> bool:
+    """Whether :func:`sync_project_marketplace` would write and warn nothing (#6361).
+
+    With Claude declaring the project's plugins, the registry already lists
+    *name* at this checkout's *root*, from a trusted main checkout; without,
+    no receipt entry for *root* is left to release (#5258).
+    """
+    from apm_cli.native_plugins.scopes import project_marketplace_name
+
+    root = Path(root).absolute()
+    checkout = root.parents[1]
+    try:
+        _owned()  # each sync reads both first; an unusable one warns
+        registry = _registry()
+        if not claude_declared:
+            return not _receipt_names_for(root)
+        return (
+            name == project_marketplace_name(checkout, None, None)
+            and not _is_linked_worktree(checkout)
+            and claude_trusts(checkout)
+            and _registered_path(_read(registry)[1].get(name)) == str(root)
+        )
+    except (_Skip, OSError, ValueError):
+        return False
+
+
 def release_project_marketplaces(root: Path, *, user_scope: bool, logger: Any = None) -> None:
     """Remove every entry APM's receipt records for this checkout's *root* (#5258).
 
