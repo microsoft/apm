@@ -601,6 +601,7 @@ _EXPECTED_RULE_ID_TEXT = """
 contracts-tests-conformance-behavioral-coverage
 contracts-tests-executable-contract-authorities
 contracts-tests-lifecycle-smoke-partition
+contracts-tests-shipped-entrypoint-launch
 contracts-tests-taxonomy-classification
 contracts-tooling-ado-lock-coordinates
 contracts-tooling-apply-to-placement

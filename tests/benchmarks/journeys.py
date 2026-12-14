@@ -912,7 +912,7 @@ def _skills_mapping(ctx: Context) -> tuple[str, str]:
             # another build's code (the same-engine trap). Fail closed instead.
             raise RuntimeError(
                 f"cannot ask the apm build {apm!r} where it deploys OpenCode skills: "
-                "pass an apm from a venv (its python beside it) or 'python -m apm_cli.cli'"
+                "pass an apm installed in a venv (its python beside it)"
             )
         out = subprocess.run(
             [python, "-c", _SKILLS_MAPPING_PROBE],
@@ -1533,15 +1533,25 @@ def _git_sha() -> str:
 
 
 def resolve_apm(explicit: str | None) -> list[str]:
-    venv_apm = ".venv/Scripts/apm.exe" if sys.platform == "win32" else ".venv/bin/apm"
-    candidates = [explicit, os.environ.get("APM_BINARY_PATH"), str(REPO_ROOT / venv_apm)]
-    for candidate in candidates:
-        if candidate and Path(candidate).is_file():
-            return [str(Path(candidate).resolve())]
-    found = shutil.which("apm")
-    if found:
-        return [found]
-    raise SystemExit("no apm CLI found: pass --apm or set APM_BINARY_PATH")
+    """The shipped apm the bench runs: ``--apm`` when given, else the shared launcher.
+
+    A named executable that is missing fails closed; nothing falls back to another
+    build, to ``PATH`` or to ``python -m apm_cli.cli`` (#6295).
+    """
+    from tests.utils.apm_launcher import LauncherError, apm_command
+
+    if explicit is not None:
+        candidate = Path(explicit)
+        if not candidate.is_file():
+            raise SystemExit(
+                f"--apm {explicit!r} is not an executable file; pass an installed apm "
+                "(a venv's bin/apm or Scripts/apm.exe, or a packaged binary)"
+            )
+        return [str(candidate.resolve())]
+    try:
+        return list(apm_command())
+    except LauncherError as exc:
+        raise SystemExit(f"no shipped apm to bench: {exc}") from exc
 
 
 def _journeys_for(
