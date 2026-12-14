@@ -234,7 +234,7 @@ def _run_dropped_journeys(work: Path, apm: list[str], world, env: dict, project:
         ("install-local-claude-dropped", None),
         ("install-local-claude-dropped-full", "0"),
     ):
-        restore_in_place(snapshot, project)  # receipts bind: the sweep runs every sample
+        restore_in_place(snapshot, project)  # Keep the original receipt binding.
         for name, saved in receipts.items():
             shutil.rmtree(home / name, ignore_errors=True)
             shutil.copytree(saved, home / name, symlinks=True)
@@ -254,7 +254,7 @@ def _run_dropped_journeys(work: Path, apm: list[str], world, env: dict, project:
         )
         settings = project / ".claude" / "settings.json"
         held = settings.is_file() and "post-write" in settings.read_text(encoding="utf-8")
-        # The receipts bound: #3188's sweep removed the dropped package's skills too.
+        # Check cleanup separately: #3188 can also sweep after a receipt rebind.
         swept = not any((project / ".claude" / "skills").glob("*/SKILL.md"))
         retired = result.returncode == 0 and not held and swept
         runs[journey] = (result, retired, flatten(counts, world.traffic().as_dict()))

@@ -1,10 +1,9 @@
 """Restore a measured project between count-budget samples without recreating its root.
 
-Deployment receipts bind to the project root's identity (``st_dev``, ``st_ino``,
-and the birth time of a reused inode; ``core/receipt_root.py``). A root that is
-deleted and recreated may or may not get its inode back, so the receipts would
-bind or not at random, and #3188's sweep of the receipted files would run or
-not: two count modes for one journey (R-6263-DROPPED-BIMODAL).
+Deleting and recreating the root can change its inode. APM can then verify the
+recorded files and rebind the receipt before the same cleanup (#5611). That
+extra work could explain the two Linux count modes (R-6263-DROPPED-BIMODAL).
+Restoring in place keeps the original receipt binding, as a pull would.
 """
 
 from __future__ import annotations

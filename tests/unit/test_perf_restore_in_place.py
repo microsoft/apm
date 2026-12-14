@@ -1,8 +1,8 @@
 """Count-budget samples restore the project without recreating its root (#6263).
 
-Receipts bind to the root's ``(st_dev, st_ino)``; a recreated root makes them
-bind or not at random, so #3188's sweep runs or not and one journey shows two
-count modes (R-6263-DROPPED-BIMODAL).
+Preserving ``(st_dev, st_ino)`` avoids the extra file checks a new inode can
+trigger before cleanup. The sweep can succeed either way, so check the root
+identity directly (R-6263-DROPPED-BIMODAL).
 """
 
 from __future__ import annotations
