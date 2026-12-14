@@ -812,6 +812,7 @@ mutation_writes.drift_hook_membership
 mutation_writes.hook_cleanup_scope
 mutation_writes.hook_command_vocabulary
 mutation_writes.hook_containment_root
+mutation_writes.hook_root_rule_owner
 mutation_writes.jetbrains_mcp_path
 mutation_writes.mcp_config_key_derivation
 mutation_writes.mcp_config_link_policy

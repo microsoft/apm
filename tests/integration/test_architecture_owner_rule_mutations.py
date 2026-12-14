@@ -2857,6 +2857,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Hook bundle copies re-decide their containment root instead of asking the owner.",
     ),
     MutationCase(
+        guard_id="hooks-integrations-hook-root-rule",
+        rule_id="mutation_writes.hook_root_rule_owner",
+        path="src/apm_cli/install/local_bundle_hooks.py",
+        old="        reached = root in materialized or hook_writer_reaches(\n",
+        new="        reached = not (merge and merge.require_dir) or hook_writer_reaches(\n",
+        intent="The user-scope hook plan re-derives the root rule instead of asking the owner.",
+    ),
+    MutationCase(
         guard_id="hooks-integrations-jetbrains-mcp-path",
         rule_id="mutation_writes.jetbrains_mcp_path",
         path="src/apm_cli/adapters/client/intellij.py",
