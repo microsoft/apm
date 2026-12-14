@@ -411,3 +411,65 @@ class TestTargetsListEveryActiveTarget:
         assert result.exit_code == 0, result.output
         expected = {"agent-skills": "apm.yml"} if view == "json-all" else {}
         assert _active(view, result.output) == expected, result.output
+
+
+def _apm(cwd: Path, env: dict, *args: str):
+    import subprocess
+    import sys
+
+    return subprocess.run(
+        [sys.executable, "-m", "apm_cli.cli", *args],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+class TestTargetsNativeStorageDestination:
+    """A native-storage target shows where APM writes, never its placeholder root (#5819)."""
+
+    @pytest.mark.parametrize(
+        ("target", "flag"),
+        [("copilot-app", "copilot_app"), ("copilot-cowork", "copilot_cowork")],
+    )
+    @pytest.mark.parametrize("view", ["table", "json"])
+    def test_the_row_names_the_real_destination(
+        self, tmp_path: Path, target: str, flag: str, view: str
+    ) -> None:
+        import os
+
+        home = tmp_path / "home"
+        (home / ".copilot").mkdir(parents=True)
+        (home / ".copilot" / "data.db").write_bytes(b"")
+        cowork = tmp_path / "OneDrive" / "Documents" / "Cowork" / "skills"
+        cowork.mkdir(parents=True)
+        env = {
+            **os.environ,
+            "HOME": str(home),
+            "USERPROFILE": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "APM_HOME": str(home / ".apm"),
+            "APM_COPILOT_COWORK_SKILLS_DIR": str(cowork),
+        }
+        env.pop("APM_COPILOT_APP_DB", None)
+        project = tmp_path / "proj"
+        project.mkdir()
+        (project / "apm.yml").write_text(
+            f"name: demo\nversion: 1.0.0\ntargets: [{target}]\n", encoding="utf-8"
+        )
+        enabled = _apm(project, env, "experimental", "enable", flag)
+
+        result = _apm(project, env, "targets", *(["--json"] if view == "json" else []))
+
+        assert enabled.returncode == 0, enabled.stdout + enabled.stderr
+        assert result.returncode == 0, result.stdout + result.stderr
+        expected = "~/.copilot/" if target == "copilot-app" else f"{cowork.as_posix()}/"
+        if view == "json":
+            row = _rows(result.stdout)[target]
+            assert (row["status"], row["deploy_dir"]) == ("active", expected), row
+        else:
+            (line,) = [ln for ln in result.stdout.splitlines() if ln.strip().startswith(target)]
+            assert line.rstrip().endswith(expected), line
+            assert f"{target}/" not in line, line
