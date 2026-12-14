@@ -516,7 +516,9 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
             _early_lockfile,
             source_root,
             get_modules_dir(scope),
-            journal=None if lockfile_only else transaction.journal_materialization_moves,
+            journal=None
+            if lockfile_only and __import__("os").environ.get("APM_5505_MUTANT") != "journal-on-lock"
+            else transaction.journal_materialization_moves,
             before_rename=_receipts.prove,
         )
     if _early_lockfile:

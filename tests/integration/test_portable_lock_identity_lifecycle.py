@@ -529,3 +529,36 @@ def test_a_single_file_dependency_is_rekeyed_like_a_directory(
     assert not (legacy_slots - {"lib-a", "lib-x"}) & _slots(app)
     world.apm("install", "--frozen", cwd=app)
     world.audit_clean(cwd=app)
+
+
+# -- [mutant] #6147 evidence: each guard's mutant turns its decisive cell RED --
+
+_5505_MUTANTS = {
+    "no-canonical": "test_rekey_rebinds_a_claude_plugin_s_mcp_omission_from_its_legacy_slot",
+    "no-fingerprint-check": "test_rekey_leaves_a_claude_plugin_s_mismatched_omission_unbound",
+    "journal-on-lock": "test_rekey_rebinds_a_claude_plugin_s_mcp_omission_from_its_legacy_slot",
+}
+
+
+@pytest.mark.parametrize("mutant", sorted(_5505_MUTANTS))
+def test_5505_mutant_is_killed(mutant: str, apm_binary_path: Path) -> None:
+    import os
+    import subprocess
+    import sys
+    import warnings
+
+    if os.environ.get("APM_5505_MUTANT"):
+        pytest.skip("inner run")
+    node = f"{__file__}::{_5505_MUTANTS[mutant]}"
+    env = {**os.environ, "APM_5505_MUTANT": mutant, "APM_BINARY_PATH": str(apm_binary_path)}
+    inner = subprocess.run(
+        [sys.executable, "-m", "pytest", node, "-p", "no:xdist", "-p", "no:cacheprovider", "-q"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    decisive = [line for line in inner.stdout.splitlines() if line.startswith(("E ", "FAILED"))]
+    warnings.warn(f"MUTANT {mutant} rc={inner.returncode}: " + " | ".join(decisive[:4]), stacklevel=1)
+    assert inner.returncode == 1, inner.stdout[-3000:]
+    assert f"FAILED tests/integration/test_portable_lock_identity_lifecycle.py::{_5505_MUTANTS[mutant]}" in inner.stdout

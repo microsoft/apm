@@ -736,7 +736,9 @@ def rebind_rekeyed_omissions(
             evidence = omissions.get(name)
             if not isinstance(evidence, dict):
                 continue
-            if evidence.get("declaration") == _declaration_fingerprint(legacy, declaration):
+            if evidence.get("declaration") == _declaration_fingerprint(legacy, declaration) or (
+                __import__("os").environ.get("APM_5505_MUTANT") == "no-fingerprint-check"
+            ):
                 evidence["declaration"] = _declaration_fingerprint(current, declaration)
 
 
@@ -751,7 +753,14 @@ def _rekeyed_manifest(
     from apm_cli.utils.yaml_io import load_yaml
 
     authored = manifest_file(package_dir)
-    if authored.exists() or modules_root is None or project_root is None:
+    import os as _os  # [mutant] #6147 evidence switch, never merged
+
+    if (
+        authored.exists()
+        or modules_root is None
+        or project_root is None
+        or _os.environ.get("APM_5505_MUTANT") == "no-canonical"
+    ):
         return load_yaml(authored)
     legacy, current = rows
     parent_index = build_local_parent_index(lockfile)
