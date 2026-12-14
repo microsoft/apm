@@ -463,7 +463,7 @@ def _planned_user_hook_configs(
     from ..integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
     from ..integration.hook_root_rule import hook_writer_reaches
 
-    created = {root_key(root) for root in materialized}
+    created = set(materialized)
     planned: list[str] = []
     for target in hook_targets:
         root = Path(str(target.root_dir)).as_posix().rstrip("/")
