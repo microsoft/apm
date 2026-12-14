@@ -36,6 +36,7 @@ from apm_cli.core.deployment_state import (
 )
 from apm_cli.deps.lockfile import LOCKFILE_NAME, LockedDependency, LockFile
 from apm_cli.utils.content_hash import compute_file_hash
+from tests.integration._target_compile_kit import write_package, write_project
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_github_https_fixture import openssl_executable
 from tests.utils.local_gitlab_policy_https_fixture import local_gitlab_policy_fixture
@@ -239,7 +240,7 @@ AUDIT_CI_REFUSAL = {
 }
 AUDIT_CI = {
     **AUDIT_CI_REFUSAL,
-    "drift?": {"drift": list},
+    "drift?": {"drift": [{"path": str, "kind": str, "package": str, "inline_diff": str}]},
     "policy": {
         "enforced": bool,
         "source": _STR_OR_NULL,
@@ -347,8 +348,8 @@ LIST = {
             ],
         },
     ],
-    "duplicates": list,
-    "different_files": list,
+    "duplicates": [{"kind": str, "name": str, "count": int}],
+    "different_files": [str],
     "coverage": [
         {
             "harness": str,
@@ -780,6 +781,23 @@ def test_audit_ci_json_keeps_its_check_report_shape(tmp_path: Path, apm_binary_p
     assert _seeded_breaks(payload, AUDIT_CI)
 
 
+def test_audit_ci_json_drift_findings(tmp_path: Path, apm_binary_path: Path) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
+    write_package(cli.project.parent / "pkg")
+    write_project(cli.project, ("copilot",))
+    installed = cli.run("install")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    prompt = cli.project / ".github/prompts/hello.prompt.md"
+    prompt.write_text(prompt.read_text(encoding="utf-8") + "edited\n", encoding="utf-8")
+    result = cli.run("audit", "--ci", "--no-fail-fast", "--format", "json")
+    assert result.returncode == 1, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["drift"]["drift"], result.stdout
+    assert _mismatches(payload, AUDIT_CI) == []
+    assert _seeded_breaks(payload, AUDIT_CI)
+    _assert_nested_breaks(payload, AUDIT_CI, "drift", "drift", 0)
+
+
 def test_audit_ci_json_lockfile_remedies(tmp_path: Path, apm_binary_path: Path) -> None:
     cli = _Cli(tmp_path, apm_binary_path)
     cli.write("apm.yml", "name: demo\nversion: 1.0.0\ndependencies:\n  apm: [acme/tool]\n")
@@ -861,7 +879,9 @@ def test_audit_json_unexpected_error_keeps_its_error_envelope_shape(
 
 def test_list_json_keeps_its_document_shape(tmp_path: Path, apm_binary_path: Path) -> None:
     cli = _Cli(tmp_path, apm_binary_path)
+    cli.write("apm.yml", "name: demo\nversion: 1.0.0\ntargets: [copilot, claude]\n")
     cli.write(".claude/skills/x/SKILL.md", "---\nname: x\ndescription: x\n---\nx\n")
+    cli.write(".agents/skills/x/SKILL.md", "---\nname: x\ndescription: x\n---\nother\n")
 
     result = cli.run("list", "--format", "json")
 
@@ -870,8 +890,11 @@ def test_list_json_keeps_its_document_shape(tmp_path: Path, apm_binary_path: Pat
     loose = next(item for item in payload["items"] if item["name"] == "x")
     assert loose["source"]["where"]
     assert loose["locations"][0]["lock_target"] is None
+    assert payload["duplicates"] and payload["different_files"], result.stdout
     assert _mismatches(payload, LIST) == []
     assert _seeded_breaks(payload, LIST)
+    _assert_nested_breaks(payload, LIST, "duplicates", 0)
+    assert _mismatches({**payload, "different_files": [False]}, LIST)
 
 
 def test_list_json_managed_and_self_reported_sources(tmp_path: Path, apm_binary_path: Path) -> None:
