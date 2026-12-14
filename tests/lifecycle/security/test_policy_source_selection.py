@@ -285,14 +285,16 @@ def test_audit_policy_replaces_the_selected_source(lifecycle_world: World) -> No
     assert _git_host_policy_requests(world) == [], world.services.egress_log()
 
 
-def test_no_policy_with_a_selected_source_is_a_usage_error(lifecycle_world: World) -> None:
+@pytest.mark.parametrize("op", ["install", "lock"])
+def test_no_policy_with_a_selected_source_is_a_usage_error(lifecycle_world: World, op: str) -> None:
     world = lifecycle_world
     _split_host(world)
     _select(world, _serve(world, "deny.yml", _document("deny-pkg")))
     replay = _replay(world)
     before = replay.observe()
 
-    result = _run(world, ["install", "--no-policy", world.packages[DENIED_PACKAGE].spec])
+    argv = ["install", "--no-policy", world.packages[DENIED_PACKAGE].spec]
+    result = _run(world, argv if op == "install" else ["lock", "--no-policy"])
 
     assert result.returncode == 2, _output(result)
     assert "APM_POLICY_DISABLE" in result.stderr, result.stderr
