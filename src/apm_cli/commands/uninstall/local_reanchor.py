@@ -614,7 +614,7 @@ def _same_directory(first: Path, second: Path) -> bool:
 
 def _require_copy(path: Path, key: str, label, modules_dir: Path) -> None:
     """Refuse a kept package whose apm_modules copy is gone: install would recreate it."""
-    if path.is_symlink() or not path.is_dir():
+    if not path.is_dir():  # MUTANT g2
         raise LocalReanchorRefused(
             f"{label(key)} stays, but its apm_modules copy "
             f"{path.relative_to(modules_dir).as_posix()} is missing, so the re-anchor cannot "
