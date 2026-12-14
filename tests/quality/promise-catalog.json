@@ -38,6 +38,7 @@
     "P-COMPAT-vendor-keys-always-kept": "#5549 s3 promise 3 and s7, req-lk-014: x-* vendor keys survive every rewrite, at the top level even when the graph changes and in each dependency and deployment row even when that row moved",
     "P-DOC-cli-surface": "documented CLI surface: every visible command, subcommand and long option in the Click tree is in the reference CLI docs and the apm-usage commands guide, and every command and flag those docs name exists",
     "P-DOC-journey-index": "journey index: tests/lifecycle/journeys/index.yaml names every consumer, producer and enterprise journey, its steps and the output oracles and normalizers it uses, as the release-acceptance skill and the journey runner read them",
+    "P-DOC-json-output-shapes": "JSON output contract: every JSON document the CLI prints (--json, --format json, -o json), success and error payloads alike, keeps its top-level type, its keys and their value types, as the compatibility guarantees page promises",
     "P-INV-I1": "cross-cutting lifecycle invariant I1: lock-deployed consistency",
     "P-INV-I2": "cross-cutting lifecycle invariant I2: idempotence",
     "P-INV-I3": "cross-cutting lifecycle invariant I3: frozen/audit agreement",

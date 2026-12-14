@@ -62,6 +62,7 @@ from tests.fixtures.perf.count_budgets import (
 )
 from tests.fixtures.perf.counters import run_counted
 from tests.fixtures.perf.plugins import NEW_SKILLS, build_plugin_world
+from tests.fixtures.perf.restore import restore_in_place
 
 pytestmark = [
     pytest.mark.e2e,
@@ -233,8 +234,7 @@ def _run_dropped_journeys(work: Path, apm: list[str], world, env: dict, project:
         ("install-local-claude-dropped", None),
         ("install-local-claude-dropped-full", "0"),
     ):
-        shutil.rmtree(project)
-        shutil.copytree(snapshot, project, symlinks=True)
+        restore_in_place(snapshot, project)  # Keep the original receipt binding.
         for name, saved in receipts.items():
             shutil.rmtree(home / name, ignore_errors=True)
             shutil.copytree(saved, home / name, symlinks=True)
@@ -254,7 +254,9 @@ def _run_dropped_journeys(work: Path, apm: list[str], world, env: dict, project:
         )
         settings = project / ".claude" / "settings.json"
         held = settings.is_file() and "post-write" in settings.read_text(encoding="utf-8")
-        retired = result.returncode == 0 and not held  # the last entry's file goes with it
+        # Check cleanup separately: #3188 can also sweep after a receipt rebind.
+        swept = not any((project / ".claude" / "skills").glob("*/SKILL.md"))
+        retired = result.returncode == 0 and not held and swept
         runs[journey] = (result, retired, flatten(counts, world.traffic().as_dict()))
     return runs
 

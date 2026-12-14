@@ -261,7 +261,7 @@ def test_prune_lock_write_failure_after_removal_names_it_and_retry_converges(
         source = factory.create(name, targets=("copilot",))
         factory.add_instruction(source, name, f"---\napplyTo: '**'\n---\n# {name} instruction\n")
         factory.add_relative_dependency(consumer, source)
-    runner = _runner(consumer.root / "apm_modules/_local/gone", "none")
+    runner = _runner()
     installed = runner.run(
         ("install", "--target", "copilot", "--no-policy"),
         cwd=consumer.root,
@@ -323,7 +323,7 @@ def test_prune_retry_converges_after_a_child_delete_failed_under_a_pruned_parent
     child = factory.create("child", targets=("copilot",))
     factory.add_relative_dependency(parent, child)
     factory.add_relative_dependency(consumer, parent)
-    healthy = _runner(consumer.root / "apm_modules", "none")
+    healthy = _runner()
     installed = healthy.run(
         ("install", "--target", "copilot", "--no-policy"),
         cwd=consumer.root,
@@ -336,8 +336,11 @@ def test_prune_retry_converges_after_a_child_delete_failed_under_a_pruned_parent
     dump_yaml(manifest, consumer.manifest_path)
     blocked = next((consumer.root / "apm_modules/_local").glob("*/child"))
 
-    failed = _runner(blocked, "blocked").run(
-        ("prune",), cwd=consumer.root, env=environment, scenario_id="prune-child-failure"
+    failed = _runner().run(
+        ("prune",),
+        cwd=consumer.root,
+        env=_fault_env(environment, tmp_path / "preload", blocked, "blocked"),
+        scenario_id="prune-child-failure",
     )
     assert failed.returncode == 1, failed.stdout + failed.stderr
 
