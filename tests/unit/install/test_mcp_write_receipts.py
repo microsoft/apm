@@ -1666,3 +1666,78 @@ def test_a_usable_jetbrains_config_without_the_entry_forgets_its_receipt(
     store.forget_absent()
     store.save()
     assert McpWriteReceipts.open(project, user_scope=False).writes == {}
+
+
+# -- Codex non-table server table (#6393) -----------------------------------------
+
+_CODEX_ENTRY = f'[mcp_servers.{SERVER}]\ncommand = "demo"\nargs = ["--stdio"]\n'
+
+
+def _codex_install(project: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Write and note the entry in the project Codex ``config.toml``; return the config."""
+    from apm_cli.core.conflict_detector import MCPConflictDetector
+    from apm_cli.factory import ClientFactory
+
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    client = ClientFactory.create_client("codex", project_root=project, user_scope=False)
+    config = Path(client.get_config_path())
+    config.parent.mkdir(parents=True, exist_ok=True)
+    with journal_mcp_writes(project, user_scope=False, logger=_Logger()):
+        config.write_text(_CODEX_ENTRY, encoding="utf-8")
+        native = MCPConflictDetector(client).get_existing_server_configs()[SERVER]
+        note_mcp_write("codex", SERVER, mcp_native_hash(client.managed_server_config(native)))
+    return config
+
+
+@pytest.mark.parametrize(
+    "document",
+    ["mcp_servers = 3\n", "mcp_servers = []\n", 'mcp_servers = "x"\n'],
+    ids=["number-table", "array-table", "string-table"],
+)
+def test_a_non_table_codex_server_table_keeps_its_receipt_until_repaired(
+    project: Path, monkeypatch: pytest.MonkeyPatch, document: str
+) -> None:
+    """#6393: a ``config.toml`` whose ``mcp_servers`` is not a table is unusable, never
+    proof the entry is gone. Pruning and lockless retirement keep the record; once
+    repaired, update proves the entry and retirement removes it as APM's own."""
+    config = _codex_install(project, monkeypatch)
+    config.write_text(document, encoding="utf-8")
+
+    store = McpWriteReceipts.open(project, user_scope=False)
+    (write,) = store.writes.values()
+    assert store._presence(write) is None, "an unusable config proves nothing"
+    store.forget_absent()
+    store.save()
+    logger = _Logger()
+    _retire(project, logger)
+    forget_removed_mcp_writes(project, user_scope=False)
+
+    assert config.read_text(encoding="utf-8") == document, "the user's file is never rewritten"
+    assert [w for w in logger.warnings if f"Kept MCP server '{SERVER}'" in w]
+    assert [w.name for w, _ in kept_mcp_writes(project, user_scope=False, managed=())] == [SERVER]
+
+    config.write_text(_CODEX_ENTRY, encoding="utf-8")
+    repaired = McpWriteReceipts.open(project, user_scope=False)
+    (write,) = repaired.writes.values()
+    assert repaired.proven(write), "update still recognises the entry APM owns"
+    _retire(project, _Logger())
+    assert SERVER not in config.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("state", ["missing", "empty", "table-without-entry"])
+def test_a_usable_codex_config_without_the_entry_forgets_its_receipt(
+    project: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """#6393: a missing or empty file, or a table without the entry, is confirmed absence."""
+    config = _codex_install(project, monkeypatch)
+    if state == "missing":
+        config.unlink()
+    else:
+        config.write_text("" if state == "empty" else "[mcp_servers]\n", encoding="utf-8")
+
+    store = McpWriteReceipts.open(project, user_scope=False)
+    (write,) = store.writes.values()
+    assert store._presence(write) is False
+    store.forget_absent()
+    store.save()
+    assert McpWriteReceipts.open(project, user_scope=False).writes == {}
