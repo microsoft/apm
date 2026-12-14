@@ -218,6 +218,33 @@ def test_dry_run_lists_the_projects_own_hook_entries_the_real_install_retires(
     assert "proj-PostToolUse" not in str(_matchers(world))
 
 
+def test_dry_run_of_a_project_without_hooks_or_dependencies_prints_what_it_did(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control for the own-content preview: no hook, no dependency, no new line (I9)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    write(world.project / ".apm" / "instructions" / "keep.instructions.md", "---\n---\nKeep.\n")
+    _manifest(world, [], [])
+    world.apm("install")
+    before = _snapshot(*_roots(world))
+
+    preview = world.apm("install", "--dry-run")
+
+    assert _snapshot(*_roots(world)) == before
+    assert preview.stderr == "", preview.stderr
+    shown = re.sub(r"in \d+(\.\d+)?s\.", "in Ns.", preview.stdout).splitlines()
+    assert shown == [
+        "[>] Installing dependencies from apm.yml...",
+        "[i] Dry run mode - showing what would change:",
+        "[i] No dependencies found in apm.yml",
+        "[i] [dry-run] Stale-file cleanup (renames within a package or in the project's "
+        ".apm/ content) is not previewed -- it requires running integration. Run without "
+        "--dry-run to apply.",
+        "",
+        "[i] Dry run completed: would make no changes in Ns.",
+    ], preview.stdout
+
+
 def test_dry_run_lists_command_only_hook_entries_the_real_install_retires(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
