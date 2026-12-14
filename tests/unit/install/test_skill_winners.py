@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from apm_cli.install.skill_winners import SkillClaim, select_skill_winners
@@ -161,3 +163,40 @@ def test_no_package_is_materialized_after_the_skill_decision(
     decision = source.index(decide)
     assert materialize in source[:decision]
     assert materialize not in source[decision:]
+
+
+def test_a_memoized_listing_is_rooted_where_the_integrator_listed_before(tmp_path) -> None:
+    """Under a symlinked root the decision's listing equals the integrator's own (resolved) one.
+
+    The integrator lists on ``install_path.resolve()``; the decision lists on the
+    install path as materialized. Both must root every skill source at the
+    resolved package root, so a memo hit deploys exactly what main deployed.
+    """
+    from copy import copy
+
+    from apm_cli.install.skill_winners import decided_skill_sources
+    from apm_cli.integration.skill_preflight import selected_skill_sources
+    from apm_cli.models.apm_package import APMPackage, DependencyReference, PackageInfo, PackageType
+
+    real = tmp_path / "real" / "tools"
+    for name in ("review", "lint"):
+        (real / ".apm" / "skills" / name).mkdir(parents=True)
+        (real / ".apm" / "skills" / name / "SKILL.md").write_text(f"---\nname: {name}\n---\n")
+    (real / "apm.yml").write_text("name: tools\nversion: 1.0.0\n")
+    (tmp_path / "link").symlink_to(tmp_path / "real", target_is_directory=True)
+    linked = tmp_path / "link" / "tools"
+    info = PackageInfo(
+        package=APMPackage.from_apm_yml(linked / "apm.yml"),
+        install_path=linked,
+        dependency_ref=DependencyReference.parse("acme/tools"),
+        package_type=PackageType.APM_PACKAGE,
+    )
+    resolved = copy(info)
+    resolved.install_path = linked.resolve()
+
+    memoized = decided_skill_sources(SimpleNamespace(skill_source_memo={}), info)
+    direct = selected_skill_sources(resolved)
+
+    assert (memoized.route, memoized.native_root) == (direct.route, direct.native_root)
+    assert memoized.children == direct.children
+    assert all(path.is_relative_to(real.resolve()) for path in memoized.children.values())
