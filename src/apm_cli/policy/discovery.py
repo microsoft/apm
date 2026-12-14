@@ -988,8 +988,6 @@ def _fetch_from_url(
     cache_only: bool = False,
 ) -> PolicyFetchResult:
     """Fetch policy YAML from a direct URL."""
-    import requests
-
     safe_url = _redact_policy_ref(url)
     source_label = f"url:{safe_url}"
     cache_entry: _CacheEntry | None = None
@@ -1021,6 +1019,8 @@ def _fetch_from_url(
         )
         result.cache_ref = url
         return result
+
+    import requests  # only a network fetch needs the HTTP stack
 
     fetch_error: str | None = None
     content: str | None = None

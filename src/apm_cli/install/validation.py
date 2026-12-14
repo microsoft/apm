@@ -28,7 +28,6 @@ _generic_host_ambiguous_subpath_hint
 
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from ..core.auth import AuthResolver
 from ..core.auth_chain import AdoAuthChainExhaustedError, AuthAttemptLog
@@ -63,10 +62,6 @@ from .phases.local_content import LocalPackageError, read_local_package_source
 # failures from auth / 404 / network errors so the user is not pushed down
 # the PAT troubleshooting path for a CA-trust problem.
 _TLS_ERROR_PREFIX = "TLS verification failed"
-
-
-if TYPE_CHECKING:
-    import requests
 
 
 class _GitHubRestStatusError(RuntimeError):
@@ -672,17 +667,13 @@ def _validate_ado_git_package(
     return result.returncode == 0
 
 
-def _github_api_get(url: str, *, headers: dict[str, str], timeout: int) -> "requests.Response":
-    """GET one GitHub REST URL; redirects are followed only within its origin."""
-    from ..utils.http_credentials import (
-        CredentialScopedSession,
-        origin_bounded_request,
-        origin_root,
-    )
+def _github_api_get(url: str, *, headers: dict[str, str], timeout: int):
+    """GET one GitHub REST URL (a ``requests.Response``); redirects stay within its origin."""
+    from ..utils import http_credentials as http
 
-    with CredentialScopedSession() as session:
-        return origin_bounded_request(
-            session, "GET", url, base_url=origin_root(url), headers=headers, timeout=timeout
+    with http.CredentialScopedSession() as session:
+        return http.origin_bounded_request(
+            session, "GET", url, base_url=http.origin_root(url), headers=headers, timeout=timeout
         )
 
 

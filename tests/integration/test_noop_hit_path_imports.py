@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -149,3 +150,34 @@ def test_a_changed_byte_forces_the_full_install(world) -> None:
     # The full install reports the edit and keeps it (local-edit preservation).
     assert f"Kept {target.relative_to(project).as_posix()}: it was modified" in rerun.stdout
     assert target.read_bytes() != original
+
+
+# A fresh cached HTTPS policy.source answers from the cache: no request, so no HTTP stack.
+_CACHED_URL_POLICY = """
+import sys, tempfile
+from pathlib import Path
+from apm_cli.policy.discovery import _fetch_from_url, _write_cache
+from apm_cli.policy.schema import ApmPolicy
+url = "https://policy.example.com/apm-policy.yml"
+root = Path(tempfile.mkdtemp())
+_write_cache(url, ApmPolicy(name="cached", version="1.0"), root, chain_refs=[url])
+result = _fetch_from_url(url, root)
+print("CACHED", result.cached, result.outcome)
+print("LOADED", sorted(m for m in ("requests", "urllib3") if m in sys.modules))
+"""
+
+
+def test_a_cached_url_policy_does_not_import_the_http_stack(tmp_path: Path) -> None:
+    env = {"HOME": str(tmp_path), "APM_HOME": str(tmp_path / ".apm")}
+    result = subprocess.run(
+        [sys.executable, "-c", _CACHED_URL_POLICY],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+        env={**os.environ, **env},
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    cached, loaded = result.stdout.splitlines()[-2:]
+    assert cached.startswith("CACHED True ")
+    assert loaded == "LOADED []"

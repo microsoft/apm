@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+import threading
 import warnings
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlparse, urlunparse
@@ -19,6 +20,8 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger(__name__)
 _CACHE_UNSET = object()
+# Two threads asking a fresh client for its session get the same one.
+_SESSION_BUILD_LOCK = threading.Lock()
 
 # Hard byte ceiling for an MCP registry HTTP body. The registry URL can come
 # from an untrusted cloned apm.yml (``MCPDependency.registry``), so the
@@ -397,7 +400,9 @@ class SimpleRegistryClient:
         if self._session is None:
             from ..utils.http_credentials import CredentialScopedSession
 
-            self._session = CredentialScopedSession(ambient_credentials=False)
+            with _SESSION_BUILD_LOCK:
+                if self._session is None:
+                    self._session = CredentialScopedSession(ambient_credentials=False)
         return self._session
 
     @session.setter

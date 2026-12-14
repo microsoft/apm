@@ -15,6 +15,7 @@ import re
 import shutil
 import tarfile
 import tempfile
+import threading
 import unicodedata
 import uuid
 import zipfile
@@ -41,6 +42,7 @@ _COPY_CHUNK_BYTES = 1024 * 1024
 _DOWNLOAD_CHUNK_BYTES = 1024 * 1024
 # Built on first download: a no-op install reads archive limits, never the network.
 _ARCHIVE_SESSION: requests.Session | None = None
+_ARCHIVE_SESSION_LOCK = threading.Lock()
 
 if TYPE_CHECKING:
     import requests
@@ -679,9 +681,11 @@ def _archive_session() -> requests.Session:
     if _ARCHIVE_SESSION is None:
         import requests
 
-        session = requests.Session()
-        session.max_redirects = 5
-        _ARCHIVE_SESSION = session
+        with _ARCHIVE_SESSION_LOCK:
+            if _ARCHIVE_SESSION is None:
+                session = requests.Session()
+                session.max_redirects = 5
+                _ARCHIVE_SESSION = session
     return _ARCHIVE_SESSION
 
 
