@@ -561,15 +561,22 @@ def test_an_excluded_runtime_is_never_retired(project: Path, exclude: str) -> No
     assert _config(project).read_bytes() == before
 
 
-def test_an_unreadable_config_keeps_its_evidence_and_reports_it(project: Path) -> None:
+@pytest.mark.parametrize(
+    "document", ["{not json", "[]", "3"], ids=["truncated", "list-root", "scalar"]
+)
+def test_an_unreadable_config_keeps_its_evidence_and_reports_it(
+    project: Path, document: str
+) -> None:
+    """A config that is not a JSON object can hold no entry APM wrote: pruning keeps the
+    receipt (never deletes evidence on it) and the retirement names the kept server."""
     _install_write(project, _Logger())
-    _config(project).write_text("{not json")
+    _config(project).write_text(document)
     logger = _Logger()
 
     _retire(project, logger)
     forget_removed_mcp_writes(project, user_scope=False)
 
-    assert _config(project).read_text() == "{not json"
+    assert _config(project).read_text() == document
     assert [w for w in logger.warnings if f"Kept MCP server '{SERVER}'" in w]
     kept = kept_mcp_writes(project, user_scope=False, managed=())
     assert [write.name for write, _ in kept] == [SERVER]
@@ -1488,13 +1495,14 @@ def test_a_refusal_in_one_profile_never_marks_another_profile_s_record(
     ("name", "text", "parses"),
     [
         ("mcp.json", "[]", False),
+        ("mcp.json", "3", False),
         ("mcp.json", '{"servers": {', False),
         ("mcp.json", '// JetBrains keeps comments\n{\n  "servers": {},\n}\n', True),
         ("mcp.json", "", True),
         ("config.yaml", "- a\n", False),
         ("config.toml", "[mcp_servers]\n", True),
     ],
-    ids=["list-root", "truncated", "empty-jsonc", "blank", "yaml-list-root", "toml"],
+    ids=["list-root", "scalar", "truncated", "empty-jsonc", "blank", "yaml-list-root", "toml"],
 )
 def test_an_empty_server_table_proves_absence_only_for_an_object_document(
     tmp_path: Path, name: str, text: str, parses: bool

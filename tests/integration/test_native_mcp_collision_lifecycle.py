@@ -1371,9 +1371,8 @@ def test_a_lockless_restart_never_retires_a_refused_deselection_s_leftover(
 
 _PERSONAL = "http://127.0.0.1:9/personal"
 _KEPT_REMEDY = (
-    "1 kept MCP entry APM cannot prove it wrote -- remove each from its file, or declare "
-    "its server for that runtime in apm.yml again, then run 'apm install' to confirm no "
-    "kept MCP entry remains"
+    "1 kept MCP entry APM cannot prove it wrote -- remove each from its file, then run "
+    "'apm install' to confirm no kept MCP entry remains"
 )
 _FOREIGN_INSTALLATION = "0123456789abcdef0123456789abcdef"
 
@@ -1466,12 +1465,17 @@ def test_the_kept_entry_remedy_converges_with_the_receipt_untouched(
     apm_binary_path: Path,
     kept: str,
 ) -> None:
-    """Executing the printed remedy (remove the entry from its file, then install) brings
-    install, frozen install and audit --ci to exit 0 with nothing further printed about
-    it. Another installation's evidence stays byte-identical (set aside, never deleted);
-    for the edited entry this installation prunes only its own row for it (#4864 D2)."""
+    """Executing every branch the printed remedy offers (one: remove the entry from its
+    file, then install) brings install, frozen install and audit --ci to exit 0 with
+    nothing further printed about it. Another installation's evidence stays byte-identical
+    (set aside, never deleted); for the edited entry this installation prunes only its own
+    row for it (#4864 D2)."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     _kept_state(scenario, kept, "claude")
+    printed = scenario.install("--frozen")
+    shown = " ".join((printed.stdout + printed.stderr).split())
+    assert printed.returncode == 1, shown
+    assert f"[x] {_kept_remedy(scenario)}" in shown, shown  # the only branch, run below
     receipts = scenario.isolated.config_root / "deployment-receipts" / "mcp"
     evidence = {path: path.read_bytes() for path in sorted(receipts.rglob("*")) if path.is_file()}
     path = scenario.path("claude")
@@ -1927,15 +1931,20 @@ def test_judging_a_vscode_claim_never_creates_the_vscode_directory(
     dump_yaml(lock, lock_path)
     vscode = scenario.project / ".vscode"
     assert not vscode.exists()
+    before = tree_digest(scenario.project)
 
     rc, report = _audit_json(scenario)
+    after_audit = tree_digest(scenario.project)
+    audit_made_vscode = vscode.exists()  # the digest lists files; an empty dir needs this
     frozen = scenario.install("--frozen")
 
-    assert not vscode.exists(), "a read-only command created .vscode"
+    assert not audit_made_vscode, "audit --ci created .vscode"
+    assert after_audit == before, "audit --ci wrote to the checkout"
+    assert tree_digest(scenario.project) == before, "a refused frozen install wrote"
+    assert not vscode.exists()
     assert rc == 1, report
     assert "config-consistency" in _failed(report), report
     assert frozen.returncode == 1, frozen.stdout + frozen.stderr
-    assert not vscode.exists(), "a refused frozen install created .vscode"
 
 
 def test_removing_the_last_server_names_the_kept_remedy_when_refused(

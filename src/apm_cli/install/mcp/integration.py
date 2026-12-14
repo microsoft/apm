@@ -928,24 +928,18 @@ def run_mcp_integration(  # noqa: PLR0913
             )
             if undeclared_moved:
                 cleanup_owners.setdefault("copilot", builtins.set()).update(undeclared_moved)
+            from apm_cli.install.mcp.retirement import stale_claim_remover
+
+            # The one install retirement path, so a refusal names the kept remedy (#4864 R).
+            remove = stale_claim_remover(
+                logger,
+                (project_root, user_scope, scope),
+                (old_mcp_configs, old_native_hashes),
+            )
             for cleanup_runtime, managed_servers in sorted(cleanup_owners.items()):
                 scoped_stale = builtins.set(old_mcp_servers).intersection(managed_servers)
-                if not scoped_stale:
-                    continue
-                kept: builtins.set = builtins.set()
-                MCPIntegrator.remove_stale(
-                    scoped_stale,
-                    cleanup_runtime,
-                    exclude,
-                    project_root=project_root,
-                    user_scope=user_scope,
-                    scope=scope,
-                    fail_on_write_error=True,
-                    stored_configs=old_mcp_configs,
-                    native_hashes=old_native_hashes,
-                    kept=kept,
-                )
-                logger.record_mcp_removed(scoped_stale - kept)
+                if scoped_stale:
+                    remove(scoped_stale, cleanup_runtime, exclude)
             MCPIntegrator.update_lockfile(
                 builtins.set(),
                 lock_path,

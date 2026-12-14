@@ -1635,7 +1635,8 @@ KEPT_MCP_ENTRY_UNPROVEN = _entry(
     "kept-mcp-entry-unproven",
     "apm install",
     "confirm no kept MCP entry remains",
-    before="remove each from its file, or declare its server for that runtime in apm.yml again",
+    # Only the branch that converges: re-declaring collides with the kept entry (#4864 G1).
+    before="remove each from its file",
 )
 KEPT_MCP_ENTRIES = _entry(
     "kept-mcp-entries",
