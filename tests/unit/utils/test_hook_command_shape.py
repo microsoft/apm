@@ -393,9 +393,19 @@ def test_a_quoted_or_escaped_operator_is_a_value_not_an_operator(operator: str) 
 _STAND_INS = frozenset(chr(0xE000 + index) for index in range(7))
 
 
-def test_a_command_holding_a_stand_in_is_masked_whole() -> None:
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"srv --payload {chr(0xE000)} {S}",
+        f"curl https://h{chr(0xE000)}.example/x {S}",
+        f"curl https://h{chr(0xE002)}x.example/",
+        f"tool -{chr(0xE000)} {S}",
+    ],
+    ids=["payload", "url-host", "url-pipe", "short-flag"],
+)
+def test_a_command_holding_a_stand_in_is_masked_whole(command: str) -> None:
     """Input that already holds a private stand-in could pass for an operator: fail closed."""
-    shown = display_hook_command(f"srv --payload {chr(0xE000)} {S}")
+    shown = display_hook_command(command)
 
     assert shown == R, shown
 
