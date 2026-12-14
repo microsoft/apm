@@ -48,7 +48,8 @@ def _hook_package(root: Path) -> None:
     write(root / "apm.yml", "name: p\nversion: 1.0.0\n")
     hooks = {
         "PreToolUse": [
-            {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash ./scripts/p.sh"}]}
+            # Match-all, so per-file Copilot hooks deploy it too (#6061).
+            {"matcher": "*", "hooks": [{"type": "command", "command": "bash ./scripts/p.sh"}]}
         ]
     }
     write(root / ".apm" / "hooks" / "p.json", json.dumps({"hooks": hooks}))

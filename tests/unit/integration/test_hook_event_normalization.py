@@ -44,6 +44,12 @@ def _commands(entries: list[dict[str, Any]]) -> list[str]:
     return [entry["hooks"][0]["command"] for entry in entries]
 
 
+def _flat_commands(entries: list[dict[str, Any]]) -> list[str]:
+    """Copilot hook entries are flat handlers, never nested groups (#6061)."""
+    assert all("hooks" not in entry for entry in entries), entries
+    return [entry["command"] for entry in entries]
+
+
 def test_copilot_alias_collisions_merge_in_source_order(tmp_path: Path) -> None:
     project = tmp_path / "project"
     package = _package(
@@ -66,11 +72,11 @@ def test_copilot_alias_collisions_merge_in_source_order(tmp_path: Path) -> None:
     target = project / ".github" / "hooks" / "native-event-kit-events.json"
     hooks = json.loads(target.read_text(encoding="utf-8"))["hooks"]
     assert list(hooks) == ["sessionStart", "agentStop"]
-    assert _commands(hooks["sessionStart"]) == [
+    assert _flat_commands(hooks["sessionStart"]) == [
         "echo start-pascal",
         "echo start-camel",
     ]
-    assert _commands(hooks["agentStop"]) == [
+    assert _flat_commands(hooks["agentStop"]) == [
         "echo stop",
         "echo agent-pascal",
         "echo agent-camel",

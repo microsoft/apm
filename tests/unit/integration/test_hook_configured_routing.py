@@ -478,7 +478,9 @@ def test_no_target_config_holds_an_unexpanded_plugin_root(
 ) -> None:
     """#5577 record: on every hook target the bare entry is skipped with one [!] naming
     the package and event, the sibling deploys, and nothing holds ${CLAUDE_PLUGIN_ROOT}."""
-    package_info = _package(tmp_path, {"hooks.json": {"hooks": {"PreToolUse": [_BARE, _GUARD]}}})
+    # A match-all sibling: Copilot skips a group with a specific matcher (#6061).
+    sibling = {"hooks": [{"type": "command", "command": "guard"}]}
+    package_info = _package(tmp_path, {"hooks.json": {"hooks": {"PreToolUse": [_BARE, sibling]}}})
     project = tmp_path / "project"
     (project / KNOWN_TARGETS[target].root_dir).mkdir(parents=True)
 

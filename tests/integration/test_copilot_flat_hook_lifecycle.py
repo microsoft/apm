@@ -1,0 +1,182 @@
+"""Copilot hook files use Copilot's flat entry shape (#6061).
+
+GitHub Copilot CLI reads ``.github/hooks/*.json`` as flat entries per event
+(``{"type": "command", "command": ..., "timeoutSec": ...}``) and silently
+skips Claude's nested ``{"hooks": [...]}`` groups. A package hook group is
+flattened for Copilot when it has no matcher or a match-all matcher; a group
+with a specific matcher is skipped for Copilot only, with one warning per
+matcher, and Claude keeps it. A nested file an earlier APM wrote is rewritten
+to the flat shape on the next install; an edited one is kept.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
+from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.legacy_lock import record_as_pre_037_lock
+from tests.utils.local_package import LocalPackageFactory
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.lifecycle_smoke,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-OWN-neutral-hook-contract"),
+]
+
+_INSTALL = ("install", "--parallel-downloads", "0")
+_PACKAGE = "flat-hook-kit"
+_COPILOT = f".github/hooks/{_PACKAGE}-events.json"
+_CLAUDE = ".claude/settings.json"
+
+
+def _group(command: str, *, matcher: str | None = None, timeout: int | None = None) -> dict:
+    handler: dict[str, Any] = {"type": "command", "command": command}
+    if timeout is not None:
+        handler["timeout"] = timeout
+    group: dict[str, Any] = {"hooks": [handler]}
+    if matcher is not None:
+        group["matcher"] = matcher
+    return group
+
+
+_DOCUMENT = {
+    "hooks": {
+        "SessionStart": [_group("echo start", timeout=10)],
+        "PreToolUse": [
+            _group("echo any-tool", matcher="*"),
+            _group("echo bash-only", matcher="Bash"),
+            _group("echo bash-too", matcher="Bash"),
+        ],
+    }
+}
+
+
+def _world(tmp_path: Path):
+    isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
+    sources = LocalPackageFactory(isolated.package_root)
+    package = sources.create(_PACKAGE)
+    sources.add_hook(package, "events", _DOCUMENT)
+    consumer = LocalPackageFactory(isolated.work_root).create(
+        "flat-hook-consumer",
+        dependencies=({"path": str(package.root)},),
+        targets=("claude", "copilot"),
+    )
+    return isolated.subprocess_env(), consumer.root
+
+
+def _install(
+    apm_binary_path: Path, env: dict[str, str], root: Path, scenario: str
+) -> CommandResult:
+    runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
+    return runner.run(_INSTALL, scenario_id=scenario, cwd=root, env=env)
+
+
+def _copilot_hooks(root: Path) -> dict[str, list[dict[str, Any]]]:
+    return json.loads((root / _COPILOT).read_text(encoding="utf-8"))["hooks"]
+
+
+# The Copilot file an earlier APM wrote: the package's Claude groups, events renamed.
+_EARLIER_NESTED = {
+    "hooks": {
+        "sessionStart": [_group("echo start", timeout=10)],
+        "preToolUse": [
+            _group("echo any-tool", matcher="*"),
+            _group("echo bash-only", matcher="Bash"),
+            _group("echo bash-too", matcher="Bash"),
+        ],
+    },
+    "version": 1,
+}
+
+
+def _write_earlier(path: Path, document: dict) -> bytes:
+    content = (json.dumps(document, indent=2) + "\n").encode()
+    path.write_bytes(content)
+    return content
+
+
+def test_copilot_hooks_are_flat_entries_and_claude_keeps_its_groups(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    env, root = _world(tmp_path)
+
+    result = _install(apm_binary_path, env, root, "copilot-flat-hooks-install")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    hooks = _copilot_hooks(root)
+    assert sorted(hooks) == ["preToolUse", "sessionStart"]
+    assert all("hooks" not in entry for entries in hooks.values() for entry in entries)
+    session = hooks["sessionStart"]
+    assert [(e["type"], e["command"], e.get("timeoutSec")) for e in session] == [
+        ("command", "echo start", 10)
+    ]
+    assert "timeout" not in session[0]
+    assert [e["command"] for e in hooks["preToolUse"]] == ["echo any-tool"]
+
+    output = " ".join((result.stdout + result.stderr).split())
+    # I9: two 'Bash' groups under one event give one line, not two identical ones.
+    assert output.count("matcher 'Bash'") == 1, output
+    assert "matcher 'Bash' (2 groups) has no Copilot equivalent" in output, output
+    assert "skipped for Copilot only" in output
+    assert "Claude and other targets keep it" in output
+
+    claude = json.loads((root / _CLAUDE).read_text(encoding="utf-8"))["hooks"]
+    assert [group.get("matcher") for group in claude["PreToolUse"]] == ["*", "Bash", "Bash"]
+    assert [group["hooks"][0]["command"] for group in claude["PreToolUse"]] == [
+        "echo any-tool",
+        "echo bash-only",
+        "echo bash-too",
+    ]
+    assert claude["SessionStart"][0]["hooks"][0]["command"] == "echo start"
+
+
+def test_a_nested_file_from_an_earlier_apm_is_rewritten_flat_unless_edited(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    env, root = _world(tmp_path)
+    first = _install(apm_binary_path, env, root, "copilot-flat-hooks-first")
+    assert first.returncode == 0, first.stdout + first.stderr
+    generated = root / _COPILOT
+    flat_bytes = generated.read_bytes()
+
+    # An earlier APM wrote nested groups and recorded their hash in its lock.
+    _write_earlier(generated, _EARLIER_NESTED)
+    record_as_pre_037_lock(root / "apm.lock.yaml", root)
+
+    upgrade = _install(apm_binary_path, env, root, "copilot-flat-hooks-upgrade")
+
+    assert upgrade.returncode == 0, upgrade.stdout + upgrade.stderr
+    assert generated.read_bytes() == flat_bytes
+    output = upgrade.stdout + upgrade.stderr
+    assert "collision" not in output.lower(), output
+    assert _COPILOT not in output, output
+
+    # A nested file the user edited after the earlier APM wrote it is kept and named;
+    # like any edited file that blocks a new render (#4381), the install refuses.
+    _write_earlier(generated, _EARLIER_NESTED)
+    record_as_pre_037_lock(root / "apm.lock.yaml", root)
+    user_edit = json.loads(json.dumps(_EARLIER_NESTED))
+    user_edit["hooks"]["sessionStart"][0]["hooks"][0]["command"] = "echo edited-by-user"
+    edited = _write_earlier(generated, user_edit)
+
+    kept = _install(apm_binary_path, env, root, "copilot-flat-hooks-edited")
+
+    assert kept.returncode == 1, kept.stdout + kept.stderr
+    assert generated.read_bytes() == edited
+    kept_output = " ".join((kept.stdout + kept.stderr).split())
+    assert kept_output.count(f"Kept {_COPILOT}: it was modified since APM deployed it.") == 1
+    assert "Move it aside, then run 'apm install' to restore it" in kept_output
+
+    # The printed remedy works: moved aside, the next install writes the flat file.
+    generated.rename(tmp_path / "edited-hooks.json")
+    restored = _install(apm_binary_path, env, root, "copilot-flat-hooks-restored")
+
+    assert restored.returncode == 0, restored.stdout + restored.stderr
+    assert generated.read_bytes() == flat_bytes
