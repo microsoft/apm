@@ -337,6 +337,49 @@ def test_a_link_inside_the_root_is_unverifiable(world: World, tmp_path: Path) ->
     assert str(outside) not in opened
 
 
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_a_root_reached_through_a_linked_folder_is_unverifiable_and_not_read(
+    world: World, tmp_path: Path, monkeypatch
+) -> None:
+    world.install("claude", "project")
+    elsewhere = tmp_path / "elsewhere"
+    shutil.move(str(world.proj / ".agents"), str(elsewhere))
+    (world.proj / ".agents").symlink_to(elsewhere, target_is_directory=True)
+    monkeypatch.setenv("CI", "true")
+    token = _record()
+    note = _note(_list(PLUGIN).output)
+    opened = _stop(token)
+    assert note == [
+        f"{_label('claude', 'project')} unverifiable: the root is reached through a link"
+    ]
+    plugins = f"{os.sep}.agents{os.sep}plugins"
+    assert not [path for path in opened if plugins in path]
+    assert not [path for path in opened if path.startswith(str(elsewhere))]
+
+
+def test_an_unreadable_claude_marketplace_record_is_unverifiable(world: World) -> None:
+    world.install("claude", "project")
+    _write(world.home / ".claude" / "plugins" / "known_marketplaces.json", "{not json")
+    note = _note(_list(PLUGIN).output)
+    assert note == [
+        f"{_label('claude', 'project')} unverifiable: Claude Code's marketplace record could"
+        " not be read"
+    ]
+
+
+def test_a_package_only_match_shows_the_note() -> None:
+    from apm_cli.lens import render
+    from apm_cli.lens.plugin_roots import RootCheck
+
+    from ._list_fixtures import _s1
+
+    inv = _s1(roots={"project": "/w/home/src/billing-api"})
+    check = RootCheck(PLUGIN, "claude", "project", "matches", "", "/w/home/src/billing-api/x")
+    text = render.text(inv, render.RenderOptions(name="review-kit", plugin_roots=(check,)))
+    assert text.startswith("APM package ")
+    assert _note(text) == [f"{_label('claude', 'project')} matches", "    ./x"]
+
+
 def test_an_unreadable_file_is_unverifiable(world: World, monkeypatch) -> None:
     root = world.install("claude", "user")
     blocked = root / "skills" / PLUGIN / "SKILL.md"

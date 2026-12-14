@@ -47,6 +47,8 @@ ABSENT = "the root is not on disk"
 NOT_DIRECTORY = "the root is not a directory"
 LINK = "the root holds a link"
 ROOT_LINK = "the root is a link"
+LINKED_PARENT = "the root is reached through a link"
+RECORD_UNREADABLE = "Claude Code's marketplace record could not be read"
 SPECIAL = "the root holds a file that is not a regular file"
 UNREADABLE = "a file could not be read"
 BUDGET = "the root is over the read budget"
@@ -289,23 +291,50 @@ def _resolve(row: _Row, harness: str, scope: str, ctx: _Context) -> tuple[str | 
     if False in documents:
         return None, SETTINGS_UNREADABLE, ""
     bindings = _bindings(row, documents, base, expected)
-    if not bindings:
-        return None, NOT_BOUND, ""
-    if len(bindings) > 1:
-        return None, AMBIGUOUS, ""
+    if len(bindings) != 1:
+        return None, AMBIGUOUS if bindings else NOT_BOUND, ""
     ((market, path),) = bindings
     if market != row.marketplace:
         return None, OTHER_NAME, ""
     if _norm(path) != _norm(expected):
         return None, ELSEWHERE, os.path.join(path, row.name)
     if harness == "claude" and scope == "project":
-        known = ctx.claude_marketplaces()
-        entry = known.get(market) if isinstance(known, dict) else None
-        if isinstance(entry, dict):
-            location = entry.get("installLocation") or _directory_path(entry)
-            if isinstance(location, str) and location and _norm(location) != _norm(expected):
-                return None, CLAUDE_ELSEWHERE, os.path.join(location, row.name)
-    return os.path.join(expected, row.name), "", ""
+        problem = _claude_record_problem(ctx, market, expected, row.name)
+        if problem is not None:
+            return problem
+    root = os.path.join(expected, row.name)
+    if _linked_parent(base, root):
+        return None, LINKED_PARENT, ""
+    return root, "", ""
+
+
+def _claude_record_problem(
+    ctx: _Context, market: str, expected: str, name: str
+) -> tuple[None, str, str] | None:
+    """Claude Code's marketplace record, when read, must name the same folder."""
+    known = ctx.claude_marketplaces()
+    if known is None:
+        return None
+    if not isinstance(known, dict):
+        return None, RECORD_UNREADABLE, ""
+    entry = known.get(market)
+    if not isinstance(entry, dict):
+        return None
+    location = entry.get("installLocation") or _directory_path(entry)
+    if isinstance(location, str) and location and _norm(location) != _norm(expected):
+        return None, CLAUDE_ELSEWHERE, os.path.join(location, name)
+    return None
+
+
+def _linked_parent(base: str, root: str) -> bool:
+    """Whether a folder between the scope's base and *root* is a link or junction."""
+    from ..utils.path_security import has_symlink_component
+
+    if _norm(root) != _norm(base) and not _norm(root).startswith(
+        _norm(base).rstrip(os.sep) + os.sep
+    ):
+        base = os.path.dirname(os.path.dirname(root))
+    return has_symlink_component(Path(base), Path(os.path.dirname(root)))
 
 
 # -- the root itself -------------------------------------------------------------

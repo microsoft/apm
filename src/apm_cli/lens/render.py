@@ -1136,6 +1136,7 @@ def _package_view(match: NameMatch, inv: Inventory, opts: RenderOptions) -> list
     out = [f"{head}: {n} {'copy' if n == 1 else 'copies'}"]
     out += folder_tables(cps, _files_line if opts.verbose else None)
     out += summary_block(cps)
+    out += plugin_root_lines(opts.plugin_roots, _places(inv, opts))
     return [*out, NOT_VISIBLE]
 
 
