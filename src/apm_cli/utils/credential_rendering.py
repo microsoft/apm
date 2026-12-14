@@ -140,8 +140,7 @@ _COMMAND_CLUSTER_MAX = 5
 # A printed command is one linear pass over at most this many characters; a
 # longer one ends in "(truncated)" and its cut word never shows (#5990 v9).
 COMMAND_DISPLAY_CAP = 4096
-COMMAND_TRUNCATED = "(truncated)"
-_COMMAND_TRUNCATED = COMMAND_TRUNCATED
+_COMMAND_TRUNCATED = "(truncated)"
 # Stands for one masked $(...), `...` or $'...' span; never printed.
 _COMMAND_SUBSTITUTION = "\x00"
 # A plain `Name:value` argument (an httpie-style header): the name shows.
@@ -230,30 +229,6 @@ def _quoted_end(text: str, start: int) -> int:
         else:
             index += 1
     return min(index + 1, end)
-
-
-# A quoted or escaped operator character is a literal argument, never an
-# operator: it is lexed as a private stand-in and restored only when shown.
-_LITERAL_OPERATORS = {char: chr(0xE000 + index) for index, char in enumerate(_COMMAND_OPERATORS)}
-_RESTORE_OPERATORS = str.maketrans({mark: char for char, mark in _LITERAL_OPERATORS.items()})
-
-
-def _literal_operators(text: str) -> str:
-    """*text* with every operator character inside quotes, or after a backslash, a stand-in."""
-    out: list[str] = []
-    quote, escaped = "", False
-    for char in text:
-        literal = escaped or bool(quote)
-        if escaped:
-            escaped = False
-        elif char == "\\" and quote != "'":
-            escaped = True
-        elif quote and char == quote:
-            quote = ""
-        elif not quote and char in "'\"":
-            quote = char
-        out.append(_LITERAL_OPERATORS.get(char, char) if literal else char)
-    return "".join(out)
 
 
 def _mask_substitutions(text: str) -> str:
@@ -386,10 +361,8 @@ def shape_command_line(text: str) -> str:
     """
     import shlex
 
-    if any(mark in text for mark in _LITERAL_OPERATORS.values()):
-        return COMMAND_PLACEHOLDER  # a stand-in in the input could pass as an operator: fail closed
     truncated = len(text) > COMMAND_DISPLAY_CAP
-    text = _literal_operators(_mask_substitutions(text[:COMMAND_DISPLAY_CAP]))
+    text = _mask_substitutions(text[:COMMAND_DISPLAY_CAP])
     windows = _COMMAND_WINDOWS_PATH_RE.search(_COMMAND_QUOTED_RE.sub("", text))
     try:
         lexer = shlex.shlex(text, posix=not windows, punctuation_chars=_COMMAND_OPERATORS)
@@ -399,11 +372,10 @@ def shape_command_line(text: str) -> str:
         first = text.strip().split(" ", 1)[0]
         words = [first, _COMMAND_SUBSTITUTION] if _command_program(first) else []
         shown = shape_argv(words, operators=True) or COMMAND_PLACEHOLDER
-        shown = shown.translate(_RESTORE_OPERATORS)
         return f"{shown} {_COMMAND_TRUNCATED}" if truncated else shown
     if truncated and words:
         words[-1] = _COMMAND_SUBSTITUTION  # the cut word never shows
-    shown = shape_argv(words, operators=True).translate(_RESTORE_OPERATORS)
+    shown = shape_argv(words, operators=True)
     return f"{shown} {_COMMAND_TRUNCATED}" if truncated else shown
 
 

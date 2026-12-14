@@ -881,7 +881,6 @@ def prompt_executable_approval(
         for decl in pending:
             provenance = "(transitive)" if decl.is_transitive else "(direct)"
             _rich_echo(f"  {decl.package_key} {provenance}: {decl.summary_line()}")
-            _echo_prompt_pins(decl)
         _rich_echo("")
         _rich_info(trust_remedy("<package>", recommend), symbol="info")
         sys.exit(1)
@@ -896,7 +895,11 @@ def prompt_executable_approval(
             provenance = f"transitive via {decl.parent_name}"
         _rich_echo(f"  {decl.package_key} ({provenance})")
         _rich_echo(f"    {decl.summary_line()}")
-        _echo_prompt_pins(decl)
+        for pin in _prompt_pins(decl):
+            from .trust_fingerprint import short_fingerprint
+
+            digest = short_fingerprint(pin.fingerprint) if pin.fingerprint else "--------"
+            _rich_echo(f"      {pin.exec_type:<6} {pin.item}  {pin.summary}  {digest}")
         _rich_echo("")
 
     _rich_echo("  These will execute code on your machine when triggered by")
@@ -913,18 +916,6 @@ def prompt_executable_approval(
         _rich_echo("")
 
     return result
-
-
-def _echo_prompt_pins(decl: ExecutableDeclaration) -> None:
-    """Each item a prompted package would be trusted for, then every further command (#6255)."""
-    from ..utils.console import _rich_echo
-    from .trust_fingerprint import short_fingerprint
-
-    for pin in _prompt_pins(decl):
-        digest = short_fingerprint(pin.fingerprint) if pin.fingerprint else "--------"
-        _rich_echo(f"      {pin.exec_type:<6} {pin.item}  {pin.summary}  {digest}")
-        for line in pin.details:
-            _rich_echo(f"             {line}")
 
 
 def _prompt_pins(decl: ExecutableDeclaration) -> list:

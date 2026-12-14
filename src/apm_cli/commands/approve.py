@@ -594,7 +594,7 @@ def _list_decisions(manifest: Path, *, logger: CommandLogger) -> None:
         f"({allowed_count} allowed type(s), {blocked_count} blocked type(s)).",
         symbol="info",
     )
-    abbreviated: list[str] = []
+    abbreviated = False
     for decl, row in rows:
         states = []
         for exec_type, (allowed, label) in row:
@@ -602,7 +602,7 @@ def _list_decisions(manifest: Path, *, logger: CommandLogger) -> None:
             states.append(f"{exec_type}[{mark}:{label}]")
         _rich_echo(f"  {decl.package_key}: {' '.join(states)}")
         if decl.native_plugin:
-            abbreviated += _echo_pins(decl, _pins_for(decl))
+            abbreviated = _echo_pins(decl, _pins_for(decl)) or abbreviated
     _echo_abbreviation_footer(abbreviated)
     if blocked_count:
         _rich_info(
@@ -715,7 +715,7 @@ def _show_pending(manifest: Path, *, logger: CommandLogger) -> None:
 
     if pending:
         _rich_warning(f"{len(pending)} package(s) with unapproved or changed executables:")
-        abbreviated: list[str] = []
+        abbreviated = False
         for decl in pending:
             pins = _pins_for(decl)
             _rich_echo(f"  {_identity(decl)}: {decl.summary_line()}")
@@ -726,7 +726,7 @@ def _show_pending(manifest: Path, *, logger: CommandLogger) -> None:
                     key: UNGATED_STATE if state == "not approved" else state
                     for key, state in states.items()
                 }
-            abbreviated += _echo_pins(decl, pins, states)
+            abbreviated = _echo_pins(decl, pins, states) or abbreviated
         _rich_echo("")
         _echo_abbreviation_footer(abbreviated)
         _rich_info(EXECUTABLES_UNAPPROVED.sentence(), symbol="info")
@@ -1077,34 +1077,23 @@ HOOK_COMMANDS_ABBREVIATED = (
 )
 
 
-def _abbreviated(pins: list) -> list[str]:
-    """Where to read each listed item shown with values masked (#5990): its file, or ``""``."""
+def _abbreviated(pins: list) -> bool:
+    """Whether any listed item's command or URL was shown with values masked (#5990)."""
     from ..utils.credential_rendering import COMMAND_PLACEHOLDER
 
-    return [
-        pin.source or ""
-        for pin in pins
-        if any(COMMAND_PLACEHOLDER in str(line) for line in (pin.summary, *pin.details))
-    ]
+    return any(COMMAND_PLACEHOLDER in str(pin.summary) for pin in pins)
 
 
-def _echo_abbreviation_footer(abbreviated: list[str]) -> None:
-    """One line after a listing whose commands were abbreviated, naming the files on disk (G2)."""
-    files = sorted({path for path in abbreviated if path})
-    if files:
-        _rich_info(
-            "Hook commands are abbreviated; read the full text in "
-            f"{', '.join(files)} before approving.",
-            symbol="info",
-        )
-    elif abbreviated:
+def _echo_abbreviation_footer(abbreviated: bool) -> None:
+    """One line after a listing whose commands were abbreviated, pointing at the full text."""
+    if abbreviated:
         _rich_info(HOOK_COMMANDS_ABBREVIATED, symbol="info")
 
 
-def _echo_pins(decl: ExecutableDeclaration, pins: list, states: dict | None = None) -> list[str]:
-    """List what a package runs: each pinned item, then every further command (ASCII only).
+def _echo_pins(decl: ExecutableDeclaration, pins: list, states: dict | None = None) -> bool:
+    """List what a package runs, one line per pinned item (ASCII only).
 
-    Returns where to read each abbreviated item (see :func:`_abbreviated`).
+    Returns whether a listed line was abbreviated.
     """
     from ..security.trust_fingerprint import short_fingerprint
 
@@ -1118,8 +1107,6 @@ def _echo_pins(decl: ExecutableDeclaration, pins: list, states: dict | None = No
         digest = short_fingerprint(pin.fingerprint) if pin.fingerprint else "--------"
         state = f"  [{states[(pin.exec_type, pin.item)]}]" if states else ""
         _rich_echo(f"      {pin.exec_type:<6} {pin.item:<{width}}  {pin.summary}  {digest}{state}")
-        for line in pin.details:
-            _rich_echo(f"      {'':<6} {'':<{width}}  {line}")
     abbreviated = _abbreviated(pins)
     if plugin:
         hooks = sum(1 for pin in pins_all if pin.exec_type == "hooks")
@@ -1141,7 +1128,7 @@ def _echo_pins(decl: ExecutableDeclaration, pins: list, states: dict | None = No
 
 
 def _record_declaration(
-    allow: dict, decl: ExecutableDeclaration, abbreviated: list[str] | None = None
+    allow: dict, decl: ExecutableDeclaration, abbreviated: list[bool] | None = None
 ) -> str | None:
     """List one package's definitions and record pinned approval in *allow*.
 
@@ -1171,9 +1158,8 @@ def _record_declaration(
             return None
     via = f" (via {decl.parent_name})" if decl.parent_name else ""
     _rich_info(f"{identity}{via} declares:", symbol="info")
-    shown = _echo_pins(decl, pins)
-    if abbreviated is not None:
-        abbreviated.extend(shown)
+    if _echo_pins(decl, pins) and abbreviated is not None:
+        abbreviated.append(True)
     unpinnable = [pin for pin in pins if pin.fingerprint is None]
     if unpinnable:
         for pin in unpinnable:
@@ -1294,7 +1280,7 @@ def _record_and_save(
         if bulk
         else {}
     )
-    abbreviated: list[str] = []
+    abbreviated: list[bool] = []
     for decl in declarations:
         denied = _same_store_denies(deny, decl)
         if bulk and not denied and id(decl) in layer_denied:
@@ -1321,7 +1307,7 @@ def _record_and_save(
             cleared.extend(denied)
             successes.append(line)
             recorded.append(decl)
-    _echo_abbreviation_footer(abbreviated)
+    _echo_abbreviation_footer(bool(abbreviated))
     if successes and not user_scope:
         parked = _first_approval_parks(manifest, recorded, allow, deny, logger=logger)
         if parked and not _confirm_first_approval(parked):
