@@ -564,22 +564,44 @@ def _refuse_native_plugins(project_root: Path, lock: Any) -> None:
         raise Decline("claude marketplace registration")
 
 
-def _refuse_plugin_packages(lock: Any, targets: Any) -> None:
+def _refuse_plugin_packages(project_root: Path, lock: Any, targets: Any) -> None:
     """Native admission (claude_plugins/admission.py) re-decides a plugin package on
     every full run while a target can load it natively: it may register, park or retire
     it. An Agent Plugin always declines; a Claude-format plugin with no such target among
-    the proven targets deploys loose, like any package, and keeps the fast path (#6332).
+    the recorded targets and the ones the install would choose now deploys loose, like
+    any package, and keeps the fast path (#6332).
     """
     from apm_cli.models.validation import PackageType
     from apm_cli.native_plugins.scopes import plugin_harnesses
 
-    native = plugin_harnesses(agent_plugin=False, user_scope=False) & {t.name for t in targets}
-    for dep in lock.dependencies.values():
-        kind = getattr(dep, "package_type", None)
-        if kind == PackageType.AGENT_PLUGIN.value or (
-            kind == PackageType.MARKETPLACE_PLUGIN.value and native
-        ):
-            raise Decline("plugin package")
+    kinds = {getattr(dep, "package_type", None) for dep in lock.dependencies.values()}
+    if PackageType.AGENT_PLUGIN.value in kinds:
+        raise Decline("plugin package")
+    if PackageType.MARKETPLACE_PLUGIN.value not in kinds:
+        return
+    names = {t.name for t in targets} | _install_target_names(project_root)
+    if plugin_harnesses(agent_plugin=False, user_scope=False) & names:
+        raise Decline("plugin package")
+
+
+def _install_target_names(project_root: Path) -> set[str]:
+    """The targets the full install would choose now (the install's own precedence:
+    manifest, saved ``apm config target``, then auto-detection), which audit's
+    recorded-deployment view does not see (#6370 review)."""
+    from apm_cli.core.scope import manifest_file
+    from apm_cli.core.target_detection import resolve_effective_target_decision
+    from apm_cli.models.apm_package import APMPackage, package_target_selection
+
+    manifest = APMPackage.from_apm_yml(manifest_file(project_root))
+    decision = resolve_effective_target_decision(
+        project_root,
+        explicit_target=None,
+        manifest_target=package_target_selection(manifest),
+        create_config=False,  # deciding never writes APM_HOME/config.json
+    )
+    if decision.canonical_targets is None:
+        raise Decline("plugin package")  # an undecided target set may include a native host
+    return set(decision.canonical_targets)
 
 
 def _refuse_legacy_skill_layout(project_root: Path, lock: Any) -> None:
@@ -808,7 +830,7 @@ def try_apply(
         _root, user_scope, targets = resolve_audit_scope(project_root, lock)
         if user_scope or not targets:
             raise Decline("scope")
-        _refuse_plugin_packages(lock, targets)  # audit proves these targets current
+        _refuse_plugin_packages(project_root, lock, targets)
         _refuse_claude_carried_rules(project_root, targets, lock)
         if frozen_disposition.replay:  # the frozen preflight owner, before any decision
             verdict_attest.refuse_frozen_drift(project_root)

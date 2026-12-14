@@ -696,33 +696,39 @@ def test_apm_owned_codex_registrations_take_the_full_pipeline(
 
 
 @pytest.mark.parametrize(
-    ("package_type", "target", "declines"),
+    ("package_type", "recorded", "chosen", "declines"),
     [
-        ("agent_plugin", "copilot", True),
-        ("agent_plugin", "cursor", True),
-        ("marketplace_plugin", "copilot", True),
-        ("marketplace_plugin", "claude", True),
+        ("agent_plugin", "copilot", "copilot", True),
+        ("agent_plugin", "cursor", "cursor", True),
+        ("marketplace_plugin", "copilot", "copilot", True),
+        ("marketplace_plugin", "claude", "claude", True),
         # #6332 (red at main: every plugin package declined): no target loads a
         # Claude-format plugin natively, so it deploys loose like any package.
-        ("marketplace_plugin", "cursor", False),
-        ("marketplace_plugin", "opencode", False),
-        ("apm_package", "copilot", False),
+        ("marketplace_plugin", "cursor", "cursor", False),
+        ("marketplace_plugin", "opencode", "opencode", False),
+        # #6370 review: the install would now choose a native host the recorded
+        # deployment does not name, so native admission decides.
+        ("marketplace_plugin", "cursor", "copilot", True),
+        ("apm_package", "copilot", "copilot", False),
     ],
 )
 def test_native_admission_of_a_plugin_package_is_a_full_run_phase(
-    package_type: str, target: str, declines: bool
+    tmp_path: Path, package_type: str, recorded: str, chosen: str, declines: bool
 ) -> None:
     """Native admission re-decides a plugin package while a target can load it natively."""
     from apm_cli.integration.targets import KNOWN_TARGETS
 
+    (tmp_path / "apm.yml").write_text(
+        f"name: demo\nversion: 1.0.0\ntargets: [{chosen}]\n", encoding="utf-8"
+    )
     lock = _lock(**{"o/p": {_REL: _digest(b"x")}})
     lock.dependencies["o/p"].package_type = package_type
-    targets = [KNOWN_TARGETS[target]]
+    targets = [KNOWN_TARGETS[recorded]]
     if declines:
         with pytest.raises(Decline, match="plugin package"):
-            diff_apply._refuse_plugin_packages(lock, targets)
+            diff_apply._refuse_plugin_packages(tmp_path, lock, targets)
     else:
-        diff_apply._refuse_plugin_packages(lock, targets)
+        assert diff_apply._refuse_plugin_packages(tmp_path, lock, targets) is None
 
 
 @pytest.mark.parametrize("carrier", ["AGENTS.md", "CLAUDE.md", "record"])
