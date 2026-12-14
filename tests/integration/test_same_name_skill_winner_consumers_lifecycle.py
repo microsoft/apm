@@ -1,11 +1,11 @@
 """APMLifecycle: audit replay and uninstall survivors keep the same-name skill winner (#5832).
 
 PROMISE: P-OWN-skill-layout, P-INV-I1, P-INV-I2 -- the one winner-selection owner that
-install consumes for a same-name skill (the shallowest declaration, ties by dependency
-id) is consumed by ``apm audit --ci`` drift replay, fresh and record-served, and by
+install consumes for a same-name skill (the shallower declaration; equal depths keep
+last-writer) is consumed by ``apm audit --ci`` drift replay, fresh and record-served, and by
 uninstall survivor reintegration: a collision audits clean, removing the winner hands
 every folder to the next-ranked survivor, and removing the loser leaves the winner's
-bytes and ownership untouched (source: issue #5832 record 7679517735).
+bytes and ownership untouched (source: issue #5832 record 7692520500).
 CELL: OP=install,audit,uninstall SRC=git PRIM=skills SCOPE=project TGT=claude+copilot
 DEPTH=declared-vs-transitive
 """

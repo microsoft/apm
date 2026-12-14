@@ -119,8 +119,8 @@ def survivor_skill_winners(survivors, lockfile, default_targets) -> object:
 
     *survivors* are ``(dep_ref, package_info, targets)`` for every surviving
     package, rebuilt or not: each claims the skill names it would deploy at
-    its locked depth, so a name goes to the shallowest declaration, ties by
-    id, as install decides. *default_targets* stand in for a survivor whose
+    its locked depth, so a name goes to the shallowest declaration (equal
+    depths keep last-writer), as install decides. *default_targets* stand in for a survivor whose
     own targets are not known.
     """
     from ...install.package_resolution import effective_dependency_selection

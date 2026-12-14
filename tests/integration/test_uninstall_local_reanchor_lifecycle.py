@@ -1208,20 +1208,39 @@ def test_a_reanchor_that_changes_a_shared_skill_writer_refuses(
     _assert_refused_before_any_write(world, ".claude/skills/shared", "would change its writer")
 
 
-def test_a_reanchor_without_a_receipt_for_a_carried_shared_skill_refuses(
-    tmp_path: Path, apm_binary_path: Path
+@pytest.mark.parametrize("receipt", [True, False], ids=["receipt-kept", "receipt-dropped"])
+def test_a_reanchor_moves_its_own_claim_only_with_a_receipt(
+    tmp_path: Path, apm_binary_path: Path, receipt: bool
 ) -> None:
-    """#5048 cell 3: ownership moves only with a receipt APM can verify."""
-    world = _shared_skill_world(tmp_path, apm_binary_path, same=True, peer="c")
-    (receipt,) = (world.isolated.home / ".apm" / "deployment-receipts").glob("*.json")
-    data = json.loads(receipt.read_text(encoding="utf-8"))
-    data["records"] = [row for row in data["records"] if row["value"] != _SHARED_SKILL]
-    for section in ("bindings", "destinations", "history"):
-        for key in [key for key in data.get(section) or {} if key.endswith(_SHARED_SKILL)]:
-            del data[section][key]
-    receipt.write_text(json.dumps(data, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    """#5048 cell 3: ownership moves only with a receipt APM can verify.
 
-    _assert_refused_before_any_write(world, "cannot prove it wrote", _SHARED_SKILL)
+    The re-anchored package's own skill (``e-skill``) moves to its new identity.
+    With its receipt the re-anchor succeeds and records the new owner; without
+    it the re-anchor refuses before any write. (A shared skill whose receipt
+    and lock name different equal-depth writers is #5317's follow-up.)
+    """
+    world = _shared_skill_world(tmp_path, apm_binary_path, same=True)
+    own = ".claude/skills/e-skill/SKILL.md"
+    if not receipt:
+        (path,) = (world.isolated.home / ".apm" / "deployment-receipts").glob("*.json")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["records"] = [row for row in data["records"] if row["value"] != own]
+        for section in ("bindings", "destinations", "history"):
+            for key in [key for key in data.get(section) or {} if key.endswith(own)]:
+                del data[section][key]
+        path.write_text(json.dumps(data, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+        _assert_refused_before_any_write(world, "cannot prove it wrote", own)
+        return
+
+    result = world.apm("uninstall", "./vendor/e")
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert "./vendor/e stays installed because" in output, output
+    owners = {
+        row["value"]: row["active_owner"]
+        for row in load_yaml(world.project / "apm.lock.yaml")["deployments"]
+    }
+    assert owners[own] == "local:vendor/e", owners
 
 
 def test_a_reanchor_ranks_shared_skill_writers_as_install_orders_them(
@@ -1306,8 +1325,13 @@ def test_a_reanchor_refuses_a_shared_skill_in_a_layout_the_render_cannot_reprodu
 def test_a_reanchor_carries_a_shared_skill_directory_claim_spelled_with_a_slash(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """#5048 review: ``.claude/skills/shared/`` is the same claim as without the "/"."""
-    world = _shared_skill_world(tmp_path, apm_binary_path, same=True, peer="c")
+    """#5048 review: ``.claude/skills/shared/`` is the same claim as without the "/".
+
+    z writes ``shared`` and, as the shallower declaration, keeps it after the
+    re-anchor (#5832); its slash-spelled directory claim must still be matched,
+    not taken for an unclaimed member.
+    """
+    world = _shared_skill_world(tmp_path, apm_binary_path, same=True)
     directory = ".claude/skills/shared"
     lock = load_yaml(world.project / "apm.lock.yaml")
     for row in lock["deployments"]:
@@ -1326,7 +1350,7 @@ def test_a_reanchor_carries_a_shared_skill_directory_claim_spelled_with_a_slash(
         row["value"].rstrip("/"): row["active_owner"]
         for row in load_yaml(world.project / "apm.lock.yaml")["deployments"]
     }
-    assert owners[directory] == owners[_SHARED_SKILL] == "./vendor/c", owners
+    assert owners[directory] == owners[_SHARED_SKILL] == "./vendor/z", owners
 
 
 def test_a_reanchor_refuses_a_directory_only_shared_skill_claim(
