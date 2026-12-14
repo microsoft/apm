@@ -282,6 +282,42 @@ def test_native_warning_from_the_built_in_default_is_attributed_to_the_default(
     ]
 
 
+@pytest.mark.parametrize(
+    ("base_deny", "added_deny", "owners"),
+    [
+        pytest.param(
+            "acme/*",
+            "evil-org/*",
+            {"github.com/acme/pkg": [0], "github.com/evil-org/evil-pkg": [1]},
+            id="added-policy-owns-its-deny",
+        ),
+        pytest.param(
+            "evil-org/*",
+            "acme/*",
+            {"github.com/acme/pkg": [1], "github.com/evil-org/evil-pkg": [0]},
+            id="swapped-authors-move-attribution",
+        ),
+    ],
+)
+def test_policy_add_compositions_attribute_each_added_policy(
+    tmp_path: Path, apm_binary_path: Path, base_deny: str, added_deny: str, owners: dict
+) -> None:
+    """``--policy-add`` layers are positions after the base in ``policy.chain`` (#5992)."""
+    project = _Project(tmp_path, apm_binary_path, _manifest("acme/pkg", "evil-org/evil-pkg"))
+    added = project.root / "added-policy.yml"
+    added.write_text(
+        f"name: added\ndependencies:\n  deny: [{added_deny}]\n  allow: [acme/*, evil-org/*, shared/*]\n",
+        encoding="utf-8",
+    )
+    base = f"name: base\nenforcement: block\ndependencies:\n  deny: [{base_deny}]\n"
+
+    result, report = project.audit_with_policy(base, "--policy-add", str(added))
+
+    assert result.returncode == 1, _evidence(result)
+    assert len(report["policy"]["chain"]) == 2, report["policy"]
+    _assert_seeded_wrong_attribution_fails(report, "dependency-denylist", owners)
+
+
 # -- Composed GitLab namespace ancestry -----------------------------------------
 
 
