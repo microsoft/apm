@@ -548,7 +548,7 @@ def staged_directory(target: Path) -> Iterator[Path]:
         try:
             if os.path.lexists(target):
                 robust_replace(target, previous)
-            robust_replace(payload, target)
+            os.replace(payload, target)
         except BaseException as exc:
             if os.path.lexists(previous) and not os.path.lexists(target):
                 try:
