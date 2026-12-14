@@ -269,7 +269,7 @@ def _command_bare(word: str, program: bool, after_flag: bool) -> str:
     plain_header = _COMMAND_PLAIN_HEADER_RE.match(word)
     if plain_header and not program and not after_flag:
         return f"{plain_header.group(1)}:{COMMAND_PLACEHOLDER}"
-    return word if program and _command_program(word) else COMMAND_PLACEHOLDER
+    return word if _command_program(word) else COMMAND_PLACEHOLDER
 
 
 def _command_word(word: str, program: bool, header: bool, after_flag: bool = False) -> str:
