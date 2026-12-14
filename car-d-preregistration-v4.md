@@ -111,14 +111,16 @@ plus #6092's C1 cells and #6094's dir_fd cells passing on Windows where they run
 VERDICT CUSTODY (QL C6): the raw shard artifacts of every A/A and verdict run go to QL, who
 recomputes every row with car_d_compute_r.py before any PASS or FAIL counts.
 
-KILL DATE (absolute, CET 2026-12-14; v4.1 times, PERF VP re-time 10:5x):
+KILL DATE (absolute, CET 2026-12-14; v4.2 times, PERF VP re-time, cause: PGM runner window):
 - Earliest start: QL's sign of this text. Nothing runs before it (no lane data, no A/A).
-- 14:00: NEW pushed and Gate B-signed (C7), correctness gate green (incl. the O1-O4 OWNER
+- 15:00: NEW pushed and Gate B-signed (C7), correctness gate green (incl. the O1-O4 OWNER
   RIGHTS cells re-run at NEW, AUD cc'd), A/A runs done, values-only commit made and
   QL-checked. Missed = KILL by schedule.
-- 16:00: verdict in, QL-recomputed. Missed = KILL by schedule.
-- If QL has not signed this text by 12:00, nothing starts and this text lapses (re-sign needed).
+- 17:00: verdict in, QL-recomputed. Missed = KILL by schedule.
+- If QL has not signed this text by 14:00, nothing starts and this text lapses (re-sign needed).
 - Queue delay, harness repair or a VOID never moves these times. No third run of anything.
+- This is the final re-time: any further miss is KILL by schedule, whatever the cause.
+- Runner window (verbatim): "PGM Lead (session 5fb9f9cf), 2026-12-14 11:46 CET: CI runner window CONFIRMED for car D: A/A 14:00-14:30 CET; values run starting by 14:45 CET (~30 min)."
 
 COUPLING HOLD (QL/AUD/VP, 2026-12-14): car D's Windows records must not ship without #6181
 (b') signed in the same or an earlier train: every Windows listed row is unproven, so D3 is
