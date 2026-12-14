@@ -205,11 +205,16 @@ class ReadSet:
         if type(path) is str:
             self.seen_present.add(path)
             if followed:
-                self.followed[path] = kind
+                self._typed(path, kind)
         elif path is not None and type(path) is not int:
             self.seen_objects.append(path)  # named once, in snapshot()
             if followed:
-                self.followed[_raw(path)] = kind
+                self._typed(_raw(path), kind)
+
+    def _typed(self, key: str, kind: int | None) -> None:
+        # AUD R1: a presence-only probe (no type) never erases a type already seen.
+        if kind is not None or key not in self.followed:
+            self.followed[key] = kind
 
     def doubt(self, reason: str) -> None:
         if len(self.doubts) < 8:
@@ -846,9 +851,37 @@ def _key_chain(
             kernel = os.path.realpath(os.path.dirname(spelled))
             if kernel != os.path.realpath(os.path.dirname(os.path.normpath(spelled))):
                 raise ValueError(f"{hop}: a link target climbs with '..' through a link")
+            _key_climbed(hop, target, paths)
         paths[hop] = {"kind": "link", "link_to": target, "id": _ident(info)}
         hop = os.path.normpath(os.path.join(os.path.dirname(hop), target))
     raise ValueError(f"{path}: link chain too long")
+
+
+def _key_climbed(hop: str, target: str, paths: dict[str, Any]) -> None:
+    """AUD R2: every directory a '..' in *target* climbs out of, of those the target
+    itself names, is keyed by its identity; a link (or no directory) there makes no
+    snapshot, as a later relink would move where the kernel resolves the target."""
+    drive, rest = os.path.splitdrive(target)
+    here = drive + os.sep if os.path.isabs(target) else os.path.dirname(hop)
+    depth = 0
+    for part in rest.replace("\\", "/").split("/"):
+        if part in ("", os.curdir):
+            continue
+        if part != os.pardir:
+            here, depth = os.path.join(here, part), depth + 1
+            continue
+        if depth:
+            info = _lstat(here)
+            if info is None or not stat.S_ISDIR(info.st_mode):
+                raise ValueError(f"{hop}: a link target climbs with '..' through a link")
+            if here not in paths:
+                paths[here] = {
+                    "kind": "dir",
+                    "mode": stat.S_IMODE(info.st_mode),
+                    "id": _ident(info),
+                }
+            depth -= 1
+        here = os.path.dirname(here)
 
 
 def _code_stat(paths: list[str]) -> str:
