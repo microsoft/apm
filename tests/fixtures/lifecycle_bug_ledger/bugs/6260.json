@@ -16,6 +16,10 @@
     "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_an_unreadable_sidecar_refuses_the_retirement_and_changes_nothing",
     "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_linked_project_hook_config_is_left_untouched",
     "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_frozen_dry_run_and_narrowed_installs_retire_nothing",
-    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_retired_entrys_script_folder_is_named_unless_a_survivor_runs_from_it"
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_retired_entrys_script_folder_is_named_unless_a_survivor_runs_from_it",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_an_edited_entry_of_the_last_dropped_package_is_named_on_every_run",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_a_user_entry_reading_from_the_folder_keeps_it_unnamed",
+    "tests/integration/test_install_package_drops_hooks_lifecycle.py::test_the_fast_path_declines_an_unaccounted_entry_once_and_then_hits_again",
+    "tests/unit/install/test_unlocked_hook_entries_cost.py::test_without_a_sidecar_the_gate_stats_each_active_sidecar_once_and_reads_nothing"
   ]
 }

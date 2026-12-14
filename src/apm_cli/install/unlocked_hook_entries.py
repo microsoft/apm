@@ -16,6 +16,7 @@ changed. Cost: one sidecar read per merged hook target; nothing on replay.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -34,26 +35,47 @@ def _accounted(marker: str, known: frozenset[str]) -> bool:
     return marker in known or _host_blind(marker) in known
 
 
-def _known_markers(live: Any, declared: Iterable[str]) -> frozenset[str]:
-    names = {*live, *declared}
+def _known_markers(project_root: Path, lockfile: Any, declared: Iterable[str]) -> frozenset[str]:
+    """Every marker a locked or declared dependency, or the project itself, accounts for.
+
+    The lock rows are read from *lockfile* itself (an empty lock leaves the
+    command's live-owner map unset), plus any other lock this command read.
+    """
+    from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.integration.hook_live_owners import _root_local_markers, live_hook_owners
+    from apm_cli.integration.hook_ownership import lock_hook_markers
+
+    names = {*declared, *(live_hook_owners() or ())}
+    names |= lock_hook_markers(lockfile, list(lockfile.dependencies))
+    names |= _root_local_markers(get_lockfile_path(project_root))
     return frozenset(names | {_host_blind(name) for name in names})
 
 
 def _merged_targets(targets: Iterable[Any], project_root: Path) -> list[tuple[Any, Any, Path]]:
-    """``(target, config, json_path)`` of each merged hook target APM may read here."""
+    """``(target, config, json_path)`` of each merged hook target APM may read here.
+
+    cost: one ``os.stat`` per merged hook target in *targets*; only a target whose
+    ``apm-hooks.json`` sidecar exists pays the link and shared-config checks.
+    """
     from apm_cli.install.phases.cleanup import _unsafe_hook_config
     from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
     from apm_cli.integration.hook_shared_scope import shares_home_config
 
-    if shares_home_config(project_root, user_scope=False):
-        return []  # the user scope's entries live here too: never judged from one lock
-    found = []
+    recorded = []
     for target in targets:
         config = _MERGE_HOOK_TARGETS.get(getattr(target, "name", ""))
-        if config is None or _unsafe_hook_config(target, project_root):
-            continue  # a linked or escaping config is never read or written
-        found.append((target, config, project_root / target.root_dir / config.config_filename))
-    return found
+        if config is None:
+            continue
+        json_path = project_root / target.root_dir / config.config_filename
+        try:
+            os.stat(json_path.parent / "apm-hooks.json")
+        except OSError:
+            continue  # no sidecar: APM never merged an entry here
+        recorded.append((target, config, json_path))
+    if not recorded or shares_home_config(project_root, user_scope=False):
+        return []  # a HOME-shared config holds the user scope's entries too: never judged here
+    # A linked or escaping config is never read or written.
+    return [row for row in recorded if not _unsafe_hook_config(row[0], project_root)]
 
 
 def _unaccounted(json_path: Path, known: frozenset[str]) -> tuple[frozenset[str], frozenset[str]]:
@@ -77,22 +99,53 @@ def _unaccounted(json_path: Path, known: frozenset[str]) -> tuple[frozenset[str]
     return retirable, frozenset(stray - retirable)
 
 
-def pending(project_root: Path, targets: Iterable[Any]) -> bool:
-    """Whether a full install here would retire an unaccounted hook entry (no-work gate).
+def _probe_targets(target_names: Iterable[str] | None) -> list[Any]:
+    """The merged hook targets worth a sidecar probe: the active ones, else all of them."""
+    from apm_cli.install.local_bundle_hook_trust import bundle_hook_cleanup_targets
+    from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 
-    Reads the lock rows this command already read. An unreadable sidecar answers
-    ``True``: the full install names it and changes nothing.
+    names = set(_MERGE_HOOK_TARGETS if target_names is None else target_names)
+    return [
+        target
+        for target in bundle_hook_cleanup_targets((), user_scope=False)
+        if target.name in _MERGE_HOOK_TARGETS and target.name in names
+    ]
+
+
+def pending(project_root: Path, lockfile: Any, target_names: Iterable[str] | None = None) -> bool:
+    """Whether a full install here would retire or name an unaccounted hook entry.
+
+    The no-work gate and the install fast path ask it, once per command (memoized).
+    *target_names* are the run's active targets when it has resolved them.
+    An unreadable sidecar answers ``True``: the full install names it and changes
+    nothing. cost: :func:`_merged_targets`' one ``os.stat`` per active merged hook
+    target (claude, cursor; both when the run has not resolved its targets yet),
+    so zero for a project deploying to neither; the lock, sidecar and config are
+    read only where that stat finds a sidecar.
     """
-    from apm_cli.integration.hook_live_owners import live_hook_owners
+    from apm_cli.core.invocation_memo import invocation_memo
 
-    live = live_hook_owners()
-    if live is None:
+    if lockfile is None:
         return False
-    known = _known_markers(live, ())
+    names = None if target_names is None else tuple(sorted(set(target_names)))
+    memo = invocation_memo("unlocked-hook-pending")
+    key = (str(project_root), names, tuple(sorted(getattr(lockfile, "dependencies", None) or ())))
+    if memo is not None and key in memo:
+        return memo[key]
+    answer = _pending(project_root, lockfile, names)
+    if memo is not None:
+        memo[key] = answer
+    return answer
+
+
+def _pending(project_root: Path, lockfile: Any, target_names: Iterable[str] | None) -> bool:
     try:
-        found = _merged_targets(targets, project_root)
+        found = _merged_targets(_probe_targets(target_names), project_root)
     except (OSError, ValueError, TypeError):
         return False
+    if not found:
+        return False
+    known = _known_markers(project_root, lockfile, ())
     for _target, _config, json_path in found:
         try:
             if _unaccounted(json_path, known)[0]:
@@ -100,6 +153,14 @@ def pending(project_root: Path, targets: Iterable[Any]) -> bool:
         except (OSError, ValueError, TypeError):
             return True  # unreadable evidence: the full install names it, changing nothing
     return False
+
+
+def refuse_fast_path(project_root: Path, lockfile: Any, targets: Iterable[Any]) -> None:
+    """Decline the install fast path while an unaccounted hook entry waits (#6260)."""
+    from apm_cli.install.diff_apply import Decline
+
+    if pending(project_root, lockfile, [target.name for target in targets]):
+        raise Decline("unaccounted hook entry")
 
 
 def _legacy_notices(project_root: Path, target: Any, markers: Iterable[str]) -> list[str]:
@@ -152,7 +213,7 @@ def _runs_from(commands: Iterable[str], folder: str) -> bool:
     """
     import re
 
-    pattern = re.compile(r"(?:^|[\s\"'/=])" + re.escape(folder.rstrip("/")) + r"/")
+    pattern = re.compile(r"(?:^|[\s\"'/=:<>;|&(])" + re.escape(folder.rstrip("/")) + r"/")
     return any(pattern.search(command.replace("\\", "/")) for command in commands)
 
 
@@ -169,7 +230,6 @@ def remove(ctx: InstallContext) -> None:
     from apm_cli.install.phases.cleanup import _declared_hook_markers, _orphan_hook_targets
     from apm_cli.install.target_filter import retired_hook_lines
     from apm_cli.integration.hook_command_paths import hook_scripts_parent
-    from apm_cli.integration.hook_live_owners import live_hook_owners
     from apm_cli.integration.hook_ownership import (
         edited_entry_notice,
         kept_entry_claims,
@@ -178,22 +238,23 @@ def remove(ctx: InstallContext) -> None:
     from apm_cli.integration.hook_shared_scope import retire_marker_entries
 
     diagnostics = ctx.diagnostics
-    live = live_hook_owners()
+    lockfile = getattr(ctx, "existing_lockfile", None)
     if (
-        live is None
+        lockfile is None  # no baseline: an install that adopts never retires
         or diagnostics is None
         or diagnostics.error_count
         or is_user_scope(getattr(ctx, "scope", None))
     ):
         return
-    known = _known_markers(
-        live, {*_declared_hook_markers(ctx), *(ctx.package_deployed_files or ())}
-    )
     root = ctx.project_root
     try:
         found = _merged_targets(_orphan_hook_targets(ctx), root)
     except (OSError, ValueError, TypeError):
         return  # an unreadable deploy tree: the orphan pass names what it could not judge
+    if not found:
+        return
+    declared = {*_declared_hook_markers(ctx), *(ctx.package_deployed_files or ())}
+    known = _known_markers(root, lockfile, declared)
     for target, config, json_path in found:
         shown = f"{target.root_dir}/{config.config_filename}"
         try:
@@ -252,8 +313,8 @@ def manual_remedies(deploy_root: Path, path: str) -> list[str]:
     remedy names it (file, event, masked command) for removal by hand, after
     which the next install retires its record. Empty when install converges.
     """
+    from apm_cli.deps.lockfile import LockFile, get_lockfile_path
     from apm_cli.install.local_bundle_hook_trust import bundle_hook_cleanup_targets
-    from apm_cli.integration.hook_live_owners import live_hook_owners
     from apm_cli.integration.hook_ownership import (
         _commands_suffix,
         _target_view,
@@ -261,10 +322,13 @@ def manual_remedies(deploy_root: Path, path: str) -> list[str]:
     )
     from apm_cli.utils.credential_rendering import redact_secrets
 
-    live = live_hook_owners()
-    if live is None:
+    try:
+        lockfile = LockFile.read(get_lockfile_path(deploy_root))
+    except Exception:
         return []
-    known = _known_markers(live, ())
+    if lockfile is None:
+        return []
+    known = _known_markers(deploy_root, lockfile, ())
     targets = bundle_hook_cleanup_targets((), user_scope=False)
     for target, _config, json_path in _merged_targets(targets, deploy_root):
         shown = f"{target.root_dir}/{json_path.name}"
@@ -299,3 +363,38 @@ def manual_remedies(deploy_root: Path, path: str) -> list[str]:
             )
         ]
     return []
+
+
+def audit_findings(deploy_root: Path, reported: Iterable[Any], user_scope: bool) -> list[Any]:
+    """Drift findings for kept hook entries no locked dependency accounts for (#6260).
+
+    Without one, ``apm audit --ci`` passes while the entry keeps running, and the
+    install fast path never names it. Each config is reported once, with
+    :func:`manual_remedies` as its remedy.
+    """
+    from apm_cli.install.drift import DriftFinding
+    from apm_cli.install.local_bundle_hook_trust import bundle_hook_cleanup_targets
+
+    if user_scope:
+        return []
+    seen = {finding.path for finding in reported}
+    found = []
+    try:
+        targets = _merged_targets(bundle_hook_cleanup_targets((), user_scope=False), deploy_root)
+    except (OSError, ValueError, TypeError):
+        return []
+    for target, config, _json_path in targets:
+        shown = f"{target.root_dir}/{config.config_filename}"
+        if shown in seen or f"{target.root_dir}/apm-hooks.json" in seen:
+            continue
+        if manual_remedies(deploy_root, shown):
+            found.append(
+                DriftFinding(
+                    path=shown,
+                    kind="modified",
+                    package="",
+                    owned_entries_only=True,
+                    kept_unaccounted=True,
+                )
+            )
+    return found

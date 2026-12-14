@@ -1534,6 +1534,9 @@ def _check_drift(
             replace(finding, path=str(live_root / finding.path)) for finding in external_findings
         )
 
+    from ..install.unlocked_hook_entries import audit_findings
+
+    findings.extend(audit_findings(deployment_root, findings, user_scope))
     findings = _group_vcs_findings(_without_pre037_renders(findings, lockfile, deployment_root))
     if not findings:
         logger.clean()

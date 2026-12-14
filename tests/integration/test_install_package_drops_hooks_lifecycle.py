@@ -1513,3 +1513,99 @@ def test_a_retired_entrys_script_folder_is_named_unless_a_survivor_runs_from_it(
         assert f"Kept {folder}" in output, output
     else:
         assert f"Kept {folder}" not in output, output
+
+
+def test_an_edited_entry_of_the_last_dropped_package_is_named_on_every_run(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6260 F2/F3: with no dependency left, an edited command-only entry is still named
+    by plain install on each run, and audit --ci fails with the manual remedy."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    p = world.project / "vendor" / "p"
+    write(p / "apm.yml", "name: p\nversion: 1.0.0\n")
+    hooks = {
+        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo p"}]}]
+    }
+    write(p / ".apm" / "hooks" / "p.json", json.dumps({"hooks": hooks}))
+    _manifest(world, ["./vendor/p"], ["./vendor/p"])
+    world.apm("install")
+    settings = world.project / ".claude" / "settings.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    data["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 30  # the user's own tweak
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    _drop_p_by_pull(world, [])
+
+    for _ in range(2):
+        result = world.apm("install")
+        output = " ".join((result.stdout + result.stderr).split())
+        assert "Kept a hook entry in .claude/settings.json" in output, output
+        assert "Remove it yourself" in output, output
+    assert "echo p" in settings.read_text(encoding="utf-8")
+
+    audit = world.apm("audit", "--ci", "--no-policy", expect=None)
+    text = " ".join((audit.stdout + audit.stderr).split())
+    assert audit.returncode != 0, text
+    assert "Remove that hook entry from .claude/settings.json by hand" in text, text
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["tool <.claude/hooks/p/in.txt", "PATH=$PATH:.claude/hooks/p/bin tool"],
+    ids=["redirect", "path-list"],
+)
+def test_a_user_entry_reading_from_the_folder_keeps_it_unnamed(
+    tmp_path: Path, apm_binary_path: Path, command: str
+) -> None:
+    """#6260 F1: '<' and ':' bound a path segment too, so a live user entry keeps it."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    _hook_package(world.project / "vendor" / "p", "p", matcher="Bash")
+    _hook_package(world.project / "vendor" / "p2", "p2", matcher="Bash")
+    _manifest(world, ["./vendor/p", "./vendor/p2"], ["./vendor/p", "./vendor/p2"])
+    world.apm("install")
+    settings = world.project / ".claude" / "settings.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    mine = {"matcher": "Mine", "hooks": [{"type": "command", "command": command}]}
+    data["hooks"].setdefault("Stop", []).append(mine)
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    manifest = load_yaml(world.project / "apm.yml")
+    manifest["dependencies"]["apm"] = ["./vendor/p2"]
+    manifest["executables"]["allow"] = {"./vendor/p2": {"hooks": True}}
+    _pull_without(world.project, manifest, 'vendor/p"')
+
+    result = world.apm("install")
+
+    assert "Kept .claude/hooks/p/" not in result.stdout + result.stderr, result.stdout
+    assert command in settings.read_text(encoding="utf-8")
+
+
+def test_the_fast_path_declines_an_unaccounted_entry_once_and_then_hits_again(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6260 PERF: with every merged entry accounted the fast path still hits; a pulled
+    drop declines it once, the full install retires the entry, and the next run hits."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    specs = [world.publish(name, lambda root, name: _hook_package(root, name)) for name in "pk"]
+    _manifest(world, specs, specs)
+    world.apm("install")
+    assert (world.project / ".claude" / "apm-hooks.json").is_file()
+
+    def decide() -> str:
+        result = world.runner.run(
+            ("install",), cwd=world.project, env=dict(world.env, APM_INSTALL_FAST_PATH="decide")
+        )
+        return result.stderr
+
+    assert "install fast path: no-op" in decide()  # (a) the sidecar alone never declines
+    manifest = load_yaml(world.project / "apm.yml")
+    manifest["dependencies"]["apm"] = [specs[1]]
+    manifest["executables"]["allow"] = {specs[1]: {"hooks": True}}
+    _pull_without(world.project, manifest, "test/p")
+
+    assert "full run (unaccounted hook entry)" in decide()
+    retired = world.apm("install")
+    assert "p.sh" not in _config_texts(world.project)
+    assert "Kept .claude/hooks/p/" in retired.stdout + retired.stderr
+    shutil.rmtree(world.project / ".claude" / "hooks" / "p")  # the printed hint
+    # (b) the decline is not permanent: the retired entry never declines again (p's
+    # leftover receipts are the receipt sweep's to clear, not this gate's).
+    assert "unaccounted hook entry" not in decide()

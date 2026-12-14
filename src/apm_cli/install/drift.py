@@ -142,6 +142,7 @@ class DriftFinding:
     # Drift in a shared merged-hook config is only APM entries the gate no longer
     # deploys: 'apm install' retires them, so never a local edit (RA-028).
     owned_entries_only: bool = False
+    kept_unaccounted: bool = False  # a kept hook entry no lock row accounts for (#6260)
 
 
 # Errors

@@ -737,7 +737,7 @@ def try_apply(
         import click
 
         from apm_cli.deps.lockfile_generator import require_current_cli
-        from apm_cli.install import verdict_attest
+        from apm_cli.install import unlocked_hook_entries, verdict_attest
 
         # An attested record MACs these exact lock bytes and this build, which
         # passed the generator gate when it committed them: the gate's answer is
@@ -791,6 +791,7 @@ def try_apply(
         if user_scope or not targets:
             raise Decline("scope")
         _refuse_claude_carried_rules(project_root, targets, lock)
+        unlocked_hook_entries.refuse_fast_path(project_root, lock, targets)  # #6260
         if frozen_disposition.replay:  # the frozen preflight owner, before any decision
             verdict_attest.refuse_frozen_drift(project_root)
         from apm_cli.cache.deploy_store import DeployStore

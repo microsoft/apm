@@ -72,7 +72,8 @@ def local_rows_need_reconciling(
     from apm_cli.core.scope import is_user_scope
     from apm_cli.core.target_detection import resolve_package_target_decision
 
-    if not is_user_scope(scope) and unlocked_hook_work(project_root, lockfile):
+    named = None if target_decision is None else target_decision.canonical_targets
+    if not is_user_scope(scope) and unlocked_hook_work(project_root, lockfile, named):
         return True
     if not _has_authored_rows(lockfile):
         return False
@@ -91,15 +92,13 @@ def local_rows_need_reconciling(
     return _decides_targets(decision)
 
 
-def unlocked_hook_work(project_root: Path, lockfile: LockFile | None) -> bool:
+def unlocked_hook_work(
+    project_root: Path, lockfile: LockFile | None, target_names: Collection[str] | None = None
+) -> bool:
     """Whether a merged hook entry here waits for retirement by a full install (#6260)."""
     from apm_cli.install import unlocked_hook_entries
-    from apm_cli.install.local_bundle_hook_trust import bundle_hook_cleanup_targets
 
-    if lockfile is None:
-        return False
-    targets = bundle_hook_cleanup_targets((), user_scope=False)
-    return unlocked_hook_entries.pending(project_root, targets)
+    return unlocked_hook_entries.pending(project_root, lockfile, target_names)
 
 
 def _decides_targets(decision: EffectiveTargetDecision) -> bool:
@@ -124,7 +123,9 @@ def retained_local_work(
         or (
             getattr(ctx, "project_root", None) is not None
             and not is_user_scope(getattr(ctx, "scope", None))
-            and unlocked_hook_work(ctx.project_root, lockfile)
+            and unlocked_hook_work(
+                ctx.project_root, lockfile, decision.canonical_targets if decision else None
+            )
         )
     )
 

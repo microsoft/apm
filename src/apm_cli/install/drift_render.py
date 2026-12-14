@@ -83,6 +83,8 @@ class CheckLogger(CommandLogger):
 
 # Why a shared hook config drifts after a deny or a revoked approval (RA-028).
 RETIRED_HOOK_ENTRIES_CAUSE = "APM-owned hook entries retired by an executables decision"
+# A kept hook entry no locked or declared dependency accounts for (#6260).
+KEPT_UNACCOUNTED_CAUSE = "a hook entry no locked or declared dependency accounts for"
 
 
 def _inline_diff_for(scratch_path: Path, project_path: Path) -> str:
@@ -142,7 +144,9 @@ def render_drift_text(
         lines.append(f"  {kind} ({len(items)}):")
         for item in items:
             suffix = f"  [{item.package}]" if item.package else ""
-            if item.owned_entries_only:
+            if item.kept_unaccounted:
+                suffix += f" ({KEPT_UNACCOUNTED_CAUSE})"
+            elif item.owned_entries_only:
                 suffix += f" ({RETIRED_HOOK_ENTRIES_CAUSE})"
             # A file name may hold a newline or non-ASCII: one escaped line each (#5279).
             lines.append(printable_ascii_text(f"    - {item.path}{suffix}"))
