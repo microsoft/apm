@@ -1532,14 +1532,14 @@
   },
   "imports": {
     "list": {
-      "budget": 106,
-      "measured": 106,
+      "budget": 103,
+      "measured": 103,
       "measured_by_platform": {
-        "linux": 106,
-        "darwin": 106
+        "linux": 103,
+        "darwin": 103
       },
-      "reason": "103 -> 106 (#6379): 'import apm_cli.cli' no longer loads apm_cli.utils.diagnostics (with apm_cli.core.remediation and shlex), so 'apm list' loads them itself; the run's total grows by 1 (apm_cli._lazy_exports, 514 -> 515 on linux); darwin assumed to move the same way, not measured. modules 'apm list -f json' imports beyond 'import apm_cli.cli' on the first-run journey (empty project, empty HOME, minimal env). Exact per platform, no slack, shrink-only. filelock now loads at the first cache lock, not on 'apm list' (-8 modules at filelock 4.2.10, -21 at 4.3.3). The trim to +90: #5817",
-      "pr": "#6379; #5817; filelock 4.3.3 bump"
+      "reason": "modules 'apm list -f json' imports beyond 'import apm_cli.cli' on the first-run journey (empty project, empty HOME, minimal env). Exact per platform, no slack, shrink-only: linux 103, darwin 103 (local). filelock now loads at the first cache lock, not on 'apm list' (-8 modules at filelock 4.2.10, -21 at 4.3.3). The trim to +90: #5817",
+      "pr": "#5817; filelock 4.3.3 bump"
     }
   }
 }
