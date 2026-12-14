@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -264,16 +265,24 @@ def test_dry_run_does_not_preview_a_cached_package_that_fails_its_lock_hash(
     assert "p-PreToolUse" in str(_matchers(world))
 
 
+@pytest.mark.parametrize("fault", ["source-refused", "integration-raises", "source-missing"])
 def test_dry_run_names_a_package_whose_source_it_cannot_read_once(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, fault: str
 ) -> None:
-    """A source that is no longer a valid package is named once, never guessed (UNREADABLE)."""
+    """A source the preview cannot integrate is named once, never guessed (UNREADABLE)."""
     world = ReplayWorld.create(tmp_path, apm_binary_path)
-    p = world.project / "vendor" / "p"
-    _hook_package(p, "p")
-    _manifest(world, ["./vendor/p"], ["./vendor/p"])
+    p, k = world.project / "vendor" / "p", world.project / "vendor" / "k"
+    _hook_package(p, "p", ("PreToolUse", "PostToolUse"))
+    _hook_package(k, "k")
+    deps = ["./vendor/p", "./vendor/k"]
+    _manifest(world, deps, deps)
     world.apm("install")
-    (p / "apm.yml").write_text("name: [p\n", encoding="utf-8")
+    if fault == "source-refused":
+        (p / "apm.yml").write_text("name: [unclosed\n", encoding="utf-8")
+    elif fault == "integration-raises":
+        (p / ".apm" / "hooks" / "p.json").write_text("{not json", encoding="utf-8")
+    else:
+        shutil.rmtree(p)
     before = _snapshot(*_roots(world))
 
     preview = world.apm("install", "--dry-run", expect=None)
@@ -285,6 +294,41 @@ def test_dry_run_names_a_package_whose_source_it_cannot_read_once(
     named = [line for line in output.splitlines() if "Hook retirements for" in line]
     assert len(named) == 1, output
     assert "not previewed" in named[0] and "vendor/p" in named[0], named
+    assert "apm install" in named[0], named
+
+
+def test_dry_run_names_a_changed_remote_package_whose_hooks_deploy_no_file(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Merged entries are the evidence when the lock records no hook file (residual of T2)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    spec = world.publish("p", lambda root, name: write(root / "README.md", "p\n"))
+    repo = world.repos["p"]
+    _command_only_package(repo.worktree, "p", ("PreToolUse",))
+    world.factory.tag(repo, "v1", world.factory.commit(repo, message="ship hooks"))
+    _drop_hooks(repo.worktree)
+    world.factory.tag(repo, "v2", world.factory.commit(repo, message="drop hooks"))
+    _manifest(world, [f"{spec}#v1"], [spec])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    assert "p-PreToolUse" in str(_matchers(world))
+    _manifest(world, [f"{spec}#v2"], [spec])
+    before = _snapshot(*_roots(world))
+
+    preview = world.apm("install", "--dry-run")
+
+    output = preview.stdout + preview.stderr
+    assert preview.returncode == 0, output
+    assert _snapshot(*_roots(world)) == before
+    assert output.isascii(), output
+    named = [line for line in output.splitlines() if "Hook retirements for" in line]
+    assert len(named) == 1, output
+    assert "not previewed" in named[0] and spec.split("#")[0] in named[0], named
+    assert "apm install" in named[0], named
+
+    remedy = world.apm("install")
+    retired = _retired_block(remedy.stdout)
+    assert retired and spec.split("#")[0] in retired[0], remedy.stdout
 
 
 # Runs the CLI in one process, then reports whether it registered the write
