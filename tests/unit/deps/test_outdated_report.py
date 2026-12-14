@@ -1,0 +1,66 @@
+"""``apm outdated --format json`` exit and coverage semantics (#2070)."""
+
+from __future__ import annotations
+
+import pytest
+
+from apm_cli.deps.lockfile import LockedDependency
+from apm_cli.deps.outdated_report import build_outdated_report
+from apm_cli.deps.outdated_row import OutdatedRow
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-DOC-json-output-shapes")]
+
+
+def _dep(name: str) -> LockedDependency:
+    return LockedDependency(
+        repo_url=f"acme/{name}", resolved_ref="v1.0.0", resolved_commit="a" * 40
+    )
+
+
+def _report(*rows: OutdatedRow, skipped=()):
+    deps = [_dep(row.package.split("/")[-1]) for row in rows]
+    return build_outdated_report(
+        scope="project",
+        locked=deps + [dep for dep, _ in skipped],
+        skipped=list(skipped),
+        checked=list(zip(deps, rows, strict=True)),
+    )
+
+
+def test_unknown_entries_exit_zero_and_mark_coverage_incomplete() -> None:
+    doc, code = _report(
+        OutdatedRow("acme/a", "v1.0.0", "v2.0.0", "outdated", basis="tag"),
+        OutdatedRow("acme/b", "(none)", "-", "unknown"),
+    )
+    assert code == 0 and doc["ok"] is True and "errors" not in doc
+    assert doc["data"]["coverage"] == {
+        "locked": 2,
+        "compared": 1,
+        "not_compared": 1,
+        "complete": False,
+    }
+    unknown = doc["data"]["packages"][1]
+    assert (unknown["current"], unknown["latest"], unknown["basis"]) == (None, None, None)
+
+
+def test_failed_marketplace_rows_exit_one_with_sanitized_errors() -> None:
+    doc, code = _report(
+        OutdatedRow(
+            "acme/a",
+            "abc",
+            "-",
+            "access-denied",
+            error="denied for https://x:tok@host.example/cat.json",
+        )
+    )
+    assert code == 1 and doc["ok"] is False
+    (error,) = doc["errors"]
+    assert error["code"] == "access-denied" and "tok" not in error["message"]
+    assert doc["data"]["packages"][0]["reason"] == error["message"]
+
+
+def test_all_compared_is_complete_and_versions_stay_apart_from_refs() -> None:
+    doc, _ = _report(OutdatedRow("acme/a", "main", "abcd1234", "up-to-date", basis="branch"))
+    row = doc["data"]["packages"][0]
+    assert doc["data"]["coverage"]["complete"] is True
+    assert row["locked"] == {"version": None, "ref": "v1.0.0", "commit": "a" * 40}
