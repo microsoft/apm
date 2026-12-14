@@ -169,9 +169,19 @@ class AppliedSkill:
 
 @dataclass
 class AppliedProfile:
+    """One profile's copies here. While ``applying``, ``previous`` keeps the digests
+    of the copy being replaced, so either version of a file counts as unchanged."""
+
     state: str
     skills: dict[str, AppliedSkill] = field(default_factory=dict)
     files: dict[str, str] = field(default_factory=dict)
+    previous: dict[str, list[str]] = field(default_factory=dict)
+
+    def unchanged(self, rel: str, digest: str) -> bool:
+        return digest == self.files.get(rel) or digest in self.previous.get(rel, ())
+
+    def paths(self) -> list[str]:
+        return sorted({*self.files, *self.previous})
 
 
 @dataclass
@@ -182,7 +192,7 @@ class Record:
     problem: str | None = None  # "unreadable" or "foreign" when the file was ignored
 
     def owner_of(self, rel: str) -> set[str]:
-        return {name for name, applied in self.profiles.items() if rel in applied.files}
+        return {name for name, applied in self.profiles.items() if rel in applied.paths()}
 
 
 def _parse_profile(raw: Any) -> AppliedProfile:
@@ -194,13 +204,17 @@ def _parse_profile(raw: Any) -> AppliedProfile:
         for name, entry in raw["skills"].items()
     }
     files = {str(path): str(digest) for path, digest in raw["files"].items()}
+    previous = {
+        str(path): [str(d) for d in digests]
+        for path, digests in (raw.get("previous") or {}).items()
+    }
     state = str(raw["state"])
     if state not in (STATE_APPLYING, STATE_APPLIED):
         raise ValueError(state)
-    for rel in [*files, *(d for s in skills.values() for d in s.dirs)]:
+    for rel in [*files, *previous, *(d for s in skills.values() for d in s.dirs)]:
         if rel.startswith("/") or ".." in rel.split("/") or "\\" in rel:
             raise ValueError(rel)
-    return AppliedProfile(state=state, skills=skills, files=files)
+    return AppliedProfile(state=state, skills=skills, files=files, previous=previous)
 
 
 def read_record(checkout: Checkout) -> Record:
@@ -247,6 +261,9 @@ def write_record(checkout: Checkout, record: Record) -> None:
                     for skill, entry in sorted(applied.skills.items())
                 },
                 "files": dict(sorted(applied.files.items())),
+                **(
+                    {"previous": dict(sorted(applied.previous.items()))} if applied.previous else {}
+                ),
             }
             for name, applied in sorted(record.profiles.items())
         },

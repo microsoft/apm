@@ -456,3 +456,46 @@ def test_a_copied_record_grants_nothing(lifecycle_world: World) -> None:
     _run(_offline(b), "profile", "reset", "mine-a")
     assert _tree(b.project) == before
     assert (a.project / ".claude/skills/my-a/SKILL.md").is_file()
+
+
+def test_links_vcs_metadata_and_an_unreadable_record_never_cross_checkouts(
+    lifecycle_world: World,
+) -> None:
+    a, b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    git_meta = pkg / ".apm" / "skills" / "my-a" / ".git"
+    git_meta.mkdir()
+    (git_meta / "config").write_text("[credential]\n", encoding="ascii")
+    for world in (a, b):
+        _run(world, "profile", "save", "mine-a", str(pkg))
+        _run(world, "profile", "apply", "mine-a")
+    # VCS metadata of a source skill is never copied.
+    assert not (a.project / ".claude/skills/my-a/.git").exists()
+
+    # A's applied folder replaced by a link to B's identical copy: list does not
+    # attribute B's files as A's, and reset in A keeps the link and B's files.
+    b_copy = b.project / ".claude/skills/my-a"
+    shutil.rmtree(a.project / ".claude/skills/my-a")
+    (a.project / ".claude/skills/my-a").symlink_to(b_copy, target_is_directory=True)
+    listed = json.loads(_run(_offline(a), "list", "--format", "json").stdout)
+    states = {
+        i["name"]: i["state"] for i in listed["items"] if i["source"]["layer"] == "apm-profile"
+    }
+    assert states == {"my-a": "unverifiable"}
+    tree_b = _tree(b.project)
+    reset = _run(_offline(a), "profile", "reset", "mine-a")
+    assert "Kept .claude/skills/my-a" in reset.stdout
+    assert _tree(b.project) == tree_b
+    assert (b_copy / "SKILL.md").read_bytes() == _skill("my-a", "MINE-A")
+
+    # An unreadable record refuses apply and is kept byte for byte.
+    (a.project / ".claude/skills/my-a").unlink()
+    record = _git_dir(a, a.project) / "apm" / "personal-skills.json"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_bytes(b"{not json")
+    before = _tree(a.project)
+    refused = _run(a, "profile", "apply", "mine-a", ok=False)
+    assert refused.returncode != 0
+    assert "cannot be read" in refused.stdout + refused.stderr
+    assert record.read_bytes() == b"{not json"
+    assert _tree(a.project) == before

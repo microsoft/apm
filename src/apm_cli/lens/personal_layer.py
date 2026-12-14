@@ -18,22 +18,30 @@ from .model import Content, Evidence, Item, Location, Source
 PROFILE_PREFIX = "personal:"
 
 
-def _folder_content(project: Path, rel_dir: str, files: dict[str, str]) -> tuple[Content, bool]:
+def _folder_content(project: Path, rel_dir: str, applied) -> tuple[Content, bool]:
+    """The content of one applied skill folder; a link anywhere on it is unverifiable."""
     from ..personal.store import file_digest
+    from ..utils.path_security import has_symlink_component
 
     folder = project / rel_dir
-    if folder.is_symlink() or not folder.is_dir():
-        return ("missing" if not os.path.lexists(folder) else "unverifiable"), folder.exists()
-    members = {rel: digest for rel, digest in files.items() if rel.startswith(rel_dir + "/")}
+    if not os.path.lexists(folder):
+        return "missing", False
+    if has_symlink_component(project, folder) or not folder.is_dir():
+        return "unverifiable", True
+    members = [rel for rel in applied.paths() if rel.startswith(rel_dir + "/")]
     results: list[Content] = []
-    for rel, digest in members.items():
+    for rel in members:
         path = project / rel
-        if not path.is_file() or path.is_symlink():
+        if has_symlink_component(project, path):
+            results.append("unverifiable")
+        elif not path.is_file():
             results.append("missing")
         else:
-            results.append("matches" if file_digest(path) == digest else "modified")
+            results.append("matches" if applied.unchanged(rel, file_digest(path)) else "modified")
     extra = False
-    for dirpath, _dirs, names in os.walk(folder, followlinks=False):
+    for dirpath, dirs, names in os.walk(folder, followlinks=False):
+        if any(os.path.islink(os.path.join(dirpath, d)) for d in dirs):
+            results.append("unverifiable")
         for name in names:
             rel = (Path(dirpath) / name).relative_to(project).as_posix()
             if rel not in members:
@@ -59,7 +67,7 @@ def read_personal_layer(cwd: str) -> tuple[ApmLayer | None, list[str]]:
         for skill, entry in sorted(applied.skills.items()):
             locations = []
             for rel_dir, targets in sorted(entry.dirs.items()):
-                content, present = _folder_content(real, rel_dir, applied.files)
+                content, present = _folder_content(real, rel_dir, applied)
                 evidence = Evidence(
                     declared="yes",
                     present="yes" if present else "no",

@@ -866,7 +866,9 @@ def build(ctx: Mapping[str, Any], *, readers: _Readers | None = None) -> Invento
     contexts = _scope_contexts(ctx)
     layers = [read_layer(scope_ctx) for scope_ctx in contexts]
     profiles_applied: list[str] = []
-    if "project" in (ctx.get("scopes") or ()) and ctx.get("cwd") is not None:
+    # Personal profiles apply only to a team project, so a folder without
+    # apm.yml has none (and `apm list` keeps its import budget there).
+    if "project" in (ctx.get("scopes") or ()) and _has_manifest(ctx.get("cwd")):
         from .personal_layer import read_personal_layer
 
         personal, profiles_applied = read_personal_layer(ctx["cwd"])

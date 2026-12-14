@@ -95,6 +95,7 @@ def delete_cmd(name: str) -> None:
 @serialized_lifecycle_unless("dry_run")
 def apply_cmd(name: str, dry_run: bool, verbose: bool) -> None:
     from ..core.command_logger import InstallLogger
+    from ..core.remediation import kept_note
     from ..personal.apply import apply_plan
     from ..personal.plan import plan_apply
     from ..personal.store import ProfileError, load_profile, read_record
@@ -103,6 +104,11 @@ def apply_cmd(name: str, dry_run: bool, verbose: bool) -> None:
     try:
         saved = load_profile(name)
         record = read_record(checkout)
+        if record.problem == "unreadable":
+            raise ProfileError(
+                f"The personal record {checkout.record_path} cannot be read; "
+                "nothing was written and the record was kept."
+            )
         logger = InstallLogger(verbose=verbose, dry_run=dry_run, command="profile apply")
         plan = plan_apply(checkout, saved, record, logger)
     except ProfileError as exc:
@@ -115,11 +121,15 @@ def apply_cmd(name: str, dry_run: bool, verbose: bool) -> None:
                     _rich_echo(f"  {rel_dir}  (skill {skill.name} from {skill.source})")
             _rich_info("Nothing was written.", symbol="info")
             return
-        folders = apply_plan(plan, record)
+        folders, kept = apply_plan(plan, record)
+    except ProfileError as exc:
+        _fail(str(exc))
     finally:
         plan.cleanup()
     for rel_dir in folders:
         _rich_echo(f"  {rel_dir}")
+    for path, reason in kept:
+        _rich_warning(kept_note(path, reason), symbol="warning")
     _rich_success(
         f"Applied profile '{name}': {len(plan.skills)} skill(s) to this checkout only.",
         symbol="check",
@@ -156,7 +166,10 @@ def reset_cmd(name: str | None) -> None:
         label = f"profile '{name}'" if name else "any profile"
         _rich_info(f"Nothing to reset: {label} is not applied in this checkout.", symbol="info")
         return
-    result = reset_profiles(checkout, record, names)
+    try:
+        result = reset_profiles(checkout, record, names)
+    except ProfileError as exc:
+        _fail(str(exc))
     for path, reason in result.kept:
         _rich_warning(kept_note(path, reason), symbol="warning")
     _rich_success(

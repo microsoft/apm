@@ -77,7 +77,7 @@ def team_lockfile(project: Path):
     from ..core.remediation import PROFILE_TEAM_INSTALL
     from ..core.scope import manifest_file
     from ..deps.lockfile import LockFile, get_lockfile_path
-    from ..drift import locked_copy_is_stale
+    from ..drift import detect_ref_change, locked_copy_is_stale
     from ..models.apm_package import APMPackage
 
     hint = PROFILE_TEAM_INSTALL.sentence()
@@ -94,7 +94,12 @@ def team_lockfile(project: Path):
         declared = APMPackage.from_apm_yml(manifest).get_apm_dependencies()
     except Exception as exc:
         raise ProfileError(f"apm.yml cannot be read ({exc}).") from exc
-    missing = [d.get_unique_key() for d in declared if d.get_unique_key() not in lock.dependencies]
+    missing = [
+        d.get_unique_key()
+        for d in declared
+        if d.get_unique_key() not in lock.dependencies
+        or detect_ref_change(d, lock.dependencies[d.get_unique_key()])
+    ]
     modules = project / "apm_modules"
     for key, dep in lock.dependencies.items():
         if key == ".":
@@ -117,13 +122,14 @@ def team_lockfile(project: Path):
 # -- sources -----------------------------------------------------------------------
 
 
-def _parse(source: str, base: Path | None) -> _Package:
+def _parse(source: str, base: Path | None, ref=None) -> _Package:
     from ..models.dependency.reference import DependencyReference
 
-    try:
-        ref = DependencyReference.parse(source)
-    except ValueError as exc:
-        raise ProfileError(f"Invalid package source '{source}': {exc}") from exc
+    if ref is None:
+        try:
+            ref = DependencyReference.parse(source)
+        except ValueError as exc:
+            raise ProfileError(f"Invalid package source '{source}': {exc}") from exc
     root = None
     if ref.is_local:
         local = Path(os.path.expanduser(ref.local_path or source))
@@ -139,43 +145,54 @@ def _identity(pkg: _Package) -> str:
     return pkg.ref.get_identity() if hasattr(pkg.ref, "get_identity") else pkg.ref.repo_url
 
 
-def _child_specs(root: Path) -> list[str]:
+def _children(root: Path) -> list:
+    """The parsed dependency references a package declares (host and provider kept)."""
     from ..core.scope import manifest_file
     from ..models.apm_package import APMPackage
 
     manifest = manifest_file(root)
     if not manifest.is_file():
         return []
-    package = APMPackage.from_apm_yml(manifest, create_config=False)
-    return [_spec_of(dep) for dep in package.get_apm_dependencies()]
+    try:
+        package = APMPackage.from_apm_yml(manifest, create_config=False)
+    except Exception as exc:
+        raise ProfileError(f"Cannot read {manifest}: {exc}") from exc
+    return list(package.get_apm_dependencies())
 
 
-def _spec_of(dep) -> str:
+def _label(dep) -> str:
     if dep.is_local:
         return dep.local_path or ""
     text = dep.get_canonical_dependency_string()
-    if dep.reference:
-        text = f"{text}#{dep.reference}"
-    return text
+    if dep.host:
+        text = f"{dep.host}/{text}" if not text.startswith(f"{dep.host}/") else text
+    return f"{text}#{dep.reference}" if dep.reference else text
+
+
+def _project_policy(project: Path, logger):
+    """The project's policy, discovered once (cache first) through the outcome owner.
+
+    Reports, never advises, the escape hatch when the environment disables policy.
+    """
+    from ..policy.discovery import policy_disabled_by_env
+    from ..policy.outcome_routing import resolve_trust_policy
+
+    if policy_disabled_by_env():
+        logger.policy_disabled("APM_POLICY_DISABLE=1")
+        return None
+    try:
+        return resolve_trust_policy(project, logger=logger)
+    except Exception as exc:
+        if type(exc).__name__ == "PolicyViolationError":
+            raise ProfileError(str(exc)) from exc
+        raise
 
 
 class _Policy:
-    """The project's policy, discovered once (cache first) through the outcome owner."""
+    """Judges each package of a selection against the project's policy."""
 
     def __init__(self, project: Path, logger) -> None:
-        from ..policy.discovery import policy_disabled_by_env
-        from ..policy.outcome_routing import resolve_trust_policy
-
-        self.policy = None
-        if policy_disabled_by_env():
-            logger.policy_disabled("APM_POLICY_DISABLE=1")
-            return
-        try:
-            self.policy = resolve_trust_policy(project, logger=logger)
-        except Exception as exc:
-            if type(exc).__name__ == "PolicyViolationError":
-                raise ProfileError(str(exc)) from exc
-            raise
+        self.policy = _project_policy(project, logger)
 
     def denial(self, pkg: _Package) -> str | None:
         from ..policy.matcher import check_dependency_allowed, dependency_policy_subject
@@ -194,7 +211,7 @@ class _Policy:
 def _fetch(pkg: _Package, staging: Path, index: int) -> Path:
     from ..deps.github_downloader import GitHubPackageDownloader
 
-    target = staging / f"pkg-{index}"
+    target = pkg.ref.get_install_path(staging / f"pkg-{index}")
     try:
         GitHubPackageDownloader().download_package(pkg.ref, target)
     except Exception as exc:
@@ -207,30 +224,44 @@ def resolve_tree(
 ) -> tuple[list[_Package], Path | None]:
     """Every package of the selection's dependency tree, pinned and allowed.
 
-    Pins and policy are judged before any fetch; a problem stops fetching.
+    Pins and policy are judged before any fetch; a problem stops fetching. The
+    staging folder is removed here unless this returns normally.
     """
-    queue = [(source, None) for source in sources]
+    staging: list[Path] = []
+    try:
+        order = _walk_tree(sources, policy, problems, staging)
+    except BaseException:
+        for folder in staging:
+            shutil.rmtree(folder, ignore_errors=True)
+        raise
+    return order, (staging[0] if staging else None)
+
+
+def _seen_before(pkg: _Package, key: str, seen: dict[str, _Package], problems: list[str]) -> bool:
+    earlier = seen.get(key)
+    if earlier is None:
+        return False
+    if pkg.root is None and earlier.ref.reference != pkg.ref.reference:
+        problems.append(
+            f"{key}: conflicting versions '{earlier.ref.reference}' and '{pkg.ref.reference}'"
+        )
+    return True
+
+
+def _walk_tree(
+    sources: Iterable[str], policy: _Policy, problems: list[str], staging: list[Path]
+) -> list[_Package]:
+    queue: list[tuple[str, Path | None, Any]] = [(source, None, None) for source in sources]
     seen: dict[str, _Package] = {}
     order: list[_Package] = []
-    staging: Path | None = None
     while queue:
-        source, base = queue.pop(0)
-        pkg = _parse(source, base)
+        source, base, ref = queue.pop(0)
+        pkg = _parse(source, base, ref)
         key = _identity(pkg)
-        if pkg.root is None:
-            unpinned = key
-            ref = pkg.ref.reference
-            earlier = seen.get(unpinned)
-            if earlier is not None:
-                if earlier.ref.reference != ref:
-                    problems.append(
-                        f"{key}: conflicting versions '{earlier.ref.reference}' and '{ref}'"
-                    )
-                continue
-            if not ref:
-                problems.append(f"{source}: not pinned; add '#<tag or commit>' to the source")
-        elif key in seen:
+        if _seen_before(pkg, key, seen, problems):
             continue
+        if pkg.root is None and not pkg.ref.reference:
+            problems.append(f"{source}: not pinned; add '#<tag or commit>' to the source")
         seen[key] = pkg
         if len(seen) > MAX_PACKAGES:
             raise ProfileError(f"The selection has more than {MAX_PACKAGES} packages.")
@@ -241,42 +272,51 @@ def resolve_tree(
         if problems:
             continue
         if pkg.root is None:
-            if staging is None:
-                staging = Path(tempfile.mkdtemp(prefix="apm-personal-"))
-            pkg.root = _fetch(pkg, staging, len(order))
+            if not staging:
+                staging.append(Path(tempfile.mkdtemp(prefix="apm-personal-")))
+            pkg.root = _fetch(pkg, staging[0], len(order))
         if not pkg.root.is_dir():
             problems.append(f"{source}: no such package folder ({pkg.root})")
             continue
-        for child in _child_specs(pkg.root):
-            queue.append((child, pkg.root))
-    return order, staging
+        queue.extend((_label(dep), pkg.root, dep) for dep in _children(pkg.root))
+    return order
 
 
 # -- skills and destinations -------------------------------------------------------
 
 
 def _skills_of(pkg: _Package, problems: list[str]) -> list[tuple[str, Path]]:
+    """``(deployed name, source folder)`` of every skill an install of *pkg* deploys."""
     from ..integration.skill_discovery import package_skills
+    from ..integration.skill_integrator import SkillIntegrator
+    from ..models.validation import detect_package_type
 
+    root = pkg.root
     try:
-        found = package_skills(pkg.root)
+        if (root / "SKILL.md").is_file():
+            found = package_skills(root)  # a native skill deploys itself
+            return [(skill.name, (root / skill.subpath).resolve()) for skill in found.skills]
+        package_type, _plugin = detect_package_type(root)
+        paths = SkillIntegrator.skill_source_paths(root, package_type)
     except Exception as exc:
         problems.append(f"{pkg.source}: cannot read its skills ({exc})")
         return []
-    for group in found.conflicts:
-        problems.append(f"{pkg.source}: conflicting skill name '{group[0].name}'")
-    chosen = found.default if found.default is not None else found.skills
-    return [(skill.name, (pkg.root / skill.subpath).resolve()) for skill in chosen]
+    return [(name, Path(path).resolve()) for name, path in sorted(paths.items())]
 
 
 def _source_files(name: str, folder: Path, problems: list[str]) -> list[Path]:
+    """The content files of a skill folder; links are refused, VCS metadata skipped."""
+    from ..security.gate import ignore_non_content
+
     files: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
         for entry in [*dirnames, *filenames]:
             if os.path.islink(os.path.join(dirpath, entry)):
                 problems.append(f"skill '{name}': contains a link ({entry}); links are refused")
-        files.extend(Path(dirpath) / f for f in filenames)
-    return sorted(f for f in files if not f.is_symlink())
+        skipped = set(ignore_non_content(dirpath, [*dirnames, *filenames]))
+        dirnames[:] = [d for d in dirnames if d not in skipped]
+        files.extend(Path(dirpath) / f for f in filenames if f not in skipped)
+    return sorted(files)
 
 
 def _skill_roots(project: Path, lock) -> list[tuple[str, str]]:
@@ -351,26 +391,26 @@ def _tracked(project: Path, rel_dir: str) -> list[str]:
 
 
 def _crosses_link(project: Path, rel: str) -> bool:
-    current = project
-    for part in rel.split("/"):
-        current = current / part
-        if current.is_symlink():
-            return True
-    return False
+    from ..utils.path_security import has_symlink_component
+
+    return has_symlink_component(project, project / rel)
 
 
 def own_unchanged_copy(project: Path, rel_dir: str, profile: str, record: Record) -> bool:
-    """Whether *rel_dir* holds only files *profile* recorded, each unchanged."""
+    """Whether *rel_dir* holds only files *profile* recorded, each unchanged, and no link."""
+    from ..utils.path_security import has_symlink_component
+
     applied = record.profiles.get(profile)
-    if applied is None:
-        return False
     folder = project / rel_dir
-    for dirpath, _dirs, filenames in os.walk(folder, followlinks=False):
+    if applied is None or has_symlink_component(project, folder):
+        return False
+    for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
+        if any(os.path.islink(os.path.join(dirpath, d)) for d in dirnames):
+            return False
         for name in filenames:
             path = Path(dirpath) / name
             rel = path.relative_to(project).as_posix()
-            expected = applied.files.get(rel)
-            if expected is None or path.is_symlink() or file_digest(path) != expected:
+            if path.is_symlink() or not applied.unchanged(rel, file_digest(path)):
                 return False
     return True
 
