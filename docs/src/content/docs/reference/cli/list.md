@@ -155,14 +155,16 @@ Native plugin roots, compared with apm.lock.yaml (not counted above):
 
 APM reads a root only when exactly one entry in the harness's settings binds
 the plugin name, the marketplace name and the marketplace path the lock
-records. A root that is missing, reached through a linked folder, a link or
-a special file inside it, an unreadable file or marketplace record, a root
-over 2000 entries or 64 MiB, more than one binding, or a lock record without
-a fingerprint is `unverifiable`. A binding that
-points at another folder, such as another checkout, is `unverifiable` and
-names that folder without reading it. A copy in a harness's plugin cache is
-always `unverifiable` and never read. The note does not say which copy a
-harness loads. In CI without `-g` it covers project scope only.
+records. A root that is missing, reached through a link or junction, a link
+or a special file inside it, an unreadable file or marketplace record, a root
+over 2000 entries or 64 MiB, no binding or more than one, or a lock record
+without a fingerprint is `unverifiable`. A lock record, settings entry or
+Claude Code marketplace record that points at another folder, such as another
+checkout, is `unverifiable` and names that folder without reading it. A
+plugin APM records but that has no other copy still gets its line when `NAME`
+otherwise finds nothing. A copy in a harness's plugin cache is always
+`unverifiable` and never read. The note does not say which copy a harness
+loads. In CI without `-g` it covers project scope only.
 
 ## JSON
 

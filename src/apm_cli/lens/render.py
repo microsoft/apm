@@ -1140,7 +1140,7 @@ def _package_view(match: NameMatch, inv: Inventory, opts: RenderOptions) -> list
     return [*out, NOT_VISIBLE]
 
 
-def not_found_view(inv: Inventory, name: str) -> list[str]:
+def not_found_view(inv: Inventory, name: str, opts: RenderOptions | None = None) -> list[str]:
     scopes = ", ".join(s for s in (_ctx(inv).get("scopes") or []) if s != "system") or "none"
     out = [f"{clean(name)}: not found"]
     out += _table(
@@ -1156,6 +1156,8 @@ def not_found_view(inv: Inventory, name: str) -> list[str]:
         out.append("[i] ./apm.yml does not declare a package with it")
     if harnesses:
         out.append(f"[>] Everything in one harness, e.g.: apm list -t {harnesses[0]}")
+    if opts is not None:
+        out += plugin_root_lines(opts.plugin_roots, _places(inv, opts))
     return [*out, NOT_VISIBLE]
 
 
@@ -1213,7 +1215,7 @@ def lines(inv: Inventory, opts: RenderOptions) -> list[Line]:
     if opts.name:
         match = match_name(inv, opts.name)
         if not match.found:
-            return _as_lines(not_found_view(inv, opts.name))
+            return _as_lines(not_found_view(inv, opts.name, opts))
         return _as_lines(name_view(match, inv, opts))
     if opts.target_folders:
         return _as_lines(target_view(inv, opts))

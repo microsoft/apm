@@ -528,18 +528,17 @@ def test_a_lock_only_plugin_with_no_settings_entry_is_named_on_the_not_found_pat
     )
 
 
-def test_an_unreadable_file_is_unverifiable(world: World, monkeypatch) -> None:
-    root = world.install("claude", "user")
-    blocked = root / "skills" / PLUGIN / "SKILL.md"
-    real = Path.read_bytes
+def test_an_unreadable_file_is_unverifiable(world: World) -> None:
+    world.install("claude", "user")
 
-    def read_bytes(self: Path) -> bytes:
-        if self == blocked:
-            raise PermissionError(13, "Permission denied", str(self))
-        return real(self)
+    def refuse() -> None:
+        raise PermissionError(13, "Permission denied")
 
-    monkeypatch.setattr(Path, "read_bytes", read_bytes)
-    note = _note(_list(PLUGIN).output)
+    _ON_OPEN.append((os.path.join("skills", PLUGIN, "SKILL.md"), refuse))
+    try:
+        note = _note(_list(PLUGIN).output)
+    finally:
+        _ON_OPEN.clear()
     assert note[0] == f"{_label('claude', 'user')} unverifiable: a file could not be read"
 
 

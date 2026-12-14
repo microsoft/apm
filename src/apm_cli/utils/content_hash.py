@@ -1,15 +1,18 @@
 """Deterministic SHA-256 content hashing for package integrity verification."""
 
+import errno
 import hashlib
 import os
 import stat
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path, PurePath
 
 from apm_cli.install.cache_pin import MARKER_FILENAME as _APM_PIN_MARKER
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
-from apm_cli.utils.path_security import PathTraversalError
+from apm_cli.utils.path_security import PathTraversalError, open_regular_file
 from apm_cli.utils.paths import relative_to
 
 # Directories excluded from hashing (not relevant to package content)
@@ -354,12 +357,48 @@ def _frame_entry(relative: Path, payload: bytes, mode: bytes = b"") -> bytes:
     return relative.as_posix().encode("utf-8") + b"\0" + mode + hashlib.sha256(payload).digest()
 
 
+_NATIVE_READ_BUDGET: ContextVar[list[int] | None] = ContextVar("native_read_budget", default=None)
+
+
+@contextmanager
+def bounded_native_reads(max_bytes: int) -> Iterator[None]:
+    """Bound the bytes the native plugin digests read in this context.
+
+    Past *max_bytes* in total the digest raises ``OSError`` (``EFBIG``), so a
+    read-only caller (``apm list``) never reads more than it budgeted, even
+    when the tree grows after it was sized.
+    """
+    token = _NATIVE_READ_BUDGET.set([max_bytes])
+    try:
+        yield
+    finally:
+        _NATIVE_READ_BUDGET.reset(token)
+
+
+def _read_native_member(path: Path) -> bytes:
+    """One native plugin file, read as a regular file and never through a link.
+
+    A member swapped for a link or a special file after the file list was
+    taken raises ``OSError`` instead of reading outside the plugin root.
+    """
+    budget = _NATIVE_READ_BUDGET.get()
+    with open_regular_file(path) as handle:
+        data = handle.read() if budget is None else handle.read(budget[0] + 1)
+    if budget is not None:
+        budget[0] -= len(data)
+        if budget[0] < 0:
+            raise OSError(errno.EFBIG, "native plugin is over the read budget", str(path))
+    return data
+
+
 def _hash_native_files(root: Path, files: list[Path], *, include_mode: bool = True) -> str:
     hasher = hashlib.sha256()
     for relative in files:
         path = root / relative
         mode = b"x" if path.stat().st_mode & stat.S_IXUSR else b"-"
-        hasher.update(_frame_entry(relative, path.read_bytes(), mode if include_mode else b""))
+        hasher.update(
+            _frame_entry(relative, _read_native_member(path), mode if include_mode else b"")
+        )
     return f"sha256:{hasher.hexdigest()}"
 
 

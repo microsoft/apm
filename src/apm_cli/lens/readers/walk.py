@@ -3,8 +3,8 @@
 Never raises for anything found on disk: every outcome is a status word
 (``read``, ``absent``, ``unreadable``, ``truncated``) plus a short reason.
 
-* One ``os.scandir`` per visited directory, ``d_type`` only; links below a
-  root are reported, never followed or descended.
+* One ``os.scandir`` per visited directory, ``d_type`` only; links (and
+  Windows junctions) below a root are reported, never followed or descended.
 * A root that is itself a link is followed only when the current user owns it
   (dotfile managers); otherwise ``unreadable: link not followed``.
 * Walks stop at ``MAX_ENTRIES`` per root and report ``truncated``.
@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from apm_cli.utils.path_security import open_regular_file, user_owned_link
+from apm_cli.utils.path_security import is_link_stat, open_regular_file, user_owned_link
 
 MAX_ENTRIES = 2000
 FRONTMATTER_FIRST_READ = 8 * 1024
@@ -138,11 +138,18 @@ def _list_dir(directory: str, *, below_root: bool) -> list[tuple[str, bool, bool
         return _entries(iterator)
 
 
+# Windows junctions are directories to ``DirEntry.is_symlink``; there the
+# entry's own (free) stat is judged by the canonical link predicate.
+_JUNCTIONS = os.name == "nt"
+
+
 def _entries(iterator) -> list[tuple[str, bool, bool, bool]]:
     rows = []
     for child in iterator:
         try:
-            is_link = child.is_symlink()
+            is_link = child.is_symlink() or (
+                _JUNCTIONS and is_link_stat(child.stat(follow_symlinks=False))
+            )
             is_dir = not is_link and child.is_dir(follow_symlinks=False)
             is_file = not is_link and child.is_file(follow_symlinks=False)
         except OSError:

@@ -33,7 +33,7 @@ _REQUIRED: dict[str, tuple[tuple[str, str], ...]] = {
         ("hashlib.sha256(payload).digest()", "frame each file by its own digest"),
         ("framed_hasher.update(_frame_entry(rel_path, payload))", "frame the package stream"),
         (
-            "hasher.update(_frame_entry(relative, path.read_bytes(), mode if include_mode",
+            "_frame_entry(relative, _read_native_member(path), mode if include_mode",
             "frame native pins",
         ),
     ),

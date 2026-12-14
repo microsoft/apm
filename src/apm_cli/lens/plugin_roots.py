@@ -20,6 +20,7 @@ changes.
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 from collections.abc import Callable, Iterable, Mapping
@@ -49,6 +50,7 @@ LINK = "the root holds a link"
 ROOT_LINK = "the root is a link"
 LINKED_PARENT = "the root is reached through a link"
 RECORD_UNREADABLE = "Claude Code's marketplace record could not be read"
+LOCK_ELSEWHERE = "apm.lock.yaml records another marketplace folder, not read"
 SPECIAL = "the root holds a file that is not a regular file"
 UNREADABLE = "a file could not be read"
 BUDGET = "the root is over the read budget"
@@ -86,14 +88,19 @@ class _Row:
 # -- lock records ------------------------------------------------------------------
 
 
-def _harnesses_of(declared: Any, package_type: Any, marketplace_path: str) -> tuple[str, ...]:
-    from ..native_plugins.scopes import record_harnesses
+def _owned_harnesses(lockfile: Any) -> dict[str, tuple[str, ...]]:
+    """Harnesses each record is checked for: the ownership decision install makes.
 
-    if isinstance(declared, list):
-        names = {name for name in declared if isinstance(name, str)}
-    else:
-        names = set(record_harnesses(package_type, marketplace_path))
-    return tuple(name for name in _HARNESSES if name in names)
+    ``registrar.native_ownership`` narrows the format-and-scope harnesses by
+    the row's ``targets:``; ``native_declared``, when recorded, narrows further.
+    """
+    from ..claude_plugins.registrar import native_ownership
+
+    owned = {}
+    for key, own in native_ownership(lockfile).items():
+        allowed = own.harnesses if own.declared is None else own.harnesses & own.declared
+        owned[key] = tuple(name for name in _HARNESSES if name in allowed)
+    return owned
 
 
 def _lock_rows(scope: str, cwd: str | None) -> list[_Row]:
@@ -108,6 +115,7 @@ def _lock_rows(scope: str, cwd: str | None) -> list[_Row]:
         return _raw_rows(path)
     if lockfile is None:
         return []
+    owned = _owned_harnesses(lockfile)
     rows = []
     for key, dep in lockfile.dependencies.items():
         record = dep.native_plugin
@@ -120,9 +128,7 @@ def _lock_rows(scope: str, cwd: str | None) -> list[_Row]:
                 marketplace=record.marketplace,
                 marketplace_path=record.marketplace_path,
                 fingerprint=record.fingerprint,
-                harnesses=_harnesses_of(
-                    dep.native_declared, dep.package_type, record.marketplace_path
-                ),
+                harnesses=owned.get(key, ()),
             )
         )
     return rows
@@ -130,9 +136,6 @@ def _lock_rows(scope: str, cwd: str | None) -> list[_Row]:
 
 def _raw_rows(path: Path) -> list[_Row]:
     """Native plugin names a lock the parser refused still records (no comparison)."""
-    import re
-
-    from ..native_plugins.record import is_safe_plugin_name
     from ..utils.yaml_io import load_yaml_str
     from .readers.walk import read_file
 
@@ -144,30 +147,70 @@ def _raw_rows(path: Path) -> list[_Row]:
     except Exception:
         return []
     deps = data.get("dependencies") if isinstance(data, dict) else None
-    rows = []
-    for dep in deps if isinstance(deps, list) else ():
-        native = dep.get("native_plugin") if isinstance(dep, dict) else None
-        if not isinstance(native, dict) or not is_safe_plugin_name(native.get("name")):
-            continue
-        binding = native.get("marketplace") if isinstance(native.get("marketplace"), dict) else {}
-        market = binding.get("name") if isinstance(binding.get("name"), str) else ""
-        market_path = binding.get("path") if isinstance(binding.get("path"), str) else ""
-        fingerprint = native.get("fingerprint")
-        valid = isinstance(fingerprint, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", fingerprint)
-        rows.append(
-            _Row(
-                key=str(dep.get("repo_url") or native["name"]),
-                name=native["name"],
-                marketplace=market,
-                marketplace_path=market_path,
-                fingerprint=None,
-                harnesses=_harnesses_of(
-                    dep.get("native_declared"), dep.get("package_type"), market_path
-                ),
-                reason=LOCK_UNREADABLE if valid else NO_FINGERPRINT,
-            )
+    stand_ins = {}
+    for index, dep in enumerate(deps if isinstance(deps, list) else ()):
+        stand_in = _stand_in(dep)
+        if stand_in is not None:
+            stand_ins[f"{index}:{dep.get('repo_url') or ''}"] = stand_in
+    from types import SimpleNamespace
+
+    owned = _owned_harnesses(SimpleNamespace(dependencies=stand_ins))
+    return [
+        _Row(
+            key=key.split(":", 1)[1] or dep.native_plugin.name,
+            name=dep.native_plugin.name,
+            marketplace=dep.marketplace,
+            marketplace_path=dep.marketplace_path,
+            fingerprint=None,
+            harnesses=owned.get(key, ()),
+            reason=dep.reason,
         )
-    return rows
+        for key, dep in stand_ins.items()
+    ]
+
+
+def _strings(value: Any) -> list[str] | None:
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else None
+
+
+def _stand_in(dep: Any) -> Any:
+    """A raw lock row as the shape ``native_ownership`` reads, or ``None``.
+
+    Values the strict parser would refuse are replaced by placeholders that
+    keep the ownership rule (format, scope, ``targets:``) and are never read.
+    """
+    import re
+    from types import SimpleNamespace
+
+    from ..native_plugins.record import NativePluginRecord, is_safe_plugin_name
+
+    native = dep.get("native_plugin") if isinstance(dep, dict) else None
+    if not isinstance(native, dict) or not is_safe_plugin_name(native.get("name")):
+        return None
+    binding = native.get("marketplace") if isinstance(native.get("marketplace"), dict) else {}
+    market = binding.get("name") if isinstance(binding.get("name"), str) else ""
+    market_path = binding.get("path") if isinstance(binding.get("path"), str) else ""
+    fingerprint = native.get("fingerprint")
+    valid = isinstance(fingerprint, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", fingerprint)
+    record = NativePluginRecord(
+        native["name"],
+        f"sha256:{'0' * 64}",
+        market if is_safe_plugin_name(market) else "unknown",
+        market_path or "unknown",
+    )
+    return SimpleNamespace(
+        native_plugin=record,
+        package_type=dep.get("package_type"),
+        target_subset=_strings(dep.get("target_subset")) or [],
+        native_declared=_strings(dep.get("native_declared")),
+        source=dep.get("source"),
+        local_path=dep.get("local_path"),
+        resolved_commit=None,
+        resolved_hash=None,
+        marketplace=market,
+        marketplace_path=market_path,
+        reason=LOCK_UNREADABLE if valid else NO_FINGERPRINT,
+    )
 
 
 # -- harness settings and records ------------------------------------------------
@@ -278,15 +321,12 @@ def _bindings(row: _Row, documents: list[Any], base: str, expected: str) -> set[
 
 def _resolve(row: _Row, harness: str, scope: str, ctx: _Context) -> tuple[str | None, str, str]:
     """``(root or None, reason, shown path)`` for one record and harness."""
-    from ..native_plugins.record import PLUGINS_RELATIVE
-
     base = ctx.project if scope == "project" else ctx.home
     if base is None:
         return None, NOT_BOUND, ""
-    if scope == "project":
-        expected = os.path.normpath(os.path.join(base, *PLUGINS_RELATIVE.split("/")))
-    else:
-        expected = os.path.normpath(row.marketplace_path)
+    expected = _recorded_folder(row, scope, base)
+    if expected is None:
+        return None, LOCK_ELSEWHERE, os.path.join(row.marketplace_path, row.name)
     documents = ctx.settings(harness, scope)
     if False in documents:
         return None, SETTINGS_UNREADABLE, ""
@@ -298,14 +338,36 @@ def _resolve(row: _Row, harness: str, scope: str, ctx: _Context) -> tuple[str | 
         return None, OTHER_NAME, ""
     if _norm(path) != _norm(expected):
         return None, ELSEWHERE, os.path.join(path, row.name)
-    if harness == "claude" and scope == "project":
-        problem = _claude_record_problem(ctx, market, expected, row.name)
-        if problem is not None:
-            return problem
     root = os.path.join(expected, row.name)
-    if _linked_parent(base, root):
-        return None, LINKED_PARENT, ""
-    return root, "", ""
+    problem = (
+        _claude_record_problem(ctx, market, expected, row.name)
+        if harness == "claude" and scope == "project"
+        else None
+    )
+    if problem is None and _linked_parent(base, root):
+        problem = (None, LINKED_PARENT, "")
+    return problem or (root, "", "")
+
+
+def _recorded_folder(row: _Row, scope: str, base: str) -> str | None:
+    """This scope's plugins folder when the lock records exactly it, else ``None``.
+
+    Project scope records the relative profile path; user scope the absolute
+    folder under the home (as spelled resolved or as ``~`` expands). Judged
+    lexically, so another checkout's or home's folder is never touched.
+    """
+    from ..native_plugins.record import PLUGINS_RELATIVE
+    from ..native_plugins.scopes import is_project_path
+
+    parts = PLUGINS_RELATIVE.split("/")
+    if scope == "project":
+        recorded = is_project_path(row.marketplace_path)
+        return os.path.normpath(os.path.join(base, *parts)) if recorded else None
+    if not os.path.isabs(row.marketplace_path):
+        return None
+    homes = {base, os.path.expanduser("~")}
+    wanted = {_norm(os.path.join(home, *parts)) for home in homes}
+    return os.path.normpath(row.marketplace_path) if _norm(row.marketplace_path) in wanted else None
 
 
 def _claude_record_problem(
@@ -320,9 +382,11 @@ def _claude_record_problem(
     entry = known.get(market)
     if not isinstance(entry, dict):
         return None
-    location = entry.get("installLocation") or _directory_path(entry)
-    if isinstance(location, str) and location and _norm(location) != _norm(expected):
-        return None, CLAUDE_ELSEWHERE, os.path.join(location, name)
+    # The binding is the source path (the registry owner reads it); an
+    # installLocation that is present must agree too.
+    for location in (_directory_path(entry), entry.get("installLocation")):
+        if isinstance(location, str) and location and _norm(location) != _norm(expected):
+            return None, CLAUDE_ELSEWHERE, os.path.join(location, name)
     return None
 
 
@@ -348,7 +412,9 @@ def _root_problem(root: str) -> str | None:
         return ABSENT
     except OSError:
         return UNREADABLE
-    if stat.S_ISLNK(st.st_mode):
+    from ..utils.path_security import is_link_stat
+
+    if is_link_stat(st):
         return ROOT_LINK
     return None if stat.S_ISDIR(st.st_mode) else NOT_DIRECTORY
 
@@ -394,11 +460,15 @@ def _compare(root: str, fingerprint: str, scope: str) -> tuple[str, str]:
         ClaudeNativePluginError,
         fingerprint_native_claude_source,
     )
+    from ..utils.content_hash import bounded_native_reads
 
     try:
-        observed = fingerprint_native_claude_source(Path(root), portable=scope == "project")
-    except ClaudeNativePluginError:
-        return "unverifiable", UNREADABLE
+        with bounded_native_reads(MAX_ROOT_BYTES):
+            observed = fingerprint_native_claude_source(Path(root), portable=scope == "project")
+    except ClaudeNativePluginError as exc:
+        # A tree that grew past the budget, or a member swapped for a link, mid-read.
+        over = getattr(exc.__cause__, "errno", None) == errno.EFBIG
+        return "unverifiable", BUDGET if over else UNREADABLE
     return ("matches", "") if observed == fingerprint else ("modified", "")
 
 

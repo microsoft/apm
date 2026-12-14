@@ -197,7 +197,9 @@ def _plugin_roots(inv, opts, targets: list[str]) -> tuple:
             return _read_only(
                 lambda: plugin_roots.for_folder(inv, shown, opts.folder, harnesses=targets)
             )
-        if opts.name and render.match_name(inv, opts.name).found:
+        if opts.name:
+            # Lock records are matched apart from the copies: a native-only
+            # record with no settings entry and no cache still gets its note.
             return _read_only(lambda: plugin_roots.for_name(inv, opts.name, harnesses=targets))
     except Exception:
         return ()  # the note is detail; it never turns a rendered list into an error
