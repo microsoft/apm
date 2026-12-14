@@ -278,6 +278,11 @@ RESYNC_AFTER_UNMANAGED_CONFLICT = _entry(
     "re-sync the other findings",
     before="resolve the ownership conflicts",
 )
+HOOK_RETIREMENTS_NOT_PREVIEWED = _entry(
+    "dry-run-hook-retirements-not-previewed",
+    "apm install",
+    "apply it and see the hook entries it retires",
+)
 
 # -- W2 (integration/, marketplace/, bundle/) --------------------------------
 # -- W2 integration --

@@ -234,8 +234,9 @@ class CommandLogger:
         if not entries:
             return 0
         noun = "entry" if len(entries) == 1 else "entries"
+        lead = "Would retire" if self.dry_run else "Retired"
         _rich_info(
-            f"Retired {len(entries)} hook {noun} that {_dependency_label(dep_key)} no longer ships:",
+            f"{lead} {len(entries)} hook {noun} that {_dependency_label(dep_key)} no longer ships:",
             symbol="info",
         )
         for config, event, matcher in entries:
