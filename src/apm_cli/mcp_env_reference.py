@@ -284,20 +284,54 @@ def retired_placeholders(
         return False
     pairs = [*zip(old_args, new_args, strict=True), *((old_env[k], new_env[k]) for k in old_env)]
     changed = [(old, new) for old, new in pairs if old != new]
-    spelled = re.compile("(" + "|".join(map(re.escape, declared)) + ")")
+    spellings = sorted(declared, key=len, reverse=True)
     return bool(changed) and all(
-        isinstance(old, str) and isinstance(new, str) and _as_written(old, spelled, new)
+        isinstance(old, str) and isinstance(new, str) and _as_written(old, spellings, new)
         for old, new in changed
     )
 
 
-def _as_written(old: str, spelled: re.Pattern[str], new: str) -> bool:
-    """Whether *old* is *new* with declared placeholders written as text in its place."""
-    parts = spelled.split(old)
-    if len(parts) == 1:
+def _as_written(old: str, spellings: list[str], new: str) -> bool:
+    """Whether *old* is *new* with declared placeholders written as text in its place.
+
+    Each placeholder in *old* stands for any text, matched in linear time with no
+    pattern built from *old* (a config file's content): the first and last
+    literals anchor *new*, and each middle literal is found leftmost, in order,
+    between them.
+    """
+    literals = _split_on(old, spellings)
+    if len(literals) == 1:
         return False
-    pattern = "".join(".*?" if index % 2 else re.escape(part) for index, part in enumerate(parts))
-    return re.fullmatch(pattern, new, flags=re.S) is not None
+    head, *middle, tail = literals
+    if len(new) < len(head) + len(tail) or not new.startswith(head) or not new.endswith(tail):
+        return False
+    cursor, end = len(head), len(new) - len(tail)
+    for literal in middle:
+        found = new.find(literal, cursor, end)
+        if found < 0:
+            return False
+        cursor = found + len(literal)
+    return True
+
+
+def _split_on(value: str, spellings: list[str]) -> list[str]:
+    """*value*'s literals around each occurrence of a spelling (longest first)."""
+    literals: list[str] = []
+    start = index = 0
+    while index < len(value):
+        spelling = (
+            next((item for item in spellings if value.startswith(item, index)), None)
+            if value[index] in "{$<"
+            else None
+        )
+        if spelling is None:
+            index += 1
+            continue
+        literals.append(value[start:index])
+        index += len(spelling)
+        start = index
+    literals.append(value[start:])
+    return literals
 
 
 class RuntimeEnvSubstitution:
