@@ -12,6 +12,7 @@ import os
 import stat
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -74,4 +75,12 @@ def test_a_file_at_a_bucket_path_is_refused_as_before(tmp_path: Path) -> None:
     bucket.parent.mkdir(parents=True, exist_ok=True)
     bucket.write_text("not a directory", encoding="utf-8")
     with pytest.raises(FileExistsError):
+        GitCache(tmp_path)
+
+
+def test_a_loose_root_whose_chmod_does_not_take_fails_closed(tmp_path: Path) -> None:
+    """The repair is re-verified: a loosened root that stays loose refuses to open."""
+    GitCache(tmp_path)
+    os.chmod(get_git_db_path(tmp_path), 0o755)  # noqa: S103  (the loosened mode under test)
+    with patch("os.chmod"), pytest.raises(PermissionError):
         GitCache(tmp_path)
