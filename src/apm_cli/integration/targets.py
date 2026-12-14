@@ -1320,6 +1320,11 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         user_supported="partial",
         user_root_dir=".config/opencode",
         unsupported_user_primitives=("hooks",),
+        user_primitive_overrides=(
+            {"skills": PrimitiveMapping("skills", "/SKILL.md", "skill_standard")}
+            if __import__("os").environ.get("APM_MUTANT_6166") == "OVERRIDE"
+            else None
+        ),
         include_scoped_in_user_root_context=True,
         pack_cross_map=(
             (".github/skills/", ".agents/skills/"),

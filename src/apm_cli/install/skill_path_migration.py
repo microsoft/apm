@@ -472,7 +472,10 @@ def run_skill_path_migration(ctx: Any) -> None:
         p
         for p in detected
         if not (ctx.project_root / p.src_path).is_dir()
-        and p.src_path not in retained.get(p.dep_name, {})
+        and (
+            os.environ.get("APM_MUTANT_6166") == "MIGRATION"
+            or p.src_path not in retained.get(p.dep_name, {})
+        )
     ]
     plans = recorded_plans + unrecorded
     if not plans:

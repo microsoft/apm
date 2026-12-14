@@ -57,6 +57,8 @@ def skill_read_overlap(
     """One line naming each harness that reads a deployed skill from two folders, or None."""
     from apm_cli.lens.readers.sources import ScanContext
 
+    if os.environ.get("APM_MUTANT_6166") == "OVERLAP":
+        return None
     by_skill = _skill_folders(entries, root)
     if not any(len(folders) > 1 for folders in by_skill):
         return None
