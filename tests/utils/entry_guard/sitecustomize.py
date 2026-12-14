@@ -100,7 +100,11 @@ def _check_entry() -> None:
 
 
 def _chain_next_sitecustomize() -> None:
-    rest = [entry for entry in sys.path if os.path.realpath(entry or os.curdir) != _HERE]
+    # Shared with the preloads tests/utils/apm_launcher.py writes: every chained
+    # sitecustomize skips the directories already loaded, so two never recurse.
+    seen = sys.__dict__.setdefault("_apm_test_sitecustomize_dirs", set())
+    seen.add(_HERE)
+    rest = [entry for entry in sys.path if os.path.realpath(entry or os.curdir) not in seen]
     spec = importlib.machinery.PathFinder.find_spec("sitecustomize", rest)
     if spec is None or spec.loader is None:
         return

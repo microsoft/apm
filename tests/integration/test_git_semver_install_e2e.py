@@ -53,6 +53,7 @@ from apm_cli.models.apm_package import (
     clear_apm_yml_cache,
 )
 from apm_cli.models.dependency.types import GitReferenceType, ResolvedReference
+from tests.utils.apm_launcher import apm_command
 from tests.utils.git_credential_shim import GitCredentialShimFactory
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_http_server import LocalGitHttpServerFactory
@@ -318,8 +319,8 @@ def _source_cli_environment(child_env: dict[str, str]) -> dict[str, str]:
 
 
 def _source_cli_command(*args: str) -> tuple[str, ...]:
-    """Run the source checkout as a real CLI process."""
-    return (sys.executable, "-c", "from apm_cli.cli import main; main()", *args)
+    """Run the source checkout through the shipped apm command (#6295)."""
+    return (*apm_command(instrumented=True), *args)
 
 
 def _file_tree_bytes(root: Path) -> dict[str, bytes]:

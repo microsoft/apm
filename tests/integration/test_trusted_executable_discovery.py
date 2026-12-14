@@ -14,13 +14,17 @@ from typing import get_type_hints
 import pytest
 import yaml
 
+from tests.utils.apm_launcher import apm_command, preloaded_env
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
 
 pytestmark = [pytest.mark.windows_compat, pytest.mark.trusted_executable]
 
 _SOURCE_ROOT = Path(__file__).resolve().parents[2] / "src"
-_CLI = (sys.executable, "-c", "from apm_cli.cli import main; main()")
+
+
+def _cli() -> tuple[str, ...]:
+    return apm_command(instrumented=True)
 
 
 def test_supported_interpreter_imports_preserve_types() -> None:
@@ -72,7 +76,7 @@ def _run_cli(
     """Run a bounded real CLI subprocess, including its real Git children."""
     return subprocess.run(
         (
-            *_CLI,
+            *_cli(),
             "install",
             "--target",
             "copilot",
@@ -346,7 +350,7 @@ def test_ci_audit_never_runs_a_project_local_git(tmp_path: Path) -> None:
     environment["PATH"] = os.pathsep.join([".", str(git.parent), "/usr/bin", "/bin"])
 
     result = subprocess.run(
-        (*_CLI, "audit", "--ci", "--no-policy"),
+        (*_cli(), "audit", "--ci", "--no-policy"),
         cwd=project,
         env=environment,
         capture_output=True,
@@ -419,17 +423,16 @@ def test_cli_start_disables_the_implicit_working_directory_search(tmp_path: Path
     isolated = IsolatedApmEnvironment.create(tmp_path / "isolated", base_env=dict(os.environ))
     environment = _source_environment(isolated.subprocess_env())
     environment.pop("NoDefaultCurrentDirectoryInExePath", None)
+    # `apm --version` answers before the CLI starts, so the probe runs `apm --help`.
     probe = (
-        "import os, sys\n"
-        "sys.argv = ['apm', '--version']\n"
-        "from apm_cli.cli import main\n"
-        "try:\n    main()\nexcept SystemExit:\n    pass\n"
-        "print('SETTING=' + os.environ.get('NoDefaultCurrentDirectoryInExePath', ''))\n"
+        "import atexit, os\n"
+        "atexit.register(lambda: print("
+        "'SETTING=' + os.environ.get('NoDefaultCurrentDirectoryInExePath', '')))\n"
     )
     result = subprocess.run(
-        (sys.executable, "-c", probe),
+        (*_cli(), "--help"),
         cwd=isolated.work_root,
-        env=environment,
+        env=preloaded_env(environment, probe, tmp_path / "preload"),
         capture_output=True,
         text=True,
         timeout=90,

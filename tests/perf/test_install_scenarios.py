@@ -19,11 +19,12 @@ from __future__ import annotations
 
 import os
 import subprocess
-import sys
 import time
 from pathlib import Path
 
 import pytest
+
+from tests.utils.apm_launcher import apm_command
 
 from .conftest import (
     PERF_ENABLED,
@@ -39,7 +40,7 @@ pytestmark = [
 
 
 def _apm_install(cwd: Path, verbose: bool = False) -> tuple[float, str]:
-    cmd = [sys.executable, "-m", "apm_cli.cli", "install"]
+    cmd = [*apm_command(instrumented=True), "install"]
     if verbose:
         cmd.append("--verbose")
     t0 = time.perf_counter()

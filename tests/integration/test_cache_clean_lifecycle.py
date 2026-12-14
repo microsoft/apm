@@ -12,6 +12,7 @@ import requests
 
 from apm_cli.cache.git_cache import GitCache
 from apm_cli.cache.http_cache import HttpCache
+from tests.utils.apm_launcher import apm_command, preloaded_env
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
@@ -22,15 +23,14 @@ from tests.utils.local_package import LocalPackageFactory
 
 pytestmark = [pytest.mark.e2e, pytest.mark.integration, pytest.mark.lifecycle_smoke]
 
-# Run the installed CLI entry point in a child interpreter so the only injected
-# boundaries are unlink and its permission-repair chmod operation.
+# Run the shipped apm command with a sitecustomize preload (#6295) so the only
+# injected boundaries are unlink and its permission-repair chmod operation.
 # Frozen binaries cannot load Python fault injection; no cache owner is mocked.
-_CLI = """
+_FAULT = """
 import errno
 import json
 import os
 from pathlib import Path
-from apm_cli.cli import main
 
 original_unlink = os.unlink
 original_chmod = os.chmod
@@ -47,7 +47,6 @@ def selected_chmod(path, *args, **kwargs):
     return original_chmod(path, *args, **kwargs)
 os.unlink = selected_unlink
 os.chmod = selected_chmod
-main()
 """
 
 
@@ -96,18 +95,22 @@ def test_cache_clean_status_matches_residual_state(tmp_path: Path, denied: tuple
     }
     before = ArtifactSnapshotSet.capture(roots)
     lifecycle_before = LifecycleStateSnapshot.capture(project.root)
-    runner = ApmLifecycleRunner((sys.executable, "-c", _CLI))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     scenario = "cache-clean-" + ("-".join(denied) or "control")
     failed = runner.run(
         ("cache", "clean", "--force"),
         scenario_id=scenario,
         cwd=project.root,
-        env={
-            **environment,
-            "APM_TEST_DENIED_FILES": json.dumps(
-                [str(entries[family] / f"deny-{family}") for family in denied]
-            ),
-        },
+        env=preloaded_env(
+            {
+                **environment,
+                "APM_TEST_DENIED_FILES": json.dumps(
+                    [str(entries[family] / f"deny-{family}") for family in denied]
+                ),
+            },
+            _FAULT,
+            tmp_path / "preload",
+        ),
     )
     after = ArtifactSnapshotSet.capture(roots)
     expected_paths = {"git", "git/db_v1", "git/checkouts_v1", "http_v1"}

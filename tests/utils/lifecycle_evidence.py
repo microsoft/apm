@@ -126,6 +126,12 @@ class LifecycleEvidencePlugin:
         self.domains: dict[tuple[str, int | None, str], dict[str, str]] = {}
         self.patch = pytest.MonkeyPatch()
 
+    def _shipped_command(self) -> tuple[str, ...]:
+        """The one accepted launch: the pinned console script, else this env's (#6295)."""
+        from tests.utils.apm_launcher import apm_command
+
+        return (str(self.executable),) if self.executable else apm_command(instrumented=True)
+
     def _source_identity(
         self,
         cwd: Path,
@@ -133,12 +139,8 @@ class LifecycleEvidencePlugin:
         timeout: float,
         entrypoint: tuple[str, ...] | None = None,
     ) -> dict[str, str]:
-        """Probe actual child import resolution, accounting for script versus -m."""
-        path_head = (
-            self.executable.parent
-            if self.executable and entrypoint == (str(self.executable),)
-            else cwd.resolve()
-        )
+        """Probe actual child import resolution: a console script puts its own directory first."""
+        path_head = Path(entrypoint[0]).parent if entrypoint else cwd.resolve()
         probe = subprocess.run(
             [
                 sys.executable,
@@ -223,9 +225,9 @@ class LifecycleEvidencePlugin:
             if self.active not in self.nodeids or self.phase != "call":
                 return original(runner, args, **kwargs)
             command = runner._command
-            if command != (sys.executable, "-m", "apm_cli.cli") and not (
-                self.executable and command == (str(self.executable),)
-            ):
+            if is_module_launch(command):
+                raise EvidenceError(f"{_MODULE_LAUNCH_REFUSAL}: {command}")
+            if command != self._shipped_command():
                 raise EvidenceError(f"Unverified source executable: {command}")
             if (
                 self.executable and fingerprint(self.executable) != self.executable_hash
@@ -415,19 +417,32 @@ def expect_output_violation(*laws: str, reason: str) -> Iterator[None]:
         _EXPECTED_VIOLATIONS.reset(token)
 
 
-def is_apm_entry_point(prefix: Sequence[str]) -> bool:
-    """True when *prefix* runs APM.
+_MODULE_LAUNCH_REFUSAL = (
+    "APM was started as a module, skipping apm_cli.entrypoint.main; "
+    "start it through tests/utils/apm_launcher.py (apm_command) (#6295)"
+)
 
-    That is ``-m apm_cli.cli``, an ``apm`` binary, or a recorded mutant
-    launcher under ``tests/fixtures/*_mutants/`` (it runs the real CLI).
+
+def is_module_launch(prefix: Sequence[str]) -> bool:
+    """True when *prefix* ends in ``-m apm_cli...``, the launch #6295 retired."""
+    return len(prefix) >= 2 and prefix[-2] == "-m" and prefix[-1].startswith("apm_cli")
+
+
+def is_apm_entry_point(prefix: Sequence[str]) -> bool:
+    """True when *prefix* runs APM: the shipped ``apm`` command or a mutant launcher.
+
+    That is an ``apm`` console script or binary, or a recorded mutant launcher
+    under ``tests/fixtures/*_mutants/`` (it runs the real entrypoint). A module
+    launch (``-m apm_cli.cli``) is refused, never skipped: the output oracle
+    must not go quiet on a command that bypassed the entrypoint.
     """
     if not prefix:
         return False
+    if is_module_launch(prefix):
+        raise EvidenceError(f"{_MODULE_LAUNCH_REFUSAL}: {tuple(prefix)}")
     last = Path(prefix[-1])
-    return (
-        prefix[-1] == "apm_cli.cli"
-        or last.name.lower() in {"apm", "apm.exe"}
-        or (last.suffix == ".py" and last.parent.name.endswith("_mutants"))
+    return last.name.lower() in {"apm", "apm.exe"} or (
+        last.suffix == ".py" and last.parent.name.endswith("_mutants")
     )
 
 
@@ -592,7 +607,7 @@ def _diagnostic_run(args: Sequence[str], env: Mapping[str, str] | None) -> bool:
 
 
 def apm_args(command: Sequence[str]) -> tuple[str, ...]:
-    """The APM arguments of a full command line (after ``-m apm_cli.cli`` or the binary)."""
+    """The APM arguments of a full command line (after the ``apm`` command)."""
     command = tuple(command)
     for index in range(len(command), 0, -1):
         if is_apm_entry_point(command[:index]):

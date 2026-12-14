@@ -27,6 +27,7 @@ import pytest
 import yaml
 
 from tests.lifecycle import driver
+from tests.utils.apm_launcher import apm_command
 
 pytestmark = [
     pytest.mark.e2e,
@@ -199,9 +200,7 @@ def _install_as_before_the_fix(world: _World, source: Path | None, *flags: str) 
     env = {**world.env, "PYTHONPATH": os.pathsep.join(filter(None, [str(shim), *sys.path]))}
     result = subprocess.run(
         [
-            sys.executable,
-            "-m",
-            "apm_cli.cli",
+            *apm_command(instrumented=True),
             "install",
             *flags,
             *([source.as_posix()] if source is not None else []),

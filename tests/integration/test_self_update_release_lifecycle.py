@@ -458,8 +458,8 @@ def test_self_update_with_real_installer_preserves_shell_setup_state(
             f"#!{sys.executable}\n"
             "import sys\n"
             f"sys.path.insert(0, {str(INSTALLER.parent / 'src')!r})\n"
-            "from apm_cli.cli import main\n"
-            "main()\n",
+            "from apm_cli.entrypoint import main\n"
+            "sys.exit(main())\n",
             encoding="ascii",
         )
         (lib_dir / "apm").chmod(0o755)

@@ -141,6 +141,48 @@ def guarded_env(env: Mapping[str, str], *, entry_log: Path | None = None) -> dic
     return guarded
 
 
+_PRELOAD_CHAIN = """
+
+# A preloaded child is not the build its identity names: it neither replays nor
+# writes a verified-state record, so no later run trusts a proof it made.
+import apm_cli.install.verdict_record as _apm_test_records
+
+_apm_test_records._hits_allowed = lambda: False
+
+
+def _apm_test_chain():
+    import importlib.machinery, importlib.util, os, sys
+    seen = sys.__dict__.setdefault("_apm_test_sitecustomize_dirs", set())
+    seen.add(os.path.dirname(os.path.realpath(__file__)))
+    rest = [entry for entry in sys.path if os.path.realpath(entry or os.curdir) not in seen]
+    spec = importlib.machinery.PathFinder.find_spec("sitecustomize", rest)
+    if spec is not None and spec.loader is not None:
+        spec.loader.exec_module(importlib.util.module_from_spec(spec))
+
+
+_apm_test_chain()
+"""
+
+
+def preloaded_env(env: Mapping[str, str], preamble: str, directory: Path) -> dict[str, str]:
+    """*env* whose Python children run *preamble* before APM starts.
+
+    Fault injection and probes ride on a ``sitecustomize`` written to
+    *directory*, so the child still starts through the shipped ``apm`` command
+    (pair it with ``apm_command(instrumented=True)``; a frozen binary never
+    loads it). The preamble may patch modules, add audit hooks and register
+    ``atexit`` reports; it then loads the next ``sitecustomize`` on the path.
+    The child neither replays nor writes verdict and local re-pass records:
+    they key on the build, and a patched engine is not the build they name.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "sitecustomize.py").write_text(preamble + _PRELOAD_CHAIN, encoding="utf-8")
+    loaded = dict(env)
+    existing = loaded.get("PYTHONPATH")
+    loaded["PYTHONPATH"] = os.pathsep.join([str(directory), *([existing] if existing else [])])
+    return loaded
+
+
 def assert_entered(entry_log: Path) -> int:
     """Require *entry_log* to hold at least one receipt, every one through the entrypoint.
 

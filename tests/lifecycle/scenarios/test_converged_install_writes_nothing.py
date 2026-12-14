@@ -9,9 +9,17 @@ Every digest-based no-write oracle is blind to a rewrite of identical bytes, so
 this cell compares identity stamps (inode, mtime_ns, ctime_ns; ``snapshot.capture_stamps``)
 of the cache markers, the lock and every deployed file across a repeated install;
 tests/quality/test_oracle_compile_record.py holds the stamp oracle's own controls.
+
+PROMISE: P-OWN-test-harness-launch -- the PR-time driver starts the shipped
+``apm`` entrypoint, so a converged install replays its verified-state record
+as it does for users (source: .apm/architecture/owners/contracts-tooling.json,
+src/apm_cli/entrypoint.py; #6295). ``python -m apm_cli.cli`` never records nor
+replays, so the replay cell fails on that driver.
 """
 
 from __future__ import annotations
+
+from pathlib import Path
 
 import pytest
 
@@ -23,10 +31,11 @@ pytestmark = [
     pytest.mark.e2e,
     pytest.mark.integration,
     pytest.mark.lifecycle_smoke,
-    pytest.mark.promise("P-LAW-idempotency.byte_stable", "P-INV-I2"),
+    pytest.mark.promise("P-LAW-idempotency.byte_stable", "P-INV-I2", "P-OWN-test-harness-launch"),
 ]
 
 _PINS = ("apm_modules/**/.apm-pin",)
+_HIT = "[i] verdict record: hit"
 _DURABLE = ("apm.lock.yaml", ".github/**/*", ".agents/**/*", ".claude/**/*", "AGENTS.md")
 
 
@@ -51,3 +60,26 @@ def test_a_converged_install_touches_no_file(lifecycle_world: World, scope: str)
     assert result.returncode == 0, output
     rewritten = touched(before, capture_stamps(world.project, patterns))
     assert not rewritten, "a converged install wrote:\n" + "\n".join(rewritten) + f"\n{output}"
+
+
+def test_a_converged_install_replays_its_record_and_still_touches_nothing(
+    lifecycle_world: World,
+) -> None:
+    world = lifecycle_world
+    _ok(world, "install", world.packages["p-skill:git"].spec)
+    _ok(world, "install")
+    records = sorted((Path(world.env["APM_HOME"]) / "verdicts").glob("*.json"))
+    assert len(records) == 1, f"the converged install wrote no verdict record: {records}"
+    before = capture_stamps(world.project, (*_PINS, *_DURABLE))
+    assert before, "precondition: nothing deployed"
+    world.env["APM_INSTALL_FAST_PATH"] = "verdict"
+    try:
+        result = driver.run(world, ("install",))
+    finally:
+        world.env.pop("APM_INSTALL_FAST_PATH")
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert result.stderr.count(_HIT) == 1, f"the record did not replay:\n{output}"
+    rewritten = touched(before, capture_stamps(world.project, (*_PINS, *_DURABLE)))
+    assert not rewritten, "a replayed install wrote:\n" + "\n".join(rewritten) + f"\n{output}"

@@ -68,12 +68,18 @@ def _clone(repo: dict[str, Any], dest: Path) -> bool:
     return True
 
 
+def _apm() -> tuple[str, ...]:
+    """The shipped apm command (tests/utils/apm_launcher.py, #6295)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from tests.utils.apm_launcher import apm_command
+
+    return apm_command()
+
+
 def _run_pack(repo_dir: Path) -> dict[str, Any] | None:
     """Run `apm pack --dry-run` and return parsed JSON output."""
     cmd = [
-        sys.executable,
-        "-m",
-        "apm_cli",
+        *_apm(),
         "pack",
         "--dry-run",
     ]

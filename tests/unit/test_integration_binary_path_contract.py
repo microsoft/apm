@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+import sysconfig
 from pathlib import Path
 
 import pytest
@@ -39,8 +40,8 @@ def test_engine_command_is_explicitly_independent_of_packaged_binary(
     """Boundary-fault contracts use the installed engine, never a frozen fallback."""
     monkeypatch.setenv("APM_BINARY_PATH", "/deliberately/not/an/engine")
     command = integration_conftest.apm_engine_command.__wrapped__()
-    assert command[0] == sys.executable
-    assert command[1:] == ("-m", "apm_cli.cli")
+    script = Path(sysconfig.get_path("scripts")) / ("apm.exe" if os.name == "nt" else "apm")
+    assert command == (str(script),)
 
 
 def test_explicit_binary_path_is_authoritative(

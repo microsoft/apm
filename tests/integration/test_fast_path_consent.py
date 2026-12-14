@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
@@ -23,6 +22,7 @@ import pytest
 import apm_cli
 from apm_cli.install.fast_entry import DECIDE_EXIT
 from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
+from tests.utils.apm_launcher import apm_command
 
 pytestmark = [
     pytest.mark.component,
@@ -31,8 +31,8 @@ pytestmark = [
 ]
 
 _NO_HIT = ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILD_ID", "GITLAB_CI", "BUILDKITE")
-# The console script's own entry (pyproject: apm = apm_cli.entrypoint:main).
-_ENTRY = (sys.executable, "-c", "import sys; from apm_cli.entrypoint import main; sys.exit(main())")
+# The console script itself (pyproject: apm = apm_cli.entrypoint:main), #6295.
+_ENTRY = apm_command(instrumented=True)
 _LEGACY = "perf-org/pkg-000: {hooks: true}\n"
 
 

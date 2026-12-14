@@ -70,7 +70,7 @@ def source_profile(root: Path) -> tuple[Path | None, dict[str, Any]]:
                 else None
             )
         if (
-            "apm_cli.cli" not in script
+            "from apm_cli.entrypoint import main" not in script
             or interpreter is None
             or not interpreter.is_absolute()
             or not interpreter.is_file()

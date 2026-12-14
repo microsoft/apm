@@ -29,11 +29,11 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import yaml
 
+from tests.lifecycle.driver import driver_command, driver_env
 from tests.lifecycle.world import registry
 from tests.lifecycle.world.clone import remove_tree
 from tests.lifecycle.world.contract import PackageRef, World
@@ -118,9 +118,9 @@ def _publish(shared: Path, env: dict[str, str], packages) -> dict[str, Path]:
 
 def _engine(args: tuple[str, ...], cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess:
     return subprocess.run(
-        (sys.executable, "-m", "apm_cli.cli", *args),
+        (*driver_command("engine"), *args),
         cwd=cwd,
-        env=env,
+        env=driver_env(env, "engine"),
         capture_output=True,
         text=True,
         timeout=120,

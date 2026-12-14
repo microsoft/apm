@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
 from tests.spec_conformance._helpers import assert_spec_contains
+from tests.utils.apm_launcher import apm_command
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
@@ -27,7 +27,7 @@ class _Project:
         self.root = isolated.work_root
         (self.root / ".claude").mkdir(parents=True, exist_ok=True)
         self.env = {**isolated.subprocess_env(), "APM_NON_INTERACTIVE": "1", "COLUMNS": "400"}
-        self.runner = ApmLifecycleRunner((sys.executable, "-m", "apm_cli.cli"))
+        self.runner = ApmLifecycleRunner(apm_command(instrumented=True))
 
     def manifest(self, targets: list[str], *, servers: bool = True) -> None:
         manifest = {"name": "shared-mcp", "version": "1.0.0", "targets": targets}

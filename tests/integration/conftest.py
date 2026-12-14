@@ -20,7 +20,6 @@ import platform as _platform
 import re
 import shutil
 import subprocess
-import sys
 from collections.abc import Callable
 from functools import cache, lru_cache
 from pathlib import Path
@@ -316,13 +315,17 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
 @pytest.fixture(scope="session")
 def apm_engine_command() -> tuple[str, ...]:
-    """Select the installed Python CLI for engine contracts with boundary faults.
+    """Select the installed Python ``apm`` command for engine contracts with boundary faults.
 
     This is explicitly not a packaged-binary test. Unlike apm_binary_path,
     engine contracts must retain Python startup instrumentation even when CI
-    also provides a frozen artifact through APM_BINARY_PATH.
+    also provides a frozen artifact through APM_BINARY_PATH. It is still the
+    shipped entrypoint (``apm_cli.entrypoint:main``, #6295), so verdict records
+    replay and record as they do for users.
     """
-    return (sys.executable, "-m", "apm_cli.cli")
+    from tests.utils.apm_launcher import apm_command
+
+    return apm_command(instrumented=True)
 
 
 @pytest.fixture(scope="session")

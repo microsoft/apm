@@ -24,6 +24,7 @@ import pytest
 
 import apm_cli
 from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
+from tests.utils.apm_launcher import apm_command
 
 pytestmark = [
     pytest.mark.component,
@@ -35,9 +36,9 @@ _NO_HIT = ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILD_ID", "GITLAB_CI", "BUILDKI
 _TRACE = "[i] verdict record: "
 
 
-# The console script's own entry (pyproject: apm = apm_cli.entrypoint:main): the
+# The console script itself (pyproject: apm = apm_cli.entrypoint:main), #6295: the
 # record wraps the CLI there; ``python -m apm_cli.cli`` would bypass it.
-_ENTRY = (sys.executable, "-c", "import sys; from apm_cli.entrypoint import main; sys.exit(main())")
+_ENTRY = apm_command(instrumented=True)
 
 
 @pytest.fixture

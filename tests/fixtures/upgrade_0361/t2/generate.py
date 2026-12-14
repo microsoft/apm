@@ -80,7 +80,7 @@ def wrapper(apm_src: Path, version: str) -> list[str]:
         "ver = sys.argv.pop(1); real = md.version; "
         "md.version = lambda name: ver if name == 'apm-cli' else real(name); "
         "import apm_cli.version as v; v.__BUILD_VERSION__ = ver; "
-        "from apm_cli.cli import main; sys.argv[0] = 'apm'; main()"
+        "from apm_cli.entrypoint import main; sys.argv[0] = 'apm'; sys.exit(main())"
     )
     return [sys.executable, "-c", code, str(apm_src), version]
 

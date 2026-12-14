@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sys
 from pathlib import Path
 
 import pytest
@@ -73,16 +72,13 @@ RESOLVED_ENTRIES = {
     "stdio-env": {"command": "/bin/true", "env": {"TEST_TOKEN": TOKEN_VALUE}, "args": []},
 }
 
-_SRC = Path(__file__).resolve().parents[3] / "src"
 # Runs the CLI with the Antigravity project row an earlier release had: values
 # resolved at install time. Used only to seed an earlier-version state.
 _EARLIER_RELEASE = (
-    "import sys; sys.path.insert(0, sys.argv.pop(1)); "
     "import apm_cli.mcp_env_reference as m; "
     "m.ENV_REFERENCES[('antigravity', 'project')] = m._RESOLVES; "
     "import apm_cli.install.mcp.fingerprint as o; "
-    "o.managed_fingerprint_of = lambda client, managed: o.mcp_native_hash(managed); "
-    "from apm_cli.cli import main; sys.argv[0] = 'apm'; main()"
+    "o.managed_fingerprint_of = lambda client, managed: o.mcp_native_hash(managed)\n"
 )
 
 
@@ -122,11 +118,11 @@ def _world(world: World) -> World:
     return world
 
 
-def _install(world: World, *, scope: str = "project", entry_point=None):
-    result = driver.run(world, ("install",), scope=scope, entry_point=entry_point)
+def _install(world: World, *, scope: str = "project", preload: str | None = None):
+    result = driver.run(world, ("install",), scope=scope, preload=preload)
     if "Parked" in f"{result.stdout}{result.stderr}":
         driver.run(world, ("approve", "--all"), scope=scope)
-        result = driver.run(world, ("install",), scope=scope, entry_point=entry_point)
+        result = driver.run(world, ("install",), scope=scope, preload=preload)
     return result
 
 
@@ -206,8 +202,7 @@ def test_the_next_install_heals_an_entry_an_earlier_release_wrote(lifecycle_worl
     world = _world(lifecycle_world)
     manifest = world.project / "apm.yml"
     _declare(world, manifest, [ENV_SERVER], [TARGET])
-    earlier = (sys.executable, "-c", _EARLIER_RELEASE, str(_SRC))
-    seeded = _install(world, entry_point=earlier)
+    seeded = _install(world, preload=_EARLIER_RELEASE)
     assert seeded.returncode == 0, _flat(seeded)
     config = world.project / CONFIG
     assert _servers(config)["stdio-env"] == RESOLVED_ENTRIES["stdio-env"], "seed precondition"

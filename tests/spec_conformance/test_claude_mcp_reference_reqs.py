@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
 from tests.spec_conformance._helpers import assert_spec_contains
+from tests.utils.apm_launcher import apm_command
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
@@ -71,7 +71,7 @@ def _project(tmp_path: Path) -> tuple[Path, dict[str, str]]:
 
 
 def _install(project: Path, environment: dict[str, str]) -> tuple[int, str]:
-    runner = ApmLifecycleRunner((sys.executable, "-m", "apm_cli.cli"))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     result = runner.run(
         ("install", "--only", "mcp", "--no-policy", "--target", "claude"),
         cwd=project,
