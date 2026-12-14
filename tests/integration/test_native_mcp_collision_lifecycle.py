@@ -1987,18 +1987,6 @@ _I3_MUTANTS = {
         "tests/unit/install/test_mcp_write_receipts.py::"
         "test_an_unreadable_config_keeps_its_evidence_and_reports_it[commented-strict-json]",
     ],
-    "b-no-alias": [
-        "tests/unit/install/test_kept_verdict_deselection.py::"
-        "test_a_vscode_claim_stays_selected_under_targets_copilot",
-        "tests/integration/test_copilot_root_mcp_json_lifecycle.py::"
-        "test_frozen_upgrade_keeps_the_root_entry_apm_wrote[vscode]",
-    ],
-    "b-ignore-flag": [
-        "tests/unit/install/test_kept_verdict_deselection.py::"
-        "test_a_target_flag_overrides_the_manifest",
-        "tests/integration/test_kept_mcp_root_and_targets_lifecycle.py::"
-        "test_a_target_flag_keeps_the_runtimes_it_names_selected",
-    ],
     "e-direct-remove": [
         "test_removing_the_last_server_names_the_kept_remedy_when_refused[project]",
         "test_removing_the_last_server_names_the_kept_remedy_when_refused[user]",

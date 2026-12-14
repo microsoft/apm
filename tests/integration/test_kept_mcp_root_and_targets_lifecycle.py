@@ -2,11 +2,13 @@
 
 PROMISE: P-INV-I3 -- ``install --frozen`` and ``audit --ci`` give one verdict on a lockfile
 MCP claim the manifest no longer selects (#4864 I3): with ``--root DEST`` it is judged in
-DEST's native configs, where install wrote them, and a runtime dropped from apm.yml's
-top-level ``targets:`` is judged like a per-server drop; frozen refuses before any write
+DEST's native configs, where install wrote them. A runtime apm.yml's top-level ``targets:``
+drops is the target-retirement path's: an entry the user edited is refused by install and
+frozen install alike, writing nothing; APM's own entry, and a runtime a run's ``--target``
+added or narrowed, retire or replay exactly as on main
 (source: PR #6091 Gate C threads r4907533810, r4907533844).
 CELL: OP=install,install --frozen,audit SRC=self-defined PRIM=mcp SCOPE=project|user
-TGT=claude+codex GATE=kept(edited) ROOT=cwd|--root
+TGT=claude+codex|intellij+copilot GATE=kept(edited)|unedited ROOT=cwd|--root FLAG=none|wider|narrower
 """
 
 from __future__ import annotations
@@ -90,72 +92,112 @@ def test_frozen_install_under_root_judges_the_kept_entry_in_the_deploy_root(
     assert (dest / "apm.lock.yaml").read_bytes() == lock_before
 
 
-@pytest.mark.parametrize("user_scope", [False, True], ids=["project", "user"])
-def test_a_top_level_targets_drop_gets_the_kept_verdict(
-    tmp_path: Path, apm_binary_path: Path, user_scope: bool
-) -> None:
-    """#4864 Gate C (b): apm.yml's top-level ``targets:`` drops claude after the user edited
-    its entry; the server has no per-server targets. The claim on claude is kept: frozen
-    install and audit both report kept-mcp-entries alone."""
+def _world(
+    tmp_path: Path, apm_binary_path: Path, user_scope: bool, targets: list[str]
+) -> _Scenario:
     isolated = IsolatedApmEnvironment.create(tmp_path / "native", base_env=dict(os.environ))
     project = isolated.work_root / "consumer"
     project.mkdir()
     root = isolated.config_root if user_scope else project
-    dump_yaml(
-        {"name": "native-consumer", "version": "1.0.0", "targets": ["claude", "codex"]},
-        root / "apm.yml",
+    dump_yaml({"name": "native-consumer", "version": "1.0.0", "targets": targets}, root / "apm.yml")
+    scenario = _Scenario(
+        isolated, project, root, user_scope, ApmLifecycleRunner((str(apm_binary_path),))
     )
-    runner = ApmLifecycleRunner((str(apm_binary_path),))
-    scenario = _Scenario(isolated, project, root, user_scope, runner)
     scenario.declare([_http()])
+    return scenario
+
+
+def _text(result: CommandResult) -> str:
+    return " ".join((result.stdout + result.stderr).split())
+
+
+@pytest.mark.parametrize("user_scope", [False, True], ids=["project", "user"])
+def test_a_top_level_targets_drop_of_an_edited_entry_is_refused_before_any_write(
+    tmp_path: Path, apm_binary_path: Path, user_scope: bool
+) -> None:
+    """apm.yml drops claude after the user edited its entry: install and frozen install both
+    refuse with the kept-entry remedy and change no native config and no lockfile byte."""
+    scenario = _world(tmp_path, apm_binary_path, user_scope, ["claude", "codex"])
     _success(scenario.run("install", "--no-policy"))
     scenario.edit("claude", "notes", {**scenario.servers("claude")["notes"], "url": _PERSONAL})
     manifest = load_yaml(scenario.root / "apm.yml")
     manifest["targets"] = ["codex"]
     dump_yaml(manifest, scenario.root / "apm.yml")
+    lock_path = scenario.root / "apm.lock.yaml"
+
     refused = scenario.run("install", "--no-policy")
-    refused_output = " ".join((refused.stdout + refused.stderr).split())
-    assert refused.returncode == 1, refused_output
-    assert "Preserved MCP connection(s) notes" in refused_output, refused_output
-    assert scenario.lock().mcp_target_servers == {"claude": ["notes"], "codex": ["notes"]}
-    before = scenario.path("claude").read_bytes()
-
+    before = {target: scenario.path(target).read_bytes() for target in ("claude", "codex")}
+    lock_before = lock_path.read_bytes()
     frozen = scenario.run("install", "--frozen", "--no-policy")
-    rc, report = _audit_json(scenario)
 
-    output = frozen.stdout + frozen.stderr
-    assert frozen.returncode == 1, output
-    assert "[x] Frozen install refused (kept-mcp-entries): nothing was written." in output
-    assert rc == 1, report
-    assert set(_failed(report)) == {"kept-mcp-entries"}, _failed(report)
-    assert scenario.path("claude").read_bytes() == before
+    for result in (refused, frozen):
+        assert result.returncode == 1, _text(result)
+        assert "Preserved MCP connection(s) notes" in _text(result), _text(result)
+        assert "to confirm no kept MCP entry remains" in _text(result), _text(result)
+    assert scenario.lock().mcp_target_servers == {"claude": ["notes"], "codex": ["notes"]}
+    assert {target: scenario.path(target).read_bytes() for target in before} == before
+    assert lock_path.read_bytes() == lock_before
+    assert _PERSONAL in scenario.path("claude").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("user_scope", [False, True], ids=["project", "user"])
+def test_a_narrower_target_flag_replays_what_apm_yml_still_selects(
+    tmp_path: Path, apm_binary_path: Path, user_scope: bool
+) -> None:
+    """apm.yml selects claude and codex; ``install --frozen --target codex`` scopes the run and
+    judges nothing dropped: frozen, audit and install all exit 0 and claude's entry stays."""
+    scenario = _world(tmp_path, apm_binary_path, user_scope, ["claude", "codex"])
+    _success(scenario.install(targets="claude,codex"))
+    claude = scenario.path("claude").read_bytes()
+
+    frozen = scenario.install("--frozen", targets="codex")
+    rc, report = _audit_json(scenario)
+    plain = scenario.run("install", "--no-policy")
+
+    assert frozen.returncode == 0, _text(frozen)
+    assert "kept MCP entr" not in _text(frozen), _text(frozen)
+    assert rc == 0, _failed(report)
+    assert plain.returncode == 0, _text(plain)
+    assert scenario.path("claude").read_bytes() == claude
+
+
+@pytest.mark.parametrize("user_scope", [False, True], ids=["project", "user"])
+def test_a_runtime_a_wider_target_flag_added_retires_on_the_next_install(
+    tmp_path: Path, apm_binary_path: Path, user_scope: bool
+) -> None:
+    """apm.yml selects claude; ``--target claude,codex`` also writes codex. Audit and a frozen
+    install without the flag report no kept entry, and a plain install retires APM's own
+    codex entry and claim."""
+    scenario = _world(tmp_path, apm_binary_path, user_scope, ["claude"])
+    _success(scenario.install(targets="claude,codex"))
+    assert "notes" in scenario.servers("codex")
+
+    rc, report = _audit_json(scenario)
+    frozen = scenario.run("install", "--frozen", "--no-policy")
+    plain = scenario.run("install", "--no-policy")
+
+    assert rc == 0, _failed(report)
+    assert frozen.returncode == 0, _text(frozen)
+    assert "kept MCP entr" not in _text(frozen), _text(frozen)
+    assert plain.returncode == 0, _text(plain)
+    assert "notes" not in scenario.servers("codex")
+    assert scenario.lock().mcp_target_servers == {"claude": ["notes"]}
 
 
 def test_a_target_flag_keeps_the_runtimes_it_names_selected(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """#4864 Gate C (b): the kept verdict follows the command's effective targets.
-    apm.yml selects claude only; ``--target intellij,claude,copilot`` deploys and
-    records all three. A frozen replay with the same ``--target`` judges none of
-    them dropped: it exits 0 and writes nothing."""
-    isolated = IsolatedApmEnvironment.create(tmp_path / "native", base_env=dict(os.environ))
-    project = isolated.work_root / "consumer"
-    project.mkdir()
-    dump_yaml(
-        {"name": "native-consumer", "version": "1.0.0", "targets": ["claude"]}, project / "apm.yml"
-    )
-    runner = ApmLifecycleRunner((str(apm_binary_path),))
-    scenario = _Scenario(isolated, project, project, False, runner)
-    scenario.declare([_http()])
+    """apm.yml selects claude only; ``--target intellij,claude,copilot`` deploys and records
+    all three, and a frozen replay with the same flag exits 0 and writes nothing."""
+    scenario = _world(tmp_path, apm_binary_path, False, ["claude"])
     flag = "intellij,claude,copilot"
     _success(scenario.install(targets=flag))
     claimed = scenario.lock().mcp_target_servers
     assert {"intellij", "claude", "copilot"} <= set(claimed), claimed
-    lock_before = (project / "apm.lock.yaml").read_bytes()
+    lock_before = (scenario.root / "apm.lock.yaml").read_bytes()
 
     frozen = scenario.install("--frozen", targets=flag)
 
-    output = frozen.stdout + frozen.stderr
-    assert frozen.returncode == 0, output
-    assert "kept MCP entr" not in output and "Kept MCP server" not in output, output
-    assert (project / "apm.lock.yaml").read_bytes() == lock_before
+    assert frozen.returncode == 0, _text(frozen)
+    assert "kept MCP entr" not in _text(frozen), _text(frozen)
+    assert (scenario.root / "apm.lock.yaml").read_bytes() == lock_before

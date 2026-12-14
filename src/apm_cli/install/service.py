@@ -635,7 +635,6 @@ class InstallService:
                 logger=without_parked_notices(request.logger),
                 allow_pending=allow_pending_mcp,
                 include_dependency_mcp=request.install_mcp,
-                target=request.target_decision or request.target,
             )
         )
 
@@ -775,7 +774,6 @@ class InstallService:
         allow_pending: bool,
         active_package_keys: frozenset[str] | None = None,
         include_dependency_mcp: bool = True,
-        target: Any = None,
     ) -> list[str]:
         """Compare actual declarations, deferring only unavailable source evidence.
 
@@ -808,7 +806,7 @@ class InstallService:
         )
         pending = current.pending_servers(lockfile) if allow_pending else frozenset()
         diff = current.diff(lockfile.mcp_configs)
-        return frozen_mcp_drift_reasons(current, lockfile, diff, pending, package, target)
+        return frozen_mcp_drift_reasons(current, lockfile, diff, pending, package)
 
     @staticmethod
     def enforce_hydrated_mcp(
@@ -820,7 +818,6 @@ class InstallService:
         logger: InstallLogger | None,
         active_package_keys: frozenset[str] | None = None,
         include_dependency_mcp: bool = True,
-        target: Any = None,
     ) -> None:
         """Reject restored MCP drift before a package can activate native configuration."""
         from apm_cli.install.errors import FrozenInstallError
@@ -835,7 +832,6 @@ class InstallService:
             allow_pending=False,
             active_package_keys=active_package_keys,
             include_dependency_mcp=include_dependency_mcp,
-            target=target,
         )
         if reasons:
             from apm_cli.install.frozen_mcp_drift import frozen_drift_headline
