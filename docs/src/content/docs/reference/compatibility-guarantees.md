@@ -98,24 +98,18 @@ Current and planned checks:
 ### `--json` output
 
 - **Covers:** the JSON that commands print with `--json` or `--format json`.
-- **Rule:** a JSON document that carries `schema_version` changes that version
-  only in a minor release. Adding a field keeps the version. Today
-  `apm list --format json` carries `schema_version: 1`.
+- **Rule:** every JSON document whose top level is an object carries
+  `schema_version` (today `1`) and changes that version only in a minor
+  release. Adding a field keeps the version.
 - **Array outputs:** `apm targets --json` and `apm experimental list --json`
   print a JSON array. They keep that shape, as an implicit schema version 1.
   Wrapping either in an object is a breaking change: it follows the minor
   rule, and the new shape is schema version 2.
-- **Partial coverage:** tests check `schema_version` for `apm list` on
-  [success](https://github.com/microsoft/apm/blob/main/tests/lifecycle/scenarios/test_list_conformance.py#L68)
-  and [internal error](https://github.com/microsoft/apm/blob/main/tests/unit/commands/test_list_command.py#L129).
-  Other checks cover [row keys and types for `experimental list`](https://github.com/microsoft/apm/blob/main/tests/unit/commands/test_experimental_command.py#L410-L429),
-  [the `targets` array and selected fields](https://github.com/microsoft/apm/blob/main/tests/unit/commands/test_targets_command.py#L178-L192)
-  and [top-level keys for `pack --dry-run`](https://github.com/microsoft/apm/blob/main/tests/unit/commands/test_pack_cli_surface.py#L181-L188).
-- **Enforced today:** [`test_json_output_shapes.py`](https://github.com/microsoft/apm/blob/main/tests/integration/test_json_output_shapes.py)
-  runs the installed CLI and checks the keys and types in JSON success and
-  error responses.
-- **Planned:** [#6310](https://github.com/microsoft/apm/issues/6310#issuecomment-7699490217)
-  adds `schema_version: 1` to JSON objects that lack it, leaving arrays unchanged.
+- **Enforced by:**
+  [`test_json_output_shapes.py`](https://github.com/microsoft/apm/blob/main/tests/integration/test_json_output_shapes.py)
+  pins the keys, value types and `schema_version` of every JSON output,
+  success and error payloads alike, plus
+  [`test_list_conformance.py`](https://github.com/microsoft/apm/blob/main/tests/lifecycle/scenarios/test_list_conformance.py).
 
 ### Primitive file formats
 
