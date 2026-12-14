@@ -1010,3 +1010,15 @@ def test_a_package_name_with_a_line_break_renders_on_one_line(
     assert not any(line.strip().startswith("+- [+] verified") for line in out.splitlines())
     # An APM-built two-line message keeps its hint on its own line.
     assert "    Review: apm approve" in out.splitlines(), out
+
+
+@pytest.mark.parametrize("control", ["\r", "\x0b", "\x0c", "\x1c", "\x85"])
+def test_a_drift_detail_shows_a_line_splitting_control_as_an_escape(
+    control: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    collector = DiagnosticCollector(verbose=True)
+    collector.drift("a.md", kind=DRIFT_MODIFIED, detail=f"A{control}B")
+
+    out = _rendered(collector, capsys)
+
+    assert f"A\\x{ord(control):02x}B" in out, out

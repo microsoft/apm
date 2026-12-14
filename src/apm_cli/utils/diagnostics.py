@@ -622,8 +622,14 @@ class DiagnosticCollector:
                     f"      {marker}  {pkg_prefix}{_shown_detail(d.message)}", color="yellow"
                 )
                 if d.detail and self.verbose:
-                    for line in d.detail.splitlines():
-                        _rich_echo(f"         {_shown(line)}", color="dim")
+                    # Escape first: splitlines() also breaks on \r, \x0b, \x0c, \x1c and \x85.
+                    lines = (
+                        [_shown(line) for line in d.detail.splitlines()]
+                        if __import__("os").environ.get("APM_MUTANT") == "split-before-escape"
+                        else _shown_detail(d.detail).split("\n")
+                    )
+                    for line in lines:
+                        _rich_echo(f"         {line}", color="dim")
 
 
 _shown = terminal_safe_text
