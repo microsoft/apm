@@ -1676,6 +1676,8 @@
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_omitted_or_null_list_has_no_author_and_empty_list_does[empty-list-allows-nothing]",
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_omitted_or_null_list_has_no_author_and_empty_list_does[null-is-no-opinion]",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_rule_set_carries_required_fields"
       ],
       "conformance_class": "governance",
@@ -1683,13 +1685,18 @@
       "keyword": "MUST",
       "section": "6.5",
       "status": "active",
-      "test_count": 1,
+      "test_count": 3,
       "tests": [
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_omitted_or_null_list_has_no_author_and_empty_list_does[empty-list-allows-nothing]",
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_omitted_or_null_list_has_no_author_and_empty_list_does[null-is-no-opinion]",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_rule_set_carries_required_fields"
       ]
     },
     {
       "behavioral_tests": [
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_intersected_allow_is_joint_when_no_list_alone_rejects",
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_minimum_limit_names_the_stricter_author",
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_union_deny_names_every_author_of_the_matched_entry",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_fetch_failure_merges_stricter_wins[block-None-block]",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_fetch_failure_merges_stricter_wins[block-warn-block]",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_fetch_failure_merges_stricter_wins[warn-block-block]",
@@ -1700,8 +1707,11 @@
       "keyword": "MUST",
       "section": "6.4",
       "status": "active",
-      "test_count": 5,
+      "test_count": 8,
       "tests": [
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_intersected_allow_is_joint_when_no_list_alone_rejects",
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_minimum_limit_names_the_stricter_author",
+        "tests/spec_conformance/test_policy_attribution_reqs.py::test_union_deny_names_every_author_of_the_matched_entry",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_extends_resolves_relative_to_policy_root",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_fetch_failure_merges_stricter_wins[block-None-block]",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_fetch_failure_merges_stricter_wins[block-warn-block]",
