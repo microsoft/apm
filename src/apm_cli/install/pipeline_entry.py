@@ -117,9 +117,12 @@ def verified_marketplace_sources(ctx: Any) -> dict[tuple[str, str], DependencyRe
     """The verified source each ``(marketplace, package)`` declaration resolved to (#6321).
 
     A resolved dependency carries the label the lockfile phase records for it:
-    this resolution's provenance, else its lock row's. A label two resolved
-    sources share proves neither, so it maps to nothing.
+    this resolution's provenance, else its lock row's. The lockfile owner's
+    association rule indexes them; a label two resolved sources share is
+    ambiguous and proves neither, so it maps to nothing.
     """
+    from apm_cli.deps.lockfile import index_marketplace_labels
+
     graph = getattr(ctx, "dependency_graph", None)
     resolved = (
         graph.flattened_dependencies.get_installation_list()
@@ -133,11 +136,9 @@ def verified_marketplace_sources(ctx: Any) -> dict[tuple[str, str], DependencyRe
         labels[key] = (row.discovered_via, row.marketplace_plugin_name)
     for key, prov in (getattr(ctx, "marketplace_provenance", None) or {}).items():
         labels[key] = (prov.get("discovered_via"), prov.get("marketplace_plugin_name"))
-    sources: dict[tuple[str, str], DependencyReference | None] = {}
-    for key, (via, plugin) in labels.items():
-        if via and plugin and key in by_key:
-            pair = (via, plugin)
-            sources[pair] = None if pair in sources else by_key[key]
+    sources = index_marketplace_labels(
+        (label, by_key[key]) for key, label in labels.items() if key in by_key
+    )
     return {pair: dep for pair, dep in sources.items() if dep is not None}
 
 
@@ -150,8 +151,9 @@ def declared_policy_subjects(
 
     No pipeline ran, so nothing was resolved: the lock the declared roots reach is
     the graph (#5991). It is built only when a policy judges ``require`` (#6018).
-    A marketplace declaration is judged as the verified source it resolved to,
-    as install judges it, when *verified_sources* holds one (#6321).
+    ``dependencies.allow`` and ``deny`` judge a marketplace declaration as the
+    verified source it resolved to, as install does, when *verified_sources*
+    holds one (#6321).
     """
     from apm_cli.policy.install_preflight import RequiredGraphSubjects
 
@@ -167,14 +169,17 @@ def declared_policy_subjects(
         evidence = LockEvidence(Path(project_root) / APM_MODULES_DIR)
         return required_presence_graph(apm_deps, lock=lock, evidence=evidence)
 
-    sources = verified_sources or {}
-    subjects = tuple(
-        sources.get((dep.marketplace_name, dep.marketplace_plugin_name), dep)
+    verified = verified_sources or {}
+    sources = tuple(
+        verified.get((dep.marketplace_name, dep.marketplace_plugin_name), dep)
         if dep.is_marketplace
         else dep
         for dep in apm_deps
     )
-    return RequiredGraphSubjects(subjects, graph)
+    # Only allow/deny judge the verified source; the pin and require checks
+    # keep judging the authored declarations.
+    changed = any(source is not dep for source, dep in zip(sources, apm_deps, strict=True))
+    return RequiredGraphSubjects(tuple(apm_deps), graph, sources if changed else None)
 
 
 def preview_declared_policy(ctx: Any, plan: Any, logger: Any) -> None:

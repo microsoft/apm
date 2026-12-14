@@ -446,7 +446,7 @@ def test_policy_judges_a_marketplace_declaration_by_its_canonical_package_path(t
     def allowed(pattern: str, sources) -> bool:
         subjects = declared_policy_subjects(tmp_path, declared, sources)
         return _check_dependency_allowlist(
-            list(subjects.deps), DependencyPolicy(allow=(pattern,))
+            list(subjects.sources or subjects.deps), DependencyPolicy(allow=(pattern,))
         ).passed
 
     verified = verified_marketplace_sources(resolution)

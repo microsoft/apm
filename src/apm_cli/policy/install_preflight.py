@@ -68,6 +68,9 @@ class RequiredGraphSubjects:
 
     deps: tuple[Any, ...]
     graph: Callable[[], Iterable[Any]]
+    # The identities ``dependencies.allow``/``deny`` judge, when they differ
+    # from *deps*: a marketplace declaration's verified source (#6321).
+    sources: tuple[Any, ...] | None = None
 
 
 def judges_require(policy: Any) -> bool:
@@ -255,6 +258,7 @@ def run_policy_preflight(
 
     # -- Enforcement (warn or block) -----------------------------------
     require_deps = None
+    source_deps = getattr(apm_deps, "sources", None)
     if isinstance(apm_deps, (RequireOnlySubjects, RequiredGraphSubjects)):
         apm_deps_list = list(getattr(apm_deps, "deps", ()))
         if judges_require(policy):
@@ -281,6 +285,7 @@ def run_policy_preflight(
             registries=registries,
             bundled_deps=bundled_deps,
             require_deps=require_deps,
+            source_deps=source_deps,
         )
 
     if not dry_run:
