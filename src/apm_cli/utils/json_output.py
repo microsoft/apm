@@ -14,5 +14,8 @@ JSON_SCHEMA_VERSION = 1
 
 
 def with_schema_version(payload: dict[str, Any]) -> dict[str, Any]:
-    """Return *payload* with ``schema_version`` as its first key."""
+    """Return *payload* with ``schema_version`` as a top-level key.
+
+    It is inserted first; a caller that serializes with ``sort_keys`` reorders it.
+    """
     return {"schema_version": JSON_SCHEMA_VERSION, **payload}
