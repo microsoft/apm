@@ -366,13 +366,23 @@ def _split_on(value: str, spellings: set[str]) -> list[str]:
     literals: list[str] = []
     start = index = 0
     while index < len(value):
-        closer = _CLOSERS.get(value[index])
-        end = value.find(closer, index, index + longest) if closer else -1
-        if end < 0 or value[index : end + 1] not in spellings:
+        spelling = (
+            next(
+                (
+                    item
+                    for item in sorted(spellings, key=len, reverse=True)
+                    if value.startswith(item, index)
+                ),
+                None,
+            )
+            if value[index] in "{$<"
+            else None
+        )
+        if spelling is None:
             index += 1
             continue
         literals.append(value[start:index])
-        index = end + 1
+        index += len(spelling)
         start = index
     literals.append(value[start:])
     return literals
