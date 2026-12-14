@@ -239,7 +239,7 @@ _MARKER_CHECKS: dict[str, tuple[Callable[[], bool], str]] = {
     ),
     "requires_apm_binary": (
         _has_apm_binary,
-        "apm binary not found on PATH (set APM_BINARY_PATH or build via scripts/build-binary.sh)",
+        "no apm binary or console script (set APM_BINARY_PATH, build via scripts/build-binary.sh, or run uv sync)",
     ),
     "requires_runtime_codex": (
         lambda: _has_runtime("codex"),

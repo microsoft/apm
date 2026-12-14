@@ -46,6 +46,7 @@ LAUNCHES = {
     + 'pm", "install", "--verbose"])\n',
     "uv-unlisted-option": 'subprocess.run(["uv", "run", "--cache-dir", str(cache), "a'
     + 'pm", "install"])\n',
+    "uv-index-url": 'CMD = ["uv", "run", "--index-url", url, "a' + 'pm", "install"]\n',
     "uv-starred-flags": 'subprocess.run(["uv", "run", *UV_FLAGS, "a' + 'pm", "install"])\n',
     "dedented-alias-main": 'PROBE = textwrap.dedent("""\n    import apm_cli.'
     + 'cli as entry\n    entry.main()\n    """)\n'
