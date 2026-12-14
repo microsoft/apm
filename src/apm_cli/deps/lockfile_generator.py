@@ -324,8 +324,7 @@ def check_current_cli(
         _refuse_conflicted(lockfile, text)
     if readable and scalars is not None:
         _refuse_newer_format(lockfile, text, scalars, action=action)
-    if preview:
-        _load_as_the_command_would(lockfile)
+    pass  # MUTANT: the preview skips the loader read
     return project_root
 
 
