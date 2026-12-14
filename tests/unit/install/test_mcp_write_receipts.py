@@ -1531,5 +1531,7 @@ def test_an_empty_server_table_proves_absence_only_for_an_object_document(
     JSONC for IntelliJ, never for a strict JSON reader."""
     config = tmp_path / name
     config.write_text(text, encoding="utf-8")
+    before = config.read_bytes()
 
     assert _parses(str(config), jsonc=jsonc) is parses
+    assert config.read_bytes() == before, "judging a config never rewrites it"
