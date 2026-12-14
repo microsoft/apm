@@ -374,7 +374,12 @@ def test_an_install_prints_no_value_of_a_header_form(tmp_path: Path, apm_binary_
     settings = (world.project / ".claude" / "settings.json").read_text(encoding="utf-8")
     # Form 3 deploys unchanged; form 9's escaped quote is refused at deploy (an
     # existing rule), and neither the deploy line nor the refusal prints a value.
-    assert _S1_HOOKS["form3"] in settings and settings.count(_HB) == 1, settings
+    deployed = [
+        handler["command"]
+        for entry in json.loads(settings)["hooks"]["PreToolUse"]
+        for handler in entry["hooks"]
+    ]
+    assert deployed == [_S1_HOOKS["form3"]], settings
     assert "escaped quote" in result.stdout + result.stderr
     assert _HB not in result.stdout + result.stderr
     assert "-sSLH 'X-Key: [REDACTED]'" in result.stdout, result.stdout
