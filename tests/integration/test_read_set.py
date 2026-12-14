@@ -1139,3 +1139,23 @@ def test_relinking_a_base_directory_a_dotdot_climbs_out_of_never_hits(tmp_path, 
     assert os.lstat(link).st_ino == inode and os.readlink(link) == text
     assert not os.path.exists(link)
     assert read_set.unchanged(shot, issued) != ""
+
+
+@pytest.mark.parametrize("planted", ["file", "dangling-link"])
+def test_a_non_directory_at_the_probe_scratch_proves_nothing_and_is_left_alone(
+    tmp_path, planted
+) -> None:
+    """N1 (TA-NO-ISDIR): a regular file or a dangling link where the probe's scratch
+    directory belongs gives no device proof; it is never followed or replaced."""
+    scratch = tmp_path / ".listing-probe"
+    if planted == "file":
+        scratch.write_bytes(b"keep")
+    else:
+        scratch.symlink_to(tmp_path / "nowhere")
+    here = frozenset({listing_capability.fs_type(str(tmp_path))})
+
+    device = listing_capability.probe_device(scratch, filesystems=here)
+
+    assert device is None
+    assert scratch.is_symlink() if planted != "file" else scratch.read_bytes() == b"keep"
+    assert not (tmp_path / "nowhere").exists()
