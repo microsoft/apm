@@ -6,10 +6,11 @@ deployed (``other``), and every real integration (a fresh install, a cold ``--fr
 install, an applied ``apm update``) names ``declared`` once:
 ``[!] [<package>] declared: root skills/ takes precedence on install; pack publishes
 .apm/skills``. A no-op replay stays silent; a shared name, a linked root ``skills/``, a
-declared folder without ``SKILL.md`` and a project's own ``.apm/skills`` print nothing
+declared folder without ``SKILL.md``, a dependency whose targets exclude the consumer's
+(nothing deployed) and a project's own ``.apm/skills`` print nothing
 (source: issue #5990 record 7680285931).
 CELL: OP=install|install --frozen|update SRC=git PRIM=skills SCOPE=project TGT=claude
-LAYOUT=declared+root|shared-name|linked-root|no-marker|project-self
+LAYOUT=declared+root|shared-name|linked-root|no-marker|project-self|codex-only
 """
 
 from __future__ import annotations
@@ -43,7 +44,8 @@ _LINE = f"declared: {_WHY}"
 
 
 def _s6_package(root: Path, layout: str = "declared+root") -> Path:
-    write(root / "apm.yml", "name: s6pkg\nversion: 1.0.0\ndescription: s6\n")
+    targets = "targets: [codex]\n" if layout == "codex-only" else ""
+    write(root / "apm.yml", f"name: s6pkg\nversion: 1.0.0\ndescription: s6\n{targets}")
     write(root / "skills" / "other" / "SKILL.md", skill_md("other"))
     write(root / "examples" / "demo" / "SKILL.md", skill_md("demo"))
     if layout == "shared-name":
@@ -109,6 +111,21 @@ def test_no_line_when_no_declared_skill_is_kept_out(
 
     assert _WHY not in output(installed), output(installed)
     assert (consumer / ".claude" / "skills" / "other" / "SKILL.md").is_file(), output(installed)
+
+
+def test_no_line_when_the_root_set_deploys_nothing_for_the_consumers_targets(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A dependency whose own targets exclude the consumer's deploys nothing: no line (v13)."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    world.publish("s6pkg", _s6_package(world.isolated.package_root / "s6pkg", "codex-only"))
+    consumer = _consumer(world, "main")
+
+    installed = world.apm(consumer, "install", "--no-policy", expect=None)
+
+    assert installed.returncode == 0, output(installed)
+    assert _WHY not in output(installed), output(installed)
+    assert not list(consumer.glob(".claude/skills/*/SKILL.md")), output(installed)
 
 
 def test_a_linked_root_that_deploys_still_names_the_declared_skill(
