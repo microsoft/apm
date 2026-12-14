@@ -20,6 +20,7 @@ from .models import CheckResult
 
 if TYPE_CHECKING:
     from ..deps.lockfile import LockFile
+    from ..install.audit_replay import PreparedCiAuditReplay
 
 CHECK_NAME = "shared-mcp-entries"
 
@@ -64,7 +65,10 @@ def _shared_entry_findings(
     omitted = set(lock.mcp_omissions or {})
     missing: list[str] = []
     unusable: list[str] = []
-    for runtime in sorted(set(targets)):
+    # An MCP-only runtime (IntelliJ) resolves to another target's profile, so the
+    # runtimes the lock claims servers for are judged alongside the profiles.
+    claimed = {runtime for runtime, servers in claims.items() if servers}
+    for runtime in sorted(set(targets) | claimed):
         try:
             client = ClientFactory.create_client(runtime, project_root=project_root)
         except ValueError:
@@ -94,12 +98,18 @@ def _shared_entry_findings(
 
 
 def check_shared_mcp_entries(
-    manifest: Any, lock: LockFile, targets: Sequence[Any], user_scope: bool, no_policy: bool
+    manifest: Any,
+    lock: LockFile,
+    targets: Sequence[Any],
+    user_scope: bool,
+    no_policy: bool,
+    prepared_replay: PreparedCiAuditReplay | None = None,
 ) -> tuple[CheckResult, ...]:
     """Report claimed entries missing from, or unverifiable in, shared user-wide configs.
 
     *targets* are the audit's resolved target profiles; *manifest* and *no_policy*
-    select the same MCP view config-consistency judges. Empty when the project
+    select the same MCP view config-consistency judges, read from
+    *prepared_replay*'s modules when audit prepared one. Empty when the project
     declares nothing for a shared user-wide config, so audit
     output is unchanged for every other project. A user-scope audit owns those
     files outright and is not judged here.
@@ -110,7 +120,8 @@ def check_shared_mcp_entries(
 
     names = [getattr(target, "name", target) for target in targets]
     project_root = Path(manifest.package_path or Path.cwd())
-    view, _ = audit_mcp_view(manifest, lock, no_policy=no_policy)
+    modules_root = prepared_replay.modules_root if prepared_replay is not None else None
+    view, _ = audit_mcp_view(manifest, lock, modules_root=modules_root, no_policy=no_policy)
     missing, unusable = _shared_entry_findings(project_root, view, lock, names)
     results: list[CheckResult] = []
     if unusable:

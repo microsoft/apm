@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -86,3 +87,47 @@ def test_a_workspace_config_is_never_judged_as_shared(home: Path, tmp_path: Path
 
 def test_a_user_scope_audit_is_not_judged(home: Path, tmp_path: Path) -> None:
     assert _check(tmp_path / "project", _lock(), "windsurf", user_scope=True) == ()
+
+
+def test_a_claimed_mcp_only_runtime_is_judged_beyond_the_profiles(
+    home: Path, tmp_path: Path
+) -> None:
+    """IntelliJ resolves to the copilot profile, so only the lock's claim names it."""
+    lock = _lock()
+    lock.mcp_target_servers = {"intellij": ["notes"]}
+
+    results = _check(tmp_path / "project", lock, "copilot")
+
+    details = [detail for result in results for detail in result.details]
+    assert any(
+        detail.startswith(
+            "MCP server 'notes' (intellij): this project declares it, but it is missing from "
+        )
+        for detail in details
+    ), details
+
+
+def test_the_view_is_read_from_the_prepared_replay_modules(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cold checkout has no apm_modules: dependency servers come from the replay."""
+    from apm_cli.policy import ci_checks
+
+    seen: list[Path | None] = []
+    real = ci_checks.audit_mcp_view
+
+    def spy(manifest, lock, *, modules_root=None, no_policy=False):
+        seen.append(modules_root)
+        return real(manifest, lock, modules_root=modules_root, no_policy=no_policy)
+
+    monkeypatch.setattr(ci_checks, "audit_mcp_view", spy)
+    scratch = tmp_path / "scratch" / "apm_modules"
+    project = tmp_path / "project"
+    _check(project, _lock(), "windsurf")
+    manifest = APMPackage.from_apm_yml(project / "apm.yml")
+
+    check_shared_mcp_entries(
+        manifest, _lock(), ["windsurf"], False, True, SimpleNamespace(modules_root=scratch)
+    )
+
+    assert seen == [None, scratch]

@@ -2008,9 +2008,18 @@ def run_baseline_checks(
         # Shared user-wide entries are config consistency: a caller that runs install's own
         # MCP phase (mcp_config_consistency=False) reconciles them, so the fast path skips
         # building the audit MCP view here (#4864: one lockfile read on install-noop).
+        # A failed scratch replay is config-consistency's to report.
         or (
             mcp_config_consistency
-            and any(map(_run, _shared_mcp(manifest, lock, resolved_targets, user_scope, no_policy)))
+            and prepared_replay_error is None
+            and any(
+                map(
+                    _run,
+                    _shared_mcp(
+                        manifest, lock, resolved_targets, user_scope, no_policy, prepared_replay
+                    ),
+                )
+            )
         )
     ):
         return result
