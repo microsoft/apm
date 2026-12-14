@@ -228,13 +228,14 @@ AUDIT_CI_REFUSAL = {
             "primitive_coverage?": [_PRIMITIVE],
             "name": str,
             "passed": bool,
+            "warned?": bool,
             "message": str,
             "details": [str],
             "remediation?": _REMEDIATION,
             "remediations?": [_REMEDIATION],
         },
     ],
-    "summary": {"total": int, "passed": int, "failed": int},
+    "summary": {"total": int, "passed": int, "failed": int, "warned": int},
 }
 AUDIT_CI = {
     **AUDIT_CI_REFUSAL,
@@ -835,6 +836,7 @@ def test_audit_ci_json_uncertifiable_lock(tmp_path: Path, apm_binary_path: Path)
     (check,) = payload["checks"]
     assert check["name"] == "lockfile-fields-certifiable" and check["details"]
     assert payload["passed"] is False and "policy" not in payload
+    assert payload["summary"]["warned"] == 0 and "warned" not in check
     assert _mismatches(payload, AUDIT_CI_REFUSAL) == []
     assert _seeded_breaks(payload, AUDIT_CI_REFUSAL)
     _assert_nested_breaks(payload, AUDIT_CI_REFUSAL, "summary")
