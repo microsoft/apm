@@ -18,7 +18,8 @@ Two closed-world rules guard that decision:
   ``apm_modules`` during an invocation: resolution staging and its rollback
   journal, the uninstall refresh and re-anchor journal with its restore,
   ``deps clean``, prune, update, the cache landing, plugin normalization,
-  registry extraction and the ``file_ops`` helpers), every raw directory
+  registry extraction, the proxy-archive staging promote in ``archive`` and
+  the ``file_ops`` helpers), every raw directory
   mutation -- ``os.rename``/``replace``/``renames``/``rmdir``/``removedirs``,
   ``shutil.rmtree``/``move`` (also through ``import ... as`` and
   ``from os|shutil import``), and ``<path>.rename(x)``/``.replace(x)``
@@ -79,6 +80,7 @@ _INVENTORY = (
     "src/apm_cli/install/journal_modes.py",
     "src/apm_cli/install/resolution_staging.py",
     "src/apm_cli/integration/write_seam.py",
+    "src/apm_cli/utils/archive.py",
     "src/apm_cli/utils/file_ops.py",
 )
 
@@ -101,6 +103,9 @@ _ALLOWLIST: dict[tuple[str, str], str] = {
     ): _STAGING_REASON,
     ("src/apm_cli/install/resolution_staging.py", "_publish_no_clobber"): (
         "publish_replacement releases the destination first; the source is a staging path"
+    ),
+    ("src/apm_cli/utils/archive.py", "_remove_archive_staging"): (
+        "removes a download's '.apm-archive-staging-' directory, a volatile name never held"
     ),
     ("src/apm_cli/utils/file_ops.py", "_remove_link"): (
         "removes a symlink or junction itself; a hold never covers a reparse point"
