@@ -622,6 +622,7 @@ def test_a_shared_hook_settings_file_is_kept_whole(tmp_path: Path, apm_binary_pa
     assert "guard.sh" in json.dumps(data)
     mine = {"matcher": "Mine", "hooks": [{"type": "command", "command": "echo mine"}]}
     data["hooks"]["Stop"] = [mine]
+    data["permissions"] = {"allow": ["Bash(ls:*)"]}  # a foreign top-level key the file keeps
     settings.write_text(json.dumps(data, indent=2), encoding="utf-8")
     world.pull()
 
