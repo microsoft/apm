@@ -224,6 +224,7 @@ def build_update_plan(
     *,
     complete_resolved_dep_keys: Iterable[str] | None = None,
     resolved_content_hashes: dict[str, str] | None = None,
+    verified_sources: Mapping[tuple[str, str], DependencyReference] | None = None,
 ) -> UpdatePlan:
     """Compare an existing lockfile against freshly-resolved deps.
 
@@ -239,6 +240,8 @@ def build_update_plan(
             When present, locked entries missing from ``resolved_deps`` but
             still present in this set are retained as unchanged instead of
             being reported as removals.
+        verified_sources: The verified source each ``(marketplace, package)``
+            declaration resolved to, carried for the no-change policy pass.
 
     Returns:
         A frozen :class:`UpdatePlan` summarising the diff.
@@ -378,7 +381,7 @@ def build_update_plan(
         )
 
     plan_entries.sort(key=lambda e: (_ACTION_ORDER.get(e.action, 99), e.display_name or e.dep_key))
-    return UpdatePlan(entries=tuple(plan_entries))
+    return UpdatePlan(entries=tuple(plan_entries), verified_sources=dict(verified_sources or {}))
 
 
 _ACTION_ORDER = {
