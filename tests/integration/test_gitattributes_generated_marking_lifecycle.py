@@ -315,11 +315,14 @@ def test_frozen_clone_stays_clean_and_audit_only_warns_on_drift(
         assert [r["level"] for r in flagged] == ["warning"], sarif
         assert world.attributes.read_bytes() == drifted
 
-    # GA15: an opted-out repository gets no finding.
+    # GA15: a repository opted out with the marker line gets no finding, in text,
+    # JSON and SARIF alike, and the exit code is unchanged.
     world.attributes.write_bytes(f"{_OPT_OUT}\n".encode())
-    for args in _AUDITS.values():
+    for fmt, args in _AUDITS.items():
         result = world.apm(*args)
+        assert result.returncode == baseline[fmt].returncode, _evidence(result)
         assert "generated-marking" not in result.stdout + result.stderr, _evidence(result)
+        assert world.attributes.read_bytes() == f"{_OPT_OUT}\n".encode()
 
 
 def test_prune_matches_a_fresh_install_and_full_cleanup_deletes_an_apm_created_file(
