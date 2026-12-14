@@ -109,6 +109,7 @@ POLICY_VARIANTS = (
     "scripts-deny",
     "unmanaged-deny",
     "unmanaged-deny-dirs",
+    "unmanaged-deny-kiro",
     "unmanaged-deny-lsp",
     "unmanaged-warn-lsp",
     "unmanaged-deny-lsp-excluded",
@@ -210,6 +211,12 @@ def policy_documents() -> dict[str, dict[str, object] | str]:
             "name": "unmanaged-deny-dirs",
             **base,
             "unmanaged_files": {"action": "deny", "directories": ["governed"]},
+        },
+        # A governed entry that may be a directory link (#5507).
+        "unmanaged-deny-kiro": {
+            "name": "unmanaged-deny-kiro",
+            **base,
+            "unmanaged_files": {"action": "deny", "directories": [".kiro/settings"]},
         },
         # The three LSP config files an install writes are governed (#4956).
         "unmanaged-deny-lsp": {
