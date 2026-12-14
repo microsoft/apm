@@ -220,3 +220,104 @@ def test_a_disabled_experimental_deployment_is_kept_by_a_plain_install(
     assert plain.returncode == 0, _evidence(plain)
     assert set(openclaw_only) <= set(world.deployed()), world.deployed()
     assert all((world.project / path).exists() for path in openclaw_only), _evidence(plain)
+
+
+# --- #6328: every --target a disabled experimental target refuses before any write ---
+
+
+def _flag_only_world(tmp_path: Path, apm_binary_path: Path, target: str, scope: str) -> _World:
+    """``targets`` unset in apm.yml: ``--target`` alone requests the experimental target."""
+    world = _World(tmp_path, apm_binary_path, target, scope)
+    data = load_yaml(world.manifest)
+    del data["targets"]
+    dump_yaml(data, world.manifest)
+    return world
+
+
+def _tree(root: Path) -> dict[str, bytes | None]:
+    """Every path under *root* with its bytes (``None`` for a directory)."""
+    return {
+        path.relative_to(root).as_posix(): None if path.is_dir() else path.read_bytes()
+        for path in sorted(root.rglob("*"))
+    }
+
+
+def _assert_hint(result: CommandResult, target: str) -> None:
+    output = result.stdout + result.stderr
+    assert f"apm experimental enable {target}" in output, _evidence(result)
+    assert f"The '{target}' target requires an experimental flag." in output, _evidence(result)
+
+
+@pytest.mark.parametrize(
+    ("target", "scope"),
+    [
+        ("openclaw", "project"),
+        ("grok-cloud", "project"),
+        ("copilot-app", "user"),
+        ("copilot-cowork", "user"),
+    ],
+)
+def test_only_disabled_experimental_targets_requested_writes_nothing(
+    tmp_path: Path, apm_binary_path: Path, target: str, scope: str
+) -> None:
+    """#6328: the hint, exit 0, and the project or user root byte-identical."""
+    world = _flag_only_world(tmp_path, apm_binary_path, target, scope)
+    root = world.manifest.parent if scope == "project" else world.isolated.root / "home"
+    before = _tree(root)
+
+    result = world.apm("install", "--target", target)
+
+    assert result.returncode == 0, _evidence(result)
+    _assert_hint(result, target)
+    assert not (world.manifest.parent / "apm.lock.yaml").exists(), _evidence(result)
+    assert not (world.manifest.parent / "apm_modules").exists(), _evidence(result)
+    assert _tree(root) == before, _evidence(result)
+
+
+def test_only_disabled_experimental_target_keeps_an_earlier_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6328: after a normal install, the refused run leaves lock and apm_modules byte-identical."""
+    world = _flag_only_world(tmp_path, apm_binary_path, "openclaw", "project")
+    first = world.apm("install", "--target", "claude")
+    assert first.returncode == 0, _evidence(first)
+    assert (world.project / "apm.lock.yaml").is_file(), _evidence(first)
+    before = _tree(world.project)
+
+    result = world.apm("install", "--target", "openclaw")
+
+    assert result.returncode == 0, _evidence(result)
+    _assert_hint(result, "openclaw")
+    assert _tree(world.project) == before, _evidence(result)
+
+
+def test_mixed_enabled_and_disabled_targets_install_the_enabled_one(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control: ``--target claude,openclaw`` hints for openclaw and installs for claude."""
+    world = _flag_only_world(tmp_path, apm_binary_path, "openclaw", "project")
+
+    result = world.apm("install", "--target", "claude,openclaw")
+
+    assert result.returncode == 0, _evidence(result)
+    _assert_hint(result, "openclaw")
+    deployed = world.deployed()
+    assert deployed and all(path.startswith(".claude/") for path in deployed), deployed
+    assert all((world.project / path).exists() for path in deployed), deployed
+    assert (world.project / "apm_modules").is_dir(), _evidence(result)
+
+
+def test_an_enabled_experimental_target_flag_installs(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Control: with the flag enabled, ``--target openclaw`` installs as before."""
+    world = _flag_only_world(tmp_path, apm_binary_path, "openclaw", "project")
+    world.flag("enable")
+
+    result = world.apm("install", "--target", "openclaw")
+
+    assert result.returncode == 0, _evidence(result)
+    assert "requires an experimental flag" not in result.stdout + result.stderr, _evidence(result)
+    deployed = world.deployed()
+    assert any(path.endswith("kit-skill/SKILL.md") for path in deployed), deployed
+    assert all((world.project / path).exists() for path in deployed), deployed
