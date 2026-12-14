@@ -200,3 +200,85 @@ def test_a_memoized_listing_is_rooted_where_the_integrator_listed_before(tmp_pat
     assert (memoized.route, memoized.native_root) == (direct.route, direct.native_root)
     assert memoized.children == direct.children
     assert all(path.is_relative_to(real.resolve()) for path in memoized.children.values())
+
+
+def _skill_package(root, folders_with_skill, folders_without):
+    from apm_cli.models.apm_package import APMPackage, DependencyReference, PackageInfo, PackageType
+
+    for name in folders_with_skill:
+        (root / ".apm" / "skills" / name).mkdir(parents=True)
+        (root / ".apm" / "skills" / name / "SKILL.md").write_text(f"---\nname: {name}\n---\n")
+    for name in folders_without:
+        (root / ".apm" / "skills" / name).mkdir(parents=True)
+    (root / "apm.yml").write_text("name: tools\nversion: 1.0.0\n")
+    return PackageInfo(
+        package=APMPackage.from_apm_yml(root / "apm.yml"),
+        install_path=root,
+        dependency_ref=DependencyReference.parse("acme/tools"),
+        package_type=PackageType.APM_PACKAGE,
+    )
+
+
+def test_a_listing_never_holds_a_folder_without_skill_md(tmp_path) -> None:
+    """The names the decision claims come only from folders that hold a SKILL.md."""
+    from apm_cli.install.skill_winners import effective_skill_names
+    from apm_cli.integration.skill_preflight import selected_skill_sources
+
+    info = _skill_package(tmp_path / "tools", ["review"], ["notes"])
+
+    selection = selected_skill_sources(info)
+
+    assert set(selection.children) == {"review"}
+    assert effective_skill_names(info, source_selection=selection) == frozenset({"review"})
+
+
+def test_claiming_names_from_a_listing_stats_no_skill_md(tmp_path, monkeypatch) -> None:
+    """effective_skill_names reads the listing it is given; it does not stat SKILL.md again."""
+    from pathlib import Path
+
+    from apm_cli.install.skill_winners import effective_skill_names
+    from apm_cli.integration.skill_preflight import selected_skill_sources
+
+    info = _skill_package(tmp_path / "tools", ["review", "lint"], [])
+    selection = selected_skill_sources(info)
+    calls = []
+    real_is_file = Path.is_file
+    monkeypatch.setattr(Path, "is_file", lambda self: calls.append(self) or real_is_file(self))
+
+    names = effective_skill_names(info, source_selection=selection)
+
+    assert names == frozenset({"review", "lint"})
+    assert calls == []
+
+
+def test_the_skill_preflight_reads_the_decisions_listing_without_listing_again(
+    tmp_path, monkeypatch
+) -> None:
+    """Given the decision's listing, the selection preflight resolves and lists nothing."""
+    import os
+
+    from apm_cli.install.skill_winners import decided_skill_sources, memoized_skill_sources
+    from apm_cli.integration.skill_preflight import preflight_skill_selection
+
+    info = _skill_package(tmp_path / "tools", ["review"], [])
+    integrator = SimpleNamespace(skill_source_memo={})
+    assert memoized_skill_sources(integrator, info) is None
+    assert integrator.skill_source_memo == {}  # a read never inserts
+    decided = decided_skill_sources(integrator, info)
+    calls = []
+    real_realpath, real_scandir = os.path.realpath, os.scandir
+    monkeypatch.setattr(
+        os.path, "realpath", lambda *a, **k: calls.append(a) or real_realpath(*a, **k)
+    )
+    monkeypatch.setattr(os, "scandir", lambda *a, **k: calls.append(a) or real_scandir(*a, **k))
+
+    passed = preflight_skill_selection(
+        info,
+        skill_subset=None,
+        source_plan=None,
+        source_selection=memoized_skill_sources(integrator, info),
+    )
+
+    assert passed
+    assert memoized_skill_sources(integrator, info) is decided
+    assert calls == []

@@ -137,9 +137,8 @@ def effective_skill_names(
     name_filter = SkillIntegrator._paired_name_filter(
         None if selected is None else frozenset(selected), skill_pairing, target_names
     )
+    # Every listed source holds a SKILL.md (each listing route checks it), so no second stat.
     for source in selection.children.values():
-        if not (source / "SKILL.md").is_file():
-            continue
         if name_filter is not None and source.name not in name_filter:
             continue
         names.add(promoted_skill_name(source.name))
@@ -214,6 +213,15 @@ def decided_skill_sources(skill_integrator, package_info):
     if key is not None:
         memo[key] = selection
     return selection
+
+
+def memoized_skill_sources(skill_integrator, package_info):
+    """The listing this run's same-name decision made for *package_info*, else ``None``.
+
+    Read-only: a consumer with no decision this run lists for itself, as before.
+    """
+    memo = getattr(skill_integrator, "skill_source_memo", None) or {}
+    return memo.get(source_memo_key(package_info))
 
 
 def install_skill_winners(ctx, materialized, deployment_plans) -> SkillWinners:
