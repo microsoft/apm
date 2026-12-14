@@ -512,7 +512,7 @@ class DownloadDelegate:
         # Fast path: use the RegistryClient interface for entry download
         artifactory_get = partial(self._host._resilient_get, allow_netrc=False)
         cfg = self._host.registry_config
-        if cfg is not None and cfg.host == host:
+        if cfg is not None and cfg.serves(scheme, host):
             client = cfg.get_client()
             content = client.fetch_file(
                 owner,
