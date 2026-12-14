@@ -2009,6 +2009,16 @@ _I3_MUTANTS = {
         "tests/unit/install/test_mcp_write_receipts.py::"
         "test_an_unreadable_config_keeps_its_evidence_and_reports_it[commented-strict-json]",
     ],
+    "t1-refusal-empty": [
+        "test_a_malformed_native_config_gets_its_own_diagnosis_and_no_removal_remedy[project-codex-list-table]",
+    ],
+    "t2-nonfile-parses": [
+        "tests/unit/install/test_mcp_write_receipts.py::"
+        "test_an_empty_server_table_proves_absence_only_for_an_object_document[directory]",
+    ],
+    "t3-no-g": [
+        "test_frozen_install_and_audit_give_one_verdict_on_a_kept_mcp_entry[user-edited-claude]",
+    ],
     "e-direct-remove": [
         "test_removing_the_last_server_names_the_kept_remedy_when_refused[project]",
         "test_removing_the_last_server_names_the_kept_remedy_when_refused[user]",

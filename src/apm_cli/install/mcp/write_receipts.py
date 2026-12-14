@@ -966,7 +966,10 @@ def _parses(config: str | None, *, jsonc: bool = False) -> bool:
     path = Path(config)
     try:
         if not path.is_file():  # a directory at the config path holds no entry APM wrote
-            return not path.exists()
+            return (
+                not path.exists()
+                or __import__("os").environ.get("APM_I3_MUTANT", "") == "t2-nonfile-parses"
+            )
         # A leading BOM is valid input; a BOM-only file is blank, as the adapters read it (#5596).
         text = path.read_text(encoding="utf-8").removeprefix("\ufeff")
         if not text.strip():
