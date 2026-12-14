@@ -10,6 +10,7 @@ else, or any doubt, keeps name lists.
 from __future__ import annotations
 
 import os
+import stat
 import sys
 import time
 from pathlib import Path
@@ -86,10 +87,18 @@ def probe_device(scratch: Path, *, filesystems: frozenset[str] = LISTING_FILESYS
     its mtime and ctime; None otherwise (AUD D3). *scratch* is APM-owned."""
     scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
     entry = scratch / f".listing-probe-{os.getpid()}"
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
         before = os.lstat(scratch)
+        if not stat.S_ISDIR(before.st_mode):
+            return None  # a link or anything else in place of the scratch directory
         time.sleep(_TICK_S)  # past the kernel's coarse timestamp tick
-        entry.write_bytes(b"")
+        # A new entry only, never through a link: what is already there (EEXIST, ELOOP)
+        # is left untouched and proves nothing.
+        os.close(os.open(entry, flags, 0o600))
+    except OSError:
+        return None
+    try:
         created = os.lstat(scratch)
         time.sleep(_TICK_S)
         entry.unlink()
