@@ -383,12 +383,20 @@ def _raw_ref_reads(tree: ast.AST) -> list[tuple[str, int]]:
     return found
 
 
+def _may_read_resolved_ref(text: str) -> bool:
+    """Whether *text* can read resolved_ref; most of src never names it.
+
+    Python NFKC-normalizes identifiers, so a non-ASCII spelling such as a
+    fullwidth letter still reads the field: such a file is always parsed.
+    """
+    return not text.isascii() or "resolved_ref" in text
+
+
 def _check_resolved_ref_display(provider: FactsProvider) -> tuple[Violation, ...]:
     findings: list[Violation] = []
     for path in _src_python(provider, exclude={_OWNER}):
         text = source_text(provider.file_facts(path))
-        # Only files that name the field are parsed; most of src never does.
-        if "resolved_ref" not in text:
+        if not _may_read_resolved_ref(text):
             continue
         try:
             tree = ast.parse(text)
