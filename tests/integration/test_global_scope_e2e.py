@@ -636,9 +636,10 @@ class TestGlobalOpenCodeScope:
         )
         assert install.returncode == 0, install.stdout + install.stderr
 
-        native_skill = opencode_root / "skills" / "reviewer" / "SKILL.md"
+        # OpenCode user skills go to the shared ~/.agents/skills it reads (#5831).
+        native_skill = fake_home / ".agents" / "skills" / "reviewer" / "SKILL.md"
         assert native_skill.is_file()
-        assert not (fake_home / ".agents" / "skills" / "reviewer" / "SKILL.md").exists()
+        assert not (opencode_root / "skills" / "reviewer" / "SKILL.md").exists()
 
         compile_result = _run_apm(apm_binary_path, ["compile", "--global"], fake_home, fake_home)
         assert compile_result.returncode == 0, compile_result.stdout + compile_result.stderr
@@ -653,7 +654,7 @@ class TestGlobalOpenCodeScope:
 
         lock_path = fake_home / ".apm" / "apm.lock.yaml"
         first_lock = lock_path.read_bytes()
-        assert ".config/opencode/skills/reviewer/SKILL.md" in first_lock.decode("utf-8")
+        assert ".agents/skills/reviewer/SKILL.md" in first_lock.decode("utf-8")
         first_agents = opencode_agents.encode("utf-8")
         repeat = _run_apm(apm_binary_path, ["compile", "--global"], fake_home, fake_home)
         assert repeat.returncode == 0, repeat.stdout + repeat.stderr

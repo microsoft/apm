@@ -11,6 +11,7 @@ import pytest
 from apm_cli.utils.yaml_io import load_yaml
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 from tests.utils.artifact_snapshot import ArtifactSnapshot, assert_unchanged
+from tests.utils.empty_lock import is_empty_lock_text
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 from tests.utils.lifecycle_state import LifecycleStateRoot, LifecycleStateSnapshot
 from tests.utils.local_git_repository import LocalGitRepositoryFactory
@@ -204,7 +205,7 @@ def test_failed_package_deletion_retains_ownership_until_retry(
     assert "Uninstall complete" in recovered.stdout
     final = LifecycleStateSnapshot.capture(consumer.root, targets=("copilot",))
     assert not load_yaml(consumer.manifest_path)["dependencies"]["apm"]
-    assert final.lockfile_bytes is None
+    assert is_empty_lock_text(final.lockfile_bytes)
     assert final.deployment_records == ()
     assert all(not path.exists() for path in materialized)
     assert not blocked.exists()
@@ -287,7 +288,7 @@ def test_global_failed_package_deletion_preserves_user_scope_until_retry(
     assert not (isolated.home / ".copilot").exists()
     final = LifecycleStateSnapshot.capture(isolated.config_root)
     assert not load_yaml(isolated.config_root / "apm.yml")["dependencies"]["apm"]
-    assert final.lockfile_bytes is None
+    assert is_empty_lock_text(final.lockfile_bytes)
     assert final.deployment_records == ()
     assert not materialized.exists()
     assert_unchanged(project_before, ArtifactSnapshot.capture(isolated.work_root))
@@ -417,7 +418,7 @@ def test_user_edited_target_refusal_retains_ownership_after_package_deletion(
     assert "Uninstall complete" in recovered.stdout
     final = LifecycleStateSnapshot.capture(consumer.root, targets=("copilot",))
     assert not load_yaml(consumer.manifest_path)["dependencies"]["apm"]
-    assert final.lockfile_bytes is None
+    assert is_empty_lock_text(final.lockfile_bytes)
     assert final.deployment_records == ()
     assert not target.exists()
 

@@ -172,7 +172,7 @@ the [policy schema](../policy-schema/).
 
 ### `native-mcp-ownership`
 
-- **What it verifies.** That no MCP runtime holds a same-name entry that differs from a self-defined declared server whose ownership the lockfile does not record. `apm install --frozen` refuses the same entry, so both commands reach one verdict.
+- **What it verifies.** That no MCP runtime the declaration targets holds a same-name entry that differs from a self-defined declared server whose ownership the lockfile does not record. `apm install --frozen` refuses the same entry, so both commands reach one verdict. A runtime the declaration's `targets:` excludes is never judged here; an entry kept there after a refused deselection is reported by `kept-mcp-entries`.
 - **Fails when.** Such an entry exists. The detail names the server and the target. An entry equal to the declaration, including one switched off with `enabled = false`, passes and stays the user's.
 - **Remediation.** Make the entry match the declaration or remove it, then run `apm install`. Audit does not change the native configuration.
 
@@ -187,6 +187,8 @@ the [policy schema](../policy-schema/).
 - **What it verifies.** That no MCP entry is left over that an install without `apm.lock.yaml` kept because it could not confirm the entry is the one APM wrote for a server it no longer deploys (the entry changed since, or this machine's record of it is unusable), or kept for a runtime the manifest's `targets:` no longer select while its server stays declared. It appears only when such an entry exists.
 - **Fails when.** A kept entry is still in the selected config and the lockfile does not manage its server (or, for an entry kept for a runtime no longer targeted, no install has targeted that runtime again), or this machine's MCP write record cannot be used (without a lockfile, or once an install without a lockfile met it, also after the lockfile is rewritten). The detail names the server, the config file and the runtime, or the unusable record file.
 - **Remediation.** Remove each entry you no longer use, or declare the server or target its runtime again, and remove an unusable record file, then run `apm install`. Audit does not change the native configuration.
+- **Refused deselection.** When an install refuses to remove an entry because the user edited it, the lockfile keeps claiming it for a runtime the server's `targets:` no longer select. While that entry is still in its file, or the file is absent from this environment (for example a user-wide config on a CI runner), audit and `apm install --frozen` both fail with exit 1 and print the same lines: `N kept MCP entries APM cannot prove it wrote -- remove each from its file, then run 'apm install' to confirm no kept MCP entry remains`, then one `Kept MCP server '<name>' in <file> (<runtime>)` line per entry. Frozen install writes nothing. If the entry is already gone, the lockfile is only out of date: `config-consistency` reports it and `apm install` updates it. A config APM cannot read gets its own `cannot read <file>` line and no removal remedy.
+- **Limit.** Without this machine's MCP write records (for example in CI), these checks cannot tell why an entry was kept, cannot see a user-wide config that is absent there, and cannot detect an entry the user edited while its declaration changed and moved to another runtime (that install drops the claim; locally, install still refuses to remove the entry). In every case they detect, the printed remedy converges.
 
 ### `shared-mcp-entries`
 

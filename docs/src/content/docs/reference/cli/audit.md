@@ -151,6 +151,9 @@ from violation `details`. SARIF retains it in invocation `primitiveCoverage`
 properties, and text shows discovered hooks even when all checks pass.
 CI `content_findings` identifies each critical finding's actual file and prompt
 pointer separately from inventory; SARIF uses that file, not the lockfile.
+Under `enforcement: warn`, a violated check stays `"passed": true` in CI JSON
+and also carries `"warned": true`; `summary.warned` counts those checks (0 on
+a clean run). SARIF does not report them.
 Automatic `--strip` also refuses user-scoped prompt files when auditing from
 `~/.apm`, even though the traversal root is the home directory. The explicit
 single-file `--file` operation is unchanged.
@@ -328,7 +331,10 @@ its user-directed whole-file scan and remediation behavior.
 
 The default audit replays the install pipeline into a scratch tree and diffs
 the result against the working tree. It catches hand-edits, missing
-integrations, orphaned files, and `unrecorded` files. `unrecorded` applies when
+integrations, orphaned files, and `unrecorded` files. `orphaned` also covers a
+file this machine's deployment receipt lists that no lock entry claims and that
+still holds the bytes APM wrote; `apm install` or `apm prune` removes it, and
+audit never modifies it. `unrecorded` applies when
 replay produced the same normalized bytes as the project but no exact or
 directory `deployed_files` claim covers the path. For shared merge-hook
 targets, audit compares only APM-owned hook entries; user-owned hooks do not

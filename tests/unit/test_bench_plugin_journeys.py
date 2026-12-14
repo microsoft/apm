@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -60,10 +61,13 @@ def test_the_tree_digest_changes_with_one_deployed_byte(tmp_path) -> None:
     assert before[0] != after[0]
 
 
+_ENGINE = [sys.executable, "-m", "apm_cli.cli"]  # this tree's build, asked like a bench side
+
+
 def _ctx(root: Path) -> SimpleNamespace:
     home = root / "home"
     world = SimpleNamespace(isolated=SimpleNamespace(home=home), apm_home=home / ".apm")
-    return SimpleNamespace(world=world, work=root / "work")
+    return SimpleNamespace(world=world, work=root / "work", apm=_ENGINE)
 
 
 @pytest.mark.parametrize("count", [0, journeys._PRE_SKILLS, journeys._SKILLS_AFTER - 1])
@@ -163,7 +167,8 @@ class _World:
     rtt_ms = 0.0
 
     def __init__(self, root: Path) -> None:
-        self.env = dict(os.environ)
+        # Never the host's XDG_CONFIG_HOME: skills must land under this world's home.
+        self.env = {k: v for k, v in os.environ.items() if k != "XDG_CONFIG_HOME"}
         self.isolated = SimpleNamespace(home=root / "home")
         self.apm_home = root / "home" / ".apm"
 
@@ -191,7 +196,7 @@ def _deploying(count: int, body: str) -> journeys.Journey:
 
 def _measured(root: Path, side: str, count: int, body: str) -> dict:
     fixture = journeys.Fixture(name="tree-10", template=root, roots=(".",))
-    ctx = journeys.Context(fixture, _World(root / side), [], root / side / "work")
+    ctx = journeys.Context(fixture, _World(root / side), _ENGINE, root / side / "work")
     ctx.work.mkdir(parents=True)
     args = argparse.Namespace(runs=1, max_load=1e9, load_wait_min=0, profile=False, out=root)
     record = journeys.measure(ctx, _deploying(count, body), args)
@@ -206,7 +211,7 @@ def _measured(root: Path, side: str, count: int, body: str) -> dict:
 )
 def test_measure_marks_only_a_traced_journeys_record(tmp_path, env, traced) -> None:
     fixture = journeys.Fixture(name="tree-10", template=tmp_path, roots=(".",))
-    ctx = journeys.Context(fixture, _World(tmp_path / "side"), [], tmp_path / "side" / "work")
+    ctx = journeys.Context(fixture, _World(tmp_path / "side"), _ENGINE, tmp_path / "side" / "work")
     ctx.work.mkdir(parents=True)
     args = argparse.Namespace(runs=1, max_load=1e9, load_wait_min=0, profile=False, out=tmp_path)
     journey = dataclasses.replace(_deploying(journeys._SKILLS_AFTER, "# good\n"), env=env)
@@ -253,11 +258,15 @@ def test_a_new_side_that_deploys_wrong_output_fails_the_oracle_cell(
 class _SetupCtx(journeys.Context):
     """The real replay setup over scripted commands: (how, paths) per command."""
 
-    def __init__(self, root: Path, timed_code: int = 0) -> None:
+    def __init__(self, root: Path, timed_code: int = 0, env: dict | None = None) -> None:
         self.work = root
-        self.world = SimpleNamespace(isolated=SimpleNamespace(home=root / "home"))
+        home = root / "home"
+        self.world = SimpleNamespace(
+            isolated=SimpleNamespace(home=home), apm_home=home / ".apm", env=env or {}
+        )
         self.calls: list[tuple[str, int]] = []
         self.timed_code = timed_code
+        self.apm = _ENGINE
 
     def fresh_user_state(self) -> None:
         (self.work / "home").mkdir(parents=True, exist_ok=True)
@@ -268,7 +277,12 @@ class _SetupCtx(journeys.Context):
     def timed_run(self, argv, _cwd):
         self.calls.append(("timed", len(argv) - 4))
         self.recorded_home = _home_state(self.work / "home")  # what the recording run saw
-        return self.timed_code, "boom", 0.0
+        home = self.work / "home"
+        newest = max((p.stat().st_mtime for p in home.rglob("*")), default=0.0)
+        self.settled_s = time.time() - newest  # how long the last setup write had settled
+        return self.timed_code, self.timed_tail, 0.0
+
+    timed_tail = "boom"
 
 
 def _home_state(home: Path) -> tuple[int, bool]:
@@ -287,12 +301,135 @@ def test_the_replay_setup_records_under_the_timed_runs_environment(tmp_path) -> 
     assert ctx.calls == [("checked", 9), ("checked", 14), ("timed", 23)]
 
 
+@pytest.mark.parametrize(
+    ("tail", "recording"),
+    [
+        ("[i] verdict record: no record (home not private)\n", "no record (home not private)"),
+        ("[i] verdict record: recorded (2677 paths)\n", "recorded (2677 paths)"),
+        ("no trace\n", "untraced"),
+    ],
+)
+def test_the_replay_setup_keeps_its_recording_runs_outcome(tmp_path, tail, recording) -> None:
+    ctx = _SetupCtx(tmp_path)
+    ctx.timed_tail = tail
+
+    journeys._setup_plugins_replay(ctx)
+
+    assert (tmp_path / "home" / ".config" / "opencode").is_dir()
+    assert ctx.recording == recording
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        journeys._setup_plugins_replay,
+        lambda ctx: journeys._setup_plugins_replay_churned(ctx, journeys._home_churn),
+    ],
+    ids=["replay", "churned"],
+)
+def test_the_recording_run_starts_after_every_setup_write_settled(tmp_path, setup) -> None:
+    ctx = _SetupCtx(tmp_path)
+
+    setup(ctx)
+
+    assert (tmp_path / "home" / ".config" / "opencode").is_dir()
+    assert ctx.settled_s > 2.0  # past the record's 2 s racy grain
+
+
+@pytest.mark.parametrize(
+    ("xdg", "root"),
+    [
+        ("xdg-config", "xdg-config/opencode"),
+        ("", "home/.config/opencode"),
+        (None, "home/.config/opencode"),
+    ],
+    ids=["xdg-set", "xdg-blank", "xdg-unset"],
+)
+def test_the_plugin_setup_and_oracle_follow_opencodes_user_root(tmp_path, xdg, root) -> None:
+    env = {} if xdg is None else {"XDG_CONFIG_HOME": str(tmp_path / xdg) if xdg else ""}
+    ctx = _SetupCtx(tmp_path, env=env)
+
+    journeys._setup_plugins(ctx)
+
+    assert (tmp_path / root).is_dir()  # the setup made OpenCode's user root
+    # Skills deploy to the shared ~/.agents/skills whatever XDG says (#5831).
+    assert journeys._skills_dir(ctx) == tmp_path / "home" / ".agents" / "skills"
+
+
+def _stub_build(root: Path, deploy_root: str | None) -> tuple[list[str], Path]:
+    """A stand-in apm build whose own code maps OpenCode skills under *deploy_root*."""
+    integration = root / "stub" / "apm_cli" / "integration"
+    integration.mkdir(parents=True)
+    (root / "stub" / "apm_cli" / "__init__.py").write_text("", encoding="utf-8")
+    (integration / "__init__.py").write_text("", encoding="utf-8")
+    (integration / "targets.py").write_text(
+        "from types import SimpleNamespace as N\n"
+        f"_USER = N(primitives={{'skills': N(deploy_root={deploy_root!r}, subdir='skills')}})\n"
+        "_PROJECT = N(primitives={'skills': N(deploy_root='.agents', subdir='skills')})\n"
+        "KNOWN_TARGETS = {'opencode': N(for_scope=lambda user_scope=False: "
+        "_USER if user_scope else _PROJECT)}\n",
+        encoding="utf-8",
+    )
+    return [sys.executable, "-m", "apm_cli.cli"], root / "stub"
+
+
+@pytest.mark.parametrize(
+    ("deploy_root", "deployed_under", "fails"),
+    [
+        (".agents", ".agents", False),
+        (".agents", ".config/opencode", True),
+        (None, ".config/opencode", False),
+        (None, ".agents", True),
+    ],
+    ids=[
+        "shared-build-own-root",
+        "shared-build-wrong-root",
+        "pre-5831-own-root",
+        "pre-5831-wrong-root",
+    ],
+)
+def test_each_build_is_judged_by_the_skills_root_its_own_code_resolves(
+    tmp_path, monkeypatch, deploy_root, deployed_under, fails
+) -> None:
+    """#5831 moved user-scope OpenCode skills, so base and new may deploy to different
+    roots: each side's oracle counts the root ITS code resolves, and all 66 must be there."""
+    apm, stub = _stub_build(tmp_path, deploy_root)
+    monkeypatch.setenv("PYTHONPATH", str(stub))
+    ctx = _ctx(tmp_path)
+    ctx.apm = apm
+    skills = tmp_path / "home" / deployed_under / "skills"
+    for index in range(journeys._SKILLS_AFTER):
+        (skills / f"s{index:02d}").mkdir(parents=True)
+        (skills / f"s{index:02d}" / "SKILL.md").write_text("# s\n", encoding="utf-8")
+
+    oracle = journeys._plugin_oracle(ctx)
+
+    assert (skills / "s00" / "SKILL.md").is_file()  # the deployment is on disk either way
+    assert ("mismatch" in oracle) is fails
+    assert oracle["skills"] == (0 if fails else journeys._SKILLS_AFTER)
+
+
+def test_a_build_the_harness_cannot_ask_fails_closed(tmp_path) -> None:
+    """No interpreter beside the apm: never judge it by the harness's own code."""
+    binary = tmp_path / "bin" / "apm"
+    binary.parent.mkdir()
+    binary.write_text("", encoding="utf-8")
+    ctx = _ctx(tmp_path)
+    ctx.apm = [str(binary)]
+
+    with pytest.raises(RuntimeError, match="cannot ask the apm build"):
+        journeys._plugin_oracle(ctx)
+    assert not (tmp_path / "home" / ".agents").exists()
+
+
 def test_a_failed_recording_run_fails_the_replay_setup(tmp_path) -> None:
     with pytest.raises(RuntimeError, match=r"failed \(1\)"):
         journeys._setup_plugins_replay(_SetupCtx(tmp_path, timed_code=1))
 
 
-def _traced(root: Path, side: str, shard: int, replay: str, *, traced: bool = True) -> None:
+def _traced(
+    root: Path, side: str, shard: int, replay: str, *, traced: bool = True, recording: str = ""
+) -> None:
     record = {
         **({"traced": True} if traced else {}),
         "fixture": "tree-10",
@@ -301,7 +438,7 @@ def _traced(root: Path, side: str, shard: int, replay: str, *, traced: bool = Tr
         "cpu_p50_s": 1.0,
         "error": "",
         "traffic": {},
-        "samples": [{"replay": replay}],
+        "samples": [{"replay": replay, **({"recording": recording} if recording else {})}],
     }
     path = root / f"shard-{shard}" / "runs" / f"{side}-00" / "journeys-r.json"
     path.parent.mkdir(parents=True)
@@ -333,6 +470,24 @@ def test_a_traced_journey_that_never_engaged_reports_untraced(tmp_path, capsys) 
     assert rc == 0
     assert out.rstrip().endswith(
         "| tree-10 | install-g-23-plugins-replay | untraced: 1/1 samples | untraced: 1/1 samples |"
+    )
+
+
+def test_the_report_names_why_the_recording_run_wrote_no_record(tmp_path, capsys) -> None:
+    for shard in (1, 2):
+        _traced(tmp_path, "base", shard, "", recording="untraced")
+        _traced(
+            tmp_path, "new", shard, "miss (no record)", recording="no record (home not private)"
+        )
+
+    rc = ci_bench.main(["report", str(tmp_path), "--shards", "2", "--pairs", "1"])
+    out = capsys.readouterr().out
+
+    assert rc == 0
+    assert out.rstrip().endswith(
+        "| tree-10 | install-g-23-plugins-replay "
+        "| recording run: untraced: 2; untraced: 2/2 samples "
+        "| miss (no record): 2; recording run: no record (home not private): 2 |"
     )
 
 

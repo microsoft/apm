@@ -1,5 +1,5 @@
 {
-  "description": "Count budgets per journey (perf promise engine layer 1; tests/fixtures/perf/count_budgets.py). budget = measured + max(1, 5%, jitter + 1); jitter (optional) is the counter's largest move between two runs of one build, from a cited A/A run. A row changes only in a PR that re-measures it and states reason and pr.",
+  "description": "Count budgets per journey (perf promise engine layer 1; tests/fixtures/perf/count_budgets.py). budget <= measured + max(1, 5%, jitter + 1), jitter from AA_JITTER for fs.stat_calls, fs.open_reads, fs.lstat_calls and fs.scandir_calls only (A/A run 49122724995). A row changes only in a PR that re-measures it and states reason and pr.",
   "journeys": {
     "install-cold": {
       "fs.files_written": {
@@ -273,11 +273,10 @@
         "pr": "#5345"
       },
       "fs.open_reads": {
-        "budget": 40,
+        "budget": 42,
         "measured": 38,
-        "jitter": 3,
-        "reason": "budget 38 -> 40 (#5838 count-jitter, PERF): QL's standard slack over the measured 38; at 0 headroom any run-to-run read jitter would fail CI (open_reads moved by up to 3 within one runner, v0.40.2 Linux A/A run 49122724995). 27 -> 38: apm outdated reads the root apm.yml and every installed package's apm.yml (local packages included) to query a dependency over its declared transport (#5954); resolved_by names only one declaring parent. Linux PR CI Lifecycle Smoke shard 2 measured 38 at ed43e439, which read every installed manifest",
-        "pr": "#5968"
+        "reason": "budget 40 -> 42, measured 38 (FU-6156, #5838 count-jitter): headroom 2 was below the open_reads run-to-run jitter (AA_JITTER 3); budget = measured + 4 = measured + AA_JITTER + 1. Measured 38 on every Linux sample of the composed Train 4 tips: 87cdf256 (CI 49197456753 attempts 1 and 2) and 24fda643 (CI 49201001944, Lifecycle Smoke Shard 10 job 151358316885). Prior: 27 -> 38 when apm outdated began reading every installed package's apm.yml (#5954, #5968)",
+        "pr": "#6238"
       },
       "fs.realpath_calls": {
         "budget": 33,
@@ -288,15 +287,13 @@
       "fs.scandir_calls": {
         "budget": 6,
         "measured": 2,
-        "jitter": 3,
         "reason": "budget 3 -> 6 (#5838 count-jitter, PERF): measured + 4, above the within-runner scandir jitter (up to +3 on one runner, v0.40.2 Linux A/A run 49122724995); the 1 of headroom was below it. 2 -> 2 on the composed train-5 tip ace1dbb5 (Linux PR CI Lifecycle Smoke): unchanged",
         "pr": "#5847"
       },
       "fs.stat_calls": {
         "budget": 217,
         "measured": 206,
-        "jitter": 5,
-        "reason": "budget 206 -> 217 (#5838 count-jitter, PERF): QL's standard slack over the measured 206; at 0 headroom any run-to-run stat jitter would fail CI (v0.40.2 Linux A/A run 49122724995 moved stat_calls by up to 9 within one runner on other journeys). 165 -> 206: apm outdated reads the root apm.yml and every installed package's apm.yml (local packages included) to query a dependency over its declared transport (#5954). Lifecycle Smoke shard 2 (no token) measured 200 at ed43e439; the token-set Integration Tests shard adds 6 (181 vs 175 at merge ea833d8)",
+        "reason": "budget 206 -> 217 (#5838 count-jitter, PERF): QL's standard slack over the measured 206; at 0 headroom any run-to-run stat jitter would fail CI (v0.40.2 Linux A/A run 49122724995 moved stat_calls by -4..+5 (spread 9) within one runner on other journeys). 165 -> 206: apm outdated reads the root apm.yml and every installed package's apm.yml (local packages included) to query a dependency over its declared transport (#5954). Lifecycle Smoke shard 2 (no token) measured 200 at ed43e439; the token-set Integration Tests shard adds 6 (181 vs 175 at merge ea833d8)",
         "pr": "#5968"
       },
       "git.config": {
@@ -1282,6 +1279,254 @@
         "measured": 1366,
         "reason": "baseline: apm list over 50 skills deployed for claude and copilot (50 copy pairs compared by content, size first then raw bytes); Linux PR CI Lifecycle Smoke Shard 7, run 47806834081",
         "pr": "#5916"
+      }
+    },
+    "install-local-claude-hookfree": {
+      "fs.files_written": {
+        "budget": 118,
+        "measured": 112,
+        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe; 0 is the named 0.41 follow-up via a shared settings.json observation); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 2 sample(s)",
+        "pr": "#6263"
+      },
+      "fs.hash_objects": {
+        "budget": 446,
+        "measured": 424,
+        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe; 0 is the named 0.41 follow-up via a shared settings.json observation); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "pr": "#6263"
+      },
+      "fs.hashed_bytes": {
+        "budget": 28200,
+        "measured": 26857,
+        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe; 0 is the named 0.41 follow-up via a shared settings.json observation); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "pr": "#6263"
+      },
+      "fs.lockfile_reads": {
+        "budget": 28,
+        "measured": 26,
+        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe; 0 is the named 0.41 follow-up via a shared settings.json observation); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "pr": "#6263"
+      },
+      "fs.lstat_calls": {
+        "budget": 2653,
+        "measured": 2526,
+        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe; 0 is the named 0.41 follow-up via a shared settings.json observation); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "pr": "#6263"
+      },
+      "fs.open_reads": {
+        "budget": 1195,
+        "measured": 1138,
+        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe; 0 is the named 0.41 follow-up via a shared settings.json observation); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "pr": "#6263"
+      },
+      "fs.realpath_calls": {
+        "budget": 228,
+        "measured": 217,
+        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe; 0 is the named 0.41 follow-up via a shared settings.json observation); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "pr": "#6263"
+      },
+      "fs.scandir_calls": {
+        "budget": 775,
+        "measured": 738,
+        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe; 0 is the named 0.41 follow-up via a shared settings.json observation); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "pr": "#6263"
+      },
+      "fs.stat_calls": {
+        "budget": 8867,
+        "measured": 8444,
+        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe; 0 is the named 0.41 follow-up via a shared settings.json observation); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "pr": "#6263"
+      },
+      "git.remote": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "baseline: converged claude re-install of a local package, no hook (#6263: +1 stat, the apm-hooks.json probe; 0 is the named 0.41 follow-up via a shared settings.json observation); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "pr": "#6263"
+      }
+    },
+    "install-local-claude-hooked": {
+      "fs.files_written": {
+        "budget": 124,
+        "measured": 118,
+        "reason": "baseline: converged claude re-install of a local package with one merged hook (#6263: +1 stat, +1 sidecar read and its containment lstats); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 2 sample(s)",
+        "pr": "#6263"
+      },
+      "fs.hash_objects": {
+        "budget": 459,
+        "measured": 437,
+        "reason": "baseline: converged claude re-install of a local package with one merged hook (#6263: +1 stat, +1 sidecar read and its containment lstats); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "pr": "#6263"
+      },
+      "fs.hashed_bytes": {
+        "budget": 77829,
+        "measured": 74122,
+        "reason": "baseline: converged claude re-install of a local package with one merged hook (#6263: +1 stat, +1 sidecar read and its containment lstats); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "pr": "#6263"
+      },
+      "fs.lockfile_reads": {
+        "budget": 30,
+        "measured": 28,
+        "reason": "baseline: converged claude re-install of a local package with one merged hook (#6263: +1 stat, +1 sidecar read and its containment lstats); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "pr": "#6263"
+      },
+      "fs.lstat_calls": {
+        "budget": 2879,
+        "measured": 2741,
+        "reason": "baseline: converged claude re-install of a local package with one merged hook (#6263: +1 stat, +1 sidecar read and its containment lstats); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "pr": "#6263"
+      },
+      "fs.open_reads": {
+        "budget": 1242,
+        "measured": 1182,
+        "reason": "baseline: converged claude re-install of a local package with one merged hook (#6263: +1 stat, +1 sidecar read and its containment lstats); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "pr": "#6263"
+      },
+      "fs.realpath_calls": {
+        "budget": 263,
+        "measured": 250,
+        "reason": "baseline: converged claude re-install of a local package with one merged hook (#6263: +1 stat, +1 sidecar read and its containment lstats); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "pr": "#6263"
+      },
+      "fs.scandir_calls": {
+        "budget": 791,
+        "measured": 753,
+        "reason": "baseline: converged claude re-install of a local package with one merged hook (#6263: +1 stat, +1 sidecar read and its containment lstats); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "pr": "#6263"
+      },
+      "fs.stat_calls": {
+        "budget": 8984,
+        "measured": 8556,
+        "reason": "baseline: converged claude re-install of a local package with one merged hook (#6263: +1 stat, +1 sidecar read and its containment lstats); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "pr": "#6263"
+      },
+      "git.remote": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "baseline: converged claude re-install of a local package with one merged hook (#6263: +1 stat, +1 sidecar read and its containment lstats); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux composed -full run 49250072120 (queue/t5/p1-full 95bd01b3, #6263@f022ada1), Lifecycle Smoke Shard 4 job 151517779780, max of 1 sample(s)",
+        "pr": "#6263"
+      }
+    },
+    "install-local-claude-dropped": {
+      "fs.files_written": {
+        "budget": 20,
+        "measured": 19,
+        "reason": "baseline: a pull dropped the last hook package, fast path on: it declines right after its lock read (#6263); files_written +2 over the off pass is fast_entry's lifecycle-lock floor (QL ruling A); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
+        "pr": "#6311"
+      },
+      "fs.hash_objects": {
+        "budget": 310,
+        "measured": 295,
+        "reason": "baseline: a pull dropped the last hook package, fast path on: it declines right after its lock read (#6263); files_written +2 over the off pass is fast_entry's lifecycle-lock floor (QL ruling A); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
+        "pr": "#6311"
+      },
+      "fs.hashed_bytes": {
+        "budget": 18165,
+        "measured": 17300,
+        "reason": "baseline: a pull dropped the last hook package, fast path on: it declines right after its lock read (#6263); files_written +2 over the off pass is fast_entry's lifecycle-lock floor (QL ruling A); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
+        "pr": "#6311"
+      },
+      "fs.lockfile_reads": {
+        "budget": 26,
+        "measured": 24,
+        "reason": "baseline: a pull dropped the last hook package, fast path on: it declines right after its lock read (#6263); files_written +2 over the off pass is fast_entry's lifecycle-lock floor (QL ruling A); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
+        "pr": "#6311"
+      },
+      "fs.lstat_calls": {
+        "budget": 5433,
+        "measured": 5174,
+        "reason": "baseline: a pull dropped the last hook package, fast path on: it declines right after its lock read (#6263); files_written +2 over the off pass is fast_entry's lifecycle-lock floor (QL ruling A); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
+        "pr": "#6311"
+      },
+      "fs.open_reads": {
+        "budget": 507,
+        "measured": 482,
+        "reason": "baseline: a pull dropped the last hook package, fast path on: it declines right after its lock read (#6263); files_written +2 over the off pass is fast_entry's lifecycle-lock floor (QL ruling A); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
+        "pr": "#6311"
+      },
+      "fs.realpath_calls": {
+        "budget": 649,
+        "measured": 618,
+        "reason": "baseline: a pull dropped the last hook package, fast path on: it declines right after its lock read (#6263); files_written +2 over the off pass is fast_entry's lifecycle-lock floor (QL ruling A); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
+        "pr": "#6311"
+      },
+      "fs.scandir_calls": {
+        "budget": 9,
+        "measured": 5,
+        "reason": "baseline: a pull dropped the last hook package, fast path on: it declines right after its lock read (#6263); files_written +2 over the off pass is fast_entry's lifecycle-lock floor (QL ruling A); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
+        "pr": "#6311"
+      },
+      "fs.stat_calls": {
+        "budget": 2826,
+        "measured": 2691,
+        "reason": "baseline: a pull dropped the last hook package, fast path on: it declines right after its lock read (#6263); files_written +2 over the off pass is fast_entry's lifecycle-lock floor (QL ruling A); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
+        "pr": "#6311"
+      },
+      "git.remote": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "baseline: a pull dropped the last hook package, fast path on: it declines right after its lock read (#6263); files_written +2 over the off pass is fast_entry's lifecycle-lock floor (QL ruling A); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
+        "pr": "#6311"
+      }
+    },
+    "install-local-claude-dropped-full": {
+      "fs.files_written": {
+        "budget": 18,
+        "measured": 17,
+        "reason": "baseline: the same drop with APM_INSTALL_FAST_PATH=0: the full pass that retires the entry (#6263); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
+        "pr": "#6311"
+      },
+      "fs.hash_objects": {
+        "budget": 310,
+        "measured": 295,
+        "reason": "baseline: the same drop with APM_INSTALL_FAST_PATH=0: the full pass that retires the entry (#6263); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
+        "pr": "#6311"
+      },
+      "fs.hashed_bytes": {
+        "budget": 18165,
+        "measured": 17300,
+        "reason": "baseline: the same drop with APM_INSTALL_FAST_PATH=0: the full pass that retires the entry (#6263); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
+        "pr": "#6311"
+      },
+      "fs.lockfile_reads": {
+        "budget": 25,
+        "measured": 23,
+        "reason": "baseline: the same drop with APM_INSTALL_FAST_PATH=0: the full pass that retires the entry (#6263); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
+        "pr": "#6311"
+      },
+      "fs.lstat_calls": {
+        "budget": 5393,
+        "measured": 5136,
+        "reason": "baseline: the same drop with APM_INSTALL_FAST_PATH=0: the full pass that retires the entry (#6263); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
+        "pr": "#6311"
+      },
+      "fs.open_reads": {
+        "budget": 502,
+        "measured": 478,
+        "reason": "baseline: the same drop with APM_INSTALL_FAST_PATH=0: the full pass that retires the entry (#6263); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
+        "pr": "#6311"
+      },
+      "fs.realpath_calls": {
+        "budget": 643,
+        "measured": 612,
+        "reason": "baseline: the same drop with APM_INSTALL_FAST_PATH=0: the full pass that retires the entry (#6263); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
+        "pr": "#6311"
+      },
+      "fs.scandir_calls": {
+        "budget": 9,
+        "measured": 5,
+        "reason": "baseline: the same drop with APM_INSTALL_FAST_PATH=0: the full pass that retires the entry (#6263); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
+        "pr": "#6311"
+      },
+      "fs.stat_calls": {
+        "budget": 2802,
+        "measured": 2668,
+        "reason": "baseline: the same drop with APM_INSTALL_FAST_PATH=0: the full pass that retires the entry (#6263); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
+        "pr": "#6311"
+      },
+      "git.remote": {
+        "budget": 3,
+        "measured": 2,
+        "reason": "baseline: the same drop with APM_INSTALL_FAST_PATH=0: the full pass that retires the entry (#6263); restore in place to keep the original receipt binding and check that #3188 removes all 50 receipted skills; recreating the root can add file verification and receipt rebinding before the same cleanup, a possible cause of the Linux count split (#6311); counted via python -m apm_cli.cli, which bypasses the verdict record; Linux run 49291648321 (#6311@9e1cf4a3 on main 83e9aff8), Lifecycle Smoke Shard 4 job 151660360135, max of 5 sample(s), spread 0",
+        "pr": "#6311"
       }
     }
   },

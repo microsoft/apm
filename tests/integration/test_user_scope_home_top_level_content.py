@@ -258,3 +258,26 @@ def test_reinstalling_a_project_rooted_at_home_keeps_what_it_deployed(
     assert _project_tree(root) == before
     assert "x.prompt.md" in lock_before
     assert "x.prompt.md" in (root / "apm.lock.yaml").read_text(encoding="utf-8")
+
+
+def test_an_upgrade_keeps_a_top_level_copy_the_user_edited(
+    apm_binary_path: Path, home: Path
+) -> None:
+    # The copy an earlier release deployed (recorded as this scope's local content),
+    # then edited by the user before the upgrade.
+    subdir, body = _SOURCE["prompts"]
+    source = home / ".apm" / subdir / _name(DIRECT_SOURCE_PATTERNS["prompts"])
+    source.parent.mkdir(parents=True)
+    source.write_text(body, encoding="utf-8")
+    _install(apm_binary_path, home)
+    copies = _deployed(home, "stray")
+    assert copies, "the earlier copies were deployed"
+    edited = home / copies[0]
+    edited.write_text(edited.read_text(encoding="utf-8") + "\nmy edit\n", encoding="utf-8")
+    before = edited.read_bytes()
+    shutil.move(source, home / source.name)
+
+    upgrade = _install(apm_binary_path, home)
+
+    assert edited.read_bytes() == before
+    assert copies[0] in upgrade.stdout + upgrade.stderr, upgrade.stdout + upgrade.stderr

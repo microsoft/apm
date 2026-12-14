@@ -3,12 +3,11 @@
 A journey's counters (git spawns by verb, HTTP requests and connects, hashing,
 files written, path calls, lockfile reads) come from
 :func:`tests.fixtures.perf.counters.run_counted` and the offline world's
-traffic. They are counts, so they can gate a required check; a few path and
-read counters still move by a few calls between two runs of one build (#5838).
-``tests/perf/count_budgets.json`` holds one row per journey and counter:
-``{"budget", "measured", "reason", "pr"}`` and an optional ``"jitter"`` (that
-largest move, from an A/A run the reason cites), with
-``budget <= measured + slack(measured, jitter)``. Any counter over its budget fails, and
+traffic. They are counts, so they can gate a required check; four path and
+read counters still move by a few calls between two runs of one build
+(``AA_JITTER``, #5838). ``tests/perf/count_budgets.json`` holds one row per
+journey and counter: ``{"budget", "measured", "reason", "pr"}``, with
+``budget <= measured + counter_slack(counter, measured)``. Any counter over its budget fails, and
 so does a counter with no row (an unbudgeted cost). A counter that drops below
 its measured count by more than the slack yields a "tighten" note, so budgets ratchet
 down in an explicit PR.
@@ -50,7 +49,16 @@ PLUGIN_JOURNEYS = ("install-g-14-plugins", "install-g-23-plugins-repass")
 # apm list over the 50 skills deployed for two targets: 50 same-name copy pairs,
 # compared by content (size first, then raw bytes) -- open_reads and hashed_bytes.
 LIST_JOURNEYS = ("list-50-skills-2-targets",)
-JOURNEYS = TREE_JOURNEYS + SKILL_JOURNEYS + PLUGIN_JOURNEYS + LIST_JOURNEYS
+# A converged claude project re-installing one local package (local packages
+# re-integrate on every install): without hooks, and with a hook merged into
+# .claude/settings.json (an apm-hooks.json sidecar exists) (#6263).
+CLAUDE_JOURNEYS = (
+    "install-local-claude-hookfree",
+    "install-local-claude-hooked",
+    "install-local-claude-dropped",
+    "install-local-claude-dropped-full",
+)
+JOURNEYS = TREE_JOURNEYS + SKILL_JOURNEYS + PLUGIN_JOURNEYS + LIST_JOURNEYS + CLAUDE_JOURNEYS
 _FS_COUNTERS = (
     "files_written",
     "lockfile_reads",
@@ -66,13 +74,28 @@ _HTTP_COUNTERS = ("requests", "connects")
 _PR = re.compile(r"#[1-9]\d*")
 
 
+# The largest move of each jittering counter between two runs of one build on one
+# runner: v0.40.2 Linux A/A, perf-bench run 49122724995 (regent 16:34, step 3).
+# Every other counter was exact there and keeps the standard slack.
+AA_JITTER: dict[str, int] = {
+    "fs.stat_calls": 5,
+    "fs.open_reads": 3,
+    "fs.lstat_calls": 3,
+    "fs.scandir_calls": 3,
+}
+
+
 def slack(measured: int, jitter: int = 0) -> int:
     """The headroom a budget gives its measured count: max(1, 5%, jitter + 1).
 
-    *jitter* is the largest move of the counter between two runs of one build on
-    one runner, measured by an A/A run the row's reason cites (#5838).
+    *jitter* is the counter's ``AA_JITTER`` entry (0 for an exact counter).
     """
     return max(1, math.ceil(measured * 0.05), jitter + 1 if jitter else 0)
+
+
+def counter_slack(counter: str, measured: int) -> int:
+    """*counter*'s headroom over *measured*: :func:`slack` with its ``AA_JITTER`` entry."""
+    return slack(measured, AA_JITTER.get(counter, 0))
 
 
 def flatten(counts: Mapping[str, object], traffic: Mapping[str, int]) -> dict[str, int]:
@@ -106,11 +129,11 @@ def compare(
                 f"{journey} {counter}: {label}, observed {value} (+{value - budget}); "
                 "a regression, or a justified change that needs a budget row with reason and pr"
             )
-        elif row and value < int(row["measured"]) - slack(int(row["measured"])):
+        elif row and value < int(row["measured"]) - counter_slack(counter, int(row["measured"])):
             # Below the measured baseline by more than its slack: a real drop, not jitter.
             tighten.append(
                 f"{journey} {counter}: observed {value}, budget {budget}: tighten to "
-                f"{value + slack(value)} in a PR"
+                f"{value + counter_slack(counter, value)} in a PR"
             )
     return over, tighten
 
@@ -128,17 +151,16 @@ def row_problems(journeys: Mapping[str, Mapping[str, Mapping[str, object]]]) -> 
                 problems.append(f"{where}: no reason")
             if not _PR.fullmatch(str(row.get("pr") or "")):
                 problems.append(f"{where}: pr must be '#<number>', got {row.get('pr')!r}")
+            if "jitter" in row:
+                problems.append(f"{where}: jitter is not a row field; AA_JITTER holds it")
             budget, measured = row.get("budget"), row.get("measured")
-            jitter = row.get("jitter", 0)
             if not isinstance(budget, int) or not isinstance(measured, int) or measured < 0:
                 problems.append(f"{where}: budget and measured must be non-negative integers")
-            elif not isinstance(jitter, int) or jitter < 0:
-                problems.append(f"{where}: jitter must be a non-negative integer")
             elif budget < measured:
                 problems.append(f"{where}: budget {budget} is below measured {measured}")
-            elif budget > measured + slack(measured, jitter):
+            elif budget > measured + counter_slack(counter, measured):
                 problems.append(
                     f"{where}: budget {budget} exceeds measured {measured} + slack "
-                    f"{slack(measured, jitter)}; budgets only grow with a re-measured row"
+                    f"{counter_slack(counter, measured)}; budgets only grow with a re-measured row"
                 )
     return problems

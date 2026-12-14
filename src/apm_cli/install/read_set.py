@@ -121,6 +121,15 @@ class ReadSet:
         # Paths a probe found absent (AUD W1): one that exists at the snapshot was
         # created during the run.
         self.absent: set[str] = set()
+        # Paths a probe, open or listing found PRESENT (#5838 record v3, Tb-1): one that
+        # is gone at the snapshot was deleted during the run, whatever was noted before.
+        self.seen_present: set[str] = set()
+        self.seen_objects: list[Any] = []
+        # Of those, the ones a probe FOLLOWED through links (stat, access): their final
+        # target existed then, so it must still exist at the snapshot (C1).
+        # path -> the file type (S_IFMT) the probe saw at the end of the chain, or None
+        # when it only learnt presence (access).
+        self.followed: dict[str, int | None] = {}
 
     def _path(self, path: Any) -> str | None:
         if isinstance(path, int):
@@ -192,6 +201,21 @@ class ReadSet:
         else:
             self.wrote(event, (absolute,))
 
+    def saw(self, path: Any, followed: bool = False, kind: int | None = None) -> None:
+        if type(path) is str:
+            self.seen_present.add(path)
+            if followed:
+                self._typed(path, kind)
+        elif path is not None and type(path) is not int:
+            self.seen_objects.append(path)  # named once, in snapshot()
+            if followed:
+                self._typed(_raw(path), kind)
+
+    def _typed(self, key: str, kind: int | None) -> None:
+        # AUD R1: a presence-only probe (no type) never erases a type already seen.
+        if kind is not None or key not in self.followed:
+            self.followed[key] = kind
+
     def doubt(self, reason: str) -> None:
         if len(self.doubts) < 8:
             self.doubts.append(reason)
@@ -259,6 +283,7 @@ _ACTIVE: list[ReadSet] = []
 # The active read set's probe recorders, read by the stat wrappers (None: inactive).
 _ADD: Any = None
 _APPEND: Any = None
+_SEEN: Any = None
 _LOCK = threading.Lock()
 _HOOKED: list[bool] = []
 _REAL: dict[str, Any] = {}
@@ -327,8 +352,12 @@ def _wrap(name: str) -> Any:
         except (FileNotFoundError, NotADirectoryError):
             _note_absent(path)
             raise
-        if result is False and _ACTIVE and _lstat(_raw(path)) is None:
-            _note_absent(path)  # os.access answers absence without raising (#6053 H3)
+        if result is False:
+            if _ACTIVE and _lstat(_raw(path)) is None:
+                _note_absent(path)  # os.access answers absence without raising (#6053 H3)
+        elif _SEEN is not None and not kwargs.get("dir_fd"):
+            # Tb-1: success only (access: True, following links unless told not to).
+            _SEEN(path, name == "access" and kwargs.get("follow_symlinks", True))
         return result
 
     _REAL[name] = real
@@ -341,13 +370,20 @@ def _wrap_absence(key: str, real: Any) -> Any:
     there from one deleted after the read (#6053 H1)."""
 
     def wrapper(*args: Any, **kwargs: Any) -> Any:
+        # The open audit event carries no dir_fd: a path relative to a directory fd
+        # would be keyed as cwd/name, so such a call is a doubt (AUD residual).
+        if _ADD is not None and kwargs.get("dir_fd") is not None:
+            _ACTIVE[-1].doubt(f"{key} relative to a directory fd")
         try:
-            return real(*args, **kwargs)
+            result = real(*args, **kwargs)
         except (FileNotFoundError, NotADirectoryError):
             if _ACTIVE:
                 path = args[0] if args else kwargs.get("file", kwargs.get("path", "."))
                 _note_absent(path)
             raise
+        if _SEEN is not None and not kwargs.get("dir_fd"):
+            _SEEN(args[0] if args else kwargs.get("file", kwargs.get("path", ".")))
+        return result
 
     _REAL[key] = real
     return wrapper
@@ -366,13 +402,40 @@ def _wrap_stat(name: str, real: Any) -> Any:
                 _APPEND(path)  # named once, in snapshot()
         try:
             if name == "lstat":
-                return real(path, dir_fd=dir_fd)
-            return real(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+                result = real(path, dir_fd=dir_fd)
+            else:
+                result = real(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
         except (FileNotFoundError, NotADirectoryError):
             _note_absent(path)
             raise
+        if _SEEN is not None and dir_fd is None:
+            # Tb-1: success only; a followed stat also keeps the type it saw (C1).
+            _SEEN(path, name == "stat" and follow_symlinks, stat.S_IFMT(result.st_mode))
+        return result
 
     return wrapper
+
+
+# Capability sets callers test by identity (``os.open in os.supports_dir_fd``),
+# some once at import: a wrapper joins each set its real function is in.
+_CAPABILITIES = ("supports_dir_fd", "supports_fd", "supports_follow_symlinks")
+
+
+def _install_os(name: str, wrapper: Any) -> None:
+    real = getattr(os, name)
+    for attr in _CAPABILITIES:
+        members = getattr(os, attr, None)
+        if members is not None and real in members:
+            members.add(wrapper)
+    setattr(os, name, wrapper)
+
+
+def _restore_os(name: str, real: Any) -> None:
+    wrapper = getattr(os, name)
+    setattr(os, name, real)
+    if wrapper is not real:
+        for attr in _CAPABILITIES:
+            getattr(os, attr, set()).discard(wrapper)
 
 
 def _note_absent(path: Any) -> None:
@@ -409,7 +472,7 @@ def start(
             _HOOKED.append(True)
         for name in ("stat", "lstat", "access", "readlink"):
             if name not in _REAL:
-                setattr(os, name, _wrap(name))
+                _install_os(name, _wrap(name))
         if "rmtree" not in _REAL:
             _REAL["rmtree"] = shutil.rmtree
             shutil.rmtree = _rmtree
@@ -417,16 +480,17 @@ def start(
             builtins.open = io.open = _wrap_absence("io.open", io.open)  # one object
         for name in ("open", "listdir", "scandir"):
             if f"os.{name}" not in _REAL:
-                setattr(os, name, _wrap_absence(f"os.{name}", getattr(os, name)))
+                _install_os(name, _wrap_absence(f"os.{name}", getattr(os, name)))
         _ACTIVE.append(reads)
         _bind(reads)
     return reads
 
 
 def _bind(reads: ReadSet | None) -> None:
-    global _ADD, _APPEND
+    global _ADD, _APPEND, _SEEN
     _ADD = None if reads is None else reads.probed.add
     _APPEND = None if reads is None else reads.probed_objects.append
+    _SEEN = None if reads is None else reads.saw
 
 
 def stop(reads: ReadSet | None) -> None:
@@ -440,9 +504,11 @@ def stop(reads: ReadSet | None) -> None:
                 if name == "io.open":
                     builtins.open = io.open = real
                 elif name.startswith("os."):
-                    setattr(os, name[3:], real)
+                    _restore_os(name[3:], real)
+                elif name == "rmtree":
+                    shutil.rmtree = real
                 else:
-                    setattr(shutil if name == "rmtree" else os, name, real)
+                    _restore_os(name, real)
             _REAL.clear()
 
 
@@ -455,6 +521,17 @@ def _tuple(info: os.stat_result) -> list[int]:
         info.st_mtime_ns,
         info.st_ctime_ns,
     ]
+
+
+def _ident(info: os.stat_result) -> list[int]:
+    """A probed entry's identity: device, inode and owner, never its times or size.
+
+    A probe-only directory (HOME, ~/.config under the named probes) or a link hop
+    is keyed by what the full pipeline reads of it: its root identity binds the
+    deployment receipts (device, inode) and its owner gates the user-link policy
+    (uid), while its churn-sensitive times and size stay out of the key.
+    """
+    return [info.st_dev, info.st_ino, info.st_uid]
 
 
 def _racy(info: os.stat_result, issued_ns: int) -> bool:
@@ -551,12 +628,21 @@ def snapshot(
     if started_ns is not None:
         _require_still_absent(reads)
     _require_still_present(reads, opened | listed)
+    seen = _seen_present(reads)
+    followed = _followed(reads, seen)
     network = _network_check(fs_type)
     code = _code_roots()
     paths: dict[str, Any] = {}
     code_paths: list[str] = []
     for path in sorted(opened | probed | listed):
         info = _lstat(path)
+        if info is None and path in seen:
+            # Tb-2: found present during the run, gone now (the lstat this loop keys by).
+            raise ValueError(f"{path} changed during the run (deleted)")
+        kind = followed.get(path)
+        if kind is not None and info is not None and not stat.S_ISLNK(info.st_mode):
+            if stat.S_IFMT(info.st_mode) != kind:  # C1: not the type the probe saw
+                raise ValueError(f"{path} changed during the run (kind)")
         is_code = path.startswith(code)
         if started_ns is not None and info is not None and not is_code:
             _require_settled(reads, path, info, started_ns, listing_devices, path in listed)
@@ -572,7 +658,7 @@ def snapshot(
         if info is not None and stat.S_ISLNK(info.st_mode):
             if path in opened or path in listed or in_strict:
                 raise ValueError(f"{path} is a link")
-            _key_chain(path, paths, roots)
+            _key_chain(path, paths, roots, followed=path in followed, kind=followed.get(path))
             continue
         # Code under the interpreter's prefix may be hard-linked (uv's cache); it
         # is bound by the build identity and keyed by its stat tuple.
@@ -587,15 +673,21 @@ def snapshot(
             # issue) needs its bytes, which a hit re-hashes when its stat moves.
             if path in opened and not is_code and _racy(info, issued_ns):
                 row["sha256"] = _digest(path, info)
+        if info is not None and path not in opened and path not in listed:
+            row["id"] = _ident(info)  # probe-only: identity, never times or size
         if kind == "dir" and path in listed:
             # A directory's mtime/ctime move with any entry created, deleted or
-            # renamed (POSIX): its stat tuple keys the listing. Only a racy one
-            # (changed within the grain before issue) records its entries too.
+            # renamed (POSIX): on a proven device its stat tuple keys the listing.
             row["stat"] = _tuple(info)
-            # AUD D3-D5: only a device that proved its directory times move, and
-            # never the strict zone or a racy directory, keys a listing by stat.
-            if in_strict or info.st_dev not in listing_devices or _racy(info, issued_ns):
-                row["entries"] = _entries(path, in_strict)
+            # AUD D3; D5 amended 2026-12-14: the strict zone is still listed here to
+            # refuse links (C3), but names are KEPT only where the stat cannot prove
+            # the listing (a device that did not prove its directory times move, or
+            # racy at issue); a row that keeps them is judged by them at replay.
+            unproven = info.st_dev not in listing_devices or _racy(info, issued_ns)
+            if in_strict or unproven:
+                names = _entries(path, in_strict)
+                if unproven:
+                    row["entries"] = names
         paths[path] = row
     return {
         "cwd": reads.cwd,
@@ -618,7 +710,8 @@ def _require_settled(
     A file or a listed directory is judged by its mtime and ctime (ctime alone moves
     on a no-op chmod the run itself made, so only mtime then). A directory the run
     itself wrote scratch into is judged by the journal instead. A directory that was
-    only probed is keyed by kind and mode, so unrelated entries never matter: it is
+    only probed is keyed by kind, mode and identity (device, inode, owner), never its
+    times, so unrelated entries never matter: it is
     judged by its birth time where the platform reports one (created during the run).
     """
     if reads._is_transient(path) or os.path.basename(path) == "__pycache__":
@@ -649,6 +742,22 @@ def _require_still_present(reads: ReadSet, read: set[str]) -> None:
             continue  # scratch the run itself writes through
         if _lstat(path) is None:
             raise ValueError(f"{path} changed during the run (deleted)")
+
+
+def _seen_present(reads: ReadSet) -> set[str]:
+    """The paths a probe, open or listing found present (Tb-1), minus the run's own
+    scratch and interpreter caches. Each is also opened, probed or listed, so the
+    snapshot judges it on the lstat it keys by (Tb-2): one gone at the snapshot was
+    deleted during the run, even one an earlier probe found absent."""
+    objects = {id(o): o for o in reads.seen_objects}.values()
+    seen = reads.resolved(reads.seen_present | {_raw(path) for path in objects})
+    return {
+        path
+        for path in seen
+        if path not in reads.journaled
+        and not reads._is_transient(path)
+        and not _bytecode_cache(path)
+    }
 
 
 def _require_still_absent(reads: ReadSet) -> None:
@@ -690,18 +799,48 @@ def _network_check(fs_type: Any) -> Any:
     return check
 
 
-def _key_chain(path: str, paths: dict[str, Any], roots: tuple[str, ...]) -> None:
-    """Key every hop of a probed-only link chain (AUD: lstat type and readlink text);
-    a hop inside the strict zone, or a chain longer than 40, makes no snapshot."""
+def _followed(reads: ReadSet, seen: set[str]) -> dict[str, int | None]:
+    """Followed probes by resolved path (C1), limited to the seen, non-exempt ones."""
+    join, norm, cwd = os.path.join, os.path.normpath, reads.cwd
+    out: dict[str, int | None] = {}
+    for raw, kind in reads.followed.items():
+        path = norm(join(cwd, raw))
+        if path in seen:
+            out[path] = kind if path not in out else (out[path] or kind)
+    return out
+
+
+def _key_chain(
+    path: str,
+    paths: dict[str, Any],
+    roots: tuple[str, ...],
+    *,
+    followed: bool = False,
+    kind: int | None = None,
+) -> None:
+    """Key every hop of a probed-only link chain (AUD: lstat type, readlink text and
+    the hop's device, inode and owner);
+    a hop inside the strict zone, or a chain longer than 40, makes no snapshot.
+
+    C1: when a probe *followed* the chain and found its target, a target gone (or of
+    another type) at the snapshot changed during the run. Per hop, a ``..`` in a link
+    target out of a parent whose real location differs from its spelling resolves
+    through that location, not the spelling, so it is refused."""
     hop = path
     for _ in range(40):
         info = _lstat(hop)
+        if followed and hop != path and (info is None or not stat.S_ISLNK(info.st_mode)):
+            if info is None:
+                raise ValueError(f"{hop} changed during the run (deleted)")
+            if kind is not None and stat.S_IFMT(info.st_mode) != kind:
+                raise ValueError(f"{hop} changed during the run (kind)")
         if info is None or not stat.S_ISLNK(info.st_mode):
             if hop not in paths:
                 kind = _kind(info, hop)
                 row: dict[str, Any] = {"kind": kind}
                 if info is not None:
                     row["mode"] = stat.S_IMODE(info.st_mode)
+                    row["id"] = _ident(info)
                 if kind == "file":
                     row["stat"] = _tuple(info)
                 paths[hop] = row
@@ -709,9 +848,38 @@ def _key_chain(path: str, paths: dict[str, Any], roots: tuple[str, ...]) -> None
         if hop != path and _strict(hop, roots):
             raise ValueError(f"{hop} is a link")
         target = os.readlink(hop)
-        paths[hop] = {"kind": "link", "link_to": target}
+        if os.pardir in target.replace("\\", "/").split("/"):
+            # The kernel resolves each component before a '..'; the chain is keyed by
+            # the lexical spelling. Only when both name the same directory is it sound.
+            spelled = os.path.join(os.path.dirname(hop), target)
+            kernel = os.path.realpath(os.path.dirname(spelled))
+            if kernel != os.path.realpath(os.path.dirname(os.path.normpath(spelled))):
+                raise ValueError(f"{hop}: a link target climbs with '..' through a link")
+            _key_climbed(hop, target, paths)
+        paths[hop] = {"kind": "link", "link_to": target, "id": _ident(info)}
         hop = os.path.normpath(os.path.join(os.path.dirname(hop), target))
     raise ValueError(f"{path}: link chain too long")
+
+
+def _key_climbed(hop: str, target: str, paths: dict[str, Any]) -> None:
+    """AUD R2: every directory a '..' in *target* climbs out of (the link's own
+    directory included, item 4b) is keyed by its identity; a link (or no directory)
+    there makes no snapshot, as a later relink would move where the kernel resolves
+    the target."""
+    drive, rest = os.path.splitdrive(target)
+    here = drive + os.sep if os.path.isabs(target) else os.path.dirname(hop)
+    for part in rest.replace("\\", "/").split("/"):
+        if part in ("", os.curdir):
+            continue
+        if part != os.pardir:
+            here = os.path.join(here, part)
+            continue
+        info = _lstat(here)
+        if info is None or not stat.S_ISDIR(info.st_mode):
+            raise ValueError(f"{hop}: a link target climbs with '..' through a link")
+        if here not in paths:
+            paths[here] = {"kind": "dir", "mode": stat.S_IMODE(info.st_mode), "id": _ident(info)}
+        here = os.path.dirname(here)
 
 
 def _code_stat(paths: list[str]) -> str:
@@ -739,24 +907,44 @@ def _differs(path: str, row: dict, issued_ns: int) -> bool:
     """Whether *path* no longer has the identity *row* recorded (the git-index rule)."""
     info = _lstat(path)
     if row.get("kind") == "link" or (info is not None and stat.S_ISLNK(info.st_mode)):
-        linked = row.get("kind") == "link" and info is not None and stat.S_ISLNK(info.st_mode)
-        return not linked or os.readlink(path) != row.get("link_to")
+        return _link_differs(path, row, info)
     try:
         kind = _kind(info, path, allow_links=row.get("kind") == "file" and "sha256" not in row)
     except ValueError:
         return True
-    if kind != row.get("kind") or (
-        info is not None and stat.S_IMODE(info.st_mode) != row.get("mode")
+    if (
+        kind != row.get("kind")
+        or (info is not None and stat.S_IMODE(info.st_mode) != row.get("mode"))
+        or _identity_differs(row, info)
     ):
         return True
     if kind == "file":
-        same = _tuple(info) == row.get("stat")
-        if "sha256" not in row:
-            return not same  # settled at issue: any change moves its stat tuple
-        return (not same or _racy(info, issued_ns)) and _digest(path, info) != row["sha256"]
+        return _file_differs(path, row, info, issued_ns)
     if kind != "dir" or "stat" not in row:
         return False
     if "entries" in row:
-        same = _tuple(info) == row["stat"]
-        return (not same or _racy(info, issued_ns)) and _entries(path, False) != row["entries"]
-    return _tuple(info) != row["stat"]  # settled listing: any entry change moves it
+        # AUD D3; D5 amended 2026-12-14: a row keeps its names only because its stat
+        # cannot prove the listing (an unproven device, or racy at issue); they decide.
+        return _entries(path, False) != row["entries"]
+    return _tuple(info) != row["stat"]  # proven, settled listing: any entry change moves it
+
+
+def _identity_differs(row: dict, info: os.stat_result | None) -> bool:
+    """Whether a probe-only row's device, inode or owner moved (#6088 yi/yw)."""
+    return "id" in row and (info is None or _ident(info) != row["id"])
+
+
+def _link_differs(path: str, row: dict, info: os.stat_result | None) -> bool:
+    """A link row: still a link, with the same target text and identity."""
+    linked = row.get("kind") == "link" and info is not None and stat.S_ISLNK(info.st_mode)
+    if not linked or os.readlink(path) != row.get("link_to"):
+        return True
+    return _identity_differs(row, info)
+
+
+def _file_differs(path: str, row: dict, info: os.stat_result, issued_ns: int) -> bool:
+    """A file row: settled ones by stat tuple, racy ones by bytes (the git-index rule)."""
+    same = _tuple(info) == row.get("stat")
+    if "sha256" not in row:
+        return not same  # settled at issue: any change moves its stat tuple
+    return (not same or _racy(info, issued_ns)) and _digest(path, info) != row["sha256"]

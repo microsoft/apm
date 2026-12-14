@@ -34,7 +34,7 @@ from apm_cli.marketplace.subdir_migration import note_stale_roots
 from apm_cli.models.apm_package import GitReferenceType, ResolvedReference
 from apm_cli.models.dependency import materialization as _materialization
 from apm_cli.models.dependency.replacement import project_manifest_dependencies
-from apm_cli.utils import console
+from apm_cli.utils import console, credential_rendering
 from apm_cli.utils.short_sha import format_short_sha
 
 if TYPE_CHECKING:
@@ -445,9 +445,7 @@ def _resolve_dependencies(
     # source_root is required on InstallContext; equals project_root
     # when --root is not used.
     source_root = ctx.source_root
-    # --refresh implies re-resolution of all refs (but does NOT discard
-    # lockfile entries for packages not in the manifest, unlike --update
-    # which may restructure the whole graph).
+    # Freshness only; update intent (accepts a changed marketplace ref) is its own.
     update_refs = _requires_remote_ref_resolution(ctx)
     update_keys = (
         selected_dependency_keys(ctx.only_packages, ctx.all_apm_deps) if ctx.only_packages else None
@@ -665,7 +663,7 @@ def _resolve_dependencies(
                     ctx.expected_hash_change_deps.add(dep_ref.get_unique_key())
                 if logger:
                     _old = (
-                        _locked_dep.resolved_ref
+                        credential_rendering.display_ref(_locked_dep.resolved_ref)
                         or (_locked_dep.resolved_commit or "")[:8]
                         or "unresolved"
                         if _locked_dep
@@ -756,6 +754,7 @@ def _resolve_dependencies(
     # ------------------------------------------------------------------
     # 6. Resolver creation + dependency resolution
     # ------------------------------------------------------------------
+    from apm_cli.deps.tiered_ref_resolver import install_update_intent
     from apm_cli.install.commit_gate import policy_depth_limit
     from apm_cli.install.legacy_plugin_compat import validate_cached_legacy_plugin
     from apm_cli.install.service import InstallService
@@ -776,6 +775,7 @@ def _resolve_dependencies(
         ),
         auth_resolver=ctx.auth_resolver,
         update_refs=update_refs,
+        update_intent=install_update_intent(ctx),
         update_keys=update_keys,
         existing_lockfile=existing_lockfile,
         reference_resolver=downloader,
@@ -810,7 +810,6 @@ def _resolve_dependencies(
                 ctx.logger.error(f"  {cycle_path}")
         raise RuntimeError("Cannot install packages with circular dependencies")
 
-    # Get flattened dependencies for installation
     flat_deps = dependency_graph.flattened_dependencies
     deps_to_install = flat_deps.get_installation_list()
     report_resolved_dependencies(ctx, resolver, deps_to_install, dependency_graph.dependency_tree)
@@ -836,9 +835,10 @@ def _resolve_dependencies(
         deps_to_install,
         downloader,
         update_refs=update_refs,
-        # A dependency refused by identity is never contacted, not even for its ref.
-        failed_keys=callback_failures
-        | {dep.get_unique_key() for dep in ctx.prefetch_policy_denials},
+        failed_keys=callback_failures | {d.get_unique_key() for d in ctx.prefetch_policy_denials},
+        update_keys=update_keys,
+        existing_lockfile=existing_lockfile,
+        semver_resolutions=ctx.git_semver_resolutions,
     )
 
     # ------------------------------------------------------------------

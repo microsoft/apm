@@ -282,16 +282,27 @@ def selected_dependency_failed(ctx: InstallContext) -> bool:
     return direct_dependency_failed(ctx) or bool(set(ctx.callback_failures) & selected)
 
 
+def _direct_virtual_subdirectory_failed(ctx: InstallContext) -> bool:
+    failed = set(ctx.callback_failures)
+    return any(
+        dep.get_unique_key() in failed and dep.is_virtual_subdirectory() for dep in ctx.all_apm_deps
+    )
+
+
 def raise_selected_dependency_failure(ctx: InstallContext) -> NoReturn:
     """Fail before the update plan with each stored resolution diagnostic (#5463).
 
     Drains transitive failures into the run's diagnostics as install does,
-    then renders them through install's barrier; each names its own fix.
+    then renders them through install's barrier; each names its own fix. A
+    failed direct virtual-subdirectory package keeps install's direct-failure
+    message: #5895 moved its fetch from install's barrier into resolution.
     """
     ctx.diagnostics = ctx.diagnostics or getattr(ctx.logger, "diagnostics", None)
     if ctx.diagnostics is not None:
         for dep_display, fail_msg in ctx.transitive_failures:
             ctx.diagnostics.error(fail_msg, package=dep_display)
+    if _direct_virtual_subdirectory_failed(ctx):
+        raise_direct_dependency_failure(ctx)
     raise_direct_dependency_failure(
         ctx, "One or more dependencies failed to resolve; nothing was changed."
     )

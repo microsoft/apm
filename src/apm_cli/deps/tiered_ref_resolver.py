@@ -129,6 +129,15 @@ def ref_freshness_policy_for_install(
     )
 
 
+def install_update_intent(context: RefFreshnessContext) -> bool:
+    """Whether the user asked to update refs (``apm update``, ``--update``, ``--refresh``).
+
+    A lockless install is CURRENT_REMOTE without asking to update: only this
+    intent accepts a changed marketplace ref.
+    """
+    return bool(context.update_refs or context.refresh)
+
+
 def _repository_cache_identity(dep_ref: DependencyReference) -> str:
     """Return the full normalized repository identity shared by all cache tiers."""
     from ..cache.url_normalize import normalize_repo_url

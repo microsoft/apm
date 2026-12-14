@@ -407,14 +407,17 @@ class MCPServerOperations:
                 # Skip servers we can't analyze
                 continue
 
-        # Prompt user for collected runtime variables.
-        if collected_runtime_vars:
-            return self._prompt_for_environment_variables(
-                collected_runtime_vars,
-                prompt_defaults=True,
-            )
-
-        return {}
+        if not collected_runtime_vars:
+            return {}
+        values = self._prompt_for_environment_variables(
+            collected_runtime_vars,
+            prompt_defaults=True,
+        )
+        # A declared variable left unset is empty, as an answer of Enter is, so no
+        # adapter writes its ``{name}`` template as text (req-mf-023).
+        for var_name in collected_runtime_vars:
+            values.setdefault(var_name, "")
+        return values
 
     def collect_environment_variables(
         self,

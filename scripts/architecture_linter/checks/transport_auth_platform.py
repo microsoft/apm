@@ -49,6 +49,9 @@ from scripts.architecture_linter.checks.transport_platform_shared import (
     _require_subs,
     _src_python,
 )
+from scripts.architecture_linter.checks.transport_proxy_http_token import (
+    proxy_origin_findings,
+)
 from scripts.architecture_linter.checks.transport_verdict_link_kind import (
     verdict_link_routing as _verdict_link_routing,
 )
@@ -865,16 +868,7 @@ def _check_credential_origin_scope(provider: FactsProvider) -> tuple[Violation, 
         findings.extend(
             _require_subs(provider, inv, _RID_CREDENTIAL_ORIGIN, path, needles, message)
         )
-    findings.extend(
-        _count_checks(
-            provider,
-            inv,
-            _RID_CREDENTIAL_ORIGIN,
-            _ARTIFACTORY_NETRC_CONSUMER,
-            (("sub", ".get_headers()", 0, "eq"),),
-            "Artifactory downloads must not attach registry headers without an origin check",
-        )
-    )
+    findings.extend(proxy_origin_findings(provider, inv, _RID_CREDENTIAL_ORIGIN))
     return tuple(findings)
 
 

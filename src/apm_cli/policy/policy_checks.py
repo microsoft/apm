@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from apm_cli.core.scope import manifest_file
+from apm_cli.utils.credential_rendering import display_ref
 
 from ..core.remediation import (
     BUNDLE_PACKAGES_UNRECORDED,
@@ -569,7 +570,7 @@ def _check_required_package_version(
             if actual_ref != expected_ref:
                 detail = PolicySubject(
                     pkg_name,
-                    f"expected ref '{expected_ref}', got '{actual_ref}'",
+                    f"expected ref '{expected_ref}', got '{display_ref(actual_ref)}'",
                     remedy=None,
                 )
                 if resolution == "block" or resolution == "policy-wins":  # noqa: PLR1714
@@ -1903,7 +1904,7 @@ def run_policy_checks(
 
     These checks are ADDED to baseline checks -- caller runs both.
     When *fail_fast* is ``True`` (default), stops after the first
-    failing check.
+    failing check; fail-closed checks still run before that stop.
     Returns :class:`CIAuditResult` with individual check results.
     """
     from ..deps.lockfile import LockFile, get_lockfile_path
@@ -2000,18 +2001,21 @@ def run_policy_checks(
     inputs = (project_root, manifest, apm_deps, lock, raw_yml)
     result.checks.extend(_advise(dep_result.checks, source_deps, policy, policy_source, inputs))
 
-    # Early exit if dep checks already failed in fail-fast mode
-    if fail_fast and not dep_result.passed:
-        return result
-    if trust_check is not None:
-        result.checks.append(trust_check)
-        if fail_fast and not trust_check.passed:
-            return result
-
+    # Fail-closed checks run before any fail-fast exit: enforcement: warn
+    # downgrades the earlier violations, never these (FAIL_CLOSED_POLICY_CHECKS).
     hash_check = _check_dependency_content_hashes(
         lock,
         policy.security.integrity,
     )
+    stop = fail_fast and not dep_result.passed
+    if not stop and trust_check is not None:
+        result.checks.append(trust_check)
+        stop = fail_fast and not trust_check.passed
+    if stop:
+        if not hash_check.passed:
+            result.checks.append(hash_check)
+        return result
+
     result.checks.append(hash_check)
     if fail_fast and not hash_check.passed:
         return result

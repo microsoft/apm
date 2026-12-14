@@ -15,6 +15,7 @@
     "tests/integration/test_native_mcp_collision_lifecycle.py::test_a_refused_deselection_keeps_and_reports_an_entry_apm_did_not_write_last",
     "tests/unit/install/test_mcp_write_receipts.py::test_an_unowned_leftover_its_record_proves_is_retired",
     "tests/unit/install/test_mcp_write_receipts.py::test_a_masked_fingerprint_keeps_and_reports_even_a_matching_leftover",
-    "tests/unit/install/test_mcp_write_receipts.py::test_a_claimed_leftover_or_destination_is_never_retired"
+    "tests/unit/install/test_mcp_write_receipts.py::test_a_claimed_leftover_or_destination_is_never_retired",
+    "tests/integration/test_mcp_uninstall_kept_entry_lifecycle.py::test_uninstall_keeping_an_edited_entry_prints_one_step_that_converges"
   ]
 }

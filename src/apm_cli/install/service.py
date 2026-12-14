@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any
 
 from apm_cli.core import remediation
 from apm_cli.deps.lockfile_write_authority import LockfileWriter, lockfile_writer
-from apm_cli.install import verdict_record
+from apm_cli.install import local_edits, verdict_record
 from apm_cli.install.errors import reject_manifest_before_write
 from apm_cli.install.frozen_selection import (
     _changed_selections,
@@ -459,6 +459,12 @@ class InstallService:
         )
 
     @staticmethod
+    def enforce_frozen_leftovers(ctx: Any) -> None:
+        """Refuse a frozen install over receipted leftovers, before any write (#3188)."""
+        if (refusal := local_edits.frozen_leftover_refusal(ctx)) is not None:
+            raise refusal
+
+    @staticmethod
     def enforce_frozen_restored(failures: Iterable[tuple[str, str]]) -> None:
         """Refuse a frozen install whose locked dependencies could not be restored.
 
@@ -806,7 +812,7 @@ class InstallService:
         )
         pending = current.pending_servers(lockfile) if allow_pending else frozenset()
         diff = current.diff(lockfile.mcp_configs)
-        return frozen_mcp_drift_reasons(current, lockfile, diff, pending)
+        return frozen_mcp_drift_reasons(current, lockfile, diff, pending, package)
 
     @staticmethod
     def enforce_hydrated_mcp(

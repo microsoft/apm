@@ -37,8 +37,10 @@ first, including its good/bad examples. This rubric applies it:
    credential that an earlier version could have printed or
    deployed, and name the command that removes what it left behind.
    Only the history of how the bug happened moves to the PR.
-   Only a must-act change that is not a fix goes under
-   `### Upgrade notes` (rare; a patch release normally has none).
+   A patch release has no Upgrade notes section; a fix with a user
+   step goes under Fixed or Changed with the step inline, dropping no
+   step. In a minor or major release, only a must-act change that is
+   not a fix goes under `### Upgrade notes` (rare).
    Never restate any of them under Added, Changed or Deprecated.
 6. CONCRETE LANGUAGE. Use the exact CLI surface affected:
    ``\`apm install -g\` now ...`` not "global install is now ...".
@@ -54,7 +56,7 @@ first, including its good/bad examples. This rubric applies it:
 |------------|---------|
 | New CLI command, new flag with new default ON, new manifest field, new spec, new policy, new feature | **Added** |
 | BREAKING change (released only in a minor or major) | **Breaking changes** (only there, `**BREAKING:**` first) |
-| Change or deprecation users must act on that breaks nothing and is not a fix | **Upgrade notes** (only there; rare) |
+| Change or deprecation users must act on that breaks nothing and is not a fix | **Upgrade notes** (only there; minor or major releases only; rare) |
 | Behavior change to existing surface that needs no user action (output format, message wording) | **Changed** |
 | Bug fix to existing surface (was wrong, now right), even if wrong input now fails or users have a one-time step | **Fixed** (step in the line) |
 | Surface marked for removal, no action needed yet | **Deprecated** |

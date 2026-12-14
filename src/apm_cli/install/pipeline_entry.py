@@ -36,6 +36,8 @@ class PipelinePreview:
     declaration_errors: tuple[str, ...] = ()
     # (marketplace, plugin) pairs the resolver resolved to a package (RA-036).
     resolved_marketplace_plugins: frozenset[tuple[str, str]] = frozenset()
+    # Merged hook entries the install would retire (#5541): HookRetirementPreview.
+    hook_retirements: Any = None
 
 
 def record_preview_resolution(ctx: Any, graph: Any) -> None:
@@ -146,6 +148,10 @@ def preview_declared_policy(ctx: Any, plan: Any, logger: Any) -> None:
         logger=logger,
         dry_run=True,
     )
+    from apm_cli.install.config_writes import preview_unmanaged_service_writes
+
+    # The services stage then writes without a pipeline gate (#4956).
+    preview_unmanaged_service_writes(ctx, list(plan.selected_mcp_dependencies))
 
 
 def enforce_declared_policy(
@@ -239,6 +245,9 @@ def preview_install(ctx: Any, *, run_gates: bool) -> InstallResult:
         ctx.direct_mcp_deps = _policy_gate_phase.direct_mcp_policy_inputs(ctx)
         _run_phase("policy_gate", _policy_gate_phase, ctx)
         check_before_deploy(ctx)
+    from .hook_retirement_preview import preview_hook_retirements
+
+    hook_retirements = preview_hook_retirements(ctx) if run_gates else None
     graph = ctx.dependency_graph
     return InstallResult(
         disposition=InstallDisposition.DRY_RUN,
@@ -258,5 +267,6 @@ def preview_install(ctx: Any, *, run_gates: bool) -> InstallResult:
                 (row.get("discovered_via"), row.get("marketplace_plugin_name"))
                 for row in (ctx.marketplace_provenance or {}).values()
             ),
+            hook_retirements=hook_retirements,
         ),
     )

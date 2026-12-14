@@ -423,3 +423,38 @@ def mark_refused_paths(stats: dict, mark: tuple[int, int], count: int) -> None:
     """
     if len(stats.get("refusals", [])) != mark[1]:
         stats.setdefault("refused_paths", []).extend(stats["failed_paths"][-count:])
+
+
+def config_parses_as_object(config: str | None, *, jsonc: bool = False) -> bool:
+    """Whether *config* is absent, empty or a well-formed object in its reader's dialect:
+    a ``[]`` root is not, and JSON is JSONC only for an adapter that reads it (#4864)."""
+    if config is None:
+        return True
+    path = Path(config)
+    try:
+        if not path.is_file():  # a directory at the config path holds no entry APM wrote
+            return not path.exists()
+        # A leading BOM is valid input; a BOM-only file is blank, as the adapters read it (#5596).
+        text = path.read_text(encoding="utf-8").removeprefix("\ufeff")
+        if not text.strip():
+            return True
+        if path.suffix == ".toml":
+            import tomllib
+
+            tomllib.loads(text)
+        elif path.suffix in {".yaml", ".yml"}:
+            from apm_cli.utils.yaml_io import load_yaml_str
+
+            return isinstance(load_yaml_str(text), dict | None)
+        elif path.suffix == ".json":
+            if jsonc:
+                from apm_cli.adapters.client.intellij import (
+                    _strip_jsonc_comments,
+                    _strip_jsonc_trailing_commas,
+                )
+
+                text = _strip_jsonc_trailing_commas(_strip_jsonc_comments(text))
+            return isinstance(json.loads(text), dict)
+    except Exception:
+        return False
+    return True

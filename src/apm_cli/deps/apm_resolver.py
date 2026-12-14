@@ -159,7 +159,7 @@ class DownloadedPackageError(RuntimeError):
 class APMDependencyResolver:
     """Handles recursive APM dependency resolution similar to NPM."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         max_depth: int = 50,
         apm_modules_dir: Path | None = None,
@@ -167,6 +167,7 @@ class APMDependencyResolver:
         max_parallel: int | None = None,
         auth_resolver: object | None = None,
         update_refs: bool = False,
+        update_intent: bool | None = None,
         existing_lockfile: "LockFile | None" = None,
         activation_callback: ActivationCallback | None = None,
         cache_validation_callback: Callable[[Path, str], Path | None] | None = None,
@@ -199,6 +200,8 @@ class APMDependencyResolver:
                 even when its install path already exists, at any depth -- see that
                 method's docstring for why this can't be scoped to direct
                 deps only.
+            update_intent: Whether the user asked to update refs; only this accepts a
+                changed marketplace ref. Defaults to *update_refs*.
             update_keys: Shared selected-package keys for targeted installs and
                 scoped updates. Selected descendants are added before download
                 callbacks run.
@@ -242,6 +245,7 @@ class APMDependencyResolver:
         self._activation_callback = activation_callback
         self._cache_validation_callback = cache_validation_callback
         self._update_refs = update_refs
+        self._update_intent = update_refs if update_intent is None else update_intent
         self._update_keys = update_keys
         self._scoped_rechecked: set[str] = set()
         # Marketplace resolution warnings, shown through the install logger (#5635).
@@ -655,6 +659,7 @@ class APMDependencyResolver:
             MARKETPLACE_LOCAL_CATALOG,
             catalog_metadata_refusal,
             frozen_marketplace_refusal,
+            in_update_scope,
             local_catalog_refusal,
             locked_marketplace_replay,
         )
@@ -670,7 +675,8 @@ class APMDependencyResolver:
         decision = locked_marketplace_replay(
             dep_ref,
             self._existing_lockfile,
-            update_refs=self._update_refs,
+            # A targeted update replays an unselected sibling's lock row (#6271).
+            update_refs=self._update_refs and in_update_scope(dep_ref, self._update_keys),
             modules_dir=self._apm_modules_dir,
         )
         if decision.reference is not None:
@@ -699,9 +705,9 @@ class APMDependencyResolver:
             # unselected plugin keeps its locked ref, and a catalog read for
             # locked server metadata does not choose the download, so neither
             # touches the pin.
-            enforce_ref_pins=not (self._update_refs and not update_selected)
+            enforce_ref_pins=not (self._update_intent and not update_selected)
             and decision.reason != MARKETPLACE_CATALOG_METADATA,
-            accept_ref_change=bool(self._update_refs) and update_selected,
+            accept_ref_change=bool(self._update_intent) and update_selected,
         )
         admit_marketplace_resolution(resolution)
         resolved = (

@@ -759,6 +759,8 @@ jobs:
           GITHUB_APM_PAT: ${{ secrets.GH_CLI_PAT }}    # Primary: APM module access
           PYTEST_MARK_EXPR: ${{ env.LANE_MARK_EXPR }}
           PYTEST_TARGETS: "@shard-files.txt"
+          # A file-list shard preloads every apm_cli module (tests/conftest.py).
+          APM_TEST_PRELOAD_ALL_MODULES: "1"
           PYTEST_EXTRA_ARGS: >-
             -p scripts.ci_sharding
             --shard-store-durations durations-${{ env.LANE }}-${{ matrix.shard }}.json
@@ -855,6 +857,8 @@ jobs:
           GITHUB_APM_PAT: ${{ secrets.GH_CLI_PAT }}
           PYTEST_MARK_EXPR: ${{ env.LANE_MARK_EXPR }}
           PYTEST_TARGETS: "@shard-files.txt"
+          # A file-list shard preloads every apm_cli module (tests/conftest.py).
+          APM_TEST_PRELOAD_ALL_MODULES: "1"
           PYTEST_EXTRA_ARGS: >-
             -p scripts.ci_sharding
             --shard-store-durations durations-${{ env.LANE }}-${{ matrix.shard }}.json

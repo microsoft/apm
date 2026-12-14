@@ -86,6 +86,10 @@ COMPONENT_ONLY: dict[str, str] = {
     "shared-mcp-config-unusable": "the reported state is a malformed user-wide MCP config; "
     "test_shared_user_mcp_audit_lifecycle::test_a_project_audit_reports_an_unusable_shared_config "
     "pins the unusable row",
+    "kept-mcp-claim-stale": "executed by test_native_mcp_collision_lifecycle::"
+    "test_a_stale_kept_claim_is_config_consistency_and_install_converges",
+    "kept-mcp-entry-unproven": "executed by test_native_mcp_collision_lifecycle::"
+    "test_the_kept_entry_remedy_converges_with_the_receipt_untouched",
     "kept-mcp-entries": "needs a deleted lockfile and an edited MCP entry; covered by "
     "tests/lifecycle/scenarios/test_mcp_write_receipts.py and the audit --ci kept-mcp-entries "
     "check test in tests/unit/install/test_mcp_write_receipts.py",

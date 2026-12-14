@@ -348,6 +348,7 @@ def test_real_pack_output_matches_installed_artifacts_and_identity(
         "total": len(receipt.audit_report["checks"]),
         "passed": len(receipt.audit_report["checks"]),
         "failed": 0,
+        "warned": 0,
     }
 
 

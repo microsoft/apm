@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -340,6 +341,37 @@ def test_a_missing_copy_refuses_even_when_the_install_path_does_not_change(
 
     with pytest.raises(LocalReanchorRefused, match="is missing"):
         _materialization_moves(lockfile, {"./vendor/e": ref}, modules, lambda key: key)
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
+def test_a_dangling_link_at_the_destination_refuses_before_any_move(tmp_path: Path) -> None:
+    """A link at the re-keyed directory is occupied even when its target is gone (#5435)."""
+    from types import SimpleNamespace
+
+    from apm_cli.commands.uninstall.local_reanchor import (
+        LocalReanchorRefused,
+        _materialization_moves,
+    )
+
+    modules = tmp_path / "apm_modules"
+    current = _package(modules, "p5")
+    target = modules / "_local" / "p5-link"
+    try:
+        target.symlink_to(tmp_path / "gone", target_is_directory=True)
+    except OSError:
+        pytest.skip("needs an unprivileged symlink")
+    before = _tree(modules)
+    ref = SimpleNamespace(get_install_path=lambda _modules: current)
+    node = SimpleNamespace(get_install_path=lambda _modules: target)
+    lockfile = SimpleNamespace(
+        get_dependency=lambda _key: SimpleNamespace(to_dependency_ref=lambda: ref)
+    )
+
+    with pytest.raises(LocalReanchorRefused, match="already exists"):
+        _materialization_moves(lockfile, {"_local/p5": node}, modules, lambda key: key)
+
+    assert _tree(modules) == before
+    assert target.is_symlink() and not target.exists() and current.is_dir()
 
 
 class _InterruptedAfterRename(type(Path())):
