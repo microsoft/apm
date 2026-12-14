@@ -1789,6 +1789,8 @@ def run_mcp_install(  # noqa: PLR0913
         project_root=project_root,
         user_scope=user_scope,
         logger=logger,
+        stored_configs=stored_mcp_configs,
+        native_hashes=native_hashes,
     )
 
     if managed_target_servers is not None:

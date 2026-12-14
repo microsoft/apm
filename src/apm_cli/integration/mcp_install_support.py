@@ -216,8 +216,13 @@ def _migrate_intellij_managed_config(
     project_root,
     user_scope: bool,
     logger,
+    stored_configs: dict | None = None,
+    native_hashes: dict[str, dict[str, str]] | None = None,
 ) -> None:
-    """Route provenance-owned IntelliJ path migration through its adapter."""
+    """Route provenance-owned IntelliJ path migration through its adapter.
+
+    Each obsolete copy is proven by the ownership owner before it moves (#4792).
+    """
     if "intellij" not in target_runtimes or managed_target_servers is None:
         return
     from apm_cli.factory import ClientFactory
@@ -228,10 +233,19 @@ def _migrate_intellij_managed_config(
         user_scope=user_scope,
     )
     from apm_cli.adapters.client.intellij import IntelliJConfigError
+    from apm_cli.install.mcp.removal_proof import migration_owner_check
 
+    owned = builtins.set(managed_target_servers.get("intellij", set()))
     try:
         migrated = client.migrate_legacy_managed_servers(
-            builtins.set(managed_target_servers.get("intellij", set()))
+            owned,
+            verify=migration_owner_check(
+                "intellij",
+                client,
+                owned,
+                stored_configs or {},
+                (native_hashes or {}).get("intellij"),
+            ),
         )
     except IntelliJConfigError as exc:
         logger.error(str(exc))
