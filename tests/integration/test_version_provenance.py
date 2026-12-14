@@ -15,7 +15,7 @@ import pytest
 
 from apm_cli.utils.git_env import get_git_executable, git_subprocess_env
 from apm_cli.version import get_version
-from tests.utils.apm_launcher import apm_command, assert_entered, guarded_env
+from tests.utils.apm_launcher import apm_command, assert_entered, guarded_env, venv_console_script
 
 pytestmark = [pytest.mark.integration, pytest.mark.e2e]
 
@@ -255,7 +255,7 @@ def test_editable_install_retains_checkout_revision(tmp_path: Path) -> None:
     env.pop("PYTHONPATH", None)
     env.update(NO_COLOR="1", HOME=str(tmp_path), USERPROFILE=str(tmp_path))
     result = subprocess.run(
-        [*apm_command(venv=environment), "--version"],
+        [str(venv_console_script(environment)), "--version"],
         cwd=tmp_path,
         env=guarded_env(env),
         capture_output=True,

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.utils.apm_launcher import apm_command, assert_entered, guarded_env, preloaded_env
+from tests.utils.apm_launcher import assert_entered, guarded_env, preloaded_env
 
 pytestmark = pytest.mark.windows_compat
 
@@ -74,12 +74,15 @@ _WATCHING_COMPILE = textwrap.dedent(
 
 
 def _blocking_install(
-    cwd: Path, environment: dict[str, str], args: tuple[str, ...] = ("install",)
+    apm_engine_command: tuple[str, ...],
+    cwd: Path,
+    environment: dict[str, str],
+    args: tuple[str, ...] = ("install",),
 ) -> subprocess.Popen[str]:
     """Pause the real install only once it has entered the transaction."""
     env = guarded_env(environment, entry_log=cwd / "install-entry.jsonl")
     return subprocess.Popen(
-        [*apm_command(instrumented=True), *args],
+        [*apm_engine_command, *args],
         cwd=cwd,
         env=preloaded_env(env, _BLOCKING_INSTALL, cwd / "blocking-install"),
         text=True,
@@ -185,6 +188,7 @@ def _wait_for_path(path: Path, process: subprocess.Popen[str]) -> None:
 def test_install_serializes_other_lifecycle_commands(
     tmp_path: Path,
     apm_binary_path: Path,
+    apm_engine_command: tuple[str, ...],
     install_args: tuple[str, ...],
     contender_args: tuple[str, ...],
     global_scope: bool,
@@ -224,7 +228,7 @@ def test_install_serializes_other_lifecycle_commands(
         "APM_TEST_LOCK_READY": str(ready),
         "APM_TEST_LOCK_RELEASE": str(release),
     }
-    install = _blocking_install(tmp_path, environment, install_args)
+    install = _blocking_install(apm_engine_command, tmp_path, environment, install_args)
     contender = None
     try:
         _wait_for_path(ready, install)
@@ -282,6 +286,7 @@ def test_install_serializes_other_lifecycle_commands(
 
 def test_compile_watch_startup_waits_for_active_lifecycle_operation(
     tmp_path: Path,
+    apm_engine_command: tuple[str, ...],
 ) -> None:
     """Watch startup must not compile until the active install releases its lock."""
     home = tmp_path / "home"
@@ -304,7 +309,7 @@ def test_compile_watch_startup_waits_for_active_lifecycle_operation(
         "APM_TEST_LOCK_RELEASE": str(release),
         "APM_TEST_WATCH_COMPILED": str(output),
     }
-    install = _blocking_install(tmp_path, environment)
+    install = _blocking_install(apm_engine_command, tmp_path, environment)
     watcher = None
     try:
         _wait_for_path(ready, install)

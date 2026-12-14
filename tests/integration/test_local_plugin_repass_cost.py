@@ -25,7 +25,6 @@ from tests.fixtures.perf.counters import run_counted
 from tests.fixtures.perf.plugins import PluginWorld, build_plugin_world
 from tests.utils.apm_launcher import (
     SHIPPED_ENTRY,
-    apm_command,
     assert_entered,
     guarded_env,
     startup_env,
@@ -629,6 +628,7 @@ if expected:
 
 def test_a_long_lived_process_never_serves_a_previous_commands_seal(
     tmp_path: Path,
+    apm_engine_command: tuple[str, ...],
 ) -> None:
     """S1: seals live for one command; a later command reads the changed source."""
     import json
@@ -651,7 +651,7 @@ def test_a_long_lived_process_never_serves_a_previous_commands_seal(
         )
         every = [*map(str, plugins.pre), *map(str, plugins.new)]
         result = subprocess.run(
-            [*apm_command(instrumented=True), "install", "-g", *_TARGET, *every],
+            [*apm_engine_command, "install", "-g", *_TARGET, *every],
             cwd=isolated.home,
             env=startup_env(env, _THREE_RUNS, tmp_path / "seal", after_chain=True),
             capture_output=True,

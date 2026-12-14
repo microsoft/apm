@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.utils.apm_launcher import apm_command, assert_entered, guarded_env, startup_env
+from tests.utils.apm_launcher import assert_entered, guarded_env, startup_env
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-LAW-list.read_only")]
 
@@ -36,7 +36,7 @@ if report := os.environ.pop("APM_TEST_LIST_IMPORTS", None):
 """
 
 
-def test_list_import_path_stays_lean(tmp_path: Path) -> None:
+def test_list_import_path_stays_lean(tmp_path: Path, apm_engine_command: tuple[str, ...]) -> None:
     report = tmp_path / "imports.txt"
     receipt = tmp_path / "entry.jsonl"
     env = {
@@ -46,7 +46,7 @@ def test_list_import_path_stays_lean(tmp_path: Path) -> None:
         "APM_TEST_LIST_IMPORTS": str(report),
     }
     result = subprocess.run(
-        [*apm_command(instrumented=True), "list", "-f", "json"],
+        [*apm_engine_command, "list", "-f", "json"],
         capture_output=True,
         text=True,
         check=False,

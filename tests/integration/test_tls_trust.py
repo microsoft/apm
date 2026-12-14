@@ -33,7 +33,7 @@ from apm_cli.core.tls_trust import (
     log_tls_trust_status,
     tls_failure_guidance,
 )
-from tests.utils.apm_launcher import apm_command, startup_env
+from tests.utils.apm_launcher import startup_env
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-OWN-https-trust-policy")]
 
@@ -235,7 +235,9 @@ def test_cli_bootstrap_injects_before_requests_import(tmp_path):
     assert sentinel.read_text(encoding="utf-8") == "requests_imported=False"
 
 
-def test_cli_bootstrap_is_idempotent_across_import_and_main(tmp_path):
+def test_cli_bootstrap_is_idempotent_across_import_and_main(
+    tmp_path: Path, apm_engine_command: tuple[str, ...]
+) -> None:
     sentinel = tmp_path / "sentinel.txt"
     fake_truststore = tmp_path / "truststore.py"
     fake_truststore.write_text(
@@ -264,7 +266,7 @@ def test_cli_bootstrap_is_idempotent_across_import_and_main(tmp_path):
         "c.cli = fake_cli\n"
     )
     result = subprocess.run(
-        apm_command(instrumented=True),
+        apm_engine_command,
         cwd=_repo_root(),
         env=startup_env(env, probe, tmp_path),
         check=False,
