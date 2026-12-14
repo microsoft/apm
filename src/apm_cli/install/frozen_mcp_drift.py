@@ -22,7 +22,6 @@ def frozen_mcp_drift_reasons(
     diff: McpConfigDiff,
     pending: frozenset[str],
     package: Any = None,
-    target: Any = None,
 ) -> list[str]:
     """Name every way *current* (whose config *diff* InstallService computed) differs from *lockfile*.
 
@@ -30,7 +29,7 @@ def frozen_mcp_drift_reasons(
     refused first, with audit's kept-mcp-entries verdict (#4864 I3); its server
     then gets no other reason.
     """
-    claims = _claims(current, lockfile, package, target)
+    claims = _claims(current, lockfile, package)
     kept = claims.kept_names if claims is not None else set()
     masked = (
         claims.deselection_only(lockfile.mcp_configs or {}, current.configs) if claims else set()
@@ -57,11 +56,10 @@ def frozen_mcp_drift_reasons(
     return reasons
 
 
-def _claims(current: Any, lockfile: Any, package: Any, target: Any) -> Any:
+def _claims(current: Any, lockfile: Any, package: Any) -> Any:
     """The claim verdict at audit's root and scope; raises the kept refusal before any write."""
     from apm_cli.install.mcp.kept_verdict import (
         claim_verdict,
-        deselected_runtimes,
         frozen_kept_refusal,
         undecided_servers,
     )
@@ -77,7 +75,6 @@ def _claims(current: Any, lockfile: Any, package: Any, target: Any) -> Any:
         project_root=deploy_root,
         user_scope=user_scope,
         undecided=undecided_servers(current, lockfile),
-        deselected=deselected_runtimes(lockfile.mcp_target_servers, package, target),
     )
     if (refusal := frozen_kept_refusal(claims, user_scope=user_scope)) is not None:
         raise refusal
