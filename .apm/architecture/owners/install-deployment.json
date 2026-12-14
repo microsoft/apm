@@ -90,7 +90,8 @@
         "src/apm_cli/core/receipt_orphans.py",
         "src/apm_cli/integration/skill_support.py",
         "src/apm_cli/install/pipeline.py",
-        "src/apm_cli/install/run_memos.py"
+        "src/apm_cli/install/run_memos.py",
+        "src/apm_cli/install/helpers/gitattributes.py"
       ],
       "guards": ["install-deployment-provenance-state", "install-deployment-receipt-collection", "install-deployment-reanchor-receipt-history"]
     },
