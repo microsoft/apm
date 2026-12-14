@@ -238,8 +238,16 @@ AUDIT_CI_REFUSAL = {
     ],
     "summary": {"total": int, "passed": int, "failed": int, "warned": int},
 }
+# One row per failed or warned policy violation and triggering rule (#6000).
+_POLICY_ATTRIBUTION = {
+    "detail_index": (int, None),
+    "rule": _STR_OR_NULL,
+    "basis": str,
+    "sources": [int],
+}
 AUDIT_CI = {
     **AUDIT_CI_REFUSAL,
+    "checks": [{**AUDIT_CI_REFUSAL["checks"][0], "policy_attribution?": [_POLICY_ATTRIBUTION]}],
     "drift?": {"drift": [{"path": str, "kind": str, "package": str, "inline_diff": str}]},
     "policy": {
         "enforced": bool,
@@ -840,6 +848,29 @@ def test_audit_ci_json_policy_chain(tmp_path: Path, apm_binary_path: Path) -> No
     assert _mismatches(payload, AUDIT_CI) == []
     assert _seeded_breaks(payload, AUDIT_CI)
     payload["policy"]["chain"] = [False]
+    assert _mismatches(payload, AUDIT_CI)
+
+
+def test_audit_ci_json_policy_attribution(tmp_path: Path, apm_binary_path: Path) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
+    cli.write("apm.yml", "name: demo\nversion: 1.0.0\ndependencies:\n  apm: [blocked/pkg]\n")
+    cli.write(
+        "org-policy.yml", "name: org\nenforcement: block\ndependencies:\n  deny: [blocked/*]\n"
+    )
+    result = cli.run(
+        "audit", "--ci", "--no-drift", "--no-fail-fast", "-f", "json", "--policy", "org-policy.yml"
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    checks = payload["checks"]
+    index = next(i for i, row in enumerate(checks) if row["name"] == "dependency-denylist")
+    assert checks[index]["policy_attribution"] == [
+        {"detail_index": 0, "rule": "dependencies.deny", "basis": "direct", "sources": [0]}
+    ]
+    assert _mismatches(payload, AUDIT_CI) == []
+    assert _seeded_breaks(payload, AUDIT_CI)
+    _assert_nested_breaks(payload, AUDIT_CI, "checks", index, "policy_attribution", 0)
+    checks[index]["policy_attribution"][0]["sources"] = ["0"]
     assert _mismatches(payload, AUDIT_CI)
 
 
