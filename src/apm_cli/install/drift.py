@@ -716,7 +716,6 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                     # Replay deploys the locked selection, as uninstall does (#3760, #5990).
                     selection = effective_dependency_selection(package_info.dependency_ref)
                     prepared.append((lock_dep, install_path, package_info, selection))
-                # One same-name skill decision before any write; this integrator set is its own.
                 integrators["skill"].skill_winners = replay_skill_winners(
                     prepared, converged_targets, config.on_package is not None, integrators["skill"]
                 )
