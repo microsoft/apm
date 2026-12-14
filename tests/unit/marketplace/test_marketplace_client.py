@@ -558,6 +558,7 @@ class TestProxyAwareFetch:
     def _make_cfg(self, enforce_only=False):
         cfg = MagicMock()
         cfg.host = "art.example.com"
+        cfg.authority = "art.example.com"
         cfg.prefix = "artifactory/github"
         cfg.scheme = "https"
         cfg.enforce_only = enforce_only
@@ -907,6 +908,7 @@ class TestDirectFetchHostRouting:
         source = _make_source()
         cfg = MagicMock()
         cfg.host = "art.example.com"
+        cfg.authority = "art.example.com"
         cfg.prefix = "artifactory/github"
         cfg.scheme = "https"
         cfg.enforce_only = False
@@ -944,6 +946,7 @@ class TestDirectFetchHostRouting:
         )
         cfg = MagicMock()
         cfg.host = "art.example.com"
+        cfg.authority = "art.example.com"
         cfg.prefix = "artifactory/gitlab"
         cfg.scheme = "https"
         cfg.enforce_only = True
@@ -967,6 +970,7 @@ class TestDirectFetchHostRouting:
         source = _make_source()
         cfg = MagicMock()
         cfg.host = "art.example.com"
+        cfg.authority = "art.example.com"
         cfg.prefix = "artifactory/github"
         cfg.scheme = "https"
         cfg.enforce_only = True
@@ -1186,7 +1190,12 @@ class TestFetchRaw:
 
     def test_returns_proxy_bytes_when_proxy_hits(self, transport):
         # Proxy success short-circuits before any auth path is consulted.
-        cfg = MagicMock(host="art.example.com", prefix="artifactory/github", scheme="https")
+        cfg = MagicMock(
+            host="art.example.com",
+            authority="art.example.com",
+            prefix="artifactory/github",
+            scheme="https",
+        )
         cfg.get_headers.return_value = {}
         with (
             patch("apm_cli.deps.registry_proxy.RegistryConfig.from_env", return_value=cfg),

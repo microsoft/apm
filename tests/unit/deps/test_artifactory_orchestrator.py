@@ -115,11 +115,14 @@ class TestParseProxyConfig:
 
     def test_returns_tuple_when_configured(self):
         cfg = types.SimpleNamespace(
-            host="artifactory.example.com", prefix="apm-vcs", scheme="https"
+            host="artifactory.example.com",
+            authority="artifactory.example.com:8443",
+            prefix="apm-vcs",
+            scheme="https",
         )
         with patch("apm_cli.deps.registry_proxy.RegistryConfig.from_env", return_value=cfg):
             assert ArtifactoryRouter.parse_proxy_config() == (
-                "artifactory.example.com",
+                "artifactory.example.com:8443",
                 "apm-vcs",
                 "https",
             )
