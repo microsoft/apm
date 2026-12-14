@@ -132,13 +132,13 @@ ENV_ALLOWLIST = (
     "XDG_STATE_HOME",
 )
 # Shell bookkeeping (#6339): the shell rewrites these on every nesting level,
-# command or `cd`, and no install verdict or output depends on them. A run copies
-# them with the whole environment (a child process env), so they are never keyed.
+# command or `cd`. A run that copies its whole environment (a child process env)
+# does not depend on them, so _env_log never keys them from a copy; a read by
+# name (an MCP ${OLDPWD} placeholder) still keys them.
 SHELL_BOOKKEEPING_ENV = ("_", "OLDPWD", "PS1", "SHLVL", "TERM_SESSION_ID")
-# Read by the CLI, but never part of a verdict or its output: test seams, shell
-# bookkeeping and the fast-path trace switch (its line goes to stderr and is not recorded).
+# Read by the CLI, but never part of a verdict or its output: test seams and the
+# fast-path trace switch (its line goes to stderr and is not recorded).
 ENV_NOT_VERDICT = (
-    *SHELL_BOOKKEEPING_ENV,
     "APM_INSTALL_FAST_PATH",
     "APM_TEST_FAIL_LOCK_REPLACE",
     "APM_TEST_FOREIGN_OWNED",
@@ -299,26 +299,38 @@ def _env_log() -> Iterator[None]:
 
     The static allowlist cannot see names built at run time (an MCP server's
     ``${VAR}`` placeholders, an adapter's XDG root); the record keys every such
-    name too, so a change in any value the run consulted misses.
+    name too, so a change in any value the run consulted misses. A full walk of
+    the environment (a copy for a child process) reads each SHELL_BOOKKEEPING_ENV
+    name it yields once; a run keys them only when it read them more often (#6339).
     """
     original = os.environ
     base = type(original)
-    read = base.__getitem__
+    read, walk = base.__getitem__, base.__iter__
     note = _ENV_READS.add
+    bookkeeping = frozenset(SHELL_BOOKKEEPING_ENV)
+    # Plain list appends stay safe across the resolver's threads.
+    by_name: list[str] = []
+    walked: list[str] = []
+    upper = os.name == "nt"
+
+    def _name(key: Any) -> Any:
+        return key.upper() if upper and isinstance(key, str) else key
+
     # A run reads the environment tens of thousands of times: one call, no super().
-    if os.name == "nt":
+    class _Logged(base):  # type: ignore[misc,valid-type]
+        def __getitem__(self, key: Any) -> Any:
+            name = key.upper() if upper and isinstance(key, str) else key
+            if name in bookkeeping:
+                by_name.append(name)
+            else:
+                note(name)
+            return read(self, key)
 
-        class _Logged(base):  # type: ignore[misc,valid-type]
-            def __getitem__(self, key: Any) -> Any:
-                note(key.upper() if isinstance(key, str) else key)
-                return read(self, key)
-
-    else:
-
-        class _Logged(base):  # type: ignore[misc,valid-type,no-redef]
-            def __getitem__(self, key: Any) -> Any:
-                note(key)
-                return read(self, key)
+        def __iter__(self) -> Iterator[str]:
+            keys = list(walk(self))
+            yield from keys
+            # A completed walk only: an abandoned one keys more, never less.
+            walked.extend(name for name in map(_name, keys) if name in bookkeeping)
 
     logged = _Logged(
         original._data,  # type: ignore[attr-defined]
@@ -334,6 +346,7 @@ def _env_log() -> Iterator[None]:
     finally:
         if os.environ is logged:
             os.environ = original  # type: ignore[assignment]  # noqa: B003
+        _ENV_READS.update(n for n in set(by_name) if by_name.count(n) > walked.count(n))
 
 
 _PROVEN_LOCK: list[bytes | None] = []

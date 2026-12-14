@@ -506,6 +506,27 @@ def test_a_copied_variable_that_can_change_the_result_still_misses(
     assert capsys.readouterr().out == ""
 
 
+@pytest.mark.parametrize("recorded", ["/tmp", None])
+def test_a_bookkeeping_variable_the_run_read_by_name_still_misses(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys, recorded: str | None
+) -> None:
+    """An MCP ${OLDPWD} placeholder reads the name itself: its value (or absence) is an input."""
+    if recorded is None:
+        monkeypatch.delenv("OLDPWD", raising=False)
+    else:
+        monkeypatch.setenv("OLDPWD", recorded)
+    with verdict_record.recording(["install"]):
+        assert os.environ.copy()
+        assert os.environ.get("OLDPWD") == recorded
+        sys.stdout.write(_OUTPUT)
+        verdict_record.note_verified_noop()
+    monkeypatch.setenv("OLDPWD", "/")
+    capsys.readouterr()
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
 def test_git_config_a_child_git_reads_is_a_verdict_input(project: Path, capsys) -> None:
     """The no-op's `git remote` honors url.insteadOf: a hit keys every git config scope."""
     _record()
