@@ -1473,6 +1473,8 @@ def retire_unshipped_hooks(
             package=name,
         )
     elif edited:
+        from apm_cli.integration.hook_edited_notice import _edited_notice
+
         for line in _edited_notice(edited, name, shown):
             diagnostics.warn(line, package=name)
     return kept_script_claims(project_root, target, name, markers, managed_files)  # R94d
@@ -1711,6 +1713,8 @@ def edited_entries_left_by_removal(
             ):
                 continue  # R143a: cleanup keeps it and names an entry-level step, rc 0
             if kept:
+                from apm_cli.integration.hook_edited_notice import _edited_notice
+
                 notices += _edited_notice(kept, owner, shown, refusing=refusing)
         parent = hook_scripts_parent(config.target_key, target.root_dir)
         for name in sorted(_claimed_packages(removed_files, parent)):
@@ -1745,6 +1749,8 @@ def edited_entry_notice(
         return []
     _sidecar_path, sidecar, hooks, shown = view
     kept = kept_unproven_entries(hooks, sidecar, markers)
+    from apm_cli.integration.hook_edited_notice import _edited_notice
+
     return _edited_notice(kept, owner, shown, refusing=refusing)
 
 
@@ -1874,35 +1880,6 @@ def _has_provenance(event: str, entry: dict, sidecar: dict, owner: str) -> bool:
 def _refusal_note(subject: str, reason: str) -> str:
     """An uninstall refusal line (R94b): nothing was kept or changed, so no "Kept"."""
     return f"Cannot remove {subject}: {reason}."
-
-
-def _edited_notice(kept: list, owner: str, shown: str, *, refusing: bool = False) -> list[str]:
-    """One [!] line per remaining candidate of *owner*, with its next step (R100, R132r).
-
-    Never called theirs (not proven): it says what it matches and what to do;
-    its record stays (R134). A twin the R189c owner named is skipped. Exit 0.
-    """
-    from apm_cli.core.remediation import kept_note
-    from apm_cli.integration.hook_exact_twin import named_twin
-    from apm_cli.utils.diagnostics import printable_ascii_text
-
-    lines = []
-    for event, entry in (pair for pair in kept if refusing or not named_twin(shown, *pair)):
-        matcher = entry.get("matcher") if isinstance(entry.get("matcher"), str) else "(no matcher)"
-        slot = printable_ascii_text(f"{owner}'s former {event}/{matcher}")
-        subject = f"a hook entry in {shown} that matches {slot} entry"
-        subject += _commands_suffix([(event, entry)])
-        lines.append(
-            _refusal_note(subject, "APM cannot prove it wrote it")
-            if refusing
-            else kept_note(
-                subject,
-                "it differs from what APM deployed, so APM did not remove it",
-                "Remove it yourself if it is no longer wanted, or restore the deployed "
-                "entry so the next install retires it.",
-            )
-        )
-    return list(dict.fromkeys(lines))
 
 
 def _unrecorded_notice(kept: list, shown: str, root_dir: str, state: str) -> list[str]:

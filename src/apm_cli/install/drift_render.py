@@ -83,6 +83,8 @@ class CheckLogger(CommandLogger):
 
 # Why a shared hook config drifts after a deny or a revoked approval (RA-028).
 RETIRED_HOOK_ENTRIES_CAUSE = "APM-owned hook entries retired by an executables decision"
+# A kept hook entry no locked or declared dependency accounts for (#6260).
+KEPT_UNACCOUNTED_CAUSE = "a hook entry no locked or declared dependency accounts for"
 
 
 def _inline_diff_for(scratch_path: Path, project_path: Path) -> str:
@@ -142,7 +144,9 @@ def render_drift_text(
         lines.append(f"  {kind} ({len(items)}):")
         for item in items:
             suffix = f"  [{item.package}]" if item.package else ""
-            if item.owned_entries_only:
+            if item.kept_unaccounted:
+                suffix += f" ({KEPT_UNACCOUNTED_CAUSE})"
+            elif item.owned_entries_only:
                 suffix += f" ({RETIRED_HOOK_ENTRIES_CAUSE})"
             # A file name may hold a newline or non-ASCII: one escaped line each (#5279).
             lines.append(printable_ascii_text(f"    - {item.path}{suffix}"))
@@ -192,10 +196,30 @@ def render_drift_text(
                 bundle=bundle, exportable=bool(exportable), user_scope=user_scope
             )
             lines.append(f"  {STATUS_SYMBOLS['info']} {either_sentence(*choices)}")
-        if len(edited) < len(findings):
+        manual = _kept_hook_remedies(findings, deploy_root, user_scope)
+        for remedy in dict.fromkeys(line for remedies in manual.values() for line in remedies):
+            lines.append(f"  {STATUS_SYMBOLS['info']} {remedy}")
+        if len(edited) + len(manual) < len(findings):
             remedy = _resync_remedy(findings, user_scope)
             lines.append(f"  {STATUS_SYMBOLS['info']} {remedy.sentence()}")
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _kept_hook_remedies(
+    findings: list[DriftFinding], deploy_root: Path, user_scope: bool
+) -> dict[str, list[str]]:
+    """Manual remedies for hook entries install keeps, by finding path (#6260)."""
+    if user_scope:
+        return {}
+    from apm_cli.install.unlocked_hook_entries import manual_remedies
+
+    found = {}
+    for finding in findings:
+        if finding.kind == "modified" and finding.owned_entries_only:
+            remedies = manual_remedies(deploy_root, finding.path)
+            if remedies:
+                found[finding.path] = remedies
+    return found
 
 
 def _resync_remedy(findings: list[DriftFinding], user_scope: bool) -> Remediation:
