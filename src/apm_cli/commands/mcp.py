@@ -17,6 +17,7 @@ from ..mcp_transport import (
     TRANSPORT_STREAMABLE_HTTP,
     canonical_remote_transport,
 )
+from ..utils.credential_rendering import redact_url_userinfo
 from ._helpers import _get_console
 
 _REMOTE_DEPLOYMENT_LABELS = {
@@ -404,7 +405,8 @@ def show(ctx, server_name, verbose):
                 server_info = registry.get_package_info(server_name)
                 click.echo(f"Name: {server_info.get('name', 'Unknown')}")
                 click.echo(f"Description: {server_info.get('description', 'No description')}")
-                click.echo(f"Repository: {server_info.get('repository', {}).get('url', 'Unknown')}")
+                repository = server_info.get("repository", {}).get("url", "Unknown")
+                click.echo(f"Repository: {redact_url_userinfo(repository)}")
             except ValueError:
                 logger.error(f"Server '{server_name}' not found")
                 sys.exit(1)
@@ -438,7 +440,7 @@ def show(ctx, server_name, verbose):
 
         repo_url = "Unknown"
         if "repository" in server_info:
-            repo_url = server_info["repository"].get("url", "Unknown")
+            repo_url = redact_url_userinfo(server_info["repository"].get("url", "Unknown"))
 
         # Professional server info table with consistent styling
         from apm_cli.utils.console import new_table
@@ -491,7 +493,7 @@ def show(ctx, server_name, verbose):
 
             for remote in remotes:
                 transport_type = _remote_transport_label(remote)
-                url = remote.get("url", "unknown")
+                url = redact_url_userinfo(remote.get("url", "unknown"))
 
                 # Describe features/limitations of remote endpoints
                 features = "Hosted by provider"
