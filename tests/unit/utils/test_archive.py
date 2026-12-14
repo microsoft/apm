@@ -644,7 +644,7 @@ def test_a_failed_restore_keeps_the_only_copy_and_names_it(tmp_path: Path) -> No
 
     with (
         patch("os.replace", side_effect=refuse_into_target),
-        pytest.raises((RuntimeError, OSError)) as failed,
+        pytest.raises(RuntimeError) as failed,
     ):
         with staged_directory(target) as payload:
             (payload / "apm.yml").write_bytes(b"name: new\n")
@@ -653,3 +653,15 @@ def test_a_failed_restore_keeps_the_only_copy_and_names_it(tmp_path: Path) -> No
     assert len(kept) == 1, sorted(str(p) for p in tmp_path.rglob("*"))
     assert str(kept[0].parent) in str(failed.value)
     assert f"move it back to {target}" in str(failed.value)
+
+    # The printed remedy, executed, restores the install.
+    os.replace(kept[0].parent, target)
+    assert (target / "apm.yml").read_bytes() == b"name: installed\n"
+    # What stays behind holds only the refused download and is never a package.
+    from apm_cli.commands.deps._utils import _scan_installed_packages
+
+    leftover = [p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file()]
+    assert sorted(leftover) == sorted(
+        ["pkg/apm.yml", f"{kept[0].parent.parent.name}/.payload/apm.yml"]
+    )
+    assert _scan_installed_packages(tmp_path) == ["pkg"]
