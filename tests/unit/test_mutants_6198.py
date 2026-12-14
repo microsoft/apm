@@ -1,0 +1,36 @@
+"""Throwaway mutant gate for #6198 (QL 21:33): each mutant turns its decisive cell RED.
+
+Never merged. ``APM_MUTANT`` switches on exactly one mutant in src.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+
+import pytest
+
+pytestmark = pytest.mark.unit
+
+_T = "tests/unit/test_diagnostics.py"
+_MUTANTS = {
+    "no-sanitize": f"{_T}::test_every_rendered_field_shows_a_control_byte_as_an_escape[esc]",
+    "question-mark": f"{_T}::test_distinct_non_ascii_packages_stay_distinct_and_are_counted_apart",
+    "flatten-lines": f"{_T}::test_a_verbose_multi_line_detail_keeps_its_line_breaks_and_indent",
+}
+
+
+@pytest.mark.parametrize("mutant", sorted(_MUTANTS))
+def test_mutant_turns_its_decisive_cell_red(mutant: str) -> None:
+    node = _MUTANTS[mutant]
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", node, "-q", "-p", "no:cacheprovider", "-p", "no:xdist"],
+        env=dict(os.environ, APM_MUTANT=mutant),
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    print(f"MUTANT {mutant} -> {node} rc={result.returncode}")
+    assert result.returncode == 1, result.stdout[-3000:] + result.stderr[-2000:]
+    assert f"FAILED {node}" in result.stdout, result.stdout[-3000:]

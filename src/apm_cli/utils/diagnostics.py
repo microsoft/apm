@@ -64,7 +64,16 @@ def terminal_safe_text(value: str) -> str:
     non-ASCII stays for the console's own visible escaping. Render-time only:
     callers group and count by the original value.
     """
-    return "".join(f"\\x{ord(char):02x}" if _is_control(char) else char for char in value)
+    mutant = __import__("os").environ.get("APM_MUTANT")
+    if mutant == "no-sanitize":
+        return value
+    if mutant == "question-mark":
+        return printable_ascii_text(value)
+    flatten = mutant == "flatten-lines"
+    return "".join(
+        f"\\x{ord(char):02x}" if _is_control(char) or (flatten and char == "\n") else char
+        for char in value
+    )
 
 
 def _is_control(char: str) -> bool:
