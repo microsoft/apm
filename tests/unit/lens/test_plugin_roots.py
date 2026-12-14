@@ -45,9 +45,16 @@ CASES = [
 ]
 
 _OPENED: list[str] | None = None
+# One-shot action run on the first open of a matching path (a mid-read swap).
+_ON_OPEN: list = []
 
 
 def _audit(event: str, args: tuple) -> None:
+    if _ON_OPEN and event == "open" and args and isinstance(args[0], (str, os.PathLike)):
+        suffix, action = _ON_OPEN[0]
+        if os.fspath(args[0]).endswith(suffix):
+            _ON_OPEN.clear()
+            action()
     if _OPENED is None:
         return
     if event == "open" and args and isinstance(args[0], (str, bytes, os.PathLike)):
@@ -108,7 +115,16 @@ class World:
             return self.proj / ".claude" / "settings.json"
         return self.proj / ".github" / "copilot" / "settings.json"
 
-    def lock(self, harness: str, scope: str, names: tuple[str, ...] = (PLUGIN,)) -> None:
+    def lock(
+        self,
+        harness: str,
+        scope: str,
+        names: tuple[str, ...] = (PLUGIN,),
+        *,
+        declared: list[str] | None | bool = True,
+        target_subset: list[str] | None = None,
+        market_path: str | None = None,
+    ) -> None:
         lock = LockFile()
         for name in names:
             dep = LockedDependency(
@@ -116,6 +132,7 @@ class World:
                 source="local",
                 local_path=f"./plugins/{name}",
                 package_type="agent_plugin" if harness == "copilot" else "claude_plugin",
+                target_subset=list(target_subset or []),
             )
             root = self.root(scope, name)
             digest = (
@@ -124,9 +141,9 @@ class World:
                 else f"sha256:{'0' * 64}"
             )
             dep.native_plugin = NativePluginRecord(
-                name, digest, self.market(scope), self.market_path(scope)
+                name, digest, self.market(scope), market_path or self.market_path(scope)
             )
-            dep.native_declared = [harness]
+            dep.native_declared = [harness] if declared is True else declared or None
             lock.add_dependency(dep)
         path = self.lock_path(scope)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -378,6 +395,137 @@ def test_a_package_only_match_shows_the_note() -> None:
     text = render.text(inv, render.RenderOptions(name="review-kit", plugin_roots=(check,)))
     assert text.startswith("APM package ")
     assert _note(text) == [f"{_label('claude', 'project')} matches", "    ./x"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="junctions exist on Windows only")
+def test_a_junction_as_the_plugin_root_is_unverifiable_and_not_read(
+    world: World, tmp_path: Path
+) -> None:
+    import _winapi
+
+    root = world.install("claude", "user")
+    outside = tmp_path / "outside-root"
+    shutil.move(str(root), str(outside))
+    _winapi.CreateJunction(str(outside), str(root))
+    token = _record()
+    note = _note(_list(PLUGIN).output)
+    opened = _stop(token)
+    assert note[0] == f"{_label('claude', 'user')} unverifiable: the root is a link"
+    assert not [path for path in opened if path.startswith(str(outside))]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="junctions exist on Windows only")
+def test_a_junction_inside_the_root_is_unverifiable_and_not_descended(
+    world: World, tmp_path: Path
+) -> None:
+    import _winapi
+
+    root = world.install("claude", "user")
+    outside = tmp_path / "outside-dir"
+    _write(outside / "secret.md", "secret\n")
+    _winapi.CreateJunction(str(outside), str(root / "skills" / "linked"))
+    token = _record()
+    note = _note(_list(PLUGIN).output)
+    opened = _stop(token)
+    assert note[0] == f"{_label('claude', 'user')} unverifiable: the root holds a link"
+    assert not [path for path in opened if "linked" in path or path.startswith(str(outside))]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_a_file_swapped_for_a_link_during_the_digest_is_unverifiable(
+    world: World, tmp_path: Path
+) -> None:
+    root = world.install("claude", "user")
+    outside = tmp_path / "outside.md"
+    outside.write_text("outside\n", encoding="utf-8")
+    skill = root / "skills" / PLUGIN / "SKILL.md"
+
+    def swap() -> None:
+        skill.unlink()
+        skill.symlink_to(outside)
+
+    _ON_OPEN.append((os.path.join(".claude-plugin", "plugin.json"), swap))
+    try:
+        note = _note(_list(PLUGIN).output)
+    finally:
+        _ON_OPEN.clear()
+    assert skill.is_symlink()
+    assert note[0] == f"{_label('claude', 'user')} unverifiable: a file could not be read"
+
+
+def test_an_old_lock_row_narrowed_by_targets_is_checked_for_its_targets_only(
+    world: World,
+) -> None:
+    # Copilot also reads .claude/settings.json at project scope; targets: [claude]
+    # and no native_declared (an older lock) must still keep Copilot out.
+    _write(world.proj / ".github" / "copilot-instructions.md", "Be brief.\n")
+    _plugin(world.root("project"))
+    world.lock("claude", "project", declared=None, target_subset=["claude"])
+    world.declare("claude", "project")
+    note = _note(_list(PLUGIN).output)
+    assert [line for line in note if line.startswith(f"  {PLUGIN} (")] == [
+        f"{_label('claude', 'project')} matches"
+    ]
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_a_lock_record_naming_another_marketplace_folder_is_refused_unread(
+    world: World, tmp_path: Path, scope: str
+) -> None:
+    other = tmp_path / "other-checkout" / ".agents" / "plugins"
+    _plugin(other / PLUGIN)
+    _plugin(world.root(scope))
+    world.lock("claude", scope, market_path=str(other))
+    world.declare("claude", scope)
+    token = _record()
+    note = _note(_list(PLUGIN).output)
+    opened = _stop(token)
+    assert note[:2] == [
+        f"{_label('claude', scope)} unverifiable: apm.lock.yaml records another marketplace"
+        " folder, not read",
+        f"    {(other / PLUGIN).as_posix()}",
+    ]
+    assert not [path for path in opened if path.startswith(str(other))]
+    root = str(world.root(scope))
+    assert not [path for path in opened if path.startswith(root + os.sep)]
+
+
+def test_claudes_record_with_a_source_elsewhere_is_unverifiable_even_if_installed_here(
+    world: World, tmp_path: Path
+) -> None:
+    world.install("claude", "project")
+    other = tmp_path / "main" / ".agents" / "plugins"
+    here = world.plugins("project")
+    _write(
+        world.home / ".claude" / "plugins" / "known_marketplaces.json",
+        json.dumps(
+            {
+                PROJECT_MARKET: {
+                    "source": {"source": "directory", "path": str(other)},
+                    "installLocation": str(here),
+                }
+            }
+        ),
+    )
+    note = _note(_list(PLUGIN).output)
+    assert note == [
+        f"{_label('claude', 'project')} unverifiable: Claude Code's marketplace record resolves"
+        " to another folder, not read",
+        f"    {(other / PLUGIN).as_posix()}",
+    ]
+
+
+def test_a_lock_only_plugin_with_no_settings_entry_is_named_on_the_not_found_path(
+    world: World,
+) -> None:
+    _plugin(world.root("project"))
+    world.lock("claude", "project")
+    result = _list(PLUGIN)
+    assert result.exit_code == 1, result.output
+    assert result.output.splitlines()[0] == f"{PLUGIN}: not found"
+    assert _note(result.output)[0] == (
+        f"{_label('claude', 'project')} unverifiable: no settings entry binds it"
+    )
 
 
 def test_an_unreadable_file_is_unverifiable(world: World, monkeypatch) -> None:
