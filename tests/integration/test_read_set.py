@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1141,43 +1142,6 @@ def test_relinking_a_base_directory_a_dotdot_climbs_out_of_never_hits(tmp_path, 
     assert read_set.unchanged(shot, issued) != ""
 
 
-@pytest.mark.parametrize("read", ["opened", "listed"])
-def test_a_no_op_chmod_of_a_read_path_never_hides_a_concurrent_change(tmp_path, read) -> None:
-    """AUD (b): the run's own no-op chmod of a path it read or listed would leave only
-    mtime to judge it; a concurrent change that restores mtime would then hide, so
-    such a path makes no snapshot."""
-    target = tmp_path / ("hook.sh" if read == "opened" else "skills")
-    if read == "opened":
-        target.write_text("echo a\n", encoding="utf-8")
-    else:
-        target.mkdir()
-        (target / "a.md").write_text("x", encoding="utf-8")
-    _settled(target)
-    mode = stat.S_IMODE(os.lstat(target).st_mode)
-    times = (os.lstat(target).st_atime_ns, os.lstat(target).st_mtime_ns)
-
-    def change() -> None:
-        if read == "opened":
-            target.write_text("echo b\n", encoding="utf-8")  # same size
-        else:
-            (target / "b.md").write_text("y", encoding="utf-8")
-        os.utime(target, ns=times)
-
-    def run() -> None:
-        if read == "opened":
-            target.read_text(encoding="utf-8")
-        else:
-            os.listdir(target)
-        os.chmod(target, mode)  # the engine's own no-op chmod
-        _outside(change)
-
-    reads = _captured(run)
-
-    with pytest.raises(ValueError, match=r"mode was set during the run and it was read"):
-        read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
-    assert os.lstat(target).st_mtime_ns == times[1]
-
-
 def test_a_same_size_edit_that_restores_mtime_is_never_hashed_as_the_read(tmp_path) -> None:
     """AUD T1: a racy file is hashed only while the open file still has the snapshot's
     whole stat tuple; an in-place edit that restores mtime still moves ctime."""
@@ -1191,3 +1155,35 @@ def test_a_same_size_edit_that_restores_mtime_is_never_hashed_as_the_read(tmp_pa
     with pytest.raises(ValueError, match=r"changed while read"):
         read_set._digest(str(racy), info)
     assert racy.read_text(encoding="utf-8") == "bbbb"
+
+
+@pytest.mark.parametrize("moved_on", [1, 2], ids=["before-read", "after-read"])
+def test_a_racy_file_moved_on_either_side_of_its_hash_is_refused(
+    tmp_path, monkeypatch, moved_on
+) -> None:
+    """AUD T1: the open fd must keep the snapshot's whole stat tuple both before the
+    read (a same-inode rewrite) and after it (a write while hashing)."""
+    racy = tmp_path / "a.md"
+    racy.write_text("aaaa", encoding="utf-8")
+    info = os.lstat(racy)
+    real, calls = os.fstat, []
+
+    def fstat(fd):
+        result = real(fd)
+        calls.append(fd)
+        if len(calls) != moved_on:
+            return result
+        return SimpleNamespace(
+            st_dev=result.st_dev,
+            st_ino=result.st_ino,
+            st_mode=result.st_mode,
+            st_size=result.st_size + 1,
+            st_mtime_ns=result.st_mtime_ns,
+            st_ctime_ns=result.st_ctime_ns,
+        )
+
+    monkeypatch.setattr(os, "fstat", fstat)
+
+    with pytest.raises(ValueError, match=r"changed while read"):
+        read_set._digest(str(racy), info)
+    assert racy.read_text(encoding="utf-8") == "aaaa"

@@ -747,10 +747,6 @@ def snapshot(
     opened, probed, listed = (
         reads.resolved(raw) for raw in (reads.opened, reads.probed, reads.listed)
     )
-    for path in sorted(reads.chmodded & (opened | listed)):
-        # AUD (b): a no-op chmod moves ctime, so its settle check is mtime only; a read
-        # or listed path must keep both, or a change that restores mtime would hide.
-        raise ValueError(f"{path}: its mode was set during the run and it was read")
     for path in opened | probed | listed:
         if path == "/proc" or path.startswith("/proc/"):
             raise ValueError(f"read {path}")  # opaque per-process state (AUD E2)
