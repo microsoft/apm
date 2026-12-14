@@ -47,7 +47,7 @@ _COMMAND_MAIN = re.compile(
 _PROGRAMS = (_ENTRY_PROGRAM, _CLICK_PROGRAM, _ALIASED_MAIN, _COMMAND_MAIN)
 # Functions that only reshape a literal program, so the literal is the program.
 _LITERAL_WRAPPERS = frozenset({"cleandoc", "dedent"})
-# ``uv run`` options that consume the next argv element.
+# ``uv run`` options whose value may itself be the word ``apm`` (``--with apm``).
 _UV_RUN_VALUE_OPTIONS = frozenset(
     {
         "--directory",
@@ -143,15 +143,24 @@ class _ArgvVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def _uv_console(self, elts: list[ast.expr]) -> ast.AST | None:
-        """The ``"apm"`` element of a ``uv run [options] apm ...`` argv, if any."""
+        """The ``"apm"`` element of a ``uv run [options] apm ...`` argv, if any.
+
+        Any option, listed or not, and any non-literal element (``*flags``, a
+        path) may still precede the command, so the scan only stops at a
+        literal positional that follows another positional: that one is the
+        command, and an ``apm`` after it is that command's argument.
+        """
         if len(elts) < 3 or _text(elts[0]) != "uv" or _text(elts[1]) != "run":
             return None
-        index = 2
-        while index < len(elts):
-            text = _text(elts[index])
-            if text is None or not text.startswith("-"):
-                return elts[index] if text == "apm" else None
-            index += 2 if text in _UV_RUN_VALUE_OPTIONS else 1
+        previous: str | None = "run"
+        for element in elts[2:]:
+            text = _text(element)
+            if text == "apm" and previous not in _UV_RUN_VALUE_OPTIONS:
+                return element
+            if text is not None and not text.startswith("-"):
+                if previous is not None and not previous.startswith("-"):
+                    return None
+            previous = text
         return None
 
     def visit_List(self, node: ast.List | ast.Tuple) -> None:

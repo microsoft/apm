@@ -44,6 +44,9 @@ LAUNCHES = {
     "runpy": f"runpy.run_module({_MOD})\n",
     "uv-project-console": 'subprocess.run(["uv", "run", "--project", str(ROOT), "a'
     + 'pm", "install", "--verbose"])\n',
+    "uv-unlisted-option": 'subprocess.run(["uv", "run", "--cache-dir", str(cache), "a'
+    + 'pm", "install"])\n',
+    "uv-starred-flags": 'subprocess.run(["uv", "run", *UV_FLAGS, "a' + 'pm", "install"])\n',
     "dedented-alias-main": 'PROBE = textwrap.dedent("""\n    import apm_cli.'
     + 'cli as entry\n    entry.main()\n    """)\n'
     'subprocess.run((sys.executable, "-c", PROBE))\n',
@@ -60,6 +63,8 @@ NOT_LAUNCHES = {
     "command-path": "script = Path(apm_engine_command[0])\n",
     "uv-other-tool": 'subprocess.run(["uv", "run", "pytest", "tests/unit"])\n',
     "uv-python-module": 'CMD = ["uv", "run", "--frozen", "python", "-m", "scripts.ci_selections"]\n',
+    "uv-tool-apm-argument": 'subprocess.run(["uv", "run", "pytest", "-k", "a' + 'pm"])\n',
+    "uv-with-apm-package": 'subprocess.run(["uv", "run", "--with", "a' + 'pm", "pytest"])\n',
     "launcher": 'subprocess.run([*apm_command(), "install"])\n',
     "packaged-fixture": 'subprocess.run([str(apm_binary_path), "install"])\n',
     "dedented-console-script": 'SCRIPT = textwrap.dedent("""\n#!/usr/bin/python\nfrom apm_cli.'
