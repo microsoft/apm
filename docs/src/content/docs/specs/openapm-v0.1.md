@@ -1850,9 +1850,11 @@ the implementation MUST NOT invoke a discovery provider or send any
 policy request derived from the project's git remote (requests for
 the selected source itself and for the parents it names are not
 derived from the remote), and MUST name that source as the active
-policy source. No other discovery mechanism MAY
-be substituted for this order. When no provider yields a policy, no
-policy is applied. An install or update operation that also accepts
+policy source. No other discovery mechanism MAY be
+substituted for this order. When no provider yields a policy, no
+discovered policy is applied. The proposed audit extension in
+[req-pl-022](#req-pl-022) applies additions after this selection.
+An install or update operation that also accepts
 an explicit policy source composes it with the discovered policy under
 [req-pl-022](#req-pl-022).
 
@@ -1861,8 +1863,9 @@ an explicit policy source composes it with the discovered policy under
 when an explicit `--policy <ref>` argument names a concrete policy
 source (rather than requesting discovery), or an operator-selected
 policy source applies, and that source cannot be resolved, fetched,
-parsed into a valid policy, or matched against the manifest
-`policy.hash` pin, terminate the
+or parsed into a valid policy, or (for an operator-selected source,
+which the manifest `policy.hash` pin covers) does not match that pin,
+terminate the
 governance operation non-zero with a diagnostic that names the ref
 and the cause. It MUST NOT fall back to discovery or proceed as
 though no policy applies, and the effective `fetch_failure` default
@@ -1899,6 +1902,22 @@ the documented stale-cache rules counts as resolved. The manifest
 `policy.hash` pin (Section 4.6.1) continues to cover only the
 discovered policy, or the operator-selected source when one applies. An operator-level switch that disables policy
 enforcement for the whole invocation is outside this requirement.
+
+**Proposed extension to [req-pl-022](#req-pl-022) (not adopted).**
+A governance implementation that accepts `--policy-add <ref>` on
+`audit --ci` MUST apply (a)-(d) above to each added source, in argument
+order. The initial parent is the effective policy selected under
+[req-pl-001](#req-pl-001), including any `--policy` replacement. Each
+merge becomes the parent for the next addition. With no discovered
+policy, the first addition supplies the initial policy unless discovery
+itself blocks. A failed replacement or required addition remains fatal
+even if another source loads. Each source resolves its own inheritance
+chain; the base pin and stale-cache rules are unchanged. Report the
+effective sources in composition order.
+
+`org` adds no layer. `--no-policy` conflicts with `--policy-add`.
+An operator-level disable takes precedence and the implementation
+discloses that the explicit policies were not enforced.
 
 #### 6.1.1 Discovery providers
 

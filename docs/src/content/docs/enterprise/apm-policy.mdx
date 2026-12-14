@@ -170,8 +170,8 @@ apm install
   never ones from `.netrc` or other hosts.
 
 With a source selected, `install --policy` and `update --policy` still add a tighter
-policy on top of it, and `audit --ci --policy <source>` still replaces it for that audit
-and names both sources. `apm policy status --policy-source` overrides it for that one
+policy on top of it, `audit --ci --policy-add` layers on it, and
+`audit --ci --policy <source>` still replaces it for that audit and names both sources. `apm policy status --policy-source` overrides it for that one
 inspection only. `APM_POLICY_DISABLE=1` still disables enforcement and says so, while
 `--no-policy` is refused: unset `APM_POLICY_SOURCE` or use `APM_POLICY_DISABLE=1`.
 User-scope (`-g`) commands ignore `APM_POLICY_SOURCE`.
@@ -201,6 +201,19 @@ apm install --policy https://policies.corp.example/apm-policy.yml
 
 `apm audit --ci --policy <source>` keeps its own meaning: it audits against that one
 source instead of the discovered policy, and fails closed when the source cannot load.
+
+To keep your organization policy and add rules for a particular CI job, use
+`--policy-add` instead. For example, apply the code policy first, then the release policy:
+
+```bash frame="terminal"
+apm audit --ci --policy-add ./code.yml --policy-add ./release.yml
+```
+
+Each file can tighten the rules already in effect, never loosen them. If you also
+pass `--policy`, that source replaces discovery **before** the additions apply.
+Every named source must load. A missing or invalid file fails the audit even if
+the next file is valid. The [audit reference](../../reference/cli/audit/) lists
+the supported sources and switches.
 
 ## Inherit policies without loosening them
 

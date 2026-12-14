@@ -3,15 +3,18 @@
 ## Policy file location
 
 - **Org-level:** hosted in a repo, fetched via `--policy org` or `--policy URL`
-- **Repo-level:** not auto-discovered; a repo `apm-policy.yml` applies only
-  when passed to `apm audit --ci --policy`
+- **Repo-level:** a repo `apm-policy.yml` is not auto-discovered. For CI audit,
+  `--policy ./apm-policy.yml` replaces discovery; `--policy-add ./apm-policy.yml`
+  tightens the discovered or explicitly selected base. Repeat `--policy-add` in
+  order. Each named source must load. Do not combine additions with `--no-policy`.
 - **Local override:** `--policy ./path/to/apm-policy.yml`
 - **Selected source:** `APM_POLICY_SOURCE=<local file | https:// URL>` replaces
   Git-remote discovery for project `install`, `update`, `audit --ci` and
-  `policy status` (no policy request derived from the Git remote; `extends: org` is refused). It fails closed on a
-  missing, malformed or unreachable source or a `policy.hash` mismatch, never
-  falling back to discovery or a stale cache. `install`/`update --policy` still
-  tighten on top; `audit --ci --policy` replaces it and names both; `--no-policy`
+  `policy status` (no policy request derived from the Git remote; `extends: org`
+  is refused). It fails closed on a missing, malformed or unreachable source or
+  a `policy.hash` mismatch, never falling back to discovery or a stale cache.
+  `install`/`update --policy` still tighten on top; `audit --ci --policy-add`
+  layers on it; `audit --ci --policy` replaces it and names both; `--no-policy`
   is a usage error (use `APM_POLICY_DISABLE=1`). User scope ignores it.
 
 Org policy governs project installs only: discovery starts from the project's

@@ -138,6 +138,7 @@ class TestGetCheckout:
         checkout_dir = cache._checkouts_root / cache_shard_key(url) / sha / "full"
         checkout_dir.mkdir(parents=True)
         recreated = checkout_dir.parent / "recreated"
+        recreated.mkdir()
 
         with (
             patch.object(cache, "_resolve_sha", return_value=sha),
@@ -184,10 +185,14 @@ class TestGetCheckout:
         sha = "d" * 40
         checkout_dir = cache._checkouts_root / cache_shard_key(url) / sha / "full"
 
+        def create(*args, **kwargs):
+            checkout_dir.mkdir(parents=True)
+            return checkout_dir
+
         with (
             patch.object(cache, "_resolve_sha", return_value=sha),
             patch.object(cache, "_ensure_bare_repo") as mock_ensure,
-            patch.object(cache, "_create_checkout", return_value=checkout_dir) as mock_create,
+            patch.object(cache, "_create_checkout", side_effect=create) as mock_create,
         ):
             result = cache.get_checkout(url, None, locked_sha=sha, env={"A": "1"})
 

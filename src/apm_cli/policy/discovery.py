@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextvars
 import hashlib
 import json
 import logging
@@ -63,7 +64,7 @@ from .discovery_support import (
     _redact_policy_ref,
     _strip_source_prefix,
 )
-from .explicit_source import compose_explicit_policy
+from .explicit_source import compose_explicit_policy, is_explicit_policy_source
 from .outcome_routing import keep_policy_answer
 from .parser import PolicyValidationError, load_policy
 from .project_config import (
@@ -236,6 +237,7 @@ def discover_policy_with_chain(
     *,
     expected_hash: str | None = None,
     policy_override: str | None = None,
+    additive_sources: tuple[str, ...] = (),
     no_cache: bool = False,
     cache_only: bool = False,
 ) -> PolicyFetchResult:
@@ -259,6 +261,9 @@ def discover_policy_with_chain(
         in an ``extends:`` chain are the leaf author's responsibility.
     policy_override:
         Replaces discovery; otherwise an ``install --policy`` source is composed.
+    additive_sources:
+        Ordered, concrete ``audit --ci --policy-add`` sources (req-pl-022).
+        The project pin applies to the selected base, not these layers.
 
     Notes
     -----
@@ -297,27 +302,77 @@ def discover_policy_with_chain(
         if pin is not None:
             expected_hash = pin.normalized
 
-    selected = None if policy_override else _selected_project_source(project_root)
-    if selected is not None:
-        # APM_POLICY_SOURCE replaces Git-remote discovery (#5547): the pin
-        # covers its leaf, and an unusable source blocks with no fallback.
-        fetch_result = _discover_selected_source(
-            project_root, selected, expected_hash, no_cache=no_cache, cache_only=cache_only
-        )
-        if fetch_result.policy is None:
+    fetch_result, selected_failed = _discover_base(
+        project_root,
+        expected_hash,
+        policy_override,
+        no_cache=no_cache,
+        cache_only=cache_only,
+        tolerate_errors=bool(additive_sources),
+    )
+    if selected_failed:
+        # An unusable APM_POLICY_SOURCE blocks; nothing composes over it.
+        return fetch_result
+    if additive_sources:
+        from .outcome_routing import classify_project_policy
+
+        # A valid addition cannot rescue a missing replacement or a blocked base.
+        if is_explicit_policy_source(policy_override) and not fetch_result.found:
             return fetch_result
-    else:
-        fetch_result = _discover_one_with_chain(
-            project_root, expected_hash, policy_override, no_cache=no_cache, cache_only=cache_only
-        )
-    if policy_override:
+        if classify_project_policy(project_root, fetch_result=fetch_result).blocks:
+            return fetch_result
+    elif policy_override:
         return fetch_result
     return compose_explicit_policy(
         fetch_result,
         lambda src: _discover_one_with_chain(
             project_root, None, src, no_cache=no_cache, cache_only=cache_only
         ),
+        additive_sources=additive_sources,
     )
+
+
+def _discover_base(
+    project_root: Path,
+    expected_hash: str | None,
+    policy_override: str | None,
+    *,
+    no_cache: bool,
+    cache_only: bool,
+    tolerate_errors: bool,
+) -> tuple[PolicyFetchResult, bool]:
+    """The base policy: an explicit override, the selected source, or discovery.
+
+    Returns the result and whether it is an unusable selected source. With
+    *tolerate_errors* (audit additions follow), a discovery error becomes a
+    routed failure result instead of propagating.
+    """
+    selected = None if policy_override else _selected_project_source(project_root)
+    if selected is not None:
+        # APM_POLICY_SOURCE replaces Git-remote discovery (#5547): the pin
+        # covers its leaf, and an unusable source blocks with no fallback.
+        result = _discover_selected_source(
+            project_root, selected, expected_hash, no_cache=no_cache, cache_only=cache_only
+        )
+        return result, result.policy is None
+    from .outcome_routing import POLICY_DISCOVERY_ERRORS, discovery_failure_result
+
+    try:
+        result = _discover_one_with_chain(
+            project_root, expected_hash, policy_override, no_cache=no_cache, cache_only=cache_only
+        )
+    except POLICY_DISCOVERY_ERRORS as exc:
+        if not tolerate_errors:
+            raise
+        result = discovery_failure_result(exc)
+    return result, False
+
+
+# True while the chain of the APM_POLICY_SOURCE selection resolves: its parents
+# may not use Git-remote discovery. A replacing --policy keeps its own rules.
+_SELECTED_CHAIN: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "apm_selected_policy_chain", default=False
+)
 
 
 def _selected_project_source(project_root: Path) -> str | None:
@@ -343,6 +398,7 @@ def _discover_selected_source(
     """Load the selected source and its chain; anything unusable fails closed."""
     from dataclasses import replace
 
+    from .outcome_routing import POLICY_DISCOVERY_ERRORS
     from .selected_source import (
         is_usable,
         selected_fetch_ref,
@@ -350,17 +406,25 @@ def _discover_selected_source(
         unsupported_selected_source,
     )
 
-    reason = unsupported_selected_source(ref)
-    if reason is not None:
-        unsupported = PolicyFetchResult(error=reason, outcome="cache_miss_fetch_fail")
-        return selected_source_failure(unsupported, ref)
-    result = _discover_one_with_chain(
-        project_root,
-        expected_hash,
-        selected_fetch_ref(ref),
-        no_cache=no_cache,
-        cache_only=cache_only,
-    )
+    token = _SELECTED_CHAIN.set(True)
+    try:
+        reason = unsupported_selected_source(ref)
+        if reason is not None:
+            unsupported = PolicyFetchResult(error=reason, outcome="cache_miss_fetch_fail")
+            return selected_source_failure(unsupported, ref)
+        result = _discover_one_with_chain(
+            project_root,
+            expected_hash,
+            selected_fetch_ref(ref),
+            no_cache=no_cache,
+            cache_only=cache_only,
+        )
+    except POLICY_DISCOVERY_ERRORS as exc:
+        # Any load error is a failed selected source, never a discovery miss.
+        failed = PolicyFetchResult(error=str(exc), outcome="cache_miss_fetch_fail")
+        return selected_source_failure(failed, ref)
+    finally:
+        _SELECTED_CHAIN.reset(token)
     if result.outcome == "hash_mismatch" or not is_usable(result):
         return selected_source_failure(result, ref)
     # Named at every verbosity, like an explicit --policy source.
@@ -538,7 +602,7 @@ def _fetch_chain_parent(
     leaf_port: int | None = None,
 ) -> PolicyFetchResult:
     """Fetch one parent through the leaf host's policy backend."""
-    if parent_ref == "org" and _selected_project_source(project_root) is not None:
+    if parent_ref == "org" and _SELECTED_CHAIN.get():
         # APM_POLICY_SOURCE replaces Git-remote discovery, inherited parents included.
         return PolicyFetchResult(
             source="org:org",
@@ -810,10 +874,12 @@ def discover_policy(
     must always be treated fail-closed by callers.
     """
     if policy_override:
+        # A URL is never shadowed by a checkout file such as ``https:/host/p.yml``.
+        is_url = policy_override.startswith(("http://", "https://"))
         path = _expand_policy_path(policy_override)
-        if path.exists() and path.is_file():
+        if not is_url and path.exists() and path.is_file():
             return _load_from_file(path, expected_hash=expected_hash)
-        if _is_unambiguous_local_policy_path(policy_override):
+        if not is_url and _is_unambiguous_local_policy_path(policy_override):
             kind = "path is not a file" if path.exists() else "file not found"
             return PolicyFetchResult(
                 error=f"Policy {kind}: {policy_override}",

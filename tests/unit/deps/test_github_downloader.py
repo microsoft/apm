@@ -60,6 +60,11 @@ _REPO_NOT_FOUND = (
 )
 
 
+def _clone_empty_checkout(_url: str, target: Path, **kwargs) -> Mock:
+    target.mkdir(parents=True)
+    return Mock()
+
+
 @trust_checkout_contents()
 class TestGitHubPackageDownloader:
     """Test cases for GitHubPackageDownloader."""
@@ -217,12 +222,8 @@ class TestGitHubPackageDownloader:
     @patch("apm_cli.deps.github_downloader._rmtree")
     def test_download_package_success(self, mock_rmtree, mock_validate, mock_repo_class):
         """Test successful package download and validation."""
-        # Setup target directory
         target_path = self.temp_dir / "test_package"
-
-        # Setup mocks
-        mock_repo = Mock()
-        mock_repo_class.clone_from.return_value = mock_repo
+        mock_repo_class.clone_from.side_effect = _clone_empty_checkout
 
         # Mock successful validation
         mock_validation_result = ValidationResult()
@@ -253,12 +254,8 @@ class TestGitHubPackageDownloader:
     @patch("apm_cli.deps.github_downloader._rmtree")
     def test_download_package_validation_failure(self, mock_rmtree, mock_validate, mock_repo_class):
         """Test package download with validation failure."""
-        # Setup target directory
         target_path = self.temp_dir / "test_package"
-
-        # Setup mocks
-        mock_repo = Mock()
-        mock_repo_class.clone_from.return_value = mock_repo
+        mock_repo_class.clone_from.side_effect = _clone_empty_checkout
 
         # Mock validation failure
         mock_validation_result = ValidationResult()
@@ -420,13 +417,8 @@ class TestGitHubPackageDownloader:
     @patch("apm_cli.deps.github_downloader._rmtree")
     def test_download_package_commit_checkout(self, mock_rmtree, mock_validate, mock_repo_class):
         """Test package download with commit checkout."""
-        # Setup target directory
         target_path = self.temp_dir / "test_package"
-
-        # Setup mocks
-        mock_repo = Mock()
-        mock_repo.git = Mock()
-        mock_repo_class.clone_from.return_value = mock_repo
+        mock_repo_class.clone_from.side_effect = _clone_empty_checkout
 
         # Mock successful validation
         mock_validation_result = ValidationResult()

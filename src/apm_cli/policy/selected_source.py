@@ -20,6 +20,18 @@ def selected_policy_source() -> str | None:
     return os.environ.get(POLICY_SOURCE_ENV, "").strip() or None
 
 
+def bind_selected_policy_source() -> None:
+    """Make a relative selected file absolute before a command changes directory.
+
+    ``apm install --root`` changes the working directory; the selection names
+    the caller's file, as ``--policy`` binds its path before the redirect.
+    """
+    ref = selected_policy_source()
+    if ref is None or "://" in ref or unsupported_selected_source(ref) is not None:
+        return
+    os.environ[POLICY_SOURCE_ENV] = str(_expand_policy_path(ref).absolute())
+
+
 def selected_source_label(ref: str) -> str:
     """Name the selected source in output: the variable and the redacted ref."""
     return f"{POLICY_SOURCE_ENV} {_redact_policy_ref(ref)}"

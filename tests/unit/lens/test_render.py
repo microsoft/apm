@@ -326,6 +326,13 @@ def test_json_envelope_summary_and_nondisclosure():
     assert summary["items"] == sum(summary["apm"].values()) + summary["not_apm"]
     datadog = next(i for i in doc["items"] if i["name"] == "datadog")
     assert datadog["mcp"] == {"transport": "stdio", "arg_count": 1, "env_keys": ["DD_KEY"]}
+    profile = next(i for i in doc["items"] if i["name"] == "review-checklist")
+    assert profile["source"] == {
+        "layer": "apm-profile",
+        "owner": "you",
+        "tier": "knows",
+        "profile": "personal:review",
+    }
     assert doc["duplicates"] == [{"kind": "skill", "name": "pr-review", "count": 2}]
     assert doc["context"]["target"] is None
     assert set(doc["context"]) == {

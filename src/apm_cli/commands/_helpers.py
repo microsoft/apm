@@ -728,6 +728,9 @@ def explicit_policy_option(command):
         refuse_no_policy_with_selected_source(
             bool(kwargs.get("no_policy")), user_scope=bool(kwargs.get("global_"))
         )
+        from ..policy.selected_source import bind_selected_policy_source
+
+        bind_selected_policy_source()
         click.get_current_context().with_resource(explicit_policy_scope(policy_source))
         return command(*args, **kwargs)
 

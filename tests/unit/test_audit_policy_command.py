@@ -14,6 +14,7 @@ from apm_cli.commands.audit import audit
 from apm_cli.models.apm_package import clear_apm_yml_cache
 from apm_cli.policy.discovery import PolicyFetchResult
 from apm_cli.policy.schema import ApmPolicy
+from apm_cli.utils.content_hash import compute_package_hash
 
 # -- Fixtures -------------------------------------------------------
 
@@ -191,6 +192,54 @@ class TestCiWithPolicyFlag:
             check for check in payload["checks"] if check["name"] == "dependency-content-hashes"
         )
         assert hash_check["passed"] is False
+
+    @pytest.mark.parametrize(
+        ("enforcement", "hashed", "expected_exit"),
+        [("warn", False, 1), ("block", False, 1), ("warn", True, 0)],
+    )
+    def test_fail_fast_still_evaluates_fail_closed_checks(
+        self,
+        runner,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        enforcement: str,
+        hashed: bool,
+        expected_exit: int,
+    ) -> None:
+        """An earlier policy violation must not skip the integrity check under fail-fast."""
+        monkeypatch.chdir(tmp_path)
+        _setup_clean_project(tmp_path)
+        if hashed:
+            # Lockfile version 1 records the legacy (unframed) package stream.
+            digest = compute_package_hash(tmp_path / "apm_modules" / "owner" / "repo", framed=False)
+            lock_path = tmp_path / "apm.lock.yaml"
+            lock_path.write_text(
+                lock_path.read_text(encoding="utf-8").replace(
+                    "    resolved_ref: v1.0.0\n",
+                    f"    resolved_ref: v1.0.0\n    content_hash: {digest}\n",
+                ),
+                encoding="utf-8",
+            )
+        policy_path = _write_policy_file(
+            tmp_path,
+            enforcement=enforcement,
+            dependencies={"deny": ["owner/*"]},
+            security={"integrity": {"require_hashes": True}},
+        )
+
+        result = runner.invoke(
+            audit,
+            ["--ci", "--no-drift", "--policy", str(policy_path), "--format", "json"],
+            catch_exceptions=False,
+        )
+
+        assert result.exit_code == expected_exit, result.stdout + result.stderr
+        checks = {check["name"]: check for check in json.loads(result.stdout)["checks"]}
+        assert checks["dependency-denylist"]["passed"] is (enforcement == "warn")
+        if hashed:
+            assert "dependency-content-hashes" not in checks
+        elif enforcement == "warn":
+            assert checks["dependency-content-hashes"]["passed"] is False
 
 
 class TestCiWithPolicyOrg:

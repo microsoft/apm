@@ -27,7 +27,7 @@ import yaml
 
 from tests.lifecycle import driver, oracles
 from tests.lifecycle.security.test_policy_outcomes import _replay
-from tests.lifecycle.world import World, routes
+from tests.lifecycle.world import World, routes, use_policy
 from tests.lifecycle.world.services import (
     API_HOST,
     DENIED_PACKAGE,
@@ -109,14 +109,14 @@ def _output(result: CommandResult) -> str:
     return result.stdout + result.stderr
 
 
-OPS = ["install", "update", "audit", "status"]
-MUTATING = ("install", "update")
+OPS = ["install", "update", "audit", "status", "lock"]
+MUTATING = ("install", "update", "lock")
 
 
 def _prepare(world: World, op: str) -> None:
     """Split-host checkout; update and audit start from an installed package."""
     _split_host(world)
-    if op in ("update", "audit"):
+    if op in ("update", "audit", "lock"):
         _installed_without_policy(world)
 
 
@@ -126,6 +126,7 @@ def _argv(world: World, op: str) -> list[str]:
         "update": ["update"],
         "audit": ["audit", "--ci"],
         "status": ["policy", "status"],
+        "lock": ["lock"],
     }[op]
 
 
@@ -236,7 +237,7 @@ def _age_policy_cache(world: World) -> None:
         meta_file.write_text(json.dumps(meta), encoding="utf-8")
 
 
-@pytest.mark.parametrize("op", ["install", "update", "audit"])
+@pytest.mark.parametrize("op", ["install", "update", "audit", "lock"])
 @pytest.mark.parametrize("failure", ["missing", "malformed", "unreachable", "stale-cache"])
 def test_unusable_selected_source_stops_the_command(
     lifecycle_world: World, failure: str, op: str
@@ -394,3 +395,53 @@ def test_extends_org_is_refused_for_a_selected_source(lifecycle_world: World) ->
     assert "Policy chain incomplete: org" in _output(result), _output(result)
     assert _git_host_policy_requests(world) == [], world.services.egress_log()
     assert not oracles.durable_changes(before, replay.observe())
+
+
+def test_policy_add_layers_on_the_selected_source(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    _installed_without_policy(world)
+    _select(world, _serve(world, "deny.yml", _document("deny-pkg")))
+    allow = world.project / "allow.yml"
+    allow.write_text(yaml.safe_dump(_ALLOW), encoding="utf-8")
+
+    result = _run(world, ["audit", "--ci", "--policy-add", "./allow.yml", "-f", "json"])
+
+    assert result.returncode == 1, _output(result)
+    report = json.loads(result.stdout)
+    selected, added = report["policy"]["chain"]
+    assert SOURCE_HOST in selected and added.endswith("allow.yml"), report["policy"]
+    (check,) = [c for c in report["checks"] if c["name"] == "dependency-denylist"]
+    assert not check["passed"] and any(DENIED_PACKAGE in d for d in check["details"])
+    assert _git_host_policy_requests(world) == [], world.services.egress_log()
+
+
+def test_replacing_policy_keeps_its_own_extends_org(lifecycle_world: World) -> None:
+    """Only the selected source's chain refuses discovery; a replacing --policy inherits."""
+    world = lifecycle_world
+    use_policy(world, "allow")
+    _installed_without_policy(world)
+    _select(world, _serve(world, "deny.yml", _document("deny-pkg")))
+    child = {**_ALLOW, "name": "audit-child", "extends": "org"}
+    (world.project / "child.yml").write_text(yaml.safe_dump(child), encoding="utf-8")
+
+    result = _run(world, ["audit", "--ci", "--policy", "./child.yml"])
+
+    assert result.returncode == 0, _output(result)
+    assert "child.yml" in result.stderr and SOURCE_HOST in result.stderr, result.stderr
+
+
+def test_relative_selected_file_is_bound_before_install_root(lifecycle_world: World) -> None:
+    world = lifecycle_world
+    _split_host(world)
+    (world.project / "selected.yml").write_text(yaml.safe_dump(_ALLOW), encoding="utf-8")
+    deploy_root = world.root / "deploy-root"
+    deploy_root.mkdir()
+    (deploy_root / "selected.yml").write_bytes(_document("deny-pkg"))
+    _select(world, "./selected.yml")
+
+    argv = ["install", "--root", str(deploy_root), world.packages[DENIED_PACKAGE].spec]
+    result = _run(world, argv)
+
+    assert result.returncode == 0, _output(result)
+    assert "denied by pattern" not in _output(result), _output(result)
