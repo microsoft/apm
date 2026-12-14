@@ -35,6 +35,7 @@ from tests.lifecycle.world.contract import World
 pytestmark = [
     pytest.mark.e2e,
     pytest.mark.integration,
+    pytest.mark.lifecycle_smoke,
     pytest.mark.promise("P-INV-I2", "P-INV-I5", "P-INV-I7"),
 ]
 
@@ -135,12 +136,13 @@ def _two_checkouts(
     team: str | None = None,
     team_skill: str = _TEAM_SKILL,
     extra_ignore: str = "",
+    targets: tuple[str, ...] = ("claude",),
 ) -> tuple[World, World, Path]:
     """Checkout A (the main worktree) and linked checkout B, both team-installed."""
     if team is None:
         team = str(_package(world.root, "team-pkg", {"team-review": "TEAM"}))
     manifest = yaml.safe_load((world.project / "apm.yml").read_text(encoding="utf-8"))
-    manifest["targets"] = ["claude"]
+    manifest["targets"] = list(targets)
     manifest.setdefault("dependencies", {})["apm"] = [team]
     (world.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
     (world.project / ".gitignore").write_text(_IGNORE + extra_ignore, encoding="ascii")
@@ -212,8 +214,16 @@ def test_selections_apply_list_and_reset_per_checkout(lifecycle_world: World) ->
     _run(a, "install")
     assert _tree(a.project) == applied_a
 
-    # Delete A's saved selection, edit one copy, reset A offline.
+    # Delete A's saved selection: a bare install keeps the copies, the record
+    # and the attribution; nothing is fetched, activated or refreshed.
     _run(a, "profile", "delete", "mine-a")
+    record_a = _personal_state(a, a.project)
+    _run(a, "install")
+    assert _tree(a.project) == applied_a
+    assert _personal_state(a, a.project) == record_a
+    assert _personal_items(off_a) == {"my-a": "personal:mine-a", "my-a2": "personal:mine-a"}
+
+    # Edit one copy, reset A offline.
     edited = a.project / ".claude/skills/my-a2/SKILL.md"
     edited.write_bytes(b"my own edit\n")
     tree_b1, state_b1 = _tree(b.project), _personal_state(b, b.project)
@@ -235,6 +245,10 @@ def test_selections_apply_list_and_reset_per_checkout(lifecycle_world: World) ->
     manual = a.project / ".claude/skills/my-a/SKILL.md"
     manual.parent.mkdir(parents=True)
     manual.write_bytes(_skill("my-a", "MINE-A"))
+    # The handmade copy is the user's: listed as unrecorded, never as personal.
+    listed = json.loads(_run(off_a, "list", "--format", "json").stdout)
+    layers = {i["source"]["layer"] for i in listed["items"] if i["name"] == "my-a"}
+    assert layers == {"unrecorded"}
     _run(off_a, "profile", "reset", "mine-a")
     assert manual.read_bytes() == _skill("my-a", "MINE-A")
     assert _personal_items(off_a) == {}
@@ -499,3 +513,172 @@ def test_links_vcs_metadata_and_an_unreadable_record_never_cross_checkouts(
     assert "cannot be read" in refused.stdout + refused.stderr
     assert record.read_bytes() == b"{not json"
     assert _tree(a.project) == before
+
+
+# -- regression traps for the review fold of #6358 -----------------------------
+
+
+def _org(world: World) -> str:
+    return world.packages["p-skill:git"].spec.split("/", 1)[0]
+
+
+def _publish_root_skill(world: World, repo: str, text: str) -> str:
+    """Serve a repository whose root SKILL.md is the skill; returns ``org/repo``."""
+    slug = f"{_org(world)}/{repo}"
+    tree = world.root / "published-src" / repo
+    tree.mkdir(parents=True)
+    (tree / "SKILL.md").write_bytes(_skill(repo, text))
+    world.services.publish(slug, tree)
+    return slug
+
+
+def test_an_edited_copy_in_a_retired_target_survives_reapply(lifecycle_world: World) -> None:
+    """Thread 1: a target the team drops keeps an edited personal copy, named."""
+    a, _b, personal = _two_checkouts(
+        lifecycle_world,
+        targets=("claude", "copilot"),
+        extra_ignore=".github/skills/my-*/\n.agents/skills/my-*/\n",
+    )
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    _run(a, "profile", "apply", "mine-a")
+    copies = sorted(a.project.glob("*/skills/my-a/SKILL.md"))
+    retired = next(p for p in copies if not p.is_relative_to(a.project / ".claude"))
+    retired.write_bytes(b"my own edit\n")
+    manifest = yaml.safe_load((a.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["targets"] = ["claude"]
+    (a.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    _run(a, "install")
+    again = _run(a, "profile", "apply", "mine-a")
+    assert retired.read_bytes() == b"my own edit\n"
+    assert f"Kept {retired.relative_to(a.project).as_posix()}" in again.stdout
+
+
+def test_reset_removes_nothing_when_the_team_lockfile_is_unreadable(
+    lifecycle_world: World,
+) -> None:
+    """Thread 2: unreadable team ownership fails closed."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    _run(a, "profile", "apply", "mine-a")
+    (a.project / "apm.lock.yaml").write_text("dependencies: [unclosed\n", encoding="ascii")
+    before, state = _tree(a.project), _personal_state(a, a.project)
+    refused = _run(_offline(a), "profile", "reset", "mine-a", ok=False)
+    assert refused.returncode != 0
+    assert "nothing was removed" in refused.stdout + refused.stderr
+    assert _tree(a.project) == before and _personal_state(a, a.project) == state
+
+
+def test_a_transitive_dependency_keeps_its_host(lifecycle_world: World) -> None:
+    """Thread 4: a host-qualified transitive dependency is fetched from that host."""
+    from tests.lifecycle.world.services import HOST_ALIASES
+
+    ghes = HOST_ALIASES["ghes"][0]
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    slug = _publish_root_skill(a, "my-ghes", "GHES")
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"}, deps=[f"{ghes}/{slug}#v1.0.0"])
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    before = len(a.services.egress_log())
+    _run(a, "profile", "apply", "mine-a")
+    hosts = {r["host"] for r in a.services.egress_log()[before:] if "my-ghes" in r["path"]}
+    assert hosts == {ghes}
+    assert (a.project / ".claude/skills/my-ghes/SKILL.md").read_bytes() == _skill("my-ghes", "GHES")
+
+
+def test_a_nested_link_never_reaches_another_checkout(lifecycle_world: World) -> None:
+    """Threads 6 and 8: a nested folder replaced by a link is never trusted or written."""
+    a, b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    refs = pkg / ".apm" / "skills" / "my-a" / "refs"
+    refs.mkdir()
+    (refs / "notes.md").write_text("v1\n", encoding="ascii")
+    for world in (a, b):
+        _run(world, "profile", "save", "mine-a", str(pkg))
+        _run(world, "profile", "apply", "mine-a")
+    nested = a.project / ".claude/skills/my-a/refs"
+    shutil.rmtree(nested)
+    nested.symlink_to(b.project / ".claude/skills/my-a/refs", target_is_directory=True)
+    listed = json.loads(_run(_offline(a), "list", "--format", "json").stdout)
+    states = {
+        i["name"]: i["state"] for i in listed["items"] if i["source"]["layer"] == "apm-profile"
+    }
+    assert states == {"my-a": "unverifiable"}
+    (refs / "notes.md").write_text("v2\n", encoding="ascii")
+    tree_b = _tree(b.project)
+    refused = _run(a, "profile", "apply", "mine-a", ok=False)
+    assert refused.returncode != 0
+    assert ".claude/skills/my-a" in refused.stdout + refused.stderr
+    assert _tree(b.project) == tree_b
+
+
+def test_an_interrupted_reapply_is_fully_undone_by_reset(lifecycle_world: World) -> None:
+    """Thread 9: both the old and the new digest of a file count as this profile's."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    notes = pkg / ".apm" / "skills" / "my-a" / "notes.md"
+    notes.write_text("v1\n", encoding="ascii")
+    clean = _tree(a.project)
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    _run(a, "profile", "apply", "mine-a")
+    (pkg / ".apm" / "skills" / "my-a" / "SKILL.md").write_bytes(_skill("my-a", "MINE-A2"))
+    notes.write_text("v2\n", encoding="ascii")
+    killed = replace(a, env={**a.env, "APM_TEST_PERSONAL_APPLY": "kill"})
+    assert _run(killed, "profile", "apply", "mine-a", ok=False).returncode != 0
+    reset = _run(_offline(a), "profile", "reset", "mine-a")
+    assert "Kept" not in reset.stdout
+    assert _tree(a.project) == clean
+
+
+def test_a_changed_team_ref_is_not_a_current_install(lifecycle_world: World) -> None:
+    """Thread 10: a manifest ref the lock does not match refuses apply."""
+    world = lifecycle_world
+    spec = world.packages["p-skill:git"].spec
+    a, _b, personal = _two_checkouts(world, team=spec, team_skill=".claude/skills/p-skill/SKILL.md")
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    manifest = yaml.safe_load((a.project / "apm.yml").read_text(encoding="utf-8"))
+    manifest["dependencies"]["apm"] = [spec.split("#")[0] + "#main"]
+    (a.project / "apm.yml").write_text(yaml.safe_dump(manifest), encoding="ascii")
+    before = _tree(a.project)
+    refused = _run(a, "profile", "apply", "mine-a", ok=False)
+    assert refused.returncode != 0
+    assert "apm install" in refused.stdout + refused.stderr
+    assert _tree(a.project) == before and _personal_state(a, a.project) == {}
+
+
+def test_an_apm_package_deploys_its_authored_skills_only(lifecycle_world: World) -> None:
+    """Thread 11: skills route like install; a committed harness copy is not content."""
+    a, _b, personal = _two_checkouts(lifecycle_world)
+    pkg = _package(personal, "pa", {"my-a": "MINE-A"})
+    other = pkg / ".github" / "skills" / "my-other"
+    other.mkdir(parents=True)
+    (other / "SKILL.md").write_bytes(_skill("my-other", "OTHER"))
+    _run(a, "profile", "save", "mine-a", str(pkg))
+    _run(a, "profile", "apply", "mine-a")
+    assert (a.project / ".claude/skills/my-a/SKILL.md").is_file()
+    assert not (a.project / ".claude/skills/my-other").exists()
+
+
+def test_a_failed_fetch_leaves_no_staging(lifecycle_world: World) -> None:
+    """Thread 12: staging is removed when resolution fails."""
+    a, _b, _personal = _two_checkouts(lifecycle_world)
+    scratch = a.root / "scratch-tmp"
+    scratch.mkdir()
+    env = {**a.env, "TMPDIR": str(scratch), "TMP": str(scratch), "TEMP": str(scratch)}
+    tmp_a = replace(a, env=env)
+    missing = a.packages["p-skill:git"].spec.split("#")[0] + "#v9.9.9"
+    _run(tmp_a, "profile", "save", "remote", missing)
+    refused = _run(tmp_a, "profile", "apply", "remote", ok=False)
+    assert refused.returncode != 0
+    assert sorted(p.name for p in scratch.glob("apm-personal-*")) == []
+
+
+def test_a_fetched_root_skill_keeps_its_repository_name(lifecycle_world: World) -> None:
+    """Thread 13: the deployed name is the repository's, never a staging index."""
+    a, _b, _personal = _two_checkouts(lifecycle_world)
+    slug = _publish_root_skill(a, "my-root", "ROOT")
+    _run(a, "profile", "save", "root", f"{slug}#v1.0.0")
+    _run(a, "profile", "apply", "root")
+    assert (a.project / ".claude/skills/my-root/SKILL.md").read_bytes() == _skill("my-root", "ROOT")
+    assert not list((a.project / ".claude/skills").glob("pkg-*"))
