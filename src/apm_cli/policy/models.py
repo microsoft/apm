@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from apm_cli.core.remediation import Remediation
     from apm_cli.models.dependency.reference import DependencyReference
+    from apm_cli.policy.attribution import RuleHit
     from apm_cli.security.content_scanner import ScanFinding
     from apm_cli.security.file_scanner import CoverageEntry
 
@@ -146,6 +147,9 @@ class CheckResult:
     # Informational lines text output prints whatever the verdict (#5472).
     # Not serialized: structured formats keep stdout machine-readable.
     notes: tuple[str, ...] = ()
+    # The rule behind each violation, for ``apm audit --ci`` JSON
+    # ``policy_attribution`` (#6000). Not serialized by ``to_json`` itself.
+    rule_hits: tuple[RuleHit, ...] = ()
 
     def violation_subjects(self) -> tuple[PolicySubject, ...]:
         """Return one :class:`PolicySubject` per violation to report.

@@ -988,6 +988,7 @@ def _audit_ci_gate(
                             details=check.details,
                             warned=not check.passed,
                             notes=check.notes,
+                            rule_hits=check.rule_hits,
                         )
                     )
 
@@ -1050,7 +1051,12 @@ def _audit_ci_gate(
             invocation = run.setdefault("invocations", [{}])[0]
             invocation.setdefault("properties", {})["policy"] = policy_report
         else:
+            from ..policy.attribution import attach_policy_attribution, report_origins
+
             payload = ci_result.to_json()
+            attach_policy_attribution(
+                payload, ci_result.checks, report_origins(fetch_result, policy_report)
+            )
             if drift_findings or not no_drift:
                 payload["drift"] = render_drift_json(drift_findings)
             payload["policy"] = policy_report

@@ -173,6 +173,8 @@ def compose_explicit_policy(
     return replace(
         discovered,
         policy=merged,
+        # The discovered evidence does not cover the explicit source (#6000).
+        rule_origins=None,
         source=f"{discovered.source} + {explicit.source}",
         outcome=outcome,
         explicit=True,

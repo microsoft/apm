@@ -296,7 +296,7 @@ def _validate_executables(data: dict, warnings: list[str]) -> None:
 def _build_policy(data: dict) -> ApmPolicy:
     """Build an ApmPolicy from a validated dict."""
     if not data:
-        return ApmPolicy()
+        return ApmPolicy(authored=frozenset())
 
     from ..core.target_detection import (
         canonical_policy_target_name,
@@ -448,7 +448,21 @@ def _build_policy(data: dict) -> ApmPolicy:
         security=security,
         bin_deploy=bin_deploy,
         executables=executables,
+        authored=_authored_paths(data),
     )
+
+
+def _authored_paths(data: dict, prefix: str = "") -> frozenset[str]:
+    """Dotted paths of every non-null field *data* sets (policy attribution, #6000)."""
+    paths: set[str] = set()
+    for key, value in data.items():
+        if value is None or not isinstance(key, str):
+            continue
+        path = f"{prefix}{key}"
+        paths.add(path)
+        if isinstance(value, dict):
+            paths |= _authored_paths(value, f"{path}.")
+    return frozenset(paths)
 
 
 def _looks_like_yaml_content(source: str) -> bool:

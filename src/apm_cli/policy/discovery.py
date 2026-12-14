@@ -9,6 +9,7 @@ import logging
 import os
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlparse, urlsplit
 
@@ -28,6 +29,7 @@ from ..utils.github_host import (
 )
 from ..utils.path_security import ensure_path_within
 from . import _gitlab
+from . import attribution as _attribution
 from ._cache_verify import (
     _cache_only_policy_result,
     _cached_policy_verified,
@@ -334,6 +336,10 @@ def _discover_one_with_chain(
         expected_hash=expected_hash,
         **discovery_kwargs,
     )
+
+    if not fetch_result.cached and getattr(fetch_result, "rule_origins", None) is None:
+        # A freshly parsed single policy proves its own authorship (#6000).
+        fetch_result.rule_origins = _attribution.single_origins(fetch_result.policy)
 
     # -- Chain resolution if leaf has extends: -------------------------
     # Duck-typed results (other discovery callers, test doubles) may predate the
@@ -688,6 +694,10 @@ def _resolve_and_persist_chain(
 
     # chain_policies is already ordered [root, ..., leaf].
     merged = _inheritance_mod.resolve_policy_chain(chain_policies)
+    # Each composed policy's own evidence, in the merge's order (#6000).
+    fetch_result.rule_origins = _attribution.compose_origins(
+        [_level_origins(result, policy) for policy, _, result in composed]
+    )
     chain_refs = [_strip_source_prefix(src) for src in chain_sources if src]
     if ancestry is not None:
         fetch_result.chain_sources = [_redact_policy_ref(ref) for ref in chain_refs]
@@ -702,6 +712,7 @@ def _resolve_and_persist_chain(
             chain_refs=chain_refs,
             raw_bytes_hash=fetch_result.raw_bytes_hash,
             warnings=fetch_result.warnings,
+            rule_origins=fetch_result.rule_origins,
         )
 
     fetch_result.policy = merged
@@ -713,6 +724,14 @@ def _resolve_and_persist_chain(
         fetch_result.cache_age_seconds = stale_ancestor.cache_age_seconds
         return
     fetch_result.outcome = "empty" if _is_policy_empty(merged) else "found"
+
+
+def _level_origins(result: PolicyFetchResult, policy: ApmPolicy):
+    """One composed level's evidence: its own record, or a fresh parse's authorship."""
+    origins = getattr(result, "rule_origins", None)
+    if origins is not None or getattr(result, "cached", False):
+        return origins
+    return _attribution.single_origins(policy)
 
 
 def discover_policy(
@@ -1520,6 +1539,7 @@ def _cached_entry_result(
         return _stale_fallback_or_error(entry, fetch_error, entry.source, "cache_miss_fetch_fail")
     return PolicyFetchResult(
         policy=entry.policy,
+        rule_origins=entry.rule_origins,
         source=entry.source,
         cached=True,
         cache_age_seconds=entry.age_seconds,
@@ -1716,6 +1736,8 @@ def _read_cache_entry(
         # The sidecar preserves warnings from the authored cold input. Parser
         # warnings from canonical cache YAML are intentionally not user-facing.
         policy, _warnings = load_policy(serialized)
+        # Canonical cache YAML spells out every field: it proves no authorship.
+        policy = replace(policy, authored=None)
         effective_ttl = capped_ttl(policy.cache.ttl) if ttl is None else ttl
         cached_warnings = meta.get("warnings", [])
         if not isinstance(cached_warnings, list):
@@ -1738,6 +1760,11 @@ def _read_cache_entry(
             warnings=cached_warnings,
             fingerprint=meta.get("fingerprint", ""),
             raw_bytes_hash=raw_bytes_hash,
+            rule_origins=_attribution.origins_from_cache(
+                meta.get("rule_origins"),
+                fingerprint=meta.get("fingerprint", ""),
+                chain_refs=[str(ref) for ref in meta.get("chain_refs", [repo_ref])],
+            ),
         )
     except Exception:
         return None
@@ -1780,6 +1807,7 @@ def _write_cache(
     raw_bytes_hash: str | None = None,
     warnings: list[str] | None = None,
     raw_content: str | bytes | None = None,
+    rule_origins=None,
 ) -> None:
     """Write merged effective policy and metadata to cache atomically.
 
@@ -1789,6 +1817,8 @@ def _write_cache(
 
     ``raw_content`` is the fetched leaf document (only for unextended
     leaves); a pinned read verifies and parses it instead (#827).
+    ``rule_origins`` is the composition's attribution evidence (#6000); a
+    single freshly parsed policy supplies its own.
     """
     if not cache_writes_allowed():
         return
@@ -1824,15 +1854,23 @@ def _write_cache(
             return
         store_raw_leaf(policy_file, raw_content, uid)
         persisted_chain_refs = chain_refs if chain_refs is not None else [repo_ref]
+        redacted_chain = [_redact_policy_ref(ref) for ref in persisted_chain_refs]
         meta = {
             "repo_ref": _redact_policy_ref(repo_ref),
             "cached_at": time.time(),
-            "chain_refs": [_redact_policy_ref(ref) for ref in persisted_chain_refs],
+            "chain_refs": redacted_chain,
             "warnings": warnings or [],
             "schema_version": CACHE_SCHEMA_VERSION,
             "fingerprint": fingerprint,
             "raw_bytes_hash": raw_bytes_hash or "",
         }
+        if rule_origins is None and len(redacted_chain) == 1:
+            rule_origins = _attribution.single_origins(policy)
+        evidence = _attribution.origins_to_cache(
+            rule_origins, fingerprint=fingerprint, chain_refs=redacted_chain
+        )
+        if evidence is not None:
+            meta["rule_origins"] = evidence
         tmp_meta = cache_dir / f"{key}.{uid}.meta.json.tmp"
         try:
             tmp_meta.write_text(json.dumps(meta), encoding="utf-8")
