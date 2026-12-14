@@ -129,7 +129,7 @@ _COMMAND_POWERSHELL_NAMES = frozenset(
 _COMMAND_HEADER_NAME_RE = re.compile(r"^\s*([A-Za-z0-9-]+)\s*:")
 _COMMAND_NAME_RE = re.compile(r"^[A-Za-z0-9_.+-]+$")
 _COMMAND_ASSIGNMENT_RE = re.compile(r"^([A-Za-z_]\w*)=")
-_COMMAND_URL_RE = re.compile(r"^([A-Za-z][\w+.-]*)://(?:[^/?#]*@)?([^/?#:@]+(?::\d+)?)(.*)$")
+_COMMAND_URL_RE = re.compile(r"^([A-Za-z][\w+.-]*)://(?:[^/@?#]*@)?([^/?#:]+(?::\d+)?)(.*)$")
 _COMMAND_REFERENCE_RE = re.compile(r"^\$\{?[A-Za-z_]\w*\}?$")
 _COMMAND_SCRIPT_RE = re.compile(
     r"^(\$\{?\w+\}?|~|\.{1,2}|[A-Za-z]:)?[\\/]?([\w.@+-]+[\\/])*[\w.@+-]+"
