@@ -422,23 +422,20 @@ def created_roots(deployed: Sequence[str], root: Path | None = None) -> frozense
 
     Every ancestor directory of each file counts (``.kiro`` and
     ``.kiro/steering`` for ``.kiro/steering/a.md``). A relative record is
-    relative to *root*; an absolute one (a user-scope record) counts only when
-    it sits under *root*.
+    relative to *root*; an absolute one under *root* is made relative, and one
+    outside it keeps its absolute ancestors.
     """
     rels: list[str] = []
     for record in deployed:
         path = Path(record)
-        if path.is_absolute():
-            if root is None or not path.is_relative_to(root):
-                continue
+        if path.is_absolute() and root is not None and path.is_relative_to(root):
             path = path.relative_to(root)
-        rels.extend(parent.as_posix() for parent in path.parents if parent.parts)
+        # A record outside *root* (a configured user root such as CODEX_HOME) keeps
+        # its absolute ancestors, the format that target's root_dir takes.
+        rels.extend(
+            parent.as_posix() for parent in path.parents if parent.parts and parent != parent.parent
+        )
     return frozenset(rels)
-
-
-# Per-file hook writers that skip a target whose root does not exist yet
-# (kiro_hook_integrator.integrate_kiro_hooks); the other per-file writers create it.
-_PER_FILE_OPT_IN = frozenset({"kiro"})
 
 
 def _planned_user_hook_configs(
@@ -454,15 +451,18 @@ def _planned_user_hook_configs(
     nothing under HOME is written.
     """
     from ..integration.hook_integrator import _APM_HOOKS_SIDECAR, _MERGE_HOOK_TARGETS
+    from ..integration.hook_root_rule import hook_writer_reaches
 
     planned: list[str] = []
     for target in hook_targets:
         root = str(target.root_dir).rstrip("/")
         merge = _MERGE_HOOK_TARGETS.get(target.name)
-        opt_in = merge.require_dir if merge is not None else target.name in _PER_FILE_OPT_IN
-        creates_root = not opt_in or bool(getattr(target, "auto_create", False))
-        # The writer tests ``target_dir.exists()``, which follows a user-owned link.
-        if not (creates_root or root in materialized or (home / root).exists()):
+        auto_create = bool(getattr(target, "auto_create", False))
+        # The writers' own rule, asked of the root as it will stand at write time.
+        reached = root in materialized or hook_writer_reaches(
+            target.name, home / root, auto_create=auto_create
+        )
+        if not reached:
             continue
         if merge is not None:
             planned.append(f"{root}/{merge.config_filename}")

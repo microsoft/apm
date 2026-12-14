@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 import pytest
@@ -39,3 +40,18 @@ def test_the_plan_and_the_writers_share_one_root_rule(
 
     assert bool(planned) == reaches
     assert reaches == (state != "absent" or name not in ("cursor", "codex", "gemini", "kiro"))
+
+
+def test_only_the_root_rule_reads_a_hook_target_require_dir() -> None:
+    """Boundary: no writer or planner re-derives the root rule from ``require_dir``."""
+    src = Path(__file__).resolve().parents[3] / "src" / "apm_cli"
+    readers = sorted(
+        path.relative_to(src).as_posix()
+        for path in src.rglob("*.py")
+        if any(
+            isinstance(node, ast.Attribute) and node.attr == "require_dir"
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        )
+    )
+
+    assert readers == ["integration/hook_root_rule.py"]
