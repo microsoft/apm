@@ -2,9 +2,11 @@
 
 Parsing ``apm.lock.yaml`` dominates a replay hit. The record writer stores, as one
 field of the verified-state record, the few lock fields
-``verdict_record._verified_stdout`` reads, bound to the sha256 of the exact lock
-bytes and authenticated with the record's key. A hit uses the projection only when
-it is bound to the lock bytes it just read; anything else (absent, edited, another
+``verdict_record._verified_stdout`` reads, bound to the lock's keyed tag (the
+record's HMAC of the exact lock bytes, which both the writer and the hit already
+compute, so the lock is not hashed again) and authenticated with the record's key.
+A hit uses the projection only when it is bound to the tag of the lock bytes it
+just read; anything else (absent, edited, another
 lock, another version) returns None and the caller parses the YAML lock as before.
 The projection is never a verdict input and never skips a file hash: every
 deployed file and package copy is still re-hashed on every hit.
@@ -66,18 +68,18 @@ def _mac(key: bytes, payload: bytes) -> str:
     return hmac.new(key, _DOMAIN + payload, hashlib.sha256).hexdigest()
 
 
-def encode(key: bytes, lock_text: bytes, lock: Any) -> str | None:
-    """The keyed projection of *lock* (parsed from *lock_text*), or None when there is none."""
+def encode(key: bytes, lock_tag: str, lock: Any) -> str | None:
+    """The keyed projection of *lock*, bound to its bytes' keyed *lock_tag*, or None."""
     fields = project(lock)
     if fields is None:
         return None
-    body = {"v": VERSION, "lock_sha256": hashlib.sha256(lock_text).hexdigest(), "lock": fields}
+    body = {"v": VERSION, "lock_tag": lock_tag, "lock": fields}
     payload = json.dumps(body, separators=(",", ":"), sort_keys=True)
     return _mac(key, payload.encode("utf-8")) + "\n" + payload
 
 
-def decode(value: Any, key: bytes, lock_text: bytes) -> dict | None:
-    """The projected lock fields bound to exactly *lock_text*, else None (parse the YAML)."""
+def decode(value: Any, key: bytes, lock_tag: str) -> dict | None:
+    """The projected lock fields bound to *lock_tag*, else None (parse the YAML lock)."""
     if not isinstance(value, str):
         return None
     tag, sep, payload = value.partition("\n")
@@ -90,7 +92,7 @@ def decode(value: Any, key: bytes, lock_text: bytes) -> dict | None:
         return None
     if not isinstance(body, dict) or body.get("v") != VERSION:
         return None
-    if body.get("lock_sha256") != hashlib.sha256(lock_text).hexdigest():
+    if not isinstance(lock_tag, str) or body.get("lock_tag") != lock_tag:
         return None  # another lock's projection: the caller reads the YAML lock
     fields = body.get("lock")
     return fields if isinstance(fields, dict) else None

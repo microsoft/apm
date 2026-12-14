@@ -648,11 +648,11 @@ def load_lock(lock_text: bytes) -> Any:
     return yaml.load(lock_text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))  # noqa: S506
 
 
-def _replay_lock(record: dict, key: bytes, lock_text: bytes) -> Any:
+def _replay_lock(record: dict, key: bytes, lock_tag: str, lock_text: bytes) -> Any:
     """The lock fields the replay reads: the byte-bound projection, else the YAML (#6338)."""
     from apm_cli.install import lock_projection
 
-    projected = lock_projection.decode(record.get(lock_projection.FIELD), key, lock_text)
+    projected = lock_projection.decode(record.get(lock_projection.FIELD), key, lock_tag)
     return projected if projected is not None else load_lock(lock_text)
 
 
@@ -689,7 +689,7 @@ def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> 
     lock_tag = hmac.new(key, lock_text, hashlib.sha256).hexdigest()[:16]
     if dict(record.get("tags") or []).get("lock") != lock_tag:
         raise _Miss("inputs changed: lock")  # before any other input is read
-    lock = _replay_lock(record, key, lock_text)
+    lock = _replay_lock(record, key, lock_tag, lock_text)
     if not isinstance(lock, dict):
         raise _Miss("lock")
     digest = _Digest(key)

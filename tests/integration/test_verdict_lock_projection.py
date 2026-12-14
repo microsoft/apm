@@ -8,6 +8,8 @@ each tamper case misses with the projection present.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -76,7 +78,8 @@ def _rebind(project: Path, lock_text: bytes, lock: dict) -> None:
     """A correctly keyed projection, bound to *lock_text* (not necessarily the lock)."""
     key = verdict_record._key(create=False)
     assert key is not None
-    _set_projection(project, lock_projection.encode(key, lock_text, lock))
+    tag = hmac.new(key, lock_text, hashlib.sha256).hexdigest()[:16]
+    _set_projection(project, lock_projection.encode(key, tag, lock))
 
 
 @pytest.mark.parametrize(
