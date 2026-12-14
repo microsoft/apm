@@ -51,10 +51,7 @@ def _entry(path: Path) -> tuple:
         content = path.read_bytes()
     else:
         content = None
-    # A directory's mtime moves when the coordination lock is created in it;
-    # its entries (created or removed) are snapshotted one by one instead.
-    mtime = None if stat.S_ISDIR(meta.st_mode) else meta.st_mtime_ns
-    return (kind, meta.st_mode, meta.st_uid, meta.st_gid, mtime, content)
+    return (kind, meta.st_mode, meta.st_uid, meta.st_gid, meta.st_mtime_ns, content)
 
 
 def _snapshot(*roots: Path) -> dict[str, tuple]:
