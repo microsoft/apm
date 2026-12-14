@@ -318,9 +318,9 @@ def _rebuild_dep_ref(
     if is_mode_1:
         # The ref keeps its own host and port; *host* is the request authority.
         rebuilt = DependencyReference.from_artifactory_boundary_probe(
-            dep_ref.host or host, prefix, owner, repo, virtual_path, dep_ref.reference
+            host, prefix, owner, repo, virtual_path, dep_ref.reference
         )
-        return dataclasses.replace(rebuilt, port=dep_ref.port)
+        return rebuilt
     return dataclasses.replace(
         dep_ref,
         repo_url=f"{owner}/{repo}",
