@@ -1,0 +1,9 @@
+{
+  "issue": 6305,
+  "summary": "CI audit JSON marks checks downgraded under warn enforcement and counts them without changing the pass status or exit code.",
+  "failure_modes": ["observation"],
+  "properties": ["outcome.status_matches_state"],
+  "regression_tests": [
+    "tests/lifecycle/scenarios/test_audit_ci_warned_json.py::test_audit_ci_json_counts_the_checks_warn_enforcement_downgraded"
+  ]
+}
