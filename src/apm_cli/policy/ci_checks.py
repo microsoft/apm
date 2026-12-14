@@ -1968,13 +1968,7 @@ def run_baseline_checks(
             _run(check) for check in _kept_mcp_entries(deployment_root, lock, user_scope=user_scope)
         )
         or any(_run(check) for check in obsolete_mcp_copy_checks(project_root, lock))  # #4792
-        # Shared user-wide entries are config consistency: a caller that runs install's own
-        # MCP phase (mcp_config_consistency=False) reconciles them, so the fast path skips
-        # building the audit MCP view here (#4864: one lockfile read on install-noop).
-        or (
-            mcp_config_consistency
-            and any(map(_run, _shared_mcp(manifest, lock, resolved_targets, user_scope, no_policy)))
-        )
+        or any(map(_run, _shared_mcp(manifest, lock, resolved_targets, user_scope, no_policy)))
     ):
         return result
 
