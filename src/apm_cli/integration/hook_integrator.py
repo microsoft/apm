@@ -108,6 +108,7 @@ from apm_cli.integration.hook_reserved_container import (
     reserved_container_snapshot,
     settle_reserved_container,
 )
+from apm_cli.integration.hook_root_rule import hook_writer_reaches
 from apm_cli.integration.hook_shared_scope import (
     NO_SHARED_OWNER,
     drop_other_scope_files,
@@ -1226,7 +1227,7 @@ class HookIntegrator(BaseIntegrator):
         # Opt-in check: some targets only deploy when their dir exists. A target
         # whose root APM creates on demand (auto_create) is opted in by selection.
         auto_create = bool(getattr(target, "auto_create", False))
-        if config.require_dir and not auto_create and not target_dir.exists():
+        if not hook_writer_reaches(config.target_key, target_dir, auto_create=auto_create):
             return _empty
 
         _deploy_root_for_rewrite = self._deploy_root_for_hook_rewrite(project_root, user_scope)
