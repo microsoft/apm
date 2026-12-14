@@ -278,7 +278,7 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
 
     def _config(self, runtime: str) -> str | None:
         client = self._client(runtime)
-        path = client.get_config_path() if client is not None else None
+        path = client.peek_config_path() if client is not None else None  # never mkdirs
         return Path(path).absolute().as_posix() if path else None
 
     def _existing(self, runtime: str) -> dict[str, Any] | None:
@@ -945,7 +945,8 @@ def _evidence_path(project_root: Path, *, user_scope: bool) -> Path | None:
 
 
 def _parses(config: str | None) -> bool:
-    """Whether the config file at *config* is absent, empty or well-formed."""
+    """Whether *config* is absent, empty or a well-formed object: a ``[]`` root is not,
+    and JSON is read as JSONC, the most tolerant dialect an adapter accepts (#4864)."""
     if config is None:
         return True
     path = Path(config)
@@ -963,9 +964,16 @@ def _parses(config: str | None) -> bool:
         elif path.suffix in {".yaml", ".yml"}:
             from apm_cli.utils.yaml_io import load_yaml_str
 
-            load_yaml_str(text)
+            return isinstance(load_yaml_str(text), dict | None)
         elif path.suffix == ".json":
-            json.loads(text)
+            from apm_cli.adapters.client.intellij import (
+                _strip_jsonc_comments,
+                _strip_jsonc_trailing_commas,
+            )
+
+            return isinstance(
+                json.loads(_strip_jsonc_trailing_commas(_strip_jsonc_comments(text))), dict
+            )
     except Exception:
         return False
     return True

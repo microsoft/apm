@@ -199,7 +199,8 @@ def _judge(
         client = ClientFactory.create_client(
             runtime, project_root=project_root, user_scope=user_scope
         )
-        config = Path(client.get_config_path()).absolute()
+        # A read-only judgment: peek, never get_config_path (VS Code creates .vscode).
+        config = Path(client.peek_config_path()).absolute()
     except Exception:
         _log.debug("No MCP client for %s", runtime, exc_info=True)
         reason = f"no MCP client for {runtime} in this APM"

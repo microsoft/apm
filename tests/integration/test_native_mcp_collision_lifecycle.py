@@ -1371,9 +1371,8 @@ def test_a_lockless_restart_never_retires_a_refused_deselection_s_leftover(
 
 _PERSONAL = "http://127.0.0.1:9/personal"
 _KEPT_REMEDY = (
-    "1 kept MCP entry APM cannot prove it wrote -- remove each from its file, or declare "
-    "its server for that runtime in apm.yml again, then run 'apm install' to confirm no "
-    "kept MCP entry remains"
+    "1 kept MCP entry APM cannot prove it wrote -- remove each from its file, then run "
+    "'apm install' to confirm no kept MCP entry remains"
 )
 _FOREIGN_INSTALLATION = "0123456789abcdef0123456789abcdef"
 
@@ -1466,12 +1465,17 @@ def test_the_kept_entry_remedy_converges_with_the_receipt_untouched(
     apm_binary_path: Path,
     kept: str,
 ) -> None:
-    """Executing the printed remedy (remove the entry from its file, then install) brings
-    install, frozen install and audit --ci to exit 0 with nothing further printed about
-    it. Another installation's evidence stays byte-identical (set aside, never deleted);
-    for the edited entry this installation prunes only its own row for it (#4864 D2)."""
+    """Executing every branch the printed remedy offers (one: remove the entry from its
+    file, then install) brings install, frozen install and audit --ci to exit 0 with
+    nothing further printed about it. Another installation's evidence stays byte-identical
+    (set aside, never deleted); for the edited entry this installation prunes only its own
+    row for it (#4864 D2)."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     _kept_state(scenario, kept, "claude")
+    printed = scenario.install("--frozen")
+    shown = " ".join((printed.stdout + printed.stderr).split())
+    assert printed.returncode == 1, shown
+    assert f"[x] {_kept_remedy(scenario)}" in shown, shown  # the only branch, run below
     receipts = scenario.isolated.config_root / "deployment-receipts" / "mcp"
     evidence = {path: path.read_bytes() for path in sorted(receipts.rglob("*")) if path.is_file()}
     path = scenario.path("claude")
@@ -1551,15 +1555,18 @@ def test_a_stale_kept_claim_is_config_consistency_and_install_converges(
     assert _audit_json(scenario)[0] == 0
 
 
+@pytest.mark.parametrize("document", ['{"mcpServers": {', "[]"], ids=["truncated", "list-root"])
 def test_a_malformed_native_config_gets_its_own_diagnosis_and_no_removal_remedy(
     scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
     apm_binary_path: Path,
+    document: str,
 ) -> None:
-    """A kept claim whose native config cannot be parsed is never kept-mcp-entries: both
-    commands exit 1 naming the unreadable file, with no entry-removal remedy."""
+    """A kept claim whose native config cannot be parsed, or whose root is not an object
+    (it can hold no entry APM wrote), is never kept-mcp-entries nor stale: both commands
+    exit 1 naming the unreadable file, with no entry-removal remedy."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     _kept_state(scenario, "edited", "claude")
-    scenario.path("claude").write_text('{"mcpServers": {', encoding="utf-8")
+    scenario.path("claude").write_text(document, encoding="utf-8")
 
     frozen = scenario.install("--frozen")
     rc, report = _audit_json(scenario)
@@ -1904,3 +1911,59 @@ def test_a_removed_server_with_a_leftover_omission_record_is_still_judged(
     assert audit.returncode == 1, audit.stdout
     assert "kept-mcp-entries" in _failed(json.loads(audit.stdout)), audit.stdout
     assert "notes" in scenario.servers("claude")
+
+
+def test_judging_a_vscode_claim_never_creates_the_vscode_directory(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """Gate C (c): audit and a refused frozen install are read-only. Judging a claim on the
+    VS Code runtime resolves .vscode/mcp.json without creating .vscode."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    if scenario.user_scope:
+        pytest.skip("VS Code's MCP file is project-scoped")
+    scenario.declare([{**_http(), "targets": ["claude", "codex"]}])
+    _success(scenario.install())
+    # The claim an earlier install recorded for VS Code, whose project file is gone.
+    lock_path = scenario.root / "apm.lock.yaml"
+    lock = load_yaml(lock_path)
+    lock["mcp_target_servers"]["vscode"] = ["notes"]
+    dump_yaml(lock, lock_path)
+    vscode = scenario.project / ".vscode"
+    assert not vscode.exists()
+    before = tree_digest(scenario.project)
+
+    rc, report = _audit_json(scenario)
+    after_audit = tree_digest(scenario.project)
+    audit_made_vscode = vscode.exists()  # the digest lists files; an empty dir needs this
+    frozen = scenario.install("--frozen")
+
+    assert not audit_made_vscode, "audit --ci created .vscode"
+    assert after_audit == before, "audit --ci wrote to the checkout"
+    assert tree_digest(scenario.project) == before, "a refused frozen install wrote"
+    assert not vscode.exists()
+    assert rc == 1, report
+    assert "config-consistency" in _failed(report), report
+    assert frozen.returncode == 1, frozen.stdout + frozen.stderr
+
+
+def test_removing_the_last_server_names_the_kept_remedy_when_refused(
+    scenario_factory: Callable[[ApmLifecycleRunner], _Scenario],
+    apm_binary_path: Path,
+) -> None:
+    """Gate C (e): with no MCP dependency left, the retirement of an edited entry is refused
+    with the one kept-entry remedy frozen install and audit print (G1 rule R), never
+    "retry the same command"; the printed remedy converges."""
+    scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
+    scenario.declare([_http()])
+    _success(scenario.install())
+    scenario.edit("claude", "notes", {**scenario.servers("claude")["notes"], "url": _PERSONAL})
+    scenario.declare([])
+
+    refused = scenario.install()
+
+    output = " ".join((refused.stdout + refused.stderr).split())
+    assert refused.returncode == 1, output
+    assert "confirm no kept MCP entry remains" in output, output
+    assert "retry the same command" not in output, output
+    assert scenario.servers("claude")["notes"]["url"] == _PERSONAL

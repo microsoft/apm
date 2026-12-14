@@ -68,10 +68,10 @@ def _claims(current: Any, lockfile: Any, package: Any) -> Any:
     root = getattr(package, "package_path", None)
     if root is None or not lockfile.mcp_target_servers:
         return None
-    deploy_root, user_scope, _targets = resolve_audit_scope(Path(root), lockfile)
+    deploy_root, user_scope, _targets = resolve_audit_scope(_lock_workspace(Path(root)), lockfile)
     claims = claim_verdict(
         lockfile,
-        current.configs,
+        manifest_selected(current.configs, package, user_scope=user_scope),
         project_root=deploy_root,
         user_scope=user_scope,
         undecided=undecided_servers(current, lockfile),
@@ -79,6 +79,39 @@ def _claims(current: Any, lockfile: Any, package: Any) -> Any:
     if (refusal := frozen_kept_refusal(claims, user_scope=user_scope)) is not None:
         raise refusal
     return claims
+
+
+def _lock_workspace(root: Path) -> Path:
+    """Where the lockfile and native configs live: ``install --root DEST`` reads sources
+    at *root* but deploys under DEST, its working directory (#4864)."""
+    from apm_cli.core.scope import InstallScope, get_lockfile_dir, get_source_root_override
+
+    override = get_source_root_override()
+    if override is not None and root.resolve() == override:
+        return get_lockfile_dir(InstallScope.PROJECT)
+    return root
+
+
+def manifest_selected(declared: Mapping[str, Any], package: Any, *, user_scope: bool) -> dict:
+    """*declared* with each server's runtimes narrowed to the manifest's top-level ``targets:``.
+
+    A runtime the manifest no longer selects deploys nothing, so a claim on it is
+    judged like a per-server ``targets:`` drop, and a shared-file peer exempts a
+    claim only while it stays selected (#4864).
+    """
+    from apm_cli.install.mcp.integration import _declared_manifest_runtimes
+
+    runtimes = _declared_manifest_runtimes(package, user_scope=user_scope) if package else None
+    if runtimes is None:
+        return dict(declared)
+    narrowed: dict = {}
+    for name, spec in declared.items():
+        if isinstance(spec, Mapping):
+            own = spec.get("targets")  # architecture-authority-exempt: dependency-target-subset
+            allowed = runtimes & set(own) if isinstance(own, list) else runtimes
+            spec = {**spec, "targets": sorted(allowed)}
+        narrowed[name] = spec
+    return narrowed
 
 
 def frozen_drift_headline(
