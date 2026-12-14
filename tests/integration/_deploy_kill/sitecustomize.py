@@ -26,6 +26,11 @@ and sets ``APM_TEST_DEPLOY_FAULT``:
   (POSIX, relative) beside it, before the rename publishes it, so the staging
   file is left behind (#5395).
 
+``APM_TEST_KILL_PHASE=<module>:<Class.method>:<before|after>`` (#6383) exits right
+before or right after the first call of one journal phase, and
+``APM_TEST_RAISE_PHASE=<module>:<Class.method>`` raises ``OSError`` after its first
+call, so a scenario reaches rollback; both compose with each other.
+
 Python runs only the first ``sitecustomize`` on its path, so this one runs
 the next one (the isolated environment's network guard) before anything else.
 """
@@ -129,3 +134,45 @@ if _FAULT:
             )
 
         integrity.enforce_installed_hash_policy = _refuse_hashes
+
+
+def _phase(spec):
+    import importlib
+
+    module, qualname = spec.rsplit(":", 1)
+    owner_name, method = qualname.split(".")
+    owner = getattr(importlib.import_module(module), owner_name)
+    return owner, method, getattr(owner, method)
+
+
+_RAISE_PHASE = os.environ.get("APM_TEST_RAISE_PHASE", "")
+if _RAISE_PHASE:
+    _raise_owner, _raise_method, _raise_original = _phase(_RAISE_PHASE)
+    _raised = [0]
+
+    def _call_then_raise(*args, **kwargs):
+        result = _raise_original(*args, **kwargs)
+        _raised[0] += 1
+        if _raised[0] == 1:
+            raise OSError(5, "injected failure after " + _RAISE_PHASE)
+        return result
+
+    setattr(_raise_owner, _raise_method, _call_then_raise)
+
+_KILL_PHASE = os.environ.get("APM_TEST_KILL_PHASE", "")
+if _KILL_PHASE:
+    _kill_spec, _kill_side = _KILL_PHASE.rsplit(":", 1)
+    _kill_owner, _kill_method, _kill_original = _phase(_kill_spec)
+    _kill_calls = [0]
+
+    def _killing(*args, **kwargs):
+        _kill_calls[0] += 1
+        first = _kill_calls[0] == 1
+        if first and _kill_side == "before":
+            os._exit(_KILLED_EXIT)
+        result = _kill_original(*args, **kwargs)
+        if first and _kill_side == "after":
+            os._exit(_KILLED_EXIT)
+        return result
+
+    setattr(_kill_owner, _kill_method, _killing)
