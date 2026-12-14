@@ -89,3 +89,30 @@ def test_the_warning_links_to_the_migration_heading_in_the_docs() -> None:
         if line.startswith("## ")
     }
     assert link.group(2) in slugs, sorted(slugs)
+
+
+def test_a_run_schedules_the_warning_once_however_many_notes_it_takes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every note after the first reuses the one scheduled warning (I9)."""
+    first, second = tmp_path / "a.context.md", tmp_path / "b.memory.md"
+    scheduled: list[object] = []
+    register = click.Context.call_on_close
+
+    def counting(self: click.Context, callback):  # type: ignore[no-untyped-def]
+        scheduled.append(callback)
+        return register(self, callback)
+
+    monkeypatch.setattr(click.Context, "call_on_close", counting)
+
+    @click.command("install")
+    def install() -> None:
+        context_deprecation.note_context_files((first,))
+        context_deprecation.note_context_files((second,))
+
+    result = CliRunner().invoke(install, [])
+
+    assert result.exit_code == 0, result.output
+    assert scheduled.count(context_deprecation.warn_context_files) == 1, scheduled
+    assert result.output.count(_WARNING) == 1, result.output
+    assert "2 context files" in result.output, result.output
