@@ -283,9 +283,8 @@ def retired_placeholders(
         return False
     pairs = [*zip(old_args, new_args, strict=True), *((old_env[k], new_env[k]) for k in old_env)]
     changed = [(old, new) for old, new in pairs if old != new]
-    spellings = sorted(declared, key=len, reverse=True)
     return bool(changed) and all(
-        isinstance(old, str) and isinstance(new, str) and _as_written(old, spellings, new)
+        isinstance(old, str) and isinstance(new, str) and _as_written(old, declared, new)
         for old, new in changed
     )
 
@@ -302,7 +301,7 @@ def _declared_spellings(info: Mapping[str, Any] | None) -> set[str]:
     }
 
 
-def _as_written(old: str, spellings: list[str], new: str) -> bool:
+def _as_written(old: str, spellings: set[str], new: str) -> bool:
     """Whether *old* is *new* with declared placeholders written as text in its place.
 
     Each placeholder in *old* stands for any text, matched in linear time with no
@@ -325,21 +324,27 @@ def _as_written(old: str, spellings: list[str], new: str) -> bool:
     return True
 
 
-def _split_on(value: str, spellings: list[str]) -> list[str]:
-    """*value*'s literals around each occurrence of a spelling (longest first)."""
+_CLOSERS = {"{": "}", "$": "}", "<": ">"}
+
+
+def _split_on(value: str, spellings: set[str]) -> list[str]:
+    """*value*'s literals around each declared spelling, in one pass.
+
+    A spelling ends at its only closer (``}`` or ``>``), so the one candidate at
+    each opener is the text up to the next closer, at most the longest spelling
+    long: one bounded find and one set lookup per opener.
+    """
+    longest = max(map(len, spellings), default=0)
     literals: list[str] = []
     start = index = 0
     while index < len(value):
-        spelling = (
-            next((item for item in spellings if value.startswith(item, index)), None)
-            if value[index] in "{$<"
-            else None
-        )
-        if spelling is None:
+        closer = _CLOSERS.get(value[index])
+        end = value.find(closer, index, index + longest) if closer else -1
+        if end < 0 or value[index : end + 1] not in spellings:
             index += 1
             continue
         literals.append(value[start:index])
-        index += len(spelling)
+        index = end + 1
         start = index
     literals.append(value[start:])
     return literals
