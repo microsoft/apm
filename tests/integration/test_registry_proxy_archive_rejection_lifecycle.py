@@ -1,5 +1,8 @@
 """A rejected proxy archive stays the reported cause through the installed CLI (#3110).
 
+A link member refuses the archive and is named relative to the package. An
+update the proxy refuses keeps the previously installed copy byte-identical.
+
 Behind ``PROXY_REGISTRY_URL`` APM tries several archive URLs in order. When
 the proxy answers one URL with an archive that extraction refuses (a symlink
 member) and every later URL answers HTTP 404, ``apm install`` reports the
@@ -50,16 +53,20 @@ PROXY_HOST = "art.example.test"
 PREFIX = "/artifactory/github"
 TOKEN = "proxy-archive-sentinel-3110"
 REF = "1.0.0"
+# The refusal cause, whitespace removed (terminal wrapping).
+LINK_CAUSE = (
+    "archivemember'{member}'isasymboliclink;APMdoesnotinstallsymboliclinksfromproxyarchives"
+)
 _GUIDE = "---\napplyTo: '**'\ndescription: proxy fixture\n---\n# {name}\n"
 
 
-def _archive(name: str, *, link: bool) -> bytes:
+def _archive(name: str, *, link: bool, ref: str = REF) -> bytes:
     """A GitHub-style archive of ``acme/<name>``, optionally with a symlink member."""
-    root = f"{name}-{REF}/"
+    root = f"{name}-{ref}/"
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         archive.writestr(root, "")
-        archive.writestr(f"{root}apm.yml", f"name: {name}\nversion: {REF}\n")
+        archive.writestr(f"{root}apm.yml", f"name: {name}\nversion: {ref}\n")
         archive.writestr(
             f"{root}.apm/instructions/{name}.instructions.md", _GUIDE.format(name=name)
         )
@@ -102,8 +109,8 @@ class _Scenario:
         (self.project / ".github").mkdir(parents=True)
         (self.project / ".github" / "copilot-instructions.md").write_text("# c\n", encoding="utf-8")
 
-    def write_manifest(self, *packages: str) -> None:
-        deps = "".join(f"    - acme/{name}#{REF}\n" for name in packages)
+    def write_manifest(self, *packages: str, ref: str = REF) -> None:
+        deps = "".join(f"    - acme/{name}#{ref}\n" for name in packages)
         (self.project / "apm.yml").write_text(
             f"name: consumer\nversion: 1.0.0\ntargets: [copilot]\ndependencies:\n  apm:\n{deps}",
             encoding="utf-8",
@@ -180,7 +187,15 @@ def test_rejected_proxy_archive_is_reported_instead_of_later_404(
     assert refused.returncode != 0, _text(refused)
     # The cause is the refused archive, not the 404 of a later fallback URL.
     assert f"Archiveerror:Unsafeziparchivefrom{rejected_url}" in flat, _text(refused)
-    assert f"Refusingtoextractsymlink:linked-{REF}/.apm/instructions/alias" in flat, _text(refused)
+    assert LINK_CAUSE.format(member=".apm/instructions/alias.instructions.md") in flat, _text(
+        refused
+    )
+    # The one action: fix the link in the package; proxy-only mode offers no git route.
+    assert (
+        "Askthepackageauthortoreplace'.apm/instructions/alias.instructions.md'"
+        "witharegularfileinacme/linked."
+        "AdirectgitinstallisnotavailablebecausePROXY_REGISTRY_ONLYisset."
+    ) in flat, _text(refused)
     assert "Lasterror:HTTP404" not in flat, _text(refused)
     # Every later fallback URL was tried and answered 404.
     statuses = {r.path: r.status for r in proxy.requests_to(PROXY_HOST)}
@@ -211,3 +226,44 @@ def test_fallback_to_a_valid_proxy_archive_still_installs(
     assert "Archiveerror" not in _flat(second), _text(second)
     assert TOKEN not in second.stdout + second.stderr
     assert proxy.hosts_receiving(TOKEN) == {PROXY_HOST}
+
+
+def test_refused_link_update_keeps_the_installed_copy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    scenario = _Scenario(tmp_path, apm_binary_path)
+    for ref, link in (("1.0.0", False), ("2.0.0", True), ("3.0.0", False)):
+        scenario.proxy.serve(
+            "skills", f"archive/refs/heads/{ref}.zip", _archive("skills", link=link, ref=ref)
+        )
+    installed = scenario.project / "apm_modules" / "acme" / "skills"
+    with local_scripted_https_proxy(
+        scenario.isolated.root / "tls", {PROXY_HOST: scenario.proxy.handle}
+    ) as proxy:
+        env = scenario.env(proxy)
+        scenario.write_manifest("skills", ref="1.0.0")
+        first = scenario.install(env, "1-install-1.0.0")
+        assert first.returncode == 0, _text(first)
+        before = scenario.snapshot()
+        scenario.write_manifest("skills", ref="2.0.0")
+        refused = scenario.install(env, "2-update-to-linked-2.0.0")
+        after_refusal = scenario.snapshot()
+        kept = (installed / "apm.yml").read_text(encoding="utf-8")
+        beside = sorted(p.name for p in installed.parent.iterdir())
+        scenario.write_manifest("skills", ref="3.0.0")
+        updated = scenario.install(env, "3-update-to-3.0.0")
+
+    assert refused.returncode != 0, _text(refused)
+    # The previously installed copy, its deployed files and the lockfile keep
+    # their bytes; nothing is left behind next to the package.
+    assert after_refusal == before, _text(refused)
+    assert kept == "name: skills\nversion: 1.0.0\n"
+    assert beside == ["skills"]
+    assert not any(p.is_symlink() for p in scenario.project.rglob("*"))
+    # The refusal names the link member, relative to the package.
+    assert LINK_CAUSE.format(member=".apm/instructions/alias.instructions.md") in _flat(refused), (
+        _text(refused)
+    )
+    # A link-free update installs over the kept copy.
+    assert updated.returncode == 0, _text(updated)
+    assert (installed / "apm.yml").read_text(encoding="utf-8") == "name: skills\nversion: 3.0.0\n"

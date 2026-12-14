@@ -359,33 +359,26 @@ class ArtifactoryOrchestrator:
         progress_obj=None,
     ) -> PackageInfo:
         """Download a full APM package via Artifactory VCS archive."""
-        from ..utils.file_ops import robust_rmtree
-        from .github_downloader import _debug, _rmtree
+        from .github_downloader import _debug
 
         ref = self._ref_for(dep_ref)
         owner, repo = self._split_owner_repo(dep_ref)
         host, prefix, scheme = self._resolve_host_prefix(dep_ref, proxy_info)
 
         _debug(f"Downloading from Artifactory: {host}/{prefix}/{owner}/{repo}#{ref}")
-        if target_path.exists() and any(target_path.iterdir()):
-            robust_rmtree(target_path)
-        target_path.mkdir(parents=True, exist_ok=True)
         self._progress(progress_obj, progress_task_id, completed=10)
-        try:
-            self._archive_downloader.download_artifactory_archive(
-                host,
-                prefix,
-                owner,
-                repo,
-                ref,
-                target_path,
-                scheme=scheme,
-                fold_case=ArtifactoryRouter.proxy_path_folds_case(dep_ref),
-            )
-        except RuntimeError:
-            if target_path.exists():
-                _rmtree(target_path)
-            raise
+        # The archive replaces target_path only once fully extracted, so a
+        # failed download keeps the previous install (#3110).
+        self._archive_downloader.download_artifactory_archive(
+            host,
+            prefix,
+            owner,
+            repo,
+            ref,
+            target_path,
+            scheme=scheme,
+            fold_case=ArtifactoryRouter.proxy_path_folds_case(dep_ref),
+        )
         self._progress(progress_obj, progress_task_id, completed=70)
 
         from ._shared import _validate_and_load_package
@@ -421,7 +414,8 @@ class ArtifactoryOrchestrator:
     ) -> PackageInfo:
         """Download an archive from Artifactory and extract a subdirectory."""
         from ..config import get_apm_temp_dir
-        from ..utils.file_ops import robust_copy2, robust_copytree, robust_rmtree
+        from ..utils.archive import staged_directory
+        from ..utils.file_ops import robust_copy2, robust_copytree
 
         ref = self._ref_for(dep_ref)
         subdir_path = dep_ref.virtual_path
@@ -453,17 +447,14 @@ class ArtifactoryOrchestrator:
                     f"Subdirectory '{subdir_path}' not found in archive from "
                     f"Artifactory ({host}/{prefix}/{owner}/{repo}#{ref})"
                 )
-            target_path.mkdir(parents=True, exist_ok=True)
-            if target_path.exists() and any(target_path.iterdir()):
-                robust_rmtree(target_path)
-                target_path.mkdir(parents=True, exist_ok=True)
-            for item in source_subdir.iterdir():
-                src = source_subdir / item.name
-                dst = target_path / item.name
-                if src.is_dir():
-                    robust_copytree(src, dst)
-                else:
-                    robust_copy2(src, dst)
+            with staged_directory(target_path) as payload:
+                for item in source_subdir.iterdir():
+                    src = source_subdir / item.name
+                    dst = payload / item.name
+                    if src.is_dir():
+                        robust_copytree(src, dst)
+                    else:
+                        robust_copy2(src, dst)
             repository_license = read_repository_license(temp_path, subdir_path)
 
         self._progress(progress_obj, progress_task_id, completed=80)
