@@ -167,13 +167,15 @@ def test_unset_source_keeps_discovery(lifecycle_world: World) -> None:
 def test_warm_cache_sends_no_request_to_the_git_host(lifecycle_world: World) -> None:
     world = lifecycle_world
     _split_host(world)
-    _select(world, _serve(world, "allow.yml", yaml.safe_dump(_ALLOW).encode()))
+    warn = {**_ALLOW, "enforcement": "warn", "dependencies": {"deny": ["nobody/*"]}}
+    _select(world, _serve(world, "warn.yml", yaml.safe_dump(warn).encode()))
     assert _run(world, ["policy", "status"]).returncode == 0
     world.services.proxy.clear()
 
     result = _install_exec(world)
 
     assert result.returncode == 0, _output(result)
+    assert SOURCE_HOST in _output(result), "install did not name the active source"
     assert _git_host_policy_requests(world) == [], world.services.egress_log()
     assert _source_requests(world) == [], "a fresh cached copy was fetched again"
 

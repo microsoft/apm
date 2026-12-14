@@ -6,6 +6,13 @@
 - **Repo-level:** not auto-discovered; a repo `apm-policy.yml` applies only
   when passed to `apm audit --ci --policy`
 - **Local override:** `--policy ./path/to/apm-policy.yml`
+- **Selected source:** `APM_POLICY_SOURCE=<local file | https:// URL>` replaces
+  Git-remote discovery for project `install`, `update`, `audit --ci` and
+  `policy status` (no policy request to the Git host). It fails closed on a
+  missing, malformed or unreachable source or a `policy.hash` mismatch, never
+  falling back to discovery or a stale cache. `install`/`update --policy` still
+  tighten on top; `audit --ci --policy` replaces it and names both; `--no-policy`
+  is a usage error (use `APM_POLICY_DISABLE=1`). User scope ignores it.
 
 Org policy governs project installs only: discovery starts from the project's
 git remote. `apm install -g` (user scope) has no git remote, so user-scope

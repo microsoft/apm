@@ -341,6 +341,8 @@ def _discover_selected_source(
     cache_only: bool,
 ) -> PolicyFetchResult:
     """Load the selected source and its chain; anything unusable fails closed."""
+    from dataclasses import replace
+
     from .selected_source import is_usable, selected_source_failure, unsupported_selected_source
 
     reason = unsupported_selected_source(ref)
@@ -352,7 +354,8 @@ def _discover_selected_source(
     )
     if result.outcome == "hash_mismatch" or not is_usable(result):
         return selected_source_failure(result, ref)
-    return result
+    # Named at every verbosity, like an explicit --policy source.
+    return replace(result, explicit=True)
 
 
 def _discover_one_with_chain(
