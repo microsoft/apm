@@ -949,7 +949,9 @@ def test_a_locked_marketplace_declaration_replays_its_lock_row(tmp_path: Path) -
     """#6332 (red at main: every marketplace edge declined): the resolver's replay owner
     admits a declaration its lock row still matches, under the project's map."""
     lock = _marketplace_edge_project(tmp_path, "https://github.com/acme/catalog")
-    diff_apply._refuse_unproven_edges(tmp_path, lock, [])
+    before = (tmp_path / "apm.yml").read_bytes()
+    assert diff_apply._refuse_unproven_edges(tmp_path, lock, []) is None
+    assert (tmp_path / "apm.yml").read_bytes() == before
 
 
 def test_a_marketplace_the_project_map_moved_declines(tmp_path: Path) -> None:
