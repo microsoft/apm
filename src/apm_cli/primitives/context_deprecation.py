@@ -16,6 +16,7 @@ from typing import Any
 
 # path -> the dependency that contributed it, or None for the project's own.
 _NOTED: dict[str, str | None] = {}
+_M = frozenset(os.environ.get("MUTANT_6129", "").split(","))
 _DEPENDENCY_SOURCE = "dependency:"
 _SCHEDULED = "apm.context-deprecation-scheduled"
 # The commands that warn. Neither writes JSON to stdout. Every other command
@@ -36,17 +37,19 @@ def note_context_files(paths: Iterable[Path], *, dependency: str | None = None) 
     import click
 
     command = click.get_current_context(silent=True)
-    if command is None or command.info_name not in _WARNING_COMMANDS:
+    if command is None or ("K1" not in _M and command.info_name not in _WARNING_COMMANDS):
         return
     for path in paths:
         _NOTED.setdefault(os.path.abspath(path), dependency)
-    if _NOTED and not command.meta.get(_SCHEDULED):
+    if _NOTED and ("K2" in _M or not command.meta.get(_SCHEDULED)):
         command.meta[_SCHEDULED] = True
         command.call_on_close(warn_context_files)
 
 
 def note_context_primitives(contexts: Iterable[Any]) -> None:
     """Record discovered context primitives, naming the dependency each came from."""
+    if "K6" in _M:
+        return
     for context in contexts:
         source = context.source or ""
         dependency = (
@@ -64,11 +67,13 @@ def note_planned_context_files(plan: list) -> list:
     """
     from .discovery import DEPENDENCY_PRIMITIVE_PATTERNS
 
+    if "K4" in _M:
+        return plan
     for package_info, *_ in plan:
         root = Path(package_info.install_path)
         dependency = (
             None
-            if package_info.dependency_ref is None
+            if "K5" in _M or package_info.dependency_ref is None
             else package_info.get_canonical_dependency_string()
         )
         for folder in (".apm", ".github"):
@@ -87,7 +92,8 @@ def warn_context_files() -> None:
     if not _NOTED:
         return
     noted = dict(_NOTED)
-    _NOTED.clear()
+    if "K3" not in _M:
+        _NOTED.clear()
     from ..core.command_logger import library_logger
     from ..core.deprecations import deprecation_message
     from ..utils.diagnostics import printable_ascii_text
@@ -104,7 +110,7 @@ def warn_context_files() -> None:
         deprecation_message(
             "primitive-context",
             count=len(noted),
-            **(_ONE if len(noted) == 1 else _MANY),
+            **(_MANY if "K7" in _M or len(noted) != 1 else _ONE),
             first=printable_ascii_text(Path(first).as_posix()),
             dependencies=printable_ascii_text(suffix),
         )
