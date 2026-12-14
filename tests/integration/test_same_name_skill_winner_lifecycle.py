@@ -133,11 +133,12 @@ def test_an_equal_depth_collision_keeps_the_last_writer_as_before(
     installed = world.apm(consumer, "install", "--no-policy")
 
     text = output(installed)
+    assert installed.returncode == 0, text
+    assert "1 skill replaced by a different package (last installed wins)" in installed.stdout, text
+    assert "not deployed" not in installed.stdout + installed.stderr, text
     copies = _review_copies(consumer)
     assert copies, text
     assert all("from beta" in body for body in copies.values()), (copies, text)
-    assert "1 skill replaced by a different package (last installed wins)" in text, text
-    assert "not deployed" not in text, text
     lock = world.lock(consumer)
     beta_files = set(lock_dep(lock, "acme/beta")["deployed_files"])
     alpha_files = set(lock_dep(lock, "acme/alpha").get("deployed_files") or ())

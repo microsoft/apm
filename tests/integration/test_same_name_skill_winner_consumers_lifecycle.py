@@ -161,7 +161,8 @@ def test_a_replay_that_cannot_prepare_a_later_package_writes_nothing(
 
     text = " ".join(output(audit).split())
     # The replay cannot prepare tools: drift is skipped and named, as on main.
-    assert "drift skipped: install cache not" in text, text
+    assert audit.returncode == 0, text
+    assert "drift skipped: install cache not" in " ".join(audit.stdout.split()), text
     assert tree_bytes(consumer, exclude=(".git",)) == cached_view
     assert {k: v for k, v in settled.items() if not k.startswith("apm_modules/")} == {
         k: v for k, v in cached_view.items() if not k.startswith("apm_modules/")
