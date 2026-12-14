@@ -134,7 +134,7 @@ def patch_ref(dep: LockedDependency) -> str:
     if dep.source == "registry":
         return str(dep.version or "unknown")
     # A credential-shaped ref is masked before names are made unique.
-    if ref := display_ref(dep.resolved_ref):
+    if ref := dep.resolved_ref:
         return ref
     if dep.resolved_commit:
         return str(dep.resolved_commit)[:12]
@@ -335,7 +335,7 @@ def _base_label(dep: LockedDependency) -> str:
         return " ".join(parts)
     if dep.resolved_commit:
         label = f"commit {_header_value(dep.resolved_commit)}"
-        if ref := display_ref(dep.resolved_ref):
+        if ref := dep.resolved_ref:
             label += f" ({_header_value(ref)})"
         return label
     return f"version {_header_value(dep.version or 'unknown')}"
