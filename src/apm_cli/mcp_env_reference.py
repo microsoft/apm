@@ -299,7 +299,7 @@ def retired_placeholders(
     placeholders the declaration (*info*) spells still in place: an unrelated
     edit, or braces inside a resolved value, never qualify.
     """
-    declared = _declared_spellings(info)
+    declared = set(_PLACEHOLDER_RE.findall(json.dumps([native.get("args"), native.get("env")])))
     fields = ("args", "env")
     if not declared or {k: v for k, v in native.items() if k not in fields} != {
         k: v for k, v in current.items() if k not in fields
