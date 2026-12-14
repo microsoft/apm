@@ -236,7 +236,9 @@ def _hook(command: str) -> dict[str, object]:
         "hooks": {
             "PreToolUse": [
                 {
-                    "matcher": "Bash",
+                    # Match-all, so every hook target deploys it (#6061: Copilot
+                    # skips a group with a specific matcher).
+                    "matcher": "*",
                     "hooks": [{"type": "command", "command": command}],
                 }
             ]

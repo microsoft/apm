@@ -2858,7 +2858,7 @@ class TestScriptPathRewriting:
             "hooks": {
                 "PostToolUse": [
                     {
-                        "matcher": {"tool_name": "write_to_file"},
+                        # Match-all: Copilot skips a group with a specific matcher (#6061).
                         "hooks": [
                             {"type": "command", "command": "./scripts/lint.sh", "timeout": 10}
                         ],
