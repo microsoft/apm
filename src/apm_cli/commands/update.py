@@ -95,6 +95,7 @@ from ..install.errors import (
     RequiredIntegrationError,
     reject_manifest_before_write,
 )
+from ..install.helpers.gitattributes import keeps_generated_marking
 from ..install.locking import serialized_lifecycle
 from ..install.lsp.integration import LspPreflight
 from ..install.plan import UpdatePlan, render_plan_text
@@ -851,6 +852,7 @@ def _reverified_lock(lockfile, lock_path: Path, logger, *, dry_run: bool, market
 @explicit_policy_option
 @click.pass_context
 @serialized_lifecycle
+@keeps_generated_marking
 def update(
     ctx: click.Context,
     packages: tuple[str, ...],

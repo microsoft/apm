@@ -1,0 +1,394 @@
+"""Mark deployed files ``linguist-generated`` in the repository's ``.gitattributes`` (#3207).
+
+The one owner of APM's managed block in the repository-root ``.gitattributes``.
+The block sits at the top of the file so every user line below it, a deeper
+``.gitattributes`` and ``.git/info/attributes`` win by git's own precedence.
+It lists exactly the files ``apm.lock.yaml`` records as deployed, one
+``/<escaped path> linguist-generated`` line each, and nothing else. Every byte
+outside the block is kept. A damaged block, merge-conflict markers or a
+malformed opt-out marker refuse the command before it changes anything. The
+committed line ``# apm: generated-marking off`` opts the repository out.
+
+``linguist-generated`` is presentation (GitHub collapses the diffs); it is not
+a trust or integrity signal.
+"""
+
+from __future__ import annotations
+
+import inspect
+import re
+import sys
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from functools import wraps
+from pathlib import Path
+from typing import Any, TypeVar
+
+GITATTRIBUTES_FILENAME = ".gitattributes"
+OPT_OUT_LINE = "# apm: generated-marking off"
+BEGIN_PREFIX = "# BEGIN apm generated files"
+END_PREFIX = "# END apm generated files"
+ATTRIBUTE = "linguist-generated"
+DOCS_URL = (
+    "https://microsoft.github.io/apm/consumer/install-packages/#mark-deployed-files-as-generated"
+)
+OPT_OUT_HINT = (
+    f"Marked deployed files as generated in {GITATTRIBUTES_FILENAME}. "
+    f"To opt out, add the line '{OPT_OUT_LINE}' to it. See {DOCS_URL}"
+)
+
+# Files users own that APM merges entries into: never marked, even when recorded.
+_MERGED_SURFACES = frozenset(
+    {
+        ".claude/settings.json",
+        ".codex-native/ownership.json",
+        ".cursor/mcp.json",
+        ".github/copilot/settings.json",
+        ".gitignore",
+        ".mcp.json",
+        ".vscode/mcp.json",
+        "apm.lock.yaml",
+        "apm.yml",
+        "opencode.json",
+        GITATTRIBUTES_FILENAME,
+    }
+)
+_BOM = "\ufeff"
+_OPT_OUT_LIKE = re.compile(r"^#\s*apm\s*:\s*generated[\s_-]*marking", re.IGNORECASE)
+_CONFLICT_PREFIXES = ("<<<<<<<", ">>>>>>>", "|||||||")
+_GLOB_CHARS = frozenset("\\*?[")
+_T = TypeVar("_T")
+
+
+class GeneratedMarkingRefused(Exception):
+    """The ``.gitattributes`` file is in a state APM will not rewrite."""
+
+
+@dataclass(frozen=True)
+class _Parsed:
+    opt_out: bool
+    block: tuple[int, int] | None  # [start, end] line indexes of this project's block
+
+
+def find_repository_root(start: Path) -> Path | None:
+    """The nearest directory at or above *start* that holds ``.git``, without git."""
+    for directory in (start, *start.parents):
+        if (directory / ".git").exists():
+            return directory
+    return None
+
+
+def _strip_eol(line: str) -> str:
+    return line.rstrip("\r\n")
+
+
+def _refuse(path: Path, problem: str) -> GeneratedMarkingRefused:
+    return GeneratedMarkingRefused(
+        f"{path.name} {problem}; APM changed nothing. Fix the file, "
+        f"or add the line '{OPT_OUT_LINE}' to it to stop APM managing it."
+    )
+
+
+def _marker_key(line: str, prefix: str, path: Path) -> str:
+    rest = line[len(prefix) :]
+    if not rest.startswith(": ") or not rest[2:].strip():
+        raise _refuse(path, f"has a malformed APM block marker line '{line.strip()}'")
+    return rest[2:].strip()
+
+
+def _bad_opt_out(path: Path, problem: str) -> GeneratedMarkingRefused:
+    return GeneratedMarkingRefused(
+        f"{path.name} {problem}; APM changed nothing. "
+        f"The opt-out is one line, exactly '{OPT_OUT_LINE}', outside the APM block."
+    )
+
+
+def _check_opt_out(lines: list[str], path: Path) -> bool:
+    """Whether the well-formed opt-out marker is present; refuse a malformed one."""
+    found = 0
+    in_block = False
+    for index, raw in enumerate(lines):
+        line = _strip_eol(raw).lstrip(_BOM) if index == 0 else _strip_eol(raw)
+        if line.startswith(BEGIN_PREFIX):
+            in_block = True
+        elif line.startswith(END_PREFIX):
+            in_block = False
+        elif line == OPT_OUT_LINE or _OPT_OUT_LIKE.match(line.strip()):
+            if line != OPT_OUT_LINE:
+                raise _bad_opt_out(path, f"has a malformed opt-out line '{line.strip()}'")
+            if in_block:
+                raise _bad_opt_out(path, "has the opt-out line inside the APM block")
+            found += 1
+            if found > 1:
+                raise _bad_opt_out(path, "has the opt-out line more than once")
+    return found == 1
+
+
+def _parse(lines: list[str], key: str, path: Path) -> _Parsed:
+    """Validate the file's APM markers; raise on any state APM must not rewrite."""
+    if _check_opt_out(lines, path):
+        return _Parsed(opt_out=True, block=None)
+    seen: set[str] = set()
+    open_key: str | None = None
+    open_at = -1
+    ours: tuple[int, int] | None = None
+    for index, raw in enumerate(lines):
+        line = _strip_eol(raw).lstrip(_BOM) if index == 0 else _strip_eol(raw)
+        if line.startswith(_CONFLICT_PREFIXES) or line.rstrip() == "=======":
+            raise _refuse(path, "contains merge conflict markers")
+        if line.startswith(BEGIN_PREFIX):
+            begin = _marker_key(line, BEGIN_PREFIX, path)
+            if open_key is not None or begin in seen:
+                raise _refuse(path, f"has a nested or duplicate APM block marker for '{begin}'")
+            open_key, open_at = begin, index
+            seen.add(begin)
+        elif line.startswith(END_PREFIX):
+            end = _marker_key(line, END_PREFIX, path)
+            if open_key != end:
+                raise _refuse(path, f"has an APM block end marker for '{end}' with no start")
+            if end == key:
+                ours = (open_at, index)
+            open_key = None
+    if open_key is not None:
+        raise _refuse(path, f"has an APM block start marker for '{open_key}' with no end")
+    return _Parsed(opt_out=False, block=ours)
+
+
+def _newline(text: str) -> str:
+    """The file's dominant line ending; LF for a new or single-line file."""
+    crlf = text.count("\r\n")
+    return "\r\n" if crlf > text.count("\n") - crlf else "\n"
+
+
+def _escape(path: str) -> str:
+    return "".join(f"\\{char}" if char in _GLOB_CHARS else char for char in path)
+
+
+def _representable(path: str) -> bool:
+    """A path git and linguist read back as the same exact path (C6)."""
+    return all(char.isascii() and char.isprintable() and not char.isspace() for char in path)
+
+
+def deployed_paths(lockfile: Any) -> list[str]:
+    """Every file path *lockfile* records as deployed, without directory entries."""
+    if lockfile is None:
+        return []
+    recorded: set[str] = set(getattr(lockfile, "local_deployed_files", None) or ())
+    for dependency in lockfile.get_all_dependencies():
+        recorded.update(dependency.deployed_files or ())
+    paths = sorted(
+        value
+        for value in recorded
+        if value
+        and not value.endswith("/")
+        and not value.startswith(("/", "~"))
+        and ".." not in value.split("/")
+        and value not in _MERGED_SURFACES
+    )
+    # A recorded directory is listed by its files, never as a blanket.
+    return [p for i, p in enumerate(paths) if not _has_children(paths, i)]
+
+
+def _has_children(paths: list[str], index: int) -> bool:
+    """Whether sorted *paths* holds an entry below ``paths[index]`` (scans its prefix run)."""
+    parent = paths[index]
+    for candidate in paths[index + 1 :]:
+        if not candidate.startswith(parent):
+            return False
+        if candidate[len(parent)] == "/":
+            return True
+    return False
+
+
+def _render(key: str, lines: Iterable[str], nl: str) -> str:
+    body = "".join(f"{line}{nl}" for line in lines)
+    return f"{BEGIN_PREFIX}: {key}{nl}{body}{END_PREFIX}: {key}{nl}"
+
+
+@dataclass
+class _Outcome:
+    text: str | None  # new file text, None to delete the file
+    created_block: bool
+    skipped: list[str]
+
+
+def plan(text: str, *, key: str, prefix: str, paths: list[str], path: Path) -> _Outcome | None:
+    """The new ``.gitattributes`` text for *paths*, or None when APM leaves it alone."""
+    lines = text.splitlines(keepends=True)
+    parsed = _parse(lines, key, path)
+    if parsed.opt_out:
+        return None
+    entries, skipped = [], []
+    for value in paths:
+        anchored = f"{prefix}/{value}"
+        if _representable(anchored):
+            entries.append(f"/{_escape(anchored.lstrip('/'))} {ATTRIBUTE}")
+        else:
+            skipped.append(value)
+    nl = _newline(text)
+    block = _render(key, sorted(entries), nl) if entries else ""
+    if parsed.block is not None:
+        start, end = parsed.block
+        bom = _BOM if start == 0 and text.startswith(_BOM) else ""
+        new_text = bom + "".join(lines[:start]) + block + "".join(lines[end + 1 :])
+        created = False
+    elif block:
+        bom = _BOM if text.startswith(_BOM) else ""
+        new_text = bom + block + text[len(bom) :]
+        created = True
+    else:
+        return None
+    return _Outcome(text=new_text or None, created_block=created, skipped=skipped)
+
+
+def _warn(logger: Any, message: str) -> None:
+    from ...utils.console import _rich_warning
+
+    if logger is not None:
+        logger.warning(message)
+    else:
+        _rich_warning(message)
+
+
+def _info(logger: Any, message: str) -> None:
+    from ...utils.console import _rich_info
+
+    if logger is not None and hasattr(logger, "progress"):
+        logger.progress(message)
+    else:
+        _rich_info(message)
+
+
+class _Target:
+    """The repository-root ``.gitattributes`` one project's block lives in."""
+
+    def __init__(self, project_root: Path):
+        self.project_root = project_root.resolve()
+        repo = find_repository_root(self.project_root)
+        self.repo = repo
+        self.path = repo / GITATTRIBUTES_FILENAME if repo is not None else None
+        rel = "" if repo is None else self.project_root.relative_to(repo).as_posix()
+        self.prefix = "" if rel in ("", ".") else f"/{rel}"
+        self.key = self.prefix or "/"
+
+    def read(self) -> str | None:
+        """The file's text ('' when absent); None when APM must not touch it."""
+        path = self.path
+        if path is None:
+            return None
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            return None
+        if not path.exists():
+            return ""
+        try:
+            with open(path, encoding="utf-8", newline="") as handle:
+                return handle.read()
+        except (OSError, UnicodeDecodeError):
+            return None
+
+    def preflight(self) -> None:
+        text = self.read()
+        if text is not None and self.path is not None:
+            plan(text, key=self.key, prefix=self.prefix, paths=[], path=self.path)
+
+
+def sync_generated_marking(project_root: Path, *, logger: Any = None) -> None:
+    """Bring the managed block in line with the recorded ``apm.lock.yaml``."""
+    _sync(_Target(project_root), logger=logger)
+
+
+def _sync(target: _Target, *, logger: Any = None) -> None:
+    from ...deps.lockfile import LockFile, get_lockfile_path
+    from ...integration import write_seam
+
+    text = target.read()
+    if text is None or target.path is None:
+        return
+    lockfile = LockFile.read(get_lockfile_path(target.project_root))
+    outcome = plan(
+        text,
+        key=target.key,
+        prefix=target.prefix,
+        paths=deployed_paths(lockfile),
+        path=target.path,
+    )
+    if outcome is None:
+        return
+    for value in outcome.skipped:
+        printable = value.encode("ascii", "backslashreplace").decode("ascii")
+        _warn(logger, f"Not marked generated in {GITATTRIBUTES_FILENAME}: '{printable}'")
+    if outcome.text == text:
+        return
+    if outcome.text is None:
+        write_seam.unlink(target.path, missing_ok=True)
+        return
+    write_seam.atomic_write_text(target.path, outcome.text, normalize_line_endings=False)
+    if outcome.created_block:
+        _info(logger, OPT_OUT_HINT)
+
+
+def _lock_stamp(project_root: Path) -> tuple[int, int, int] | None:
+    """The lockfile's identity by stat, so the check opens no file (perf budgets)."""
+    from ...deps.lockfile import get_lockfile_path
+
+    try:
+        status = get_lockfile_path(project_root).stat()
+    except OSError:
+        return None
+    return (status.st_mtime_ns, status.st_size, status.st_ino)
+
+
+def _exit_refused(error: GeneratedMarkingRefused) -> None:
+    from ...utils.console import _rich_error
+
+    _rich_error(str(error))
+    sys.exit(1)
+
+
+def keeps_generated_marking(run: Callable[..., _T]) -> Callable[..., _T]:
+    """Wrap a project-scope lifecycle command so the block follows its lockfile.
+
+    Before the command: refuse a damaged file, changing nothing. After it: write
+    the block from the recorded lock (a failed command only when it changed the
+    lock, so the block reflects partial work and never intended work).
+    """
+    signature = inspect.signature(run)
+
+    @wraps(run)
+    def wrapped(*args: Any, **kwargs: Any) -> _T:
+        arguments = signature.bind_partial(*args, **kwargs).arguments
+        if any(arguments.get(name) for name in ("dry_run", "global_", "check_only")):
+            return run(*args, **kwargs)
+        root = arguments.get("root")
+        target = _Target(Path(root) if root else Path.cwd())
+        if target.path is None:  # not in a git work tree: nothing to mark
+            return run(*args, **kwargs)
+        try:
+            target.preflight()
+        except GeneratedMarkingRefused as error:
+            _exit_refused(error)
+        lock_before = _lock_stamp(target.project_root)
+        succeeded = False
+        try:
+            result = run(*args, **kwargs)
+            succeeded = True
+            return result
+        except SystemExit as exit_:
+            succeeded = exit_.code in (0, None)
+            raise
+        finally:
+            if succeeded or _lock_stamp(target.project_root) != lock_before:
+                _sync_after(target, strict=succeeded)
+
+    return wrapped
+
+
+def _sync_after(target: _Target, *, strict: bool) -> None:
+    try:
+        _sync(target)
+    except GeneratedMarkingRefused as error:
+        if strict:
+            _exit_refused(error)
+        _warn(None, str(error))
+    except Exception as error:
+        _warn(None, f"Could not update {GITATTRIBUTES_FILENAME}: {error}")

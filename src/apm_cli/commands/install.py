@@ -61,6 +61,7 @@ from apm_cli.install.errors import (
 )
 from apm_cli.install.finalization import close_install_contexts
 from apm_cli.install.gitlab_resolver import _try_resolve_gitlab_direct_shorthand
+from apm_cli.install.helpers.gitattributes import keeps_generated_marking
 from apm_cli.install.helpers.ref_reuse import is_git_semver_resolution_eligible
 from apm_cli.install.helpers.security_scan import _pre_deploy_security_scan  # noqa: F401
 from apm_cli.install.insecure_policy import (
@@ -1111,6 +1112,7 @@ def _handle_mcp_install(  # noqa: PLR0913
 @click.pass_context
 @refuse_unusable_github_host  # before the lifecycle lock: a refusal writes nothing
 @serialized_lifecycle_unless_fresh_preview("dry_run")
+@keeps_generated_marking
 def install(  # noqa: PLR0913
     ctx,
     packages,

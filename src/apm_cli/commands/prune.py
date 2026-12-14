@@ -33,6 +33,7 @@ from ..deps.lockfile_write_authority import (
     lockfile_writer,
     remove_lockfile,
 )
+from ..install.helpers.gitattributes import keeps_generated_marking
 from ..install.locking import serialized_lifecycle_unless
 from ..install.orphans import (
     InstalledPaths,
@@ -445,6 +446,7 @@ def _preflight_prune_survivors(
 )
 @click.pass_context
 @serialized_lifecycle_unless("dry_run")
+@keeps_generated_marking
 @lockfile_writer(LockfileWriter.PRUNE)
 def prune(ctx, dry_run):
     """Remove orphaned packages and repair stale deployment ownership.

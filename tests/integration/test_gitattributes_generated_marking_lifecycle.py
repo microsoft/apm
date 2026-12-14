@@ -41,9 +41,7 @@ _OPT_OUT = "# apm: generated-marking off"
 
 def _block(key: str, lines: tuple[str, ...], nl: str = "\n") -> str:
     body = "".join(f"{line}{nl}" for line in lines)
-    return (
-        f"# BEGIN apm generated files: {key}{nl}{body}# END apm generated files: {key}{nl}"
-    )
+    return f"# BEGIN apm generated files: {key}{nl}{body}# END apm generated files: {key}{nl}"
 
 
 def _evidence(result: CommandResult) -> str:
@@ -260,7 +258,9 @@ def test_subdirectory_project_anchors_entries_from_the_repository_root(
             "conflict",
             id="merge-conflict-markers",
         ),
-        pytest.param(b"# apm: generated-marking of\n*.md text\n", "generated-marking", id="bad-opt-out"),
+        pytest.param(
+            b"# apm: generated-marking of\n*.md text\n", "generated-marking", id="bad-opt-out"
+        ),
     ],
 )
 def test_damaged_markers_refuse_and_change_nothing(

@@ -164,6 +164,42 @@ Native plugins are the exception: commit `.agents/plugins/`,
 `.claude/settings.json` and `.github/copilot/settings.json` so a fresh clone
 loads them without APM ([Native plugins](../install-plugins/#commit-native-plugins)).
 
+### Mark deployed files as generated
+
+In a git repository, `apm install`, `apm update`, `apm uninstall` and
+`apm prune` keep one block at the top of the repository-root
+`.gitattributes` that marks every file `apm.lock.yaml` records as deployed:
+
+```text frame="none"
+# BEGIN apm generated files: /
+/.claude/skills/review/SKILL.md linguist-generated
+# END apm generated files: /
+```
+
+GitHub then collapses those files in pull request diffs. This is
+presentation only: it is not a trust signal, and committed files do not
+replace `apm install`.
+
+- APM owns the block. Edits inside it are replaced, and a deleted block comes
+  back on the next install. Every line outside the block is left as you wrote
+  it.
+- The block sits at the top, so your own lines win. For example,
+  `/.claude/rules/style.md -linguist-generated` below the block keeps that
+  file in review.
+- A project in a subdirectory writes to the repository-root file, with paths
+  from the root (`/packages/app/.claude/...`). `apm install -g` never writes it.
+- If a block marker is damaged or the file has merge conflict markers, APM
+  stops and changes nothing. Resolve `apm.lock.yaml`, keep either block and
+  run `apm install` to regenerate it.
+
+To opt out, commit this line anywhere outside the block:
+
+```text frame="none"
+# apm: generated-marking off
+```
+
+APM then never writes `.gitattributes`; an existing block stays as it is.
+
 ## Remove a package
 
 ```bash frame="terminal"
