@@ -81,7 +81,10 @@ COMPONENT_ONLY: dict[str, str] = {
     "test_the_printed_recovery_repairs_a_wrong_folder_at_the_same_commit "
     "(tests/integration/test_lock_skill_paths_replay.py)",
     "skill-name-conflict": "executed as printed by "
-    "test_the_printed_skill_hint_installs_exactly_that_skill "
+    "test_the_hint_installs_a_copy_when_every_skill_is_in_conflict "
+    "(tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py)",
+    "skill-add-to-installed": "executed as printed by "
+    "test_the_printed_skill_hint_adds_that_skill_and_keeps_the_others "
     "(tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py)",
     "skill-frontmatter-missing": "printed by test_no_valid_skill_fails_and_writes_nothing "
     "(tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py); fixing the SKILL.md "

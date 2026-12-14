@@ -128,14 +128,21 @@ def _workspace_entry(project_root: Path, entry: str) -> str:
 def _projection_roots(project_root: Path, entry: str) -> set[str]:
     """The labels a projected write must sit under to be in *entry*'s walked subtree.
 
-    The walk's realpath-guarded label of the entry, plus its resolved path when
-    that label keeps a ``..`` the filesystem does not honour (``.claude/link/..``
-    walks ``.claude/commands``, never ``.claude``).
+    The walk's realpath-guarded label of the entry, plus its in-project real
+    path when that differs: the entry or a parent folder is a link (an install
+    writes through ``.claude/commands`` -> ``tools/cmds`` to ``tools/cmds/x.md``,
+    #5507), or the label keeps a ``..`` the filesystem does not honour
+    (``.claude/link/..`` walks ``.claude/commands``, never ``.claude``). Only the
+    link target itself is added, never its siblings; a target outside the
+    project, or the project root, adds nothing.
     """
     label = _walked_label(project_root, project_root / entry)
-    if label == _lexical_posix(label):
+    try:
+        real = _relpath(os.path.realpath(project_root / entry), os.path.realpath(project_root))
+    except OSError:
         return {label}
-    real = _relpath(os.path.realpath(project_root / entry), os.path.realpath(project_root))
+    if _outside(real) or real == os.curdir:
+        return {label}
     return {label, Path(real).as_posix()}
 
 

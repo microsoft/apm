@@ -103,8 +103,8 @@ class TestLegacySkillRoots:
         roots = dict(legacy_skill_roots(user_scope=True))
         assert roots[".copilot/skills"] == ".agents/skills"
         assert roots[".cursor/skills"] == ".agents/skills"
-        # OpenCode still deploys user skills under its own root: never legacy.
-        assert ".config/opencode/skills" not in roots
+        # OpenCode user skills converge on ~/.agents/skills, which it reads (#5831).
+        assert roots[".config/opencode/skills"] == ".agents/skills"
         assert ".claude/skills" not in roots
 
 

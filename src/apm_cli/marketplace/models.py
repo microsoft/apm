@@ -13,7 +13,7 @@ import os
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qsl, quote, urlsplit
 
 from apm_cli.cache.url_normalize import SCP_LIKE_RE as _SCP_LIKE_RE
 from apm_cli.models.dependency.reference import DependencyReference
@@ -119,16 +119,19 @@ def _dict_source_error(source_type: str, repo: object, url: object) -> str | Non
     return None
 
 
-def url_names_remote_manifest(url: str) -> bool:
-    """Return True when *url* is a direct hosted ``marketplace.json`` document.
+def url_names_remote_manifest(url: str, *, shorthand: bool = False) -> bool:
+    """Return True when *url* is a direct hosted catalog document.
 
     Single source of truth for the "is this a hosted marketplace.json URL"
     decision, shared by registration parsing (``parse_registration_source``)
     and ``MarketplaceSource.is_remote_manifest_url`` so the two predicates
     cannot drift (see #692 forward-compat constraint 1: the source-kind
     discriminator stays a derived, validated string). Matches Anthropic's
-    hosted ``marketplace.json`` shape: HTTPS scheme, a host, and a path that
-    ends in ``/marketplace.json``.
+    hosted ``marketplace.json`` shape: HTTPS scheme, a host, and a path whose
+    final segment ends in ``marketplace.json`` (for example
+    ``claude-marketplace.json``, #5950). A URL expanded from ``OWNER/REPO``
+    shorthand (*shorthand*) names a repository, so only a final segment that
+    is exactly ``marketplace.json`` counts there, as before.
     """
     if not url:
         return False
@@ -138,7 +141,39 @@ def url_names_remote_manifest(url: str) -> bool:
         return False
     if parsed.scheme.lower() != "https" or not parsed.hostname:
         return False
-    return (parsed.path or "").rstrip("/").endswith("/marketplace.json")
+    segment = (parsed.path or "").rstrip("/").rpartition("/")[2]
+    if shorthand:
+        return segment == "marketplace.json"
+    return segment.endswith("marketplace.json")
+
+
+# Query keys that name a credential in a catalog URL (closed list, #5950).
+CREDENTIAL_QUERY_KEYS = frozenset(
+    {
+        "token",
+        "access_token",
+        "api_key",
+        "apikey",
+        "sig",
+        "signature",
+        "x-amz-signature",
+        "x-amz-credential",
+    }
+)
+
+
+def credential_query_keys(url: str) -> tuple[str, ...]:
+    """Return the closed-list credential keys in *url*'s query, lowercased and sorted."""
+    try:
+        query = urlsplit(url or "").query
+    except ValueError:
+        return ()
+    found = {
+        name.lower()
+        for name, _value in parse_qsl(query, keep_blank_values=True)
+        if name.lower() in CREDENTIAL_QUERY_KEYS
+    }
+    return tuple(sorted(found))
 
 
 def _extract_owner_repo_from_url(url: str) -> tuple[str, str]:
@@ -327,12 +362,14 @@ class MarketplaceSource:
 
     @property
     def display_source(self) -> str:
-        """Compact, kind-aware string for CLI list rendering."""
+        """Compact, kind-aware string for CLI list rendering (no userinfo or query)."""
+        from apm_cli.utils.credential_rendering import redact_url_userinfo
+
         k = self.kind
         if k in ("github", "gitlab") and self.owner and self.repo:
             return f"{self.owner}/{self.repo}"
         if k == "url":
-            return self.url
+            return redact_url_userinfo(self.url, drop_query=True)
         if k == "local":
             lp = self.local_path
             home = os.path.expanduser("~")
@@ -340,7 +377,7 @@ class MarketplaceSource:
                 return "~" + lp[len(home) :]
             return lp or self.url
         # generic git: strip scheme for compactness
-        url = self.url
+        url = redact_url_userinfo(self.url, drop_query=True)
         for prefix in ("https://", "http://", "git://"):
             if url.startswith(prefix):
                 return url[len(prefix) :]

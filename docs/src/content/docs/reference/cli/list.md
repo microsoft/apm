@@ -40,7 +40,7 @@ Before 0.40, `apm list` printed the `scripts:` from `apm.yml`. Use
 | Option | Description |
 |--------|-------------|
 | `NAME` | Every copy of one name, compared by content. Also matches a package (`owner/repo` or its short name), a plugin id or a profile (`personal:NAME`). Case-insensitive exact match. |
-| `FOLDER` | A path (starts with `~`, `.` or `/`). An exact folder heading shows its copies, each compared with the other copies of its name; any other folder shows everything under it. |
+| `FOLDER` | A path (starts with `~`, `.`, or a path separator, or contains a path separator and names an existing relative directory). Use `./` for a single-component relative directory, such as `./docs`. An exact folder heading shows its copies, each compared with the other copies of its name; any other folder shows everything under it. Unprefixed slash-containing values that are not directories remain available for `owner/repo` package matching. |
 | `-t`, `--target HARNESS` | Everything under the harness home folder (for example `~/.copilot`), plus the folders APM deploys to for that harness. The folders come from APM's target registry. With `NAME`, keeps only that harness's folders. |
 | `-g`, `--global` | Only your user folders (`~`), not this project. |
 | `-f`, `--format text\|json` | Output format (default `text`). `json` prints one document on stdout. |
@@ -171,6 +171,7 @@ apm list                          # every copy, grouped by folder
 apm list genesis                  # every copy of one name, compared by content
 apm list ~/.copilot/skills        # one folder, with the other copies of each
 apm list ~/.copilot               # everything under a folder
+apm list docs/src/content/docs    # an existing relative folder
 apm list -t copilot               # ~/.copilot plus the folders APM deploys to
 apm list genesis -t copilot       # one name, only copilot's folders
 apm list -g -f json > inventory.json

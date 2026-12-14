@@ -3,8 +3,9 @@
 PROMISE: P-INV-I7 -- `apm install PKG --skill NAME` deploys exactly the skill
 whose SKILL.md `name:` (or folder name) is NAME; an unknown or ambiguous NAME
 fails with nothing written; an internal skill (`metadata.internal: true`)
-installs only when named explicitly, and INSTALL_INTERNAL_SKILLS changes
-nothing (source: issue #5990 record 7622853736; QL oracle SEL-1..6, AUD X4).
+outside skills/ installs only when named explicitly, a skills/<name> one installs
+as 0.40.1 did, and INSTALL_INTERNAL_SKILLS changes nothing (source: issue
+#5990 record 7622853736 and its 0.40.3 parity rule; QL oracle SEL-1..6, AUD X4).
 CELL: OP=install SRC=git PRIM=skill SCOPE=project GATE=policy-allow
 SELECT={none, frontmatter, folder, repeated, unknown, ambiguous, internal}.
 """
@@ -83,7 +84,9 @@ def test_sel1_no_skill_flag_installs_every_public_skill(lifecycle_world: World) 
 
     result = driver.run(world, ("install", _SLUG))
     assert result.returncode == 0, (result.stdout, result.stderr)
-    assert _deployed(world) == ["linter", "reviewer"]
+    # 0.40.1 parity (#5990, 0.40.3): the skills/ default reads no frontmatter, so the
+    # internal skills/hidden installs as 0.40.1 installs it.
+    assert _deployed(world) == ["hidden", "linter", "reviewer"]
     installed = _snapshot(world)
     again = driver.run(world, ("install",))
     assert again.returncode == 0, (again.stdout, again.stderr)
@@ -558,22 +561,23 @@ def _case_sensitive(root) -> bool:
         probe.rmdir()
 
 
+@pytest.mark.parametrize("selector", ["Review", "review"])
 def test_two_folders_that_differ_only_in_case_are_refused_with_nothing_written(
-    lifecycle_world: World,
+    lifecycle_world: World, selector: str
 ) -> None:
-    """D-SEL-ALIAS on a case-sensitive file system: `--skill Review` matches the folder
-    exactly, and a lock cannot record two folders that differ only in case, so the
-    install is refused before any write (discovery owner, #6005)."""
+    """D-SEL-ALIAS on a case-sensitive file system: two folders that differ only in
+    case make `--skill Review` ambiguous, so the install is refused naming both
+    folders before any write (discovery owner, #6005)."""
     world = lifecycle_world
     if not _case_sensitive(world.project.parent):
         pytest.skip("needs a case-sensitive file system")
     _world(world, {"Review": ("alpha", False), "review": ("beta", False)})
     before = _snapshot(world)
 
-    result = driver.run(world, ("install", _SLUG, "--skill", "Review"))
+    result = driver.run(world, ("install", _SLUG, "--skill", selector))
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
-    assert "A lockfile cannot record it" in output, output
+    assert "skills/Review" in output and "skills/review" in output, output
     assert not (world.project / "apm.lock.yaml").exists()
     assert _snapshot(world) == before
 

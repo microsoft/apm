@@ -30,6 +30,7 @@ import logging
 from pathlib import Path
 
 from ...core.command_logger import library_logger
+from ...mcp_env_reference import ROOT_AUTHORED_INFO_KEY, UnresolvedArgumentReference
 from ...mcp_transport import canonical_remote_transport
 from ._remote_shapes import active_remote_shape, remote_shape_row, skip_unsupported_remote
 from .base import _MCPLauncherArgumentGroup, warn_unreadable_config_once
@@ -42,14 +43,15 @@ def _with_boolean_secret_markers(entry):
     """*entry* with each variable's secret marker read as a boolean (#5938).
 
     A truthy marker that is not a boolean (``"true"``, ``1``) marks a secret, so it
-    is written as a reference; a null or false one leaves the variable plain.
+    is written as a reference; a null or false one leaves the variable plain. Either
+    spelling marks it secret, so ``isSecret: null`` beside ``is_secret: true`` is secret.
     """
     if not isinstance(entry, dict) or not isinstance(entry.get("variables"), dict):
         return entry
     variables = {}
     for name, info in entry["variables"].items():
         if isinstance(info, dict) and ("isSecret" in info or "is_secret" in info):
-            marker = info.get("isSecret", info.get("is_secret"))
+            marker = bool(info.get("isSecret")) or bool(info.get("is_secret"))
             info = {
                 key: value for key, value in info.items() if key not in ("isSecret", "is_secret")
             }
@@ -263,7 +265,12 @@ class GeminiClientAdapter(CopilotClientAdapter):
                     raw["env"], server_info.get("name", ""), self.target_name
                 )
             config["args"] = [
-                self._resolve_variable_placeholders(arg, resolved_env_for_args, runtime_vars)
+                self._resolve_variable_placeholders(
+                    arg,
+                    resolved_env_for_args,
+                    runtime_vars,
+                    host_environment=server_info.get(ROOT_AUTHORED_INFO_KEY) is True,
+                )
                 if isinstance(arg, str)
                 else arg
                 for arg in raw.get("args") or []
@@ -410,6 +417,8 @@ class GeminiClientAdapter(CopilotClientAdapter):
             # Integrator's install tree reports success once (#3994, #4089).
             return self.update_config({config_key: server_config}) is not False
 
+        except UnresolvedArgumentReference:
+            return False  # the env-reference owner already named the server and variable
         except Exception as e:
             logger.debug("%s MCP configuration failed: %s", self.target_name, e)
             library_logger().error(

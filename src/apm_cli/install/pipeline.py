@@ -515,8 +515,8 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         rekey_legacy_local_identities(
             _early_lockfile,
             source_root,
-            None if lockfile_only else get_modules_dir(scope),
-            journal=transaction.journal_materialization_moves,
+            get_modules_dir(scope),
+            journal=None if lockfile_only else transaction.journal_materialization_moves,
             before_rename=_receipts.prove,
         )
     if _early_lockfile:
@@ -972,17 +972,17 @@ def run_install_pipeline(  # noqa: C901, PLR0913, PLR0915, RUF100
         transaction.release_deploy_targets()
 
         # ------------------------------------------------------------------
-        # Phase: native plugin registration (#2703, #3921), LAST: after the
-        # lockfile is canonical and the integrity and content-audit gates allowed
-        # the install. MCP/LSP reconciliation runs before every native
-        # registration, which a rolled-back reconciliation skips (#4594); native
-        # registration's lockfile flush is then the install's single commit (#4329).
+        # Phase: native plugin registration (#2703, #3921), LAST: after the lockfile
+        # is canonical and the integrity and content-audit gates allowed the install.
+        # MCP/LSP reconciliation runs before every native registration, which a
+        # rolled-back reconciliation skips (#4594); its lockfile flush is the commit (#4329).
         # ------------------------------------------------------------------
         if not lockfile_only:
             _run_phase("services", services, ctx)
             if services.native_registration_allowed(ctx):
                 _run_phase("codex_plugins", codex_plugins, ctx)
                 _run_phase("claude_plugins", claude_plugins, ctx)
+            _cleanup_phase.remove_unclaimed_receipted_files(ctx)  # last, full success only (#3188)
 
         # Emit verbose integration stats + bare-success fallback + return result
         from .phases import finalize as _finalize_phase

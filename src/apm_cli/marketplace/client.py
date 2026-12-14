@@ -471,7 +471,7 @@ def _try_proxy_fetch_raw(
     from ..deps.artifactory_entry import fetch_entry_from_archive
 
     return fetch_entry_from_archive(
-        host=cfg.host,
+        host=cfg.authority,
         prefix=cfg.prefix,
         owner=owner,
         repo=repo,

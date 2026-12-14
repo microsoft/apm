@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from apm_cli.core.remediation import RECEIPT_ROOT_RECREATED
+from apm_cli.utils.user_link_policy import strict_user_links
 
 INVALID_RECEIPT_REMEDY = (
     "Preserve local skill edits, then remove the invalid receipt file and retry."
@@ -106,6 +107,58 @@ def proof_file_ok(root: Path, path: Path) -> bool:
     if has_symlink_component(root, path):
         return False
     metadata = os.lstat(path)
+    return stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1
+
+
+def root_remainder(path: Path, *roots: Path) -> Path | None:
+    """*path* below the first of *roots* it lexically starts with, or ``None`` (#5611).
+
+    Root-anchored: only the root was resolved (once, by the session). The
+    remainder is read as written and never resolved, so a link inside the
+    managed tree stays visible to the link check.
+    """
+    if not path.is_absolute():
+        return None
+    for root in roots:
+        try:
+            return path.relative_to(root)
+        except ValueError:
+            continue
+    return None
+
+
+def config_spelling(root: Path, lexical_root: Path, path: str | None) -> str | None:
+    """The one spelling MCP write evidence records for a config *path* (#5611).
+
+    A path under either spelling of the root (its lexical form, or *root*
+    resolved) is written under the lexical root, for every runtime alike; any
+    other path is kept exactly as given.
+    """
+    if not path:
+        return None
+    lexical = Path(os.path.abspath(lexical_root))
+    rest = root_remainder(Path(path), lexical, root)
+    return path if rest is None else (lexical / rest).as_posix()
+
+
+@strict_user_links
+def anchored_proof_file_ok(root: Path, lexical_root: Path, path: Path) -> bool:
+    """:func:`proof_file_ok` for a path recorded under either spelling of *root* (#5611).
+
+    The link check runs on *root* (resolved) joined with the lexical
+    remainder: a link below the root is refused whichever spelling recorded it.
+    """
+    from apm_cli.utils.path_security import has_symlink_component
+
+    rest = root_remainder(path, Path(os.path.abspath(lexical_root)), root)
+    if rest is None:
+        return False
+    anchored = root / rest
+    # strict_user_links: a proof follows no link, not even one a -g command writes
+    # through, so a root configured through the resolved HOME launders none.
+    if has_symlink_component(root, anchored):
+        return False
+    metadata = os.lstat(anchored)
     return stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1
 
 

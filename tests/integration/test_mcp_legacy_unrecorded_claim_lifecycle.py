@@ -17,6 +17,8 @@ project Copilot refused this shape in v0.40.2 and still do.
 
 from __future__ import annotations
 
+import json
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -39,6 +41,7 @@ from tests.integration.test_mcp_stale_removal_ownership_lifecycle import (
     _load,
     config_path,
 )
+from tests.utils.empty_lock import is_empty_lock
 
 pytestmark = [
     pytest.mark.integration,
@@ -445,9 +448,9 @@ def test_an_uninstall_keeps_the_cursor_entry_while_codex_still_refuses(
 def test_uninstalling_the_last_package_leaves_its_kept_entries_to_no_receipt(
     scene: HarnessScene, edited: bool
 ) -> None:
-    """Uninstalling the last package deletes the lockfile, so only the write receipts
-    could act on a kept entry later: forgetting them keeps the entries the user's and
-    every later install silent (I2, I9)."""
+    """Uninstalling the last package keeps an empty lockfile (#3188), so only the write
+    receipts could act on a kept entry later: forgetting them keeps the entries the
+    user's and every later install silent (I2, I9)."""
     legacy = _Legacy(scene, "cursor", False)
     legacy.anchor = "kiro"
     package = scene.isolated.package_root / "legacy-pkg"
@@ -475,7 +478,8 @@ def test_uninstalling_the_last_package_leaves_its_kept_entries_to_no_receipt(
     assert result.returncode == 0, describe(result)
     assert len(_kept_lines(result)) == 2, describe(result)
     assert (legacy.config.read_bytes(), kiro.read_bytes()) == before, describe(result)
-    assert not legacy.lock.exists(), describe(result)
+    # Converted from "the lockfile is deleted" (regent and QL rulings, 12:30, #3188).
+    assert is_empty_lock(legacy.lock), describe(result)
 
     for _ in range(2):
         again = legacy.install()
@@ -483,3 +487,85 @@ def test_uninstalling_the_last_package_leaves_its_kept_entries_to_no_receipt(
         assert again.returncode == 0, describe(again)
         assert not _kept_lines(again) and "stale MCP server" not in output, output
         assert (legacy.config.read_bytes(), kiro.read_bytes()) == before, output
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="JetBrains has no obsolete config on Windows")
+@pytest.mark.parametrize("user", [False, True], ids=["project", "user"])
+@pytest.mark.parametrize("canonical_state", ["absent", "present"])
+def test_a_legacy_jetbrains_claim_only_in_the_obsolete_file_is_announced(
+    scene: HarnessScene, canonical_state: str, user: bool
+) -> None:
+    """APM 0.25-0.26 wrote JetBrains servers to the obsolete data-root file. A legacy
+    claim whose entry lives only there is kept and named, exactly like the canonical
+    case, before its claim retires (#4792 O8, I9)."""
+    legacy = _Legacy(scene, "intellij", user)
+    legacy.install_legacy(deselect=False)
+    canonical = legacy.config
+    if sys.platform == "darwin":
+        root = scene.home / "Library" / "Application Support"
+    else:
+        root = scene.isolated.root / "xdg-data"
+    obsolete = root / "github-copilot" / "intellij" / "mcp.json"
+    obsolete.parent.mkdir(parents=True, exist_ok=True)
+    document = json.loads(canonical.read_text(encoding="utf-8"))
+    entry = document["servers"].pop(KEY)
+    obsolete.write_text(json.dumps({"servers": {KEY: entry}}), encoding="utf-8")
+    if canonical_state == "absent":
+        canonical.unlink()
+    else:
+        # The canonical file keeps everything but the moved entry ({"servers": {}}).
+        canonical.write_text(json.dumps(document), encoding="utf-8")
+    before = obsolete.read_bytes()
+
+    legacy.retire("stale")
+    result = legacy.install()
+
+    assert result.returncode == 0, describe(result)
+    lines = [k for k in _kept_lines(result) if "JetBrains" in k]
+    (line,) = lines
+    assert "still configured for JetBrains Copilot" in line, line
+    assert str(obsolete.parent.parent.parent) in line or "Application Support" in line, line
+    assert obsolete.read_bytes() == before, describe(result)
+    assert not legacy.claimed(), legacy.lock.read_text(encoding="utf-8")
+    rerun = legacy.install()
+    assert rerun.returncode == 0, describe(rerun)
+    assert not _kept_lines(rerun), describe(rerun)
+    assert obsolete.read_bytes() == before
+
+
+@pytest.mark.parametrize("shape", ["self-defined", "registry"])
+def test_a_jetbrains_entry_apm_did_not_write_is_refused_and_the_remedy_converges(
+    scene: HarnessScene, shape: str
+) -> None:
+    """v0.40.2 skipped (self-defined) or overwrote (registry) a same-name JetBrains entry
+    APM never wrote; it is now preserved with rc 1, and the printed remedy (remove or
+    rename it, then rerun) writes APM's entry and settles (#4792 v3, Step 9)."""
+    legacy = _Legacy(scene, "intellij", False)
+    config = legacy.config
+    config.parent.mkdir(parents=True, exist_ok=True)
+    mine = {"type": "http", "url": "https://mine.example.invalid/mcp"}
+    config.write_text(json.dumps({"servers": {KEY: mine}}), encoding="utf-8")
+    if shape == "registry":
+        legacy.declare([legacy.target])
+    else:
+        server = {"name": KEY, "registry": False, "transport": "http", "url": URL}
+        scene.write_manifest([server], user=False, targets=[legacy.anchor])
+    before = config.read_bytes()
+
+    refused = legacy.install()
+    output = flat(refused.stdout + refused.stderr)
+    assert refused.returncode == 1, describe(refused)
+    assert "conflicts with the existing intellij connection" in output, output
+    assert config.read_bytes() == before, output
+    assert output.isascii(), output
+
+    document = json.loads(config.read_text(encoding="utf-8"))
+    document["servers"].pop(KEY)
+    config.write_text(json.dumps(document), encoding="utf-8")
+    fixed = legacy.install()
+    assert fixed.returncode == 0, describe(fixed)
+    assert URL in json.dumps(json.loads(config.read_text(encoding="utf-8"))["servers"][KEY])
+    settled = config.read_bytes()
+    again = legacy.install()
+    assert again.returncode == 0, describe(again)
+    assert config.read_bytes() == settled

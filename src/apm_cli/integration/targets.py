@@ -1297,8 +1297,10 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         user_root_dir=".openclaw",
         pack_cross_map=((".github/skills/", ".agents/skills/"),),
     ),
-    # OpenCode -- at user scope, ~/.config/opencode/ supports skills, agents,
-    # and commands.  OpenCode has no hooks concept, so "hooks" is excluded.
+    # OpenCode -- at user scope, ~/.config/opencode/ holds agents and commands.
+    # Skills go to the shared ~/.agents/skills at both scopes: OpenCode reads it
+    # (opencode.ai/docs/skills), so a separate copy would load twice (#5831).
+    # OpenCode has no hooks concept, so "hooks" is excluded.
     "opencode": TargetProfile(
         capability=TARGET_CAPABILITIES["opencode"],
         root_dir=".opencode",
@@ -1318,9 +1320,6 @@ KNOWN_TARGETS: dict[str, TargetProfile] = {
         user_supported="partial",
         user_root_dir=".config/opencode",
         unsupported_user_primitives=("hooks",),
-        user_primitive_overrides={
-            "skills": PrimitiveMapping("skills", "/SKILL.md", "skill_standard"),
-        },
         include_scoped_in_user_root_context=True,
         pack_cross_map=(
             (".github/skills/", ".agents/skills/"),

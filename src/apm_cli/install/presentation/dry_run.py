@@ -144,6 +144,8 @@ def render_and_exit(
                 for surface in surfaces:
                     logger.progress(f"      {surface}")
 
+    _render_hook_retirements(logger, plan.hook_retirements, project_root, scope)
+
     if _dryrun_lock and plan.should_install_mcp and project_root is not None:
         from apm_cli.install.mcp.retired_destinations import preview_retired_mcp_moves
 
@@ -174,6 +176,29 @@ def render_and_exit(
             "Stale-file cleanup (renames within a package or in the project's "
             ".apm/ content) is not previewed -- it requires running "
             "integration. Run without --dry-run to apply."
+        )
+
+
+def _render_hook_retirements(logger, preview, project_root: Path | None, scope: object) -> None:
+    """The real install's retired-hook lines, and each package it cannot preview (#5541)."""
+    from pathlib import Path
+
+    from apm_cli.core.remediation import HOOK_RETIREMENTS_NOT_PREVIEWED
+    from apm_cli.install.target_filter import retired_hook_lines
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    if preview is None:
+        return
+    root = project_root if project_root is not None else Path.home()
+    for package, entries in preview.retired:
+        logger.hook_entries_retired(package, retired_hook_lines(entries, root, scope))
+    remedy = HOOK_RETIREMENTS_NOT_PREVIEWED
+    if project_root is None:  # user scope: the remedy applies the user-scope install
+        remedy = remedy.with_command("apm install -g")
+    for package, reason in preview.not_previewed:
+        logger.progress(
+            f"Hook retirements for {printable_ascii_text(package)} not previewed: {reason}. "
+            f"{remedy.sentence()}"
         )
 
 

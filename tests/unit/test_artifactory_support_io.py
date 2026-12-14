@@ -303,7 +303,9 @@ class TestArtifactoryArchiveDownload:
             pytest.param(
                 "symlink",
                 "Unsafe zip archive from https://art.example.com/artifactory/github/owner/"
-                "repo/archive/refs/heads/main.zip: Refusing to extract symlink: repo-main/link",
+                "repo/archive/refs/heads/main.zip: "
+                "archive member 'link' is a symbolic link; APM does not install symbolic links "
+                "from proxy archives",
                 id="unsafe-member",
             ),
             pytest.param(
@@ -334,8 +336,15 @@ class TestArtifactoryArchiveDownload:
                 )
 
         message = str(exc_info.value)
-        assert message.endswith(expected)
+        cause, _, hint = message.partition("\n")
+        assert cause.endswith(expected)
         assert "HTTP 404" not in message
+        if "symbolic link" in expected:
+            # The one action names the member and the package; no proxy-only bypass.
+            assert hint == (
+                "  Ask the package author to replace 'link' with a regular file in owner/repo, "
+                "or install this dependency without PROXY_REGISTRY_URL if your policy allows."
+            )
 
     @pytest.mark.parametrize(
         ("bodies", "expected"),
@@ -343,15 +352,17 @@ class TestArtifactoryArchiveDownload:
             pytest.param(
                 [None, "symlink"],
                 "Archive error: Unsafe zip archive from https://art.example.com/artifactory/"
-                "github/owner/repo/-/archive/main/repo-main.zip: Refusing to extract symlink: "
-                "repo-main/link",
+                "github/owner/repo/-/archive/main/repo-main.zip: "
+                "archive member 'link' is a symbolic link; APM does not install symbolic links "
+                "from proxy archives",
                 id="404-then-rejection",
             ),
             pytest.param(
                 ["symlink", b"<!DOCTYPE html><html></html>"],
                 "Archive error: Unsafe zip archive from https://art.example.com/artifactory/"
-                "github/owner/repo/archive/refs/heads/main.zip: Refusing to extract symlink: "
-                "repo-main/link",
+                "github/owner/repo/archive/refs/heads/main.zip: "
+                "archive member 'link' is a symbolic link; APM does not install symbolic links "
+                "from proxy archives",
                 id="first-rejection-wins",
             ),
         ],
@@ -381,8 +392,15 @@ class TestArtifactoryArchiveDownload:
                 )
 
         message = str(exc_info.value)
-        assert message.endswith(expected)
+        cause, _, hint = message.partition("\n")
+        assert cause.endswith(expected)
         assert "HTTP 404" not in message
+        if "symbolic link" in expected:
+            # The one action names the member and the package; no proxy-only bypass.
+            assert hint == (
+                "  Ask the package author to replace 'link' with a regular file in owner/repo, "
+                "or install this dependency without PROXY_REGISTRY_URL if your policy allows."
+            )
 
     def test_rejected_archive_then_valid_archive_succeeds(self):
         """A later valid archive still wins after an earlier archive is rejected."""
@@ -543,7 +561,7 @@ class TestArtifactoryEdgeCases:
         ):
             result = self.downloader._parse_artifactory_base_url()
             assert result is not None
-            assert result[0] == "localhost"
+            assert result[0] == "localhost:8081"
             assert result[2] == "http"
 
     def test_malformed_repo_url_raises(self):

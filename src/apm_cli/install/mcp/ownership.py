@@ -84,6 +84,8 @@ def native_comparison_clients(
 
     Single owner of which runtimes preserve and report a differing same-name
     connection (#3239) rather than treating a name match as configured (#3681).
+    Every MCP writer is compared: none may overwrite an entry the user edited
+    after APM wrote it (#4792).
     """
     from apm_cli.factory import ClientFactory
 
@@ -95,8 +97,7 @@ def native_comparison_clients(
             )
         except ValueError:
             continue  # unsupported runtimes are reported by the install itself
-        if client.compares_native_connections:
-            clients[runtime] = client
+        clients[runtime] = client
     return clients
 
 
@@ -178,13 +179,6 @@ def written_native_hash(
     return client.managed_fingerprint(native) if isinstance(native, dict) else None
 
 
-def _requested_plugin_root(requested_info: dict | None) -> str | None:
-    """Bind a stored declaration's ``${CLAUDE_PLUGIN_ROOT}`` to the current package root."""
-    from apm_cli.deps.plugin_root_render import PLUGIN_ROOT_INFO_KEY
-
-    return (requested_info or {}).get(PLUGIN_ROOT_INFO_KEY)
-
-
 def retain_native_receipt(
     native_hashes: dict[str, dict[str, str]] | None,
     runtime: str,
@@ -237,6 +231,7 @@ def compare_native_mcp_connection(
         RECORDED_RENDER_INFO_KEY,
         portable_rewrite_equivalent,
     )
+    from apm_cli.install.mcp.removal_proof import render_lock_baseline
     from apm_cli.integration.mcp_integrator import MCPIntegrator
     from apm_cli.models.dependency.mcp import MCPDependency
 
@@ -308,10 +303,12 @@ def compare_native_mcp_connection(
             )
             if dependency.is_self_defined:
                 baseline_info = MCPIntegrator._build_self_defined_info(
-                    dependency, plugin_root=_requested_plugin_root(requested_info)
+                    dependency, requested_info=requested_info
                 )
                 render_env = {}
-                expected = client.render_server_config(baseline_info)
+                expected = render_lock_baseline(
+                    client, baseline_info, native, native_hash, lock_only=requested_info is None
+                )
                 legacy_baseline = expected
                 if requested is not None:
                     comparison = client.project_managed_server_config(
@@ -481,7 +478,7 @@ def managed_unsupported_connection(
             dependency = MCPDependency.from_dict(stored_config)
             if dependency.is_self_defined:
                 info = MCPIntegrator._build_self_defined_info(
-                    dependency, plugin_root=_requested_plugin_root(requested_info)
+                    dependency, requested_info=requested_info
                 )
         legacy = client.legacy_managed_renders(info) if info is not None else ()
     except (TypeError, ValueError):
@@ -516,6 +513,12 @@ def _in_retired_shape(
     Other differences (for example an env value) never count, so a fingerprinted
     entry that differs only through the environment is not churned.
     """
+    from apm_cli.mcp_env_reference import retired_placeholders
+
+    if fingerprint is True and isinstance(native, dict) and current is not None:
+        managed = client.managed_server_config
+        if retired_placeholders(managed(native), managed(current), info):
+            return True  # an earlier release wrote a placeholder as text (#5881)
     if fingerprint is False:
         return False
     if info is None or current is None or not isinstance(native, dict):

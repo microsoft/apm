@@ -293,8 +293,9 @@ def test_copilot_merges_duplicate_event_aliases_to_camel_case(tmp_path: Path) ->
         (project / ".github" / "hooks" / "superpowers-hooks.json").read_text(encoding="utf-8")
     )
     assert set(output["hooks"]) == {"preToolUse"}
-    commands = [entry["hooks"][0]["command"] for entry in output["hooks"]["preToolUse"]]
-    assert commands == ["echo pascal", "echo camel"]
+    entries = output["hooks"]["preToolUse"]
+    assert all("hooks" not in entry for entry in entries), entries  # flat (#6061)
+    assert [entry["command"] for entry in entries] == ["echo pascal", "echo camel"]
 
 
 def test_claude_hook_script_path_no_doubling(tmp_path: Path) -> None:
