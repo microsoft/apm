@@ -60,25 +60,17 @@ def _between(text: str, start: str, end: str) -> str:
     return text[head : text.index(end, head + len(start))]
 
 
-def _spec() -> str:
-    return SPEC_PATH.read_text(encoding="utf-8")
+def _section_421(spec: str) -> str:
+    return _between(spec, "#### 4.2.1 `target`", "#### 4.2.2 ")
 
 
-def _matrix() -> str:
-    return _MATRIX_PATH.read_text(encoding="utf-8")
+def _section_84(spec: str) -> str:
+    return _between(spec, "### 8.4 Target detection signals", "### 8.5 ")
 
 
-def _section_421() -> str:
-    return _between(_spec(), "#### 4.2.1 `target`", "#### 4.2.2 ")
-
-
-def _section_84() -> str:
-    return _between(_spec(), "### 8.4 Target detection signals", "### 8.5 ")
-
-
-def _canonical_block() -> list[str]:
+def _canonical_block(spec: str) -> list[str]:
     """The literal tokens of the Section 4.2.1 fenced canonical-set block."""
-    block = re.search(r"```\n(.*?)\n```", _section_421(), re.DOTALL)
+    block = re.search(r"```\n(.*?)\n```", _section_421(spec), re.DOTALL)
     assert block is not None, "Section 4.2.1 has no fenced canonical-set block"
     return [token.strip() for token in block.group(1).split(",") if token.strip()]
 
@@ -136,7 +128,7 @@ def _assert_same(label: str, published: set[str], catalog: frozenset[str]) -> No
     )
 
 
-def test_catalog_census_matches_scope() -> None:
+def _check_catalog_census() -> None:
     """14 stable targets: 10 auto-detected plus 4 explicit-only, disjoint."""
     assert len(_STABLE) == _STABLE_COUNT, sorted(_STABLE)
     assert len(_AUTO_DETECTED) == _AUTO_DETECTED_COUNT, sorted(_AUTO_DETECTED)
@@ -154,13 +146,15 @@ def test_catalog_census_matches_scope() -> None:
 @pytest.mark.req("req-mf-005")
 def test_section_421_block_names_exactly_the_stable_targets() -> None:
     """The 4.2.1 block minus one `all` equals the stable catalog and the matrix rows."""
-    tokens = _canonical_block()
+    _check_catalog_census()
+    tokens = _canonical_block(SPEC_PATH.read_text(encoding="utf-8"))
     assert tokens.count("all") == 1, f"4.2.1 block must name `all` exactly once: {tokens}"
     names = [token for token in tokens if token != "all"]
     assert len(names) == len(set(names)), f"4.2.1 block repeats a target: {names}"
     _assert_same("Section 4.2.1 block", set(names), _STABLE)
 
-    matrix_rows = set(_table_rows(_matrix(), "## Summary")) - _MCP_ONLY
+    matrix = _MATRIX_PATH.read_text(encoding="utf-8")
+    matrix_rows = set(_table_rows(matrix, "## Summary")) - _MCP_ONLY
     _assert_same("targets matrix Summary table", matrix_rows, _STABLE)
     assert set(names) == matrix_rows
     assert len(names) == len(matrix_rows) == _STABLE_COUNT
@@ -169,7 +163,7 @@ def test_section_421_block_names_exactly_the_stable_targets() -> None:
 @pytest.mark.req("req-mf-005")
 def test_section_421_block_excludes_aliases_mcp_only_and_gated_targets() -> None:
     """Aliases, `intellij` and the experimental targets are not canonical names."""
-    tokens = set(_canonical_block())
+    tokens = set(_canonical_block(SPEC_PATH.read_text(encoding="utf-8")))
     assert tokens.isdisjoint(_ALIASES), sorted(tokens & _ALIASES)
     assert tokens.isdisjoint(_MCP_ONLY), sorted(tokens & _MCP_ONLY)
     assert tokens.isdisjoint(_GATED), sorted(tokens & _GATED)
@@ -179,9 +173,11 @@ def test_section_421_block_excludes_aliases_mcp_only_and_gated_targets() -> None
 @pytest.mark.req("req-tg-001")
 def test_explicit_only_enumerations_match_the_catalog() -> None:
     """Section 4.2.1, Section 8.4 and the matrix name the same explicit-only set."""
-    explicit_421 = _enumeration(_section_421(), r",\s+so\s+`all`\s+excludes")
-    explicit_84 = _enumeration(_section_84(), r"\.\s+When no detection signal fires")
-    explicit_matrix = _enumeration(_matrix(), r"\s+are\s+stable\s+explicit-only")
+    spec = SPEC_PATH.read_text(encoding="utf-8")
+    matrix = _MATRIX_PATH.read_text(encoding="utf-8")
+    explicit_421 = _enumeration(_section_421(spec), r",\s+so\s+`all`\s+excludes")
+    explicit_84 = _enumeration(_section_84(spec), r"\.\s+When no detection signal fires")
+    explicit_matrix = _enumeration(matrix, r"\s+are\s+stable\s+explicit-only")
     _assert_same("Section 4.2.1 explicit-only list", explicit_421, _EXPLICIT_ONLY)
     _assert_same("Section 8.4 explicit-only list", explicit_84, _EXPLICIT_ONLY)
     _assert_same("targets matrix explicit-only list", explicit_matrix, _EXPLICIT_ONLY)
@@ -190,7 +186,8 @@ def test_explicit_only_enumerations_match_the_catalog() -> None:
 @pytest.mark.req("req-tg-001")
 def test_matrix_detection_signals_match_the_catalog_per_target() -> None:
     """Every auto-detected target's signal kinds and paths match its matrix row."""
-    rows = _table_rows(_matrix(), "### Detection signal whitelist")
+    matrix = _MATRIX_PATH.read_text(encoding="utf-8")
+    rows = _table_rows(matrix, "### Detection signal whitelist")
     assert set(_MCP_ONLY) <= set(rows), "the MCP-only discovery row is documented separately"
     detected_rows = {name: cell for name, cell in rows.items() if name not in _MCP_ONLY}
     _assert_same("matrix detection whitelist", set(detected_rows), _AUTO_DETECTED)
@@ -206,7 +203,7 @@ def test_matrix_detection_signals_match_the_catalog_per_target() -> None:
 
 def test_mcp_only_and_gated_targets_are_documented_apart() -> None:
     """`intellij` and the experimental targets are not stable matrix rows."""
-    matrix = _matrix()
+    matrix = _MATRIX_PATH.read_text(encoding="utf-8")
     assert set(_table_rows(matrix, "## Summary")) & _GATED == set()
     gated = _enumeration(matrix, r"\s+are\s+experimental\s+targets")
     assert gated == set(_GATED), f"matrix gated list {sorted(gated)} != {sorted(_GATED)}"
@@ -215,13 +212,21 @@ def test_mcp_only_and_gated_targets_are_documented_apart() -> None:
         assert not cap.in_all and not cap.explicit_only and cap.experimental_flag is None
 
 
-def test_matrix_states_enabled_experimental_targets_are_manifest_targets(monkeypatch) -> None:
+def test_matrix_states_enabled_experimental_targets_are_manifest_targets() -> None:
     """The matrix must not deny what the manifest parser accepts (#5815)."""
     from apm_cli.core import experimental
 
-    monkeypatch.setattr(experimental, "is_enabled", lambda *_a, **_k: True)
-    assert all(is_manifest_target(name) for name in _GATED)
-    paragraph = _between(_matrix(), "experimental targets that require", "\n\n")
+    flags = sorted({TARGET_CAPABILITIES[name].experimental_flag for name in _GATED})
+    for flag in flags:
+        experimental.enable(flag)
+    try:
+        accepted = sorted(name for name in _GATED if is_manifest_target(name))
+    finally:
+        for flag in flags:
+            experimental.disable(flag)
+    assert accepted == sorted(_GATED)
+    matrix = _MATRIX_PATH.read_text(encoding="utf-8")
+    paragraph = _between(matrix, "experimental targets that require", "\n\n")
     assert "cannot be listed in `apm.yml`" not in paragraph, paragraph
     assert "`apm.yml`" in paragraph, paragraph
 
