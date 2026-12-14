@@ -938,6 +938,121 @@ def test_a_followed_file_that_becomes_a_directory_makes_no_snapshot(tmp_path) ->
     assert probed.is_dir()
 
 
+# -- AUD D3 at replay: a row that keeps its names is judged by them, never by its stat
+
+
+def _names_changed_behind_an_unmoved_stat(shot: dict, directory) -> None:
+    """What a filesystem whose directory times do not move leaves behind: the listing
+    differs from the recorded one while the stat tuple is the recorded one."""
+    row = shot["paths"][str(directory)]
+    row["entries"] = "/".join(n for n in row["entries"].split("/") if n != "fb.md")
+
+
+def test_an_unproven_device_listing_misses_when_its_names_change_behind_its_stat(
+    tmp_path,
+) -> None:
+    keyed = tmp_path / "keyed"
+    keyed.mkdir()
+    (keyed / "a.md").write_text("x", encoding="utf-8")
+    (keyed / "b.md").write_text("x", encoding="utf-8")
+
+    shot, issued = _listed(keyed, devices=frozenset())  # unproven: names are kept
+    _names_changed_behind_an_unmoved_stat(shot, keyed)
+
+    assert shot["paths"][str(keyed)]["stat"] == read_set._tuple(os.lstat(keyed))
+    assert read_set.unchanged(shot, issued) == str(keyed)
+    assert (keyed / "b.md").is_file()
+
+
+def test_a_racy_listing_on_a_proven_device_misses_when_its_names_change_behind_its_stat(
+    tmp_path,
+) -> None:
+    """AUD D3: racy at issue, its stat cannot prove the listing even on a proven device."""
+    keyed = tmp_path / "keyed"
+    keyed.mkdir()
+    (keyed / "a.md").write_text("x", encoding="utf-8")
+    (keyed / "b.md").write_text("x", encoding="utf-8")
+    shot, issued = _listed(keyed, issued=time.time_ns())  # proven device, racy at issue
+    _names_changed_behind_an_unmoved_stat(shot, keyed)
+
+    assert read_set.unchanged(shot, issued) == str(keyed)
+    assert (keyed / "b.md").is_file()
+
+
+def _strict_listed(keyed, devices):
+    reads = _captured(lambda: os.listdir(keyed))
+    issued = time.time_ns() + 10 * read_set.RACY_GRAIN_NS
+    return read_set.snapshot(reads, issued, (str(keyed),), devices), issued
+
+
+def test_an_unproven_strict_zone_listing_misses_when_its_names_change_behind_its_stat(
+    tmp_path,
+) -> None:
+    keyed = tmp_path / "src"
+    keyed.mkdir()
+    (keyed / "a.md").write_text("x", encoding="utf-8")
+    (keyed / "b.md").write_text("x", encoding="utf-8")
+    shot, issued = _strict_listed(keyed, frozenset())
+    _names_changed_behind_an_unmoved_stat(shot, keyed)
+
+    assert read_set.unchanged(shot, issued) == str(keyed)
+    assert (keyed / "a.md").is_file()
+
+
+def test_a_proven_settled_strict_zone_listing_hits_without_listing_again(
+    tmp_path, monkeypatch
+) -> None:
+    """AUD D5 as amended: on a proven device a settled strict-zone listing is listed at
+    record (refusing links) but keeps no names; a hit lists nothing."""
+    keyed = tmp_path / "src"
+    keyed.mkdir()
+    (keyed / "a.md").write_text("x", encoding="utf-8")
+    shot, issued = _strict_listed(keyed, frozenset({os.lstat(keyed).st_dev}))
+    listings = []
+    real = os.scandir
+    monkeypatch.setattr(os, "scandir", lambda *a, **k: listings.append(a) or real(*a, **k))
+
+    assert "entries" not in shot["paths"][str(keyed)]
+    assert read_set.unchanged(shot, issued) == ""
+    assert listings == []
+    assert (keyed / "a.md").is_file()
+
+
+def test_a_link_planted_in_a_proven_strict_zone_listing_misses_and_is_refused(
+    tmp_path,
+) -> None:
+    """AUD D5 as amended: a link added in the strict zone moves the directory's stat (a
+    miss), and the re-pass's strict listing refuses it (no record)."""
+    keyed = tmp_path / "src"
+    keyed.mkdir()
+    (keyed / "a.md").write_text("x", encoding="utf-8")
+    devices = frozenset({os.lstat(keyed).st_dev})
+    shot, issued = _strict_listed(keyed, devices)
+    (keyed / "b.md").symlink_to(keyed / "a.md")
+
+    assert read_set.unchanged(shot, issued) == str(keyed)
+    with pytest.raises(ValueError, match=r"is a link"):
+        _strict_listed(keyed, devices)
+    assert (keyed / "b.md").is_symlink()
+
+
+def test_a_proven_settled_listing_hits_without_listing_again(tmp_path, monkeypatch) -> None:
+    """Control: on a proven device a settled listing keeps no names and is judged by its
+    stat alone, so a hit lists nothing."""
+    keyed = tmp_path / "keyed"
+    keyed.mkdir()
+    (keyed / "a.md").write_text("x", encoding="utf-8")
+    shot, issued = _listed(keyed)
+    listings = []
+    real = os.scandir
+    monkeypatch.setattr(os, "scandir", lambda *a, **k: listings.append(a) or real(*a, **k))
+
+    assert "entries" not in shot["paths"][str(keyed)]
+    assert read_set.unchanged(shot, issued) == ""
+    assert listings == []
+    assert (keyed / "a.md").is_file()
+
+
 def test_a_followed_type_survives_a_later_presence_only_probe(tmp_path) -> None:
     """C1 (AUD R1): stat then access of one path: the access (no type) never erases
     the type the stat saw, so a file retyped to a directory still makes no snapshot."""
