@@ -138,6 +138,11 @@ repository and never run APM, so a clone must work as checked out. Treat them li
 | Deployed skills, agents, instructions, prompts and hooks under `.github/`, `.claude/`, `.agents/` and other harness folders | Yes, by default |
 | `apm_modules/` | Never; APM adds it to `.gitignore` |
 
+A deployed file can link to package resources under `apm_modules/`, for example an agent that
+reads a package's context file. A fresh clone does not have those resources until
+`apm install --frozen` runs; `apm compile` and `apm audit` warn about each such link. If your
+deployed files link into `apm_modules/`, add the install step below even though you commit them.
+
 You can gitignore deployed skills, agents, instructions and prompts, but you pay for it in two
 places:
 
@@ -160,18 +165,21 @@ places:
         - uses: microsoft/apm-action@v1
           with:
             setup-only: 'true'
+            apm-version: '0.40.4'
         - run: apm install --frozen
-          env:
-            GITHUB_APM_PAT: ${{ secrets.APM_PAT }}
   ```
 
-  Private packages need `APM_PAT` as a secret in the repository's `copilot` environment.
+  Pin `apm-version` to a release that reads your lockfile, as in
+  [Run in CI](../../consumer/run-in-ci/). For private packages, add a `GITHUB_APM_PAT`
+  **Agents** secret in the repository settings; Copilot exposes it to setup steps as an
+  environment variable.
 
 ## Common questions
 
 **Should I commit the files APM writes?**
 Yes. Commit everything APM writes except `apm_modules/`; harnesses and cloud agents read the
-files without running APM. [What to commit](#what-to-commit).
+files without running APM. Links from deployed files into `apm_modules/` still need
+`apm install --frozen` in a fresh clone. [What to commit](#what-to-commit).
 
 **Where did this file come from?**
 `apm find .claude/skills/style-checker/SKILL.md` prints the package that wrote it; add `--source`
