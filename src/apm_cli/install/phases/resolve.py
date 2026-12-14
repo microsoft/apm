@@ -445,8 +445,7 @@ def _resolve_dependencies(
     # source_root is required on InstallContext; equals project_root
     # when --root is not used.
     source_root = ctx.source_root
-    # A lockless install re-resolves refs, but only an explicit request (apm update,
-    # --update, --refresh) is update intent that accepts a changed marketplace ref.
+    # Freshness only; update intent (accepts a changed marketplace ref) is its own.
     update_refs = _requires_remote_ref_resolution(ctx)
     update_keys = (
         selected_dependency_keys(ctx.only_packages, ctx.all_apm_deps) if ctx.only_packages else None
@@ -755,6 +754,7 @@ def _resolve_dependencies(
     # ------------------------------------------------------------------
     # 6. Resolver creation + dependency resolution
     # ------------------------------------------------------------------
+    from apm_cli.deps.tiered_ref_resolver import install_update_intent
     from apm_cli.install.commit_gate import policy_depth_limit
     from apm_cli.install.legacy_plugin_compat import validate_cached_legacy_plugin
     from apm_cli.install.service import InstallService
@@ -775,7 +775,7 @@ def _resolve_dependencies(
         ),
         auth_resolver=ctx.auth_resolver,
         update_refs=update_refs,
-        update_intent=bool(ctx.update_refs or ctx.refresh),
+        update_intent=install_update_intent(ctx),
         update_keys=update_keys,
         existing_lockfile=existing_lockfile,
         reference_resolver=downloader,
