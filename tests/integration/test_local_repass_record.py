@@ -616,9 +616,7 @@ def test_a_concurrent_source_edit_before_settle_is_never_replayed_as_a_no_op(
 _IN_RUN_NOOP_CHMOD = """
 import importlib.abc, importlib.util, os, stat, sys
 
-FLAG, TARGET, SEEN = (
-    os.environ["REPASS_CHMOD_FLAG"], os.environ["REPASS_CHMOD_PATH"], os.environ["REPASS_CHMOD_SEEN"]
-)
+FLAG, TARGET = os.environ["REPASS_CHMOD_FLAG"], os.environ["REPASS_CHMOD_PATH"]
 
 
 class _Loader(importlib.abc.Loader):
@@ -633,12 +631,15 @@ class _Loader(importlib.abc.Loader):
         real = module.start
 
         def start(*args, **kwargs):
-            reads = real(*args, **kwargs)
-            if reads is not None and os.path.exists(FLAG):
+            # The flag goes before the read set starts: the hook's own I/O is not the run's.
+            armed = os.path.exists(FLAG)
+            if armed:
                 os.unlink(FLAG)
+            reads = real(*args, **kwargs)
+            if reads is not None and armed:
                 os.chmod(TARGET, stat.S_IMODE(os.stat(TARGET).st_mode))
-                with open(SEEN, "w", encoding="utf-8") as handle:
-                    handle.write("seen" if TARGET in reads.chmodded else "unseen")
+                verdict = "seen" if TARGET in reads.chmodded else "unseen"
+                sys.__stderr__.write("REPASS_CHMOD " + verdict + "\\n")
             return reads
 
         module.start = start
@@ -680,7 +681,7 @@ def test_a_no_op_chmod_inside_the_recording_run_still_records_and_replays(tmp_pa
         else world.isolated.cache_root
     )
     root = cache / "git" / "checkouts_v1"
-    flag, seen, site = tmp_path / "flag", tmp_path / "seen", tmp_path / "site"
+    flag, site = tmp_path / "flag", tmp_path / "site"
     site.mkdir()
     (site / "sitecustomize.py").write_text(_IN_RUN_NOOP_CHMOD, encoding="utf-8")
     world.env = {
@@ -688,7 +689,6 @@ def test_a_no_op_chmod_inside_the_recording_run_still_records_and_replays(tmp_pa
         "PYTHONPATH": str(site),
         "REPASS_CHMOD_FLAG": str(flag),
         "REPASS_CHMOD_PATH": os.path.normpath(str(root)),
-        "REPASS_CHMOD_SEEN": str(seen),
     }
     first = world.install()
     assert first.returncode == 0, first.stderr[-1500:]
@@ -700,7 +700,7 @@ def test_a_no_op_chmod_inside_the_recording_run_still_records_and_replays(tmp_pa
 
     assert recording.returncode == 0, recording.stderr[-1500:]
     assert not flag.exists()
-    assert seen.read_text(encoding="utf-8") == "seen"
+    assert "REPASS_CHMOD seen" in recording.stderr.splitlines(), recording.stderr[-1500:]
     assert any(t.startswith("recorded") for t in _trace(recording)), recording.stderr[-1500:]
     assert stat.S_IMODE(root.stat().st_mode) == mode
     assert _trace(world.install()) == ["hit"]
