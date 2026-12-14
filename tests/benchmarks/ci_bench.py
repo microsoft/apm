@@ -14,6 +14,11 @@ modeled-RTT wall (the mirror injects ``--rtt`` per round trip): evidence for
 network-bound journeys such as a fresh install, never for CPU-bound ones,
 since runners are shared VMs.
 
+Each paired ratio prints as its p50 with the 95% order-statistic band
+(``band``); one pair has no band. Wall samples are ``perf_counter_ns`` around
+each child's spawn and blocking reap; the report names the clock and its
+measured step.
+
 ``abab --profile`` adds one cProfile run per cell on the new side (shard
 artifacts carry ``profiles/*.txt``: cumulative and self-time top lists), the
 relative-share attribution every perf lane starts from.
@@ -187,6 +192,17 @@ def _load(root: Path) -> dict:
     return cells
 
 
+def timers(root: Path) -> list[str]:
+    """Each distinct wall clock (and its measured step) the runs under *root* recorded."""
+    seen: list[str] = []
+    for path in sorted(root.rglob("journeys-*.json")):
+        meta = json.loads(path.read_text(encoding="utf-8")).get("meta") or {}
+        text = journeys._timer_text(meta.get("timer"))
+        if text not in seen:
+            seen.append(text)
+    return seen
+
+
 def _total(counts: dict | None) -> int | None:
     return None if counts is None else sum(counts.values())
 
@@ -256,6 +272,8 @@ def summarize(root: Path) -> list[dict]:
         row["paired_band"] = band(_ratios(sides, _cpu))
         row["paired_n"] = len(_ratios(sides, _cpu))
         row["paired_wall_new_over_base"] = _paired(sides, _wall)
+        row["paired_wall_band"] = band(_ratios(sides, _wall))
+        row["paired_wall_n"] = len(_ratios(sides, _wall))
         if any("oracle" in r for side in sides.values() for _, r in side):
             row["oracle"] = _oracle(sides)
         engagement = _engagement(sides)
@@ -312,17 +330,29 @@ def _change(before, after) -> str:
     return f"{journeys._cell(before)}->{journeys._cell(after)}"
 
 
+def _paired_cell(p50: float | None, band_: tuple[float, float] | None, n: int) -> str:
+    """A paired ratio's p50 with its 95% band; one pair carries no band."""
+    if p50 is None:
+        return "-"
+    if n < 2 or band_ is None:
+        return f"{p50:.3f} (n={n}, no CI)"
+    return f"{p50:.3f} [{band_[0]:.3f}, {band_[1]:.3f}]"
+
+
 def render(rows: list[dict], meta: dict) -> str:
     lines = [
         "## Perf bench: base vs new (CPU user+sys incl. children; counts)",
         "",
         f"base `{meta.get('base', '?')}` -> new `{meta.get('new', '?')}`; "
         f"{meta.get('shards', '?')} runners x {meta.get('pairs', '?')} interleaved pairs. "
-        "Wall is modeled-RTT wall: evidence for network-bound journeys only.",
+        "Wall is modeled-RTT wall: evidence for network-bound journeys only. "
+        "Paired ratios: p50 [95% order-statistic band].",
+        *(f"Wall clock: {timer}" for timer in meta.get("timers") or ()),
         *_render_instrument(meta.get("instrument")),
         "",
         "| fixture | journey | rtt ms | base CPU p50 s | new CPU p50 s | speedup x | "
-        "CPU removed | paired new/base | wall p50 s base->new | paired wall | "
+        "CPU removed | paired new/base [95% CI] | wall p50 s base->new | "
+        "paired wall [95% CI] | "
         "requests base->new | round trips base->new | connects base->new | "
         "spawns base->new | samples base/new | errors base/new |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
@@ -333,14 +363,19 @@ def render(rows: list[dict], meta: dict) -> str:
         if b["cpu_p50_s"] and n["cpu_p50_s"]:
             speedup = f"{b['cpu_p50_s'] / n['cpu_p50_s']:.2f}x"
             removed = f"{(1 - n['cpu_p50_s'] / b['cpu_p50_s']) * 100:+.1f}%"
-        paired = row["paired_new_over_base"]
-        wall = row.get("paired_wall_new_over_base")
+        paired = _paired_cell(
+            row["paired_new_over_base"], row.get("paired_band"), row.get("paired_n", 0)
+        )
+        wall = _paired_cell(
+            row.get("paired_wall_new_over_base"),
+            row.get("paired_wall_band"),
+            row.get("paired_wall_n", 0),
+        )
         lines.append(
             f"| {row['fixture']} | {row['journey']} | {row['rtt_ms']:g} "
             f"| {journeys._cell(b['cpu_p50_s'])} | {journeys._cell(n['cpu_p50_s'])} "
-            f"| {speedup} | {removed} | {'-' if paired is None else f'{paired:.3f}'} "
-            f"| {_change(b.get('wall_p50_s'), n.get('wall_p50_s'))} "
-            f"| {'-' if wall is None else f'{wall:.3f}'} "
+            f"| {speedup} | {removed} | {paired} "
+            f"| {_change(b.get('wall_p50_s'), n.get('wall_p50_s'))} | {wall} "
             f"| {b['requests']}->{n['requests']} "
             f"| {_change(b.get('round_trips'), n.get('round_trips'))} "
             f"| {_change(b.get('connects'), n.get('connects'))} | {b['spawns']}->{n['spawns']} "
@@ -613,6 +648,7 @@ def report(args: argparse.Namespace) -> int:
     window = tuple(float(x) for x in window_text.split(","))
     meta["instrument"] = instrument(rows, getattr(args, "control", None), window)
     meta["work_counts"] = work_counts(Path(args.root))
+    meta["timers"] = timers(Path(args.root))
     print(render(rows, meta), end="")
     if args.json:
         Path(args.json).write_text(

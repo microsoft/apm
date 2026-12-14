@@ -44,10 +44,12 @@ import os
 import platform
 import pstats
 import shutil
+import signal
 import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field, replace
@@ -314,22 +316,38 @@ def _routes(observations) -> dict[str, int]:
 def _wait4_with_deadline(proc: subprocess.Popen, timeout_s: float) -> tuple[int, object]:
     """``wait4`` the child (CPU of it and its waited-for descendants), bounded.
 
-    A child still running at the deadline is killed and reaped, and the
-    command fails like ``subprocess.run(timeout=...)`` would.
+    Blocks until the child exits, so a clock read right after the return sees
+    the exit within the scheduler's wake-up latency. A ``WNOHANG`` poll with
+    sleep steps quantized every wall sample to the step (up to 100 ms). A timer
+    kills a child still running at the deadline, and the command fails like
+    ``subprocess.run(timeout=...)`` would.
     """
-    deadline = time.monotonic() + timeout_s
-    delay = 0.005
-    while True:
-        pid, status, usage = os.wait4(proc.pid, os.WNOHANG)
-        if pid:
-            return status, usage
-        if time.monotonic() >= deadline:
-            proc.kill()
-            _, killed, _ = os.wait4(proc.pid, 0)
-            proc.returncode = os.waitstatus_to_exitcode(killed)
-            raise subprocess.TimeoutExpired(proc.args, timeout_s)
-        time.sleep(delay)
-        delay = min(delay * 2, 0.1)
+    expired = threading.Event()
+    exited = threading.Event()
+    lock = threading.Lock()
+
+    def _expire() -> None:
+        with lock:
+            if not exited.is_set():
+                expired.set()
+                # Not proc.kill(): its poll() could reap the child under our wait.
+                os.kill(proc.pid, signal.SIGKILL)
+
+    timer = threading.Timer(timeout_s, _expire)
+    timer.daemon = True
+    timer.start()
+    try:
+        # WNOWAIT leaves the child a zombie, so its PID stays ours until the timer is off.
+        os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
+    finally:
+        with lock:
+            exited.set()
+        timer.cancel()
+    _, status, usage = os.wait4(proc.pid, 0)
+    if expired.is_set():
+        proc.returncode = os.waitstatus_to_exitcode(status)
+        raise subprocess.TimeoutExpired(proc.args, timeout_s)
+    return status, usage
 
 
 _CREATE_SUSPENDED = 0x00000004
@@ -484,21 +502,53 @@ def _job_cpu_seconds(user_100ns: int, kernel_100ns: int) -> float:
 
 def _run_measured(
     argv: list[str], timeout_s: float, *, platform: str = sys.platform, **popen_kwargs
-) -> tuple[int, float]:
-    """Run *argv* to completion, bounded; return its exit code and CPU seconds.
+) -> tuple[int, float, int]:
+    """Run *argv* to completion, bounded; return its exit code, CPU seconds and wall ns.
 
     CPU is user + sys of the child and its descendants: ``wait4`` on POSIX
     (descendants it waited for), a Job Object on Windows (every process ever
-    in the job).
+    in the job). Wall is ``perf_counter_ns`` read right before the spawn and
+    right after the blocking wait returns.
     """
     if platform == "win32":
+        start = time.perf_counter_ns()
         proc, job = _job_popen(argv, **popen_kwargs)
         cpu = _job_wait_with_deadline(proc, job, timeout_s)
-        return proc.returncode, cpu
+        return proc.returncode, cpu, time.perf_counter_ns() - start
+    start = time.perf_counter_ns()
     proc = subprocess.Popen(argv, **popen_kwargs)
     status, usage = _wait4_with_deadline(proc, timeout_s)
+    wall_ns = time.perf_counter_ns() - start
     proc.returncode = os.waitstatus_to_exitcode(status)
-    return proc.returncode, usage.ru_utime + usage.ru_stime
+    return proc.returncode, usage.ru_utime + usage.ru_stime, wall_ns
+
+
+def timer_resolution(reads: int = 2000) -> dict:
+    """The wall clock's declared resolution and its smallest measured step."""
+    info = time.get_clock_info("perf_counter")
+    step = math.inf
+    for _ in range(reads):
+        first = time.perf_counter_ns()
+        second = time.perf_counter_ns()
+        while second == first:
+            second = time.perf_counter_ns()
+        step = min(step, second - first)
+    return {
+        "clock": "perf_counter_ns",
+        "implementation": info.implementation,
+        "monotonic": info.monotonic,
+        "declared_resolution_ns": info.resolution * 1e9,
+        "measured_step_ns": int(step),
+    }
+
+
+def _timer_text(timer: dict | None) -> str:
+    if not timer:
+        return "unrecorded"
+    return (
+        f"{timer['clock']} ({timer['implementation']}), declared resolution "
+        f"{timer['declared_resolution_ns']:g} ns, measured step {timer['measured_step_ns']} ns"
+    )
 
 
 @dataclass
@@ -555,8 +605,8 @@ class Context:
             check=False,
         )
 
-    def timed_run(self, argv: list[str], cwd: Path) -> tuple[int, str, float]:
-        """Run one command; return its exit code, output tail and CPU seconds.
+    def timed_run(self, argv: list[str], cwd: Path) -> tuple[int, str, float, int]:
+        """Run one command; return its exit code, output tail, CPU seconds and wall ns.
 
         CPU is user + sys of the child and every descendant it waited for
         (``wait4``; on Windows, every process of its Job Object), so
@@ -573,7 +623,7 @@ class Context:
             tempfile.TemporaryFile() as out,
             tempfile.TemporaryFile() as err,
         ):
-            returncode, cpu = _run_measured(
+            returncode, cpu, wall_ns = _run_measured(
                 full, _COMMAND_TIMEOUT_S, cwd=cwd, env=env, stdout=out, stderr=err
             )
             out.seek(0)
@@ -581,7 +631,7 @@ class Context:
             # Redact before slicing: a token cut at the boundary leaves no fragment.
             tail = _redact(out.read().decode(errors="replace"))[-3000:] + "\n"
             tail += _redact(err.read().decode(errors="replace"))[-3000:]
-        return returncode, tail, cpu
+        return returncode, tail, cpu, wall_ns
 
     def checked(self, argv: list[str], cwd: Path) -> subprocess.CompletedProcess:
         """Run one untimed setup command; a nonzero exit fails the cell (redacted)."""
@@ -1079,7 +1129,7 @@ def _record_re_pass(ctx: Context) -> None:
     # The timed run's own environment (spawn counter included): a user re-runs
     # the same command in the same shell.
     argv, cwd = _plugin_install(ctx, (*plugins.pre, *plugins.new))
-    code, tail, _cpu = ctx.timed_run(argv, cwd)
+    code, tail, _cpu, _wall_ns = ctx.timed_run(argv, cwd)
     if code != 0:
         raise RuntimeError(f"setup `apm {' '.join(argv)}` failed ({code}):\n{tail}")
     # Why a replay later hits or misses starts here: "recorded" or "no record (...)".
@@ -1316,20 +1366,21 @@ def _timed(ctx: Context, journey: Journey) -> tuple[Sample, str]:
     returncode = 0
     cpu = 0.0
     replays: list[str] = []
-    start = time.perf_counter()
+    # Wall is the sum of each child's spawn-to-reap time, never the harness between them.
+    wall_ns = 0
     for argv, cwd in journey.steps(ctx):
-        code, tail, step_cpu = ctx.timed_run(argv, cwd)
+        code, tail, step_cpu, step_wall_ns = ctx.timed_run(argv, cwd)
         cpu += step_cpu
+        wall_ns += step_wall_ns
         replays.append(_replay_outcome(tail))
         if code != 0:
             returncode = code
             output = f"$ apm {' '.join(argv)}\n{tail}"
             break
-    wall = time.perf_counter() - start
     oracle = journey.oracle(ctx) if journey.oracle and returncode == 0 else {}
     counters = read_spawn_log(ctx.spawn_log)
     spawns, modules = counters["spawns"], counters["modules"]
-    sample = Sample(round(wall, 4), 0.0, True, _traffic(ctx.world), returncode)
+    sample = Sample(round(wall_ns / 1e9, 6), 0.0, True, _traffic(ctx.world), returncode)
     sample.cpu_s, sample.spawns, sample.modules = round(cpu, 4), spawns, modules
     sample.git_verbs, sample.fs = counters["git_verbs"], counters["fs"]
     sample.routes = _routes(_observations(ctx.world)[seen:])
@@ -1596,10 +1647,12 @@ def run(args: argparse.Namespace) -> dict:
             "rtt_journeys": args.rtt_journeys,
             "max_load": args.max_load,
             "uptime_start": _uptime(),
+            "timer": timer_resolution(),
         },
         "fixtures": {},
         "results": [],
     }
+    print(f"[i] wall clock: {_timer_text(report['meta']['timer'])}", flush=True)
     wanted = args.journeys.split(",") if args.journeys else list(ALL_JOURNEYS)
     for index, name in enumerate(args.fixtures.split(",")):
         fixture = prepare_fixture(name, work)
@@ -1821,6 +1874,7 @@ def render_markdown(report: dict) -> str:
         "",
         f"- CLI: `{meta['apm_version']}` ({meta['apm']})",
         f"- Host: {meta['platform']}, {meta['cpus']} CPUs, Python {meta['python']}",
+        f"- Wall clock: {_timer_text(meta.get('timer'))}",
         f"- Started: {meta['started']}; runs per cell: {meta['runs']}; "
         f"samples count only at 1-min load < {meta['max_load']}",
         f"- uptime at start: `{meta['uptime_start']}`",

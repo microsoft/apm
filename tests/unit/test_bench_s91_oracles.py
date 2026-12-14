@@ -180,7 +180,7 @@ def test_a_serial_resolve_context_runs_the_resolver_sequentially(tmp_path) -> No
     ctx.serial_resolve = True
     probe = journeys.Exec([sys.executable, "-c", _PRINT_RESOLVE])
 
-    code, out, _cpu = ctx.timed_run(probe, tmp_path)
+    code, out, _cpu, _wall_ns = ctx.timed_run(probe, tmp_path)
 
     assert code == 0
     assert out.split()[0] == "1"
@@ -232,7 +232,7 @@ def test_setup_and_counted_runs_share_one_env_under_serial_resolve(tmp_path) -> 
     ctx.serial_resolve = True
 
     setup = ctx.run([], tmp_path)  # what the replay setup's recording runs get
-    _code, timed, _cpu = ctx.timed_run([], tmp_path)  # what the counted run gets
+    _code, timed, _cpu, _wall_ns = ctx.timed_run([], tmp_path)  # what the counted run gets
 
     assert setup.returncode == 0
     assert setup.stdout.split()[0] == timed.split()[0] == "1"

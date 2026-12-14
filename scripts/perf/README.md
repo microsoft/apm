@@ -7,6 +7,12 @@ reports CPU (user + sys, including waited children), wall at a modeled RTT,
 and request, round-trip, connect and spawn counts. `bench_ci.sh fetch BRANCH`
 prints the summary.
 
+Every paired new/base ratio (CPU and wall) prints as its p50 with the 95% band
+of step 5; a single pair prints `no CI`. Wall is `perf_counter_ns` read right
+before each `apm` spawn and right after its blocking reap, and the summary names
+the clock and its measured step. The earlier `WNOHANG` poll slept up to 100 ms
+between checks, so its wall samples moved in 100 ms steps.
+
 ## Plugin journeys (#5838)
 
 `install-g-14-plugins`, `install-g-23-plugins-repass` and `copy-14-plugins`

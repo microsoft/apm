@@ -1168,7 +1168,9 @@ def test_bench_paired_ratio_cancels_a_slower_runner(tmp_path: Path, capsys) -> N
 
     assert _bench_report(tmp_path, shards=2, pairs=2, result=result) == 0
     (row,) = json.loads(result.read_text(encoding="utf-8"))["rows"]
-    assert "| 0.500 | - | - | 4->0 | - | - | 8->0 | 4/4 | 0/0 |" in capsys.readouterr().out
+    assert "| 0.500 [0.500, 0.500] | - | - | 4->0 | - | - | 8->0 | 4/4 | 0/0 |" in (
+        capsys.readouterr().out
+    )
     assert row["paired_new_over_base"] == 0.5
 
 
@@ -1192,7 +1194,7 @@ def test_bench_pairs_a_single_runs_directory(tmp_path: Path, capsys) -> None:
     _write_bench_record(tmp_path, 1, "new", 0, 1.5, nested="runs")
 
     assert _bench_report(tmp_path / "perf-bench-shard-1" / "runs", shards=1, pairs=1) == 0
-    assert "| 2.00x | +50.0% | 0.500 |" in capsys.readouterr().out
+    assert "| 2.00x | +50.0% | 0.500 (n=1, no CI) |" in capsys.readouterr().out
 
 
 def test_bench_report_pairs_modeled_rtt_wall_and_round_trips(tmp_path: Path, capsys) -> None:
@@ -1207,8 +1209,10 @@ def test_bench_report_pairs_modeled_rtt_wall_and_round_trips(tmp_path: Path, cap
     assert _bench_report(tmp_path, shards=1, pairs=2, result=result) == 0
     (row,) = json.loads(result.read_text(encoding="utf-8"))["rows"]
     out = capsys.readouterr().out
-    assert "| 1.000 | 2.000->1.000 | 0.500 | 10->10 | 20->10 | 10->1 |" in out
+    assert "| 1.000 [1.000, 1.000] | 2.000->1.000 | 0.500 [0.500, 0.500] | 10->10 |" in out
     assert row["paired_wall_new_over_base"] == 0.5
+    assert row["paired_wall_band"] == [0.5, 0.5]
+    assert row["paired_wall_n"] == 2
 
 
 def test_bench_report_fails_on_a_failed_sample(tmp_path: Path, capsys) -> None:
@@ -1239,6 +1243,56 @@ def test_bench_timed_run_kills_a_hung_command(tmp_path: Path) -> None:
     assert not marker.exists()
 
 
+def test_bench_wall_resolves_a_37ms_child_within_5ms(monkeypatch) -> None:
+    # A fake child that exits exactly 37 ms after its spawn. The old WNOHANG poll
+    # slept 5, 10, 20, 40 ms between checks and reported ~75 ms for it.
+    duration_ns = 37_000_000
+    spawned: list[int] = []
+
+    class _Usage:
+        ru_utime = 0.0
+        ru_stime = 0.0
+
+    class _FakeChild:
+        pid = 4242
+        args = ("fake",)
+        returncode = None
+
+    def fake_popen(argv, **kwargs):
+        spawned.append(time.perf_counter_ns())
+        return _FakeChild()
+
+    def block_until_exit() -> None:
+        exit_at = spawned[-1] + duration_ns
+        remaining = exit_at - time.perf_counter_ns()
+        if remaining > 2_000_000:
+            time.sleep((remaining - 2_000_000) / 1e9)
+        while time.perf_counter_ns() < exit_at:
+            pass
+
+    def fake_waitid(_idtype, _pid, _options):
+        block_until_exit()
+
+    def fake_wait4(pid, options):
+        exited = time.perf_counter_ns() >= spawned[-1] + duration_ns
+        if options & getattr(os, "WNOHANG", 1) and not exited:
+            return 0, 0, None
+        block_until_exit()
+        return pid, 0, _Usage()
+
+    monkeypatch.setattr(journeys.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(journeys.os, "wait4", fake_wait4, raising=False)
+    monkeypatch.setattr(journeys.os, "waitid", fake_waitid, raising=False)
+    for name, value in (("P_PID", 1), ("WEXITED", 4), ("WNOWAIT", 0x1000000)):
+        monkeypatch.setattr(journeys.os, name, getattr(os, name, value), raising=False)
+
+    walls_ms = [
+        journeys._run_measured(["fake"], 30.0, platform="linux")[2] / 1e6 for _ in range(20)
+    ]
+
+    assert all(abs(wall - 37.0) <= 5.0 for wall in walls_ms), walls_ms
+
+
 def test_bench_run_measured_reports_job_cpu_and_exit_code_on_windows(monkeypatch) -> None:
     # Job Object times are 100 ns units of user plus kernel time.
     assert journeys._job_cpu_seconds(12_500_000, 2_500_000) == 1.5
@@ -1264,9 +1318,10 @@ def test_bench_run_measured_reports_job_cpu_and_exit_code_on_windows(monkeypatch
     monkeypatch.setattr(journeys, "_job_wait_with_deadline", fake_wait)
     monkeypatch.setattr(journeys, "_wait4_with_deadline", no_wait4)
 
-    result = journeys._run_measured(["apm", "install"], 9.0, platform="win32", cwd="x")
+    code, cpu, wall_ns = journeys._run_measured(["apm", "install"], 9.0, platform="win32", cwd="x")
 
-    assert result == (proc.returncode, 1.25)
+    assert (code, cpu) == (proc.returncode, 1.25)
+    assert wall_ns >= 0
     assert calls == [("popen", ["apm", "install"], {"cwd": "x"}), ("wait", proc, 42, 9.0)]
 
 
@@ -1282,7 +1337,9 @@ def test_bench_run_measured_counts_a_grandchild(tmp_path: Path) -> None:
     log = tmp_path / "child.out"
 
     with log.open("w") as out:
-        code, cpu = journeys._run_measured([sys.executable, "-c", parent], 30.0, stdout=out)
+        code, cpu, _wall_ns = journeys._run_measured(
+            [sys.executable, "-c", parent], 30.0, stdout=out
+        )
 
     assert log.read_text() == "burned\n"
     assert code == 5
