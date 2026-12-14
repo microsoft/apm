@@ -739,6 +739,9 @@ def project_replay_refusal(
         if not admitted or own.declared != harnesses[own.record.name]:
             return "native plugin settings entry"
         source = locked.to_dependency_ref().get_install_path(modules_dir)
+        if (source / "bin").exists():
+            # Whether its bin/ is trusted is this invocation's decision (--trust-bin, a TTY).
+            return "native plugin executables"
         if not _replay_root_settled(source, root / own.record.name, own.record.fingerprint):
             return "native plugin directory"
     return _replay_scope_refusal(
@@ -769,15 +772,19 @@ def _replay_scope_refusal(
     """The catalog, attributes, settings and registry half of :func:`project_replay_refusal`."""
     from apm_cli.copilot_plugins.registrar import plan_legacy_copilot_retirement
     from apm_cli.native_plugins.claude_marketplaces import project_marketplace_settled
-    from apm_cli.native_plugins.layout import CATALOG_RELATIVE, catalog_document
+    from apm_cli.native_plugins.layout import (
+        CATALOG_RELATIVE,
+        attributes_settled,
+        catalog_document,
+    )
 
     marketplace, path = binding
     catalog = root / CATALOG_RELATIVE
-    if not catalog.is_file() or catalog.read_text("utf-8") != catalog_document(
+    if not catalog.is_file() or catalog.read_bytes() != catalog_document(
         marketplace, harnesses
-    ):
+    ).encode("utf-8"):
         return "native plugin catalog"
-    if not attributes_enabled(root):
+    if not attributes_settled(root):
         return "native plugin attributes"
     declarations = _settings_declarations(
         harnesses, owned, settings_paths, marketplace, path, False
@@ -798,7 +805,13 @@ def _replay_scope_refusal(
 
 
 def _wider_than_owner(plugin_root: Path) -> bool:
-    """Whether any file carries a bit ``layout._owner_only`` strips; symlinks are skipped."""
+    """Whether any file carries a bit ``layout._owner_only`` strips; symlinks are skipped.
+
+    Windows reports no POSIX owner-only mode (a writable file reads 0666), so
+    there the bits prove nothing.
+    """
+    if os.name == "nt":
+        return False
     for directory, _dirs, files in os.walk(plugin_root, followlinks=False):
         for file_name in files:
             path = Path(directory) / file_name

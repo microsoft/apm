@@ -390,3 +390,15 @@ def test_write_declaration_preserves_existing_unicode(tmp_path: Path) -> None:
 
     assert "\u578b\u30c1\u30a7\u30c3\u30af\u3092\u5b9f\u884c\u4e2d" in content
     assert json.loads(content)["hooks"] == document["hooks"]
+
+
+def test_the_replay_judges_owner_only_modes_only_where_posix_reports_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows reports a writable file as 0666 even after the chmod (#6376)."""
+    deployed = tmp_path / "plugin.json"
+    deployed.write_text("{}", encoding="utf-8")
+    deployed.chmod(0o666)
+    assert registrar._wider_than_owner(tmp_path)
+    monkeypatch.setattr(registrar.os, "name", "nt")
+    assert not registrar._wider_than_owner(tmp_path)

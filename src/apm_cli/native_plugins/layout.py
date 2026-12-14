@@ -255,6 +255,20 @@ def write_attributes(root: Path, *, enabled: bool) -> None:
         attributes.unlink()
 
 
+def attributes_settled(root: Path) -> bool:
+    """Whether ``write_attributes(root, enabled=True)`` would write nothing and refuse nothing."""
+    attributes = _checked(root, root / ATTRIBUTES_RELATIVE)
+    if not attributes.exists():
+        return False
+    if attributes.is_file() and attributes.read_bytes() == ATTRIBUTES_TEXT.encode():
+        return True
+    try:
+        _require_pinning(root, attributes)
+    except (NativeLayoutError, OSError, UnicodeDecodeError):
+        return False
+    return True
+
+
 def attributes_enabled(root: Path) -> bool:
     """Whether APM's own ``.gitattributes`` is in place, for a rollback to restore."""
     attributes = _checked(root, root / ATTRIBUTES_RELATIVE)

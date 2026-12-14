@@ -14,6 +14,7 @@ DEPLOYED=intact|root-deleted|entry-edited|entry-removed|release-pending|codex-ow
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -35,16 +36,22 @@ def _plugin(root: Path, name: str) -> None:
     write(root / "skills/alpha/SKILL.md", "---\nname: alpha\ndescription: alpha\n---\nAlpha.\n")
 
 
-def _world(tmp_path: Path, apm_binary_path: Path, targets: tuple[str, ...]) -> ReplayWorld:
+def _world(
+    tmp_path: Path,
+    apm_binary_path: Path,
+    targets: tuple[str, ...],
+    author: Callable[[Path, str], None] = _plugin,
+    *install_args: str,
+) -> ReplayWorld:
     world = ReplayWorld.create(tmp_path, apm_binary_path)
-    dep = world.publish("kit", _plugin)
+    dep = world.publish("kit", author)
     sha = world.git(world.repos["kit"].worktree, "rev-parse", "HEAD").strip()
     world.manifest(Shape(deps=[f"{dep}#{sha}"], uninstall="", targets=targets))
     claude_json = world.isolated.home / ".claude.json"
     trusted = {"projects": {str(world.project.resolve()): {"hasTrustDialogAccepted": True}}}
     claude_json.write_text(json.dumps(trusted), encoding="utf-8")
     world.env = {**world.env, "APM_INSTALL_FAST_PATH": "trace", "NO_COLOR": "1"}
-    world.apm("install")
+    world.apm("install", *install_args)
     assert (world.project / ".agents/plugins/kit").is_dir()
     return world
 
@@ -107,6 +114,7 @@ def test_a_repeat_install_with_native_plugins_replays_and_writes_nothing(
         ("claude-binding-edited", "native plugin settings entry"),
         ("copilot-entry-removed", "native plugin settings entry"),
         ("registry-entry-removed", "claude marketplace registration"),
+        ("catalog-crlf", "native plugin catalog"),
     ],
 )
 def test_a_changed_registration_takes_the_full_install(
@@ -133,6 +141,9 @@ def test_a_changed_registration_takes_the_full_install(
         doc = json.loads(copilot.read_text("utf-8"))
         doc["enabledPlugins"] = {}
         copilot.write_text(json.dumps(doc), encoding="utf-8")
+    elif change == "catalog-crlf":
+        catalog = world.project / ".agents/plugins/.claude-plugin/marketplace.json"
+        catalog.write_bytes(catalog.read_bytes().replace(b"\n", b"\r\n"))
     else:
         known = world.isolated.home / ".claude/plugins/known_marketplaces.json"
         known.write_text("{}\n", encoding="utf-8")
@@ -182,3 +193,53 @@ def test_owned_codex_registrations_take_the_full_install(
     )
 
     _assert_full_run_converged(world, "codex native registrations")
+
+
+def test_a_user_gitattributes_that_pins_the_roots_still_replays(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The full run keeps a user's own file that leaves the roots unconverted."""
+    world = _world(tmp_path, apm_binary_path, ("claude", "copilot"))
+    attributes = world.project / ".agents/plugins/.gitattributes"
+    attributes.write_text("# ours\n* -text\n", encoding="utf-8")
+    assert _install(world, APM_INSTALL_FAST_PATH="0").returncode == 0
+    before = _state(world)
+
+    hit = _install(world)
+
+    assert _HIT in hit.stderr, hit.stderr
+    assert _state(world) == before
+
+
+def test_a_plugin_shipping_executables_takes_the_full_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Whether its bin/ is trusted is this invocation's decision (--trust-bin, a TTY)."""
+
+    def plugin(root: Path, name: str) -> None:
+        _plugin(root, name)
+        write(root / "bin/tool", "#!/bin/sh\nexit 0\n").chmod(0o755)
+
+    world = _world(tmp_path, apm_binary_path, ("claude", "copilot"), plugin, "--trust-bin")
+
+    repeat = _install(world)
+
+    assert "install fast path: no-op" not in repeat.stderr, repeat.stderr
+
+
+def test_a_verified_state_record_never_serves_a_native_plugin_project(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The record keys neither Claude's registry nor file modes: native rows never record."""
+    world = _world(tmp_path, apm_binary_path, ("claude", "copilot"))
+    from apm_cli.install.verdict_record import _NO_HIT_ENV
+
+    world.env = {k: v for k, v in world.env.items() if k not in _NO_HIT_ENV}
+    for _ in range(3):
+        hit = _install(world)
+        assert "verified-state record" not in hit.stderr, hit.stderr
+    (world.isolated.home / ".claude/plugins/known_marketplaces.json").write_text("{}\n")
+
+    repaired = _install(world)
+
+    assert "full run (claude marketplace registration)" in repaired.stderr, repaired.stderr
