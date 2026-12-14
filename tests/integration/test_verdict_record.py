@@ -1056,6 +1056,123 @@ def test_an_edited_file_named_like_a_hash_skipped_directory_misses(project: Path
     assert capsys.readouterr().out == ""
 
 
+def _deepen_package(project: Path) -> Path:
+    """Give the package copy a nested payload file and relock its content hash."""
+    from apm_cli.utils.content_hash import compute_package_hash
+
+    package = project / "apm_modules" / "o" / "p"
+    nested = package / ".apm" / "prompts" / "deep.prompt.md"
+    nested.parent.mkdir(parents=True)
+    nested.write_bytes(b"# deep prompt\n")
+    lock = (project / "apm.lock.yaml").read_text(encoding="utf-8")
+    package_hash = compute_package_hash(package, framed=True)
+    lock = re.sub(r"content_hash: \S+", f"content_hash: {package_hash}", lock)
+    (project / "apm.lock.yaml").write_text(lock, encoding="utf-8")
+    return nested
+
+
+def test_a_hit_walks_each_package_copy_once_and_reads_each_file_once(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """The replay verifier hashes every package file in one walk of the copy (#6338)."""
+    import io
+
+    _deepen_package(project)
+    _record()
+    capsys.readouterr()
+    package = os.path.realpath(project / "apm_modules" / "o" / "p")
+    listed: list[str] = []
+    opened: list[str] = []
+    real_scandir, real_os_open, real_io_open = os.scandir, os.open, io.open
+
+    def _under(path: object) -> str | None:
+        if isinstance(path, int):
+            return None
+        full = os.path.realpath(os.fspath(path))  # type: ignore[arg-type]
+        return full if full == package or full.startswith(package + os.sep) else None
+
+    def scandir(path: object = ".") -> object:
+        if (full := _under(path)) is not None:
+            listed.append(full)
+        return real_scandir(path)  # type: ignore[arg-type]
+
+    def os_open(path: object, *args: object, **kwargs: object) -> int:
+        if (full := _under(path)) is not None:
+            opened.append(full)
+        return real_os_open(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    def io_open(path: object, *args: object, **kwargs: object) -> object:
+        if (full := _under(path)) is not None:
+            opened.append(full)
+        return real_io_open(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    monkeypatch.setattr(os, "open", os_open)
+    monkeypatch.setattr(io, "open", io_open)
+
+    assert verdict_record.replay(["install"]) is True
+
+    monkeypatch.undo()
+    assert "up to date in " in capsys.readouterr().out
+    assert sorted(set(listed)) == sorted(listed), "a package directory was listed twice"
+    payload = {
+        os.path.join(package, "apm.yml"),
+        os.path.join(package, ".apm", "prompts", "deep.prompt.md"),
+    }
+    assert payload <= set(opened)
+    assert sorted(set(opened)) == sorted(opened), "a package file was read twice"
+
+
+def _same_size_same_mtime(path: Path) -> None:
+    info = path.stat()
+    data = path.read_bytes()
+    path.write_bytes(data[:-2] + bytes([data[-2] ^ 0x01]) + data[-1:])
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+    assert path.stat().st_size == info.st_size
+    assert path.stat().st_mtime_ns == info.st_mtime_ns
+
+
+_TAMPERS = {
+    "changed byte": lambda path: path.write_bytes(b"#" + path.read_bytes()[1:].upper()),
+    "truncation": lambda path: path.write_bytes(path.read_bytes()[:-3]),
+    "missing file": lambda path: path.unlink(),
+    "same size, same mtime": _same_size_same_mtime,
+}
+
+
+@pytest.mark.parametrize("where", ["deployed file", "package file", "nested package file"])
+@pytest.mark.parametrize("tamper", sorted(_TAMPERS))
+def test_a_tampered_replayed_file_forces_the_full_install(
+    project: Path, capsys, where: str, tamper: str
+) -> None:
+    """Every replayed file is fully hashed: no metadata shortcut proves a hit (#6338)."""
+    nested = _deepen_package(project)
+    _record()
+    assert verdict_record.replay(["install"]) is True
+    capsys.readouterr()
+    target = {
+        "deployed file": project / _REL,
+        "package file": project / "apm_modules" / "o" / "p" / "apm.yml",
+        "nested package file": nested,
+    }[where]
+    _TAMPERS[tamper](target)
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
+def test_a_crlf_deployed_file_still_hits_on_its_canonical_hash(project: Path, capsys) -> None:
+    """The deployed-file hash is the engine's canonical one: CRLF hashes as LF."""
+    (project / _REL).write_bytes(_BODY.replace(b"\n", b"\r\n"))
+    _record()
+    capsys.readouterr()
+
+    assert verdict_record.replay(["install"]) is True
+    assert "up to date in " in capsys.readouterr().out
+    (project / _REL).write_bytes(_BODY.replace(b"\n", b"\r"))
+    assert verdict_record.replay(["install"]) is False
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs FIFOs")
 def test_a_fifo_inside_a_package_copy_misses(project: Path, capsys) -> None:
     """The hash skips non-regular files; a hit cannot prove what the scan would make of one."""
