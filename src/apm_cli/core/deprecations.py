@@ -50,6 +50,8 @@ class Deprecation:
     signal: str = SIGNAL_WARNING
     since: str | None = None
     removal: str | None = None
+    # The earliest date the removal may ship (the policy's notice window), if announced.
+    removal_floor: str | None = None
     remedy: Remediation | None = None
 
     def message(self, **fields: object) -> str:
@@ -97,12 +99,14 @@ _CATALOG: tuple[Deprecation, ...] = (
     Deprecation(
         key="manifest-target-key",
         surface="Singular `target:` in `apm.yml`",
-        replacement="`targets:` (the warning prints the exact value)",
+        replacement="`targets:` (exact value shown when possible); delete an empty key",
         template=(
-            "{label} uses the deprecated 'target:' key; 'target:' will be removed in a "
-            "future release in favor of 'targets:'. {hint}"
+            "{label} uses the deprecated 'target:' key; 'target:' will be removed in "
+            "v0.43.0 or later (not before 2027-02-17) in favor of 'targets:'. {hint}"
         ),
         since="0.37.0",
+        removal="0.43.0",
+        removal_floor="2027-02-17",
     ),
     Deprecation(
         key="manifest-compilation-target",
