@@ -251,9 +251,11 @@ def integrate_kiro_hooks(
     source_plan=None,
 ) -> HookIntegrationResult:
     """Integrate hooks as one Kiro JSON file per hook action."""
+    from apm_cli.integration.hook_root_rule import hook_writer_reaches
+
     root_dir = target.root_dir if target else ".kiro"
     target_dir = project_root / root_dir
-    if not target_dir.exists():
+    if not hook_writer_reaches("kiro", target_dir, auto_create=False):
         return HookIntegrationResult(0, 0, 0, [])
 
     package_name = integrator._get_package_name(package_info, project_root)
