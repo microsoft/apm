@@ -82,7 +82,8 @@ COMPONENT_ONLY: dict[str, str] = {
     "native-mcp-entry-edited": "executed by test_ownership_siblings::"
     "test_audit_reports_a_hand_edited_recorded_mcp_entry",
     "shared-mcp-entry-missing": "executed by test_shared_user_mcp_audit_lifecycle::"
-    "test_a_project_audit_reports_its_entry_another_project_removed (runs the remedy)",
+    "test_a_project_audit_reports_its_written_entry_removed_from_the_shared_config "
+    "(runs the remedy)",
     "shared-mcp-config-unusable": "the reported state is a malformed user-wide MCP config; "
     "test_shared_user_mcp_audit_lifecycle::test_a_project_audit_reports_an_unusable_shared_config "
     "pins the unusable row",

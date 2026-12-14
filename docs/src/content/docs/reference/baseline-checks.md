@@ -44,7 +44,7 @@ first failure to skip expensive I/O.
 | `native-mcp-ownership` | block | `ci_checks.py` | yes |
 | `native-mcp-drift` | block | `ci_checks.py` | only when a recorded self-defined native MCP entry was edited |
 | `kept-mcp-entries` | block | `ci_checks.py` | only when install kept an MCP entry it no longer deploys |
-| `shared-mcp-entries` | block | `shared_mcp_audit.py` | only when a server the project declares for a shared user-wide MCP config is missing there, or that config cannot be read |
+| `shared-mcp-entries` | block | `shared_mcp_audit.py` | only when an entry this project's install wrote on this machine to a shared user-wide MCP config is missing there, or that config cannot be read |
 | `content-integrity` | block | `ci_checks.py` | yes |
 | `local-bundle-hooks` | block | `ci_checks.py` | yes |
 | `hook-approval-pins` | block | `ci_checks.py` | yes |
@@ -192,7 +192,8 @@ the [policy schema](../policy-schema/).
 
 ### `shared-mcp-entries`
 
-- **What it verifies.** That every MCP server the project declares for a runtime with no workspace config (Windsurf, Hermes, IntelliJ: one user-wide file every project shares) is still in that file. Another project's install can remove an entry there. It appears only when such an entry is missing or the file cannot be read. A deliberately omitted server is not checked; a user-scope audit (`-g`) is not judged here.
+- **What it verifies.** That every declared MCP server this project's install wrote on this machine to a runtime with no workspace config (Windsurf, Hermes, IntelliJ: one user-wide file every project shares) is still in that file. It appears only when such an entry is missing or the file cannot be read. A deliberately omitted server is not checked; a user-scope audit (`-g`) is not judged here.
+- **Limit.** Only this machine's MCP write records count as evidence. Without them (a fresh clone, a CI runner) or with the shared file absent, nothing is judged. An entry this project found already written by another project carries no record, so its removal is not reported.
 - **Fails when.** A declared server's entry is missing from the shared file (the detail names the server, the runtime and the file), or the file cannot be read (it is reported as unusable, never as a config without servers).
 - **Remediation.** Fix or remove an unreadable file, then run `apm install` to write this project's entries again. Audit does not change the native configuration.
 

@@ -3,9 +3,11 @@
 Some runtimes keep no workspace MCP config: a project install writes one
 user-wide file every project of the user shares (Windsurf, Hermes, IntelliJ).
 Another project's install can remove an entry there that this project's
-lockfile still declares. ``apm audit --ci`` reports each declared entry missing
-from such a file, and a file it cannot read as unusable, never as a config
-without servers.
+lockfile still declares. ``apm audit --ci`` reports each declared entry this
+machine's install of the project wrote that is missing from such a file, and a
+file it cannot read as unusable, never as a config without servers. Without that
+local write evidence (a fresh clone, a cold CI runner) or with the file absent,
+nothing is judged.
 """
 
 from __future__ import annotations
@@ -35,6 +37,23 @@ def _shared_config(client: Any, project_root: Path) -> Path | None:
     return None if inside else config
 
 
+def _written_here(project_root: Path) -> dict[str, set[str]]:
+    """Servers this machine's install of the project recorded writing, by runtime.
+
+    Unusable evidence proves nothing here; ``kept-mcp-entries`` reports it.
+    """
+    from ..install.mcp.write_receipts import McpWriteReceipts
+
+    try:
+        store = McpWriteReceipts.open(project_root, user_scope=False)
+    except (OSError, ValueError):
+        return {}
+    written: dict[str, set[str]] = {}
+    for write in store.writes.values():
+        written.setdefault(write.runtime, set()).add(write.name)
+    return written
+
+
 def _deployed_for(view: Any, project_root: Path, runtime: str) -> set[str]:
     """Servers install writes for *runtime* from audit's MCP view (consent applied).
 
@@ -55,7 +74,8 @@ def _shared_entry_findings(
     """``(missing, unusable)``: this project's servers absent from, or unverifiable in, a
     shared user-wide config. A server counts when the lock claims it there or install
     writes it for that runtime (an identical entry another project wrote is never
-    claimed); a deliberate omission never counts."""
+    claimed), and this machine recorded this project's install writing it there; a
+    deliberate omission never counts, and an absent file is never judged."""
     from ..core.receipt_root import profile_mcp_entries
     from ..factory import ClientFactory
     from ..install.mcp.ownership import _native_config_key
@@ -63,6 +83,7 @@ def _shared_entry_findings(
     stored = lock.mcp_configs or {}
     claims = lock.mcp_target_servers or {}
     omitted = set(lock.mcp_omissions or {})
+    written = _written_here(project_root)
     missing: list[str] = []
     unusable: list[str] = []
     # An MCP-only runtime (IntelliJ) resolves to another target's profile, so the
@@ -74,14 +95,14 @@ def _shared_entry_findings(
         except ValueError:
             continue
         config = _shared_config(client, project_root)
-        if config is None:
+        if config is None or not os.path.lexists(config):
             continue
         names = set(claims.get(runtime, ())) | _deployed_for(view, project_root, runtime)
-        names -= omitted
+        names = (names & written.get(runtime, set())) - omitted
         if not names:
             continue
         shown = config.as_posix()
-        entries = profile_mcp_entries(client, config) if os.path.lexists(config) else {}
+        entries = profile_mcp_entries(client, config)
         if entries is None:
             unusable.append(
                 f"{runtime} MCP config {shown} cannot be read, so the "

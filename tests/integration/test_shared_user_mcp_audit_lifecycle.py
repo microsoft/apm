@@ -1,10 +1,11 @@
 """Installed-CLI contracts for project audits over a shared user-wide MCP config (#4864).
 
 Windsurf has no workspace MCP config: every project install writes the one
-user-wide ``~/.codeium/windsurf/mcp_config.json``. When another project removes
-an entry this project still claims, ``apm audit --ci`` reports the missing
-entry; when that shared file cannot be read, audit reports it as unusable,
-never as a config with no servers.
+user-wide ``~/.codeium/windsurf/mcp_config.json``. When an entry this project's
+install wrote on this machine is removed from it, ``apm audit --ci`` reports the
+missing entry; when that shared file cannot be read, audit reports it as unusable,
+never as a config with no servers. Without this machine's write records (a fresh
+clone, a CI runner) nothing is judged.
 """
 
 from __future__ import annotations
@@ -79,7 +80,8 @@ class _Projects:
 
 
 def _projects(tmp_path: Path, apm_binary_path: Path) -> _Projects:
-    """alpha and beta both declare ``notes`` for Windsurf and install it."""
+    """alpha and beta both declare ``notes`` for Windsurf and install it; alpha, first,
+    writes the entry and holds this machine's write record."""
     isolated = IsolatedApmEnvironment.create(tmp_path / "shared", base_env=dict(os.environ))
     found = _Projects(isolated, ApmLifecycleRunner((str(apm_binary_path),)))
     for name in ("alpha", "beta"):
@@ -89,18 +91,17 @@ def _projects(tmp_path: Path, apm_binary_path: Path) -> _Projects:
     return found
 
 
-def test_a_project_audit_reports_its_entry_another_project_removed(
+def test_a_project_audit_reports_its_written_entry_removed_from_the_shared_config(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """alpha stops declaring ``notes`` and its install removes the shared entry; beta
-    still declares it, so beta's audit fails and names the missing entry and file."""
+    """Another tool drops ``notes`` from the shared file; alpha wrote it on this
+    machine, so alpha's audit fails and names the missing entry and file."""
     projects = _projects(tmp_path, apm_binary_path)
-    projects.undeclare("alpha")
-    removed = projects.run("alpha", "install", "--no-policy")
-    assert removed.returncode == 0, removed.stdout + removed.stderr
-    assert "notes" not in projects.servers()
+    data = json.loads(projects.shared.read_text(encoding="utf-8"))
+    del data["mcpServers"]["notes"]
+    projects.shared.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
-    audit = projects.run("beta", "audit", "--ci", "--no-policy", "--no-fail-fast")
+    audit = projects.run("alpha", "audit", "--ci", "--no-policy", "--no-fail-fast")
 
     output = " ".join((audit.stdout + audit.stderr).split())
     assert audit.returncode != 0, output
@@ -108,10 +109,10 @@ def test_a_project_audit_reports_its_entry_another_project_removed(
     assert "missing from" in output, output
     assert "mcp_config.json" in output, output
     output.encode("ascii")
-    restored = projects.run("beta", "install", "--no-policy")
+    restored = projects.run("alpha", "install", "--no-policy")
     assert restored.returncode == 0, restored.stdout + restored.stderr
     assert "notes" in projects.servers()
-    clean = projects.run("beta", "audit", "--ci", "--no-policy")
+    clean = projects.run("alpha", "audit", "--ci", "--no-policy")
     assert clean.returncode == 0, clean.stdout + clean.stderr
 
 
@@ -123,7 +124,7 @@ def test_a_project_audit_reports_an_unusable_shared_config(
     projects.shared.write_text("{ not json", encoding="utf-8")
     before = projects.shared.read_bytes()
 
-    audit = projects.run("beta", "audit", "--ci", "--no-policy", "--no-fail-fast")
+    audit = projects.run("alpha", "audit", "--ci", "--no-policy", "--no-fail-fast")
 
     output = " ".join((audit.stdout + audit.stderr).split())
     assert audit.returncode != 0, output
@@ -131,6 +132,35 @@ def test_a_project_audit_reports_an_unusable_shared_config(
     assert "cannot be read" in output, output
     assert "missing from" not in output, output
     assert projects.shared.read_bytes() == before
+
+
+@pytest.mark.parametrize("shared", ["absent", "another-project"])
+def test_a_fresh_home_never_reports_entries_this_machine_never_wrote(
+    tmp_path: Path, apm_binary_path: Path, shared: str
+) -> None:
+    """A teammate's clone or a cold CI runner audits the committed lockfile under a HOME
+    where this project was never installed: its shared entries are not missing there."""
+    projects = _projects(tmp_path, apm_binary_path)
+    fresh = IsolatedApmEnvironment.create(tmp_path / "fresh", base_env=dict(os.environ))
+    config = fresh.home / ".codeium" / "windsurf" / "mcp_config.json"
+    if shared == "another-project":
+        config.parent.mkdir(parents=True)
+        config.write_text(
+            json.dumps({"mcpServers": {"other": {"serverUrl": "http://127.0.0.1:9/o"}}}),
+            encoding="utf-8",
+        )
+
+    audit = projects.runner.run(
+        ("audit", "--ci", "--no-policy", "--no-fail-fast"),
+        cwd=projects.project("alpha"),
+        env=fresh.subprocess_env(),
+        scenario_id="shared-user-mcp-audit-fresh-home",
+    )
+
+    output = audit.stdout + audit.stderr
+    assert audit.returncode == 0, output
+    assert "missing from" not in output, output
+    assert os.path.lexists(config) == (shared == "another-project")
 
 
 _PERSONAL = "http://127.0.0.1:9/personal"

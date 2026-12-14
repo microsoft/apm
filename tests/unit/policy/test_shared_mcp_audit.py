@@ -9,6 +9,8 @@ from types import SimpleNamespace
 import pytest
 
 from apm_cli.deps.lockfile import LockFile
+from apm_cli.factory import ClientFactory
+from apm_cli.install.mcp.write_receipts import McpWrite, McpWriteReceipts, _ident
 from apm_cli.models.apm_package import APMPackage
 from apm_cli.policy.shared_mcp_audit import CHECK_NAME, check_shared_mcp_entries
 from apm_cli.utils.yaml_io import dump_yaml
@@ -27,7 +29,20 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home.mkdir()
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("APM_HOME", raising=False)
     return home
+
+
+def _wrote(project: Path, runtime: str) -> Path:
+    """Record on this machine that *project*'s install wrote ``notes`` for *runtime*."""
+    project.mkdir(exist_ok=True)
+    config = Path(ClientFactory.create_client(runtime, project_root=project).get_config_path())
+    store = McpWriteReceipts.open(project, user_scope=False)
+    write = McpWrite(runtime, "notes", str(config), "notes", "sha256:" + "0" * 64)
+    store.writes[_ident(write)] = write
+    store._dirty = True
+    store.save()
+    return config
 
 
 def _lock(*, omitted: bool = False) -> LockFile:
@@ -61,6 +76,7 @@ def test_a_declared_entry_missing_from_the_shared_config_is_reported(
     shared = home / ".codeium" / "windsurf" / "mcp_config.json"
     shared.parent.mkdir(parents=True)
     shared.write_text(json.dumps({"mcpServers": {"other": {"url": "http://o"}}}))
+    _wrote(tmp_path / "project", "windsurf")
 
     (result,) = _check(tmp_path / "project", _lock(), "windsurf")
 
@@ -72,7 +88,24 @@ def test_a_declared_entry_missing_from_the_shared_config_is_reported(
     assert shared.read_text() == json.dumps({"mcpServers": {"other": {"url": "http://o"}}})
 
 
+def test_an_entry_this_machine_never_wrote_is_never_judged(home: Path, tmp_path: Path) -> None:
+    """A fresh clone or CI runner holds no write record: a missing entry proves nothing."""
+    shared = home / ".codeium" / "windsurf" / "mcp_config.json"
+    shared.parent.mkdir(parents=True)
+    shared.write_text(json.dumps({"mcpServers": {}}))
+
+    assert _check(tmp_path / "project", _lock(), "windsurf") == ()
+
+
+def test_an_absent_shared_config_is_never_judged(home: Path, tmp_path: Path) -> None:
+    config = _wrote(tmp_path / "project", "windsurf")
+
+    assert _check(tmp_path / "project", _lock(), "windsurf") == ()
+    assert not config.exists()
+
+
 def test_a_deliberately_omitted_server_is_never_judged(home: Path, tmp_path: Path) -> None:
+    _wrote(tmp_path / "project", "windsurf")
     assert _check(tmp_path / "project", _lock(omitted=True), "windsurf") == ()
 
 
@@ -95,6 +128,9 @@ def test_a_claimed_mcp_only_runtime_is_judged_beyond_the_profiles(
     """IntelliJ resolves to the copilot profile, so only the lock's claim names it."""
     lock = _lock()
     lock.mcp_target_servers = {"intellij": ["notes"]}
+    config = _wrote(tmp_path / "project", "intellij")
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps({"servers": {}}))
 
     results = _check(tmp_path / "project", lock, "copilot")
 
