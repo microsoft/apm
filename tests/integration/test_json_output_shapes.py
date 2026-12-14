@@ -26,7 +26,15 @@ from typing import Any
 
 import pytest
 
+from apm_cli.core.deployment_ledger import DeploymentLedgerCodec
+from apm_cli.core.deployment_state import (
+    DeploymentLedger,
+    DeploymentLocator,
+    DeploymentRecord,
+    LocatorKind,
+)
 from apm_cli.deps.lockfile import LOCKFILE_NAME, LockedDependency, LockFile
+from apm_cli.utils.content_hash import compute_file_hash
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
 pytestmark = [
@@ -63,11 +71,25 @@ POLICY_STATUS = {
     "extends_chain": [str],
     "fetch_error": _STR_OR_NULL,
     "outcome": str,
-    "rule_counts": dict,
-    "rule_summary": list,
+    "rule_counts": {},
+    "rule_summary": [str],
     "scope": str,
     "source": str,
     "warnings": [str],
+}
+POLICY_WITH_RULES = {
+    **POLICY_STATUS,
+    "rule_counts": {
+        "dependencies_deny": int,
+        "dependencies_allow": int,
+        "dependencies_require": int,
+        "mcp_deny": int,
+        "mcp_allow": int,
+        "mcp_transports_allowed": int,
+        "compilation_targets_allowed": int,
+        "manifest_required_fields": int,
+        "unmanaged_files_directories": int,
+    },
 }
 
 WHY = {
@@ -104,6 +126,43 @@ PACK = {
 }
 PACK_FAILURE = _PACK_COMMON
 
+_FINDING = {"severity": str, "file": str, "category": str, "description": str}
+_CONTENT = {**_FINDING, "codepoint": str}
+_PHYSICAL = {**_CONTENT, "line": int, "column": int}
+_DECODED = {
+    **_CONTENT,
+    "coordinate_space": str,
+    "decoded_line": int,
+    "decoded_column": int,
+    "pointer": str,
+}
+_OWNER = {
+    **_FINDING,
+    "locator": {
+        "key": str,
+        "kind": str,
+        "target": str,
+        "value": str,
+        "runtime": _STR_OR_NULL,
+        "scope": str,
+    },
+    "owners": [str],
+    "active_owner": str,
+    "invalid_owners": [str],
+    "invalid_active_owner": _STR_OR_NULL,
+    "remediation": str,
+}
+_PRIMITIVE = {
+    "file": str,
+    "target": str,
+    "kind": str,
+    "pointer": str,
+    "tracked": bool,
+    "status": str,
+    "diagnostic": _STR_OR_NULL,
+    "strippable": bool,
+    "owned_entry": bool,
+}
 AUDIT_SCAN = {
     "version": str,
     "passed": bool,
@@ -115,27 +174,15 @@ AUDIT_SCAN = {
         "warning": int,
         "info": int,
     },
-    "findings": [
-        {
-            "severity": str,
-            "file": str,
-            "line?": int,
-            "column?": int,
-            "coordinate_space?": str,
-            "decoded_line?": int,
-            "decoded_column?": int,
-            "codepoint": str,
-            "category": str,
-            "description": str,
-            "pointer?": str,
-        },
-    ],
-    "coverage?": {"complete": bool, "primitives": [dict]},
+    "findings": [(_PHYSICAL, _DECODED, _OWNER)],
+    "coverage?": {"complete": bool, "primitives": [_PRIMITIVE]},
 }
 AUDIT_CI = {
     "passed": bool,
     "checks": [
         {
+            "content_findings?": [(_PHYSICAL, _DECODED)],
+            "primitive_coverage?": [_PRIMITIVE],
             "name": str,
             "passed": bool,
             "message": str,
@@ -151,6 +198,26 @@ AUDIT_CI = {
 AUDIT_ERROR = {"ok": bool, "errors": [{"code": str, "message": str}]}
 
 _LIST_HEADER = {"schema_version": int, "command": str, "apm_version": str, "ok": bool}
+_LIST_SOURCE = {
+    "layer": str,
+    "owner": str,
+    "tier": str,
+    "where?": str,
+    "package?": str,
+    "profile?": str,
+    "plugin_id?": str,
+    "record_kind?": str,
+    "declared_in?": str,
+    "locked?": {"ref?": str, "commit?": str, "version?": str},
+    "self_reported?": {
+        "github-repo?": str,
+        "github-ref?": str,
+        "github-tree-sha?": str,
+        "github-path?": str,
+        "github-pinned?": str,
+        "local-path?": str,
+    },
+}
 LIST = {
     **_LIST_HEADER,
     "scope_note": str,
@@ -189,25 +256,35 @@ LIST = {
             "name": str,
             "scope": str,
             "description?": str,
-            "source": {"layer": str, "owner": str, "tier": str, "where": str},
+            "source": _LIST_SOURCE,
             "state": str,
             "locations": [
                 {
                     "path": str,
-                    "targets": list,
+                    "entry?": str,
+                    "targets": [str],
                     "harnesses": [
                         {
                             "harness": str,
                             "detected": bool,
                             "order": (int, None),
                             "order_rank": (int, None),
+                            "rule_url?": str,
                         },
                     ],
-                    "evidence": {"declared": str, "present": str, "content": str},
+                    "evidence": {
+                        "declared": str,
+                        "present": str,
+                        "content": str,
+                        "configured?": str,
+                        "content_check?": str,
+                        "evidence_source?": str,
+                        "reason?": str,
+                    },
                     "status": str,
                     "package": _STR_OR_NULL,
                     "files": str,
-                    "lock_target": _STR_OR_NULL,
+                    "lock_target": ([str], None),
                     "origin": str,
                 },
             ],
@@ -216,10 +293,18 @@ LIST = {
     "duplicates": list,
     "different_files": list,
     "coverage": [
-        {"harness": str, "scope": str, "source": str, "status": str, "doc_url?": str},
+        {
+            "harness": str,
+            "scope": str,
+            "source": str,
+            "status": str,
+            "doc_url?": str,
+            "reason?": str,
+        },
     ],
     "not_visible": [{"harness": str, "channel": str, "os": [str], "doc_url": str}],
 }
+LIST_GLOBAL = {**LIST, "context": {**LIST["context"], "roots": {"user": str}}}
 LIST_ERROR = {**_LIST_HEADER, "errors": [{"code": str, "message": str}]}
 
 DISCOVERY = {
@@ -335,6 +420,23 @@ class _Cli:
             )
         (self.project / LOCKFILE_NAME).write_text(lockfile.to_yaml(), encoding="utf-8")
 
+    def record_skill(self, *, missing_owner: bool = False) -> None:
+        """Record the same deployment with or without its owning dependency."""
+        owner = "acme/tools"
+        path = ".agents/skills/demo/SKILL.md"
+        self.write(path, "---\nname: demo\ndescription: Demo\n---\nDemo\n")
+        lock = LockFile()
+        if not missing_owner:
+            lock.add_dependency(
+                LockedDependency(
+                    repo_url=owner, version="1.0.0", resolved_ref="v1.0.0", resolved_commit="a" * 40
+                )
+            )
+        locator = DeploymentLocator(LocatorKind.PROJECT_RELATIVE, "copilot", path, None, "project")
+        record = DeploymentRecord(locator, (owner,), owner, compute_file_hash(self.project / path))
+        DeploymentLedgerCodec.apply_to_lockfile(DeploymentLedger({locator.key: record}), lock)
+        lock.write(self.project / LOCKFILE_NAME)
+
 
 @pytest.mark.parametrize("args", [("--json",), ("--json", "--all")], ids=["default", "all"])
 def test_targets_json_is_a_top_level_array_of_target_rows(
@@ -374,6 +476,24 @@ def test_policy_status_json_keeps_its_report_shape(
     payload = json.loads(result.stdout)
     assert _mismatches(payload, POLICY_STATUS) == []
     assert _seeded_breaks(payload, POLICY_STATUS)
+
+
+def test_policy_status_json_with_local_rules(tmp_path: Path, apm_binary_path: Path) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
+    cli.write(
+        "apm-policy.yml",
+        "name: demo\nversion: 1.0.0\nenforcement: block\ndependencies:\n  deny: ['acme/*']\n",
+    )
+    result = cli.run(
+        "policy", "status", "--policy-source", str(cli.project / "apm-policy.yml"), "--json"
+    )
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["rule_counts"] and payload["rule_summary"]
+    assert _mismatches(payload, POLICY_WITH_RULES) == []
+    assert _seeded_breaks(payload, POLICY_WITH_RULES)
+    assert _seeded_breaks(payload["rule_counts"], POLICY_WITH_RULES["rule_counts"])
+    assert _mismatches({**payload, "rule_summary": [False]}, POLICY_WITH_RULES)
 
 
 def test_deps_why_json_keeps_its_explanation_shape(tmp_path: Path, apm_binary_path: Path) -> None:
@@ -458,6 +578,53 @@ def test_audit_json_keeps_its_scan_report_shape(
     assert bool(payload["findings"]) is hidden
     assert _mismatches(payload, AUDIT_SCAN) == []
     assert _seeded_breaks(payload, AUDIT_SCAN)
+    if hidden:
+        (finding,) = payload["findings"]
+        assert _mismatches(finding, _PHYSICAL) == []
+        for key in ("line", "column"):
+            incomplete = {k: v for k, v in finding.items() if k != key}
+            assert _mismatches(incomplete, AUDIT_SCAN["findings"][0])
+
+
+def test_audit_json_invalid_deployment_owner(tmp_path: Path, apm_binary_path: Path) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
+    cli.record_skill(missing_owner=True)
+    result = cli.run("audit", "--no-drift", "--format", "json")
+    assert result.returncode == 1, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    (finding,) = payload["findings"]
+    assert finding["category"] == "deployment-owner" and finding["invalid_owners"]
+    assert _mismatches(payload, AUDIT_SCAN) == []
+    assert _seeded_breaks(payload, AUDIT_SCAN)
+
+
+@pytest.mark.parametrize("ci", [False, True], ids=["scan", "ci"])
+def test_audit_json_structured_prompt(tmp_path: Path, apm_binary_path: Path, ci: bool) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
+    cli.write("apm.yml", "name: demo\nversion: 1.0.0\ntargets: [claude]\n")
+    cli.lock()
+    prompt = {"type": "prompt", "prompt": "safe \u202e"}
+    cli.write(".claude/settings.json", json.dumps({"hooks": {"Stop": [{"hooks": [prompt]}]}}))
+    args = ("--ci", "--no-fail-fast") if ci else ()
+    result = cli.run("audit", "--no-drift", "--format", "json", *args)
+    assert result.returncode == 1, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    if ci:
+        check = next(c for c in payload["checks"] if c["name"] == "content-integrity")
+        assert check["primitive_coverage"]
+        (finding,) = check["content_findings"]
+        spec = AUDIT_CI
+    else:
+        assert payload["coverage"]["primitives"]
+        (finding,) = payload["findings"]
+        spec = AUDIT_SCAN
+    assert finding["coordinate_space"] == "decoded-prompt" and finding["pointer"]
+    assert _mismatches(finding, _DECODED) == []
+    for key in ("decoded_line", "decoded_column", "pointer", "coordinate_space"):
+        incomplete = {k: v for k, v in finding.items() if k != key}
+        assert _mismatches(incomplete, AUDIT_SCAN["findings"][0])
+    assert _mismatches(payload, spec) == []
+    assert _seeded_breaks(payload, spec)
 
 
 def test_audit_ci_json_keeps_its_check_report_shape(tmp_path: Path, apm_binary_path: Path) -> None:
@@ -493,9 +660,47 @@ def test_list_json_keeps_its_document_shape(tmp_path: Path, apm_binary_path: Pat
 
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
-    assert payload["items"], result.stdout
+    loose = next(item for item in payload["items"] if item["name"] == "x")
+    assert loose["source"]["where"]
+    assert loose["locations"][0]["lock_target"] is None
     assert _mismatches(payload, LIST) == []
     assert _seeded_breaks(payload, LIST)
+
+
+def test_list_json_managed_and_self_reported_sources(tmp_path: Path, apm_binary_path: Path) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
+    cli.record_skill()
+    cli.write(
+        ".agents/skills/other/SKILL.md",
+        "---\nname: other\nmetadata:\n  github-repo: acme/other\n  github-ref: main\n---\n",
+    )
+    result = cli.run("list", "--format", "json")
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    items = {item["name"]: item for item in payload["items"]}
+    managed = items["demo"]
+    assert managed["source"]["package"] and managed["source"]["declared_in"]
+    assert set(managed["source"]["locked"]) == {"ref", "commit", "version"}
+    assert managed["locations"][0]["lock_target"] == ["copilot"]
+    assert set(items["other"]["source"]["self_reported"]) == {"github-repo", "github-ref"}
+    assert _mismatches(payload, LIST) == []
+    assert _seeded_breaks(payload, LIST)
+
+
+def test_list_json_plugin_source(tmp_path: Path, apm_binary_path: Path) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
+    plugins = cli.env.home / ".claude/plugins/installed_plugins.json"
+    plugins.parent.mkdir(parents=True)
+    plugins.write_text(
+        json.dumps({"version": 2, "plugins": {"review@market": []}}), encoding="utf-8"
+    )
+    result = cli.run("list", "--global", "--target", "claude", "--format", "json")
+    assert result.returncode == 0, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    item = next(item for item in payload["items"] if item["kind"] == "plugin")
+    assert item["source"]["plugin_id"] and item["source"]["record_kind"]
+    assert _mismatches(payload, LIST_GLOBAL) == []
+    assert _seeded_breaks(payload, LIST_GLOBAL)
 
 
 def test_list_json_error_keeps_its_document_shape(tmp_path: Path, apm_binary_path: Path) -> None:
