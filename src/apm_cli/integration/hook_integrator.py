@@ -1105,6 +1105,7 @@ class HookIntegrator(BaseIntegrator):
                     renamed_hooks[event_name] = entries
                 rewritten["hooks"] = renamed_hooks
 
+            warn_skipped_copilot_groups(package_name, hook_file.name, skipped_groups)  # MUTANT
             rewritten.setdefault("version", 1)
             errors = validate_copilot_payload(rewritten)
             validation = NativePayloadValidation(
@@ -1150,8 +1151,7 @@ class HookIntegrator(BaseIntegrator):
                 if self.write_text_if_changed(target_path, json.dumps(rewritten, indent=2) + "\n"):
                     self.note_rendered_write(target_path)
                     hooks_integrated += 1
-                    # Only a (re)write announces a skipped group; a no-op settles (#6061).
-                    warn_skipped_copilot_groups(package_name, hook_file.name, skipped_groups)
+
                 elif not self.receipted_unchanged(target_path):
                     # A managed file already holding the render is APM's bytes (#3701).
                     if managed_files and rel_path in managed_files:
