@@ -38,9 +38,11 @@ Current and planned checks:
 - Most deprecation warnings the installed CLI prints have their text and output
   stream pinned:
   [`test_deprecation_warnings_installed_cli.py`](https://github.com/microsoft/apm/blob/main/tests/integration/test_deprecation_warnings_installed_cli.py).
-- Planned: release prep refuses a patch that adds a feature or a breaking
-  change, and a removal that violates the warning period
-  ([#6274](https://github.com/microsoft/apm/issues/6274)).
+- During release prep, `changelog_fragments.py` rejects patch entries for
+  new features or breaking changes and catalog removals that violate the
+  warning period. Both `render --version` and `assemble` run these checks. See
+  [`test_changelog_fragments.py`](https://github.com/microsoft/apm/blob/main/tests/unit/scripts/test_changelog_fragments.py)
+  and [`test_release_policy_removals.py`](https://github.com/microsoft/apm/blob/main/tests/integration/test_release_policy_removals.py).
 - Planned: tests install with the previous release, upgrade, and check that
   every frozen surface still works
   ([#6277](https://github.com/microsoft/apm/issues/6277)).
