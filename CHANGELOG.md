@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.40.4] - 2026-12-14
+
+### Fixed
+
+- `apm install` without `apm.lock.yaml` now keeps marketplace ref pins for every plugin; only an explicit `apm update`, `--update` or `--refresh` accepts a changed ref. (#6285)
+
 ## [0.40.3] - 2026-12-14
 
 ### Highlights

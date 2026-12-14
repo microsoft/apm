@@ -7,6 +7,8 @@ src/apm_cli/marketplace/version_pins.py enforce_ref_pin; #5526).
 CELL: OP=install SRC=marketplace(git-subdir, ref+sha) SCOPE=project
 LOCK=none DEPLOYED=none, plugin transitive through a newly added package,
 legacy alias-keyed tag pin written by an older APM, annotated release tag.
+A project without apm.lock.yaml enforces the same pin (LOCK=none), and
+only an explicit update accepts a moved ref.
 """
 
 from __future__ import annotations
@@ -66,7 +68,9 @@ def _skill(body: str) -> str:
 class _World:
     """A catalog listing okf 0.2.1 by tag and SHA, okf with an annotated tag, and precedent."""
 
-    def __init__(self, tmp_path: Path, apm_binary_path: Path, *, catalog_sha: str) -> None:
+    def __init__(
+        self, tmp_path: Path, apm_binary_path: Path, *, catalog_sha: str, locked: bool = True
+    ) -> None:
         isolated = IsolatedApmEnvironment.create(
             tmp_path.resolve() / "isolated", base_env=dict(os.environ)
         )
@@ -138,8 +142,9 @@ class _World:
         self._runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=300)
         self.apm("marketplace", "add", _CATALOG_REMOTE, "--name", _ALIAS, "--ref", "main")
         self.apm("marketplace", "update", _ALIAS)
-        self.apm("install", _BASE_PACKAGE, *_FLAGS)
-        assert (self.project / "apm.lock.yaml").is_file()
+        if locked:
+            self.apm("install", _BASE_PACKAGE, *_FLAGS)
+            assert (self.project / "apm.lock.yaml").is_file()
         # The pin an older APM wrote: alias-keyed, holding the tag (#5526).
         self.pins.parent.mkdir(parents=True, exist_ok=True)
         self.pins.write_text(json.dumps(_LEGACY_PIN), encoding="utf-8")
@@ -239,3 +244,69 @@ def test_a_different_commit_is_refused_and_the_printed_install_accepts_it(
     converged = world.snapshot()
     world.apm("install", *_FLAGS)
     assert world.snapshot() == converged, "I2: a converged install changed durable state"
+
+
+def _declare(world: _World) -> None:
+    """Declare precedent in apm.yml without installing it, so no lockfile exists."""
+    manifest = load_yaml(world.project / "apm.yml")
+    manifest["dependencies"] = {"apm": [_PACKAGE]}
+    dump_yaml(manifest, world.project / "apm.yml")
+
+
+_LOCKLESS = {
+    "install-package": ("install", _PACKAGE),
+    "install": ("install",),
+}
+
+
+@pytest.mark.parametrize("command", sorted(_LOCKLESS))
+def test_a_project_without_a_lockfile_refuses_a_moved_ref_as_a_locked_one_does(
+    tmp_path: Path, apm_binary_path: Path, command: str
+) -> None:
+    """LOCK=none: the transitive plugin's pin is enforced, as in the locked twin above."""
+    world = _World(tmp_path, apm_binary_path, catalog_sha="swapped", locked=False)
+    if command == "install":
+        _declare(world)
+    args = (*_LOCKLESS[command], *_FLAGS)
+    before = world.snapshot()
+
+    refused = world.apm(*args, expected=1)
+
+    text = _text(refused)
+    assert f"ref changed: was '{_TAG}', now '{world.swapped}'" in text, _evidence(refused)
+    assert "refusing to install" in text, _evidence(refused)
+    assert "--accept-ref-change" in text, _evidence(refused)
+    assert not (world.project / "apm.lock.yaml").exists()
+    assert not world.deployed_skill().exists()
+    assert world.pinned() == _LEGACY_PIN
+    assert world.snapshot() == before, "I7: a refused install changed durable state"
+
+
+@pytest.mark.parametrize("locked", [True, False], ids=["locked", "lockless"])
+def test_refresh_still_accepts_a_moved_ref_with_or_without_a_lockfile(
+    tmp_path: Path, apm_binary_path: Path, locked: bool
+) -> None:
+    """--refresh is an explicit request: it behaves as before, with or without a lockfile."""
+    world = _World(tmp_path, apm_binary_path, catalog_sha="swapped", locked=locked)
+
+    refreshed = world.apm("install", _PACKAGE, "--refresh", *_FLAGS)
+
+    assert "refusing to install" not in _text(refreshed), _evidence(refreshed)
+    assert world.locked_commit() == world.swapped
+    assert "Swapped" in world.deployed_skill().read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("command", [("update", "--yes"), ("install", "--update")])
+def test_an_explicit_update_without_a_lockfile_accepts_a_moved_ref(
+    tmp_path: Path, apm_binary_path: Path, command: tuple[str, ...]
+) -> None:
+    """Update intent, not the missing lockfile, is what accepts a moved ref."""
+    world = _World(tmp_path, apm_binary_path, catalog_sha="swapped", locked=False)
+    _declare(world)
+
+    updated = world.apm(*command, *_FLAGS)
+
+    assert f"now '{world.swapped}'" in _text(updated), _evidence(updated)
+    assert world.pinned() == {_PIN_KEY: world.swapped}
+    assert world.locked_commit() == world.swapped
+    assert "Swapped" in world.deployed_skill().read_text(encoding="utf-8")
