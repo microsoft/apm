@@ -115,7 +115,7 @@ _AUTH_HEADER_RE = re.compile(r"(?im)(authorization:\s*)[^\r\n]+")
 _DIAGNOSTIC_GIT_URL_RE = re.compile(  # userinfo may hold a space: user:pass word@host
     r"(?i)\b(?:https?|ssh|git)://(?:[^/@\s:]*:[^/@\n'\"]*@)?[^\s'\"<>]+"
 )
-_URL_USERINFO_RE = re.compile(r"(https?://)[^/@\s]+@|(?<![\w:/-])[\w-]+:(?!//)[^\s@]+@(?=[\w.-]+:)")
+_URL_USERINFO_RE = re.compile(r"(https?://)[^/@\s]+@|(?<![\w:/-])[\w-]+:(?!//)\S+@(?=[\w.-]+:)")
 _URL_SECRET_QUERY_RE = re.compile(
     r"(?i)([?&](?:access_token|auth|key|password|secret|token)=)[^&#\s]+"
 )

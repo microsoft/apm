@@ -6,7 +6,11 @@ import subprocess
 
 import pytest
 
-from apm_cli.utils.git_env import GitUrlRewriteProbeError, git_subprocess_error_text
+from apm_cli.utils.git_env import (
+    GitUrlRewriteProbeError,
+    git_subprocess_error_text,
+    redact_git_diagnostic,
+)
 
 pytestmark = [
     pytest.mark.unit,
@@ -114,3 +118,49 @@ def test_an_authenticated_failure_never_quotes_the_askpass_line() -> None:
     assert text == (
         "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
     )
+
+
+@pytest.mark.parametrize(
+    ("text", "secrets", "kept"),
+    (
+        (
+            "fatal: could not read from user:hunter2@example.com:owner/repo.git",
+            ("hunter2",),
+            "***@example.com:owner/repo.git",
+        ),
+        (
+            "fatal: could not read from user:p@ss@host.example:o/r.git",
+            ("p@ss",),
+            "***@host.example:o/r.git",
+        ),
+        (
+            "fatal: unable to access 'https://user:s3cr3t w0rd@example.com/owner/repo.git/': 401",
+            ("s3cr3t", "w0rd"),
+            "https://***@example.com/owner/repo.git/",
+        ),
+    ),
+    ids=("scp-like-user-password", "scp-like-password-with-at", "https-userinfo-with-space"),
+)
+def test_diagnostic_redacts_scp_and_spaced_userinfo(
+    text: str, secrets: tuple[str, ...], kept: str
+) -> None:
+    message = redact_git_diagnostic(text)
+
+    assert not [secret for secret in secrets if secret in message]
+    assert kept in message
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    (
+        ("fatal: git@github.com:owner/repo.git not found", None),
+        ("contact alice@example.com:8080 or bob@example.com", None),
+        (
+            "fatal: https://user:pw@example.com:8443/owner/repo.git denied",
+            "fatal: https://***@example.com:8443/owner/repo.git denied",
+        ),
+    ),
+    ids=("scp-like-without-password", "plain-emails", "https-with-port"),
+)
+def test_diagnostic_keeps_remotes_without_secrets_readable(text: str, expected: str | None) -> None:
+    assert redact_git_diagnostic(text) == (expected or text)
