@@ -58,3 +58,16 @@ known_cells:
     tracking: "#6280"
     step: 2
     match: "stdout repeats '\\| cat \\[REDACTED\\]"
+  # #6280: the "Execute with" hint masks the user's own --param value, so the
+  # printed command no longer runs.
+  - id: preview-hint-masks-param
+    law: KEY
+    tracking: "#6280"
+    step: 2
+    match: "key line not printed: '\\[\\*\\] Preview complete! Execute with"
+  # #6280: the Compiled command panel no longer names the compiled prompt file.
+  - id: preview-compiled-path-lost
+    law: KEY
+    tracking: "#6280"
+    step: 2
+    match: "key line not printed: '\\| cat \\.apm/compiled/review\\.txt'"
