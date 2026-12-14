@@ -169,7 +169,7 @@ actionable nudge (the authoring path only).
 | **Type** | `target`: `string` or `list<string>`; `targets`: `list<string>` (a scalar is accepted as one-item compatibility input) |
 | **Required** | OPTIONAL |
 | **Default** | Auto-detect from filesystem signals (see below). [`apm compile -g`](../cli/compile/#global-compilation) instead writes every supported user-scope target when both fields are omitted. |
-| **Allowed values** | `copilot`, `claude`, `grok-build`, `cursor`, `opencode`, `codex`, `gemini`, `antigravity`, `windsurf`, `kiro`, `hermes`, `grok-bot`, `agent-skills` |
+| **Allowed values** | `copilot`, `claude`, `grok-build`, `cursor`, `opencode`, `codex`, `gemini`, `antigravity`, `windsurf`, `kiro`, `pi`, `hermes`, `grok-bot`, `agent-skills` |
 
 Controls which output targets are generated during compilation, installation, and packing. Accepts a single string or a YAML list. Unknown values MUST raise a parse error at load time, naming the offending token.
 
@@ -186,7 +186,7 @@ trigger the warning. The suggested replacement deploys the same files and MCP co
 | `claude,cursor` or `[claude, cursor]` | `targets: [claude, cursor]` |
 | `vscode` or `agents` | `targets: [copilot]` |
 | `agy` | `targets: [antigravity]` |
-| `all` | the explicit list `apm install` expands it to (the warning prints it, e.g. `targets: [claude, codex, copilot, cursor, gemini, grok-build, kiro, opencode, windsurf]`); remove the ones you do not use. Not `targets: [all]`, which means omitted (auto-detect) |
+| `all` | the explicit list `apm install` expands it to (the warning prints it, e.g. `targets: [claude, codex, copilot, cursor, gemini, grok-build, kiro, opencode, pi, windsurf]`); remove the ones you do not use. Not `targets: [all]`, which means omitted (auto-detect) |
 | empty | delete the key |
 | `all` in `~/.apm/apm.yml`, `intellij`, an experimental target whose flag is disabled (such as `copilot-app`) | no list deploys identically; write a `targets:` list of the targets you use. Pass MCP-only targets with `--target <name>` to `apm install`, and enable an experimental target before listing it |
 :::
@@ -244,6 +244,7 @@ are kept.
 | `antigravity` | Emits `AGENTS.md` and deploys rules, skills, hooks, and MCP config under `.agents/`. |
 | `windsurf` | Emits `AGENTS.md` and deploys to `.windsurf/rules/`, `.agents/skills/`, `.windsurf/workflows/`, `.windsurf/hooks.json`. |
 | `kiro` | Emits `AGENTS.md` and deploys to `.kiro/steering/`, `.kiro/skills/`, `.kiro/hooks/`, `.kiro/settings/mcp.json`. |
+| `pi` | Emits `AGENTS.md` and deploys to `.pi/prompts/` and `.agents/skills/`. See [pi](../targets-matrix/#pi). |
 | `agent-skills` | Deploys Agent Skills under `.agents/skills/`. |
 | `hermes` | Emits `AGENTS.md` and deploys skills to `.agents/skills/`. Explicit-only; see [hermes](../targets-matrix/#hermes). |
 | `grok-bot` | Deploys skills to `agent-data/workflows/`. Explicit-only; see [grok-bot](../targets-matrix/#grok-bot). |
@@ -612,7 +613,7 @@ REQUIRED when the shorthand is ambiguous (e.g. direct nested-group repos with vi
 | `type` | `string` | OPTIONAL (remote Git only) | `gitlab` | Treat a bespoke hostname as self-managed GitLab. |
 | `allow_insecure` | `boolean` | OPTIONAL (remote Git only) | `true` or `false` | Manifest-side approval for an `http://` dependency; the install command still requires its separate insecure-host opt-in. |
 | `skills` | `list<string>` | OPTIONAL | Non-empty skill names, or `["*"]` alone (`"*"` cannot be mixed with names; no globs) | Installs only the selected skills from a dependency that exposes selectable skills. `["*"]` installs every skill the package ships, including skills added in later releases. At project scope a selection deploys a Claude-format plugin's skills loose instead of as a [native plugin](../../consumer/install-plugins/#native-plugins); with `-g` it parks the plugin, and an Agent Plugin stays native. |
-| `targets` | `list<string>` | OPTIONAL | Target slugs. Stable: `copilot`, `claude`, `grok-build`, `cursor`, `kiro`, `opencode`, `gemini`, `antigravity`, `codex`, `windsurf`, `agent-skills`, `hermes`, `grok-bot`. Experimental: `grok-cloud`, `openclaw`, `copilot-cowork`, `copilot-app`. `vscode` is accepted as a deprecated alias and recorded as `copilot`. | Restricts which install targets receive this dependency's target-scoped primitives. Omitted = all active install targets. Effective reach = install targets INTERSECT this list; `agent-skills` is also accepted by the `grok-bot` target. |
+| `targets` | `list<string>` | OPTIONAL | Target slugs. Stable: `copilot`, `claude`, `grok-build`, `cursor`, `kiro`, `pi`, `opencode`, `gemini`, `antigravity`, `codex`, `windsurf`, `agent-skills`, `hermes`, `grok-bot`. Experimental: `grok-cloud`, `openclaw`, `copilot-cowork`, `copilot-app`. `vscode` is accepted as a deprecated alias and recorded as `copilot`. | Restricts which install targets receive this dependency's target-scoped primitives. Omitted = all active install targets. Effective reach = install targets INTERSECT this list; `agent-skills` is also accepted by the `grok-bot` target. |
 
 Unknown object-form fields are rejected. On a Git object, `version` reports an
 actionable error to use `ref` for a branch, tag, or commit; `version` belongs

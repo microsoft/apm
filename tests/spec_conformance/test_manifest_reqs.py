@@ -92,8 +92,8 @@ def test_manifest_version_is_semver_2_0_0():
 def test_manifest_target_enum_is_pinned():
     """req-mf-005 says producer MUST reject unknown target values."""
     assert_spec_contains(
-        "copilot, claude, cursor, codex, gemini, antigravity, opencode, windsurf, agent-skills, "
-        "hermes, grok-bot, all"
+        "copilot, claude, cursor, codex, gemini, antigravity, opencode, windsurf, kiro, "
+        "grok-build, pi, agent-skills, hermes, grok-bot, all"
     )
     assert_spec_contains("x-[a-z][a-z0-9-]*-[a-z][a-z0-9-]*")
 
