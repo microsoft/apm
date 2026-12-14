@@ -121,7 +121,8 @@ class OrphanRemovalDecision:
     install records them (#4833). ``unverified_keys`` names each lock row
     prune kept only because the graph could not prove it unreachable, with
     the reason (#4989); ``anchored_keys`` names each removed row prune keeps
-    because a survivor still resolves through it under another identity.
+    because a survivor still resolves through it under another identity;
+    ``rekeyed_keys`` names each survivor prune re-keys instead (#5435).
     """
 
     operation: OrphanOperation
@@ -143,6 +144,7 @@ class OrphanRemovalDecision:
     expected_paths: frozenset[str] = frozenset()
     unverified_keys: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     anchored_keys: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    rekeyed_keys: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     superseded_roots: tuple[tuple[str, frozenset[str]], ...] = ()
     repairs: Mapping[str, tuple[str, str | None, bool]] = field(
         default_factory=lambda: MappingProxyType({})
@@ -496,11 +498,12 @@ def _decide_installed_paths(
     reachability: ReachabilityProbe,
 ) -> OrphanRemovalDecision:
     """Select installed roots unrelated to the retained graph (prune, inspection)."""
-    from ..deps.reachability import retained_lock_keys
+    from ..deps.reachability import retained_lock_keys, standing_rekeys
 
     declared = [entry for entry in intended if not isinstance(entry, str)]
     unverified: dict[str, str] = {}
     anchors: dict[str, str] = {}
+    rekeys: dict[str, str] = {}
     walks: list = []
     retained = (
         retained_lock_keys(
@@ -512,6 +515,7 @@ def _decide_installed_paths(
             unverified=unverified,
             anchored=anchors,
             walks=walks,
+            rekeys=rekeys,
         )
         if lockfile is not None
         else frozenset()
@@ -569,6 +573,7 @@ def _decide_installed_paths(
         expected_paths=frozenset(expected),
         unverified_keys=MappingProxyType(dict(sorted(unverified.items()))),
         anchored_keys=MappingProxyType(dict(sorted(anchors.items()))),
+        rekeyed_keys=MappingProxyType(standing_rekeys(lockfile, rekeys, removed_keys)),
         rescued_parents=MappingProxyType(
             {key: walk.reachable_via[key] for key in reparented} if walk else {}
         ),
