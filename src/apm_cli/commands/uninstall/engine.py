@@ -1826,7 +1826,7 @@ def _remove_stale_mcp_from_recorded_targets(
             )
         except Exception as exc:
             # A kept, user-edited entry names the kept-entry remedy, as install does (#4864 R-U).
-            failures.append((runtime, _kept_refusal(exc, user_scope=user_scope)))
+            failures.append((runtime, exc))  # [mutant] #6175 do not merge
     if failures:
         raise MCPUninstallCleanupError(failures) from failures[0][1]
     return target_servers
