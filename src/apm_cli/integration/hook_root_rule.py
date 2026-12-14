@@ -26,7 +26,7 @@ def hook_writer_reaches(target_name: str, target_dir: Path, *, auto_create: bool
 
     merge = _MERGE_HOOK_TARGETS.get(target_name)
     if merge is not None:
-        return not merge.require_dir or auto_create or target_dir.exists()
+        return not merge.require_dir or auto_create
     if target_name in _PER_FILE_OPT_IN:
         return target_dir.exists()
     return True
