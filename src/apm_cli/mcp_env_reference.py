@@ -301,9 +301,7 @@ def retired_placeholders(
     """
     declared = _declared_spellings(info)
     fields = ("args", "env")
-    if not declared or {k: v for k, v in native.items() if k not in fields} != {
-        k: v for k, v in current.items() if k not in fields
-    }:
+    if not declared:
         return False
     old_args, new_args = native.get("args") or [], current.get("args") or []
     old_env, new_env = native.get("env") or {}, current.get("env") or {}
