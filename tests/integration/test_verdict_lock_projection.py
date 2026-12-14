@@ -1,6 +1,6 @@
 """Byte-bound lock projection on the replay hit path (#6338, PR 2 of 3).
 
-A hit reads the lock fields it needs from a JSON projection beside the record,
+A hit reads the lock fields it needs from a JSON projection inside the record,
 bound to the exact lock bytes and keyed like the record; any mismatch falls back
 to parsing the YAML lock. Every deployed file and package copy is still re-hashed:
 each tamper case misses with the projection present.
@@ -8,6 +8,7 @@ each tamper case misses with the projection present.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -25,8 +26,18 @@ project = _cells.project
 _fresh_build_identity = _cells._fresh_build_identity
 
 
-def _projection(project: Path) -> Path:
-    return lock_projection.path_for(verdict_record._record_path(project))
+def _projection(project: Path) -> str | None:
+    record = json.loads(verdict_record._record_path(project).read_text(encoding="utf-8"))
+    return record.get(lock_projection.FIELD)
+
+
+def _set_projection(project: Path, value: str | None) -> None:
+    path = verdict_record._record_path(project)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record.pop(lock_projection.FIELD)
+    if value is not None:
+        record[lock_projection.FIELD] = value
+    path.write_text(json.dumps(record), encoding="utf-8")
 
 
 @pytest.fixture
@@ -48,7 +59,7 @@ def test_a_hit_reads_the_projection_and_never_parses_the_yaml_lock(
 ) -> None:
     _record()
     capsys.readouterr()
-    assert _projection(project).is_file()
+    assert _projection(project)
 
     def refuse(*_args, **_kwargs):
         raise AssertionError("the hit parsed the YAML lock")
@@ -65,7 +76,7 @@ def _rebind(project: Path, lock_text: bytes, lock: dict) -> None:
     """A correctly keyed projection, bound to *lock_text* (not necessarily the lock)."""
     key = verdict_record._key(create=False)
     assert key is not None
-    lock_projection.write(verdict_record._record_path(project), key, lock_text, lock)
+    _set_projection(project, lock_projection.encode(key, lock_text, lock))
 
 
 @pytest.mark.parametrize(
@@ -76,22 +87,21 @@ def test_a_projection_not_bound_to_the_lock_bytes_falls_back_to_the_yaml_lock(
 ) -> None:
     _record()
     capsys.readouterr()
-    path = _projection(project)
-    raw = path.read_bytes()
+    raw = _projection(project)
     lock_text = (project / "apm.lock.yaml").read_bytes()
     lock = yaml.safe_load(lock_text)
     if mismatch == "absent":
-        path.unlink()
+        _set_projection(project, None)
     elif mismatch == "changed byte":
-        path.write_bytes(raw[:-2] + bytes([raw[-2] ^ 1]) + raw[-1:])
+        _set_projection(project, raw[:-2] + chr(ord(raw[-2]) ^ 1) + raw[-1:])
     elif mismatch == "truncated":
-        path.write_bytes(raw[: len(raw) // 2])
+        _set_projection(project, raw[: len(raw) // 2])
     elif mismatch == "another lock":
         _rebind(project, lock_text + b"# another lock\n", lock)
     else:
-        payload = raw.partition(b"\n")[2].replace(b'"v":1', b'"v":2')
+        payload = raw.partition("\n")[2].replace('"v":1', '"v":2')
         key = verdict_record._key(create=False)
-        path.write_bytes(lock_projection._mac(key, payload).encode() + b"\n" + payload)
+        _set_projection(project, lock_projection._mac(key, payload.encode()) + "\n" + payload)
     yaml_loads.clear()
 
     assert verdict_record.replay(["install"]) is True
@@ -103,10 +113,9 @@ def test_a_forged_projection_that_drops_a_file_never_skips_its_hash(project: Pat
     """A projection whose MAC does not match is ignored, so the YAML lock's hash wins."""
     _record()
     capsys.readouterr()
-    path = _projection(project)
-    tag, _, payload = path.read_bytes().partition(b"\n")
-    forged = payload.replace(_REL.encode(), b".github/prompts/elsewhere.prompt.md")
-    path.write_bytes(tag + b"\n" + forged)
+    tag, _, payload = _projection(project).partition("\n")
+    forged = payload.replace(_REL, ".github/prompts/elsewhere.prompt.md")
+    _set_projection(project, tag + "\n" + forged)
     (project / _REL).write_bytes(b"# tampered\n")
 
     assert verdict_record.replay(["install"]) is False
@@ -129,7 +138,7 @@ def test_every_tamper_case_misses_with_the_projection_present(
 ) -> None:
     _record()
     capsys.readouterr()
-    assert _projection(project).is_file()
+    assert _projection(project)
     target = project / _REL
     if tamper == "changed byte":
         target.write_bytes(bytes([_BODY[0] ^ 1]) + _BODY[1:])
@@ -167,7 +176,7 @@ def test_a_replay_from_the_projection_is_byte_identical_to_one_from_the_yaml_loc
     capsys.readouterr()
     assert verdict_record.replay(["install"]) is True
     from_projection = capsys.readouterr()
-    _projection(project).unlink()
+    _set_projection(project, None)
     assert verdict_record.replay(["install"]) is True
     from_yaml = capsys.readouterr()
 
