@@ -235,3 +235,28 @@ def test_deps_update_list_masks_a_lock_only_access_shaped_ref(project: Path, mon
 
     assert _SECRET not in result.output
     assert "acme/kit (token=********): aaaaaaaa -> bbbbbbbb" in result.output
+
+
+def test_install_dry_run_verbose_masks_a_lock_only_access_shaped_ref(project: Path):
+    _project(project, {"repo_url": "acme/kit", "resolved_ref": f"token={_SECRET}"})
+    (project / "apm.yml").write_text(
+        "name: proj\nversion: 1.0.0\ndependencies:\n  apm:\n  - acme/kit\n", encoding="utf-8"
+    )
+
+    result = CliRunner().invoke(cli, ["install", "--dry-run", "--verbose"])
+
+    assert _SECRET not in result.output
+    assert "pinned to token=********" in result.output
+
+
+def test_install_progress_line_masks_an_access_shaped_ref(capsys):
+    """The per-package line every install prints (A2: core/command_logger.py:683)."""
+    from apm_cli.core.command_logger import InstallLogger
+
+    InstallLogger().download_complete("o/r", ref=f"token={_SECRET}", sha="71b9c40e")
+    InstallLogger().download_complete("o/r", ref="main", sha="71b9c40e")
+
+    out = capsys.readouterr().out
+    assert _SECRET not in out
+    assert "o/r #token=******** @71b9c40e" in " ".join(out.split())
+    assert "o/r #main @71b9c40e" in " ".join(out.split())

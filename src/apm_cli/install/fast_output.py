@@ -26,6 +26,8 @@ from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
+from apm_cli.utils.credential_rendering import display_ref
+
 PackageBody = Callable[[Any], None]
 
 
@@ -205,7 +207,7 @@ def _package_header(dep: Any, logger: Any, *, cached: bool = True) -> None:
 
     dep_ref = dep.to_dependency_ref()
     name = str(dep_ref) if dep_ref.is_virtual else dep_ref.repo_url
-    ref = dep.resolved_ref or dep_ref.reference or ""
+    ref = display_ref(dep.resolved_ref or dep_ref.reference or "")
     sha = format_short_sha(dep.resolved_commit) if dep.resolved_commit else ""
     logger.download_complete(name, ref=ref, sha=sha, cached=cached)
 

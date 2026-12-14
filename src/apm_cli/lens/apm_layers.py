@@ -21,6 +21,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from apm_cli.utils.credential_rendering import display_ref
+
 from . import verdict
 from .model import Content, CoverageCell, Evidence, Item, Location, Scope, Source
 
@@ -664,7 +666,9 @@ def _locked(lockfile, owner: str) -> dict[str, str | None] | None:
         return printable_ascii_text(str(value)) if value else None
 
     return {
-        "ref": clean(dependency.resolved_ref or getattr(dependency, "resolved_tag", None)),
+        "ref": clean(
+            display_ref(dependency.resolved_ref) or getattr(dependency, "resolved_tag", None)
+        ),
         "commit": clean(dependency.resolved_commit),
         "version": clean(dependency.version),
     }

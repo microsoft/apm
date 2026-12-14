@@ -29,6 +29,7 @@ from apm_cli.utils.console import (
     _rich_success,
     _rich_warning,
 )
+from apm_cli.utils.credential_rendering import display_ref
 
 if TYPE_CHECKING:
     from apm_cli.deps.revision_pins import RevisionPinSkip
@@ -680,9 +681,9 @@ class InstallLogger(CommandLogger):
             msg += f" ({ref_suffix})"
         else:
             if ref and sha:
-                msg += f" #{ref} @{sha}"
+                msg += f" #{display_ref(ref)} @{sha}"
             elif ref:
-                msg += f" #{ref}"
+                msg += f" #{display_ref(ref)}"
             elif sha:
                 msg += f" @{sha}"
             if cached:
@@ -726,7 +727,7 @@ class InstallLogger(CommandLogger):
         if sha:
             _rich_echo(f"    {key}: locked at {sha}", color="dim")
         elif ref:
-            _rich_echo(f"    {key}: pinned to {ref}", color="dim")
+            _rich_echo(f"    {key}: pinned to {display_ref(ref)}", color="dim")
         # Unpinned → omit entirely (nothing useful to show)
 
     def package_auth(self, source: str, token_type: str = ""):
