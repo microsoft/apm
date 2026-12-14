@@ -10,7 +10,7 @@ import pytest
 
 from apm_cli.install.bundle_admission import refuse_unmanaged_bundle_files
 from apm_cli.install.errors import InstallFailureAlreadyRendered
-from apm_cli.install.local_bundle_hooks import _planned_user_hook_configs
+from apm_cli.install.local_bundle_hooks import _planned_user_hook_configs, created_roots
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.policy.schema import UnmanagedFilesPolicy
 
@@ -90,3 +90,23 @@ def test_a_deny_refuses_the_hook_configs_planned_through_a_linked_user_root(
 
     assert configs == [".cursor/hooks.json", ".cursor/apm-hooks.json"]
     assert list(dotfiles.iterdir()) == []
+
+
+def test_a_configured_user_root_outside_home_that_the_bundle_creates_is_planned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent written into an absent CODEX_HOME outside HOME creates the hook root first."""
+    home = tmp_path / "home"
+    home.mkdir()
+    codex_home = (tmp_path / "elsewhere" / "codex").resolve(strict=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    codex = KNOWN_TARGETS["codex"].for_scope(user_scope=True)
+    root = Path(str(codex.root_dir))
+    deployed = [(root / "agents" / "reviewer.toml").as_posix()]
+
+    configs = _planned_user_hook_configs(home, [codex], created_roots(deployed, home))
+
+    assert configs == [f"{root.as_posix()}/hooks.json", f"{root.as_posix()}/apm-hooks.json"]
+    assert not codex_home.exists()
+    assert _planned_user_hook_configs(home, [codex], frozenset()) == []
