@@ -1,6 +1,6 @@
 """Tests for SHA-256 content integrity hashing."""
 
-import os  # noqa: F401
+import os
 from pathlib import Path
 
 import pytest
@@ -501,3 +501,36 @@ def test_whole_tree_verification_matches_the_package_hash(tmp_path: Path, framed
     assert not verify_package_hash(
         tmp_path, expected, exclude=exclude, framed=framed, whole_tree=True
     )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need a privilege on Windows")
+def test_a_directory_swapped_for_a_link_during_the_reads_fails_whole_tree_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A listed directory replaced by a link to an identical tree is not the tree verified."""
+    import shutil
+
+    from apm_cli.utils.content_hash import compute_package_hash, verify_package_hash
+
+    (tmp_path / "pkg" / "skills").mkdir(parents=True)
+    (tmp_path / "pkg" / "apm.yml").write_bytes(b"name: p\n")
+    (tmp_path / "pkg" / "skills" / "SKILL.md").write_bytes(b"# s\n")
+    expected = compute_package_hash(tmp_path / "pkg", framed=True)
+    shutil.copytree(tmp_path / "pkg" / "skills", tmp_path / "decoy")
+    (tmp_path / "decoy" / "unverified.md").write_bytes(b"# extra\n")
+    real_open = os.open
+
+    def swapping_open(path: object, *args: object, **kwargs: object) -> int:
+        skills = tmp_path / "pkg" / "skills"
+        if str(path).endswith("apm.yml") and not skills.is_symlink():
+            skills.rename(tmp_path / "moved")
+            skills.symlink_to(tmp_path / "decoy", target_is_directory=True)
+        return real_open(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "open", swapping_open)
+
+    verified = verify_package_hash(tmp_path / "pkg", expected, framed=True, whole_tree=True)
+
+    monkeypatch.undo()
+    assert (tmp_path / "pkg" / "skills").is_symlink()
+    assert verified is False

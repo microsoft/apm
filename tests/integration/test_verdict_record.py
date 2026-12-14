@@ -1071,31 +1071,23 @@ def _deepen_package(project: Path) -> Path:
     return nested
 
 
-def test_a_hit_walks_each_package_copy_once_and_reads_each_file_once(
-    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+def test_the_replay_verifier_walks_each_package_copy_once_and_reads_each_file_once(
+    project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The replay verifier hashes every package file in one walk of the copy (#6338)."""
     import io
 
+    import yaml
+
     _deepen_package(project)
-    _record()
-    capsys.readouterr()
+    lock = yaml.safe_load((project / "apm.lock.yaml").read_text(encoding="utf-8"))
     package = os.path.realpath(project / "apm_modules" / "o" / "p")
     listed: list[str] = []
     opened: list[str] = []
-    verifying: list[bool] = []
     real_scandir, real_os_open, real_io_open = os.scandir, os.open, io.open
-    real_verifier = verdict_record._deployed_intact
-
-    def verifier(*args: object) -> bool:
-        verifying.append(True)
-        try:
-            return real_verifier(*args)  # type: ignore[arg-type]
-        finally:
-            verifying.clear()
 
     def _under(path: object) -> str | None:
-        if not verifying or isinstance(path, int):
+        if isinstance(path, int):
             return None
         full = os.path.realpath(os.fspath(path))  # type: ignore[arg-type]
         return full if full == package or full.startswith(package + os.sep) else None
@@ -1118,12 +1110,11 @@ def test_a_hit_walks_each_package_copy_once_and_reads_each_file_once(
     monkeypatch.setattr(os, "scandir", scandir)
     monkeypatch.setattr(os, "open", os_open)
     monkeypatch.setattr(io, "open", io_open)
-    monkeypatch.setattr(verdict_record, "_deployed_intact", verifier)
 
-    assert verdict_record.replay(["install"]) is True
+    intact = verdict_record._deployed_intact(project, lock)
 
     monkeypatch.undo()
-    assert "up to date in " in capsys.readouterr().out
+    assert intact is True
     assert len(listed) == 3, "the verifier lists p, p/.apm and p/.apm/prompts"
     assert sorted(set(listed)) == sorted(listed), "a package directory was listed twice"
     payload = {

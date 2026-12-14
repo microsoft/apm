@@ -9,7 +9,7 @@ from pathlib import Path, PurePath, PurePosixPath
 
 from apm_cli.install.cache_pin import MARKER_FILENAME as _APM_PIN_MARKER
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
-from apm_cli.utils.path_security import PathTraversalError
+from apm_cli.utils.path_security import PathTraversalError, is_link_stat, open_regular_file
 from apm_cli.utils.paths import relative_to
 
 # Directories excluded from hashing (not relevant to package content)
@@ -106,15 +106,21 @@ def _whole_tree_hash(package_path: Path, exclude: Collection[str], *, framed: bo
     listed) returns None, since its hash does not cover what a reader could
     see. Over any other tree the digest equals :func:`compute_package_hash`,
     from one listing of each directory and one full read of each file (#6338).
+    Each listed directory must still be the same unlinked directory after the
+    reads, so a directory swapped for a link while its files were read fails.
     """
     files: list[tuple[str, str]] = []
+    listed: list[tuple[str, tuple[int, int]]] = []
     pending = [("", os.fspath(package_path))]
     while pending:
         rel, directory = pending.pop()
+        identity = _directory_identity(directory)
+        if identity is None:
+            return None
+        listed.append((directory, identity))
         with os.scandir(directory) as scan:
             for entry in scan:
-                is_junction = getattr(entry, "is_junction", None)
-                if entry.name in _EXCLUDED_DIRS or (is_junction is not None and is_junction()):
+                if entry.name in _EXCLUDED_DIRS or _linked_entry(entry):
                     return None
                 child = f"{rel}/{entry.name}" if rel else entry.name
                 if entry.is_dir(follow_symlinks=False):
@@ -127,22 +133,32 @@ def _whole_tree_hash(package_path: Path, exclude: Collection[str], *, framed: bo
     for rel, path in sorted(files):
         if rel in exclude or rel in _EXCLUDED_ROOT_FILES:  # a root file has no "/"
             continue
-        payload = _read_regular_nofollow(path)
+        with open_regular_file(Path(path)) as handle:
+            payload = handle.read()
         if framed:
             hasher.update(_frame_entry(PurePosixPath(rel), payload))
         else:
             hasher.update(rel.encode("utf-8"))
             hasher.update(payload)
+    if any(_directory_identity(directory) != identity for directory, identity in listed):
+        return None
     return f"sha256:{hasher.hexdigest()}"
 
 
-def _read_regular_nofollow(path: str) -> bytes:
-    """The bytes of the regular file at *path*, opened without following a link."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    with os.fdopen(os.open(path, flags | getattr(os, "O_BINARY", 0)), "rb") as handle:
-        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-            raise OSError(f"not a regular file: {path}")
-        return handle.read()
+def _linked_entry(entry: os.DirEntry[str]) -> bool:
+    """A symlink, or on Windows any name-surrogate reparse point (a junction)."""
+    if entry.is_symlink():
+        return True
+    # Windows scandir carries the reparse data, so this stat costs no system call.
+    return os.name == "nt" and is_link_stat(entry.stat(follow_symlinks=False))
+
+
+def _directory_identity(path: str) -> tuple[int, int] | None:
+    """The device and inode of the unlinked directory at *path*; None for anything else."""
+    info = os.lstat(path)
+    if is_link_stat(info) or not stat.S_ISDIR(info.st_mode):
+        return None
+    return info.st_dev, info.st_ino
 
 
 def compute_package_hash(
