@@ -230,14 +230,33 @@ def memoized_skill_sources(skill_integrator, package_info):
     return memo.get(source_memo_key(package_info))
 
 
-def install_skill_winners(ctx, materialized, deployment_plans) -> SkillWinners:
+def skill_target_names(targets, native: frozenset[str] = frozenset()) -> tuple[str, ...]:
+    """The names of *targets* a package deploys skills to: skill-capable, not loaded natively.
+
+    An empty result means the package writes no skill folder, so it claims none.
+    """
+    return tuple(
+        target.name
+        for target in targets or ()
+        if target.name not in native and target.supports("skills")
+    )
+
+
+def plan_skill_target_names(plan) -> tuple[str, ...]:
+    """The skill targets an install deployment *plan* authorizes; none without a plan."""
+    return () if plan is None else skill_target_names(plan.projection_targets)
+
+
+def install_skill_winners(ctx, materialized, deployment_plans, skill_pairings=None) -> SkillWinners:
     """Decide every contested skill name of an install run, once, before its first write.
 
     The decision is handed to the run's skill integrator; every skill write
-    site consumes it (:func:`keep_won_skills`).
+    site consumes it (:func:`keep_won_skills`). A package claims only the names
+    its deployment plan writes: its effective skill targets and target pairing
+    (*skill_pairings*, by dependency key), as deployment narrows them.
     """
     ranks = _graph_ranks(getattr(ctx, "dependency_graph", None))
-    target_names = tuple(target.name for target in ctx.targets or ())
+    skill_pairings = skill_pairings or {}
     skill_integrator = ctx.integrators["skill"]
     skill_integrator.skill_source_memo = {}
     claims: list[SkillClaim] = []
@@ -251,10 +270,14 @@ def install_skill_winners(ctx, materialized, deployment_plans) -> SkillWinners:
         integrated[key] = None
         depth, nid = ranks.get(key, (1, node_id(dep_ref)))
         plan = deployment_plans.get(key)
-        selected = getattr(getattr(plan, "source_plan", None), "selected_skill_names", None)
+        target_names = plan_skill_target_names(plan)
+        if not target_names:
+            continue  # deploys no skill this run, so shadows nothing
+        selected = getattr(plan.source_plan, "selected_skill_names", None)
         names = effective_skill_names(
             info,
             selected=selected,
+            skill_pairing=skill_pairings.get(key),
             target_names=target_names,
             source_selection=decided_skill_sources(skill_integrator, info),
         )
@@ -267,7 +290,7 @@ def install_skill_winners(ctx, materialized, deployment_plans) -> SkillWinners:
 
 
 def _warn_equal_depth_ties(winners: SkillWinners, write_order: list[str], diagnostics) -> None:
-    """Name each equal-depth collision, today's last-installed winner and the coming rule.
+    """Name each equal-depth collision, today's last-installed winner and the open rule (#6300).
 
     Output only: the last package this run integrates writes the skill, as before.
     """
@@ -280,7 +303,8 @@ def _warn_equal_depth_ties(winners: SkillWinners, write_order: list[str], diagno
         packages = "', '".join(tied)
         diagnostics.warn(
             f"Skill '{name}' is shipped by '{packages}' at the same depth; '{writing[-1]}' "
-            "wins today because it is installed last. The rule changes in 0.43.0 (#6300)."
+            "wins today because it is installed last. This rule may change in a future release; "
+            "see #6300."
         )
 
 
@@ -321,5 +345,6 @@ def keep_won_skills(skill_integrator, package_info, selection, diagnostics):
                 key=f"shadowed-skill:{name}",
             )
     if native_lost:
-        return SkillSourceSelection("none", None, {})
+        # Only the root is contested: its uncontested children still deploy.
+        return SkillSourceSelection("subskills" if kept else "none", None, kept)
     return SkillSourceSelection(selection.route, selection.native_root, kept)

@@ -1171,10 +1171,13 @@ class SkillIntegrator(BaseIntegrator):
         skip_bin: bool = False,
         source_plan: "DeployableSourcePlan | None" = None,
         source_paths: dict[str, Path] | None = None,
+        available_names: frozenset[str] | None = None,
+        unfiltered: bool = False,
     ) -> tuple[int, list[Path]]:
         """Promote an instruction package's .apm/skills without a parent skill entry.
 
         Respect explicit targets and skill subsets; return count and deployed paths.
+        *unfiltered* promotes every given child, as a native skill's own route does.
         """
         package_path = package_info.install_path
         sub_skills_dir = package_path / ".apm" / "skills"
@@ -1183,6 +1186,8 @@ class SkillIntegrator(BaseIntegrator):
             if source_plan is not None
             else skill_subset_filter_tokens(skill_subset)
         )
+        if unfiltered:
+            name_filter = skill_subset = skill_pairing = None
         if not sub_skills_dir.is_dir() and not has_skill_selection(skill_subset):
             return 0, []
 
@@ -1200,11 +1205,12 @@ class SkillIntegrator(BaseIntegrator):
         owned_by, _ = self._ownership_maps(lockfile_root or project_root)
         count = 0
         all_deployed: list[Path] = []
-        available_names = (
-            frozenset(source_paths)
-            if source_paths is not None
-            else self._skill_names_in_directory(sub_skills_dir)
-        )
+        if available_names is None:
+            available_names = (
+                frozenset(source_paths)
+                if source_paths is not None
+                else self._skill_names_in_directory(sub_skills_dir)
+            )
         for target_skills_root, is_primary, root_names in self._distinct_skill_roots(
             package_info,
             project_root,
@@ -1679,48 +1685,6 @@ class SkillIntegrator(BaseIntegrator):
             selection = replace(selection, children=_source_paths)
         won = keep_won_skills(self, package_info, selection, diagnostics)
 
-        if won.route == "subskills":
-            # Non-skill packages may still ship sub-skills under .apm/skills/.
-            sub_skills_count, sub_deployed = self._promote_sub_skills_standalone(
-                package_info,
-                project_root,
-                lockfile_root=lockfile_root,
-                diagnostics=diagnostics,
-                managed_files=managed_files,
-                force=force,
-                logger=logger,
-                targets=targets,
-                skill_subset=skill_subset,
-                skill_pairing=skill_pairing,
-                skip_bin=skip_bin,
-                source_plan=source_plan,
-                source_paths=won.children,
-            )
-            return SkillIntegrationResult(
-                skill_created=False,
-                skill_updated=False,
-                skill_skipped=True,
-                skill_path=None,
-                references_copied=0,
-                links_resolved=0,
-                sub_skills_promoted=sub_skills_count,
-                skills_changed=sub_skills_count,
-                sub_skills_adopted=self._primary_adopted_count(),
-                target_paths=sub_deployed,
-                deployed_files=tuple(self._skill_files),
-                complete=self._skill_materialization_complete(project_root),
-            )
-
-        if won.route == "none":
-            return SkillIntegrationResult(
-                skill_created=False,
-                skill_updated=False,
-                skill_skipped=True,
-                skill_path=None,
-                references_copied=0,
-                links_resolved=0,
-            )
-
         # MARKETPLACE_PLUGIN: deploy bin/ executables + plugin manifest BEFORE
         # skill routing.  bin/ deployment is orthogonal to whether the plugin
         # also ships a root SKILL.md or a skills/ bundle, so it must run for
@@ -1730,7 +1694,7 @@ class SkillIntegrator(BaseIntegrator):
         from apm_cli.models.apm_package import PackageType as _PackageType
 
         is_plugin = package_info.package_type is _PackageType.MARKETPLACE_PLUGIN
-        if is_plugin:
+        if is_plugin and selection.route in ("native", "bundle"):  # also a shadowed native root
             if skip_bin and (package_path / "bin").is_dir():
                 # A refusal is reportable only for a plugin that ships bin/.
                 bin_skip_reason = bin_skip_reason_override or "not_approved"
@@ -1747,6 +1711,49 @@ class SkillIntegrator(BaseIntegrator):
                     skip_bin=skip_bin,
                     source_plan=source_plan,
                 )
+
+        if won.route == "subskills":
+            # Non-skill packages may still ship sub-skills under .apm/skills/.
+            sub_skills_count, sub_deployed = self._promote_sub_skills_standalone(
+                package_info,
+                project_root,
+                lockfile_root=lockfile_root,
+                diagnostics=diagnostics,
+                managed_files=managed_files,
+                force=force,
+                logger=logger,
+                targets=targets,
+                skill_subset=skill_subset,
+                skill_pairing=skill_pairing,
+                skip_bin=skip_bin,
+                source_plan=source_plan,
+                source_paths=won.children,
+                available_names=frozenset(selection.children),
+                unfiltered=selection.route == "native",  # a shadowed native root's children
+            )
+            return self._merge_bin_paths(
+                SkillIntegrationResult(
+                    skill_created=False,
+                    skill_updated=False,
+                    skill_skipped=True,
+                    skill_path=None,
+                    references_copied=0,
+                    links_resolved=0,
+                    sub_skills_promoted=sub_skills_count,
+                    skills_changed=sub_skills_count,
+                    sub_skills_adopted=self._primary_adopted_count(),
+                    target_paths=sub_deployed,
+                    deployed_files=tuple(self._skill_files),
+                    complete=self._skill_materialization_complete(project_root),
+                ),
+                bin_paths,
+                bin_skip_reason,
+            )
+
+        if won.route == "none":
+            return self._merge_bin_paths(
+                SkillIntegrationResult.skipped(), bin_paths, bin_skip_reason
+            )
 
         # Check if this is a native Skill (already has SKILL.md at root)
         source_skill_md = package_path / "SKILL.md"
@@ -1785,16 +1792,7 @@ class SkillIntegrator(BaseIntegrator):
                 logger=logger,
             )
             return self._merge_bin_paths(
-                SkillIntegrationResult(
-                    skill_created=False,
-                    skill_updated=False,
-                    skill_skipped=True,
-                    skill_path=None,
-                    references_copied=0,
-                    links_resolved=0,
-                ),
-                bin_paths,
-                bin_skip_reason,
+                SkillIntegrationResult.skipped(), bin_paths, bin_skip_reason
             )
         return self._merge_bin_paths(
             self._integrate_skill_bundle(

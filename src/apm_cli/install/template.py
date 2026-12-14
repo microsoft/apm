@@ -309,6 +309,7 @@ def preflight_skill_materializations(
         collect_skill_paths(ctx, prepared)
         return {}, None
     plans: dict[str, PackageDeploymentPlan] = {}
+    pairings: dict[str, object] = {}
     conflicts = []
     skill = ctx.integrators["skill"]
     managed = BaseIntegrator.normalize_managed_files(
@@ -343,6 +344,7 @@ def preflight_skill_materializations(
         )
         plan = dependency_deployment_plan(ctx, source, materialization)
         plans[materialization.dep_key] = plan
+        pairings[materialization.dep_key] = selection.skill_pairing
         check(materialization.package_info, plan, selection.skill_pairing)
 
     local_plan = None
@@ -364,7 +366,8 @@ def preflight_skill_materializations(
         collect_skill_paths(ctx, prepared)  # the skill folders the lockfile records (#5990)
         from apm_cli.install.skill_winners import install_skill_winners
 
-        install_skill_winners(ctx, prepared, plans)  # one same-name decision, before any write
+        # One same-name decision, before any write.
+        install_skill_winners(ctx, prepared, plans, pairings)
     return plans, local_plan
 
 

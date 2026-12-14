@@ -67,6 +67,43 @@ def test_an_ineligible_name_does_not_compete() -> None:
     assert not winners.loses("acme/extras", "review")
 
 
+def test_carried_writers_indexes_skill_providers_once(tmp_path, monkeypatch) -> None:
+    """Adding members must not rescan the whole render for each member (#5832)."""
+    from apm_cli.commands.uninstall.local_reanchor import LocalReanchorPlan
+    from apm_cli.commands.uninstall.local_reanchor_writers import carried_writers
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+
+    probes = []
+    folder = ".claude/skills/review/"
+
+    class RenderPath(str):
+        def rstrip(self, chars=None):
+            return RenderPath(super().rstrip(chars))
+
+        def startswith(self, prefix, *args):
+            if prefix == folder:
+                probes.append(self)
+            return super().startswith(prefix, *args)
+
+    paths = [RenderPath(f"{folder}asset-{i}.txt") for i in range(16)]
+    (tmp_path / folder).mkdir(parents=True)
+    for path in paths:
+        (tmp_path / path).write_bytes(b"unchanged")
+    lock = LockFile()
+    lock.add_dependency(LockedDependency(repo_url="acme/tools"))
+    lock.add_dependency(LockedDependency(repo_url="acme/extras", depth=2))
+    plan = LocalReanchorPlan(renames={"old": "acme/tools"})
+
+    def render(*args, on_package, **kwargs):
+        on_package("acme/tools", paths, tmp_path)
+        on_package("acme/extras", paths, tmp_path)
+        return tmp_path
+
+    monkeypatch.setattr("apm_cli.integration.cleanup._render_locked", render)
+    assert carried_writers(lock, plan, tmp_path, str, {}) == {}
+    assert len(probes) <= len(paths)
+
+
 def test_the_decision_and_the_write_read_one_skill_source_listing(tmp_path) -> None:
     """The write reuses the listing the decision read, even if a source appears in between."""
     from apm_cli.install.skill_winners import decided_skill_sources, effective_skill_names

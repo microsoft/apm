@@ -446,6 +446,22 @@ def test_manifest_rewrite_cannot_drop_the_atomic_publish(replacement: str) -> No
             "    _deploy(skill_subset=package_info.dependency_ref.skill_subset)\n",
             id="aliased-deploy-call",
         ),
+        pytest.param(
+            "src/apm_cli/install/template.py",
+            "install_skill_winners(ctx, prepared, plans, pairings)",
+            "None",
+            id="skip-skill-decision",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/skill_integrator.py",
+            "source_paths=won.children,\n                # A shadowed skill still satisfies its"
+            " parent's selection.\n                available_names=frozenset(selection.children),"
+            "\n                diagnostics=",
+            "source_paths=selection.children,\n                # A shadowed skill still satisfies"
+            " its parent's selection.\n                available_names=frozenset(selection.children),"
+            "\n                diagnostics=",
+            id="use-unfiltered-children",
+        ),
     ],
 )
 def test_deploy_selection_cannot_bypass_owner(path: str, original: str, replacement: str) -> None:

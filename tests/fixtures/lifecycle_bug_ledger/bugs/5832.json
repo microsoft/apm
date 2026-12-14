@@ -14,6 +14,9 @@
   "regression_tests": [
     "tests/integration/test_same_name_skill_winner_lifecycle.py::test_a_declared_skill_wins_over_a_transitive_one_in_every_folder",
     "tests/integration/test_same_name_skill_winner_lifecycle.py::test_direct_skill_survives_bundle_selection_and_targeted_install",
+    "tests/integration/test_same_name_skill_winner_lifecycle.py::test_only_an_eligible_skill_source_can_shadow_a_deeper_provider",
+    "tests/integration/test_same_name_skill_winner_lifecycle.py::test_shadowed_native_root_keeps_uncontested_children",
+    "tests/integration/test_uninstall_local_reanchor_lifecycle.py::test_reanchor_keeps_a_unique_member_from_an_earlier_tied_provider",
     "tests/integration/test_same_name_skill_winner_lifecycle.py::test_a_deeper_skill_loses_to_an_equal_depth_tie_in_every_order"
   ]
 }

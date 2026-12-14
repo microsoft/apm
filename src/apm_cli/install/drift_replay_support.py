@@ -311,20 +311,40 @@ def replay_skill_winners(
 
         return NO_COLLISIONS
     from apm_cli.install.audit_target_roots import replay_targets
+    from apm_cli.install.package_resolution import effective_dependency_selection
     from apm_cli.install.skill_winners import (
         SkillClaim,
         decided_skill_sources,
         effective_skill_names,
         node_id,
         select_skill_winners,
+        skill_target_names,
     )
+    from apm_cli.install.target_filter import resolve_effective_package_targets
+    from apm_cli.native_plugins.scopes import record_harnesses
 
     claims = []
     for lock_dep, _install_path, package_info, selection in prepared:
         if not lock_dep.depth:
             continue  # the root's own skills deploy outside the selector, as install does
         dependency_ref = getattr(package_info, "dependency_ref", None)
-        targets = replay_targets(converged_targets, recorded_paths=lock_dep.deployed_files)
+        # The targets the replay deploys this package to, narrowed as its deploy is.
+        targets = resolve_effective_package_targets(
+            replay_targets(converged_targets, recorded_paths=lock_dep.deployed_files),
+            effective_dependency_selection(dependency_ref).target_subset,
+            package_info,
+            None,
+            lock_dep.get_unique_key(),
+        ).targets
+        record = lock_dep.native_plugin
+        native = (
+            frozenset()
+            if record is None
+            else record_harnesses(lock_dep.package_type, record.marketplace_path)
+        )
+        target_names = skill_target_names(targets, native)
+        if not target_names:
+            continue  # deploys no skill this replay, so shadows nothing
         claims.append(
             SkillClaim(
                 dep_key=lock_dep.get_unique_key(),
@@ -334,7 +354,7 @@ def replay_skill_winners(
                     package_info,
                     selected=selection.skill_subset,
                     skill_pairing=selection.skill_pairing,
-                    target_names=tuple(target.name for target in targets),
+                    target_names=target_names,
                     source_selection=(
                         decided_skill_sources(skill_integrator, package_info)
                         if skill_integrator is not None

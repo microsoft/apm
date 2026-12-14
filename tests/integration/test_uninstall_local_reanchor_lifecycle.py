@@ -1272,6 +1272,53 @@ def test_a_reanchor_ranks_shared_skill_writers_as_install_orders_them(
     _assert_reanchored_like_a_full_install(world)
 
 
+def test_reanchor_keeps_a_unique_member_from_an_earlier_tied_provider(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Both siblings move one level deeper; y still owns the directory, x its sole asset."""
+    from tests.lifecycle import driver, oracles
+    from tests.utils.lifecycle_state import LifecycleStateSnapshot
+
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    if driver.selected_driver() == "engine":
+        world.env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2] / "src")
+    vendor = world.project / "vendor"
+    _skill_package(vendor / "e", "e", ("../x", "../y"))
+    _skill_package(vendor / "z", "z", ("../e",))
+    for name in ("x", "y"):
+        _skill_package(vendor / name, name)
+        write(
+            vendor / name / ".apm/skills/shared/SKILL.md",
+            "---\nname: shared\ndescription: Shared\n---\n# Same\n",
+        )
+    write(vendor / "x/.apm/skills/shared/asset.txt", "only x\n")
+    _manifest(world, ["./vendor/e"], ["./vendor/z"])
+    (world.project / ".claude").mkdir()
+    asset = ".claude/skills/shared/asset.txt"
+    for args in (
+        ("install",),
+        ("uninstall", "./vendor/e"),
+        ("install", "--frozen"),
+        ("install", "--no-frozen"),
+        ("audit", "--ci"),
+    ):
+        before = LifecycleStateSnapshot.capture(world.project, targets=("claude",))
+        receipts = _receipts(world)
+        result = driver.run(world, args)
+        assert result.returncode == 0, result.stdout + result.stderr
+        oracles.check_output(result, oracles.operation_for(args))
+        after = LifecycleStateSnapshot.capture(world.project, targets=("claude",))
+        assert (world.project / asset).read_bytes() == b"only x\n"
+        lock = load_yaml(world.project / "apm.lock.yaml")
+        owners = {row["value"]: row["active_owner"] for row in lock["deployments"]}
+        assert owners[asset] == "local:vendor/x" and owners[_SHARED_SKILL] == "local:vendor/y"
+        if args[0] == "uninstall":
+            assert after.lockfile_bytes != before.lockfile_bytes
+            assert "local:vendor/e" in owners.values()
+        elif len(args) > 1:
+            assert after == before and _receipts(world) == receipts
+
+
 def test_a_reanchor_weighs_every_provider_of_a_shared_skill(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

@@ -121,7 +121,7 @@ def survivor_skill_winners(survivors, lockfile, default_targets) -> object:
     package, rebuilt or not: each claims the skill names it would deploy at
     its locked depth, so a name goes to the shallowest declaration (equal
     depths keep last-writer), as install decides. *default_targets* stand in for a survivor whose
-    own targets are not known.
+    own targets are not known (``None``); an empty target list deploys, and claims, nothing.
     """
     from ...install.package_resolution import effective_dependency_selection
     from ...install.skill_winners import (
@@ -129,10 +129,14 @@ def survivor_skill_winners(survivors, lockfile, default_targets) -> object:
         effective_skill_names,
         node_id,
         select_skill_winners,
+        skill_target_names,
     )
 
     claims = []
     for dep_ref, package_info, targets in survivors:
+        target_names = skill_target_names(default_targets if targets is None else targets)
+        if not target_names:
+            continue  # rebuilds no skill, so shadows nothing
         key = dep_ref.get_unique_key()
         row = lockfile.get_dependency(key) if lockfile is not None else None
         selection = effective_dependency_selection(dep_ref)
@@ -145,7 +149,7 @@ def survivor_skill_winners(survivors, lockfile, default_targets) -> object:
                     package_info,
                     selected=selection.skill_subset,
                     skill_pairing=selection.skill_pairing,
-                    target_names=tuple(t.name for t in (targets or default_targets)),
+                    target_names=target_names,
                 ),
             )
         )
