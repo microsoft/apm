@@ -83,6 +83,27 @@ def test_only_a_shallower_row_under_a_promoted_survivor_is_masked(
     assert broken is None or broken in verdict
 
 
+def test_a_row_drawn_under_the_wrong_tied_parent_fails() -> None:
+    """Root p0 also declares p7: at one depth with p6, p0 is the lowest key and wins."""
+    before, after = _p7_locks()
+    for lock in (before, after):
+        lock["dependencies"].insert(
+            0,
+            {
+                **lock["dependencies"][0],
+                "name": "p0",
+                "repo_url": "_local/p0",
+                "local_path": "./vendor/p0",
+            },
+        )
+    exempt = _exempt()
+    exempt.declares["p0"] = frozenset({"p7"})
+
+    _, verdict = _drawn_under_promoted(before, after, exempt)
+
+    assert verdict is not None and "lowest-key parent is p0" in verdict
+
+
 def test_a_row_drawn_under_a_survivor_that_does_not_declare_it_fails() -> None:
     before, after = _p7_locks()
 

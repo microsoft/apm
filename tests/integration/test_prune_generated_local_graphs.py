@@ -367,22 +367,43 @@ def _drawn_under_promoted(
     return drawn, None
 
 
+def _row_key(row: dict) -> str:
+    """A local row's unique key, the one children name in ``declaring_parent``."""
+    anchored = row.get("anchored_local_path")
+    return f"local:{anchored}" if anchored else row.get("local_path")
+
+
 def _drawn_row_broken(name: str, settled: dict, after: dict, declares) -> str | None:
-    """Why *name*'s new parent record is not the edge a resolve records, or None."""
+    """Why *name*'s new parent record is not the edge a resolve records, or None.
+
+    The parent must be the resolver's winner among every surviving declaring
+    parent: the nearest, ties to the lowest key (apm_resolver._select_nearest_parent).
+    """
     row = after[name]
     by_url = {other["repo_url"]: key for key, other in after.items()}
     parent = by_url.get(row.get("resolved_by"))
-    if parent is None or name not in declares.get(parent, ()):
+    declaring = [key for key in after if name in declares.get(key, ())]
+    if parent not in declaring:
         return f"install recorded {name} under {row.get('resolved_by')}, which does not declare it"
+    nearest = min(after[key].get("depth") or 1 for key in declaring)
+    winner = min(
+        (key for key in declaring if (after[key].get("depth") or 1) == nearest),
+        key=lambda key: _row_key(after[key]),
+    )
+    if parent != winner:
+        return (
+            f"install recorded {name} under {parent}, but the nearest lowest-key parent is {winner}"
+        )
     depth = row.get("depth") or 1
     if depth != (after[parent].get("depth") or 1) + 1:
         return f"install recorded {name} at depth {depth}, not one below {parent}"
     if depth > (settled[name].get("depth") or 1):
         return f"install recorded {name} deeper under {parent}"
-    anchored = after[parent].get("anchored_local_path")
-    expected = f"local:{anchored}" if anchored else after[parent].get("local_path")
-    if row.get("declaring_parent") != expected:
-        return f"install named {row.get('declaring_parent')} as {name}'s parent, not {expected}"
+    if row.get("declaring_parent") != _row_key(after[parent]):
+        return (
+            f"install named {row.get('declaring_parent')} as {name}'s parent, "
+            f"not {_row_key(after[parent])}"
+        )
     return None
 
 
