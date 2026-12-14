@@ -325,6 +325,25 @@ def test_frozen_clone_stays_clean_and_audit_only_warns_on_drift(
         assert world.attributes.read_bytes() == f"{_OPT_OUT}\n".encode()
 
 
+def test_update_from_a_subdirectory_keeps_the_project_block(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha)
+    world.ok("install")
+    block = world.attributes.read_bytes()
+    subdir = world.root / "src"
+    subdir.mkdir()
+
+    # apm update discovers the project above the working directory; the block
+    # follows that project's lock, not one keyed by the subdirectory.
+    world.attributes.write_bytes(b"*.md text\n")
+    result = world.runner.run(("update", "--yes"), cwd=subdir, env=world.env)
+    assert result.returncode == 0, _evidence(result)
+    assert world.attributes.read_bytes() == block + b"*.md text\n"
+    assert not (subdir / ".gitattributes").exists()
+
+
 def test_prune_matches_a_fresh_install_and_full_cleanup_deletes_an_apm_created_file(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

@@ -185,9 +185,9 @@ def deployed_paths(lockfile: Any) -> list[str]:
     """Every file path *lockfile* records as deployed, without directory entries."""
     if lockfile is None:
         return []
-    recorded: set[str] = set(getattr(lockfile, "local_deployed_files", None) or ())
-    for dependency in lockfile.get_all_dependencies():
-        recorded.update(dependency.deployed_files or ())
+    from ...core.deployment_ledger import DeploymentLedgerCodec
+
+    recorded = DeploymentLedgerCodec.legacy_deployed_file_claims(lockfile)
     paths = sorted(
         value
         for value in recorded
@@ -204,7 +204,8 @@ def deployed_paths(lockfile: Any) -> list[str]:
 def _has_children(paths: list[str], index: int) -> bool:
     """Whether sorted *paths* holds an entry below ``paths[index]`` (scans its prefix run)."""
     parent = paths[index]
-    for candidate in paths[index + 1 :]:
+    for position in range(index + 1, len(paths)):
+        candidate = paths[position]
         if not candidate.startswith(parent):
             return False
         if candidate[len(parent)] == "/":
@@ -249,7 +250,8 @@ def plan(text: str, *, key: str, prefix: str, paths: list[str], path: Path) -> _
         new_text = bom + block + text[len(bom) :]
         created = True
     else:
-        return None
+        # Nothing to mark: still report paths left unmarked, never silently.
+        return _Outcome(text=text, created_block=False, skipped=skipped) if skipped else None
     return _Outcome(text=new_text or None, created_block=created, skipped=skipped)
 
 
@@ -414,46 +416,81 @@ def note_frozen_run(replay: bool) -> None:
         _FROZEN_RUN.append(True)
 
 
-def keeps_generated_marking(run: Callable[..., _T]) -> Callable[..., _T]:
+_SKIP_ARGUMENTS = ("dry_run", "global_", "check_only", "frozen")
+
+
+def keeps_generated_marking(
+    run: Callable[..., _T] | None = None,
+    *,
+    locked: bool = False,
+    project_root: Callable[[], Path] | None = None,
+) -> Any:
     """Wrap a project-scope lifecycle command so the block follows its lockfile.
 
     Before the command: refuse a damaged file, changing nothing. After it: write
     the block from the recorded lock (a failed command only when it changed the
     lock, so the block reflects partial work and never intended work).
+    *locked*: the command does not hold the lifecycle lock around its callback
+    (the fast install entry), so the preflight and the sync each take it.
+    *project_root*: the command's own project discovery (``apm update`` walks up
+    from a subdirectory); the working directory or ``--root`` otherwise.
     """
+    if run is None:
+        return lambda inner: keeps_generated_marking(
+            inner, locked=locked, project_root=project_root
+        )
     signature = inspect.signature(run)
 
     @wraps(run)
     def wrapped(*args: Any, **kwargs: Any) -> _T:
         arguments = signature.bind_partial(*args, **kwargs).arguments
-        if any(arguments.get(name) for name in ("dry_run", "global_", "check_only", "frozen")):
+        if any(arguments.get(name) for name in _SKIP_ARGUMENTS):
             return run(*args, **kwargs)
         root = arguments.get("root")
-        target = _Target(Path(root) if root else Path.cwd())
+        if root:
+            target = _Target(Path(root))
+        else:
+            target = _Target(project_root() if project_root else Path.cwd())
         if target.path is None:  # not in a git work tree: nothing to mark
             return run(*args, **kwargs)
+        return _run_marked(run, args, kwargs, target, locked=locked)
+
+    return wrapped
+
+
+def _serialized(locked: bool) -> Any:
+    from contextlib import nullcontext
+
+    from ..locking import lifecycle_operation
+
+    return lifecycle_operation() if locked else nullcontext()
+
+
+def _run_marked(
+    run: Callable[..., _T], args: Any, kwargs: Any, target: _Target, *, locked: bool
+) -> _T:
+    with _serialized(locked):
         try:
             target.preflight()
         except GeneratedMarkingRefused as error:
             _exit_refused(error)
-        lock_before = _lock_stamp(target.project_root)
-        _FROZEN_RUN.clear()
-        succeeded = False
-        try:
-            result = run(*args, **kwargs)
-            succeeded = True
-            return result
-        except SystemExit as exit_:
-            succeeded = exit_.code in (0, None)
-            raise
-        except click.exceptions.Exit as exit_:
-            succeeded = exit_.exit_code == 0
-            raise
-        finally:
-            if not _FROZEN_RUN and (succeeded or _lock_stamp(target.project_root) != lock_before):
+    lock_before = _lock_stamp(target.project_root)
+    _FROZEN_RUN.clear()
+    succeeded = False
+    try:
+        result = run(*args, **kwargs)
+        succeeded = True
+        return result
+    except SystemExit as exit_:
+        succeeded = exit_.code in (0, None)
+        raise
+    except click.exceptions.Exit as exit_:
+        succeeded = exit_.exit_code == 0
+        raise
+    finally:
+        if not _FROZEN_RUN and (succeeded or _lock_stamp(target.project_root) != lock_before):
+            with _serialized(locked):
                 _sync_after(target, strict=succeeded)
-
-    return wrapped
 
 
 def _sync_after(target: _Target, *, strict: bool) -> None:

@@ -23,9 +23,7 @@ _PATH = Path(".gitattributes")
 
 def _lock(*deployed: str, local: tuple[str, ...] = ()) -> SimpleNamespace:
     dependency = SimpleNamespace(deployed_files=list(deployed))
-    return SimpleNamespace(
-        local_deployed_files=list(local), get_all_dependencies=lambda: [dependency]
-    )
+    return SimpleNamespace(local_deployed_files=list(local), dependencies={"acme/kit": dependency})
 
 
 def test_deployed_paths_lists_files_never_directories_or_user_surfaces() -> None:
@@ -60,6 +58,12 @@ def test_block_round_trip_keeps_every_user_byte(user: str) -> None:
     assert again is not None and again.text == text and not again.created_block
     removed = plan(text, key="/p", prefix="/p", paths=[], path=_PATH)
     assert removed is not None and removed.text == (user or None)
+
+
+def test_unrepresentable_paths_are_reported_even_with_nothing_to_mark() -> None:
+    outcome = plan("*.md text\n", key="/", prefix="", paths=["sp ace.md"], path=_PATH)
+    assert outcome is not None and outcome.text == "*.md text\n"
+    assert outcome.skipped == ["sp ace.md"]
 
 
 @pytest.mark.parametrize(

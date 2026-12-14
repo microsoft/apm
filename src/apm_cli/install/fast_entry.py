@@ -123,10 +123,11 @@ def fast_install_command(ctx: click.Context, lazy: Any) -> click.Command | None:
 
     from apm_cli.install.helpers.gitattributes import keeps_generated_marking
 
-    # A fast run keeps the .gitattributes block fresh through the same owner (#3207).
+    # A fast run keeps the .gitattributes block fresh through the same owner (#3207);
+    # its callback holds no lifecycle lock, so the owner takes it for its own I/O.
     return click.Command(
         "install",
-        callback=run if _decide_only() else keeps_generated_marking(run),
+        callback=run if _decide_only() else keeps_generated_marking(run, locked=True),
         params=[click.Option(["--frozen"], is_flag=True, default=None)],
         add_help_option=False,
     )

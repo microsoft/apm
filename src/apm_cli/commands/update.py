@@ -592,6 +592,12 @@ def _run_mcp_lsp_integration(
     )
 
 
+def _marking_project_root() -> Path:
+    """The project ``apm update`` acts on: the discovered manifest's directory."""
+    manifest_path, _refused = discover_project_manifest()
+    return manifest_path.parent if manifest_path is not None else Path.cwd()
+
+
 def _resolve_only_packages(packages: tuple[str, ...], declared: list) -> list[str] | None:
     """Resolve named packages to declared keys, or refuse with exit 1."""
     try:
@@ -852,7 +858,7 @@ def _reverified_lock(lockfile, lock_path: Path, logger, *, dry_run: bool, market
 @explicit_policy_option
 @click.pass_context
 @serialized_lifecycle
-@keeps_generated_marking
+@keeps_generated_marking(project_root=_marking_project_root)
 def update(
     ctx: click.Context,
     packages: tuple[str, ...],
