@@ -19,6 +19,7 @@ from ..utils.path_security import (
     PathTraversalError,
     ensure_path_within,
     has_symlink_component,
+    is_link_stat,
     validate_path_segments,
 )
 from ..utils.paths import portable_relpath
@@ -384,6 +385,14 @@ def _explicit_scan_candidate(root: Path, relative: str) -> Path:
     return candidate
 
 
+def _is_link_entry(path: Path) -> bool:
+    """Whether a listed entry is a symlink or a Windows directory junction (one lstat)."""
+    try:
+        return is_link_stat(path.lstat())
+    except FileNotFoundError:
+        return False
+
+
 def ignore_non_content(directory: str, contents: list[str]) -> list[str]:
     """``shutil.copytree`` ignore callback that filters non-content artifacts.
 
@@ -403,7 +412,7 @@ def ignore_non_content(directory: str, contents: list[str]) -> list[str]:
     return [
         c
         for c in contents
-        if (Path(directory) / c).is_symlink()
+        if _is_link_entry(Path(directory) / c)
         or c == MARKER_FILENAME
         or is_vcs_metadata_name(c)
         or is_generated_python_artifact(Path(c))
