@@ -314,9 +314,11 @@ def test_unknown_policy_keys_warn_and_do_not_block(lifecycle_world: World) -> No
     _select(world, _serve(world, "future.yml", yaml.safe_dump(document).encode()))
 
     result = _install_exec(world)
+    status = _run(world, ["policy", "status"])
 
     assert result.returncode == 0, _output(result)
-    assert "future_section" in _output(result), _output(result)
+    assert status.returncode == 0, _output(status)
+    assert "future_section" in _output(status), _output(status)
     assert _git_host_policy_requests(world) == []
 
 

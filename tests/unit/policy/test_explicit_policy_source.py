@@ -242,3 +242,24 @@ def test_install_logger_names_an_explicit_source_once_even_when_off(
     text = out.out + out.err
     assert "Policy: file:/p.yml" in text
     assert text.count("Discovered policy source org:contoso/.github could not be loaded") == 1
+
+
+@pytest.mark.parametrize(
+    ("ref", "accepted"),
+    [
+        ("https://policies.example.com/apm-policy.yml", True),
+        ("/etc/apm/apm-policy.yml", True),
+        ("./apm-policy.yml", True),
+        ("http://policies.example.com/apm-policy.yml", False),
+        ("contoso/.github", False),
+        ("org", False),
+    ],
+)
+def test_selected_source_accepts_only_a_file_or_https_url(ref: str, accepted: bool) -> None:
+    from apm_cli.policy.selected_source import unsupported_selected_source
+
+    reason = unsupported_selected_source(ref)
+
+    assert (reason is None) is accepted
+    if not accepted:
+        assert "APM_POLICY_SOURCE" in reason and "https://" in reason
