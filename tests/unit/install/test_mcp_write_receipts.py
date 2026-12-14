@@ -561,8 +561,14 @@ def test_an_excluded_runtime_is_never_retired(project: Path, exclude: str) -> No
     assert _config(project).read_bytes() == before
 
 
+# The entry is still there, but Claude's strict JSON reader cannot parse a comment.
+_COMMENTED = '{ // note\n "mcpServers": ' + json.dumps({SERVER: ENTRY}) + "}"
+
+
 @pytest.mark.parametrize(
-    "document", ["{not json", "[]", "3"], ids=["truncated", "list-root", "scalar"]
+    "document",
+    ["{not json", "[]", "3", _COMMENTED],
+    ids=["truncated", "list-root", "scalar", "commented-strict-json"],
 )
 def test_an_unreadable_config_keeps_its_evidence_and_reports_it(
     project: Path, document: str
@@ -1491,25 +1497,39 @@ def test_a_refusal_in_one_profile_never_marks_another_profile_s_record(
     assert not logger.removed and not logger.warnings
 
 
+_JSONC = '// JetBrains keeps comments\n{\n  "servers": {},\n}\n'
+
+
 @pytest.mark.parametrize(
-    ("name", "text", "parses"),
+    ("name", "text", "jsonc", "parses"),
     [
-        ("mcp.json", "[]", False),
-        ("mcp.json", "3", False),
-        ("mcp.json", '{"servers": {', False),
-        ("mcp.json", '// JetBrains keeps comments\n{\n  "servers": {},\n}\n', True),
-        ("mcp.json", "", True),
-        ("config.yaml", "- a\n", False),
-        ("config.toml", "[mcp_servers]\n", True),
+        ("mcp.json", "[]", False, False),
+        ("mcp.json", "3", False, False),
+        ("mcp.json", '{"servers": {', False, False),
+        ("mcp.json", _JSONC, True, True),
+        ("mcp.json", _JSONC, False, False),
+        ("mcp.json", "", False, True),
+        ("config.yaml", "- a\n", False, False),
+        ("config.toml", "[mcp_servers]\n", False, True),
     ],
-    ids=["list-root", "scalar", "truncated", "empty-jsonc", "blank", "yaml-list-root", "toml"],
+    ids=[
+        "list-root",
+        "scalar",
+        "truncated",
+        "empty-jsonc",
+        "jsonc-for-a-strict-reader",
+        "blank",
+        "yaml-list-root",
+        "toml",
+    ],
 )
 def test_an_empty_server_table_proves_absence_only_for_an_object_document(
-    tmp_path: Path, name: str, text: str, parses: bool
+    tmp_path: Path, name: str, text: str, jsonc: bool, parses: bool
 ) -> None:
     """Gate C (d): a ``[]`` root holds no entry APM wrote, so an empty table read from it
-    is not evidence of absence; a valid commented (JSONC) empty file is."""
+    is not evidence of absence. A commented file is valid only in its reader's dialect:
+    JSONC for IntelliJ, never for a strict JSON reader."""
     config = tmp_path / name
     config.write_text(text, encoding="utf-8")
 
-    assert _parses(str(config)) is parses
+    assert _parses(str(config), jsonc=jsonc) is parses
