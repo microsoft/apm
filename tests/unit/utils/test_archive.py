@@ -616,10 +616,37 @@ def test_a_staging_container_left_by_a_hard_kill_is_not_an_installed_package(
     container = modules / "acme" / ".apm-stage-x1"
     for leftover in (".payload", ".previous"):
         (container / leftover / "skills" / "one").mkdir(parents=True)
-        (container / leftover / "apm.yml").write_text("name: skills\n")
         (container / leftover / "skills" / "one" / "SKILL.md").write_text("# one\n")
+    (container / ".payload" / "apm.yml").write_text("name: skills\n")
 
     installed = _scan_installed_packages(modules)
 
+    # The .previous copy has no root manifest: its skill must not surface either.
     assert installed == ["acme/skills"]
-    assert (container / ".payload" / "apm.yml").exists()
+    assert (container / ".previous" / "skills" / "one" / "SKILL.md").exists()
+
+
+def test_a_failed_restore_keeps_the_only_copy_and_names_it(tmp_path: Path) -> None:
+    """Promotion and restore both fail: the old install survives where the error says (#3110)."""
+    import errno
+
+    from apm_cli.utils.archive import staged_directory
+
+    target = tmp_path / "pkg"
+    target.mkdir()
+    (target / "apm.yml").write_bytes(b"name: installed\n")
+    real_replace = os.replace
+
+    def refuse_into_target(src: object, dst: object) -> None:
+        if Path(str(dst)) == target:
+            raise OSError(errno.EXDEV, "cross-device link", str(dst))
+        real_replace(src, dst)
+
+    with patch("os.replace", side_effect=refuse_into_target), pytest.raises(Exception) as failed:
+        with staged_directory(target) as payload:
+            (payload / "apm.yml").write_bytes(b"name: new\n")
+
+    kept = [p for p in tmp_path.rglob("apm.yml") if p.read_bytes() == b"name: installed\n"]
+    assert len(kept) == 1, sorted(str(p) for p in tmp_path.rglob("*"))
+    assert str(kept[0].parent) in str(failed.value)
+    assert f"move it back to {target}" in str(failed.value)
