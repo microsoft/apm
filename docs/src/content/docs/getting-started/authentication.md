@@ -238,6 +238,11 @@ never your git, registry or `.netrc` credentials:
 `<NAME>` is the `--name` you registered, normalized like registry names
 (`corp-main` -> `CORP_MAIN`). Bearer wins when both are set.
 
+APM masks the values of its credential variables in command output. The
+`*_USER_<NAME>` variables hold a username, not a secret, so they are not
+masked: put a token used as a username in the `*_TOKEN_<NAME>` or
+`*_PASS_<NAME>` variable instead.
+
 ```bash frame="terminal"
 export APM_MARKETPLACE_TOKEN_CORP=your_token
 apm marketplace add https://catalog.example.com/team/marketplace.json --name corp

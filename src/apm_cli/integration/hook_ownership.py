@@ -2041,14 +2041,14 @@ def _record_state(json_path: Path, sidecar: dict, unreadable: bool) -> str:
 
 
 def _commands_suffix(entries: list[tuple[str, dict]]) -> str:
-    from apm_cli.utils.diagnostics import printable_ascii_text
+    from apm_cli.hook_contract import display_hook_command
 
     commands = list(
         dict.fromkeys(c for event, entry in entries for c in _entry_commands(event, entry))
     )
     if not commands:
         return ""
-    return f" (command: {printable_ascii_text('; '.join(commands))})"
+    return f" (command: {display_hook_command('; '.join(commands))})"
 
 
 _SIDECAR_MEMO = "hook-ownership-sidecars"
