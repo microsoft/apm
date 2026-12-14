@@ -1256,3 +1256,50 @@ def test_a_failed_lock_write_moves_the_rekeyed_copy_back(
         p.relative_to(copy).as_posix(): p.read_bytes() for p in copy.rglob("*") if p.is_file()
     } == copy_files
     assert not (world.project / "apm_modules" / "_local" / "f").exists()
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0, reason="needs POSIX permissions as non-root"
+)
+def test_a_failed_rekey_move_names_what_prune_already_removed(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A re-key move that fails after the orphans went is reported as it is (#5435, I7).
+
+    Prune removes d and e, then cannot move f's copy out of its read-only
+    bucket. The move is undone and the lockfile is not written, but d and e
+    are gone: the error names them and never claims every file is kept. The
+    printed remedy then finishes the prune.
+    """
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    copy = _promoted_chain(world)
+    modules = world.project / "apm_modules"
+    lock = world.project / "apm.lock.yaml"
+    lock_bytes = lock.read_bytes()
+    removed = sorted(
+        p.parent.relative_to(modules).as_posix()
+        for p in modules.rglob("apm.yml")
+        if p.parent.name in ("d", "e")
+    )
+    copy.parent.chmod(0o555)
+    try:
+        failed = world.apm("prune", expect=None)
+    finally:
+        copy.parent.chmod(0o755)
+
+    text = _output(failed)
+    assert failed.returncode == 1, text
+    assert "every file is kept" not in text, text
+    assert "apm.lock.yaml was not changed" in text, text
+    assert f"Package directories already removed: {', '.join(removed)}." in text, text
+    assert lock.read_bytes() == lock_bytes
+    assert (copy / "apm.yml").is_file() and not (modules / "_local" / "f").exists()
+    assert not any((modules / path).exists() for path in removed)
+    assert "Run 'apm prune' to finish the filesystem cleanup, then run 'apm audit'" in text, text
+
+    finished = _output(world.apm("prune"))
+    assert set(_rows(world)) == {"_local/f"}, (finished, sorted(_rows(world)))
+    assert (modules / "_local" / "f" / "apm.yml").is_file() and not copy.exists()
+    assert (world.project / _F_SKILL / "SKILL.md").is_file()
+    audited = world.apm("audit", expect=None)
+    assert audited.returncode == 0, _output(audited)
