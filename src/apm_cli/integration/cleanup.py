@@ -1646,7 +1646,7 @@ def remove_stale_deployed_files(
             (
                 f"Cowork: skipping {_cowork_orphans_skipped} stale lockfile "
                 f"{'entry' if _cowork_orphans_skipped == 1 else 'entries'}"
-                f" -- OneDrive path not detected.\n{COWORK_SKILLS_DIR_UNDETECTED.sentence()} "
+                f" -- OneDrive path not detected. {COWORK_SKILLS_DIR_UNDETECTED.sentence()} "
                 "Alternatively, set APM_COPILOT_COWORK_SKILLS_DIR."
             ),
             package=dep_key,
