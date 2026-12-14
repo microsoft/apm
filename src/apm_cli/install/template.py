@@ -347,6 +347,9 @@ def preflight_skill_materializations(
     ctx.skill_baseline_refused = bool(refused)
     if not refused:
         collect_skill_paths(ctx, prepared)  # the skill folders the lockfile records (#5990)
+        from apm_cli.install.skill_winners import install_skill_winners
+
+        install_skill_winners(ctx, prepared, plans)  # one same-name decision, before any write
     return plans, local_plan
 
 

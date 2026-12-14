@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 from apm_cli.core import remediation as _remediation
 from apm_cli.install.deployed_paths import deployed_path_entry
 from apm_cli.install.services import enforce_agent_plugin_deployment_boundary
+from apm_cli.install.skill_winners import SHALLOWEST_WINS, keep_won_skills
 from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator
 from apm_cli.integration.skill_adoption import (
@@ -365,8 +366,8 @@ class SkillIntegrator(BaseIntegrator):
 
     selected_skill_sources = staticmethod(selected_skill_sources)
     find_unmanaged_conflicts = find_unmanaged_conflicts
-    # A skill another package deployed is replaced: the last installed wins.
-    SHARED_PATH_RULE = "last-installed-wins"
+    # A skill another package also ships deploys from the shallowest declaration (#5832).
+    SHARED_PATH_RULE = SHALLOWEST_WINS
     preflight_skill_selection = staticmethod(_preflight_selection)
 
     def __init__(self) -> None:
@@ -1666,6 +1667,7 @@ class SkillIntegrator(BaseIntegrator):
         package_info = copy(package_info)
         package_info.install_path = package_info.install_path.resolve()
         selection = self.selected_skill_sources(package_info)
+        selection = keep_won_skills(self, package_info, selection, diagnostics)
 
         if selection.route == "subskills":
             # Non-skill packages may still ship sub-skills under .apm/skills/.
