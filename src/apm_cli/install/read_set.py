@@ -434,10 +434,15 @@ def _wrap_path(name: str) -> Any:
         if result:
             if _SEEN is not None:  # Tb-1 and C1, as _wrap_stat notes them
                 _SEEN(path, name in _PATH_FOLLOWED, _PATH_FOLLOWED.get(name))
-        elif name in ("exists", "lexists") or _lstat(_raw(path)) is None:
+            return result
+        info = None if name in ("exists", "lexists") else _lstat(_raw(path))
+        if info is None:
             _note_absent(path)  # AUD W1/#6053 H3: nt._path_* answer absence without raising
+        elif _SEEN is not None and not _is_link(info):
+            # Present, of another type than asked: the type os.stat would have noted (C1).
+            _SEEN(path, name in _PATH_FOLLOWED, stat.S_IFMT(info.st_mode))
         elif _SEEN is not None:
-            _SEEN(path)  # present, of another type than asked
+            _SEEN(path)  # a link: its chain is keyed whole at the snapshot
         return result
 
     _REAL[f"path.{name}"] = real

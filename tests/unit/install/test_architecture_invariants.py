@@ -58,7 +58,7 @@ KNOWN_LARGE_MODULES = {
     # read_set.py: car D's Windows read set (#6086) composed with the record-validity
     # checks of #6092/#6181 (each under budget alone). Splitting the Windows probes
     # into their own module is tracked as follow-up.
-    "read_set.py": 1126,
+    "read_set.py": 1131,
     # #5455: the manifest refusal (one local dependency directory spelled twice)
     # runs in InstallService.run before pre-install scripts can write.
     # #3188: the frozen leftover refusal raises here, after every preflight.

@@ -265,3 +265,97 @@ def test_a_warned_run_never_records_on_any_windows_console(warning) -> None:
     assert refusal.startswith("a warning or error line")
     assert stderr_refusal.startswith("a warning or error line")
     assert local_repass_record._output_refusal(_NOOP, "") == ""
+
+
+# Windows answers os.path.isfile/isdir in nt._path_* without os.stat. These doubles do
+# the same (no os.stat), so each cell proves the wrapper's own noting on every platform.
+_NO_STAT = {
+    "isfile-true-deleted": ("isfile", True, "deleted"),
+    "isdir-true-retyped": ("isdir", True, "kind"),
+    "isfile-false-retyped": ("isfile", False, "kind"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_NO_STAT))
+def test_a_path_probe_that_never_stats_still_notes_what_it_saw(tmp_path, monkeypatch, case):
+    """Car D x #6092: Tb-2 (present, then deleted) and C1 (the type the probe proved,
+    or the one it saw when the answer was False) apply to nt._path_* probes too."""
+    name, answer, change = _NO_STAT[case]
+    probed = tmp_path / "probed"
+    if name == "isdir" or not answer:
+        probed.mkdir()
+    else:
+        probed.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(os.path, name, lambda path: answer)
+    probe = read_set._wrap_path(name)
+    reads = read_set.start()
+    try:
+        assert probe(probed) is answer
+    finally:
+        read_set.stop(reads)
+    was_dir = probed.is_dir()
+    if was_dir:
+        probed.rmdir()
+    else:
+        probed.unlink()
+    if change == "kind" and was_dir:
+        probed.write_text("now a file", encoding="utf-8")
+    elif change == "kind":
+        probed.mkdir()
+
+    with pytest.raises(ValueError, match=rf"changed during the run \({change}\)"):
+        read_set.snapshot(reads, time.time_ns())
+    assert probed.exists() is (change == "kind")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="junctions are Windows")
+def test_a_dotdot_climbing_out_of_a_junction_makes_no_snapshot(tmp_path):
+    """R2/4b on Windows: a junction reports as a directory, yet a retarget keeps its
+    own identity; a '..' climbing out of one makes no snapshot, like a link."""
+    import _winapi
+
+    base = os.path.realpath(tmp_path)
+    d = os.path.join(base, "D")
+    os.makedirs(os.path.join(d, "deep"))
+    _winapi.CreateJunction(os.path.join(d, "deep"), os.path.join(d, "jump"))
+    with open(os.path.join(d, "T"), "w", encoding="utf-8") as handle:
+        handle.write("real")
+    try:
+        os.symlink("jump\\..\\T", os.path.join(d, "L"))
+    except OSError:
+        pytest.skip("symlinks need a privilege this runner lacks")
+    reads = read_set.start()
+    try:
+        os.path.isfile(os.path.join(d, "L"))
+    finally:
+        read_set.stop(reads)
+
+    with pytest.raises(ValueError, match=r"climbs with '\.\.' through a link"):
+        read_set.snapshot(reads, time.time_ns())
+    assert os.path.isfile(os.path.join(d, "T"))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the nt._path_* probes are Windows")
+@pytest.mark.parametrize(("name", "change"), [("isfile", "deleted"), ("isdir", "kind")])
+def test_a_real_windows_path_probe_keeps_tb2_and_c1(tmp_path, name, change):
+    """AUD cells (a) and (b) on Windows CI: os.path.isfile True then deleted, and
+    os.path.isdir True then replaced by a file, both make no snapshot."""
+    probed = tmp_path / "probed"
+    if name == "isdir":
+        probed.mkdir()
+    else:
+        probed.write_text("{}", encoding="utf-8")
+    reads = read_set.start()
+    try:
+        assert getattr(os.path, name)(probed) is True
+    finally:
+        read_set.stop(reads)
+    if name == "isdir":
+        probed.rmdir()
+        probed.write_text("now a file", encoding="utf-8")
+    else:
+        probed.unlink()
+
+    with pytest.raises(ValueError, match=rf"changed during the run \({change}\)"):
+        read_set.snapshot(reads, time.time_ns())
+    assert probed.exists() is (change == "kind")
