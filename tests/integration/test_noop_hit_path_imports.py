@@ -6,7 +6,9 @@ fast path proves already deployed makes no request, so it must not import
 still hashed: a changed byte forces the full install, and the hit writes nothing.
 
 The real CLI over the tree-10 offline world: install once, then a traced
-re-install must take the no-op fast path with the HTTP stack unloaded.
+re-install must take the no-op fast path with the HTTP stack unloaded, and the
+next one (#3+) must replay the verified-state record without loading the
+console stack (rich, click) either.
 """
 
 from __future__ import annotations
@@ -30,9 +32,20 @@ pytestmark = [
     pytest.mark.promise("P-OWN-cli-startup-import-budget"),
 ]
 
-_NO_HIT = ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILD_ID", "GITLAB_CI", "BUILDKITE")
-_HEAVY = ("requests", "urllib3", "charset_normalizer", "idna", "certifi", "http.client")
-_NOOP = "install fast path: no-op (desired state already deployed)"
+# SSL_CERT_DIR is a recorded replay input on some hosts: drop it so #3 can hit.
+_NO_HIT = (
+    "CI",
+    "GITHUB_ACTIONS",
+    "TF_BUILD",
+    "BUILD_ID",
+    "GITLAB_CI",
+    "BUILDKITE",
+    "SSL_CERT_DIR",
+)
+_HTTP = ("requests", "urllib3", "charset_normalizer", "idna", "certifi", "http.client")
+_CONSOLE = ("rich", "click")
+_HEAVY = _HTTP + _CONSOLE
+_NOOP = "install fast path: no-op ("
 # The console script's own entry (pyproject: apm = apm_cli.entrypoint:main),
 # reporting which heavy modules the run loaded once it is done.
 _ENTRY = (
@@ -58,11 +71,11 @@ def world():
             env = {k: v for k, v in served.env.items() if k not in _NO_HIT}
             env["PYTHONPATH"] = str(Path(apm_cli.__file__).resolve().parents[1])
 
-            def install() -> subprocess.CompletedProcess:
+            def install(mode: str = "trace") -> subprocess.CompletedProcess:
                 return subprocess.run(
                     [sys.executable, "-c", _ENTRY, "install"],
                     cwd=project,
-                    env=dict(env, APM_INSTALL_FAST_PATH="trace"),
+                    env=dict(env, APM_INSTALL_FAST_PATH=mode),
                     capture_output=True,
                     text=True,
                     timeout=600,
@@ -104,8 +117,22 @@ def test_a_noop_hit_does_not_import_the_http_stack(world) -> None:
 
     assert hit.returncode == 0, hit.stderr[-2000:]
     assert _NOOP in hit.stderr
-    assert _heavy(hit) == []
+    assert not set(_heavy(hit)) & set(_HTTP)
     assert _tree(project) == before  # the hit writes nothing: byte-identical to the install
+
+
+def test_a_verified_state_replay_loads_neither_http_nor_console(world) -> None:
+    install, project = world
+    recorded = install("verdict")
+    assert recorded.returncode == 0, recorded.stderr[-2000:]
+    before = _tree(project)
+
+    replay = install("verdict")
+
+    assert replay.returncode == 0, replay.stderr[-2000:]
+    assert "[i] verdict record: hit" in replay.stderr
+    assert _heavy(replay) == []
+    assert _tree(project) == before
 
 
 def test_a_changed_byte_forces_the_full_install(world) -> None:
