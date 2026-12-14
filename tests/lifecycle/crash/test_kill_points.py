@@ -56,4 +56,7 @@ def test_a_dropped_journal_phase_breaks_convergence(tmp_path: Path) -> None:
     assert cell.killed.returncode in KILLED, cell.killed.stdout + cell.killed.stderr
     assert cell.control.returncode == 0, cell.control.stdout + cell.control.stderr
     problems = law_problems(cell)
-    assert any(problem.startswith("after the kill") for problem in problems), problems
+    # Red on the law itself (the state after the kill, the rerun's exit or its
+    # convergence), never because the seam missed its phase.
+    assert problems, "dropping DeployJournal.restore must break the crash law"
+    assert not any(problem.startswith("kill point not reached") for problem in problems), problems
