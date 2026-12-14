@@ -91,8 +91,6 @@ def shadowed_declared_skills(package_info, deployed_files) -> list[str]:
         ):
             return []
         deployed = SkillIntegrator._skill_names_in_directory(bundle)
-        if not deployed & _deployed_skill_names(deployed_files):
-            return []
         return sorted(
             child.name
             for child in declared.iterdir()
