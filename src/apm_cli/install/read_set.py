@@ -663,10 +663,12 @@ def _digest(path: str, info: os.stat_result) -> str:
     )
     fd = os.open(path, flags)
     with os.fdopen(fd, "rb") as handle:
-        opened = os.fstat(handle.fileno())
-        if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+        if _tuple(os.fstat(handle.fileno())) != _tuple(info):
             raise ValueError(f"{path} changed while read")
-        return hashlib.sha256(handle.read()).hexdigest()
+        digest = hashlib.sha256(handle.read()).hexdigest()
+        if _tuple(os.fstat(handle.fileno())) != _tuple(info):  # written while hashed
+            raise ValueError(f"{path} changed while read")
+        return digest
 
 
 def _kind(info: os.stat_result | None, path: str, *, allow_links: bool = False) -> str:
@@ -745,6 +747,10 @@ def snapshot(
     opened, probed, listed = (
         reads.resolved(raw) for raw in (reads.opened, reads.probed, reads.listed)
     )
+    for path in sorted(reads.chmodded & (opened | listed)):
+        # AUD (b): a no-op chmod moves ctime, so its settle check is mtime only; a read
+        # or listed path must keep both, or a change that restores mtime would hide.
+        raise ValueError(f"{path}: its mode was set during the run and it was read")
     for path in opened | probed | listed:
         if path == "/proc" or path.startswith("/proc/"):
             raise ValueError(f"read {path}")  # opaque per-process state (AUD E2)

@@ -10,6 +10,7 @@ else, or any doubt, keeps name lists.
 from __future__ import annotations
 
 import os
+import re
 import stat
 import sys
 import time
@@ -20,6 +21,7 @@ from pathlib import Path
 _TICK_S = 0.015
 
 # AUD D4: local filesystems whose directory times follow POSIX on create/delete.
+# No ntfs/refs: every Windows listing keeps its names (#6181 b'); adding them reopens T4.
 LISTING_FILESYSTEMS = frozenset({"ext4", "xfs", "btrfs", "apfs", "hfs", "tmpfs", "zfs"})
 
 
@@ -42,11 +44,17 @@ def _linux_fs_type(path: str) -> str | None:
             fields = line.split()
             if len(fields) < 3:
                 continue
-            point = fields[1].replace("\\040", " ")
+            point = _unescape_mount(fields[1])
             inside = path == point or path.startswith(point.rstrip("/") + "/")
             if inside and len(point) >= len(best):
                 best, kind = point, fields[2]
     return kind
+
+
+def _unescape_mount(field: str) -> str:
+    """A /proc/self/mounts path field: the kernel writes space, tab, newline and
+    backslash as \\ooo octal escapes."""
+    return re.sub(r"\\([0-7]{3})", lambda match: chr(int(match.group(1), 8)), field)
 
 
 def _darwin_fs_type(path: str) -> str | None:

@@ -1139,3 +1139,71 @@ def test_relinking_a_base_directory_a_dotdot_climbs_out_of_never_hits(tmp_path, 
     assert os.lstat(link).st_ino == inode and os.readlink(link) == text
     assert not os.path.exists(link)
     assert read_set.unchanged(shot, issued) != ""
+
+
+@pytest.mark.parametrize("read", ["opened", "listed"])
+def test_a_no_op_chmod_of_a_read_path_never_hides_a_concurrent_change(tmp_path, read) -> None:
+    """AUD (b): the run's own no-op chmod of a path it read or listed would leave only
+    mtime to judge it; a concurrent change that restores mtime would then hide, so
+    such a path makes no snapshot."""
+    target = tmp_path / ("hook.sh" if read == "opened" else "skills")
+    if read == "opened":
+        target.write_text("echo a\n", encoding="utf-8")
+    else:
+        target.mkdir()
+        (target / "a.md").write_text("x", encoding="utf-8")
+    _settled(target)
+    mode = stat.S_IMODE(os.lstat(target).st_mode)
+    times = (os.lstat(target).st_atime_ns, os.lstat(target).st_mtime_ns)
+
+    def change() -> None:
+        if read == "opened":
+            target.write_text("echo b\n", encoding="utf-8")  # same size
+        else:
+            (target / "b.md").write_text("y", encoding="utf-8")
+        os.utime(target, ns=times)
+
+    def run() -> None:
+        if read == "opened":
+            target.read_text(encoding="utf-8")
+        else:
+            os.listdir(target)
+        os.chmod(target, mode)  # the engine's own no-op chmod
+        _outside(change)
+
+    reads = _captured(run)
+
+    with pytest.raises(ValueError, match=r"mode was set during the run and it was read"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+    assert os.lstat(target).st_mtime_ns == times[1]
+
+
+def test_a_same_size_edit_that_restores_mtime_is_never_hashed_as_the_read(tmp_path) -> None:
+    """AUD T1: a racy file is hashed only while the open file still has the snapshot's
+    whole stat tuple; an in-place edit that restores mtime still moves ctime."""
+    racy = tmp_path / "a.md"
+    racy.write_text("aaaa", encoding="utf-8")
+    info = os.lstat(racy)
+    time.sleep(0.01)
+    racy.write_text("bbbb", encoding="utf-8")  # same size, same inode
+    os.utime(racy, ns=(info.st_atime_ns, info.st_mtime_ns))
+
+    with pytest.raises(ValueError, match=r"changed while read"):
+        read_set._digest(str(racy), info)
+    assert racy.read_text(encoding="utf-8") == "bbbb"
+
+
+@pytest.mark.parametrize(
+    ("field", "point"),
+    [
+        ("/mnt/a\\040b", "/mnt/a b"),
+        ("/mnt/a\\011b", "/mnt/a\tb"),
+        ("/mnt/a\\012b", "/mnt/a\nb"),
+        ("/mnt/a\\134b", "/mnt/a\\b"),
+    ],
+    ids=["space", "tab", "newline", "backslash"],
+)
+def test_a_mount_point_decodes_every_kernel_escape(field, point) -> None:
+    """AUD T5: an undecoded mount point never matches, so the parent mount's type
+    would be trusted for a FUSE or NFS listing under it."""
+    assert listing_capability._unescape_mount(field) == point
