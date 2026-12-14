@@ -260,17 +260,44 @@ _PLACEHOLDER_RE = re.compile(
 )
 
 
-def retired_placeholders(native: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
-    """Whether *native*'s args or env carry a placeholder *current* no longer writes.
+def retired_placeholders(
+    native: Mapping[str, Any], current: Mapping[str, Any], info: Mapping[str, Any] | None
+) -> bool:
+    """Whether *native* is *current* as an earlier release wrote it, placeholders as text.
 
     An earlier release wrote an unset ``{name}`` or an unexpanded reference as
-    text (#5881); the current render writes a value or a native reference instead.
+    text (#5881). *native* qualifies only when its other fields equal *current*'s
+    and each differing ``args`` or ``env`` value is its current value with the
+    placeholders the declaration (*info*) spells still in place: an unrelated
+    edit, or braces inside a resolved value, never qualify.
     """
+    sources = [(info or {}).get(key) for key in ("_raw_stdio", "packages", "_apm_env_overlay")]
+    declared = sorted(set(_PLACEHOLDER_RE.findall(json.dumps(sources, default=str))))
+    fields = ("args", "env")
+    if not declared or {k: v for k, v in native.items() if k not in fields} != {
+        k: v for k, v in current.items() if k not in fields
+    }:
+        return False
+    old_args, new_args = native.get("args") or [], current.get("args") or []
+    old_env, new_env = native.get("env") or {}, current.get("env") or {}
+    if len(old_args) != len(new_args) or set(old_env) != set(new_env):
+        return False
+    pairs = [*zip(old_args, new_args, strict=True), *((old_env[k], new_env[k]) for k in old_env)]
+    changed = [(old, new) for old, new in pairs if old != new]
+    spelled = re.compile("(" + "|".join(map(re.escape, declared)) + ")")
+    return bool(changed) and all(
+        isinstance(old, str) and isinstance(new, str) and _as_written(old, spelled, new)
+        for old, new in changed
+    )
 
-    def found(entry: Mapping[str, Any]) -> set[str]:
-        return set(_PLACEHOLDER_RE.findall(json.dumps([entry.get("args"), entry.get("env")])))
 
-    return bool(found(native) - found(current))
+def _as_written(old: str, spelled: re.Pattern[str], new: str) -> bool:
+    """Whether *old* is *new* with declared placeholders written as text in its place."""
+    parts = spelled.split(old)
+    if len(parts) == 1:
+        return False
+    pattern = "".join(".*?" if index % 2 else re.escape(part) for index, part in enumerate(parts))
+    return re.fullmatch(pattern, new, flags=re.S) is not None
 
 
 class RuntimeEnvSubstitution:

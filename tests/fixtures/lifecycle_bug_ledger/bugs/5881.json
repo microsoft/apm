@@ -19,6 +19,11 @@
     "tests/integration/test_mcp_unresolved_placeholder_lifecycle.py::test_the_root_manifest_reads_the_host_environment_and_names_an_unset_one",
     "tests/integration/test_mcp_npm_launcher_identity_lifecycle.py::test_a_non_boolean_secret_marker_is_written_as_ruled",
     "tests/integration/test_mcp_unresolved_placeholder_lifecycle.py::test_a_local_bundle_reads_only_the_variables_its_server_declares",
-    "tests/unit/integration/test_mcp_root_authored_provenance.py::test_only_the_owners_grant_host_environment_reads"
+    "tests/unit/integration/test_mcp_root_authored_provenance.py::test_only_the_owners_grant_host_environment_reads",
+    "tests/integration/test_mcp_unresolved_placeholder_lifecycle.py::test_an_entry_written_with_a_placeholder_heals_on_the_next_install",
+    "tests/integration/test_mcp_unresolved_placeholder_lifecycle.py::test_an_edit_beside_an_old_placeholder_is_kept",
+    "tests/integration/test_mcp_unresolved_placeholder_lifecycle.py::test_braces_inside_a_resolved_value_are_not_a_retired_placeholder",
+    "tests/lifecycle/scenarios/test_mcp_entry_fingerprint.py::test_an_unedited_entry_with_a_host_argument_reference_is_removed",
+    "tests/lifecycle/scenarios/test_mcp_entry_fingerprint.py::test_a_literal_reference_entry_with_no_fingerprint_survives_removal"
   ]
 }
