@@ -1677,13 +1677,12 @@ class SkillIntegrator(BaseIntegrator):
         package_info = copy(package_info)
         package_path = package_info.install_path.resolve()
         package_info.install_path = package_path
-        from apm_cli.install.skill_winners import selected_route_sources
-
-        selection = self.skill_source_memo.get(memo_key)  # already narrowed by path
+        selection = self.skill_source_memo.get(memo_key)  # the decision's listing, as narrowed
         if selection is None:
-            selection = selected_route_sources(
-                self.selected_skill_sources(package_info), package_info, skill_subset
-            )
+            selection = self.selected_skill_sources(package_info)
+            if selection.route == "bundle" and skill_subset and walks_bundle(package_info):
+                _source_paths = resolved_skill_paths(package_path, skill_subset, package_info)
+                selection = replace(selection, children=_source_paths)
         won = keep_won_skills(self, package_info, selection, diagnostics)
 
         # MARKETPLACE_PLUGIN: deploy bin/ executables + plugin manifest BEFORE

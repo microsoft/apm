@@ -106,6 +106,19 @@ def test_a_declared_skill_wins_over_a_transitive_one_in_every_folder(
     again = world.apm(consumer, "install", "--no-policy")
     assert tree_bytes(consumer) == settled, output(again)
 
+    # The verbose detail agrees with the warning: tools wins, extras deploys nothing.
+    verbose = world.apm(consumer, "install", "--no-policy", "--verbose")
+    detail = output(verbose)
+    assert verbose.returncode == 0, detail
+    assert tree_bytes(consumer) == settled, detail
+    lines = (verbose.stdout + verbose.stderr).splitlines()
+    shadowed = [line for line in lines if "Skill 'review' not deployed" in line]
+    assert len(shadowed) == 1, detail
+    assert "acme/extras" in shadowed[0] and "acme/tools" in shadowed[0], shadowed
+    for line in lines:
+        if "acme/extras" in line and "review" in line and line not in shadowed:
+            assert "not deployed" in line or "skipped" in line, (line, detail)
+
 
 @pytest.mark.parametrize(
     ("target", "selected", "standalone"),
