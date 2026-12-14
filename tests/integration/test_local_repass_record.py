@@ -610,6 +610,102 @@ def test_a_concurrent_source_edit_before_settle_is_never_replayed_as_a_no_op(
     assert deployed.read_text(encoding="utf-8") == edit.read_text(encoding="utf-8")
 
 
+# A sitecustomize for the recording run: the run itself makes a no-op chmod on an
+# input (the git checkout cache root) right after the read set starts noting, before
+# any read of it, as the cache used to on every open (#5384 record 7713055761).
+_IN_RUN_NOOP_CHMOD = """
+import importlib.abc, importlib.util, os, stat, sys
+
+FLAG, TARGET, SEEN = (
+    os.environ["REPASS_CHMOD_FLAG"], os.environ["REPASS_CHMOD_PATH"], os.environ["REPASS_CHMOD_SEEN"]
+)
+
+
+class _Loader(importlib.abc.Loader):
+    def __init__(self, inner):
+        self.inner = inner
+
+    def create_module(self, spec):
+        return self.inner.create_module(spec)
+
+    def exec_module(self, module):
+        self.inner.exec_module(module)
+        real = module.start
+
+        def start(*args, **kwargs):
+            reads = real(*args, **kwargs)
+            if reads is not None and os.path.exists(FLAG):
+                os.unlink(FLAG)
+                os.chmod(TARGET, stat.S_IMODE(os.stat(TARGET).st_mode))
+                with open(SEEN, "w", encoding="utf-8") as handle:
+                    handle.write("seen" if TARGET in reads.chmodded else "unseen")
+            return reads
+
+        module.start = start
+
+
+class _Finder(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path, target=None):
+        if name != "apm_cli.install.read_set":
+            return None
+        sys.meta_path.remove(self)
+        try:
+            spec = importlib.util.find_spec(name)
+        finally:
+            sys.meta_path.insert(0, self)
+        if spec is not None:
+            spec.loader = _Loader(spec.loader)
+        return spec
+
+
+sys.meta_path.insert(0, _Finder())
+"""
+
+
+def test_a_no_op_chmod_inside_the_recording_run_still_records_and_replays(tmp_path) -> None:
+    """#5384 record: opening the cache no longer chmods an unchanged root, so this cell
+    drives the read set's in-run permission-change path itself. The recording run makes
+    a no-op chmod on checkouts_v1 while its read set is noting, before any read of it;
+    the read set sees it, the run still writes the record, and the next run replays it.
+
+    Every run drives the source entry point: the chmod is injected through a
+    sitecustomize, which a frozen binary never imports."""
+    import sys
+
+    _APM[:] = [sys.executable, "-c", "from apm_cli.entrypoint import main; main()"]
+    world = _World(tmp_path / "w")
+    cache = (
+        Path(world.env["APM_CACHE_DIR"])
+        if "APM_CACHE_DIR" in world.env
+        else world.isolated.cache_root
+    )
+    root = cache / "git" / "checkouts_v1"
+    flag, seen, site = tmp_path / "flag", tmp_path / "seen", tmp_path / "site"
+    site.mkdir()
+    (site / "sitecustomize.py").write_text(_IN_RUN_NOOP_CHMOD, encoding="utf-8")
+    world.env = {
+        **world.env,
+        "PYTHONPATH": str(site),
+        "REPASS_CHMOD_FLAG": str(flag),
+        "REPASS_CHMOD_PATH": os.path.normpath(str(root)),
+        "REPASS_CHMOD_SEEN": str(seen),
+    }
+    first = world.install()
+    assert first.returncode == 0, first.stderr[-1500:]
+    assert root.is_dir()
+    mode = stat.S_IMODE(root.stat().st_mode)
+    flag.write_text("x", encoding="utf-8")
+
+    recording = world.install()
+
+    assert recording.returncode == 0, recording.stderr[-1500:]
+    assert not flag.exists()
+    assert seen.read_text(encoding="utf-8") == "seen"
+    assert any(t.startswith("recorded") for t in _trace(recording)), recording.stderr[-1500:]
+    assert stat.S_IMODE(root.stat().st_mode) == mode
+    assert _trace(world.install()) == ["hit"]
+
+
 def test_an_explicit_claude_target_never_replays_a_new_claude_root(tmp_path) -> None:
     """With --target claude, ~/.claude is an input. These local plugins install as
     Claude native plugins, whose warning line means no record is ever written (W3d
