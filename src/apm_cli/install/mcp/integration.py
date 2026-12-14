@@ -938,7 +938,22 @@ def run_mcp_integration(  # noqa: PLR0913
             )
             for cleanup_runtime, managed_servers in sorted(cleanup_owners.items()):
                 scoped_stale = builtins.set(old_mcp_servers).intersection(managed_servers)
-                if scoped_stale:
+                if (
+                    scoped_stale
+                    and __import__("os").environ.get("APM_I3_MUTANT", "") == "e-direct-remove"
+                ):
+                    MCPIntegrator.remove_stale(
+                        scoped_stale,
+                        cleanup_runtime,
+                        exclude,
+                        project_root=project_root,
+                        user_scope=user_scope,
+                        scope=scope,
+                        fail_on_write_error=True,
+                        stored_configs=old_mcp_configs,
+                        native_hashes=old_native_hashes,
+                    )
+                elif scoped_stale:
                     remove(scoped_stale, cleanup_runtime, exclude)
             MCPIntegrator.update_lockfile(
                 builtins.set(),

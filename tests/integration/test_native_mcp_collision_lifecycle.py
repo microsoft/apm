@@ -1967,3 +1967,94 @@ def test_removing_the_last_server_names_the_kept_remedy_when_refused(
     assert "confirm no kept MCP entry remains" in output, output
     assert "retry the same command" not in output, output
     assert scenario.servers("claude")["notes"]["url"] == _PERSONAL
+
+
+# -- [mutant] #6091 evidence: each guard's mutant turns its decisive cell RED --
+
+_I3_MUTANTS = {
+    # Gate C: each mutant alone, and [none] (APM_I3_MUTANT unset) where every cell passes.
+    "c-kept-verdict": ["test_judging_a_vscode_claim_never_creates_the_vscode_directory[project]"],
+    "c-native-entry": ["test_judging_a_vscode_claim_never_creates_the_vscode_directory[project]"],
+    "c-write-receipts": ["test_judging_a_vscode_claim_never_creates_the_vscode_directory[project]"],
+    "d-list-root": [
+        "test_a_malformed_native_config_gets_its_own_diagnosis_and_no_removal_remedy[project-list-root]",
+        "tests/unit/install/test_mcp_write_receipts.py::"
+        "test_an_empty_server_table_proves_absence_only_for_an_object_document[list-root]",
+        "tests/unit/install/test_mcp_write_receipts.py::"
+        "test_an_unreadable_config_keeps_its_evidence_and_reports_it[list-root]",
+    ],
+    "e-direct-remove": [
+        "test_removing_the_last_server_names_the_kept_remedy_when_refused[project]",
+        "test_removing_the_last_server_names_the_kept_remedy_when_refused[user]",
+    ],
+    "receipt-read": ["test_a_ci_runner_without_records_reaches_the_same_kept_verdict[project]"],
+    "kept-unmasked": [
+        "test_frozen_install_and_audit_give_one_verdict_on_a_kept_mcp_entry[project-edited-claude]"
+    ],
+    "k1-as-kept": ["test_a_stale_kept_claim_is_config_consistency_and_install_converges[project]"],
+    "absent-as-stale": ["test_a_ci_runner_without_records_reaches_the_same_kept_verdict[user]"],
+    "mask-all-changed": [
+        "test_a_kept_claim_never_hides_a_real_config_change_of_the_same_server[project]"
+    ],
+    "project-absent-kept": [
+        "test_a_deleted_project_config_makes_the_claim_stale_not_kept[project]"
+    ],
+    "r-dropped": [
+        "test_a_kept_entry_is_never_pruned_from_the_receipt_while_it_is_present[project]"
+    ],
+    "frozen-off": [
+        "test_frozen_install_and_audit_give_one_verdict_on_a_kept_mcp_entry[project-unreceipted-codex]"
+    ],
+    "no-shared-peer": ["test_a_shared_mcp_json_handed_from_claude_to_copilot_is_not_kept[project]"],
+    "prune-unverified": [
+        "tests/unit/install/test_mcp_write_receipts.py::"
+        "test_an_unreadable_config_keeps_its_evidence_and_reports_it[truncated]"
+    ],
+    "all-undecided": [
+        "test_frozen_install_and_audit_give_one_verdict_on_a_kept_mcp_entry[project-edited-claude]"
+    ],
+    "prune-codex": [
+        "test_the_kept_entry_remedy_converges_with_the_receipt_untouched[project-edited]"
+    ],
+}
+
+
+# [none]: the control. With APM_I3_MUTANT unset, every named cell passes.
+_I3_MUTANTS["none"] = sorted({node for nodes in _I3_MUTANTS.values() for node in nodes})
+
+
+@pytest.mark.parametrize("mutant", sorted(_I3_MUTANTS))
+def test_i3_mutant_is_killed(mutant: str, apm_binary_path: Path) -> None:
+    import subprocess
+    import sys
+    import warnings
+
+    if os.environ.get("APM_I3_MUTANT") or os.environ.get("APM_I3_CONTROL"):
+        pytest.skip("inner run")
+    module = "tests/integration/test_native_mcp_collision_lifecycle.py"
+    full = [node if "::" in node else f"{module}::{node}" for node in _I3_MUTANTS[mutant]]
+    root = Path(__file__).resolve().parents[2]
+    nodes = [str(root / node) for node in full]
+    env = {**os.environ, "APM_I3_MUTANT": mutant, "APM_BINARY_PATH": str(apm_binary_path)}
+    if mutant == "none":
+        env.pop("APM_I3_MUTANT")
+        env["APM_I3_CONTROL"] = "1"
+    inner = subprocess.run(
+        [sys.executable, "-m", "pytest", *nodes, "-p", "no:xdist", "-p", "no:cacheprovider", "-q"],
+        env=env,
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    decisive = [line for line in inner.stdout.splitlines() if line.startswith(("E ", "FAILED"))]
+    warnings.warn(
+        f"MUTANT {mutant} rc={inner.returncode}: " + " | ".join(decisive[:4]), stacklevel=1
+    )
+    if mutant == "none":
+        assert inner.returncode == 0, inner.stdout[-3000:]
+        assert "FAILED" not in inner.stdout, inner.stdout[-3000:]
+        return
+    assert inner.returncode == 1, inner.stdout[-3000:]
+    for node in full:
+        assert f"FAILED {node}" in inner.stdout, inner.stdout[-3000:]

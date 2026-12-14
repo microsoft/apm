@@ -218,7 +218,15 @@ def edited_recorded_native_mcp_entries(
                 )
                 is NativeMcpConnectionState.CONFLICT
             ]
-            config = Path(client.peek_config_path()).absolute().as_posix()
+            config = (
+                Path(
+                    client.get_config_path()
+                    if __import__("os").environ.get("APM_I3_MUTANT", "") == "c-native-entry"
+                    else client.peek_config_path()
+                )
+                .absolute()
+                .as_posix()
+            )
         except Exception:
             logger.debug("Could not compare recorded %s MCP entries", runtime, exc_info=True)
             continue

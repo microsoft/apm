@@ -278,7 +278,15 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
 
     def _config(self, runtime: str) -> str | None:
         client = self._client(runtime)
-        path = client.peek_config_path() if client is not None else None  # never mkdirs
+        path = (
+            (
+                client.get_config_path()
+                if __import__("os").environ.get("APM_I3_MUTANT", "") == "c-write-receipts"
+                else client.peek_config_path()
+            )
+            if client is not None
+            else None
+        )
         return Path(path).absolute().as_posix() if path else None
 
     def _existing(self, runtime: str) -> dict[str, Any] | None:
@@ -353,8 +361,13 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
 
     def forget_absent(self) -> None:
         """Drop records whose entry is no longer in its config: nothing remains to prove."""
+        mutant = os.environ.get("APM_I3_MUTANT", "")
         for ident, write in list(self.writes.items()):
-            if self._presence(write) is False:
+            if (
+                self._presence(write) is False
+                or mutant == "prune-unverified"
+                or (mutant == "prune-codex" and write.runtime == "codex")
+            ):
                 del self.writes[ident]
                 self._dirty = True
 
@@ -971,8 +984,10 @@ def _parses(config: str | None) -> bool:
                 _strip_jsonc_trailing_commas,
             )
 
-            return isinstance(
-                json.loads(_strip_jsonc_trailing_commas(_strip_jsonc_comments(text))), dict
+            doc = json.loads(_strip_jsonc_trailing_commas(_strip_jsonc_comments(text)))
+            return isinstance(doc, dict) or (
+                __import__("os").environ.get("APM_I3_MUTANT", "") == "d-list-root"
+                and isinstance(doc, list)
             )
     except Exception:
         return False

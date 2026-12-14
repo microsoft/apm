@@ -96,7 +96,10 @@ def _kept_refusal(error: Exception, *, user_scope: bool) -> Exception:
     if user_scope:
         fix = fix.with_command("apm install -g")
     message = str(error)
-    if RECONCILE_MANUALLY not in message:
+    if (
+        RECONCILE_MANUALLY not in message
+        or __import__("os").environ.get("APM_I3_MUTANT") == "r-dropped"
+    ):
         return error
     return RequiredIntegrationError(message.replace(RECONCILE_MANUALLY, fix.sentence()))
 

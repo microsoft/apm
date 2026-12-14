@@ -26,6 +26,7 @@ new runtime) is not visible here.
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,6 +35,11 @@ from typing import Any
 from apm_cli.core import remediation
 
 _log = logging.getLogger(__name__)
+
+
+def _mutant() -> str:  # [mutant] #6091 evidence switch, never merged
+    return os.environ.get("APM_I3_MUTANT", "")
+
 
 CHECK_ID = "kept-mcp-entries"
 REFUSAL = f"Frozen install refused ({CHECK_ID}): nothing was written."
@@ -65,9 +71,13 @@ class ClaimVerdict:
 
     @property
     def kept_names(self) -> set[str]:
+        if _mutant() == "kept-unmasked":
+            return set()
         return {entry.name for entry in self.kept}
 
     def kept_pair(self, name: str, runtime: str) -> bool:
+        if _mutant() == "kept-unmasked":
+            return False
         return any(entry.name == name and entry.runtime == runtime for entry in self.kept)
 
     def deselection_only(self, stored: Mapping[str, Any], current: Mapping[str, Any]) -> set[str]:
@@ -76,6 +86,8 @@ class ClaimVerdict:
         That difference is the deselection itself, already reported as kept; any
         other change is a real config change and keeps its own finding.
         """
+        if _mutant() == "mask-all-changed":
+            return set(self.kept_names)
         return {
             name
             for name in self.kept_names
@@ -136,6 +148,8 @@ def undecided_servers(view: Any, lock: Any) -> set[str]:
     }
     declared = set(getattr(view, "declaration_fingerprints", None) or ())
     undecided = set(view.pending_servers(lock)) | (declared - set(view.configs))
+    if _mutant() == "all-undecided":
+        undecided |= {name for names in (lock.mcp_target_servers or {}).values() for name in names}
     for server, provenance in (lock.mcp_config_provenance or {}).items():
         owners = {provenance} if isinstance(provenance, str) else set(provenance or ())
         if owners & blocked:
@@ -160,6 +174,8 @@ def claim_verdict(
     verdict = ClaimVerdict(user_scope=user_scope)
     for runtime, names in sorted((lock.mcp_target_servers or {}).items()):
         peers = shared_destination_peers(runtime, user_scope=user_scope)
+        if _mutant() == "no-shared-peer":
+            peers = frozenset()
         pending = sorted(
             name
             for name in set(names) - set(undecided)
@@ -175,7 +191,7 @@ def frozen_kept_refusal(verdict: ClaimVerdict, *, user_scope: bool) -> Exception
     """The ``--frozen`` refusal for kept entries, raised before any write; None when clean."""
     from apm_cli.install.errors import FrozenInstallError
 
-    if not verdict.kept:
+    if not verdict.kept or _mutant() == "frozen-off":
         return None
     reasons = [f"[x] {kept_remedy(len(verdict.kept), user_scope=user_scope)}"]
     reasons.extend(f"    {entry.detail()}" for entry in verdict.kept)
@@ -200,7 +216,11 @@ def _judge(
             runtime, project_root=project_root, user_scope=user_scope
         )
         # A read-only judgment: peek, never get_config_path (VS Code creates .vscode).
-        config = Path(client.peek_config_path()).absolute()
+        config = Path(
+            client.get_config_path()
+            if __import__("os").environ.get("APM_I3_MUTANT", "") == "c-kept-verdict"
+            else client.peek_config_path()
+        ).absolute()
     except Exception:
         _log.debug("No MCP client for %s", runtime, exc_info=True)
         reason = f"no MCP client for {runtime} in this APM"
@@ -208,12 +228,21 @@ def _judge(
         return
     shown = _display(config, project_root)
     if not config.exists():
-        if not user_scope and config.is_relative_to(project_root.absolute()):
+        if _mutant() == "absent-as-stale" or (
+            _mutant() != "project-absent-kept"
+            and not user_scope
+            and config.is_relative_to(project_root.absolute())
+        ):
             # A project file is part of the checkout: absent means the entry is gone.
             verdict.stale.extend((runtime, name) for name in names)
         else:
             # A user-wide file absent from this environment (a CI runner) proves nothing.
-            verdict.kept.extend(KeptMcpEntry(name, runtime, shown) for name in names)
+            verdict.kept.extend(
+                KeptMcpEntry(name, runtime, shown)
+                for name in names
+                if _mutant() != "receipt-read"
+                or _receipted(runtime, name, project_root, user_scope)
+            )
         return
     try:
         entries = MCPConflictDetector(client).server_table()
@@ -228,10 +257,21 @@ def _judge(
         return
     for name in names:
         key = _native_config_key(client, name, stored_config=(lock.mcp_configs or {}).get(name))
-        if key in entries:
-            verdict.kept.append(KeptMcpEntry(name, runtime, shown))
+        if key in entries or _mutant() == "k1-as-kept":
+            if _mutant() != "receipt-read" or _receipted(runtime, name, project_root, user_scope):
+                verdict.kept.append(KeptMcpEntry(name, runtime, shown))
         else:
             verdict.stale.append((runtime, name))
+
+
+def _receipted(runtime: str, name: str, project_root: Path, user_scope: bool) -> bool:
+    from apm_cli.install.mcp.write_receipts import McpWriteReceipts
+
+    try:
+        store = McpWriteReceipts.open(project_root, user_scope=user_scope)
+    except Exception:
+        return False
+    return any(w.runtime == runtime and w.name == name for w in store.writes.values())
 
 
 def _display(config: Path, project_root: Path) -> str:
