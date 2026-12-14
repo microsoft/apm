@@ -278,7 +278,7 @@ class TestVSCodeIntegration:
 
         # Verify rewritten paths
         data = json.loads(target_json.read_text())
-        cmd = data["hooks"]["preToolUse"][0]["hooks"][0]["command"]
+        cmd = data["hooks"]["preToolUse"][0]["command"]
         assert "${CLAUDE_PLUGIN_ROOT}" not in cmd
         assert ".github/hooks/scripts/hookify/hooks/pretooluse.py" in cmd
         assert cmd.startswith("python3 ")
@@ -339,7 +339,7 @@ class TestVSCodeIntegration:
         # Verify rewritten paths
         target_json = temp_project / ".github" / "hooks" / "learning-output-style-hooks.json"
         data = json.loads(target_json.read_text())
-        cmd = data["hooks"]["sessionStart"][0]["hooks"][0]["command"]
+        cmd = data["hooks"]["sessionStart"][0]["command"]
         assert "${CLAUDE_PLUGIN_ROOT}" not in cmd
         assert "learning-output-style" in cmd
         assert "session-start.sh" in cmd
@@ -374,7 +374,7 @@ class TestVSCodeIntegration:
 
         target_json = temp_project / ".github" / "hooks" / "ralph-loop-hooks.json"
         data = json.loads(target_json.read_text())
-        cmd = data["hooks"]["agentStop"][0]["hooks"][0]["command"]
+        cmd = data["hooks"]["agentStop"][0]["command"]
         assert "ralph-loop" in cmd
         assert "stop-hook.sh" in cmd
 
@@ -440,7 +440,7 @@ class TestVSCodeIntegration:
 
         target_json = temp_project / ".github" / "hooks" / "format-pkg-format.json"
         data = json.loads(target_json.read_text())
-        cmd = data["hooks"]["preToolUse"][0]["hooks"][0]["command"]
+        cmd = data["hooks"]["preToolUse"][0]["command"]
         assert cmd == "npx prettier --check ."
 
     def test_invalid_json_skipped(self, temp_project):
@@ -2880,7 +2880,7 @@ class TestScriptPathRewriting:
         # Verify the rewritten command points to the bundled script
         target_json = temp_project / ".github" / "hooks" / "lint-hooks-hooks.json"
         data = json.loads(target_json.read_text())
-        cmd = data["hooks"]["postToolUse"][0]["hooks"][0]["command"]
+        cmd = data["hooks"]["postToolUse"][0]["command"]
         assert ".github/hooks/scripts/lint-hooks/scripts/lint.sh" in cmd
         assert "./" not in cmd
 
