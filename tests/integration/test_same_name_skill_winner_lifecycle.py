@@ -289,6 +289,52 @@ def test_only_an_eligible_skill_source_can_shadow_a_deeper_provider(
             assert after == before
 
 
+@pytest.mark.parametrize(
+    ("removed", "owner"),
+    [
+        pytest.param("suite", "tools", id="deeper-leaves"),
+        pytest.param("tools", "extras", id="winner-leaves"),
+    ],
+)
+def test_removing_a_same_name_provider_leaves_the_skill_install_would_deploy(
+    tmp_path: Path, apm_binary_path: Path, removed: str, owner: str
+) -> None:
+    """tools (declared) and suite -> extras (depth 2) both ship review. Removing the deeper
+    provider keeps tools' copy untouched; removing the winner hands review to extras, as a
+    fresh install of what remains would. Either way a re-install writes nothing."""
+    world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
+    extras = _publish(world, "extras", skill=True)
+    suite = _publish(world, "suite", skill=False, deps=(("extras", extras),))
+    tools = _publish(world, "tools", skill=True)
+    project = world.consumer(
+        "consumer",
+        targets=_TARGETS,
+        deps=(
+            {"git": remote_url("tools"), "ref": tools},
+            {"git": remote_url("suite"), "ref": suite},
+        ),
+    )
+    lane = _skill_lane(world, project)
+    for args in (("install",), ("uninstall", remote_url(removed)), ("install",), ("audit", "--ci")):
+        before = LifecycleStateSnapshot.capture(project, targets=_TARGETS)
+        result = driver.run(lane, args)
+        assert result.returncode == 0, output(result)
+        oracles.check_output(result, oracles.operation_for(args))
+        after = LifecycleStateSnapshot.capture(project, targets=_TARGETS)
+        lock = world.lock(project)
+        if args[0] == "install" and before.lockfile_bytes is None:
+            for target in _TARGETS:
+                _assert_skill_owner(project, lock, target, "review", "tools")
+            continue
+        repos = {dep["repo_url"] for dep in lock["dependencies"]}
+        assert f"acme/{removed}" not in repos
+        assert ("acme/extras" in repos) is (removed != "suite")
+        for target in _TARGETS:
+            _assert_skill_owner(project, lock, target, "review", owner)
+        if args[0] != "uninstall":
+            assert after == before
+
+
 def test_shadowed_native_root_keeps_uncontested_children(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:

@@ -127,6 +127,7 @@ def survivor_skill_winners(survivors, lockfile, default_targets) -> object:
     from ...install.skill_winners import (
         SkillClaim,
         effective_skill_names,
+        locked_depth,
         node_id,
         select_skill_winners,
         skill_target_names,
@@ -138,12 +139,11 @@ def survivor_skill_winners(survivors, lockfile, default_targets) -> object:
         if not target_names:
             continue  # rebuilds no skill, so shadows nothing
         key = dep_ref.get_unique_key()
-        row = lockfile.get_dependency(key) if lockfile is not None else None
         selection = effective_dependency_selection(dep_ref)
         claims.append(
             SkillClaim(
                 dep_key=key,
-                depth=row.depth if row is not None else 1,
+                depth=locked_depth(lockfile, key),
                 node_id=node_id(dep_ref),
                 names=effective_skill_names(
                     package_info,

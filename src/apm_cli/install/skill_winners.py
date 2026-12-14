@@ -57,6 +57,10 @@ class SkillWinners:
 
 NO_COLLISIONS = SkillWinners()
 
+#: The depth of a claim neither the resolved graph nor the lock ranks: after every
+#: known depth, so an unranked package never passes for a declared one.
+UNRANKED_DEPTH = 1 << 30
+
 #: ``SkillIntegrator.SHARED_PATH_RULE``: a skill another package also ships is
 #: deployed from the shallowest declaration; at equal depth the last installed wins.
 SHALLOWEST_WINS = "shallowest-declaration-wins"
@@ -143,6 +147,12 @@ def effective_skill_names(
             continue
         names.add(promoted_skill_name(source.name))
     return frozenset(names)
+
+
+def locked_depth(lockfile, key: str) -> int:
+    """*key*'s recorded depth, or :data:`UNRANKED_DEPTH` when the lock holds no row for it."""
+    row = lockfile.get_dependency(key) if lockfile is not None else None
+    return row.depth if row is not None and row.depth else UNRANKED_DEPTH
 
 
 def _graph_ranks(dependency_graph) -> dict[str, tuple[int, str]]:
@@ -256,6 +266,7 @@ def install_skill_winners(ctx, materialized, deployment_plans, skill_pairings=No
     (*skill_pairings*, by dependency key), as deployment narrows them.
     """
     ranks = _graph_ranks(getattr(ctx, "dependency_graph", None))
+    lockfile = getattr(ctx, "existing_lockfile", None)
     skill_pairings = skill_pairings or {}
     skill_integrator = ctx.integrators["skill"]
     skill_integrator.skill_source_memo = {}
@@ -268,7 +279,7 @@ def install_skill_winners(ctx, materialized, deployment_plans, skill_pairings=No
             continue
         key = dep_ref.get_unique_key()
         integrated[key] = None
-        depth, nid = ranks.get(key, (1, node_id(dep_ref)))
+        depth, nid = ranks.get(key) or (locked_depth(lockfile, key), node_id(dep_ref))
         plan = deployment_plans.get(key)
         target_names = plan_skill_target_names(plan)
         if not target_names:
@@ -282,7 +293,7 @@ def install_skill_winners(ctx, materialized, deployment_plans, skill_pairings=No
             source_selection=decided_skill_sources(skill_integrator, info),
         )
         claims.append(SkillClaim(key, depth, nid, names))
-    claims += _retained_claims(getattr(ctx, "existing_lockfile", None), set(integrated), ranks)
+    claims += _retained_claims(lockfile, set(integrated), ranks)
     winners = select_skill_winners(claims)
     skill_integrator.skill_winners = winners
     _warn_equal_depth_ties(winners, list(integrated), getattr(ctx, "diagnostics", None))

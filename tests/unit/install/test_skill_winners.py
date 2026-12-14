@@ -67,6 +67,49 @@ def test_an_ineligible_name_does_not_compete() -> None:
     assert not winners.loses("acme/extras", "review")
 
 
+@pytest.mark.parametrize("extras_row", [True, False], ids=["locked-depth", "unranked"])
+def test_a_package_the_graph_does_not_rank_is_never_treated_as_declared(
+    tmp_path, extras_row: bool
+) -> None:
+    """No graph rank: the lock row's depth decides; with no row either, the claim ranks
+    after every known depth instead of falling back to a declared package's depth 1."""
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.install.skill_winners import install_skill_winners
+    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.models.apm_package import APMPackage, DependencyReference, PackageInfo, PackageType
+
+    def package(name: str) -> SimpleNamespace:
+        root = tmp_path / name
+        (root / ".apm" / "skills" / "review").mkdir(parents=True)
+        (root / ".apm" / "skills" / "review" / "SKILL.md").write_text("---\nname: review\n---\n")
+        (root / "apm.yml").write_text(f"name: {name}\nversion: 1.0.0\n")
+        ref = DependencyReference.parse(f"acme/{name}")
+        info = PackageInfo(
+            package=APMPackage.from_apm_yml(root / "apm.yml"),
+            install_path=root,
+            dependency_ref=ref,
+            package_type=PackageType.APM_PACKAGE,
+        )
+        return (SimpleNamespace(dep_ref=ref), SimpleNamespace(package_info=info))
+
+    lock = LockFile()
+    lock.add_dependency(LockedDependency(repo_url="acme/tools"))
+    if extras_row:
+        lock.add_dependency(LockedDependency(repo_url="acme/extras", depth=2))
+    plan = SimpleNamespace(projection_targets=[KNOWN_TARGETS["claude"]], source_plan=None)
+    integrator = SimpleNamespace(skill_source_memo={}, skill_winners=None)
+    ctx = SimpleNamespace(
+        dependency_graph=None, integrators={"skill": integrator}, existing_lockfile=lock
+    )
+
+    winners = install_skill_winners(
+        ctx, [package("extras"), package("tools")], {"acme/extras": plan, "acme/tools": plan}
+    )
+
+    assert winners.loses("acme/extras", "review")
+    assert winners.winner_of("review") == "acme/tools"
+
+
 def test_carried_writers_indexes_skill_providers_once(tmp_path, monkeypatch) -> None:
     """Adding members must not rescan the whole render for each member (#5832)."""
     from apm_cli.commands.uninstall.local_reanchor import LocalReanchorPlan
