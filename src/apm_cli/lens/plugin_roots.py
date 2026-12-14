@@ -130,16 +130,15 @@ def _raw_rows(path: Path) -> list[_Row]:
     """Native plugin names a lock the parser refused still records (no comparison)."""
     import re
 
-    import yaml
-
     from ..native_plugins.record import is_safe_plugin_name
+    from ..utils.yaml_io import load_yaml_str
     from .readers.walk import read_file
 
     result = read_file(str(path), _LOCK_CAP)
     if result.status != "read" or result.data is None:
         return []
     try:
-        data = yaml.safe_load(result.data.decode("utf-8"))
+        data = load_yaml_str(result.data.decode("utf-8"))
     except Exception:
         return []
     deps = data.get("dependencies") if isinstance(data, dict) else None
@@ -312,10 +311,8 @@ def _resolve(row: _Row, harness: str, scope: str, ctx: _Context) -> tuple[str | 
 # -- the root itself -------------------------------------------------------------
 
 
-def _shape_problem(root: str) -> str | None:
-    """Why the bound root cannot be compared within budget, from lstat and one walk."""
-    from .readers.walk import walk
-
+def _root_problem(root: str) -> str | None:
+    """Why the bound root itself cannot be walked, from one ``lstat``."""
     try:
         st = os.lstat(root)
     except FileNotFoundError:
@@ -324,29 +321,39 @@ def _shape_problem(root: str) -> str | None:
         return UNREADABLE
     if stat.S_ISLNK(st.st_mode):
         return ROOT_LINK
-    if not stat.S_ISDIR(st.st_mode):
-        return NOT_DIRECTORY
-    listing = walk(root, MAX_ROOT_DEPTH, max_entries=MAX_ROOT_ENTRIES)
-    if listing.status == "truncated":
-        return BUDGET
-    if listing.status != "read":
+    return None if stat.S_ISDIR(st.st_mode) else NOT_DIRECTORY
+
+
+def _entry_problem(root: str, entry: Any, total: list[int]) -> str | None:
+    """Why one walked entry stops the comparison; *total* accumulates file bytes."""
+    if entry.is_link:
+        return LINK
+    if entry.is_dir:
+        return BUDGET if entry.rel.count("/") + 1 >= MAX_ROOT_DEPTH else None
+    if not entry.is_file:
+        return SPECIAL
+    try:
+        total[0] += os.lstat(os.path.join(root, *entry.rel.split("/"))).st_size
+    except OSError:
         return UNREADABLE
-    total = 0
+    return BUDGET if total[0] > MAX_ROOT_BYTES else None
+
+
+def _shape_problem(root: str) -> str | None:
+    """Why the bound root cannot be compared within budget, from lstat and one walk."""
+    from .readers.walk import walk
+
+    problem = _root_problem(root)
+    if problem is not None:
+        return problem
+    listing = walk(root, MAX_ROOT_DEPTH, max_entries=MAX_ROOT_ENTRIES)
+    if listing.status != "read":
+        return BUDGET if listing.status == "truncated" else UNREADABLE
+    total = [0]
     for entry in listing.entries:
-        if entry.is_link:
-            return LINK
-        if entry.is_dir:
-            if entry.rel.count("/") + 1 >= MAX_ROOT_DEPTH:
-                return BUDGET
-            continue
-        if not entry.is_file:
-            return SPECIAL
-        try:
-            total += os.lstat(os.path.join(root, *entry.rel.split("/"))).st_size
-        except OSError:
-            return UNREADABLE
-        if total > MAX_ROOT_BYTES:
-            return BUDGET
+        problem = _entry_problem(root, entry, total)
+        if problem is not None:
+            return problem
     return None
 
 

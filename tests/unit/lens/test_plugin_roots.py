@@ -352,11 +352,13 @@ def test_an_unreadable_file_is_unverifiable(world: World, monkeypatch) -> None:
     assert note[0] == f"{_label('claude', 'user')} unverifiable: a file could not be read"
 
 
-def test_an_exhausted_budget_is_unverifiable(world: World, monkeypatch) -> None:
-    from apm_cli.lens import plugin_roots
+def test_an_exhausted_budget_is_unverifiable(world: World) -> None:
+    from apm_cli.lens.plugin_roots import MAX_ROOT_ENTRIES
 
+    root = world.root("project")
+    for index in range(MAX_ROOT_ENTRIES):
+        _write(root / "data" / f"{index:05d}.txt", "x")
     world.install("copilot", "project")
-    monkeypatch.setattr(plugin_roots, "MAX_ROOT_ENTRIES", 2)
     note = _note(_list(PLUGIN).output)
     assert note[0] == (
         f"{_label('copilot', 'project')} unverifiable: the root is over the read budget"
@@ -385,8 +387,9 @@ def test_only_bound_roots_are_read(world: World) -> None:
     _plugin(unbound)
     world.lock("claude", "user", names=(PLUGIN, "spare"))
     token = _record()
-    _list(PLUGIN)
+    result = _list(PLUGIN)
     opened = _stop(token)
+    assert _note(result.output)[0] == f"{_label('claude', 'user')} matches"
     assert [p for p in opened if p.startswith(str(world.root("user")) + os.sep)]
     assert not [p for p in opened if p.startswith(str(unbound))]
 
