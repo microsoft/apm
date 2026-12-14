@@ -113,7 +113,9 @@ contributors running plain `apm install` pick them up automatically.
 experimental targets that require `apm experimental enable <name>` before use.
 They are never auto-detected and are excluded from `all`. While a target's
 flag is enabled, select it with `--target` or list it in `apm.yml`
-`targets:`; while the flag is disabled, both reject it as an unknown target.
+`targets:`. While the flag is disabled, `--target <name>` skips the target
+and prints the `apm experimental enable <name>` hint without failing, and an
+`apm.yml` `targets:` entry naming it is rejected as an unknown target.
 
 ## copilot
 
