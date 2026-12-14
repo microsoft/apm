@@ -105,6 +105,27 @@ def test_no_provider_yields_means_no_policy(
     assert result.policy is None and result.outcome == "absent"
 
 
+@pytest.mark.req("req-pl-001")
+@pytest.mark.parametrize("usable", [True, False])
+def test_operator_selected_source_replaces_every_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, usable: bool
+) -> None:
+    project = _git_project(tmp_path / "app", {"origin": "git@ssh.example.com:acme/app.git"})
+    fetches = _Fetches(monkeypatch, found={"acme/.github": "org-policy"})
+    selected = _policy_file(tmp_path, "selected") if usable else tmp_path / "missing.yml"
+    monkeypatch.setenv("APM_POLICY_SOURCE", str(selected))
+
+    result = discovery.discover_policy_with_chain(project, no_cache=True)
+
+    assert fetches.calls == []
+    if usable:
+        assert result.policy is not None and result.policy.name == "selected"
+    else:
+        assert result.policy is None
+        (failed,) = result.unavailable_sources
+        assert failed.explicit and failed.source.startswith("APM_POLICY_SOURCE ")
+
+
 # --- req-pl-004: extends pinned to the leaf host -------------------------------
 
 

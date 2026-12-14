@@ -1600,6 +1600,8 @@
       "behavioral_tests": [
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_explicit_policy_wins_and_skips_every_provider",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_no_provider_yields_means_no_policy",
+        "tests/spec_conformance/test_policy_behavior_reqs.py::test_operator_selected_source_replaces_every_provider[False]",
+        "tests/spec_conformance/test_policy_behavior_reqs.py::test_operator_selected_source_replaces_every_provider[True]",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_providers_run_in_configured_order_and_first_policy_wins"
       ],
       "conformance_class": "governance",
@@ -1607,10 +1609,12 @@
       "keyword": "MUST",
       "section": "6.1",
       "status": "active",
-      "test_count": 4,
+      "test_count": 6,
       "tests": [
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_explicit_policy_wins_and_skips_every_provider",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_no_provider_yields_means_no_policy",
+        "tests/spec_conformance/test_policy_behavior_reqs.py::test_operator_selected_source_replaces_every_provider[False]",
+        "tests/spec_conformance/test_policy_behavior_reqs.py::test_operator_selected_source_replaces_every_provider[True]",
         "tests/spec_conformance/test_policy_behavior_reqs.py::test_providers_run_in_configured_order_and_first_policy_wins",
         "tests/spec_conformance/test_policy_reqs.py::test_policy_valid_extends_passes_schema"
       ]
