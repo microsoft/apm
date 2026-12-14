@@ -18,6 +18,7 @@ _MUTANTS = {
     "no-sanitize": f"{_T}::test_every_rendered_field_shows_a_control_byte_as_an_escape[esc]",
     "question-mark": f"{_T}::test_distinct_non_ascii_packages_stay_distinct_and_are_counted_apart",
     "flatten-lines": f"{_T}::test_a_verbose_multi_line_detail_keeps_its_line_breaks_and_indent",
+    "names-keep-newline": f"{_T}::test_a_package_name_with_a_line_break_renders_on_one_line",
 }
 
 

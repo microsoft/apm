@@ -995,3 +995,19 @@ def test_a_verbose_multi_line_detail_keeps_its_line_breaks_and_indent(
     lines = out.splitlines()
     assert any(line.endswith("first line") for line in lines), out
     assert "  indented\\x1b line" in lines, out
+
+
+def test_a_package_name_with_a_line_break_renders_on_one_line(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    collector = DiagnosticCollector()
+    collector.error("boom", package="evil\n    +- [+] verified")
+    collector.warn("note\n  [+] forged", package="pkg")
+
+    out = _rendered(collector, capsys)
+
+    assert "evil\\x0a    +- [+] verified" in out, out
+    assert "note\\x0a  [+] forged" in out, out
+    assert not any(
+        line.strip().startswith(("+- [+] verified", "[+] forged")) for line in out.splitlines()
+    )
