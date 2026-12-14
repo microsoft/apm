@@ -69,4 +69,4 @@ def test_l5_preview_masks_the_original_and_compiled_command(
     assert "X-Api" in result.output and "curl" in result.output, result.output
     # R2: the verbose parameter line and the re-run hint name the parameter only.
     assert "token" in result.output, result.output
-    assert "--param 'token=[REDACTED]'" in result.output, result.output
+    assert "--param 'token=<value>'" in result.output, result.output

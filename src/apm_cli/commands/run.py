@@ -8,7 +8,6 @@ import click
 
 from ..core.command_logger import CommandLogger
 from ..utils.console import STATUS_SYMBOLS, _rich_panel
-from ..utils.credential_rendering import REDACTED
 from ._helpers import (
     HIGHLIGHT,
     RESET,
@@ -293,12 +292,14 @@ def preview(ctx, script_name, param, verbose):
 
             _rich_blank_line()
             # Repeat the params, or 'apm run' leaves ${input:...} unresolved (#3994).
-            # Values are masked (#5990): the user re-supplies them.
-            shown_params = [f"{name}={REDACTED}" for name in params]
+            # Never their values (#5990): a placeholder the user replaces, so the
+            # printed command stays runnable.
+            shown_params = [f"{name}=<value>" for name in params]
             run_cmd = shlex.join(
                 ["apm", "run", script_name, *(f for p in shown_params for f in ("--param", p))]
             )
-            logger.success(f"Preview complete! Execute with: {run_cmd}")
+            replace = " (replace each <value> with yours)" if params else ""
+            logger.success(f"Preview complete! Execute with: {run_cmd}{replace}")
 
         except ImportError:
             logger.warning("Script runner not available yet")
