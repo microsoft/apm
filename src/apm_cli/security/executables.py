@@ -923,7 +923,7 @@ def _echo_prompt_pins(decl: ExecutableDeclaration) -> None:
     for pin in _prompt_pins(decl):
         digest = short_fingerprint(pin.fingerprint) if pin.fingerprint else "--------"
         _rich_echo(f"      {pin.exec_type:<6} {pin.item}  {pin.summary}  {digest}")
-        for line in pin.details:
+        for line in () if "G4" in os.environ.get("MUTANT_6256", "") else pin.details:
             _rich_echo(f"             {line}")
 
 

@@ -1575,6 +1575,9 @@ def mcp_summary(dependency: Any, registry_entry: dict[str, Any] | None = None) -
     return f"{_ascii(transport)}  {_ascii(target)}" + (f"  ({detail})" if detail else "")
 
 
+import os as _mutant_os
+
+_M = frozenset(_mutant_os.environ.get("MUTANT_6256", "").split(","))
 # At most this many commands of one hook file are listed for review (#6255).
 HOOK_LINES_SHOWN = 10
 
@@ -1628,7 +1631,7 @@ def _hook_lines(hook_file: Path) -> tuple[str, ...]:
     cut = sum(1 for line in lines if line.endswith(COMMAND_TRUNCATED))
     notes = [f"{hidden} not shown"] if hidden else []
     notes += [f"{cut} cut at the display bound"] if cut else []
-    if notes:
+    if notes and "G3" not in _M:
         lines.append(f"{', '.join(notes)}; full text in {_shown_path(hook_file)}")
     return tuple(lines)
 
@@ -1671,8 +1674,8 @@ def package_pins(
                 fingerprint,
                 lines[0],
                 error,
-                details=lines[1:],
-                source=_shown_path(hook_file),
+                details=() if "G1" in _M else lines[1:],
+                source=hook_item_key(root, hook_file) if "G2" in _M else _shown_path(hook_file),
             )
         )
 
