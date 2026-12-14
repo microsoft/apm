@@ -1522,6 +1522,10 @@ class PinnedItem:
     fingerprint: str | None
     summary: str
     error: str | None = None
+    # Every further command the item runs, one masked line each, and where the
+    # full text is on disk (G1/G2): an approval sees all of it, not the first.
+    details: tuple[str, ...] = ()
+    source: str | None = None
 
 
 def _ascii(text: str) -> str:
@@ -1571,23 +1575,59 @@ def mcp_summary(dependency: Any, registry_entry: dict[str, Any] | None = None) -
     return f"{_ascii(transport)}  {_ascii(target)}" + (f"  ({detail})" if detail else "")
 
 
-def _hook_summary(hook_file: Path) -> str:
+# At most this many commands of one hook file are listed for review (#6255).
+HOOK_LINES_SHOWN = 10
+
+
+def _shown_path(path: Path) -> str:
+    """Where *path* is on disk as the user opens it (#6255).
+
+    Relative to the current directory inside the project, absolute otherwise:
+    user-scope packages live outside any project.
+    """
+    import os
+
+    from apm_cli.core.scope import InstallScope, get_modules_dir
+
+    absolute = Path(os.path.abspath(path))
+    user_modules = Path(os.path.abspath(get_modules_dir(InstallScope.USER)))
+    if not absolute.is_relative_to(user_modules):
+        try:
+            relative = os.path.relpath(absolute)
+        except ValueError:  # another drive on Windows
+            relative = ""
+        if relative and not relative.startswith(".."):
+            return _ascii(Path(relative).as_posix())
+    return _ascii(absolute.as_posix())
+
+
+def _hook_lines(hook_file: Path) -> tuple[str, ...]:
+    """``<event>: <command>`` for each distinct command *hook_file* runs (#6255).
+
+    Pairs are deduplicated on their raw values, then each goes through the one
+    display owner (S-1 shaped, values masked, bounded). At most
+    :data:`HOOK_LINES_SHOWN` are listed; when more exist, or a command is cut
+    at the bound, a last line says so and names the file on disk.
+    """
     import logging
 
     from apm_cli.hook_contract import display_hook_command, walk_hook_commands
     from apm_cli.integration.hook_source_selection import _parse_hook_json
+    from apm_cli.utils.credential_rendering import COMMAND_TRUNCATED
 
     data = _parse_hook_json(hook_file, logger=logging.getLogger(__name__)) or {}
-    declared = [d for d in walk_hook_commands(data) if d.command]
-    commands = list(dict.fromkeys(d.command for d in declared))
-    if not commands:
-        return "no commands"
-    # The event keeps an approval informed when every value is masked (#5990).
-    first = display_hook_command(commands[0])
-    if len(first) > 72:
-        first = first[:69] + "..."
-    more = f" (+{len(commands) - 1} more)" if len(commands) > 1 else ""
-    return f"{_ascii(declared[0].event)}: {first}{more}"
+    pairs = list(dict.fromkeys((d.event, d.command) for d in walk_hook_commands(data) if d.command))
+    lines = [
+        f"{_ascii(event)}: {display_hook_command(command)}"
+        for event, command in pairs[:HOOK_LINES_SHOWN]
+    ]
+    hidden = len(pairs) - len(lines)
+    cut = sum(1 for line in lines if line.endswith(COMMAND_TRUNCATED))
+    notes = [f"{hidden} not shown"] if hidden else []
+    notes += [f"{cut} cut at the display bound"] if cut else []
+    if notes:
+        lines.append(f"{', '.join(notes)}; full text in {_shown_path(hook_file)}")
+    return tuple(lines)
 
 
 def package_pins(
@@ -1620,13 +1660,16 @@ def package_pins(
             error = None
         except (UnfingerprintableError, OSError, ValueError) as exc:
             fingerprint, error = None, str(exc)
+        lines = _hook_lines(hook_file) or ("no commands",)
         pins.append(
             PinnedItem(
                 EXEC_TYPE_HOOKS,
                 hook_item_key(root, hook_file),
                 fingerprint,
-                _hook_summary(hook_file),
+                lines[0],
                 error,
+                details=lines[1:],
+                source=_shown_path(hook_file),
             )
         )
 

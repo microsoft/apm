@@ -140,7 +140,8 @@ _COMMAND_CLUSTER_MAX = 5
 # A printed command is one linear pass over at most this many characters; a
 # longer one ends in "(truncated)" and its cut word never shows (#5990 v9).
 COMMAND_DISPLAY_CAP = 4096
-_COMMAND_TRUNCATED = "(truncated)"
+COMMAND_TRUNCATED = "(truncated)"
+_COMMAND_TRUNCATED = COMMAND_TRUNCATED
 # Stands for one masked $(...), `...` or $'...' span; never printed.
 _COMMAND_SUBSTITUTION = "\x00"
 # A plain `Name:value` argument (an httpie-style header): the name shows.
