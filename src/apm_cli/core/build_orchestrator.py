@@ -54,6 +54,7 @@ class BuildOptions:
     marketplace_offline: bool = False
     marketplace_include_prerelease: bool = False
     marketplace_strict_metadata: bool = False
+    marketplace_strict_lock: bool = False
     marketplace_formats: tuple[str, ...] | None = None
     marketplace_path_overrides: dict[str, str] | None = None
     # Common options
@@ -93,6 +94,17 @@ class MetadataEnrichmentError(BuildError):
         self.metadata_enrichment = metadata_enrichment
         super().__init__(
             "Marketplace metadata is incomplete: " + " ".join(metadata_enrichment.warnings)
+        )
+
+
+class LockCommitCheckError(BuildError):
+    """Raised by ``--strict-lock`` when a remote catalog commit is not the locked one."""
+
+    def __init__(self, lock_check: Any) -> None:
+        """Preserve the canonical report for the CLI's error envelope."""
+        self.lock_check = lock_check
+        super().__init__(
+            " ".join(lock_check.failure_message(entry) for entry in lock_check.strict_failures)
         )
 
 
@@ -164,6 +176,7 @@ class MarketplaceProducer:
             ResolveResult,
         )
         from ..marketplace.errors import BuildError as MktBuildError
+        from ..marketplace.lock_check import LockCheckReport, check_catalog_against_lock
         from ..marketplace.migration import (
             ConfigSource,
             detect_config_source,
@@ -225,6 +238,7 @@ class MarketplaceProducer:
                 resolve_result=ResolveResult(entries=(), errors=()),
                 warnings=warnings,
                 outputs=(),
+                lock_check=LockCheckReport(),
             )
 
         try:
@@ -255,6 +269,9 @@ class MarketplaceProducer:
             resolve_result=resolve_result,
             warnings=warnings,
             outputs=tuple(planned_outputs),
+            lock_check=check_catalog_against_lock(
+                project_root, config.packages, resolve_result.entries
+            ),
         )
 
     @staticmethod
@@ -263,6 +280,12 @@ class MarketplaceProducer:
         for output in plan.outputs:
             if output.metadata is not None and not output.metadata.certifiable:
                 raise MetadataEnrichmentError(output.metadata)
+
+    @staticmethod
+    def validate_strict_lock(plan: _MarketplaceBuildPlan) -> None:
+        """Fail before mutation when a remote catalog commit is not the locked one."""
+        if plan.lock_check is not None and plan.lock_check.strict_failures:
+            raise LockCommitCheckError(plan.lock_check)
 
     def produce_prepared(
         self,
@@ -275,6 +298,8 @@ class MarketplaceProducer:
 
         if options.marketplace_strict_metadata:
             self.validate_strict_metadata(plan)
+        if options.marketplace_strict_lock:
+            self.validate_strict_lock(plan)
 
         output_reports = []
         outputs: list[Path] = []
@@ -295,7 +320,8 @@ class MarketplaceProducer:
                 outputs.append(Path(output_report.output_path))
 
         marketplace_report = MarketplaceBuildReport(outputs=tuple(output_reports))
-        warnings = [*plan.warnings, *marketplace_report.warnings]
+        lock_warnings = plan.lock_check.warnings if plan.lock_check is not None else ()
+        warnings = [*plan.warnings, *lock_warnings, *marketplace_report.warnings]
 
         return ProducerResult(
             kind=OutputKind.MARKETPLACE,
@@ -327,6 +353,7 @@ class _MarketplaceBuildPlan:
     resolve_result: Any
     warnings: list[str]
     outputs: tuple[_PlannedMarketplaceOutput, ...]
+    lock_check: Any = None
 
 
 # ---------------------------------------------------------------------------
@@ -522,11 +549,16 @@ class BuildOrchestrator:
 
         result = BuildResult()
         marketplace_plans: dict[MarketplaceProducer, _MarketplaceBuildPlan] = {}
-        if options.marketplace_strict_metadata and OutputKind.MARKETPLACE in outputs_needed:
+        strict = options.marketplace_strict_metadata or options.marketplace_strict_lock
+        if strict and OutputKind.MARKETPLACE in outputs_needed:
+            # Strict gates resolve every catalog before any producer writes.
             for producer in self._producers:
                 if isinstance(producer, MarketplaceProducer):
                     plan = producer.prepare(options)
-                    producer.validate_strict_metadata(plan)
+                    if options.marketplace_strict_metadata:
+                        producer.validate_strict_metadata(plan)
+                    if options.marketplace_strict_lock:
+                        producer.validate_strict_lock(plan)
                     marketplace_plans[producer] = plan
 
         for producer in self._producers:
