@@ -382,8 +382,7 @@ class SkillIntegrator(BaseIntegrator):
             dict[Path, tuple[Mapping[str, str], Mapping[str, str]]] | None
         ) = None
         self._skill_files: list[Path] = []
-        # Skill sources the run's same-name decision listed, reused by the write (#5832).
-        self.skill_source_memo: dict = {}
+        self.skill_source_memo: dict = {}  # listings a same-name decision made, for its writes
         self._skill_changed_dirs: set[Path] = set()  # destinations whose bytes changed
         # Promoted skills whose pre-existing unowned copy already matched, per skills root.
         self._skill_adopted: dict[Path, set[str]] = {}
@@ -1665,12 +1664,13 @@ class SkillIntegrator(BaseIntegrator):
             )
         self._skill_recorded_hashes = snapshots[lockfile_root]
 
-        # The selection the same-name decision read, when this run made one (#5832).
-        decided = self.skill_source_memo.get(source_memo_key(package_info))
+        memo_key = source_memo_key(package_info)  # the same-name decision's listing (#5832)
         # Canonicalize only the root; preserve descendant links and caller metadata.
         package_info = copy(package_info)
         package_info.install_path = package_info.install_path.resolve()
-        selection = decided if decided is not None else self.selected_skill_sources(package_info)
+        selection = self.skill_source_memo.get(memo_key)
+        if selection is None:
+            selection = self.selected_skill_sources(package_info)
         selection = keep_won_skills(self, package_info, selection, diagnostics)
 
         if selection.route == "subskills":
