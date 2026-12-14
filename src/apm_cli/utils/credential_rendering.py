@@ -224,8 +224,6 @@ def _quoted_end(text: str, start: int) -> int:
     while index < end and text[index] != quote:
         if quote == '"' and text[index] == "\\":
             index += 2
-        elif quote == '"' and (text.startswith("$(", index) or text[index] == "`"):
-            index = _substitution_end(text, index)
         else:
             index += 1
     return min(index + 1, end)
