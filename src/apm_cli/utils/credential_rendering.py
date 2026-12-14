@@ -102,11 +102,15 @@ def mask_known_values(text: str, values: Iterable[str]) -> str:
 
 
 def _mask_parameters(text: str) -> str:
-    """Mask every value of a ``name=value&...`` string (or the whole string)."""
+    """Mask every value of a ``name=value&...`` string (or the whole string).
+
+    A bare component (no ``=``) is a value too, so it is masked; an empty
+    component stays empty (#6135).
+    """
     if "=" not in text:
         return CREDENTIAL_MASK
     return "&".join(
-        f"{name}={CREDENTIAL_MASK}" if sep else name
+        f"{name}={CREDENTIAL_MASK}" if sep else (CREDENTIAL_MASK if name else "")
         for name, sep, _value in (pair.partition("=") for pair in text.split("&"))
     )
 
@@ -364,17 +368,261 @@ def forget_declared_values() -> None:
     _declared_pairs.clear()
 
 
+# Credential variable denylist -- these must never be expanded into HTTP
+# headers or leaked to script subprocesses. The credential token must end
+# the name, but we also accept a trailing plural ``S`` and an optional
+# ``_ID``/``_IDS`` qualifier so real-world families are caught:
+#   - plurals: ...TOKENS, ...KEYS, ...SECRETS, ...CREDENTIALS, ...PATS
+#   - qualified: AWS_ACCESS_KEY_ID, ..._KEY_IDS
+#   - canonical: GOOGLE_APPLICATION_CREDENTIALS (CREDENTIAL + plural S)
+#   - key passphrases: GPG_PASSPHRASE, SSH_KEY_PASSPHRASE (PASSPHRASE is the
+#     same secret class as PASSWORD/PASSWD/PWD, which are already covered)
+#   - bare PASS shorthand: DB_PASS, MYSQL_PASS, REDIS_PASS, SMTP_PASS,
+#     ROOT_PASS (ubiquitous in docker-compose / 12-factor stacks). The bare
+#     ``PASS`` token is anchored to a ``_``-or-start boundary (``(?:^|_)PASS``)
+#     so the real ``*_PASS`` family is swept WITHOUT catching the common-
+#     English suffix words SURPASS / BYPASS / COMPASS / TRESPASS / PASSAGE.
+#   - one-time passcodes: MFA_PASSCODE, VPN_PASSCODE, *_PASSCODE (a dedicated
+#     ``PASSCODE`` token; the ``(?:^|_)PASS`` arm cannot reach it because the
+#     trailing ``CODE`` blocks the end anchor). Same password secret class.
+#     Benign ``*_CODE`` names (BARCODE, ZIPCODE, QRCODE, STATUS_CODE,
+#     COUNTRY_CODE, ERROR_CODE) never contain ``PASSCODE`` and stay benign.
+#   - bare JWT bearer tokens: JWT, ACCESS_JWT, REFRESH_JWT, *_JWT (a trailing-
+#     anchored ``JWT`` token). The ``eyJ...`` value matches no structural
+#     masker, so a bare *_JWT name is the only signal; benign LEADING-JWT
+#     config names (JWT_ALGORITHM, JWT_ISSUER, JWT_AUDIENCE) keep a non-token
+#     tail and so stay benign. JWT_SECRET is already swept via SECRET.
+#   - wallet seed phrases: MNEMONIC, *_MNEMONIC, *_SEED_PHRASE, *_RECOVERY_PHRASE,
+#     *_BACKUP_PHRASE (the hardhat / foundry / truffle deploy lifecycle secret --
+#     a single token that, if leaked, drains a wallet; same secret class as
+#     PASSWORD). RECOVERY_PHRASE / BACKUP_PHRASE are the MetaMask / hardware-wallet
+#     spellings; the curated *_SEED wallet names (WALLET_SEED, MASTER_SEED,
+#     DERIVATION_SEED) live in _CREDENTIAL_BLOB_NAMES so a bare ``SEED`` token does
+#     NOT sweep the legitimate RNG seeds a build needs (PYTHONHASHSEED, RANDOM_SEED).
+# The trailing ``S?`` does not over-match unrelated names (e.g. PATH keeps
+# a stray ``H`` after PAT and so never matches; TRACE_ID has no credential
+# token before ``_ID`` and is left alone). The trailing rotation tail
+# ``(?:_?(?:OLD|NEW|PREV|CURRENT))?(?:_?V[0-9]+)?[_0-9]*`` lets an ENUMERATED /
+# ROTATED credential keep matching even when a digit, an underscore, a rotation
+# word (DB_PASS_OLD, PASSWORD_NEW), or a version tag (DB_PASSV2, API_KEYV2) now
+# follows the token -- without it a single trailing word/digit defeats the whole
+# sweep. The rotation words and ``V<n>`` tag only ever apply AFTER a credential
+# token, so RENEW / PREVIEW / CURRENT alone (no token) stay benign, and
+# SURPASS / PASSAGE (letters after PASS) stay benign via the ``(?:^|_)PASS``
+# boundary anchor.
+# The looser tokens (KEY, PAT, ...) keep their suffix-match behaviour as a
+# deliberate fail-safe: over-redacting a non-secret env var is harmless,
+# under-redacting a secret is not.
+# The trailing ENCODING tail closes a real, widely-deployed CI convention: a
+# whole secret (a GCP service-account JSON, a TLS private key, a JWT signing
+# secret, an RFC-6238 TOTP/MFA base32 seed, a Solana/web3 base58 key) is
+# serialized or base-encoded into ONE single-line env var named ``<x>_BASE64`` /
+# ``<x>_B64`` / ``<x>_BASE32`` / ``<x>_JSON`` / ``<x>_BASE58`` so it survives a
+# flat secret store -- e.g. ``GCP_SA_KEY_BASE64``, ``TLS_PRIVATE_KEY_BASE64``,
+# ``JWT_SECRET_B64``, ``GOOGLE_CREDENTIALS_JSON``, ``GCP_CREDENTIALS_YAML``,
+# ``SOLANA_PRIVATE_KEY_BASE58``, ``TOTP_SECRET_BASE32``. The tail therefore spans
+# three families: binary base encodings (BASE64/BASE32/BASE58/BASE62/B64/B32/HEX/
+# ASCII85/A85/Z85/URLSAFE), key armor (PEM/DER/ASC), and raw structured-text
+# serialization (JSON/YAML/YML/TOML -- how GCP/terraform inline a credentials
+# blob). The credential token (KEY/TOKEN/SECRET/CREDENTIAL/AUTHORIZATION) is an
+# INFIX and the name ENDS in the benign tail, which the bare suffix anchor could
+# not express. The tail only ever applies AFTER a credential token, so a
+# TOKEN-LESS asset (IMAGE_BASE64, LOGO_B64, CONFIG_JSON, PACKAGE_JSON, COLOR_HEX)
+# never matches and still reaches the child env.
+# ``(?:^|_)COOKIE`` is start-anchored like ``PASS``: a session/auth COOKIE is a
+# bearer credential (SESSION_COOKIE / AUTH_COOKIE / COOKIE / COOKIES) but the
+# benign cookie *config* a script reads (COOKIE_DOMAIN / COOKIE_NAME /
+# COOKIE_PATH / COOKIE_SECURE -- COOKIE is a PREFIX there) must survive, so the
+# token only matches when COOKIE is the trailing segment.
+_CREDENTIAL_DENYLIST = re.compile(
+    r"(?:(?:^|_)PASS|PASSCODE|TOKEN|SECRET|PAT|KEY|PASSWORD|PASSWD|PASSPHRASE|PWD"
+    r"|CREDENTIAL|AUTHTOKEN|AUTHORIZATION|JWT|MNEMONIC|SEED_PHRASE|RECOVERY_PHRASE|BACKUP_PHRASE"
+    r"|(?:^|_)COOKIE)"
+    r"S?(?:_IDS?)?(?:_?(?:OLD|NEW|PREV|CURRENT))?(?:_?V[0-9]+)?"
+    r"(?:_?(?:BASE64|BASE32|BASE58|BASE62|B64|B32|HEX|PEM|DER|ASCII85|A85|Z85|URL_?SAFE|JSON|YAML|YML|TOML|ASC))?"
+    # A descriptive trailing word (AUTHORIZATION_HEADER, SECRET_VALUE,
+    # TOKEN_VALUE, PRIVATE_KEY_DATA) must not break the end-anchor and let an
+    # already-tokenised credential NAME escape redaction. Only appends after a
+    # credential token already matched, so benign names that merely END in one
+    # of these words (CONTENT_TYPE_HEADER, MAX_VALUE, USER_DATA) carry no token
+    # to anchor on and stay unmatched.
+    r"(?:_(?:HEADERS?|VALUES?|DATA))?[_0-9]*$",
+    re.IGNORECASE,
+)
+
+# Bare shell variables that end in a denylist token (``PWD``) yet hold no
+# secret -- they are the current/previous working directory. Without this
+# exemption the ``PWD`` token would sweep the ubiquitous ``$PWD``/``$OLDPWD``
+# out of every command env and corrupt logs that echo a path.
+_DENYLIST_EXEMPT: frozenset[str] = frozenset({"PWD", "OLDPWD"})
+
+# Credential *blobs* whose NAME ends in a benign suffix (CONFIG / AUTH /
+# STRING / BASE / DSN) that the suffix-token regex cannot express, yet whose
+# VALUE is a secret: base64 registry auth (DOCKER_AUTH_CONFIG), a basic-auth
+# header (BASIC_AUTH), a DSN with an embedded password (*_CONNECTION_STRING,
+# *_DSN, *_CONN_STR), or a framework master secret whose credential token is
+# an infix (SECRET_KEY_BASE -- the Rails master secret; the suffix anchor sees
+# only the benign _BASE tail and its SECRET_KEY sibling is masked, so the exact
+# name is curated here). Exact-name membership keeps benign siblings (KEYBASE_*,
+# CODEBASE_*, DATABASE, RELEASE_BASE) unaffected. The ``_AUTH`` suffix sweeps
+# the real npm/registry auth vars (NPM_CONFIG__AUTH -- the actual ``npm_config__auth``
+# env name -- and ARTIFACTORY_AUTH) that the curated NPM_AUTH/REGISTRY_AUTH
+# names alone miss; over-redacting a non-secret ``*_AUTH`` name is harmless.
+# The curated wallet-seed names (WALLET_SEED, MASTER_SEED, DERIVATION_SEED) are
+# listed here -- rather than as a bare ``SEED`` regex token -- precisely so the
+# legitimate RNG seeds a build legitimately needs (PYTHONHASHSEED, RANDOM_SEED,
+# TEST_SEED) are NOT stripped from the child env (which would break reproducible
+# builds); exact-name membership masks the wallet secret without that collision.
+_CREDENTIAL_BLOB_NAMES: frozenset[str] = frozenset(
+    {
+        "DOCKER_AUTH_CONFIG",
+        "BASIC_AUTH",
+        # ``AUTH`` alone is intentionally NOT a denylist token (too FP-prone),
+        # so the bare-stem Authorization-header carriers AUTH_HEADER /
+        # AUTH_HEADERS -- whose VALUE is a Basic/Bearer/opaque header secret --
+        # have no token to anchor the descriptive-suffix regex on. Curate the
+        # exact names so the header value is masked in scripts.log and stripped
+        # from the child env. Benign siblings (AUTH_HEADER_NAME, CONTENT_TYPE_HEADER)
+        # are not exact members and survive.
+        "AUTH_HEADER",
+        "AUTH_HEADERS",
+        "NPM_AUTH",
+        "REGISTRY_AUTH",
+        "SECRET_KEY_BASE",
+        "DSN",
+        "CONN_STR",
+        "WALLET_SEED",
+        "MASTER_SEED",
+        "DERIVATION_SEED",
+        # Secret-manager CLI unlock-session keys. ``bw unlock``/``op signin``/
+        # fastlane emit an opaque session blob (BW_SESSION / OP_SESSION /
+        # FASTLANE_SESSION) that grants vault/keychain access for the shell's
+        # lifetime -- a bearer to every other secret, with no token marker in the
+        # value (no structural masker fires). Exact-name membership strips it from
+        # the child env (a lifecycle script should not silently inherit an unlocked
+        # vault session; opt in via allowedEnvVars), masks it in scripts.log, and
+        # refuses it for $VAR header expansion. ``OP_SESSION_<account>`` (1Password
+        # keys the session by account suffix) is handled by _CREDENTIAL_NAME_PREFIX.
+        "BW_SESSION",
+        "OP_SESSION",
+        "FASTLANE_SESSION",
+    }
+)
+# A base64/hex-encoded CONFIG blob keyed by the bare ``KUBE_CONFIG`` /
+# ``KUBECONFIG`` stem (no credential token, so the denylist cannot see it) is
+# the kubeconfig content secret -- it embeds a client cert / bearer token. The
+# encoding tail is REQUIRED here so the bare ``KUBECONFIG`` *path* var (which
+# merely names a file, like PWD) is NOT stripped from the child env and break
+# ``kubectl``. The existing blob suffixes also accept an optional encoding tail
+# so ``DOCKER_AUTH_CONFIG_BASE64`` / ``*_DSN_B64`` are caught the same way.
+_CREDENTIAL_BLOB_SUFFIX = re.compile(
+    r"(?:"
+    r"(?:_AUTH|_AUTH_CONFIG|_CONNECTION_STRING|CONNECTIONSTRING|_DSN|_CONN_STR)"
+    r"(?:_?(?:BASE64|BASE32|B64|B32|HEX|PEM|DER|ASC))?"
+    r"|KUBE_?CONFIG_?(?:BASE64|BASE32|B64|B32|HEX)"
+    # Binary private-key CONTAINER names (Android app-signing + JVM/Windows
+    # code-signing): the signing key lives inside a keystore/PKCS#12 blob that
+    # CI base64-encodes into one var (ANDROID_KEYSTORE_BASE64, SIGNING_KEYSTORE,
+    # WINDOWS_PFX_BASE64, APPLE_CERT_P12, SERVER_JKS_BASE64). ``KEY`` is a token
+    # but only as the compound ``KEY+STORE`` -- the denylist tail cannot consume
+    # ``STORE`` so the token never reaches ``$``; PFX/P12/JKS carry no token and
+    # the value is binary base64 (no PEM armor / ``=`` key / URL) so no value-
+    # shape masker catches it either. The KEY_?STORE arm matches a bare keystore
+    # tail (RELEASE_KEYSTORE, SIGNING_KEY_STORE) OR a keystore token followed by
+    # an encoding tail anywhere to the end (KEYSTORE_FILE_BASE64), so the encoded
+    # blob is caught while the benign PATH/FILE/ALIAS file vars (no encoding
+    # tail) and TRUSTSTORE_* (public certs, no KEY) keep their suffixes and stay
+    # in the child env.
+    r"|(?:_PFX|_P12|_PKCS12|_JKS|KEY_?STORE)(?:[A-Z0-9_]*?(?:BASE64|BASE32|B64|B32|HEX|DER))?"
+    r")$",
+    re.IGNORECASE,
+)
+
+# Some ecosystems key a credential by HOST as a NAME SUFFIX, so the credential
+# token sits in a fixed PREFIX rather than the suffix the denylist anchors on.
+# Terraform Cloud / Enterprise reads ``TF_TOKEN_<host>`` (dots -> ``_``, e.g.
+# ``TF_TOKEN_app_terraform_io``) as the API bearer for ``terraform init``; the
+# ``_TOKEN`` is an infix, so the suffix-anchored denylist misses it and the
+# bearer both leaks to scripts.log AND expands into an outbound HTTP header with
+# no warning. A START-anchored prefix match closes both: nothing benign begins
+# with ``TF_TOKEN_`` (Terraform's other vars are ``TF_VAR_*`` / ``TF_CLI_*`` /
+# ``TF_LOG*``), so there is zero false-positive risk. The 1Password CLI keys its
+# unlock session by account as ``OP_SESSION_<account>``; the ``OP_SESSION_``
+# namespace is 1Password-owned (nothing benign begins with it), so the same
+# START-anchored treatment strips/masks/refuses every per-account session blob.
+_CREDENTIAL_NAME_PREFIX = re.compile(r"^(?:TF_TOKEN_|OP_SESSION_)", re.IGNORECASE)
+
+# Minimum value length that is substring-masked in the audit log. Short
+# values (e.g. a 4-char ``test``) are common substrings of ordinary words
+# and masking them would corrupt unrelated log text; real credential
+# values are long, so an 8-char floor catches secrets without false hits.
+_MIN_REDACT_LEN = 8
+
+
+def _matches_credential(name: str) -> bool:
+    """True if *name* conventionally holds a credential value.
+
+    Combines the suffix-token regex with a curated set of credential-blob
+    names whose benign suffix the regex cannot express. Bare shell
+    working-directory vars (``PWD`` / ``OLDPWD``) are exempt.
+    """
+    upper = name.upper()
+    if upper in _DENYLIST_EXEMPT:
+        return False
+    if _CREDENTIAL_DENYLIST.search(name):
+        return True
+    if _CREDENTIAL_NAME_PREFIX.search(name):
+        return True
+    if upper in _CREDENTIAL_BLOB_NAMES:
+        return True
+    return bool(_CREDENTIAL_BLOB_SUFFIX.search(name))
+
+
+# A credential keyed by a name suffix, such as a per-catalog marketplace token
+# or password, ``APM_REGISTRY_PASS_<NAME>`` or ``GITHUB_APM_PAT_<ORG>``: a
+# credential word followed by ``_<NAME>`` (#5990).
+_CREDENTIAL_SEGMENT_SUFFIX = re.compile(r"(?:^|_)(?:TOKEN|PAT|PASS|PASSWORD|SECRET)_[A-Z0-9_]+$")
+
+
+def credential_env_values(environ: Any) -> list[str]:
+    """Values of the credential env vars in *environ* that output must never show.
+
+    The one collector for script logs and the process-output backstop: a name
+    the credential denylist matches (or an APM-namespaced ``..._TOKEN_<NAME>``),
+    a value of at least ``_MIN_REDACT_LEN`` characters, and its newline-normalised
+    form when that differs (captured output rewrites CRLF and CR to LF).
+    """
+    values: list[str] = []
+    for name, value in environ.items():
+        if not value or len(value) < _MIN_REDACT_LEN:
+            continue
+        if not (_matches_credential(name) or _CREDENTIAL_SEGMENT_SUFFIX.search(name.upper())):
+            continue
+        values.append(value)
+        normalized = value.replace("\r\n", "\n").replace("\r", "\n")
+        if normalized != value and len(normalized) >= _MIN_REDACT_LEN:
+            values.append(normalized)
+    return values
+
+
 class _MaskingStream:
     """A text stream that masks recorded credential components on write."""
 
-    def __init__(self, stream: Any) -> None:
+    def __init__(self, stream: Any, known: tuple[str, ...] = ()) -> None:
         self._stream = stream
+        self._known = known
+
+    def _mask(self, text: Any) -> Any:
+        text = mask_declared_values(text)
+        if self._known and isinstance(text, str):
+            text = mask_known_values(text, self._known)
+        return text
 
     def write(self, text: Any) -> Any:
-        return self._stream.write(mask_declared_values(text))
+        return self._stream.write(self._mask(text))
 
     def writelines(self, lines: Iterable[Any]) -> None:
-        self._stream.writelines(mask_declared_values(line) for line in lines)
+        self._stream.writelines(self._mask(line) for line in lines)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._stream, name)
@@ -383,16 +631,22 @@ class _MaskingStream:
 def mask_process_output() -> None:
     """Route ``sys.stdout`` and ``sys.stderr`` through the declared-value masker.
 
+    It also masks the values of APM's own credential env vars (8+ characters).
+
     A backstop behind ``redact_source_echo`` at each echo site. It cannot see
     a value split across writes (for example by line wrapping), the output of
     a child process such as git, or a stream a library rebuilds around the
     underlying buffer (an ASCII stream encoding, the Windows console). Costs
     one check per write while nothing is recorded.
     """
+    import os
+
+    # The values of APM's own credential env vars, read once (#5990).
+    known = tuple(credential_env_values(os.environ))
     for name in ("stdout", "stderr"):
         stream = getattr(sys, name, None)
         if stream is not None and not isinstance(stream, _MaskingStream):
-            setattr(sys, name, _MaskingStream(stream))
+            setattr(sys, name, _MaskingStream(stream, known))
 
 
 def is_credential_key(key: str) -> bool:
