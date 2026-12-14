@@ -64,7 +64,7 @@ from .discovery_support import (
     _redact_policy_ref,
     _strip_source_prefix,
 )
-from .explicit_source import compose_explicit_policy
+from .explicit_source import compose_explicit_policy, is_explicit_policy_source
 from .outcome_routing import keep_policy_answer
 from .parser import PolicyValidationError, forget_authorship, load_policy
 from .project_config import (
@@ -237,6 +237,7 @@ def discover_policy_with_chain(
     *,
     expected_hash: str | None = None,
     policy_override: str | None = None,
+    additive_sources: tuple[str, ...] = (),
     no_cache: bool = False,
     cache_only: bool = False,
 ) -> PolicyFetchResult:
@@ -260,6 +261,9 @@ def discover_policy_with_chain(
         in an ``extends:`` chain are the leaf author's responsibility.
     policy_override:
         Replaces discovery; otherwise an ``install --policy`` source is composed.
+    additive_sources:
+        Ordered, concrete ``audit --ci --policy-add`` sources (req-pl-022).
+        The project pin applies to the selected base, not these layers.
 
     Notes
     -----
@@ -298,16 +302,32 @@ def discover_policy_with_chain(
         if pin is not None:
             expected_hash = pin.normalized
 
-    fetch_result = _discover_one_with_chain(
-        project_root, expected_hash, policy_override, no_cache=no_cache, cache_only=cache_only
-    )
-    if policy_override:
+    from .outcome_routing import POLICY_DISCOVERY_ERRORS, discovery_failure_result
+
+    try:
+        fetch_result = _discover_one_with_chain(
+            project_root, expected_hash, policy_override, no_cache=no_cache, cache_only=cache_only
+        )
+    except POLICY_DISCOVERY_ERRORS as exc:
+        if not additive_sources:
+            raise
+        fetch_result = discovery_failure_result(exc)
+    if additive_sources:
+        from .outcome_routing import classify_project_policy
+
+        # A valid addition cannot rescue a missing replacement or a blocked base.
+        if is_explicit_policy_source(policy_override) and not fetch_result.found:
+            return fetch_result
+        if classify_project_policy(project_root, fetch_result=fetch_result).blocks:
+            return fetch_result
+    elif policy_override:
         return fetch_result
     return compose_explicit_policy(
         fetch_result,
         lambda src: _discover_one_with_chain(
             project_root, None, src, no_cache=no_cache, cache_only=cache_only
         ),
+        additive_sources=additive_sources,
     )
 
 

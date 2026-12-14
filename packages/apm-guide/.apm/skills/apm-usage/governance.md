@@ -3,9 +3,10 @@
 ## Policy file location
 
 - **Org-level:** hosted in a repo, fetched via `--policy org` or `--policy URL`
-- **Repo-level:** not auto-discovered; a repo `apm-policy.yml` applies only
-  when passed to `apm audit --ci --policy`
-- **Local override:** `--policy ./path/to/apm-policy.yml`
+- **Repo-level:** a repo `apm-policy.yml` is not auto-discovered. For CI audit,
+  `--policy ./apm-policy.yml` replaces discovery; `--policy-add ./apm-policy.yml`
+  tightens the discovered or explicitly selected base. Repeat `--policy-add` in
+  order. Each named source must load. Do not combine additions with `--no-policy`.
 
 Org policy governs project installs only: discovery starts from the project's
 git remote. `apm install -g` (user scope) has no git remote, so user-scope
