@@ -17,8 +17,8 @@ from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 pytestmark = pytest.mark.e2e
 
 _TARGET_KEY = (
-    "apm.yml uses the deprecated 'target:' key; 'target:' will be removed in a future "
-    "release in favor of 'targets:'. Replace 'target: claude,codex' with "
+    "apm.yml uses the deprecated 'target:' key; 'target:' will be removed in v0.43.0 "
+    "in favor of 'targets:'. Replace 'target: claude,codex' with "
     "'targets: [claude, codex]'."
 )
 _VSCODE_ALIAS = (
