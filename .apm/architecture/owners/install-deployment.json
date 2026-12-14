@@ -477,9 +477,9 @@
     },
     {
       "id": "explicit-policy-source",
-      "decision": "Explicit install/update --policy source: per-invocation binding, tighten-only composition with discovered org policy, and per-source fetch_failure_default routing of a source that cannot be loaded",
+      "decision": "Explicit install/update --policy source and the operator-selected APM_POLICY_SOURCE (selected_source.py: replaces discovery, fails closed): per-invocation binding, tighten-only composition with discovered org policy, and per-source fetch_failure_default routing of a source that cannot be loaded",
       "owner": "policy/explicit_source.py (explicit_policy_scope, active_explicit_policy_source, compose_explicit_policy) composed by policy/discovery.py (discover_policy_with_chain) and routed by policy/outcome_routing.py (route_discovery_outcome)",
-      "selectors": ["src/apm_cli/policy/explicit_source.py"],
+      "selectors": ["src/apm_cli/policy/explicit_source.py", "src/apm_cli/policy/selected_source.py"],
       "guards": ["install-deployment-explicit-policy-source-owner"]
     },
     {
