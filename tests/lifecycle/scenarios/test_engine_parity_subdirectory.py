@@ -61,11 +61,11 @@ def _publish_subdirectories(twin: Twin, body: str = "Subdirectory skill.", tag: 
     twin.fast.services.publish_revision(_REPO, files, tag=tag)
 
 
-def _list_in_catalog(twin: Twin, subdir: str = _SUBDIRS[0]) -> None:
+def _list_in_catalog(twin: Twin, subdir: str = _SUBDIRS[0], name: str = _PLUGIN) -> None:
     """The world catalog gains an entry that resolves to a repository subdirectory."""
     document = marketplace_document()
     entry = {
-        "name": _PLUGIN,
+        "name": name,
         "description": "Lifecycle subdirectory entry",
         "source": {"source": "github", "repo": _REPO, "path": subdir, "ref": _TAG},
     }
@@ -193,3 +193,59 @@ def test_a_moved_catalog_entry_matches_the_full_pipeline(twin: Twin) -> None:
     for world in twin.worlds:
         lock = (world.project / "apm.lock.yaml").read_text(encoding="utf-8")
         assert f"virtual_path: {_SUBDIRS[0]}" in lock, "install moved a locked row"
+
+
+_CLAUDE_PLUGIN = "p-cplug"
+_CLAUDE_PLUGIN_DIR = f"plugins/{_CLAUDE_PLUGIN}"
+
+
+def _converge_claude_plugin_entry(twin: Twin, target: str) -> None:
+    """A catalog entry resolving to a Claude-format plugin folder of a repository."""
+    manifest = json.dumps({"name": _CLAUDE_PLUGIN, "version": "1.0.0", "description": "p"})
+    files = {
+        f"{_CLAUDE_PLUGIN_DIR}/.claude-plugin/plugin.json": manifest + "\n",
+        f"{_CLAUDE_PLUGIN_DIR}/skills/{_CLAUDE_PLUGIN}/SKILL.md": _skill(
+            _CLAUDE_PLUGIN, "Claude-format plugin skill."
+        ),
+    }
+    twin.fast.services.publish_revision(_REPO, files, tag=_TAG)
+    _list_in_catalog(twin, subdir=_CLAUDE_PLUGIN_DIR, name=_CLAUDE_PLUGIN)
+
+    def retarget(world: World) -> None:
+        path = world.project / "apm.yml"
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data["targets"] = [target]
+        path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+    twin.each(retarget)
+    twin.ok("marketplace", "add", twin.fast.services.marketplace_url)
+    twin.ok("install", f"{_CLAUDE_PLUGIN}@{MARKETPLACE_NAME}")
+    for world in twin.worlds:
+        lock = (world.project / "apm.lock.yaml").read_text(encoding="utf-8")
+        assert "package_type: marketplace_plugin" in lock, "the entry must lock a plugin"
+
+
+@pytest.mark.parametrize(
+    ("target", "kind"),
+    [
+        # #6332 (red at main: full run (plugin package)): no target loads it natively.
+        ("cursor", NOOP),
+        ("opencode", NOOP),
+        # Copilot loads a Claude-format plugin natively: native admission decides.
+        ("copilot", FULL),
+    ],
+)
+def test_a_catalog_plugin_folder_replays_only_without_a_native_target(
+    twin: Twin, target: str, kind: str
+) -> None:
+    _converge_claude_plugin_entry(twin, target)
+    _assert_decision(twin.ok("install"), kind)
+    _assert_decision(twin.ok("install"), kind)
+    if kind == NOOP:
+        twin.each(_tamper_plugin_skill)
+        _assert_decision(twin.ok("install"), FULL)  # an edit is never replayed
+
+
+def _tamper_plugin_skill(world: World) -> None:
+    path = _deployed(world, "p-skill")[0]
+    path.write_bytes(path.read_bytes() + b"\nedit\n")
