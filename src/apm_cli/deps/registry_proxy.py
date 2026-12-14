@@ -298,7 +298,8 @@ def proxy_origin(scheme: str, authority: str) -> tuple[str, str, int] | None:
     """
     if not authority or any(mark in authority for mark in "@/?#"):
         return None
-    return origin_key(f"{scheme}://{authority}")
+    o = origin_key(f"{scheme}://{authority}")
+    return o and (o[0], o[1], 0)
 
 
 # ---------------------------------------------------------------------------
