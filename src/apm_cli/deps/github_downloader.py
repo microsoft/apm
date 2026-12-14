@@ -1837,7 +1837,7 @@ class GitHubPackageDownloader:
             # SUBDIRECTORY (the only other virtual type after #1094 dropped
             # the `.collection.yml` form): includes Artifactory modes.
             if dep_ref.is_artifactory():
-                proxy_info = (dep_ref.host, dep_ref.artifactory_prefix, "https")
+                proxy_info = ArtifactoryRouter.explicit_target(dep_ref)
                 return self._download_subdirectory_from_artifactory(
                     dep_ref, target_path, proxy_info, progress_task_id, progress_obj
                 )
