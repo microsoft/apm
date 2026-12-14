@@ -22,7 +22,9 @@ These three rules apply to every surface below:
   earlier minor releases.
 - **Excluded:** anything documented as experimental, including the features
   behind [`apm experimental`](../experimental/), APM's internal Python modules,
-  and changes harness vendors make on their side.
+  and changes harness vendors make on their side. Planned: a check that
+  experimental commands and flags stay behind the opt-in
+  ([#6302](https://github.com/microsoft/apm/issues/6302)).
 
 A deprecation that first shipped before 0.41.0 keeps the removal version it
 announced. For example, context files (`*.context.md`, `*.memory.md`) were
