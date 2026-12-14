@@ -212,7 +212,7 @@ class ScriptExecutionFormatter:
             lines.append("Environment setup:")
 
         for env_var in env_vars_set:
-            env_line = f"|- {env_var.split('=', 1)[0]}: configured"  # the name only (#5990)
+            env_line = f"|- {env_var}: configured"
             if self.use_color:
                 lines.append(self._styled(env_line, "dim"))
             else:
