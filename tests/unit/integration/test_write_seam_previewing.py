@@ -54,21 +54,37 @@ def test_an_unseamed_write_raises_and_changes_nothing(tmp_path: Path, mutation: 
     assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
 
 
-@pytest.mark.skipif(not hasattr(os, "fchmod"), reason="fchmod is POSIX only")
-def test_a_metadata_change_through_a_read_only_descriptor_raises(tmp_path: Path) -> None:
-    """fchmod needs no write-open, so the descriptor itself is the write (AUD C1)."""
+@pytest.mark.skipif(not hasattr(os, "fchmod"), reason="descriptor metadata calls are POSIX")
+@pytest.mark.parametrize("change", ["fchmod", "fchown", "futimes"])
+def test_a_metadata_change_through_a_read_only_descriptor_raises(
+    tmp_path: Path, change: str
+) -> None:
+    """A descriptor opened read-only can still change metadata: it is the write (AUD C1)."""
     existing = tmp_path / "keep.json"
     existing.write_text("{}", encoding="utf-8")
     existing.chmod(0o644)
+    os.utime(existing, ns=(1_000_000_000, 1_000_000_000))
+    before = existing.stat()
     fd = os.open(existing, os.O_RDONLY)
+    actions = {
+        "fchmod": lambda: os.fchmod(fd, 0o600),
+        "fchown": lambda: os.fchown(fd, before.st_uid, before.st_gid),
+        "futimes": lambda: os.utime(fd, ns=(2_000_000_000, 2_000_000_000)),
+    }
     try:
         with pytest.raises(write_seam.UnseamedPreviewWriteError, match="descriptor"):
             with write_seam.previewing():
-                os.fchmod(fd, 0o600)
+                actions[change]()
     finally:
         os.close(fd)
 
-    assert existing.stat().st_mode & 0o777 == 0o644
+    after = existing.stat()
+    assert (after.st_mode, after.st_uid, after.st_gid, after.st_mtime_ns) == (
+        before.st_mode,
+        before.st_uid,
+        before.st_gid,
+        before.st_mtime_ns,
+    )
 
 
 def test_a_swallowed_violation_still_fails_the_preview(tmp_path: Path) -> None:
