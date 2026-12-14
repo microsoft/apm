@@ -1758,9 +1758,13 @@ def test_journey_files_agree_with_the_index() -> None:
 def test_o8b_sees_a_write_under_an_environment_root_outside_home(
     lifecycle_world, variable: str
 ) -> None:
-    """O8b's no-write check covers every durable root the environment selects."""
+    """O8b's no-write check covers every durable root the environment selects.
+
+    The probe selects its own root outside HOME: the world's XDG_CONFIG_HOME is
+    the HOME default (#5844), so a world value cannot show an outside root.
+    """
     world = lifecycle_world
-    selected = Path(world.env.get(variable) or world.root / variable.lower())
+    selected = world.root / variable.lower()
     selected.mkdir(parents=True, exist_ok=True)
     probe = replace(world, env={**world.env, variable: str(selected)})
     assert not selected.resolve().is_relative_to(world.home.resolve()), "a root outside HOME"
