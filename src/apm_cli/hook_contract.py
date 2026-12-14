@@ -324,7 +324,7 @@ def display_hook_command(text: str) -> str:
 # reference to one held elsewhere (shown as written).
 _MASKED_MAPPINGS = frozenset({"env", "environment", "headers", "header"})
 _PURE_REFERENCE_RE = re.compile(
-    r"^(?:\$\{\{\s*[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)*\s*\}\}"
+    r"^(?:\$\{\{[^}]*\}\}"
     r"|\$\{env:[A-Za-z_][A-Za-z0-9_]*\}|\$\{[A-Za-z_][A-Za-z0-9_]*\}"
     r"|\$[A-Za-z_][A-Za-z0-9_]*)$"
 )
