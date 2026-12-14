@@ -964,6 +964,21 @@ def test_an_unproven_device_listing_misses_when_its_names_change_behind_its_stat
     assert (keyed / "b.md").is_file()
 
 
+def test_a_racy_listing_on_a_proven_device_misses_when_its_names_change_behind_its_stat(
+    tmp_path,
+) -> None:
+    """AUD D3: racy at issue, its stat cannot prove the listing even on a proven device."""
+    keyed = tmp_path / "keyed"
+    keyed.mkdir()
+    (keyed / "a.md").write_text("x", encoding="utf-8")
+    (keyed / "b.md").write_text("x", encoding="utf-8")
+    shot, issued = _listed(keyed, issued=time.time_ns())  # proven device, racy at issue
+    _names_changed_behind_an_unmoved_stat(shot, keyed)
+
+    assert read_set.unchanged(shot, issued) == str(keyed)
+    assert (keyed / "b.md").is_file()
+
+
 def _strict_listed(keyed, devices):
     reads = _captured(lambda: os.listdir(keyed))
     issued = time.time_ns() + 10 * read_set.RACY_GRAIN_NS
