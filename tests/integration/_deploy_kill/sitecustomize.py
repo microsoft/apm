@@ -1,7 +1,7 @@
 """Simulate an install killed between deploy and the journal settling (#4863).
 
 ``tests/integration/test_abandoned_deploy_journal_replay_lifecycle.py`` puts this
-directory on ``PYTHONPATH`` for one engine run (``python -m apm_cli.cli``)
+directory behind the entry guard for one engine run (``apm``)
 and sets ``APM_TEST_DEPLOY_FAULT``:
 
 * ``kill``: the deploy journal's in-process restore exits the process at once
@@ -34,10 +34,11 @@ import os
 import runpy
 import sys
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
+_seen = sys.__dict__.setdefault("_apm_test_sitecustomize_dirs", set())
+_seen.add(os.path.dirname(os.path.realpath(__file__)))
 for _entry in sys.path:
     _candidate = os.path.join(_entry or os.curdir, "sitecustomize.py")
-    if os.path.abspath(_entry or os.curdir) != _HERE and os.path.isfile(_candidate):
+    if os.path.realpath(_entry or os.curdir) not in _seen and os.path.isfile(_candidate):
         runpy.run_path(_candidate, run_name="sitecustomize")
         break
 

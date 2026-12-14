@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from tests.spec_conformance._helpers import (
     validate_against,
     waive,
 )
+from tests.utils.apm_launcher import apm_command, guarded_env
 
 pytestmark = pytest.mark.component
 
@@ -25,7 +27,6 @@ audit_project = audit_contract.project
 @pytest.mark.parametrize("tracked", [False, True])
 def test_static_user_scope_refuses_automatic_strip_in_real_cli(audit_project, tracked):
     import subprocess
-    import sys
     from pathlib import Path
 
     from apm_cli.deps.lockfile import LockFile
@@ -47,8 +48,9 @@ def test_static_user_scope_refuses_automatic_strip_in_real_cli(audit_project, tr
     paths = [prompt, workspace / "apm.yml", workspace / "apm.lock.yaml"]
     before = {path: path.read_bytes() for path in paths}
     result = subprocess.run(
-        [sys.executable, "-m", "apm_cli.cli", "audit", "--strip"],
+        [*apm_command(instrumented=True), "audit", "--strip"],
         cwd=workspace,
+        env=guarded_env(os.environ),
         capture_output=True,
         text=True,
         timeout=60,

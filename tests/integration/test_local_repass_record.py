@@ -23,6 +23,7 @@ import pytest
 
 from tests.fixtures.perf.offline import isolated_environment
 from tests.fixtures.perf.plugins import _plugin
+from tests.utils.apm_launcher import apm_command, guarded_env, is_engine_command
 
 pytestmark = [
     pytest.mark.e2e,
@@ -87,7 +88,7 @@ class _World:
         return subprocess.run(
             [*_apm(), *self.argv],
             cwd=self.home,
-            env=env,
+            env=guarded_env(env) if is_engine_command(_APM) else env,
             capture_output=True,
             text=True,
             timeout=120,
@@ -530,9 +531,8 @@ def test_a_concurrent_source_edit_before_settle_is_never_replayed_as_a_no_op(
     Every run of this cell drives the source entry point: the edit is injected
     through a sitecustomize, which a frozen binary never imports, and all three
     runs must be the same build for a record to apply."""
-    import sys
 
-    _APM[:] = [sys.executable, "-c", "from apm_cli.entrypoint import main; main()"]
+    _APM[:] = apm_command(instrumented=True)
     world = _World(tmp_path / "w")
     if under_tmpdir:
         # #6053 H2 through recording()'s wiring: the run's tempfile.gettempdir() holds

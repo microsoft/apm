@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -70,14 +71,15 @@ def _clone(repo: dict[str, Any], dest: Path) -> bool:
 
 def _run_pack(repo_dir: Path) -> dict[str, Any] | None:
     """Run `apm pack --dry-run` and return parsed JSON output."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from tests.utils.apm_launcher import apm_command, guarded_env
+
     cmd = [
-        sys.executable,
-        "-m",
-        "apm_cli",
+        *apm_command(),
         "pack",
         "--dry-run",
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True, cwd=str(repo_dir))
+    result = subprocess.run(cmd, env=guarded_env(os.environ), capture_output=True, text=True, cwd=str(repo_dir))
     if result.returncode != 0:
         # Try to parse partial output
         print(f"  [!] Pack exited {result.returncode}: {result.stderr[:200]}")

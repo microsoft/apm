@@ -1079,8 +1079,17 @@ def _assert_lifecycle_smoke_command(job: WorkflowNode) -> None:
     )
     command = pytest_commands[0]
     pytest_index = command.index("pytest")
-    assert command[:pytest_index] == ["uv", "run", "--extra", "dev", "python", "-m"], (
-        "lifecycle-smoke must use python -m pytest to load its repository plugin"
+    assert command[:pytest_index] == [
+        "uv",
+        "run",
+        "--no-editable",
+        "--extra",
+        "dev",
+        "python",
+        "-m",
+    ], (
+        "lifecycle-smoke must use python -m pytest to load its repository plugin, "
+        "on the non-editable installed build its count budgets are measured on (#6295)"
     )
     tokens = command[pytest_index + 1 :]
     assert "--strict-markers" in tokens, (

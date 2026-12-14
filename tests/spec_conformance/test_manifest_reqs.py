@@ -48,6 +48,7 @@ from tests.spec_conformance._helpers import (
     validate_against,
     waive,
 )
+from tests.utils.apm_launcher import apm_command
 from tests.utils.config_cache import config_cache_for
 
 pytestmark = pytest.mark.component
@@ -2045,7 +2046,6 @@ def test_kiro_agent_tools_gate_skips_one_agent_and_locks_siblings(tmp_path: Path
     lockfile while its siblings are untouched.
     """
     import os
-    import sys
 
     from apm_cli.deps.lockfile import LockFile
     from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
@@ -2078,7 +2078,7 @@ def test_kiro_agent_tools_gate_skips_one_agent_and_locks_siblings(tmp_path: Path
         "name: consumer\nversion: 1.0.0\ntargets: [kiro]\n", encoding="utf-8"
     )
 
-    runner = ApmLifecycleRunner((sys.executable, "-m", "apm_cli.cli"))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     result = runner.run(
         ("install", str(package), "--no-policy"),
         cwd=project,

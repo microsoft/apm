@@ -270,6 +270,13 @@
         "tests/spec_conformance/gen_statement.py"
       ],
       "guards": ["contracts-tests-conformance-behavioral-coverage"]
+    },
+    {
+      "id": "test-harness-launch",
+      "decision": "How test and benchmark harnesses start APM: only through the shipped apm command (console script apm_cli.entrypoint:main or APM_BINARY_PATH), never python -m apm_cli.cli (#6295)",
+      "owner": "tests/utils/apm_launcher.py (apm_command resolves the shipped command; guarded_env adds the in-child entry guard in tests/utils/entry_guard)",
+      "selectors": ["tests/utils/apm_launcher.py", "tests/utils/entry_guard/sitecustomize.py"],
+      "guards": ["contracts-tests-shipped-entrypoint-launch"]
     }
   ]
 }

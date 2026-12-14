@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """End-to-end journey benchmarks of the real ``apm`` CLI on the perf fixtures.
 
-Runs the installed CLI as a subprocess (``--apm``, else ``APM_BINARY_PATH``,
-else ``.venv/bin/apm`` or ``.venv/Scripts/apm.exe``, else ``apm`` on PATH)
+Runs the installed CLI as a subprocess (``--apm``, else the shared launcher;
+counts and profiles require a Python console script, never a PATH fallback)
 through critical user journeys on the seeded fixtures of ``tests/fixtures/perf``
 and writes JSON plus
 markdown: wall p50/p90, requests, round trips and connects per command, the
@@ -69,7 +69,7 @@ from tests.fixtures.perf import (  # noqa: E402
     isolated_environment,
     serve_offline,
 )
-from tests.fixtures.perf.counters import read_spawn_log  # noqa: E402
+from tests.fixtures.perf.counters import SPAWN_COUNTER_DIR, read_spawn_log  # noqa: E402
 from tests.fixtures.perf.generator import consumer_manifest, remove_tree, write_lf  # noqa: E402
 from tests.fixtures.perf.offline import POLICY_ORG  # noqa: E402
 from tests.fixtures.perf.plugins import (  # noqa: E402
@@ -77,6 +77,12 @@ from tests.fixtures.perf.plugins import (  # noqa: E402
     NEW_SKILLS,
     PluginWorld,
     build_plugin_world,
+)
+from tests.utils.apm_launcher import (  # noqa: E402
+    LauncherError,
+    apm_command,
+    explicit_console_script,
+    guarded_env,
 )
 
 LOCAL_JOURNEYS = ("compile", "audit", "audit-ci", "pack", "install-bundle")
@@ -114,7 +120,6 @@ _GLOBAL = ("install-global-cold", "install-global-warm")
 _PACKS = ("pack", "install-bundle")
 DEFAULT_RTT_JOURNEYS = ("install-cold", "install-warm", "install-frozen", "update")
 _COMMAND_TIMEOUT_S = 1800
-_SPAWN_COUNTER_DIR = Path(__file__).resolve().parent / "spawn_counter"
 
 # The North Star scoreboard: tree-10 at 30 ms RTT, 5 runs, CPU and counts on.
 # Mode -> journey: no-op (all installed), warm (lockfile, no apm_modules, warm
@@ -548,7 +553,7 @@ class Context:
         return subprocess.run(
             [*self.apm, *argv],
             cwd=cwd,
-            env=self.child_env(),
+            env=guarded_env(self.child_env()),
             capture_output=True,
             text=True,
             timeout=_COMMAND_TIMEOUT_S,
@@ -565,10 +570,14 @@ class Context:
         env = self.child_env()
         if self.spawn_log is not None:
             env["APM_PERF_SPAWN_LOG"] = str(self.spawn_log)
-            env["PYTHONPATH"] = str(_SPAWN_COUNTER_DIR)
+            env["PYTHONPATH"] = os.pathsep.join(
+                filter(None, (str(SPAWN_COUNTER_DIR), env.get("PYTHONPATH")))
+            )
             if self.count_fs:
                 env["APM_PERF_COUNT_FS"] = "1"
         full = list(argv) if isinstance(argv, Exec) else [*self.apm, *argv]
+        if not isinstance(argv, Exec):
+            env = guarded_env(env)
         with (
             tempfile.TemporaryFile() as out,
             tempfile.TemporaryFile() as err,
@@ -912,7 +921,7 @@ def _skills_mapping(ctx: Context) -> tuple[str, str]:
             # another build's code (the same-engine trap). Fail closed instead.
             raise RuntimeError(
                 f"cannot ask the apm build {apm!r} where it deploys OpenCode skills: "
-                "pass an apm from a venv (its python beside it) or 'python -m apm_cli.cli'"
+                "pass an apm installed in a venv (its python beside it)"
             )
         out = subprocess.run(
             [python, "-c", _SKILLS_MAPPING_PROBE],
@@ -1357,7 +1366,7 @@ def _profile(ctx: Context, journey: Journey, out: Path) -> str | None:
         result = subprocess.run(
             [python, "-m", "cProfile", "-o", str(target), str(apm), *argv],
             cwd=cwd,
-            env=ctx.world.env,
+            env=guarded_env(ctx.world.env),
             capture_output=True,
             timeout=_COMMAND_TIMEOUT_S,
             check=False,
@@ -1532,16 +1541,29 @@ def _git_sha() -> str:
     return result.stdout.strip() or "unknown"
 
 
-def resolve_apm(explicit: str | None) -> list[str]:
-    venv_apm = ".venv/Scripts/apm.exe" if sys.platform == "win32" else ".venv/bin/apm"
-    candidates = [explicit, os.environ.get("APM_BINARY_PATH"), str(REPO_ROOT / venv_apm)]
-    for candidate in candidates:
-        if candidate and Path(candidate).is_file():
-            return [str(Path(candidate).resolve())]
-    found = shutil.which("apm")
-    if found:
-        return [found]
-    raise SystemExit("no apm CLI found: pass --apm or set APM_BINARY_PATH")
+def resolve_apm(explicit: str | None, *, instrumented: bool = False) -> list[str]:
+    """The shipped apm the bench runs: ``--apm`` when given, else the shared launcher.
+
+    A named executable that is missing fails closed; nothing falls back to another
+    build, to ``PATH`` or to ``python -m apm_cli.cli`` (#6295).
+    """
+    try:
+        if explicit is not None:
+            if instrumented:
+                return [str(explicit_console_script(explicit))]
+            return list(apm_command(env={"APM_BINARY_PATH": explicit}))
+        return list(apm_command(instrumented=instrumented))
+    except LauncherError as exc:
+        if explicit is not None:
+            if instrumented and Path(explicit).is_file() and os.access(explicit, os.X_OK):
+                raise SystemExit(
+                    f"--apm {explicit!r} needs an installed console script for instrumentation; no fallback: {exc}"
+                ) from exc
+            raise SystemExit(
+                f"--apm {explicit!r} is not an executable file; pass an installed apm "
+                "(a venv's bin/apm or Scripts/apm.exe, or a packaged binary); no fallback"
+            ) from exc
+        raise SystemExit(f"no shipped apm to bench: {exc}") from exc
 
 
 def _journeys_for(
@@ -1571,11 +1593,17 @@ def _journeys_for(
 
 
 def run(args: argparse.Namespace) -> dict:
-    apm = resolve_apm(args.apm)
+    apm = resolve_apm(args.apm, instrumented=args.counts or args.profile)
     work = Path(args.work).resolve()
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    version = subprocess.run([*apm, "--version"], capture_output=True, text=True, check=False)
+    version = subprocess.run(
+        [*apm, "--version"],
+        env=guarded_env(os.environ),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     report: dict = {
         "meta": {
             "sha": _git_sha(),
@@ -1898,7 +1926,7 @@ def verify_real(args: argparse.Namespace) -> int:
             result = subprocess.run(
                 [*apm, "install"],
                 cwd=project,
-                env=world.env,
+                env=guarded_env(world.env),
                 capture_output=True,
                 text=True,
                 timeout=600,

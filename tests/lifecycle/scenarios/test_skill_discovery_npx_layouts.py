@@ -457,7 +457,7 @@ def test_the_one_skill_hint_quotes_a_folder_name_the_shell_would_run(
     second = subprocess.run(
         ["bash", "-c", f'apm() {{ {apm} "$@"; }}; {hint}'],
         cwd=world.project,
-        env=world.env,
+        env=driver.driver_env(world.env),
         capture_output=True,
         text=True,
         timeout=driver.TIMEOUT_SECONDS,
@@ -515,7 +515,7 @@ def test_the_keep_the_others_hint_converges_beside_a_top_level_copy(
     second = subprocess.run(
         ["bash", "-c", f'apm() {{ {apm} "$@"; }}; {match.group(1)}'],
         cwd=world.project,
-        env=world.env,
+        env=driver.driver_env(world.env),
         capture_output=True,
         text=True,
         timeout=driver.TIMEOUT_SECONDS,

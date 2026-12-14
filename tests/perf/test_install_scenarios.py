@@ -19,11 +19,12 @@ from __future__ import annotations
 
 import os
 import subprocess
-import sys
 import time
 from pathlib import Path
 
 import pytest
+
+from tests.utils.apm_launcher import apm_command, guarded_env
 
 from .conftest import (
     PERF_ENABLED,
@@ -39,11 +40,12 @@ pytestmark = [
 
 
 def _apm_install(cwd: Path, verbose: bool = False) -> tuple[float, str]:
-    cmd = [sys.executable, "-m", "apm_cli.cli", "install"]
+    cmd = [*apm_command(instrumented=True), "install"]
     if verbose:
         cmd.append("--verbose")
+    env = guarded_env(os.environ)
     t0 = time.perf_counter()
-    proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, check=False)
+    proc = subprocess.run(cmd, cwd=str(cwd), env=env, capture_output=True, text=True, check=False)
     return time.perf_counter() - t0, proc.stdout + proc.stderr
 
 

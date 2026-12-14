@@ -28,6 +28,7 @@ import yaml
 _REPO = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(_REPO))
 
+from tests.utils.apm_launcher import apm_command, historical_env  # noqa: E402
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment  # noqa: E402
 from tests.utils.local_mcp_registry import LocalMcpRegistryFactory  # noqa: E402
 
@@ -99,20 +100,14 @@ AGENT_FILES = (
 AGENT_SOURCE = "---\nname: kit-agent\ndescription: Research helper\n---\n\nAgent body.\n"
 
 
-def _command(source: Path, version: str) -> list[str]:
-    # The lockfile reads importlib.metadata, so pin both version sources.
-    code = (
-        "import sys, importlib.metadata as md; sys.path.insert(0, sys.argv.pop(1)); "
-        "pinned = sys.argv.pop(1); real = md.version; "
-        "md.version = lambda name: pinned if name == 'apm-cli' else real(name); "
-        "import apm_cli.version as v; v.__BUILD_VERSION__ = pinned; "
-        "from apm_cli.cli import main; sys.exit(main())"
+def _run(producer: tuple[Path, str], args: list[str], cwd: Path, env: dict[str, str]) -> None:
+    result = subprocess.run(
+        [*apm_command(instrumented=True), *args],
+        cwd=cwd,
+        env=historical_env(env, cwd.parent / "stamp", *producer),
+        capture_output=True,
+        text=True,
     )
-    return [sys.executable, "-c", code, str(source), version]
-
-
-def _run(command: list[str], args: list[str], cwd: Path, env: dict[str, str]) -> None:
-    result = subprocess.run([*command, *args], cwd=cwd, env=env, capture_output=True, text=True)
     if result.returncode != 0:
         raise SystemExit(f"{args} failed:\n{result.stdout}\n{result.stderr}")
 
@@ -153,7 +148,7 @@ def _export(
         target.write_text(text, encoding="utf-8")
 
 
-def _mcp_scene(base: Path, command: list[str], *, user: bool, out: Path) -> None:
+def _mcp_scene(base: Path, producer: tuple[Path, str], *, user: bool, out: Path) -> None:
     isolated, project, env = _scene(base, "user" if user else "project")
     with LocalMcpRegistryFactory(isolated.root / "registry").start(REGISTRY_DOCUMENT) as registry:
         env["APM_TEST_LOOPBACK_PORTS"] = registry.url.rsplit(":", 1)[1]
@@ -168,7 +163,7 @@ def _mcp_scene(base: Path, command: list[str], *, user: bool, out: Path) -> None
         args = ["install", "--no-policy", "--target", USER_TARGETS if user else PROJECT_TARGETS]
         if user:
             args.append("--global")
-        _run(command, args, project, env)
+        _run(producer, args, project, env)
         _export(
             isolated,
             project,
@@ -178,7 +173,7 @@ def _mcp_scene(base: Path, command: list[str], *, user: bool, out: Path) -> None
         )
 
 
-def _codex_scene(base: Path, command: list[str], out: Path) -> None:
+def _codex_scene(base: Path, producer: tuple[Path, str], out: Path) -> None:
     """Registry SSE remote for Codex only (self-defined SSE aborted Codex installs)."""
     isolated, project, env = _scene(base, "codex")
     with LocalMcpRegistryFactory(isolated.root / "registry").start(REGISTRY_DOCUMENT) as registry:
@@ -194,7 +189,7 @@ def _codex_scene(base: Path, command: list[str], out: Path) -> None:
         (project / "apm.yml").write_text(
             yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8"
         )
-        _run(command, ["install", "--no-policy", "--target", "codex"], project, env)
+        _run(producer, ["install", "--no-policy", "--target", "codex"], project, env)
         _export(
             isolated,
             project,
@@ -204,7 +199,7 @@ def _codex_scene(base: Path, command: list[str], out: Path) -> None:
         )
 
 
-def _agent_scene(base: Path, command: list[str], out: Path) -> None:
+def _agent_scene(base: Path, producer: tuple[Path, str], out: Path) -> None:
     isolated, project, env = _scene(base, "agents")
     (isolated.config_root / "apm.yml").write_text(
         "name: user-profile\nversion: 1.0.0\ndependencies:\n  apm: []\n", encoding="utf-8"
@@ -214,7 +209,7 @@ def _agent_scene(base: Path, command: list[str], out: Path) -> None:
         AGENT_SOURCE, encoding="utf-8"
     )
     _run(
-        command,
+        producer,
         ["install", "-g", "--no-policy", "--target", "codex,kiro,copilot,claude"],
         project,
         env,
@@ -231,13 +226,13 @@ def main() -> None:
     out = Path(__file__).resolve().parent / options.label
     if out.exists():
         shutil.rmtree(out)
-    command = _command(options.source.resolve(), options.version)
+    producer = (options.source, options.version)
     with tempfile.TemporaryDirectory(prefix="apm-upgrade-fixture-") as temp:
         base = Path(temp)
-        _mcp_scene(base, command, user=False, out=out)
-        _mcp_scene(base, command, user=True, out=out)
-        _codex_scene(base, command, out)
-        _agent_scene(base, command, out)
+        _mcp_scene(base, producer, user=False, out=out)
+        _mcp_scene(base, producer, user=True, out=out)
+        _codex_scene(base, producer, out)
+        _agent_scene(base, producer, out)
     print(f"wrote {out}")
 
 

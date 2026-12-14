@@ -316,7 +316,7 @@ def test_child_root_and_source_probes_use_actual_child_environment(tmp_path: Pat
         plugin._source_identity(isolated.work_root, env, 30)
 
 
-@pytest.mark.parametrize("mutation", ["command", "interpreter", "launcher"])
+@pytest.mark.parametrize("mutation", ["command", "interpreter", "launcher", "module"])
 def test_runner_observer_refuses_unverified_execution(tmp_path: Path, mutation: str) -> None:
     from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 
@@ -326,15 +326,17 @@ def test_runner_observer_refuses_unverified_execution(tmp_path: Path, mutation: 
     plugin.active, plugin.phase = "node", "call"
     plugin.pytest_sessionstart(SimpleNamespace())
     try:
-        command = (sys.executable, "-m", "apm_cli.cli")
+        command = (str(launcher),)
         if mutation == "command":
             command = (sys.executable, "-c", "print('not APM')")
         elif mutation == "interpreter":
             plugin.python_hash = "changed"
-        else:
-            command = (str(launcher),)
+        elif mutation == "launcher":
             launcher.write_text("changed launcher")
-        with pytest.raises(EvidenceError, match=r"Unverified|Executable changed"):
+        else:
+            command = (sys.executable, "-m", _BYPASS_MODULE)
+        refusal = {"module": "started as a module", "interpreter": "Executable changed"}
+        with pytest.raises(EvidenceError, match=refusal.get(mutation, "Unverified|Executable")):
             ApmLifecycleRunner(command).run(["--version"], cwd=tmp_path, env={})
     finally:
         plugin.patch.undo()
@@ -404,17 +406,17 @@ def test_source_profile_pins_checkout_launcher_and_interpreter(
     (foreign / "__init__.py").write_text("")
     (foreign / "cli.py").write_bytes((source / "cli.py").read_bytes())
     if os.name != "nt":
-        (tmp_path / "apm").write_text(f"#!{python}\nfrom apm_cli.cli import main\nmain()\n")
+        (tmp_path / "apm").write_text(f"#!{python}\nfrom apm_cli.entrypoint import main\nmain()\n")
     with pytest.raises(EvidenceError, match="candidate checkout"):
         gate.source_profile(tmp_path / "foreign")
     if os.name != "nt":
         launcher = tmp_path / "apm"
-        launcher.write_text("#!/foreign/python\nfrom apm_cli.cli import cli\n")
+        launcher.write_text("#!/foreign/python\nfrom apm_cli.entrypoint import main\n")
         with pytest.raises(EvidenceError, match="this Python environment"):
             gate.source_profile(tmp_path)
-        launcher.write_text(f"#!{python}\nfrom apm_cli.cli import cli\n")
+        launcher.write_text(f"#!{python}\nfrom apm_cli.entrypoint import main\n")
         initial = gate.source_profile(tmp_path)[1]
-        launcher.write_text(f"#!{python}\nfrom apm_cli.cli import cli\n# changed\n")
+        launcher.write_text(f"#!{python}\nfrom apm_cli.entrypoint import main\n# changed\n")
         assert gate.source_profile(tmp_path)[1] != initial
 
 
@@ -431,7 +433,7 @@ def test_launcher_cannot_borrow_another_environment_interpreter(
     (current / "python").symlink_to(original_python)
     (foreign / "python").symlink_to(original_python)
     launcher = current / "apm"
-    launcher.write_text(f"#!{foreign / 'python'}\nfrom apm_cli.cli import cli\n")
+    launcher.write_text(f"#!{foreign / 'python'}\nfrom apm_cli.entrypoint import main\n")
     monkeypatch.setattr(sys, "executable", str(current / "python"))
     assert (current / "python").samefile(foreign / "python")
     with pytest.raises(EvidenceError, match="this Python environment"):
@@ -480,7 +482,7 @@ def test_source_profile_accepts_only_canonical_long_path_launchers(
     maker.executable = quoted
     maker.variants = {""}
     launcher = directory / "apm"
-    assert maker.make("apm = apm_cli.cli:main") == [str(launcher)]
+    assert maker.make("apm = apm_cli.entrypoint:main") == [str(launcher)]
     script = launcher.read_text(encoding="utf-8")
     assert script.startswith("#!/bin/sh\n'''exec' ")
     monkeypatch.setattr(sys, "executable", str(python))
@@ -513,7 +515,7 @@ def test_source_profile_accepts_only_canonical_long_path_launchers(
         "command-substitution": (quoted, f'"{python}$(true)"'),
         "variable-expansion": (quoted, f'"{python}$UNSET"'),
         "wrong-forwarding": (' "$0" "$@"\n', ' "$@" "$0"\n'),
-        "missing-cli": ("apm_cli.cli", "foreign.cli"),
+        "missing-cli": ("apm_cli.entrypoint", "foreign.entrypoint"),
     }
     old, new = substitutions[variant]
     changed = script.replace(old, new, 1)
@@ -1208,14 +1210,15 @@ def test_observer_requires_real_runner_and_hypothesis_execution(pytester: pytest
         from unittest.mock import patch
         from hypothesis import settings
         from hypothesis.stateful import RuleBasedStateMachine, initialize, rule, run_state_machine_as_test
+        from tests.utils.apm_launcher import apm_command
         from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
         from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
         def test_observed(tmp_path):
             environment = IsolatedApmEnvironment.create(tmp_path / "domain", base_env=os.environ)
-            expected_command = (sys.executable, "-m", "apm_cli.cli", "--version")
+            expected_command = (*apm_command(instrumented=True), "--version")
             expected_cwd = environment.work_root
             expected_env = environment.subprocess_env()
-            runner = ApmLifecycleRunner((sys.executable, "-m", "apm_cli.cli"))
+            runner = ApmLifecycleRunner(apm_command(instrumented=True))
             class Model(RuleBasedStateMachine):
                 @initialize()
                 def start(self):
@@ -1248,7 +1251,9 @@ def test_observer_requires_real_runner_and_hypothesis_execution(pytester: pytest
     assert record["phases"] == {"setup": "passed", "call": "passed", "teardown": "passed"}
 
 
-_APM = (sys.executable, "-m", "apm_cli.cli")
+_APM = ("/venv/bin/apm",)
+# Split so the launch rule (contracts-tests-shipped-entrypoint-launch) sees no argv pair.
+_BYPASS_MODULE = "apm_cli" + ".cli"
 
 
 def _cli(args: tuple[str, ...], stdout: str = "", stderr: str = "", code: int = 0, prefix=_APM):
@@ -1375,6 +1380,21 @@ def test_output_oracle_accepts_contract_output_and_ignores_non_apm_commands(
     args, stdout, code, prefix
 ) -> None:
     check_cli_output(args, _cli(args, stdout, code=code, prefix=prefix))
+
+
+def test_output_oracle_refuses_a_module_launch_instead_of_skipping_it() -> None:
+    args = ("install",)
+    with pytest.raises(EvidenceError, match="started as a module"):
+        check_cli_output(
+            args, _cli(args, "[+] done\n", prefix=(sys.executable, "-m", _BYPASS_MODULE))
+        )
+
+
+def test_output_oracle_refuses_a_mutant_script_instead_of_the_console() -> None:
+    args = ("install",)
+    prefix = (sys.executable, "tests/fixtures/gate_mutants/skip_approval_check.py")
+    with pytest.raises(EvidenceError, match=r"mutant.*preload"):
+        check_cli_output(args, _cli(args, "[+] done\n", prefix=prefix))
 
 
 def test_known_output_cell_is_a_strict_expected_failure() -> None:

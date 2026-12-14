@@ -24,6 +24,7 @@ import pytest
 from tests.lifecycle import harness_contract, list_oracle
 from tests.lifecycle.scenarios._list_kit import Scene, _installed, _tree
 from tests.lifecycle.world import World
+from tests.utils.apm_launcher import apm_command, startup_env
 
 pytestmark = [
     pytest.mark.e2e,
@@ -115,7 +116,7 @@ def test_list_writes_nothing_and_never_creates_the_apm_home(scene: Scene, flags)
 
 
 _WRITE_PROBE = """
-import os, sys
+import atexit, os, sys
 WRITE = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC
 writes = []
 def hook(event, args):
@@ -129,13 +130,9 @@ def hook(event, args):
         if not (frame and frame.f_code.co_filename.startswith("<frozen importlib")):
             writes.append(str(path))
 sys.addaudithook(hook)
-from apm_cli.cli import cli
-try:
-    cli.main(sys.argv[1:], prog_name="apm", standalone_mode=False)
-except SystemExit:
-    pass
-sys.stdout.flush()
-os.write(2, ("\\nWRITES=" + repr(writes) + "\\n").encode())
+@atexit.register
+def report_writes():
+    os.write(2, ("\\nWRITES=" + repr(writes) + "\\n").encode())
 """
 
 
@@ -146,9 +143,9 @@ def test_the_list_process_opens_nothing_for_writing(scene: Scene, flags) -> None
     The count journey's files_written=1 is the counter harness's own log; this
     probe has no harness, so any write here is apm list's.
     """
-    env = {**os.environ, **scene.world.env}
+    env = startup_env(scene.world.env, _WRITE_PROBE, scene.world.root / "writes")
     child = subprocess.run(
-        [sys.executable, "-c", _WRITE_PROBE, "list", *flags],
+        [*apm_command(instrumented=True), "list", *flags],
         cwd=scene.world.project,
         env=env,
         capture_output=True,
@@ -156,6 +153,7 @@ def test_the_list_process_opens_nothing_for_writing(scene: Scene, flags) -> None
         check=False,
         timeout=300,
     )
+    assert child.returncode == 0, child.stderr
     found = [line for line in child.stderr.splitlines() if line.startswith("WRITES=")]
     assert len(found) == 1, child.stderr[-2000:]
     assert found[0] == "WRITES=[]", found[0]
@@ -394,14 +392,21 @@ def test_no_list_output_uses_a_banned_word(scene: Scene) -> None:
 _BUDGETS = Path(__file__).resolve().parents[2] / "perf" / "count_budgets.json"
 _IMPORTS = """
 import os, sys
-import apm_cli.cli as cli
-before = set(sys.modules)
-try:
-    cli.cli.main(["list", "-f", "json"], prog_name="apm", standalone_mode=False)
-except SystemExit:
-    pass
-sys.stdout.flush()
-os.write(2, f"\\nIMPORTED={len(set(sys.modules) - before)}\\n".encode())
+import click
+
+# Keep the original Click main boundary, excluding launcher and CLI bootstrap imports.
+original_main = click.Command.main
+def observe_main(self, *args, **kwargs):
+    click.Command.main = original_main
+    assert self is sys.modules["apm_cli.cli"].cli
+    before = set(sys.modules)
+    try:
+        return original_main(self, *args, **kwargs)
+    finally:
+        sys.stdout.flush()
+        os.write(2, f"\\nIMPORTED={len(set(sys.modules) - before)}\\n".encode())
+
+click.Command.main = observe_main
 """
 
 
@@ -420,14 +425,15 @@ def test_list_imports_stay_within_their_budget(scene: Scene) -> None:
         "APM_HOME": f"{home}/.apm",
     }
     child = subprocess.run(
-        [sys.executable, "-c", _IMPORTS],
+        [*apm_command(instrumented=True), "list", "-f", "json"],
         cwd=empty,
-        env=env,
+        env=startup_env(env, _IMPORTS, scene.world.root / "list-imports"),
         capture_output=True,
         text=True,
         check=False,
         timeout=120,
     )
+    assert child.returncode == 0, child.stderr
     counts = [line for line in child.stderr.splitlines() if line.startswith("IMPORTED=")]
     assert len(counts) == 1, child.stderr[-2000:]
     imported = int(counts[0].partition("=")[2])

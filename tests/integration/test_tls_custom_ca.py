@@ -38,6 +38,7 @@ import pytest
 import requests
 
 from apm_cli.core.tls_trust import _install_additive_ca_context, configure_tls_trust
+from tests.utils.apm_launcher import guarded_env
 
 
 def _resolve_openssl() -> str | None:
@@ -356,14 +357,13 @@ def test_invalid_extra_ca_fails_before_real_cli_command(
         {
             "APM_E2E_TESTS": "1",
             "APM_EXTRA_CA_BUNDLE": str(invalid),
-            "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src"),
         }
     )
 
     result = subprocess.run(
         [*apm_engine_command, "run", "blocked"],
         cwd=project,
-        env=env,
+        env=guarded_env(env),
         capture_output=True,
         text=True,
         timeout=30,
@@ -409,17 +409,16 @@ def test_apm_run_does_not_export_additive_trust(
         APM_EXTRA_CA_BUNDLE=custom_ca_server.ca_path,
         APM_E2E_TESTS="1",
         NO_PROXY="localhost,127.0.0.1",
-        PYTHONPATH=str(Path(__file__).resolve().parents[2] / "src"),
     )
     if fallback:
         (tmp_path / "sitecustomize.py").write_text(
             "import sys\nsys.modules['truststore'] = None\n", encoding="ascii"
         )
-        env["PYTHONPATH"] = str(tmp_path) + os.pathsep + env["PYTHONPATH"]
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(tmp_path), env.get("PYTHONPATH"))))
     result = subprocess.run(
         [*apm_engine_command, "run", "probe"],
         cwd=tmp_path,
-        env=env,
+        env=guarded_env(env),
         capture_output=True,
         text=True,
         timeout=30,

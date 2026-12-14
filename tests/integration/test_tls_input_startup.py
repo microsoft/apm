@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.utils.apm_launcher import guarded_env
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
 
 pytestmark = [pytest.mark.e2e, pytest.mark.lifecycle_smoke]
@@ -24,7 +25,7 @@ def test_cli_rejects_fifo_without_waiting_for_writer(
     result = subprocess.run(
         [*apm_engine_command, "install"],
         cwd=isolated.work_root,
-        env=env,
+        env=guarded_env(env),
         capture_output=True,
         text=True,
         timeout=10,

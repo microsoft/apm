@@ -43,6 +43,9 @@ from scripts.architecture_linter.checks.contracts_lockfile_write_authority impor
 from scripts.architecture_linter.checks.contracts_remediation_advice import (
     RULES as REMEDIATION_RULES,
 )
+from scripts.architecture_linter.checks.contracts_shipped_entrypoint_launch import (
+    RULES as SHIPPED_ENTRYPOINT_LAUNCH_RULES,
+)
 from scripts.architecture_linter.checks.contracts_test_taxonomy import COLLECTORS
 from scripts.architecture_linter.checks.contracts_test_taxonomy import RULES as EXISTING_RULES
 from scripts.architecture_linter.checks.contracts_update_plan_ref import (
@@ -73,6 +76,7 @@ RULES = (
     *LINTER_CACHE_RULES,
     *CI_SHARD_FILE_LIST_RULES,
     *LOCK_COMMIT_BACKSTOP_RULES,
+    *SHIPPED_ENTRYPOINT_LAUNCH_RULES,
 )
 
 __all__ = ["COLLECTORS", "RULES"]

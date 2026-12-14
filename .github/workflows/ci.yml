@@ -878,11 +878,13 @@ jobs:
       run: bash scripts/ci-apt-install.sh fish zsh
 
     - name: Install dependencies
-      run: uv sync --frozen --extra dev
+      # Non-editable (#6295): the installed build is what users run, and its
+      # verdict-record build identity reads RECORD instead of walking src/.
+      run: uv sync --frozen --extra dev --no-editable
 
     - name: Select shard test files
       run: |
-        uv run --extra dev python -m scripts.ci_sharding files \
+        uv run --no-editable --extra dev python -m scripts.ci_sharding files \
           --shard-count 10 --shard-index "$LIFECYCLE_SHARD" \
           --shard-durations .github/ci-durations/lifecycle-smoke.json \
           -m 'lifecycle_smoke and not lifecycle_merge_group' --out shard-files.txt \
@@ -894,7 +896,7 @@ jobs:
       run: |
         printf 'Runner logical CPUs: '
         nproc
-        uv run --extra dev python -m pytest -p no:cacheprovider -q --strict-markers \
+        uv run --no-editable --extra dev python -m pytest -p no:cacheprovider -q --strict-markers \
           -n 4 --dist loadgroup --durations=20 \
           -m 'lifecycle_smoke and not lifecycle_merge_group' @shard-files.txt
 

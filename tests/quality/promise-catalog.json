@@ -234,6 +234,7 @@
     "P-OWN-skills-root-derivation": "architecture owner (install-deployment.json): Target skills-root derivation",
     "P-OWN-sparse-cone-symlink-validation": "architecture owner (transport-auth-platform.json): Sparse-cone setup and Git-object symlink materialization and validation",
     "P-OWN-target-scoped-deployed-file-contraction": "architecture owner (install-deployment.json): Target-scoped deployed-file contraction",
+    "P-OWN-test-harness-launch": "architecture owner (contracts-tooling.json): Test and benchmark harnesses start APM only through the shipped apm command (apm_cli.entrypoint:main or APM_BINARY_PATH), never python -m apm_cli.cli; a Python child entered any other way exits 86 (#6295)",
     "P-OWN-trust-policy-outcome": "architecture owner (install-deployment.json): Which org policy an executables-trust reader applies when discovery does not return a usable policy (#4027)",
     "P-OWN-unix-install-ownership": "architecture owner (transport-auth-platform.json): Unix installer destinations, prior-install ownership, native shell setup receipt and unprivileged replacement",
     "P-OWN-unmanaged-skill-preflight": "architecture owner (install-deployment.json): Whole-plan unmanaged skill refusal and unmatched skills: selection refusal before native deployment",

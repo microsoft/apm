@@ -28,6 +28,7 @@ import pytest
 from apm_cli.utils.yaml_io import dump_yaml_roundtrip, load_yaml, load_yaml_roundtrip
 from tests.fixtures.perf import serve_offline
 from tests.fixtures.perf.counters import run_counted
+from tests.utils.apm_launcher import guarded_env, startup_env
 
 pytestmark = [
     pytest.mark.e2e,
@@ -486,21 +487,16 @@ def test_the_lock_records_the_verified_digest_never_a_later_read(world: _World) 
     The lock takes the sealed digest the replay verified, so the next run sees
     the swap as an edit instead of a recorded deploy.
     """
-    import os
     import subprocess
 
     _converged(world, ["alpha"])
     member = world.consumer / _SKILLS / "alpha-s0" / "references" / "r.md"
     verified = _sha256(member.read_bytes())
-    inject = world.root / "inject"
-    inject.mkdir()
-    (inject / "sitecustomize.py").write_text(_SWAP_AFTER_VERIFY, encoding="ascii")
-    path = os.pathsep.join(p for p in (str(inject), world.env.get("PYTHONPATH", "")) if p)
 
     swapped = subprocess.run(
         [*world.apm, "install"],
         cwd=world.consumer,
-        env={**world.env, "PYTHONPATH": path},
+        env=startup_env(world.env, _SWAP_AFTER_VERIFY, world.root / "inject"),
         capture_output=True,
         text=True,
         check=False,
@@ -538,7 +534,7 @@ def test_a_crlf_member_replays_with_the_lock_domain_hash(world: _World) -> None:
     audit = subprocess.run(
         [*world.apm, "audit"],
         cwd=world.consumer,
-        env=world.env,
+        env=guarded_env(world.env),
         capture_output=True,
         text=True,
         check=False,
@@ -607,37 +603,23 @@ def _unsealed(ctx, dep_ref, source, install_path, modules_root, logger):
 
 
 image.reuse_unchanged_local_plugin = _unsealed
-
-import runpy  # noqa: E402 -- then load the counting sitecustomize this one shadows
-
-runpy.run_path({counter!r}, run_name="sitecustomize")
 """
 
 
 def test_an_image_unsealed_after_resolve_takes_the_full_path(world: _World) -> None:
     """Q7: a plugin whose seal was dropped after resolve (its image was rewritten) re-plans."""
-    import os
     import subprocess
 
-    _converged(world, ["alpha"])
-    inject = world.root / "inject"
-    inject.mkdir()
-    from tests.fixtures.perf.counters import SPAWN_COUNTER_DIR
-
-    counter = str(Path(SPAWN_COUNTER_DIR) / "sitecustomize.py")
-    (inject / "sitecustomize.py").write_text(
-        _UNSEAL_AFTER_RESOLVE.replace("{counter!r}", repr(counter)), encoding="utf-8"
-    )
-    log = world.root / "unsealed.jsonl"
     from tests.fixtures.perf.counters import counted_env, read_spawn_log
 
+    _converged(world, ["alpha"])
+    log = world.root / "unsealed.jsonl"
     env = counted_env(world.env, log, fs=False, calls=True)
-    env["PYTHONPATH"] = os.pathsep.join(p for p in (str(inject), env.get("PYTHONPATH", "")) if p)
 
     again = subprocess.run(
         [*world.apm, "install"],
         cwd=world.consumer,
-        env=env,
+        env=startup_env(env, _UNSEAL_AFTER_RESOLVE, world.root / "inject"),
         capture_output=True,
         text=True,
         check=False,

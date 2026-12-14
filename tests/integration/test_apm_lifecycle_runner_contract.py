@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from tests.utils import apm_lifecycle_runner
+from tests.utils.apm_launcher import apm_command, preloaded_env
 from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
 from tests.utils.lifecycle_evidence import OutputOracleError
 
@@ -370,6 +371,9 @@ def test_output_oracle_kills_the_recorded_non_ascii_mutant(
     real = ApmLifecycleRunner((str(apm_binary_path),))
     assert real.run(("--version",), cwd=tmp_path, env=os.environ).returncode == 0
 
-    mutant = ApmLifecycleRunner((sys.executable, str(_NON_ASCII_MUTANT)))
+    mutant = ApmLifecycleRunner(apm_command(instrumented=True))
+    env = preloaded_env(
+        os.environ, _NON_ASCII_MUTANT.read_text(encoding="utf-8"), tmp_path / "mutant"
+    )
     with pytest.raises(OutputOracleError, match=r"I6: stdout has characters outside printable"):
-        mutant.run(("--version",), cwd=tmp_path, env=os.environ)
+        mutant.run(("--version",), cwd=tmp_path, env=env)

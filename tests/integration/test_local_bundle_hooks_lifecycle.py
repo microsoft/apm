@@ -1206,8 +1206,6 @@ import json
 import os
 from pathlib import Path
 
-from apm_cli.cli import cli
-
 _RECORD = ".local-bundle-pending.json"
 _write_text, _unlink, _replace = Path.write_text, Path.unlink, os.replace
 _SLUG = os.environ.get("APM_TEST_LOCK_PENDING_RECORD")
@@ -1246,25 +1244,20 @@ def replace(src, dst, *args, **kwargs):
 Path.write_text = write_text
 Path.unlink = unlink
 os.replace = replace
-cli()
 """
 
 
 def _source_apm(world: MarketplacePackWorld, cwd: Path, *args: str, expect: int, locked: str = "1"):
-    """Run the source CLI with the pending record locked (an OS boundary fault).
+    """Run the engine with the pending record locked (an OS boundary fault).
 
     *locked* names the bundle whose hooks-entry update fails ("1": any bundle).
     """
-    import sys
-
+    from tests.utils.apm_launcher import apm_command, preloaded_env
     from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
 
-    env = dict(world.env)
+    env = preloaded_env(world.env, _LOCKED_PENDING_RECORD, world.isolated.root / "pending-fault")
     env["APM_TEST_LOCK_PENDING_RECORD"] = locked
-    env["PYTHONPATH"] = os.pathsep.join(
-        [p for p in (env.get("PYTHONPATH"), *(str(Path(x).resolve()) for x in sys.path if x)) if p]
-    )
-    runner = ApmLifecycleRunner((sys.executable, "-c", _LOCKED_PENDING_RECORD))
+    runner = ApmLifecycleRunner(apm_command(instrumented=True))
     result = runner.run(args, scenario_id="locked-pending", cwd=cwd, env=env)
     assert result.returncode == expect, (result.stdout, result.stderr)
     return result

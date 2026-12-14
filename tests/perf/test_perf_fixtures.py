@@ -3,14 +3,13 @@
 Run with ``PYTEST_PERF=1 pytest tests/perf/test_perf_fixtures.py -m benchmark -s``
 (never part of default CI: ``tests/perf`` is skipped without PYTEST_PERF=1 and
 the ``benchmark`` marker is deselected by default). The install tests run the
-real ``apm`` CLI (``APM_BINARY_PATH`` or ``.venv/bin/apm``) against the
+real ``apm`` CLI through the shared launcher against the
 offline mirror and print the request counts.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -27,6 +26,7 @@ from tests.fixtures.perf import (
     publish_repositories,
     serve_offline,
 )
+from tests.utils.apm_launcher import apm_command, guarded_env
 
 pytestmark = [
     pytest.mark.e2e,
@@ -34,16 +34,9 @@ pytestmark = [
     pytest.mark.promise("P-LAW-lockfile.frozen_preserves_bytes"),
 ]
 
-_REPO = Path(__file__).resolve().parents[2]
-
 
 def _apm() -> str:
-    candidate = os.environ.get("APM_BINARY_PATH") or str(_REPO / ".venv" / "bin" / "apm")
-    if not Path(candidate).is_file():
-        candidate = shutil.which("apm") or ""
-    if not candidate:
-        pytest.skip("no apm CLI: set APM_BINARY_PATH")
-    return candidate
+    return apm_command()[0]
 
 
 @pytest.mark.parametrize("name", sorted(TREE_RECIPES))
@@ -146,7 +139,7 @@ def _install(apm: str, cwd: Path, env: dict[str, str], *flags: str) -> None:
     result = subprocess.run(
         [apm, "install", *flags],
         cwd=cwd,
-        env=env,
+        env=guarded_env(env),
         capture_output=True,
         text=True,
         timeout=600,
@@ -188,7 +181,7 @@ def test_monorepo_roots_install_offline(tmp_path: Path) -> None:
             result = subprocess.run(
                 [apm, "install"],
                 cwd=root,
-                env=world.env,
+                env=guarded_env(world.env),
                 capture_output=True,
                 text=True,
                 timeout=600,

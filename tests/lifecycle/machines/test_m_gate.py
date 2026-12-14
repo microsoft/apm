@@ -1,6 +1,6 @@
 """M-GATE: generated executable-trust sequences over the real CLI (#4031).
 
-``python -m apm_cli.cli`` runs every command. The mandatory spine replays the
+The shipped ``apm`` runs every command. The mandatory spine replays the
 GATE obligation cells once per scope; the generated test then explores from a
 restored pristine world (``max_examples`` 4 on PR, ``APM_GATE_MAX_EXAMPLES``
 raises it for the nightly shard). A recorded mutant of the approval owner
@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 from pathlib import Path
 
 import pytest
@@ -50,6 +49,7 @@ from tests.lifecycle.machines._kit import Bench, WorldPool, earned_cells
 from tests.lifecycle.oracles import ExpectedCell, Observation, Operation, check_cross_cutting
 from tests.lifecycle.receipts import current_node
 from tests.lifecycle.snapshot import restore_tree
+from tests.utils.apm_launcher import apm_command, preloaded_env
 from tests.utils.artifact_snapshot import ArtifactSnapshotSet
 from tests.utils.lifecycle_state import LifecycleStateSnapshot
 
@@ -287,8 +287,11 @@ def test_gate_plugin_bin_spine_credits_project_scope_prune_cells(
 
 def test_gate_machine_kills_the_recorded_approval_mutant(tmp_path: Path) -> None:
     """Skipping the approval check in the gate owner must fail the machine."""
-    mutant = (sys.executable, str(MUTANT_PATH))
-    machine = GateMachine(GateWorld.create(tmp_path / "world", mutant, "project"))
+    world = GateWorld.create(tmp_path / "world", apm_command(instrumented=True), "project")
+    world.env.update(
+        preloaded_env(world.env, MUTANT_PATH.read_text(encoding="utf-8"), tmp_path / "mutant")
+    )
+    machine = GateMachine(world)
     with pytest.raises(AssertionError, match=r"hook deployed=True, expected False"):
         replay_gate_spine(machine)
 

@@ -2421,6 +2421,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Conformance status counts text/shape tests as implementation coverage.",
     ),
     MutationCase(
+        guard_id="contracts-tests-shipped-entrypoint-launch",
+        rule_id="contracts-tests-shipped-entrypoint-launch",
+        path="tests/integration/test_tls_input_startup.py",
+        old='[*apm_engine_command, "install"],',
+        new='[sys.executable, "-m", ' + '"apm_cli.cli", "install"],',
+        intent="A harness starts APM as python -m apm_cli.cli, skipping the shipped entrypoint.",
+    ),
+    MutationCase(
         guard_id="contracts-tests-taxonomy-classification",
         rule_id="contracts-tests-taxonomy-classification",
         path="tests/quality/taxonomy_inventory_plugin.py",
