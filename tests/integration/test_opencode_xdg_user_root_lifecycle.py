@@ -32,7 +32,10 @@ pytestmark = [
     pytest.mark.promise("P-INV-I1", "P-INV-I5", "P-INV-I7"),
 ]
 
-_FILES = ("skills/demo/SKILL.md", "agents/helper.md", "commands/ship.md")
+_FILES = ("agents/helper.md", "commands/ship.md")
+# OpenCode user skills go to the shared ~/.agents/skills it reads, whatever the
+# XDG root (#5831).
+_SKILL = ".agents/skills/demo/SKILL.md"
 
 
 @pytest.fixture
@@ -117,6 +120,7 @@ def test_install_and_uninstall_follow_xdg_config_home(scene: HarnessScene) -> No
     _run(scene, env, "install", "--target", "opencode", "--no-policy")
 
     assert set(_FILES) <= set(_tree(selected)), _tree(selected)
+    assert (scene.home / _SKILL).is_file()
     assert "demo-server" in _servers(selected)
     assert "demo-lsp" in _servers(selected, "lsp")
     assert _tree(default) == []
@@ -126,6 +130,7 @@ def test_install_and_uninstall_follow_xdg_config_home(scene: HarnessScene) -> No
     uninstall = _run(scene, env, "uninstall", str(scene.isolated.work_root / "packages" / "demo"))
 
     assert not set(_FILES) & set(_tree(selected)), _tree(selected)
+    assert not (scene.home / _SKILL).exists()
     # A root outside HOME is named by its absolute path, never as "~//..." (#5928).
     assert f"  - {selected.as_posix()}/agents/helper.md" in uninstall.stdout, uninstall.stdout
     assert "~//" not in uninstall.stdout, uninstall.stdout
@@ -152,6 +157,7 @@ def test_default_root_without_a_usable_xdg_config_home(
     _run(scene, env, "install", "--target", "opencode", "--no-policy")
 
     assert set(_FILES) <= set(_tree(default)), _tree(default)
+    assert (scene.home / _SKILL).is_file()
     assert "demo-server" in _servers(default)
     assert "demo-lsp" in _servers(default, "lsp")
     assert not (scene.project / "relative").exists()
@@ -280,7 +286,8 @@ def test_rows_no_ledger_record_covers_are_named_not_repaired(scene: HarnessScene
     assert "apm install" not in output, output
     listed = [line for line in lines if f"- {(first / 'opencode').as_posix()}/" in line]
     assert len(listed) == 5, lines
-    assert [line.strip() for line in lines if "... and " in line] == ["[x]   ... and 5 more"], lines
+    # The skill now lives under ~/.agents/skills, not the XDG root (#5831).
+    assert [line.strip() for line in lines if "... and " in line] == ["[x]   ... and 3 more"], lines
     assert _snapshot(first, scene.isolated.config_root) == before
 
 
@@ -337,7 +344,9 @@ def _receipt_key(row: dict) -> str:
 def test_a_user_skill_under_the_xdg_root_is_refused_not_crashed(
     scene: HarnessScene, inside_home: bool
 ) -> None:
-    """AUD N1: an unmanaged skill under the XDG root is refused by name, wherever the root is."""
+    """AUD N1: a user's own skill under the XDG root never crashes install, wherever the
+    root is. OpenCode user skills go to ~/.agents/skills (#5831), so APM never writes
+    or claims the user's folder there."""
     xdg = (scene.home if inside_home else scene.isolated.root) / "custom-xdg"
     user_skill = xdg / "opencode" / "skills" / "demo" / "SKILL.md"
     user_skill.parent.mkdir(parents=True)
@@ -349,18 +358,12 @@ def test_a_user_skill_under_the_xdg_root_is_refused_not_crashed(
     )
 
     output = " ".join((result.stdout + result.stderr).split())
-    assert result.returncode == 1, describe(result)
+    assert result.returncode == 0, describe(result)
     assert "Failed to resolve" not in output, output
-    assert "skill 'demo'" in output and "unmanaged" in output, output
     assert user_skill.read_bytes() == before
-    # Step 9: execute the printed remedy, renaming the local skill, then the -g install.
-    assert "then run 'apm install -g' to deploy the skills without the conflicts" in output
-    kept = user_skill.parent.with_name("demo-mine")
-    user_skill.parent.rename(kept)
-    _run(scene, _env(scene, str(xdg)), "install", "--no-policy")
-    deployed = xdg / "opencode" / "skills" / "demo" / "SKILL.md"
-    assert "Demo." in deployed.read_text(encoding="utf-8")
-    assert (kept / "SKILL.md").read_bytes() == before
+    assert "Demo." in (scene.home / _SKILL).read_text(encoding="utf-8")
+    lock_text = (scene.isolated.config_root / "apm.lock.yaml").read_text(encoding="utf-8")
+    assert not any("opencode/skills" in path for path in _locked_files(lock_text))
 
 
 @pytest.mark.parametrize("earlier", ["default", "sorts-before", "sorts-after"])

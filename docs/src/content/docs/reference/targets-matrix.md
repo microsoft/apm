@@ -267,7 +267,8 @@ OpenCode.
     subagent; an authored `mode:` and APM-package agents are copied as written.
   - commands: `.opencode/commands/<name>.md`
   - skills: `.agents/skills/<name>/SKILL.md` (project) or
-    `~/.config/opencode/skills/<name>/SKILL.md` (user)
+    `~/.agents/skills/<name>/SKILL.md` (user; OpenCode reads it, so no separate
+    `~/.config/opencode/skills/` copy is written)
 - **Caveat.** OpenCode has no hooks concept; the `hooks` primitive is silently skipped for this target.
 - **Global compile.** `apm compile -g` writes
   `~/.config/opencode/AGENTS.md`. OpenCode also retains `applyTo` sections
@@ -496,6 +497,24 @@ Most targets with a `skills` primitive deploy to
 Grok Cloud keep target-native skill directories; Hermes and Pi do at user scope.
 
 To restore the pre-convergence per-target layout (skills land under each target's own root), use the `--legacy-skill-paths` flag on `apm install` or set `APM_LEGACY_SKILL_PATHS=1`. `apm audit --ci` and `apm uninstall` reuse the layout recorded in `apm.lock.yaml`, so they do not need the flag. Without the flag, `apm install` retires skill copies an earlier layout left under a per-target root (`.github/skills/`, `~/.copilot/skills/`, ...), at project and user scope, even when `apm.lock.yaml` no longer records them. It removes a copy only when every file matches what the package renders; edited files, renamed folders and symlinks stay and are reported.
+
+### User-scope skill folders
+
+`apm install -g` writes each skill once per deploy folder of the selected
+targets. Some harnesses read more than one of those folders (from each
+harness's own docs):
+
+| Harness | User skill folders it reads |
+|---|---|
+| Claude Code | `~/.claude/skills` |
+| Codex | `~/.agents/skills` |
+| Copilot | `~/.copilot/skills`, `~/.agents/skills` |
+| Cursor | `~/.agents/skills`, `~/.cursor/skills`, `~/.claude/skills`, `~/.codex/skills` |
+| OpenCode | `~/.config/opencode/skills`, `~/.claude/skills`, `~/.agents/skills` |
+
+When a selected harness reads the same skill from two folders install wrote
+(for example Cursor with `claude` and `copilot` selected), install prints one
+`[i]` line per run naming each such harness and its folders.
 
 ## MCP servers
 

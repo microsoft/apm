@@ -422,6 +422,28 @@ def emit_trust_hints(hints: Any, info: Any) -> None:
         info(hint)
 
 
+def _report_skill_read_overlap(ctx: InstallContext) -> None:
+    """Print one line naming each harness that reads a skill from two written folders."""
+    if ctx.dry_run or not ctx.logger:
+        return
+    import os
+
+    from apm_cli.install.skill_read_overlap import skill_read_overlap
+    from apm_cli.lens.readers.sources import platform_name
+
+    entries = [entry for files in ctx.package_deployed_files.values() for entry in files]
+    line = skill_read_overlap(
+        [*entries, *ctx.local_deployed_files],
+        (target.name for target in ctx.targets),
+        root=Path(ctx.project_root),
+        home=Path.home(),
+        env=os.environ,
+        platform=platform_name(),
+    )
+    if line:
+        ctx.logger.info(line, symbol="info")
+
+
 def run(ctx: InstallContext) -> InstallResult:
     """Emit verbose stats, fallback success, unpinned warning, and return final result."""
     # Show integration stats (verbose-only when logger is available)
@@ -458,6 +480,7 @@ def run(ctx: InstallContext) -> InstallResult:
 
     if ctx.scope is InstallScope.USER:
         _hint_global_root_context(ctx)
+        _report_skill_read_overlap(ctx)
     elif ctx.scope is InstallScope.PROJECT:
         _report_rules_moved_to_agents_md(ctx)
         _hint_project_compile_needed(ctx)
