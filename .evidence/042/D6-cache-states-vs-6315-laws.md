@@ -30,16 +30,21 @@ changes only line 6 of each file (`#5745` -> `#6315`) plus
 | L4 | list.one_row_per_copy | "Every copy in the scanned roots appears exactly once, under its folder heading, with its own path" | 238-244 (live) | test_list_engine.py:46,230 |
 | L5 | list.text_json_agree | "parsed text summary equals the JSON summary, and the parsed text rows equal the JSON items collapsed by the published rule" | 182-188 | test_list_laws.py:37,336-352 |
 | L6 | list.honesty_vocabulary | "No APM-written list text, JSON key or enum value uses loaded, active, allowed, blocked, enforced, effective, safe, verified, healthy, trusted or wins, and no list output claims which harness reads or loads a copy" | 189-195 | test_list_laws.py:44-58,354-389 |
-| L7 | list.nondisclosure | "No MCP command, argument, env, header or URL ... no file body and no undocumented settings key appears in list output" | 196-202 | (no scenario test names it at the pin) |
+| L7 | list.nondisclosure | "No MCP command, argument, env, header or URL ... no file body and no undocumented settings key appears in list output" | 196-202 | tests/unit/lens/test_compare_copies.py:26 (unit marker only) |
 | L8 | list.extra_files | "A file added anywhere inside an APM-installed folder makes the item modified, and a partial walk is unverifiable, never ok" | 224-230 | test_list_laws.py:39,164 |
 | L9 | list.copy_compare_raw_bytes | "labels a copy the same as another only on raw-byte equality, never as proof of origin ... no content digest is published" | 245-251 (live) | (mutation row only) |
 | L10 | list.audit_is_the_gate | "With a tampered deployed file, apm list shows it modified and exits 0, while apm audit --ci exits 1" | 161-167 | test_list_laws.py:35,188-220 |
-| L11 | list.scripts_transition | "apm run --list prints the previous apm list scripts output byte for byte ..." | 168-174 | - |
+| L11 | list.scripts_transition | "apm run --list prints the previous apm list scripts output byte for byte ..." | 168-174 | tests/unit/commands/test_list_command.py:28 |
 | L12 | list.read_only | "changes no file, starts no process, opens no socket, runs no update check and never creates the APM home" | 147-153 | test_list_laws.py:33,86-162; tests/lifecycle/machines/_list_observation.py:3,122-129 |
 | L13 | list.target_is_filter | "apm list -t HARNESS shows exactly the rows of apm list whose copies sit under that harness's folders, and reads no path that apm list without -t does not read" | 252-258 (live) | test_list_engine.py:45; tests/integration/test_targets_native_storage.py:19 |
 | L14 | list.ci_isolation | "In CI ... apm list reads no personal-profile state, and no APM home path without -g" | 203-209 | - |
 | L15 | list.confinement | "A recorded path outside its root causes no filesystem call on the outside target and is shown unverifiable" | 217-223 | - |
 | L16 | list.hostile_input | "Hostile files (FIFO, oversized frontmatter, alias bomb, symlink loop, huge roots ...) never hang or crash list ... marks the affected sources unreadable or truncated" | 210-216 | - |
+
+Each law text is mirrored verbatim in `tests/quality/promise-catalog.json`
+(e.g. :67-70) as promise `P-LAW-list.<id>`. L9, L14, L15, L16 have no
+`P-LAW` test marker outside the catalog, the mutation table and the promise
+catalog (grep over `tests/`).
 
 Forward rule enforced by `tests/quality/test_lifecycle_bug_ledger.py:104-109`
 (a forward law may not be referenced by a bug row; referenced = all minus
@@ -238,8 +243,6 @@ L1, L7, L8 for (a) and (b); L4 and L9 for (a). Totals: (a) 7 S, (b) 5 S,
   L1 (c)(d) W: rendering a harness cache with an APM status word
   (`locked`/`modified`) or an `apm-*` layer claims a copy no lock row
   records; L1 says "an untracked copy is never claimed".
-- L4 (a) S: an evicted cache is not "a copy in the scanned roots", so
-  L4 does not require a row for it (see G2).
 - L2 (a) W: a new `present`/`content` word such as `unavailable` fails the
   schema enum (`list.schema.json:135-137`); `present: "no"|"unknown"` is
   schema-valid. (b) W: #5767's word `unknown` is not in the `content`
@@ -249,6 +252,8 @@ L1, L7, L8 for (a) and (b); L4 and L9 for (a). Totals: (a) 7 S, (b) 5 S,
 - L3 (a)(d) W: exiting nonzero because a cache is missing or differs
   violates "never on item state" (`commands/list_cmd.py:237-245,274-278` derive the exit only from NAME/FOLDER match; law
   test `test_list_laws.py:167-187`).
+- L4 (a) S: an evicted cache is not "a copy in the scanned roots", so
+  L4 does not require a row for it (see G2).
 - L5 all C: today text status and JSON per-copy status agree (both
   `untracked`); JSON-only `present: "no"` (section 3a) is not a status
   field, so the collapse rule is not broken as worded. Flagged for Intake:
@@ -298,6 +303,13 @@ L1, L7, L8 for (a) and (b); L4 and L9 for (a). Totals: (a) 7 S, (b) 5 S,
   `truncated` (`walk.py:167-192`).
 
 ## 6. Gaps (state x law combinations with no covering law, or a law with no test reaching the state)
+
+Which state has no covering law: every state is touched by some generic
+law (L2, L3, L12, L13 constrain all four), so none is wholly uncovered.
+What no law covers is the distinction itself: nothing requires (a) to be
+told apart from (b), and nothing requires (c)/(d) to exist or forbids a
+harness row from showing `present: "yes"` for a cache that is gone
+(G1-G4). State (a) is the least covered (7 of 16 laws silent).
 
 Each gap lists the minimal discriminating fixture (setup only; no
 assertion wording proposed).

@@ -50,14 +50,14 @@ Desk reading only.
 Read paths: APM items come only from the lock and deployment ledger
 (`lens/apm_layers.py:1-15,137-148,730-775`); everything else comes from
 the harness reader records (`lens/readers/records.py`, scanned by
-`lens/readers/__init__.py:179-247`). Join: `lens/inventory.py:173-220`.
+`lens/readers/__init__.py:189-247`). Join: `lens/inventory.py:172-220`.
 Writes: none (law L12 `list.read_only`; scenario
 `tests/lifecycle/scenarios/test_list_laws.py:86-162`).
 
 | Case | Code path | What list reports (predicts) | Update or write? |
 |---|---|---|---|
-| P1 | reader scan `lens/readers/sources.py:576-618` (`skill-dirs`), item `lens/readers/__init__.py:282-315` | One row per copy under its folder; status `untracked`; package `no APM package`; JSON `source.layer` `unrecorded` (or `self-reported` when SKILL.md frontmatter carries a registered provenance key set, `sources.py:466-489,623-632`), `owner: "none"`, `tier: "reads"`, evidence `declared: "n/a"`, `content: "not-checked"`, per-copy `origin: "unknown"` (`render.py:534-539,1221-1293`). Counted in `summary.not_apm`. If the scope's lock is unreadable, the row becomes `layer: "not-checked"`, status `not checked` (`inventory.py:145-152,216-217`). | None. |
-| P2 | APM folder walk `lens/apm_layers.py:577-615`; join drops any native observation at or under an APM path (`inventory.py:207-209`) | No separate row for the added file. The APM item that owns the folder turns `modified` with reason `files not in the install record` (`apm_layers.py:601-607`; `verdict.folder_content` `lens/verdict.py:49-60`). Hint: `Inspect the edit: apm view --file <path>` (`render.py:264-271`). | None. |
+| P1 | reader scan `lens/readers/sources.py:541-612` (`_read_source`, `skill-dirs`) and `:615-638` (`_skill_observation`), item `lens/readers/__init__.py:282-315` | One row per copy under its folder; status `untracked`; package `no APM package`; JSON `source.layer` `unrecorded` (or `self-reported` when SKILL.md frontmatter carries a registered provenance key set, `sources.py:461-489,632-637`), `owner: "none"`, `tier: "reads"`, evidence `declared: "n/a"`, `content: "not-checked"`, per-copy `origin: "unknown"` (`render.py:534-539,1221-1293`). Counted in `summary.not_apm`. If the scope's lock is unreadable, the row becomes `layer: "not-checked"`, status `not checked` (`inventory.py:145-152,217-218`). | None. |
+| P2 | APM folder walk `lens/apm_layers.py:577-615`; join drops any native observation at or under an APM path (`inventory.py:204-213`) | No separate row for the added file. The APM item that owns the folder turns `modified` with reason `files not in the install record` (`apm_layers.py:601-607`; `verdict.folder_content` `lens/verdict.py:49-60`). Hint: `Inspect the edit: apm view --file <path>` (`render.py:264-271`). | None. |
 | P3 | No git or ignore lookup anywhere in `lens/` or `commands/list_cmd.py` (grep `gitignore` = 0 hits) | Same as P1/P2; gitignored and committed copies are indistinguishable. | None. |
 | P4a | `.apm/` is not a reader root and not a ledger row until install deploys it | Not listed until deployed; after a project install the deployed copy is an APM item of the project's own package (`package_cell` -> `this project`, `render.py:521-522`). | None. |
 | P4b | user scope read when not CI or with `-g` (`commands/list_cmd.py:53-59`) | `apm-user` layer, owner `you`, `declared_in` `~/.apm/apm.yml` (`apm_layers.py:783-805`). This is machine-wide, not per checkout. | None. |
@@ -134,7 +134,7 @@ Each item below has no producer, no record and no test at the pin.
    no write path, no `apm-profile` item (section 1).
 2. An owner record for a personal copy: the lock and ledger record only
    dependency owners and `.`/`local-bundle`
-   (`lens/apm_layers.py:656-683`); no per-checkout personal ledger file
+   (`lens/apm_layers.py:656-685`, `_locked` and `_package`); no per-checkout personal ledger file
    exists (`.apm-local` holds receipts only,
    `core/deployment_ledger.py:97-98`).
 3. Retirement or reset of a personal copy: no code path removes a copy
