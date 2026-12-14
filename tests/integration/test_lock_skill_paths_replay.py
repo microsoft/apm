@@ -298,6 +298,40 @@ def test_a_nested_same_name_copy_never_blocks_the_skills_folder_skill(
         assert _foo_source(world.project / ".claude" / "skills").endswith("v2\n"), args
         assert world.row()["resolved_commit"] == moved.sha, args
         assert "skill_paths" not in world.row(), args
+        assert "appears more than once" not in result.stdout + result.stderr, args
+
+
+@pytest.mark.lifecycle_smoke
+def test_skill_foo_picks_the_skills_folder_copy_and_reports_no_duplicate(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Gate E F2: `--skill foo` with skills/foo + skills/g/foo deploys skills/foo, as 0.40.1
+    does, on a fresh install and on update, and prints no duplicate-name line."""
+    # A generic git host validates the named package with git, never a GitHub API probe.
+    remote = "https://git.example.test/t/u.git"
+    world = _World(tmp_path, ("skills/foo", "skills/g/foo"), remote=remote)
+    world.env.update(HTTPS_PROXY="http://127.0.0.1:9", https_proxy="http://127.0.0.1:9")
+    skills = world.project / ".claude" / "skills"
+
+    fresh = world.run(apm_binary_path, "install", remote, "--skill", "foo")
+
+    output = fresh.stdout + fresh.stderr
+    assert fresh.returncode == 0, output
+    assert world.deployed_skills() == {"foo"}
+    assert _foo_source(skills).endswith("body\n")  # the skills/foo copy
+    assert "appears more than once" not in output, output
+    (world.repo.worktree / "skills" / "foo" / "SKILL.md").write_text(
+        "---\nname: foo\ndescription: d\n---\nv2\n", encoding="ascii"
+    )
+    world.repos.commit(world.repo, message="v2")
+
+    updated = world.run(apm_binary_path, "update", "--yes")
+
+    output = updated.stdout + updated.stderr
+    assert updated.returncode == 0, output
+    assert world.deployed_skills() == {"foo"}
+    assert _foo_source(skills).endswith("v2\n")
+    assert "appears more than once" not in output, output
 
 
 def _lock_as_040_2(world: _World, apm: Path) -> None:

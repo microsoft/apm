@@ -414,9 +414,9 @@ def test_a_folder_name_with_terminal_escapes_never_reaches_the_terminal(
         _skill(package, "skills/foo")
         _skill(package, f".claude/skills/{_ESC_FOLDER}", frontmatter=_FM)
     else:
+        # Two same-name copies in one container: neither installs, both are named.
         _skill(package, ".claude/skills/fmt")
         _skill(package, f".claude/skills/group-a/{_ESC_FOLDER}", frontmatter=_FM)
-        _skill(package, f".agents/skills/group-b/{_ESC_FOLDER}", frontmatter=_FM)
         _skill(package, f".claude/skills/group-b/{_ESC_FOLDER}", frontmatter=_FM)
 
     result = driver.run(world, ("install", "../npx-layout"))

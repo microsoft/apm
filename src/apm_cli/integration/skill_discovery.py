@@ -298,8 +298,11 @@ class SkillDiscovery:
         messages: list[str] = []
         if tokens is None and self.default is not None:
             return messages  # the default set is chosen before same-name handling
+        chosen = {skill.subpath for skill in self.resolve(tokens)} if tokens is not None else set()
         for group in self.conflicts:
-            if tokens is not None and any(skill.subpath in tokens for skill in group):
+            if tokens is not None and any(
+                skill.subpath in tokens or skill.subpath in chosen for skill in group
+            ):
                 continue  # resolved by the selection, or refused as ambiguous
             paths = _shown(skill.subpath for skill in group)
             hint = self.add_hint(install_spec, tokens, group[0])
@@ -331,7 +334,9 @@ class SkillDiscovery:
         self, install_spec: str | None = None, tokens: Collection[str] | None = None
     ) -> list[str]:
         """One line per skill whose later copies differ: the first installs, the others are named."""
-        selected = set(tokens or ())
+        selected = set(tokens or ()) | (
+            {skill.subpath for skill in self.resolve(tokens)} if tokens is not None else set()
+        )
         grouped: dict[str, list[ShadowedSkill]] = {}
         default = {skill.subpath for skill in self.default or ()}
         for shadow in self.shadowed:

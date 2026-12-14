@@ -40,6 +40,7 @@
     "tests/lifecycle/scenarios/test_skill_select_by_frontmatter_name.py::test_every_declaration_of_a_dependency_records_its_folders",
     "tests/lifecycle/scenarios/test_skill_select_by_frontmatter_name.py::test_a_manifest_folder_selector_stays_folder_first_across_reinstalls",
     "tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py::test_a_folder_name_with_terminal_escapes_never_reaches_the_terminal",
-    "tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py::test_the_one_skill_hint_quotes_a_folder_name_the_shell_would_run"
+    "tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py::test_the_one_skill_hint_quotes_a_folder_name_the_shell_would_run",
+    "tests/integration/test_lock_skill_paths_replay.py::test_skill_foo_picks_the_skills_folder_copy_and_reports_no_duplicate"
   ]
 }
