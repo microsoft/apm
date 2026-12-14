@@ -98,9 +98,10 @@ surfaces: commands, flags and exit codes, `--json` output, `apm.yml`,
   printed a deprecation warning, naming its replacement, in at least two earlier
   minor releases. A warning first shipped in 0.42.0 keeps working through 0.43
   and stops in 0.44.0 at the earliest.
-- **Deprecations announced before 0.41.0 keep their announced removal.** The
-  [deprecations table](../#deprecations) lists every deprecated surface with the
-  release that deprecated it and its removal version.
+- **Deprecations announced before 0.41.0 keep their removal targets only if
+  their release conditions are met.** The [deprecations table](../#deprecations)
+  lists the current schedule. [Context file removal](../primitive-types/#migrate-context-files)
+  is postponed until a migration preserves relative links.
 
 APM's release tooling enforces both rules: from 0.41.0, a patch release
 refuses new features, removals, breaking changes and upgrade notes, and a
