@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,8 @@ from apm_cli.core.deployment_state import (
 from apm_cli.deps.lockfile import LOCKFILE_NAME, LockedDependency, LockFile
 from apm_cli.utils.content_hash import compute_file_hash
 from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
+from tests.utils.local_github_https_fixture import openssl_executable
+from tests.utils.local_gitlab_policy_https_fixture import local_gitlab_policy_fixture
 
 pytestmark = [
     pytest.mark.e2e,
@@ -92,13 +95,26 @@ POLICY_WITH_RULES = {
     },
 }
 
+_REPLACEMENT = {
+    "source": ({"path": str}, {"git": str, "ref": str, "path?": str}),
+    "requests": [
+        {
+            "parent": _STR_OR_NULL,
+            "ref": _STR_OR_NULL,
+            "skills": ([str], None),
+            "targets": ([str], None),
+            "dev": bool,
+            "alias": _STR_OR_NULL,
+        },
+    ],
+}
 WHY = {
     "package": {
         "repo_url": str,
         "version": _STR_OR_NULL,
         "source": str,
         "is_direct": bool,
-        "replacement?": dict,
+        "replacement?": _REPLACEMENT,
     },
     "paths": [
         {"chain": [{"repo_url": str, "constraint": _STR_OR_NULL, "is_direct": bool}]},
@@ -109,20 +125,46 @@ WHY_AMBIGUOUS = {"error": str, "query": str, "matches": [str]}
 WHY_NOT_INSTALLED = {"error": str, "query": str}
 
 _PACK_ERROR = {"code": str, "message": str}
+_MARKETPLACE_OUTPUT = {
+    "format": str,
+    "path": str,
+    "added": int,
+    "updated": int,
+    "unchanged": int,
+    "skipped": int,
+}
+_VERSION_ALIGNMENT = {
+    "strategy": str,
+    "expected": _STR_OR_NULL,
+    "ok": bool,
+    "packages": [{"path": str, "version": _STR_OR_NULL, "ok": bool, "reason": str}],
+}
+# A diff can add or remove a whole subtree, not just a scalar.
+_JSON_VALUE = (str, int, float, bool, dict, list, None)
+_DRIFT_OUTPUT = {
+    "format": str,
+    "path": str,
+    "status": str,
+    "differences": [{"path": str, "old": _JSON_VALUE, "new": _JSON_VALUE}],
+    "metadata_warnings": [str],
+}
 _PACK_COMMON = {
     "ok": bool,
     "dry_run": bool,
     "warnings": [str],
     "errors": [_PACK_ERROR],
-    "metadata_enrichment": {"certifiable": bool, "outcomes": list},
-    "marketplace": {"outputs": list},
+    "metadata_enrichment": {
+        "certifiable": bool,
+        "outcomes": [{"package": str, "status": str, "cause?": str}],
+    },
+    "marketplace": {"outputs": [_MARKETPLACE_OUTPUT]},
     "bundle": ({"path": str, "files": [str]}, None),
 }
 PACK = {
     **_PACK_COMMON,
-    "plugin_manifests": {"written": [str], "skipped": list, "dry_run": [str]},
-    "version_alignment": (dict, None),
-    "drift": (dict, None),
+    "plugin_manifests": {"written": [str], "skipped": [str], "dry_run": [str]},
+    "version_alignment": (_VERSION_ALIGNMENT, None),
+    "drift": ({"ok": bool, "outputs": [_DRIFT_OUTPUT]}, None),
 }
 PACK_FAILURE = _PACK_COMMON
 
@@ -177,7 +219,8 @@ AUDIT_SCAN = {
     "findings": [(_PHYSICAL, _DECODED, _OWNER)],
     "coverage?": {"complete": bool, "primitives": [_PRIMITIVE]},
 }
-AUDIT_CI = {
+_REMEDIATION = {"id": str, "command": str, "fixes": str, "before?": str, "then?": str}
+AUDIT_CI_REFUSAL = {
     "passed": bool,
     "checks": [
         {
@@ -186,14 +229,22 @@ AUDIT_CI = {
             "name": str,
             "passed": bool,
             "message": str,
-            "details": list,
-            "remediation?": dict,
-            "remediations?": [dict],
+            "details": [str],
+            "remediation?": _REMEDIATION,
+            "remediations?": [_REMEDIATION],
         },
     ],
     "summary": {"total": int, "passed": int, "failed": int},
+}
+AUDIT_CI = {
+    **AUDIT_CI_REFUSAL,
     "drift?": {"drift": list},
-    "policy": {"enforced": bool, "source": _STR_OR_NULL, "enforcement": _STR_OR_NULL},
+    "policy": {
+        "enforced": bool,
+        "source": _STR_OR_NULL,
+        "enforcement": _STR_OR_NULL,
+        "chain?": [str],
+    },
 }
 AUDIT_ERROR = {"ok": bool, "errors": [{"code": str, "message": str}]}
 
@@ -390,6 +441,17 @@ def _seeded_breaks(payload: Any, spec: Any) -> bool:
     return bool(_mismatches(renamed, spec)) and bool(_mismatches(retyped, spec))
 
 
+def _assert_nested_breaks(payload: dict, spec: dict, *path: str | int) -> None:
+    """Mutate a populated row through the enclosing report, not a detached subshape."""
+    changed = deepcopy(payload)
+    parent: Any = changed
+    for key in path[:-1]:
+        parent = parent[key]
+    for mutation in _seeded(parent[path[-1]]):
+        parent[path[-1]] = mutation
+        assert _mismatches(changed, spec), (path, mutation)
+
+
 class _Cli:
     def __init__(self, tmp_path: Path, apm_binary_path: Path) -> None:
         self.env = IsolatedApmEnvironment.create(tmp_path / "w", base_env=dict(os.environ))
@@ -398,11 +460,13 @@ class _Cli:
         self.project.mkdir()
         (self.project / "apm.yml").write_text("name: demo\nversion: 1.0.0\n", encoding="utf-8")
 
-    def run(self, *args: str) -> subprocess.CompletedProcess[str]:
+    def run(
+        self, *args: str, env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [self.binary, *args],
             cwd=self.project,
-            env=dict(self.env.subprocess_env()),
+            env=self.env.subprocess_env() if env is None else env,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -514,6 +578,50 @@ def test_deps_why_json_keeps_its_explanation_shape(tmp_path: Path, apm_binary_pa
 
 
 @pytest.mark.parametrize(
+    "source",
+    [
+        {"path": "../fork"},
+        {"git": "https://github.com/acme/fork.git", "path": "packages/tool", "ref": "stable"},
+    ],
+    ids=["local", "git"],
+)
+def test_deps_why_json_replacement(
+    tmp_path: Path, apm_binary_path: Path, source: dict[str, str]
+) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
+    lock = LockFile(
+        replacements=[{"for": {"git": "https://github.com/acme/tool.git"}, "with": source}]
+    )
+    request = {
+        "parent": None,
+        "ref": "main",
+        "dev": False,
+        "alias": None,
+        "skills": ["review"],
+        "targets": ["claude"],
+    }
+    lock.add_dependency(
+        LockedDependency.from_dict(
+            {
+                "repo_url": "acme/tool",
+                "depth": 1,
+                "replacement": {"source": source, "requests": [request]},
+            }
+        )
+    )
+    lock.write(cli.project / LOCKFILE_NAME)
+    result = cli.run("deps", "why", "tool", "--json")
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    replacement = payload["package"]["replacement"]
+    assert replacement["source"] and replacement["requests"]
+    assert _mismatches(payload, WHY) == []
+    assert _seeded_breaks(payload, WHY)
+    _assert_nested_breaks(payload, WHY, "package", "replacement", "source")
+    _assert_nested_breaks(payload, WHY, "package", "replacement", "requests", 0)
+
+
+@pytest.mark.parametrize(
     ("lock", "query", "code", "spec"),
     [
         (False, "shared", 2, WHY_NO_LOCKFILE),
@@ -553,6 +661,35 @@ def test_pack_json_keeps_its_envelope_shape(
     assert payload["ok"] is True
     assert _mismatches(payload, PACK) == []
     assert _seeded_breaks(payload, PACK)
+
+
+def test_pack_json_marketplace_checks(tmp_path: Path, apm_binary_path: Path) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
+    cli.write(
+        "apm.yml",
+        "name: demo\nversion: 1.0.0\ndescription: Catalog\n"
+        "marketplace:\n  owner: {name: Acme}\n  outputs: {copilot: {}}\n"
+        "  packages:\n    - name: tool\n      source: ./plugins/tool\n"
+        "      description: Tool\n      version: 1.0.0\n",
+    )
+    cli.write("plugins/tool/apm.yml", "name: tool\nversion: 1.0.0\ndescription: Tool\n")
+    cli.write(".github/plugin/marketplace.json", '{"name":"outdated"}\n')
+    result = cli.run(
+        "pack", "--json", "--offline", "--dry-run", "--check-versions", "--check-clean"
+    )
+    assert result.returncode == 4, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["metadata_enrichment"]["outcomes"] and payload["marketplace"]["outputs"]
+    assert (
+        payload["version_alignment"]["packages"] and payload["drift"]["outputs"][0]["differences"]
+    )
+    assert _mismatches(payload, PACK) == []
+    assert _seeded_breaks(payload, PACK)
+    _assert_nested_breaks(payload, PACK, "metadata_enrichment", "outcomes", 0)
+    _assert_nested_breaks(payload, PACK, "marketplace", "outputs", 0)
+    _assert_nested_breaks(payload, PACK, "version_alignment", "packages", 0)
+    _assert_nested_breaks(payload, PACK, "drift", "outputs", 0)
+    _assert_nested_breaks(payload, PACK, "drift", "outputs", 0, "differences", 0)
 
 
 def test_pack_json_failure_keeps_its_error_envelope_shape(
@@ -640,6 +777,69 @@ def test_audit_ci_json_keeps_its_check_report_shape(tmp_path: Path, apm_binary_p
     payload = json.loads(result.stdout)
     assert _mismatches(payload, AUDIT_CI) == []
     assert _seeded_breaks(payload, AUDIT_CI)
+
+
+def test_audit_ci_json_lockfile_remedies(tmp_path: Path, apm_binary_path: Path) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
+    cli.write("apm.yml", "name: demo\nversion: 1.0.0\ndependencies:\n  apm: [acme/tool]\n")
+    result = cli.run("audit", "--ci", "--no-drift", "--format", "json")
+    assert result.returncode == 1, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    checks = payload["checks"]
+    index = next(i for i, row in enumerate(checks) if row["name"] == "lockfile-exists")
+    failed = checks[index]
+    assert failed["passed"] is False and failed["details"]
+    assert failed["remediation"] == failed["remediations"][0]
+    assert _mismatches(payload, AUDIT_CI) == []
+    assert _seeded_breaks(payload, AUDIT_CI)
+    _assert_nested_breaks(payload, AUDIT_CI, "checks", index, "remediation")
+    _assert_nested_breaks(payload, AUDIT_CI, "checks", index, "remediations", 0)
+    failed["details"] = [False]
+    assert _mismatches(payload, AUDIT_CI)
+
+
+@pytest.mark.skipif(openssl_executable() is None, reason="openssl CLI not available")
+def test_audit_ci_json_policy_chain(tmp_path: Path, apm_binary_path: Path) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
+    env = cli.env.subprocess_env()
+    origin = "https://gitlab.com/acme/team/project.git"
+    for args in (("init", "--quiet"), ("remote", "add", "origin", origin)):
+        subprocess.run(["git", *args], cwd=cli.project, env=env, check=True, capture_output=True)
+    with local_gitlab_policy_fixture(tmp_path / "certs") as fixture:
+        fixture.publish(
+            {
+                "acme/apm-policy": "name: root\ndependencies:\n  deny: [blocked/*]\n",
+                "acme/team/apm-policy": "name: team\ndependencies:\n  deny: [other/*]\n",
+            }
+        )
+        result = cli.run(
+            "audit", "--ci", "--no-drift", "-f", "json", env=fixture.child_environment(env)
+        )
+    assert result.returncode == 0, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert len(payload["policy"]["chain"]) == 2
+    assert _mismatches(payload, AUDIT_CI) == []
+    assert _seeded_breaks(payload, AUDIT_CI)
+    payload["policy"]["chain"] = [False]
+    assert _mismatches(payload, AUDIT_CI)
+
+
+def test_audit_ci_json_uncertifiable_lock(tmp_path: Path, apm_binary_path: Path) -> None:
+    cli = _Cli(tmp_path, apm_binary_path)
+    cli.write(LOCKFILE_NAME, LockFile().to_yaml() + "\nfuture_top_field: true\n")
+    before = (cli.project / LOCKFILE_NAME).read_bytes()
+    result = cli.run("audit", "--ci", "--format", "json")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert (cli.project / LOCKFILE_NAME).read_bytes() == before
+    payload = json.loads(result.stdout)
+    (check,) = payload["checks"]
+    assert check["name"] == "lockfile-fields-certifiable" and check["details"]
+    assert payload["passed"] is False and "policy" not in payload
+    assert _mismatches(payload, AUDIT_CI_REFUSAL) == []
+    assert _seeded_breaks(payload, AUDIT_CI_REFUSAL)
+    _assert_nested_breaks(payload, AUDIT_CI_REFUSAL, "summary")
+    assert _mismatches(payload, AUDIT_CI)
+    assert _mismatches(payload, AUDIT_ERROR)
 
 
 def test_audit_json_unexpected_error_keeps_its_error_envelope_shape(
