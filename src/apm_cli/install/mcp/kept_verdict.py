@@ -110,13 +110,16 @@ class ClaimVerdict:
         return lines
 
 
+def kept_fix(*, user_scope: bool) -> Any:
+    """The kept-entry remediation, its command bound to the scope (``-g`` for user)."""
+    fix = remediation.KEPT_MCP_ENTRY_UNPROVEN
+    return fix.with_command("apm install -g") if user_scope else fix
+
+
 def kept_remedy(count: int, *, user_scope: bool) -> str:
     """The one remedy both commands print for *count* kept entries."""
-    fix = remediation.KEPT_MCP_ENTRY_UNPROVEN
-    if user_scope:
-        fix = fix.with_command("apm install -g")
     noun = "kept MCP entry" if count == 1 else "kept MCP entries"
-    return f"{count} {noun} APM cannot prove it wrote -- {fix.clause()}"
+    return f"{count} {noun} APM cannot prove it wrote -- {kept_fix(user_scope=user_scope).clause()}"
 
 
 def declares_runtime(declaration: Any, runtime: str) -> bool:
@@ -245,7 +248,9 @@ def _judge(
             )
         return
     try:
-        entries = MCPConflictDetector(client).server_table()
+        # None: the adapter refused the document (#5596); never an empty table.
+        raw = client.get_current_config()
+        entries = None if raw is None else MCPConflictDetector(client).server_table(raw)
         problem = None if entries is not None else "its MCP server table is not an object"
         jsonc = bool(getattr(client, "reads_jsonc", False))
         if problem is None and not entries and not _parses(config.as_posix(), jsonc=jsonc):
