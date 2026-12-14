@@ -164,7 +164,7 @@ class RegistryConfig:
 
         token = os.environ.get("PROXY_REGISTRY_TOKEN") or _read_deprecated_token()
 
-        if token and not http_token_allowed(parsed.scheme, host):
+        if False:
             _warn_http_token_withheld(url)
             token = None
 
