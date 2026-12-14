@@ -1535,3 +1535,27 @@ def test_an_empty_server_table_proves_absence_only_for_an_object_document(
 
     assert _parses(str(config), jsonc=jsonc) is parses
     assert config.read_bytes() == before, "judging a config never rewrites it"
+
+
+@pytest.mark.parametrize("user_scope", [False, True], ids=["project", "user"])
+def test_the_audit_path_never_builds_the_client_that_creates_vscode(
+    project: Path, user_scope: bool
+) -> None:
+    """Gate C (c) reachability trap: audit builds native comparison clients only for
+    KNOWN_TARGETS profiles, and none is VS Code's adapter, whose get_config_path creates
+    .vscode. A "vscode" profile would make the native-entry probe reach it."""
+    from apm_cli.adapters.client.vscode import VSCodeClientAdapter
+    from apm_cli.install.mcp.ownership import native_comparison_clients
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    clients = native_comparison_clients(
+        sorted(profile.name for profile in KNOWN_TARGETS.values()),
+        project_root=project,
+        user_scope=user_scope,
+    )
+    for client in clients.values():
+        client.peek_config_path()
+
+    vscode = [name for name, client in clients.items() if isinstance(client, VSCodeClientAdapter)]
+    assert vscode == [], vscode
+    assert not (project / ".vscode").exists()
