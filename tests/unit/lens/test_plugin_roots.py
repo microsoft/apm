@@ -381,6 +381,42 @@ def test_a_copied_cache_entry_is_unverifiable_and_never_read(world: World) -> No
     assert not [path for path in opened if path.startswith(str(cache) + os.sep)]
 
 
+def test_claudes_cache_record_is_unverifiable_and_its_copy_never_read(world: World) -> None:
+    world.install("claude", "user")
+    cache = world.home / ".claude" / "plugins" / "cache" / USER_MARKET / PLUGIN / "1.0.0"
+    _plugin(cache)
+    record = {"installPath": str(cache), "version": "1.0.0"}
+    _write(
+        world.home / ".claude" / "plugins" / "installed_plugins.json",
+        json.dumps({"version": 2, "plugins": {f"{PLUGIN}@{USER_MARKET}": [record]}}),
+    )
+    token = _record()
+    note = _note(_list(PLUGIN).output)
+    opened = _stop(token)
+    assert note[2:] == [
+        f"  {PLUGIN} (claude cache, user scope): unverifiable: a cached copy, not compared",
+        f"    ~/.claude/plugins/installed_plugins.json#plugins.{PLUGIN}@{USER_MARKET}",
+    ]
+    assert not [path for path in opened if path.startswith(str(cache))]
+
+
+def test_the_note_starts_no_process_and_opens_no_socket(world: World, monkeypatch) -> None:
+    import socket
+    import subprocess
+
+    world.install("claude", "project")
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("apm list must not spawn or connect")
+
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+    monkeypatch.setattr(socket, "socket", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    result = _list(PLUGIN)
+    assert result.exit_code == 0, result.output
+    assert _note(result.output)[0] == f"{_label('claude', 'project')} matches"
+
+
 def test_only_bound_roots_are_read(world: World) -> None:
     world.install("claude", "user")
     unbound = world.root("user", "spare")
