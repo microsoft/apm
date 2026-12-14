@@ -134,7 +134,8 @@ class CheckResult:
     # ``details`` stays the report contract for ``apm audit``.
     subjects: tuple[PolicySubject, ...] = ()
     # A violation downgraded to pass by ``enforcement: warn``; text output
-    # still names its subjects (#3994). Not serialized: ``passed`` is the contract.
+    # still names its subjects (#3994). JSON adds ``"warned": true`` and counts it
+    # in ``summary.warned`` (#6305); ``passed`` keeps its gate meaning.
     warned: bool = False
     # Structured advice that clears this failure, first one primary; serialized
     # by ``apm audit --format json`` as ``remediation`` and ``remediations``.
@@ -198,6 +199,7 @@ class CIAuditResult:
                     "passed": c.passed,
                     "message": c.message,
                     "details": c.details,
+                    **({"warned": True} if c.warned else {}),
                     **(
                         {"content_findings": [finding_to_json(f) for f in c.content_findings]}
                         if c.content_findings
@@ -223,6 +225,7 @@ class CIAuditResult:
                 "total": len(self.checks),
                 "passed": sum(1 for c in self.checks if c.passed),
                 "failed": sum(1 for c in self.checks if not c.passed),
+                "warned": sum(1 for c in self.checks if c.warned),
             },
         }
 
