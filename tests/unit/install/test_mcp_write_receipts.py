@@ -1309,6 +1309,7 @@ def test_a_jetbrains_list_server_table_never_retires_its_write_record(
     from apm_cli.install.mcp.write_receipts import McpWrite, _ident
 
     monkeypatch.setenv("XDG_CONFIG_HOME", str(project.parent / "xdg-config"))
+    monkeypatch.setenv("LOCALAPPDATA", str(project.parent / "localappdata"))
     store = McpWriteReceipts.open(project, user_scope=True)
     config = store._config("intellij")
     assert config is not None
