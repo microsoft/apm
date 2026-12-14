@@ -1002,12 +1002,11 @@ def test_a_package_name_with_a_line_break_renders_on_one_line(
 ) -> None:
     collector = DiagnosticCollector()
     collector.error("boom", package="evil\n    +- [+] verified")
-    collector.warn("note\n  [+] forged", package="pkg")
+    collector.warn("note\n    Review: apm approve", package="pkg")
 
     out = _rendered(collector, capsys)
 
     assert "evil\\x0a    +- [+] verified" in out, out
-    assert "note\\x0a  [+] forged" in out, out
-    assert not any(
-        line.strip().startswith(("+- [+] verified", "[+] forged")) for line in out.splitlines()
-    )
+    assert not any(line.strip().startswith("+- [+] verified") for line in out.splitlines())
+    # An APM-built two-line message keeps its hint on its own line.
+    assert "    Review: apm approve" in out.splitlines(), out

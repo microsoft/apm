@@ -548,8 +548,6 @@ def test_cowork_stale_entry_resolver_returns_none(tmp_path, diagnostics):
     msgs = [d.message for d in diagnostics._diagnostics]
     assert any("OneDrive path not detected" in m for m in msgs)
     assert any("APM_COPILOT_COWORK_SKILLS_DIR" in m for m in msgs)
-    # A message is one summary line: a line break would render as \x0a (#5990).
-    assert not any("\n" in m for m in msgs), msgs
 
 
 def test_cowork_stale_entry_file_already_gone(tmp_path, diagnostics):

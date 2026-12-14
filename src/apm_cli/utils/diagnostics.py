@@ -60,8 +60,8 @@ def printable_ascii_text(value: str) -> str:
 def terminal_safe_text(value: str, *, multiline: bool = False) -> str:
     """*value* with each control character shown as a visible ``\\xNN`` escape (#5990).
 
-    Tabs stay, and line breaks stay only in a *multiline* field (a detail), so
-    a one-line field such as a package name cannot forge another summary line.
+    Tabs stay, and line breaks stay only in a *multiline* field (a message or
+    detail), so a package name cannot forge another summary line.
     Non-ASCII stays for the console's own visible escaping. Render-time only:
     callers group and count by the original value.
     """
@@ -468,7 +468,7 @@ class DiagnosticCollector:
                     if pkg:
                         _rich_echo(f"    [{_shown(pkg)}]", color="dim")
                     for d in diags:
-                        _rich_echo(f"      +- {_shown(d.message)}", color="red")
+                        _rich_echo(f"      +- {_shown_detail(d.message)}", color="red")
 
         if warnings:
             _rich_warning(f"  [!] {len(warnings)} file(s) contain hidden characters")
@@ -480,7 +480,7 @@ class DiagnosticCollector:
                     if pkg:
                         _rich_echo(f"    [{_shown(pkg)}]", color="dim")
                     for d in diags:
-                        _rich_echo(f"      +- {_shown(d.message)}", color="dim")
+                        _rich_echo(f"      +- {_shown_detail(d.message)}", color="dim")
 
         if info and self.verbose:
             _rich_info(f"  [i] {len(info)} file(s) contain unusual characters")
@@ -503,7 +503,7 @@ class DiagnosticCollector:
             )
             for d in blocked:
                 pkg_prefix = f"{_shown(d.package)} -- " if d.package else ""
-                _rich_echo(f"    +- {pkg_prefix}{_shown(d.message)}", color="red")
+                _rich_echo(f"    +- {pkg_prefix}{_shown_detail(d.message)}", color="red")
                 if d.detail:
                     _rich_echo(f"         {_shown_detail(d.detail)}", color="dim")
 
@@ -512,7 +512,7 @@ class DiagnosticCollector:
             _rich_warning(f"  [!] {len(warnings)} {noun}")
             for d in warnings:
                 pkg_prefix = f"[{_shown(d.package)}] " if d.package else ""
-                _rich_echo(f"    +- {pkg_prefix}{_shown(d.message)}", color="yellow")
+                _rich_echo(f"    +- {pkg_prefix}{_shown_detail(d.message)}", color="yellow")
                 if d.detail and self.verbose:
                     _rich_echo(f"         {_shown_detail(d.detail)}", color="dim")
 
@@ -523,7 +523,7 @@ class DiagnosticCollector:
         _rich_warning(f"  [!] {count} authentication {noun}")
         for d in items:
             pkg_prefix = f"[{_shown(d.package)}] " if d.package else ""
-            _rich_echo(f"    +- {pkg_prefix}{_shown(d.message)}", color="yellow")
+            _rich_echo(f"    +- {pkg_prefix}{_shown_detail(d.message)}", color="yellow")
             if d.detail and self.verbose:
                 _rich_echo(f"         {_shown_detail(d.detail)}", color="dim")
         if not self.verbose:
@@ -552,14 +552,14 @@ class DiagnosticCollector:
                 if pkg:
                     _rich_echo(f"    [{_shown(pkg)}]", color="dim")
                 for d in diags:
-                    _rich_echo(f"      +- {_shown(d.message)}", color="dim")
+                    _rich_echo(f"      +- {_shown_detail(d.message)}", color="dim")
                     if d.detail:
                         _rich_echo(f"         {_shown_detail(d.detail)}", color="dim")
 
     def _render_warning_group(self, items: list[Diagnostic]) -> None:
         for d in items:
             pkg_prefix = f"[{_shown(d.package)}] " if d.package else ""
-            _rich_warning(f"  [!] {pkg_prefix}{_shown(d.message)}")
+            _rich_warning(f"  [!] {pkg_prefix}{_shown_detail(d.message)}")
             if d.detail and self.verbose:
                 _rich_echo(f"    +- {_shown_detail(d.detail)}", color="dim")
 
@@ -570,7 +570,7 @@ class DiagnosticCollector:
         _rich_warning(f"  [!] {count} lossy agent compilation {noun}")
         for diagnostic in items:
             package = f"[{_shown(diagnostic.package)}] " if diagnostic.package else ""
-            _rich_echo(f"    +- {package}{_shown(diagnostic.message)}", color="yellow")
+            _rich_echo(f"    +- {package}{_shown_detail(diagnostic.message)}", color="yellow")
         fixes = tuple(dict.fromkeys(item.detail for item in items if item.detail))
         for fix in fixes:
             _rich_info(f"    {_shown_detail(fix)}")
@@ -585,13 +585,13 @@ class DiagnosticCollector:
         _rich_echo(f"  [x] {count} {noun} failed:", color="red")
         for d in items:
             pkg_prefix = f"{_shown(d.package)} -- " if d.package else ""
-            _rich_echo(f"    +- {pkg_prefix}{_shown(d.message)}", color="red")
+            _rich_echo(f"    +- {pkg_prefix}{_shown_detail(d.message)}", color="red")
             if d.detail and self.verbose:
                 _rich_echo(f"         {_shown_detail(d.detail)}", color="dim")
 
     def _render_info_group(self, items: list[Diagnostic]) -> None:
         for d in items:
-            _rich_info(f"  [i] {_shown(d.message)}")
+            _rich_info(f"  [i] {_shown_detail(d.message)}")
             if d.detail and self.verbose:
                 _rich_echo(f"    +- {_shown_detail(d.detail)}", color="dim")
 
@@ -618,7 +618,9 @@ class DiagnosticCollector:
             _rich_echo(f"    {len(group)} {label}:", color="yellow")
             for d in group:
                 pkg_prefix = f"[{_shown(d.package)}] " if d.package else ""
-                _rich_echo(f"      {marker}  {pkg_prefix}{_shown(d.message)}", color="yellow")
+                _rich_echo(
+                    f"      {marker}  {pkg_prefix}{_shown_detail(d.message)}", color="yellow"
+                )
                 if d.detail and self.verbose:
                     for line in d.detail.splitlines():
                         _rich_echo(f"         {_shown(line)}", color="dim")
