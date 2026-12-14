@@ -1210,14 +1210,15 @@ def test_observer_requires_real_runner_and_hypothesis_execution(pytester: pytest
         from unittest.mock import patch
         from hypothesis import settings
         from hypothesis.stateful import RuleBasedStateMachine, initialize, rule, run_state_machine_as_test
-        from tests.utils.apm_launcher import apm_command
+        from tests.utils.apm_launcher import apm_command, guarded_env
         from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner
         from tests.utils.isolated_apm_environment import IsolatedApmEnvironment
         def test_observed(tmp_path):
             environment = IsolatedApmEnvironment.create(tmp_path / "domain", base_env=os.environ)
             expected_command = (*apm_command(instrumented=True), "--version")
             expected_cwd = environment.work_root
-            expected_env = environment.subprocess_env()
+            # The runner turns the in-child entry guard on for the shipped console.
+            expected_env = guarded_env(environment.subprocess_env())
             runner = ApmLifecycleRunner(apm_command(instrumented=True))
             class Model(RuleBasedStateMachine):
                 @initialize()

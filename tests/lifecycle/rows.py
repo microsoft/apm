@@ -70,9 +70,6 @@ _SURFACE_GLOBS: Mapping[tuple[str, str], str | tuple[str, str]] = {
 _PROJECT_HOME_ALLOWED = (
     ".apm/deployment-receipts",
     ".apm/logs",
-    # The shipped entrypoint's install verdict record and its key (#6295).
-    ".apm/verdicts",
-    ".apm/verdict.key",
     ".apm-local",
     ".local/state/gh",
     ".cache/apm",

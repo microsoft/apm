@@ -839,6 +839,13 @@ def _exact_write(
     return False
 
 
+# The shipped entrypoint's install verdict store under the APM home (#6295) is
+# bookkeeping for I2 and I5: any command may record or probe it, and its listing
+# probe moves directory times on every run. Its own scenarios pin its contents
+# (tests/lifecycle/scenarios/test_converged_install_writes_nothing.py).
+_VERDICT_STORE = (".apm/verdicts", ".apm/verdict.key")
+
+
 def _i5_write_set(
     before: Observation, after: Observation, result, model, op: Operation
 ) -> list[Violation] | None:
@@ -858,6 +865,8 @@ def _i5_write_set(
             exact = (compile_home_record(output), compile_outputs_record(output))
         existed = {entry.relative_path for entry in snapshot.entries}
         kinds = {entry.relative_path: entry.kind for entry in later.entries}
+        if root_id == "home":
+            observed = {p for p in observed if not any(_within(p, s) for s in _VERDICT_STORE)}
         # An allowed prefix admits its subtree and its exact ancestor directories.
         observed -= {
             path
@@ -1157,6 +1166,8 @@ def _changed_paths(before: ArtifactSnapshotSet, after: ArtifactSnapshotSet) -> l
     changed = []
     for root_id, snapshot in before.snapshots:
         for path in sorted(_durable_changes(snapshot, after.snapshot(root_id))):
+            if root_id == "home" and any(_within(path, store) for store in _VERDICT_STORE):
+                continue
             if path.rsplit("/", 1)[-1] != "apm.lock.yaml":
                 changed.append(f"{root_id}:{path}")
     return changed

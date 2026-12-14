@@ -223,6 +223,9 @@ if expected:
     outputs = result.stdout.split("===HELP===")[1:]
     assert [out.partition("\n")[0] for out in outputs] == ["40", "80", "200"] * 2
     assert all("Commands:" in output for output in outputs)
+    # Windows names the program apm.exe from the probe's argv[0] but apm in the
+    # console script's own dispatch; the program name is not what this compares.
+    outputs = [output.replace("Usage: apm.exe ", "Usage: apm ") for output in outputs]
     assert outputs[:3] == outputs[3:]
 
 
