@@ -320,7 +320,7 @@ _RAW_REF_READERS: frozenset[tuple[str, str]] = frozenset(
         ("src/apm_cli/commands/outdated.py", "_check_marketplace_ref"),
         ("src/apm_cli/commands/outdated.py", "_check_selected_dep"),
         ("src/apm_cli/commands/view.py", "_lookup_lockfile_ref"),
-        ("src/apm_cli/deps/immutable_requirements.py", "ImmutableRequirements._check_locked"),
+        ("src/apm_cli/deps/immutable_requirements.py", "_locked_ref_matches"),
         ("src/apm_cli/deps/immutable_requirements.py", "ImmutableRequirements._resolve_commit"),
         ("src/apm_cli/deps/immutable_requirements.py", "_locked_release"),
         ("src/apm_cli/deps/immutable_requirements.py", "_replays_locked_proxy_archive"),
