@@ -4669,6 +4669,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Doctor status icons hard-code glyphs instead of console STATUS_SYMBOLS.",
     ),
     MutationCase(
+        guard_id="registry-delegation-personal-state-readers",
+        rule_id="registry_delegation.personal_state_readers",
+        path="src/apm_cli/commands/pack.py",
+        old="import click\n",
+        new="import click\n\nfrom apm_cli.personal.store import read_record  # noqa: F401\n",
+        intent="apm pack starts reading the private per-checkout personal skill record.",
+    ),
+    MutationCase(
         guard_id="registry-delegation-policy-target-projection",
         rule_id="registry_delegation.policy_target_projection",
         path="src/apm_cli/policy/policy_checks.py",

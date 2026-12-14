@@ -74,12 +74,14 @@ class _Package:
 
 def team_lockfile(project: Path):
     """The team lockfile when this checkout has a current team install, else refuse."""
+    from ..core.remediation import PROFILE_TEAM_INSTALL
+    from ..core.scope import manifest_file
     from ..deps.lockfile import LockFile, get_lockfile_path
     from ..drift import locked_copy_is_stale
     from ..models.apm_package import APMPackage
 
-    hint = "Run 'apm install' in this checkout first."
-    manifest = project / "apm.yml"
+    hint = PROFILE_TEAM_INSTALL.sentence()
+    manifest = manifest_file(project)
     if not manifest.is_file():
         raise ProfileError(f"No apm.yml in {project}. Personal skills need a team project.")
     try:
@@ -138,9 +140,10 @@ def _identity(pkg: _Package) -> str:
 
 
 def _child_specs(root: Path) -> list[str]:
+    from ..core.scope import manifest_file
     from ..models.apm_package import APMPackage
 
-    manifest = root / "apm.yml"
+    manifest = manifest_file(root)
     if not manifest.is_file():
         return []
     package = APMPackage.from_apm_yml(manifest, create_config=False)
@@ -157,25 +160,18 @@ def _spec_of(dep) -> str:
 
 
 class _Policy:
-    """The project's policy, discovered once (cache first) and routed by its owner."""
+    """The project's policy, discovered once (cache first) through the outcome owner."""
 
     def __init__(self, project: Path, logger) -> None:
-        from ..policy.discovery import discover_policy_with_chain, policy_disabled_by_env
-        from ..policy.outcome_routing import route_discovery_outcome
-        from ..policy.project_config import read_project_fetch_failure_default
+        from ..policy.discovery import policy_disabled_by_env
+        from ..policy.outcome_routing import resolve_trust_policy
 
         self.policy = None
         if policy_disabled_by_env():
             logger.policy_disabled("APM_POLICY_DISABLE=1")
             return
         try:
-            fetched = discover_policy_with_chain(project)
-            self.policy = route_discovery_outcome(
-                fetched,
-                logger=logger,
-                fetch_failure_default=read_project_fetch_failure_default(project),
-                blocked_label="Profile apply blocked",
-            )
+            self.policy = resolve_trust_policy(project, logger=logger)
         except Exception as exc:
             if type(exc).__name__ == "PolicyViolationError":
                 raise ProfileError(str(exc)) from exc
@@ -495,9 +491,11 @@ def _fill(
     if previous is not None:
         dropped = sorted(set(previous.skills) - {s.name for s in plan.skills})
         if dropped:
+            from ..core.remediation import PROFILE_RESET_FIRST
+
             problems.append(
                 f"profile '{plan.profile}' is applied here with skills no longer selected "
-                f"({', '.join(dropped)}); run 'apm profile reset {plan.profile}' first"
+                f"({', '.join(dropped)}). " + PROFILE_RESET_FIRST.bind(name=plan.profile).sentence()
             )
 
 

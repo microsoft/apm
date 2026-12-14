@@ -193,6 +193,16 @@
         "src/apm_cli/lens/*"
       ],
       "guards": ["registry-delegation-lens-observation"]
+    },
+    {
+      "id": "personal-skill-selection",
+      "decision": "Personal skill selections for one checkout (#5757): where saved selections and the per-checkout record live, what an apply may write, what a reset may remove, and who may read that private state",
+      "owner": "personal/store.py (saved selections under APM_HOME; the checkout record in the checkout's own Git directory) + personal/plan.py (plan_apply(): the only judgment of a selection, every refusal before any write) + personal/apply.py (the only writer and remover of personal copies); read only by commands/profile.py and lens/personal_layer.py",
+      "selectors": [
+        "src/apm_cli/personal/*",
+        "src/apm_cli/commands/profile.py"
+      ],
+      "guards": ["registry-delegation-personal-state-readers"]
     }
   ]
 }

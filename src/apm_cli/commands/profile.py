@@ -8,6 +8,7 @@ from pathlib import Path
 
 import click
 
+from ..install.locking import serialized_lifecycle, serialized_lifecycle_unless
 from ..utils.console import _rich_echo, _rich_error, _rich_info, _rich_success, _rich_warning
 
 _NOT_A_CHECKOUT = (
@@ -90,6 +91,7 @@ def delete_cmd(name: str) -> None:
 @click.argument("name")
 @click.option("--dry-run", is_flag=True, help="Show what would be written; write nothing.")
 @click.option("--verbose", "-v", is_flag=True, help="Show detailed output.")
+@serialized_lifecycle_unless("dry_run")
 def apply_cmd(name: str, dry_run: bool, verbose: bool) -> None:
     from ..core.command_logger import InstallLogger
     from ..personal.apply import apply_plan
@@ -132,7 +134,9 @@ def apply_cmd(name: str, dry_run: bool, verbose: bool) -> None:
     ),
 )
 @click.argument("name", required=False)
+@serialized_lifecycle
 def reset_cmd(name: str | None) -> None:
+    from ..core.remediation import kept_note
     from ..personal.apply import reset_profiles
     from ..personal.store import ProfileError, read_record, validate_profile_name
 
@@ -153,7 +157,7 @@ def reset_cmd(name: str | None) -> None:
         return
     result = reset_profiles(checkout, record, names)
     for path, reason in result.kept:
-        _rich_warning(f"Kept {path}: {reason}", symbol="warning")
+        _rich_warning(kept_note(path, reason), symbol="warning")
     _rich_success(
         f"Reset {', '.join(result.profiles)}: removed {len(result.removed)} file(s), "
         f"kept {len(result.kept)}.",

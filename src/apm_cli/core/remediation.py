@@ -755,6 +755,14 @@ DRIFT_KIND_REMEDIATION: Mapping[str, Remediation | None] = MappingProxyType(
 # Advice printed by src/apm_cli/commands. Keep W1 additions inside this block.
 
 PROJECT_MANIFEST_MISSING = _entry("project-manifest-missing", "apm init --yes", "create apm.yml")
+# apm profile apply (#5757): personal skills need this checkout's current team install.
+PROFILE_TEAM_INSTALL = _entry(
+    "profile-team-install", "apm install", "install the team dependencies in this checkout first"
+)
+# apm profile apply (#5757): a profile applied with skills it no longer selects.
+PROFILE_RESET_FIRST = _entry(
+    "profile-reset-first", "apm profile reset {name}", "remove the copies it applied before"
+)
 # A folder below $HOME whose discovery refused an apm.yml at or above $HOME (#5448).
 HOME_MANIFEST_NEW_PROJECT = _entry(
     "home-manifest-new-project", "apm init --yes", "create apm.yml in this directory"

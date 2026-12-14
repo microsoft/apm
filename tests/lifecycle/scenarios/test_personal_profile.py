@@ -224,6 +224,8 @@ def test_selections_apply_list_and_reset_per_checkout(lifecycle_world: World) ->
     assert _tree(b.project) == tree_b1 and _personal_state(b, b.project) == state_b1
     assert _personal_items(off_a) == {}
     assert _personal_items(off_b) == {"my-b": "personal:mine-b"}
+    assert "personal:" not in _run(off_a, "list").stdout
+    assert "personal:mine-b" in _run(off_b, "list").stdout
     assert _shared(a.project) == shared_a
 
     # Repeated reset and an identical manual copy: no stale ownership, no deletion.
@@ -242,6 +244,7 @@ def test_selections_apply_list_and_reset_per_checkout(lifecycle_world: World) ->
     assert not (b.project / ".claude/skills/my-b").exists()
     assert _tree(b.project) == tree_b0
     assert _personal_items(off_b) == {}
+    assert "personal:" not in _run(off_b, "list").stdout
     assert _shared(b.project) == shared_b
     _assert_nothing_staged(b, b.project)
 
@@ -294,7 +297,8 @@ def test_a_bad_selection_refuses_before_any_write(lifecycle_world: World, case: 
     assert _tree(b.project) == before
     assert _shared(b.project) == shared
     assert _personal_state(b, b.project) == {}
-    assert _git(b, b.project, "status", "--porcelain") == status
+    assert _git(b, b.project, "status", "--porcelain") == status == ""
+    _assert_nothing_staged(b, b.project)
     assert not (b.project / ".claude/skills/my-good").exists()
 
 
@@ -309,7 +313,8 @@ def test_policy_denial_in_b_with_a_warm_cache_refuses_before_any_write(
     _run(a, "profile", "apply", "mine-a")
     _run(b, "profile", "save", "mine-b", str(bad))
     before, state = _tree(b.project), _personal_state(b, b.project)
-    refused = _run(b, "profile", "apply", "mine-b", ok=False)
+    # B's team install warmed the policy cache: the denial needs no network.
+    refused = _run(_offline(b), "profile", "apply", "mine-b", ok=False)
     assert refused.returncode != 0
     assert "p-exec" in refused.stdout + refused.stderr
     assert _tree(b.project) == before and _personal_state(b, b.project) == state
@@ -409,6 +414,9 @@ def test_ci_audit_and_pack_never_read_personal_state(lifecycle_world: World) -> 
             path.write_bytes(b"\x00garbage")
     garbled = _run(a, "audit", "--ci")
     assert garbled.returncode == 0
+    frozen_before = _tree(a.project)
+    _run(a, "install", "--frozen")
+    assert _tree(a.project) == frozen_before
     _run(a, "pack")
     names = _bundle_names(a.project)
     assert names

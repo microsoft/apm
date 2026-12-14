@@ -14,6 +14,7 @@ Two stores, both outside the team's files:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -231,10 +232,8 @@ def write_record(checkout: Checkout, record: Record) -> None:
     if not record.profiles:
         if path.exists():
             path.unlink()
-        try:
+        with contextlib.suppress(OSError):
             path.parent.rmdir()
-        except OSError:
-            pass
         return
     body = {
         "schema": RECORD_SCHEMA,
