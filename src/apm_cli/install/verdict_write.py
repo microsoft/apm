@@ -8,6 +8,7 @@ returned, so a replay never imports it.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -328,7 +329,21 @@ def _write(
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
+        _write_projection(path, key, lock_text)
         vr._trace("recorded" if kind != ATTESTED else "attested")
     except (OSError, ValueError, TypeError) as exc:
         vr._trace(f"no record ({type(exc).__name__})")
         return
+
+
+def _write_projection(record_path: Path, key: bytes, lock_text: bytes) -> None:
+    """The replay's byte-bound lock fields beside the record (#6338); best effort:
+    without one a hit parses the YAML lock."""
+    from apm_cli.install import lock_projection
+
+    try:
+        lock_projection.write(record_path, key, lock_text, vr.load_lock(lock_text))
+    except Exception as exc:
+        with contextlib.suppress(OSError):  # a stale one is never read: its lock differs
+            lock_projection.path_for(record_path).unlink(missing_ok=True)
+        vr._trace(f"no lock projection ({type(exc).__name__})")

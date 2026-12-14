@@ -15,17 +15,14 @@ import pytest
 import yaml
 
 from apm_cli.install import lock_projection, verdict_record
-from tests.integration.test_verdict_record import (  # noqa: F401 -- fixtures
-    _BODY,
-    _REL,
-    _fresh_build_identity,
-    _home,
-    _record,
-    _snapshot,
-    project,
-)
+from tests.integration import test_verdict_record as _cells
+from tests.integration.test_verdict_record import _BODY, _REL, _home, _record, _snapshot
 
 pytestmark = [pytest.mark.component, pytest.mark.promise("P-INV-I2")]
+
+# The record cells' project and per-test build identity fixtures.
+project = _cells.project
+_fresh_build_identity = _cells._fresh_build_identity
 
 
 def _projection(project: Path) -> Path:
@@ -207,9 +204,10 @@ def test_the_projection_carries_every_lock_field_the_replay_reads(project: Path)
 
     assert top <= {*lock_projection.TOP_FIELDS, "dependencies"}
     assert rows <= set(lock_projection.ROW_FIELDS)
-    assert lock_projection.project(lock)["dependencies"][0].keys() == rows & lock.get(
-        "dependencies"
-    )[0].keys()
+    assert (
+        lock_projection.project(lock)["dependencies"][0].keys()
+        == rows & lock.get("dependencies")[0].keys()
+    )
 
 
 @pytest.mark.parametrize(

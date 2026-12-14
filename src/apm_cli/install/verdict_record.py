@@ -641,6 +641,21 @@ class _Miss(Exception):
     """The record does not prove this run; the message (if any) is the trace reason."""
 
 
+def load_lock(lock_text: bytes) -> Any:
+    """The YAML lock as the replay reads it (the projection's writer parses the same way)."""
+    import yaml
+
+    return yaml.load(lock_text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))  # noqa: S506
+
+
+def _replay_lock(root: Path, key: bytes, lock_text: bytes) -> Any:
+    """The lock fields the replay reads: the byte-bound projection, else the YAML (#6338)."""
+    from apm_cli.install import lock_projection
+
+    projected = lock_projection.read(_record_path(root), key, lock_text)
+    return projected if projected is not None else load_lock(lock_text)
+
+
 def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> tuple[dict, str]:
     """The record and its stdout, only when it proves this run; raises _Miss otherwise.
 
@@ -674,9 +689,7 @@ def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) -> 
     lock_tag = hmac.new(key, lock_text, hashlib.sha256).hexdigest()[:16]
     if dict(record.get("tags") or []).get("lock") != lock_tag:
         raise _Miss("inputs changed: lock")  # before any other input is read
-    import yaml
-
-    lock = yaml.load(lock_text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))  # noqa: S506
+    lock = _replay_lock(root, key, lock_text)
     if not isinstance(lock, dict):
         raise _Miss("lock")
     digest = _Digest(key)
