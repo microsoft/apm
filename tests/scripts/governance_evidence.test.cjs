@@ -8,6 +8,7 @@ const path = require('node:path');
 const authority = require('../../scripts/governance/authority.cjs');
 const eligibility = require('../../scripts/governance/eligibility.cjs');
 const runner = require('../../scripts/governance/run.cjs');
+const { execFileSync } = require('node:child_process');
 
 const repository = 'microsoft/apm';
 const root = path.resolve(__dirname, '../..');
@@ -43,7 +44,7 @@ function api(overrides = {}) {
   const calls = [];
   const data = {
     [`/repos/${repository}`]: { default_branch: 'main' },
-    [`/repos/${repository}/commits/main`]: { sha: baseSha },
+    [`/repos/${repository}/git/ref/heads/main`]: { object: { type: 'commit', sha: baseSha } },
     [`/repos/${repository}/contents/GOVERNANCE.md?ref=${baseSha}`]:
       { type: 'file', encoding: 'base64', content: Buffer.from(policyText).toString('base64') },
     [`/repos/${repository}/issues/2960`]: issue(),
@@ -245,6 +246,63 @@ test('trusted gh resolution excludes project PATH entries and symlink targets', 
     fs.writeFileSync(path.join(project, 'apm.yml'), 'name: test');
     assert.equal(eligibility.getGhExecutable({ cwd, env }), fs.realpathSync(real));
   } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+});
+
+// Runs the requested output through the real execFileSync so its maxBuffer semantics apply.
+function ghEmitting(text, { status = 0, execute } = {}) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'governance-gh-'));
+  const [project, trusted] = [path.join(temp, 'project'), path.join(temp, 'trusted')];
+  for (const directory of [project, trusted]) fs.mkdirSync(directory);
+  fs.writeFileSync(path.join(trusted, process.platform === 'win32' ? 'gh.exe' : 'gh'), 'stub', { mode: 0o755 });
+  const payload = path.join(temp, 'payload');
+  fs.writeFileSync(payload, text);
+  const script = `process.stdout.write(require('fs').readFileSync(${JSON.stringify(payload)}));`
+    + `process.exitCode = ${status};`;
+  const client = eligibility.ghClient({ cwd: project, env: { PATH: trusted },
+    execute: execute || ((_file, _args, options) => execFileSync(process.execPath, ['-e', script], options)) });
+  return { client, cleanup: () => fs.rmSync(temp, { recursive: true, force: true }) };
+}
+
+test('a gh response larger than 1 MiB is read whole, not refused', async () => {
+  const large = { sha: baseSha, files: [{ patch: 'x'.repeat(1.5 * 1024 * 1024) }] };
+  const { client, cleanup } = ghEmitting(JSON.stringify(large));
+  try {
+    const result = await client.get('/repos/microsoft/apm/issues/2960/comments?per_page=100&page=1');
+    assert.equal(result.sha, baseSha);
+    assert.equal(result.files[0].patch.length, large.files[0].patch.length);
+  } finally { cleanup(); }
+});
+
+test('gh output past the operation budget, a failed exit or truncated JSON fail closed', async () => {
+  const cases = [
+    ['x'.repeat(eligibility.LIMITS.bytes + 1), 0],
+    [JSON.stringify({ sha: baseSha }), 1],
+    [JSON.stringify({ sha: baseSha }).slice(0, -1), 0],
+  ];
+  const enobufs = () => { throw Object.assign(new Error('spawnSync gh ENOBUFS'), { code: 'ENOBUFS' }); };
+  for (const [text, status, execute] of [...cases, ['', 0, enobufs]]) {
+    const { client, cleanup } = ghEmitting(text, { status, execute });
+    try {
+      let thrown;
+      await client.get('/repos/microsoft/apm/commits/main').catch(error => { thrown = error; });
+      assert.ok(thrown, 'a failed read must reject');
+      const result = eligibility.errorEvidence(thrown);
+      assert.equal(result.state, 'error');
+      assert.equal(result.authorizes_implementation, false);
+    } finally { cleanup(); }
+  }
+});
+
+test('the trusted SHA comes from the default-branch ref, never the whole tip commit', async () => {
+  const client = api({ [`/repos/${repository}/commits/main`]: () => assert.fail('whole commit read') });
+  const trusted = await eligibility.trustedPolicy(client, repository);
+  assert.equal(trusted.sha, baseSha);
+  assert.ok(client.calls.includes(`/repos/${repository}/git/ref/heads/main`));
+  assert.ok(client.calls.includes(`/repos/${repository}/contents/GOVERNANCE.md?ref=${baseSha}`));
+  for (const object of [{ type: 'tag', sha: baseSha }, { type: 'commit', sha: 'short' }, undefined]) {
+    const broken = api({ [`/repos/${repository}/git/ref/heads/main`]: { object } });
+    await assert.rejects(eligibility.trustedPolicy(broken, repository));
+  }
 });
 
 test('reference limit is checked before issue API fanout', async () => {
