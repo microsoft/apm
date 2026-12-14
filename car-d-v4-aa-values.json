@@ -157,8 +157,9 @@
   "status": "VALID"
  },
  "aa_1_macos": {
+  "ruling": "QL R-CARD-MACOS-ARM-VOID: macOS not measured; POSIX count parity judged on Linux only; claims narrowed; Linux and Windows reported separately, no cross-platform inference (regent)",
   "run": 49292090042,
-  "status": "A/A FAILURE (QL R-CARD-AA-MACOS-MISSING, C4): shard-1 counts-new lacks scandir_calls; one harness repair pending QL sign; macOS values wait"
+  "status": "VOID: C4 harness defect (zero-valued counter written as an absent key), one repair 9193876e signed, unused for car D"
  },
  "aa_2_windows": {
   "R": {
