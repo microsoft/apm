@@ -105,9 +105,6 @@ _PREVIEW_MUTATIONS = frozenset(
         "os.removexattr",
     }
 )
-# Metadata changes work through a descriptor opened read-only (fchmod, fchown,
-# futimes, fchflags): opening it raised no write event, so the descriptor is the write.
-_PREVIEW_FD_MUTATIONS = frozenset({"os.chmod", "os.chown", "os.utime", "os.chflags"})
 # A child process's writes raise no audit event here, and a preview never needs one.
 _PREVIEW_SPAWNS = frozenset(
     {
@@ -167,8 +164,6 @@ def _preview_written_paths(event: str, args: tuple) -> tuple[object, ...]:
         # "file:...?mode=ro" string is a URI or a file name to create).
         database = args[0] if args else None
         return () if database == ":memory:" else (database,)
-    if event in _PREVIEW_FD_MUTATIONS and args and isinstance(args[0], int):
-        return (f"<descriptor {args[0]}>",)
     if event in _PREVIEW_MUTATIONS:
         return tuple(a for a in args[:2] if isinstance(a, (str, bytes, os.PathLike)))
     return ()
