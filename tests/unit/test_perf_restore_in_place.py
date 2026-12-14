@@ -15,7 +15,7 @@ import pytest
 
 from tests.fixtures.perf.restore import restore_in_place, root_identity
 
-pytestmark = [pytest.mark.unit, pytest.mark.promise("P-PERF-count-budgets")]
+pytestmark = [pytest.mark.component, pytest.mark.promise("P-PERF-count-budgets")]
 
 
 def _tree(root: Path) -> dict[str, bytes]:
@@ -56,6 +56,7 @@ def test_a_delete_and_copy_restore_can_recreate_the_root(tmp_path):
     try:
         shutil.rmtree(project)
         shutil.copytree(snapshot, project, symlinks=True)
+        assert not os.path.samestat(os.fstat(held), project.stat())
         assert root_identity(project) != before
     finally:
         os.close(held)
