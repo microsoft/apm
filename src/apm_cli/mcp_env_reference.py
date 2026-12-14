@@ -340,6 +340,11 @@ def _as_written(old: str, spellings: set[str], new: str) -> bool:
     literals = _split_on(old, spellings)
     if len(literals) == 1:
         return False
+    pattern = "".join(
+        ".*?" if i % 2 else re.escape(p)
+        for i, p in enumerate(re.split("(" + "|".join(map(re.escape, spellings)) + ")", old))
+    )
+    return re.fullmatch(pattern, new, flags=re.S) is not None
     head, *middle, tail = literals
     if len(new) < len(head) + len(tail) or not new.startswith(head) or not new.endswith(tail):
         return False
