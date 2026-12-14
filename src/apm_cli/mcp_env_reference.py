@@ -271,8 +271,7 @@ def retired_placeholders(
     placeholders the declaration (*info*) spells still in place: an unrelated
     edit, or braces inside a resolved value, never qualify.
     """
-    sources = [(info or {}).get(key) for key in ("_raw_stdio", "packages", "_apm_env_overlay")]
-    declared = sorted(set(_PLACEHOLDER_RE.findall(json.dumps(sources, default=str))))
+    declared = _declared_spellings(info)
     fields = ("args", "env")
     if not declared or {k: v for k, v in native.items() if k not in fields} != {
         k: v for k, v in current.items() if k not in fields
@@ -289,6 +288,18 @@ def retired_placeholders(
         isinstance(old, str) and isinstance(new, str) and _as_written(old, spellings, new)
         for old, new in changed
     )
+
+
+def _declared_spellings(info: Mapping[str, Any] | None) -> set[str]:
+    """The placeholders the declaration spells; a variable counts in any reference form."""
+    sources = [(info or {}).get(key) for key in ("_raw_stdio", "packages", "_apm_env_overlay")]
+    spelled = set(_PLACEHOLDER_RE.findall(json.dumps(sources, default=str)))
+    names = {
+        match.group(1) or match.group(2) for match in map(_SAME_NAME_RE.match, spelled) if match
+    }
+    return spelled | {
+        form.format(name) for name in names for form in ("${{{}}}", "${{env:{}}}", "<{}>")
+    }
 
 
 def _as_written(old: str, spellings: list[str], new: str) -> bool:
