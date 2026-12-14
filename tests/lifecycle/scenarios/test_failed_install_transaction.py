@@ -155,7 +155,8 @@ def test_a_refused_update_restores_the_earlier_file(lifecycle_world) -> None:
 def _hooked(command: str) -> dict:
     return {
         "hooks": {
-            "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}]
+            # Match-all, so Copilot (which takes no matcher) deploys it (#6061).
+            "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": command}]}]
         }
     }
 
