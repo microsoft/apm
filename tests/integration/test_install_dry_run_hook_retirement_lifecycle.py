@@ -12,6 +12,7 @@ TGT=claude DEPLOYED=hooks UPDATE=package-content-changed
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
@@ -145,6 +146,145 @@ def test_dry_run_names_a_changed_remote_package_it_cannot_preview(
     remedy = world.apm("install")
     retired = _retired_block(remedy.stdout)
     assert retired and spec.split("#")[0] in retired[0], remedy.stdout
+
+
+def _command_only_package(root: Path, name: str, events: tuple[str, ...]) -> None:
+    """Hooks with an inline command and no packaged script: no hook file to deploy."""
+    write(root / "apm.yml", f"name: {name}\nversion: 1.0.0\n")
+    hooks = {
+        event: [
+            {
+                "matcher": f"{name}-{event}",
+                "hooks": [{"type": "command", "command": f"echo {name}"}],
+            }
+        ]
+        for event in events
+    }
+    write(root / ".apm" / "hooks" / f"{name}.json", json.dumps({"hooks": hooks}))
+
+
+def _assert_preview_matches_real_run(world: ReplayWorld) -> list[str]:
+    """The dry run writes nothing and lists exactly the entries the real install retires."""
+    before = _snapshot(*_roots(world))
+    preview = world.apm("install", "--dry-run")
+    output = preview.stdout + preview.stderr
+    assert preview.returncode == 0, output
+    assert _snapshot(*_roots(world)) == before
+    assert output.isascii(), output
+    assert "not previewed" not in output, output
+    listed = _previewed(preview.stdout)
+    real = world.apm("install")
+    assert _retired_block(real.stdout) == listed, (preview.stdout, real.stdout)
+    return listed
+
+
+def test_dry_run_lists_the_projects_own_hook_entries_the_real_install_retires(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The project's own .apm/ hooks are previewed like a dependency's (T1)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    _hook_package(world.project, "proj", ("PreToolUse", "PostToolUse"))
+    _manifest(world, [], [])
+    world.apm("install")
+    assert "proj-PostToolUse" in str(_matchers(world))
+    _hook_package(world.project, "proj", ("PreToolUse",))
+    _manifest(world, [], [])
+
+    listed = _assert_preview_matches_real_run(world)
+
+    assert listed and "PostToolUse" in listed[-1], listed
+    assert "proj-PostToolUse" not in str(_matchers(world))
+
+
+def test_dry_run_lists_command_only_hook_entries_the_real_install_retires(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A package whose hooks deploy no file is still previewed (T2)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    p = world.project / "vendor" / "p"
+    _command_only_package(p, "p", ("PreToolUse", "PostToolUse"))
+    _manifest(world, ["./vendor/p"], ["./vendor/p"])
+    world.apm("install")
+    assert "p-PostToolUse" in str(_matchers(world))
+    _command_only_package(p, "p", ("PreToolUse",))
+
+    listed = _assert_preview_matches_real_run(world)
+
+    assert listed and "PostToolUse" in listed[-1], listed
+    assert "p-PostToolUse" not in str(_matchers(world))
+
+
+def test_dry_run_lists_what_a_withdrawn_hook_approval_retires(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The preview follows the install's approval gate, not the package content (T4)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    p = world.project / "vendor" / "p"
+    _hook_package(p, "p", ("PreToolUse", "PostToolUse"))
+    _manifest(world, ["./vendor/p"], ["./vendor/p"])
+    world.apm("install")
+    assert "p-PreToolUse" in str(_matchers(world))
+    _manifest(world, ["./vendor/p"], [])
+
+    listed = _assert_preview_matches_real_run(world)
+
+    assert len(listed) == 3, listed
+    assert "p-" not in str(_matchers(world))
+
+
+def test_dry_run_does_not_preview_a_cached_package_that_fails_its_lock_hash(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A tampered apm_modules copy is re-downloaded by the install, so it is named, not read (T3)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    spec = world.publish("p", lambda root, name: write(root / "README.md", "p\n"))
+    repo = world.repos["p"]
+    _hook_package(repo.worktree, "p")
+    world.factory.tag(repo, "v1", world.factory.commit(repo, message="ship hooks"))
+    _manifest(world, [f"{spec}#v1"], [spec])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    (descriptor,) = (world.project / "apm_modules").rglob("p.json")
+    descriptor.unlink()
+    before = _snapshot(*_roots(world))
+
+    preview = world.apm("install", "--dry-run")
+
+    output = preview.stdout + preview.stderr
+    assert preview.returncode == 0, output
+    assert _snapshot(*_roots(world)) == before
+    assert output.isascii(), output
+    assert "Would retire" not in output, output
+    named = [line for line in output.splitlines() if "Hook retirements for" in line]
+    assert len(named) == 1 and "not previewed" in named[0], output
+    assert spec.split("#")[0] in named[0], named
+
+    real = world.apm("install")
+    assert _retired_block(real.stdout) == [], real.stdout
+    assert "p-PreToolUse" in str(_matchers(world))
+
+
+def test_dry_run_names_a_package_whose_source_it_cannot_read_once(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A source that is no longer a valid package is named once, never guessed (UNREADABLE)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    p = world.project / "vendor" / "p"
+    _hook_package(p, "p")
+    _manifest(world, ["./vendor/p"], ["./vendor/p"])
+    world.apm("install")
+    (p / "apm.yml").write_text("name: [p\n", encoding="utf-8")
+    before = _snapshot(*_roots(world))
+
+    preview = world.apm("install", "--dry-run", expect=None)
+
+    output = preview.stdout + preview.stderr
+    assert _snapshot(*_roots(world)) == before
+    assert output.isascii(), output
+    assert "Would retire" not in output, output
+    named = [line for line in output.splitlines() if "Hook retirements for" in line]
+    assert len(named) == 1, output
+    assert "not previewed" in named[0] and "vendor/p" in named[0], named
 
 
 # Runs the CLI in one process, then reports whether it registered the write
