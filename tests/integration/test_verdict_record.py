@@ -2080,3 +2080,20 @@ def test_a_nested_directory_link_present_before_recording_is_never_recorded(
     _record()
 
     assert not (_home(project) / "verdicts").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need a privilege on Windows")
+def test_a_linked_directory_below_a_proven_one_is_still_a_linked_parent(tmp_path: Path) -> None:
+    """The replay judges only components below the nearest proven directory (#6338),
+    so a sibling link under an already proven ancestor is still refused."""
+    from apm_cli.install.verdict_inputs import has_linked_parent
+
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "a" / "x").symlink_to(tmp_path / "outside", target_is_directory=True)
+    proven: set[str] = set()
+
+    assert has_linked_parent(tmp_path, "a/b/c.md", proven) is False
+    assert proven == {"a", "a/b"}
+    assert has_linked_parent(tmp_path, "a/x/d.md", proven) is True
+    assert has_linked_parent(tmp_path, "a/x/y/e.md", proven) is True

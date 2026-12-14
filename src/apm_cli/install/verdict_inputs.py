@@ -134,14 +134,20 @@ def has_linked_parent(root: Path, rel: str, proven: set[str]) -> bool:
     decided by the engine's owner (path_security.has_symlink_component, as
     diff_apply._within does).
 
-    *proven* holds the parent directories already seen to be link-free in this check.
+    *proven* holds the directories already seen to be link-free in this check, so
+    only the components below the nearest proven one are judged again.
     """
     parent = os.path.dirname(rel)
     if not parent or parent in proven:
         return False
-    if has_symlink_component(root, root / parent):
+    base = os.path.dirname(parent)
+    while base and base not in proven:
+        base = os.path.dirname(base)
+    if has_symlink_component(root / base if base else root, root / parent):
         return True
-    proven.add(parent)
+    while parent and parent not in proven:  # every ancestor of a link-free directory is too
+        proven.add(parent)
+        parent = os.path.dirname(parent)
     return False
 
 
