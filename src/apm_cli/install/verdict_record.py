@@ -582,7 +582,7 @@ def _deployed_rels(lock: dict) -> frozenset[str]:
 
 def _deployed_intact(root: Path, lock: dict) -> bool:
     """Every deployed file and package copy, re-hashed no-follow (QL D5)."""
-    from apm_cli.install.verdict_inputs import has_linked_parent, hash_blind
+    from apm_cli.install.verdict_inputs import has_linked_parent
     from apm_cli.utils.content_hash import canonical_digest
 
     if not _provable(lock):
@@ -606,14 +606,16 @@ def _deployed_intact(root: Path, lock: dict) -> bool:
         # The lock owner's hash-stream selection: framed only at lockfile version 4.
         framed = lock.get("lockfile_version") == _FRAMED_LOCKFILE_VERSION
         records = [_Row(item) for item in dep.get("carried_licenses") or ()]
-        if not verify_locked_package(package, str(expected), records, framed=framed):
-            return False  # the package bytes and its carried licence copies (W3d R3)
+        # The package bytes and its carried licence copies (W3d R3), in one walk that
+        # also refuses entries the hash skips: links, special files, excluded names.
+        if not verify_locked_package(
+            package, str(expected), records, framed=framed, whole_tree=True
+        ):
+            return False
         from apm_cli.install.cache_pin import marker_is_current
 
         if not marker_is_current(package, str(dep.get("resolved_commit") or "")):
             return False  # hashing skips .apm-pin; the full run's marker sync repairs it
-        if hash_blind(package):
-            return False
     return True
 
 

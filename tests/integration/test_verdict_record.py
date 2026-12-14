@@ -1083,10 +1083,19 @@ def test_a_hit_walks_each_package_copy_once_and_reads_each_file_once(
     package = os.path.realpath(project / "apm_modules" / "o" / "p")
     listed: list[str] = []
     opened: list[str] = []
+    verifying: list[bool] = []
     real_scandir, real_os_open, real_io_open = os.scandir, os.open, io.open
+    real_verifier = verdict_record._deployed_intact
+
+    def verifier(*args: object) -> bool:
+        verifying.append(True)
+        try:
+            return real_verifier(*args)  # type: ignore[arg-type]
+        finally:
+            verifying.clear()
 
     def _under(path: object) -> str | None:
-        if isinstance(path, int):
+        if not verifying or isinstance(path, int):
             return None
         full = os.path.realpath(os.fspath(path))  # type: ignore[arg-type]
         return full if full == package or full.startswith(package + os.sep) else None
@@ -1109,11 +1118,13 @@ def test_a_hit_walks_each_package_copy_once_and_reads_each_file_once(
     monkeypatch.setattr(os, "scandir", scandir)
     monkeypatch.setattr(os, "open", os_open)
     monkeypatch.setattr(io, "open", io_open)
+    monkeypatch.setattr(verdict_record, "_deployed_intact", verifier)
 
     assert verdict_record.replay(["install"]) is True
 
     monkeypatch.undo()
     assert "up to date in " in capsys.readouterr().out
+    assert len(listed) == 3, "the verifier lists p, p/.apm and p/.apm/prompts"
     assert sorted(set(listed)) == sorted(listed), "a package directory was listed twice"
     payload = {
         os.path.join(package, "apm.yml"),

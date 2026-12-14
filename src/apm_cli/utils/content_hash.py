@@ -6,6 +6,7 @@ import stat
 from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path, PurePath
+from typing import Any
 
 from apm_cli.install.cache_pin import MARKER_FILENAME as _APM_PIN_MARKER
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
@@ -87,15 +88,58 @@ def _hash_package_tree(
         if exclude and rel_path.as_posix() in exclude:
             continue
         payload = (package_path / rel_path).read_bytes()
-        if legacy_hasher is not None:
-            legacy_hasher.update(rel_path.as_posix().encode("utf-8"))
-            legacy_hasher.update(payload)
-        if framed_hasher is not None:
-            framed_hasher.update(_frame_entry(rel_path, payload))
+        _feed_entry(rel_path.as_posix(), payload, legacy_hasher, framed_hasher)
     return (
         f"sha256:{legacy_hasher.hexdigest()}" if legacy_hasher else "",
         f"sha256:{framed_hasher.hexdigest()}" if framed_hasher else "",
     )
+
+
+def _feed_entry(rel: str, payload: bytes, legacy: Any, framed: Any) -> None:
+    """Feed one payload file into the requested package-hash streams."""
+    if legacy is not None:
+        legacy.update(rel.encode("utf-8"))
+        legacy.update(payload)
+    if framed is not None:
+        framed.update(_frame_entry(rel, payload))
+
+
+def _whole_tree_hash(package_path: Path, exclude: Collection[str], *, framed: bool) -> str | None:
+    """:func:`compute_package_hash` in one no-follow walk, or None when the hash is blind.
+
+    The hash skips links, junctions, non-regular files and any entry named like
+    an excluded directory; a tree holding one (or a directory that cannot be
+    listed) returns None, since its hash does not cover what a reader could
+    see. Over any other tree the digest equals :func:`compute_package_hash`,
+    from one listing of each directory and one full read of each file (#6338).
+    """
+    from apm_cli.install.verdict_core import read_nofollow
+
+    files: list[tuple[str, str]] = []
+    pending = [("", os.fspath(package_path))]
+    while pending:
+        rel, directory = pending.pop()
+        with os.scandir(directory) as scan:
+            for entry in scan:
+                is_junction = getattr(entry, "is_junction", None)
+                if entry.name in _EXCLUDED_DIRS or (is_junction is not None and is_junction()):
+                    return None
+                child = f"{rel}/{entry.name}" if rel else entry.name
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append((child, entry.path))
+                elif entry.is_file(follow_symlinks=False):
+                    files.append((child, entry.path))
+                else:
+                    return None
+    hasher = hashlib.sha256()
+    for rel, path in sorted(files):
+        if rel in exclude or rel in _EXCLUDED_ROOT_FILES:  # a root file has no "/"
+            continue
+        payload = read_nofollow(path)
+        if payload is None:
+            return None
+        _feed_entry(rel, payload, None if framed else hasher, hasher if framed else None)
+    return f"sha256:{hasher.hexdigest()}"
 
 
 def compute_package_hash(
@@ -344,14 +388,16 @@ def unpinned_apm_copy(plugin_root: Path) -> str | None:
     return None
 
 
-def _frame_entry(relative: Path, payload: bytes, mode: bytes = b"") -> bytes:
+def _frame_entry(relative: PurePath | str, payload: bytes, mode: bytes = b"") -> bytes:
     """Frame one file: NUL-terminated relative path, optional mode, own digest.
 
     The single framing encoding behind every APM tree fingerprint. The NUL
     terminator and the fixed-length per-file digest keep entry boundaries
     unambiguous, so distinct file layouts cannot share one byte stream.
+    *relative* is a path or its POSIX string.
     """
-    return relative.as_posix().encode("utf-8") + b"\0" + mode + hashlib.sha256(payload).digest()
+    name = relative if isinstance(relative, str) else relative.as_posix()
+    return name.encode("utf-8") + b"\0" + mode + hashlib.sha256(payload).digest()
 
 
 def _hash_native_files(root: Path, files: list[Path], *, include_mode: bool = True) -> str:
@@ -480,6 +526,7 @@ def verify_package_hash(
     *,
     exclude: Collection[str] = (),
     framed: bool,
+    whole_tree: bool = False,
 ) -> bool:
     """Verify a package's content matches the expected hash.
 
@@ -489,10 +536,18 @@ def verify_package_hash(
         exclude: Carried licence paths, as for :func:`compute_package_hash`.
         framed: The stream *expected_hash* was recorded in; a lock row's
             ``content_hash_framed``.
+        whole_tree: Also fail when the hash does not cover the whole tree
+            (see :func:`_whole_tree_hash`), in one walk.
 
     Returns:
         True if hash matches, False if mismatch.
     """
+    if whole_tree:
+        try:
+            digest = _whole_tree_hash(package_path, exclude, framed=framed)
+        except OSError:
+            return False
+        return digest is not None and same_package_digest(digest, expected_hash)
     return same_package_digest(
         compute_package_hash(package_path, exclude=exclude, framed=framed), expected_hash
     )
