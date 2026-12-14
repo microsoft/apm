@@ -2,9 +2,10 @@
 
 Windsurf has no workspace MCP config: every project install writes the one
 user-wide ``~/.codeium/windsurf/mcp_config.json``. When an entry this project's
-install wrote on this machine is removed from it, ``apm audit --ci`` reports the
-missing entry; when that shared file cannot be read, audit reports it as unusable,
-never as a config with no servers. Without this machine's write records (a fresh
+install wrote on this machine is removed from it, ``apm audit --ci`` warns about
+the missing entry; when that shared file cannot be read, audit warns that it is
+unusable, never treating it as a config with no servers. The check is warn-only:
+the exit code is unchanged. Without this machine's write records (a fresh
 clone, a CI runner) nothing is judged.
 """
 
@@ -91,11 +92,11 @@ def _projects(tmp_path: Path, apm_binary_path: Path) -> _Projects:
     return found
 
 
-def test_a_project_audit_reports_its_written_entry_removed_from_the_shared_config(
+def test_a_project_audit_warns_on_its_written_entry_removed_from_the_shared_config(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """Another tool drops ``notes`` from the shared file; alpha wrote it on this
-    machine, so alpha's audit fails and names the missing entry and file."""
+    machine, so alpha's audit warns, naming the missing entry and file, and exits 0."""
     projects = _projects(tmp_path, apm_binary_path)
     data = json.loads(projects.shared.read_text(encoding="utf-8"))
     del data["mcpServers"]["notes"]
@@ -104,7 +105,8 @@ def test_a_project_audit_reports_its_written_entry_removed_from_the_shared_confi
     audit = projects.run("alpha", "audit", "--ci", "--no-policy", "--no-fail-fast")
 
     output = " ".join((audit.stdout + audit.stderr).split())
-    assert audit.returncode != 0, output
+    assert audit.returncode == 0, output
+    assert "[!] | shared-mcp-entries" in output, output
     assert "MCP server 'notes' (windsurf): this project declares it" in output, output
     assert "missing from" in output, output
     assert "mcp_config.json" in output, output
@@ -114,12 +116,14 @@ def test_a_project_audit_reports_its_written_entry_removed_from_the_shared_confi
     assert "notes" in projects.servers()
     clean = projects.run("alpha", "audit", "--ci", "--no-policy")
     assert clean.returncode == 0, clean.stdout + clean.stderr
+    assert "missing from" not in clean.stdout + clean.stderr
 
 
 def test_a_project_audit_reports_an_unusable_shared_config(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """A malformed shared config is reported as unusable, never as one without servers."""
+    """A malformed shared config is warned about as unusable, never as one without
+    servers, and the audit exits 0."""
     projects = _projects(tmp_path, apm_binary_path)
     projects.shared.write_text("{ not json", encoding="utf-8")
     before = projects.shared.read_bytes()
@@ -127,7 +131,8 @@ def test_a_project_audit_reports_an_unusable_shared_config(
     audit = projects.run("alpha", "audit", "--ci", "--no-policy", "--no-fail-fast")
 
     output = " ".join((audit.stdout + audit.stderr).split())
-    assert audit.returncode != 0, output
+    assert audit.returncode == 0, output
+    assert "[!] | shared-mcp-entries" in output, output
     assert "mcp_config.json" in output, output
     assert "cannot be read" in output, output
     assert "missing from" not in output, output

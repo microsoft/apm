@@ -5,7 +5,8 @@ user-wide file every project of the user shares (Windsurf, Hermes, IntelliJ).
 Another project's install can remove an entry there that this project's
 lockfile still declares. ``apm audit --ci`` reports each declared entry this
 machine's install of the project wrote that is missing from such a file, and a
-file it cannot read as unusable, never as a config without servers. Without that
+file it cannot read as unusable, never as a config without servers. The check
+only warns: it never fails the audit or changes its exit code. Without that
 local write evidence (a fresh clone, a cold CI runner) or with the file absent,
 nothing is judged.
 """
@@ -28,8 +29,11 @@ CHECK_NAME = "shared-mcp-entries"
 
 
 def _shared_config(client: Any, project_root: Path) -> Path | None:
-    """The user-wide config *client* writes for this project, or None for a workspace one."""
-    config = Path(client.get_config_path())
+    """The user-wide config *client* writes for this project, or None for a workspace one.
+
+    Resolved read-only: audit never creates a runtime's config directory.
+    """
+    config = Path(client.peek_config_path())
     try:
         inside = config.resolve().is_relative_to(Path(project_root).resolve())
     except OSError:
@@ -87,9 +91,10 @@ def _shared_entry_findings(
     missing: list[str] = []
     unusable: list[str] = []
     # An MCP-only runtime (IntelliJ) resolves to another target's profile, so the
-    # runtimes the lock claims servers for are judged alongside the profiles.
+    # runtimes the lock claims servers for are judged alongside the profiles; only
+    # runtimes this machine recorded writing to are resolved at all.
     claimed = {runtime for runtime, servers in claims.items() if servers}
-    for runtime in sorted(set(targets) | claimed):
+    for runtime in sorted((set(targets) | claimed) & set(written)):
         try:
             client = ClientFactory.create_client(runtime, project_root=project_root)
         except ValueError:
@@ -126,7 +131,9 @@ def check_shared_mcp_entries(
     no_policy: bool,
     prepared_replay: PreparedCiAuditReplay | None = None,
 ) -> tuple[CheckResult, ...]:
-    """Report claimed entries missing from, or unverifiable in, shared user-wide configs.
+    """Warn about claimed entries missing from, or unverifiable in, shared user-wide configs.
+
+    Warn-only: each result passes (``warned``), so the audit verdict is unchanged.
 
     *targets* are the audit's resolved target profiles; *manifest* and *no_policy*
     select the same MCP view config-consistency judges, read from
@@ -150,7 +157,8 @@ def check_shared_mcp_entries(
         results.append(
             CheckResult(
                 name=CHECK_NAME,
-                passed=False,
+                passed=True,
+                warned=True,
                 message=(f"{len(unusable)} shared MCP config(s) cannot be read -- {fix.clause()}"),
                 remediations=(fix,),
                 details=unusable,
@@ -161,7 +169,8 @@ def check_shared_mcp_entries(
         results.append(
             CheckResult(
                 name=CHECK_NAME,
-                passed=False,
+                passed=True,
+                warned=True,
                 message=(
                     f"{len(missing)} MCP entr(ies) this project declares are missing from a "
                     f"shared user-wide config -- {fix.clause()}"
