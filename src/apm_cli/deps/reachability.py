@@ -1233,8 +1233,8 @@ def _alias_anchors(lockfile, removed_keys, walk, rekeys=None) -> dict[str, str]:
         anchors, block = _alias_anchor_pass(lockfile, removed_keys, walk, rekeys, gone, blocked)
         if block is None:
             return anchors
-        rekeys.clear()
-        blocked.add(block)
+        rekeys.clear()  # MUTANT chain: abandon every re-key
+        return _alias_anchor_pass(lockfile, removed_keys, walk, None, gone, blocked)[0]
 
 
 def _alias_anchor_pass(lockfile, removed_keys, walk, rekeys, gone, blocked):
