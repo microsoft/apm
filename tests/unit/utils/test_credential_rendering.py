@@ -301,6 +301,10 @@ def test_source_echo_masks_every_key_spelling_and_survives_backslash_keys() -> N
         (f"HTTPS://u:{_SECRET}@h.invalid/p.yml", "https://h.invalid/p.yml"),
         (f"url:HtTp://u:{_SECRET}@h.invalid/p.yml", "url:http://h.invalid/p.yml"),
         (f"//a@b:{_SECRET}@h.invalid/p", "//h.invalid/p"),
+        # #6135 T11: an http(s) ref without '//' is never shown raw.
+        (f"https:user:{_SECRET}@h.invalid/p", "<redacted-url>"),
+        (f"url:HTTP:u:{_SECRET}@h.invalid/p", "url:<redacted-url>"),
+        ("org:acme/.github", "org:acme/.github"),
         # #6135 T8: a local policy path keeps its whole filename.
         ("file:policy#staging.yml", "file:policy#staging.yml"),
         ("file:/etc/apm/p?1.yml", "file:/etc/apm/p?1.yml"),

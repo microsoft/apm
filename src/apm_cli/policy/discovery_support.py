@@ -104,6 +104,9 @@ def _redact_policy_ref(ref: str) -> str:
         parts = urlsplit(bare_ref)
     except (TypeError, ValueError):
         return f"{prefix}<redacted-url>"
+    if parts.scheme in ("http", "https") and not parts.netloc:
+        # An http(s) ref without '//' has no parseable authority: never show it.
+        return f"{prefix}<redacted-url>"
     if not parts.netloc and not bare_ref.startswith("//"):
         # A relative ref (a redirect Location) keeps its path only (#5990).
         return f"{prefix}{bare_ref.split('#', 1)[0].split('?', 1)[0]}"
