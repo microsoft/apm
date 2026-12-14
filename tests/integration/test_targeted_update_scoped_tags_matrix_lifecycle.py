@@ -59,22 +59,27 @@ class _World:
     work_root: Path
 
 
-def _write_package(root: Path, repo: str, package: str, release: str) -> None:
+def _write_package(
+    root: Path, repo: str, package: str, release: str, needs: tuple[dict, ...] = ()
+) -> None:
     root.mkdir(parents=True, exist_ok=True)
     (root / "apm.yml").write_text(f"name: {repo}\nversion: 1.0.0\n", encoding="utf-8")
     package_root = root / "packages" / package
     skill = package_root / ".apm" / "skills" / package
     skill.mkdir(parents=True, exist_ok=True)
-    (package_root / "apm.yml").write_text(
-        f"name: {package}\nversion: {release}\nincludes: auto\n", encoding="utf-8"
-    )
+    manifest: dict = {"name": package, "version": release, "includes": "auto"}
+    if needs:
+        manifest["dependencies"] = {"apm": list(needs)}
+    dump_yaml(manifest, package_root / "apm.yml")
     (skill / "SKILL.md").write_text(
         f"---\nname: {package}\ndescription: {package} skill.\n---\nRELEASE={release}\n",
         encoding="utf-8",
     )
 
 
-def _world(tmp_path: Path, apm_binary_path: Path) -> _World:
+def _world(
+    tmp_path: Path, apm_binary_path: Path, needs: dict[str, tuple[dict, ...]] | None = None
+) -> _World:
     isolated = IsolatedApmEnvironment.create(tmp_path / "scoped", base_env=dict(os.environ))
     repositories = LocalGitRepositoryFactory(
         isolated.repository_root, env=isolated.subprocess_env()
@@ -83,7 +88,7 @@ def _world(tmp_path: Path, apm_binary_path: Path) -> _World:
     created = {}
     for repo, package in (("skills", "review"), ("tools", "lint"), ("docs", "guide")):
         source = isolated.package_root / repo
-        _write_package(source, repo, package, "1.0.0")
+        _write_package(source, repo, package, "1.0.0", (needs or {}).get(package, ()))
         created[repo] = repositories.create(repo, source_tree=source)
         commits[repo] = repositories.commit(created[repo], message=f"{package} 1.0.0")
         repositories.tag(created[repo], f"{package}-v1.0.0", commits[repo], annotated=True)
@@ -106,10 +111,10 @@ def _world(tmp_path: Path, apm_binary_path: Path) -> _World:
     )
 
 
-def _publish(world: _World, package: str, release: str) -> GitCommit:
+def _publish(world: _World, package: str, release: str, needs: tuple[dict, ...] = ()) -> GitCommit:
     repo = {"review": "skills", "lint": "tools", "guide": "docs"}[package]
     repository = next(r for r, remote in world.rewrites if remote.endswith(f"/{repo}.git"))
-    _write_package(repository.worktree, repo, package, release)
+    _write_package(repository.worktree, repo, package, release, needs)
     commit = world.repositories.commit(repository, message=f"{package} {release}")
     world.repositories.tag(repository, f"{package}-v{release}", commit, annotated=True)
     return commit
@@ -330,3 +335,62 @@ def test_a_targeted_update_of_a_single_package_scoped_dependency_advances_it(
     assert (row["resolved_ref"], row["resolved_commit"]) == ("review-v1.1.0", released.sha)
     skill = project / ".claude" / "skills" / "review" / "SKILL.md"
     assert "RELEASE=1.1.0" in skill.read_text(encoding="utf-8")
+
+
+def test_a_targeted_update_bumps_a_shared_child_its_new_version_needs(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A selected parent whose new version needs a compatible bump of a shared child.
+
+    review and lint both depend on guide ``^1.0.0``. review 1.1.0 needs guide
+    ``^1.1.0``, which lint's range also accepts. ``apm update <review>`` moves
+    review and guide to 1.1.0 and keeps lint's lock row byte-identical without
+    listing its tags; a second run converges.
+    """
+    needs_guide = {**_GUIDE, "ref": "^1.0.0"}
+    world = _world(
+        tmp_path, apm_binary_path, needs={"review": (needs_guide,), "lint": (needs_guide,)}
+    )
+    project = world.work_root / "shared"
+    project.mkdir()
+    _manifest(project, _REVIEW, _LINT)
+    install = world.runner.run(("install", "--only", "apm"), cwd=project, env=world.env)
+    assert install.returncode == 0, install.stdout + install.stderr
+    before = _rows(project)
+    assert before[_GUIDE_PATH]["resolved_ref"] == "guide-v1.0.0"
+
+    guide_v11 = _publish(world, "guide", "1.1.0")
+    review_v11 = _publish(world, "review", "1.1.0", ({**_GUIDE, "ref": "^1.1.0"},))
+    trace = tmp_path / "shared.trace"
+    update = world.runner.run(
+        ("update", _REVIEW_KEY, "--yes"),
+        cwd=project,
+        env={**world.env, "GIT_TRACE": str(trace)},
+    )
+    output = update.stdout + update.stderr
+    assert "Available semver tags: []" not in output
+    assert update.returncode == 0, output
+
+    rows = _rows(project)
+    assert (rows[_REVIEW_PATH]["resolved_ref"], rows[_REVIEW_PATH]["resolved_commit"]) == (
+        "review-v1.1.0",
+        review_v11.sha,
+    )
+    assert (rows[_GUIDE_PATH]["resolved_ref"], rows[_GUIDE_PATH]["resolved_commit"]) == (
+        "guide-v1.1.0",
+        guide_v11.sha,
+    )
+    assert rows[_LINT_PATH] == before[_LINT_PATH]
+    assert _ls_remotes(trace, "tools.git") == 0
+    for name, release in (("review", "1.1.0"), ("guide", "1.1.0"), ("lint", "1.0.0")):
+        for relative in rows[f"packages/{name}"]["deployed_files"]:
+            assert (project / relative).exists(), relative
+        skill = project / ".claude" / "skills" / name / "SKILL.md"
+        assert f"RELEASE={release}" in skill.read_text(encoding="utf-8")
+
+    lock_bytes = (project / "apm.lock.yaml").read_bytes()
+    deployed = _tree(project, ".claude")
+    again = world.runner.run(("update", _REVIEW_KEY, "--yes"), cwd=project, env=world.env)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert (project / "apm.lock.yaml").read_bytes() == lock_bytes
+    assert _tree(project, ".claude") == deployed
