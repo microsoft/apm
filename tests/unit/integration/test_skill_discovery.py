@@ -17,7 +17,7 @@ from apm_cli.integration.skill_discovery import (
     replay_skills,
 )
 
-@pytest.fixture(autouse=True, params=["all-found", "record-all", "pin-one"])
+@pytest.fixture(autouse=True, params=["none", "all-found", "record-all", "pin-one"])
 def _mutant(request, monkeypatch):  # [mutant] #6105 do not merge
     monkeypatch.setenv("APM_MUTANT", request.param)
 

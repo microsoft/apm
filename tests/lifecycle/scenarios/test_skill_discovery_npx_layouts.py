@@ -395,7 +395,7 @@ def test_a_git_skills_repo_with_no_valid_skill_names_each_skip(lifecycle_world: 
     assert _snapshot(world) == before
 
 
-@pytest.fixture(params=["c1-raw", "c2-raw"])
+@pytest.fixture(params=["none", "c1-raw", "c2-raw"])
 def _c_mutant(request, lifecycle_world):  # [mutant] #6105 do not merge
     lifecycle_world.env["APM_MUTANT"] = request.param
     return request.param
