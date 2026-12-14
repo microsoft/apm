@@ -762,9 +762,8 @@ def project_replay_refusal(
     if not attributes_enabled(root):
         return "native plugin attributes"
     declarations = _settings_declarations(harnesses, owned, settings_paths, marketplace, path, False)
-    for harness, target in settings_paths.items():
-        change = preview_declaration(target, declarations[harness])
-        _refuse_binding(change, target, marketplace)
+    for target, declaration in zip(settings_paths.values(), declarations.values(), strict=True):
+        change = preview_declaration(target, declaration)
         if change.changed or change.flipped or change.diagnostics:
             return "native plugin settings entry"
     legacy = plan_legacy_copilot_retirement(

@@ -367,7 +367,7 @@ def project_marketplace_settled(name: str, root: Path, *, claude_declared: bool)
 
     With Claude declaring the project's plugins, the registry already lists
     *name* at this checkout's *root*, from a trusted main checkout; without,
-    no receipt entry for *root* is left to release (#5258).
+    no receipt entry for *name* at *root* is left to release (#5258).
     """
     from apm_cli.native_plugins.scopes import project_marketplace_name
 
@@ -377,7 +377,7 @@ def project_marketplace_settled(name: str, root: Path, *, claude_declared: bool)
         _owned()  # each sync reads both first; an unusable one warns
         registry = _registry()
         if not claude_declared:
-            return not _receipt_names_for(root)
+            return name not in _receipt_names_for(root)
         return (
             name == project_marketplace_name(checkout, None, None)
             and not _is_linked_worktree(checkout)

@@ -5,7 +5,8 @@ phases (install/pipeline.py: codex_plugins, claude_plugins), which the replay
 omits. A project whose lock records native plugins replays only when those
 phases would change nothing: every recorded root, the catalog, the harness
 settings entries and Claude's marketplace registry are already in place, no
-Codex registration is owned and no Claude release is pending. The registrar
+Codex ledger exists (only Codex's client can confirm its registrations) and
+no Claude release is pending. The registrar
 answers for its own state (claude_plugins/registrar.py).
 """
 
@@ -25,9 +26,8 @@ def refusal(project_root: Path, lock: Any, targets: Any) -> str | None:
 
     modules_dir = project_root / APM_MODULES_DIR
     if os.path.lexists(ledger_path_for(modules_dir)):
-        reason = _codex_refusal(modules_dir)
-        if reason:
-            return reason
+        # Codex owns its registrations' health; only the full run's client asks it.
+        return "codex native registrations"
     native = lock_native_plugins(lock)
     plugins = {PackageType.AGENT_PLUGIN.value, PackageType.MARKETPLACE_PLUGIN.value}
     for key, dep in lock.dependencies.items():
@@ -51,17 +51,6 @@ def refusal(project_root: Path, lock: Any, targets: Any) -> str | None:
         )
     except (OSError, ValueError, RuntimeError):
         return "native plugin state unreadable"
-
-
-def _codex_refusal(modules_dir: Path) -> str | None:
-    """Codex owns the health of its registrations: only its client can confirm one."""
-    from apm_cli.codex_plugins.registrar import deployed_codex_roots
-
-    try:
-        owned = deployed_codex_roots(modules_dir)
-    except (OSError, ValueError, RuntimeError):
-        return "codex native registrations"
-    return "codex native registrations" if owned else None
 
 
 def route_notice(project_root: Path, dep: Any) -> str:

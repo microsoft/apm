@@ -100,7 +100,7 @@ def _outcomes(lock: Any, files: list, records: dict[str, dict]) -> list[PackageO
         count = written.get(key, 0)
         if count == 0:
             # A native plugin's integration prints no body line (#6361).
-            body = () if dep.native_plugin else ("  |-- (files unchanged)",)
+            body = () if getattr(dep, "native_plugin", None) else ("  |-- (files unchanged)",)
             out.append(PackageOutcome(key, dep, False, body))
             continue
         if count != total:
@@ -153,6 +153,8 @@ def _package_records(lock: Any, targets: Any, deploy: Any) -> dict[str, dict]:
 
     records: dict[str, dict] = {}
     for key, dep in lock.dependencies.items():
+        if getattr(dep, "native_plugin", None) is not None:
+            continue  # deploys no files; native_replay verified its root against the lock
         record = deploy.package_record(
             dep.repo_url,
             dep.resolved_commit,

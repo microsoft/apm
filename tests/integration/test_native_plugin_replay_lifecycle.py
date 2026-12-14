@@ -1,0 +1,184 @@
+"""APMLifecycle: a repeat install replays a project whose lock records native plugins (#6361).
+
+PROMISE: P-INV-I2 -- repeating a converged ``apm install`` changes no bytes; the
+replay serves it only while every recorded native plugin root, its settings
+entries and Claude's marketplace registry are in place, and any difference
+(a deleted root, an edited or removed settings entry, a pending Claude
+release, owned Codex registrations) takes the full install, which converges
+(source: src/apm_cli/install/native_replay.py, claude_plugins/registrar.py
+project_replay_refusal).
+CELL: OP=install(repeat) SRC=git PRIM=plugin(native) SCOPE=project TGT=claude+copilot
+DEPLOYED=intact|root-deleted|entry-edited|entry-removed|release-pending|codex-owned
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from tests.integration._install_audit_replay_kit import ReplayWorld, Shape, tree_digest, write
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-INV-I2", "P-INV-I7"),
+]
+
+_HIT = "install fast path: no-op (desired state already deployed)"
+
+
+def _plugin(root: Path, name: str) -> None:
+    write(root / ".claude-plugin/plugin.json", json.dumps({"name": name, "version": "1.0.0"}))
+    write(root / "skills/alpha/SKILL.md", "---\nname: alpha\ndescription: alpha\n---\nAlpha.\n")
+
+
+def _world(tmp_path: Path, apm_binary_path: Path, targets: tuple[str, ...]) -> ReplayWorld:
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    dep = world.publish("kit", _plugin)
+    sha = world.git(world.repos["kit"].worktree, "rev-parse", "HEAD").strip()
+    world.manifest(Shape(deps=[f"{dep}#{sha}"], uninstall="", targets=targets))
+    claude_json = world.isolated.home / ".claude.json"
+    trusted = {"projects": {str(world.project.resolve()): {"hasTrustDialogAccepted": True}}}
+    claude_json.write_text(json.dumps(trusted), encoding="utf-8")
+    world.env = {**world.env, "APM_INSTALL_FAST_PATH": "trace", "NO_COLOR": "1"}
+    world.apm("install")
+    assert (world.project / ".agents/plugins/kit").is_dir()
+    return world
+
+
+def _state(world: ReplayWorld) -> dict[str, bytes]:
+    """Project bytes plus the HOME state native registration writes."""
+    state = {f"project/{k}": v for k, v in tree_digest(world.project).items()}
+    for root in (world.isolated.home / ".claude", world.isolated.config_root):
+        if root.exists():
+            state.update({f"{root.name}/{k}": v for k, v in tree_digest(root).items()})
+    known = state.get(".claude/plugins/known_marketplaces.json")
+    if known:  # a re-registered entry carries its own time
+        entries = json.loads(known)
+        for entry in entries.values():
+            entry.pop("lastUpdated", None)
+        state[".claude/plugins/known_marketplaces.json"] = json.dumps(entries).encode()
+    return state
+
+
+def _install(world: ReplayWorld, **env: str):
+    saved = world.env
+    world.env = {**saved, **env}
+    try:
+        return world.apm("install", expect=None)
+    finally:
+        world.env = saved
+
+
+def _assert_full_run_converged(world: ReplayWorld, reason: str) -> None:
+    """The fallback names *reason* and leaves the state a full install leaves."""
+    fallback = _install(world)
+    assert f"install fast path: full run ({reason})" in fallback.stderr, fallback.stderr
+    after = _state(world)
+    full = _install(world, APM_INSTALL_FAST_PATH="0")
+    assert full.returncode == fallback.returncode, (fallback.stdout, full.stdout)
+    assert _state(world) == after
+
+
+def test_a_repeat_install_with_native_plugins_replays_and_writes_nothing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _world(tmp_path, apm_binary_path, ("claude", "copilot"))
+    before = _state(world)
+    full = _install(world, APM_INSTALL_FAST_PATH="0")
+
+    for _ in range(2):
+        hit = _install(world)
+        assert hit.returncode == 0, hit.stderr
+        assert _HIT in hit.stderr, hit.stderr
+        assert _state(world) == before
+    # The replay prints the full run's lines, native-route notice included.
+    assert hit.stdout.splitlines()[:-1] == full.stdout.splitlines()[:-1]
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("root-deleted", "native plugin directory"),
+        ("root-edited", "native plugin directory"),
+        ("claude-binding-edited", "native plugin settings entry"),
+        ("copilot-entry-removed", "native plugin settings entry"),
+        ("registry-entry-removed", "claude marketplace registration"),
+    ],
+)
+def test_a_changed_registration_takes_the_full_install(
+    tmp_path: Path, apm_binary_path: Path, change: str, reason: str
+) -> None:
+    world = _world(tmp_path, apm_binary_path, ("claude", "copilot"))
+    assert _HIT in _install(world).stderr  # converged, and a verdict may be recorded
+    converged = _state(world)
+    root = world.project / ".agents/plugins/kit"
+    claude = world.project / ".claude/settings.json"
+    copilot = world.project / ".github/copilot/settings.json"
+    if change == "root-deleted":
+        for path in sorted(root.rglob("*"), reverse=True):
+            path.unlink() if path.is_file() else path.rmdir()
+        root.rmdir()
+    elif change == "root-edited":
+        (root / "skills/alpha/SKILL.md").write_text("edited\n", encoding="utf-8")
+    elif change == "claude-binding-edited":
+        doc = json.loads(claude.read_text("utf-8"))
+        (name,) = doc["extraKnownMarketplaces"]
+        doc["extraKnownMarketplaces"][name]["source"]["path"] = "./elsewhere"
+        claude.write_text(json.dumps(doc), encoding="utf-8")
+    elif change == "copilot-entry-removed":
+        doc = json.loads(copilot.read_text("utf-8"))
+        doc["enabledPlugins"] = {}
+        copilot.write_text(json.dumps(doc), encoding="utf-8")
+    else:
+        known = world.isolated.home / ".claude/plugins/known_marketplaces.json"
+        known.write_text("{}\n", encoding="utf-8")
+
+    _assert_full_run_converged(world, reason)
+    if change != "claude-binding-edited":  # APM never rewrites a binding it did not write
+        assert _state(world) == converged
+
+
+def test_a_pending_claude_release_takes_the_full_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Copilot alone declares the plugin; APM's receipt still lists this root (#5258)."""
+    world = _world(tmp_path, apm_binary_path, ("copilot",))
+    assert _HIT in _install(world).stderr
+    root = str((world.project / ".agents/plugins").resolve())
+    registry = world.isolated.home / ".claude/plugins/known_marketplaces.json"
+    settings = json.loads((world.project / ".github/copilot/settings.json").read_text("utf-8"))
+    (name,) = settings["extraKnownMarketplaces"]
+    entry = {"source": {"source": "directory", "path": root}, "installLocation": root}
+    write(registry, json.dumps({name: entry}) + "\n")
+    receipt = {"name": name, "root": root, "registry": str(registry)}
+    write(
+        world.isolated.config_root / "claude-known-marketplaces.json",
+        json.dumps({"version": 3, "entries": {f"{name}@{registry}": receipt}}),
+    )
+
+    _assert_full_run_converged(world, "claude marketplace registration")
+    assert json.loads(registry.read_text("utf-8")) == {}  # released
+    assert _HIT in _install(world).stderr
+
+
+def test_owned_codex_registrations_take_the_full_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _world(tmp_path, apm_binary_path, ("claude", "copilot"))
+    record = {
+        "name": "kit",
+        "source_hash": "sha256:" + "0" * 64,
+        "snapshot": None,
+        "config_path": str(world.isolated.home / ".codex/config.toml"),
+        "pending": True,
+    }
+    write(
+        world.project / ".codex-native/ownership.json",
+        json.dumps({"version": 1, "plugins": {"test/kit": record}}),
+    )
+
+    _assert_full_run_converged(world, "codex native registrations")

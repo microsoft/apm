@@ -728,12 +728,27 @@ def test_a_claude_rule_a_compiled_agents_md_may_carry_takes_the_full_run(
     diff_apply._refuse_claude_carried_rules(project, [KNOWN_TARGETS["copilot"]])
 
 
-def test_a_locked_native_plugin_record_declines(tmp_path: Path) -> None:
-    """A removed enable declaration or plugin root is restored only by claude_plugins."""
-    lock = _lock(**{"o/p": {}})
-    lock.dependencies["o/p"].native_plugin = SimpleNamespace(name="p")
-    with pytest.raises(Decline, match="native plugin"):
-        diff_apply._refuse_native_plugins(tmp_path, lock)
+def test_a_native_plugin_whose_root_is_missing_declines(tmp_path: Path) -> None:
+    """A removed plugin root is restored only by claude_plugins (#6361); nothing is written."""
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+    from apm_cli.install import native_replay
+    from apm_cli.integration.targets import KNOWN_TARGETS
+    from apm_cli.native_plugins.record import NativePluginRecord
+
+    lock = LockFile()
+    lock.add_dependency(
+        LockedDependency(
+            repo_url="o/p",
+            resolved_commit="a" * 40,
+            package_type="marketplace_plugin",
+            native_plugin=NativePluginRecord(
+                "p", "sha256:" + "0" * 64, "apm-p-00000000", "./.agents/plugins"
+            ),
+            native_declared=["claude"],
+        )
+    )
+    reason = native_replay.refusal(tmp_path, lock, [KNOWN_TARGETS["claude"]])
+    assert reason == "native plugin directory"
     assert not any(tmp_path.iterdir())
 
 
