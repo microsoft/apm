@@ -150,13 +150,15 @@ migration. `scripts/changelog_fragments.py` assembles both:
    empty `## [Unreleased]` and deletes the fragments (it keeps
    `changelog.d/README.md`).
 
-`render --version` and `assemble` enforce the release policy
-(`docs/src/content/docs/reference/compatibility.md`, "Versions and
-deprecations") and write nothing when it fails: a patch release
+`render --version` and `assemble` enforce the
+[release policy](../../../docs/src/content/docs/reference/compatibility.md#versions-and-deprecations)
+and write nothing when it fails: a patch release
 refuses `Breaking changes` and, from 0.41.0, `Added`, `Removed` and
-`Upgrade notes` entries; any release refuses to remove a
-`src/apm_cli/core/deprecations.py` entry that has not warned for two
-minor releases (`--base-ref` names the previous release; default:
+`Upgrade notes` entries. A `src/apm_cli/core/deprecations.py` entry
+must warn for two minor releases before removal, except for removals
+already announced before 0.41.0. A missing `since` needs a pre-policy
+tag confirming that announcement. Fetch tags and history
+(`--base-ref` names the previous release; default:
 the latest `v*` tag). A `--base-ref` that does not resolve fails the
 release. Do not work around a refusal: cut a minor release, or move
 the change out of the release.

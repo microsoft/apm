@@ -30,7 +30,7 @@ changes that break nothing go under ``Upgrade notes`` in a minor release.
   and ``Upgrade notes`` entries;
 - a deprecation leaves ``src/apm_cli/core/deprecations.py`` only in a minor
   release at least two minors after the one that first shipped its warning.
-  Entries first shipped before 0.41.0 keep the removal they already announce.
+  A removal already announced in a release before 0.41.0 is grandfathered.
   Removals are the catalog keys present at ``--base-ref`` (default: the latest
   ``v*`` tag) and gone from the working tree; deleting the catalog removes
   every entry. A base ref that does not resolve, or a catalog that cannot be
@@ -86,8 +86,7 @@ _MINOR = re.compile(r"(?P<major>[0-9]+)\.(?P<minor>[0-9]+)")
 # A patch never breaks; from POLICY_START it also carries fixes only.
 PATCH_FORBIDDEN = (BREAKING, UPGRADE_NOTES, "Added", "Removed")
 DEPRECATIONS = "src/apm_cli/core/deprecations.py"
-# The release policy starts here; deprecations first shipped before this minor
-# keep the removal they announce.
+# Only removal dates already announced before this minor are grandfathered.
 POLICY_START = (0, 41)
 WARNING_MINORS = 2
 
@@ -329,6 +328,10 @@ def catalog_entries(source: str) -> dict[str, CatalogEntry]:
             for kw in node.keywords
             if kw.arg in ("key", "since", "removal") and isinstance(kw.value, ast.Constant)
         }
+        # Positional indices follow the Deprecation dataclass constructor.
+        for index, name in ((0, "key"), (5, "since"), (6, "removal")):
+            if index < len(node.args) and isinstance(arg := node.args[index], ast.Constant):
+                fields[name] = arg.value
         if isinstance(fields.get("key"), str):
             entries[fields["key"]] = CatalogEntry(
                 fields["key"], fields.get("since"), fields.get("removal")
@@ -336,7 +339,22 @@ def catalog_entries(source: str) -> dict[str, CatalogEntry]:
     return entries
 
 
-def removal_problem(entry: CatalogEntry, version: str) -> str | None:
+def _tagged_warning(
+    root: Path, base_ref: str, entry: CatalogEntry, start: tuple[int, int], stop: tuple[int, int]
+) -> bool:
+    """Look for the same announcement in a reachable release in [start, stop)."""
+    tags = _git(root, "tag", "--merged", base_ref, "--sort=-v:refname", "--list", "v[0-9]*")
+    if tags.returncode:
+        raise ChangelogError(f"cannot check warning history at {base_ref}: {tags.stderr.strip()}")
+    for tag in tags.stdout.splitlines():
+        if _PATCH.fullmatch(tag[1:]) and start <= minor_of(tag[1:]) < stop:
+            prior = catalog_entries(base_catalog(root, tag) or "").get(entry.key)
+            if prior is not None and prior.removal == entry.removal:
+                return True
+    return False
+
+
+def removal_problem(root: Path, base_ref: str, entry: CatalogEntry, version: str) -> str | None:
     """Return why ``version`` may not remove ``entry``, or None."""
     where = f"{version} removes deprecation '{entry.key}'"
     if is_policy_patch(version):
@@ -344,13 +362,21 @@ def removal_problem(entry: CatalogEntry, version: str) -> str | None:
     release = minor_of(version)
     if entry.removal is not None and release < minor_of(entry.removal):
         return f"{where} before its announced removal in {entry.removal}"
-    # Entries without 'since' all predate the policy; like every entry first
-    # shipped before it, they keep the removal they already announce.
-    if entry.removal is not None and (entry.since is None or minor_of(entry.since) < POLICY_START):
-        return None
     if entry.since is None:
+        if entry.removal and _tagged_warning(root, base_ref, entry, (0, 0), POLICY_START):
+            return None
         return f"{where}, but its catalog entry has no 'since'; the warning's age is unknown"
     since = minor_of(entry.since)
+    if entry.removal is not None and since < POLICY_START:
+        return None
+    # A major bump alone does not establish a second minor after 'since'.
+    if release[0] > since[0] and not _tagged_warning(
+        root, base_ref, entry, (since[0], since[1] + 1), release
+    ):
+        return (
+            f"{where}, but it must warn for {WARNING_MINORS} minor releases; no tagged "
+            f"minor after {entry.since} confirms the warning"
+        )
     earliest = (since[0], since[1] + WARNING_MINORS)
     if release < earliest:
         return (
@@ -406,7 +432,8 @@ def removal_problems(root: Path, version: str, base_ref: str | None) -> list[str
 
     A deleted catalog removes every entry the base release shipped.
     """
-    source = base_catalog(root, base_ref or _previous_release(root))
+    base_ref = base_ref or _previous_release(root)
+    source = base_catalog(root, base_ref)
     if source is None:
         return []
     before = catalog_entries(source)
@@ -415,7 +442,7 @@ def removal_problems(root: Path, version: str, base_ref: str | None) -> list[str
     return [
         problem
         for key in sorted(before.keys() - after.keys())
-        if (problem := removal_problem(before[key], version)) is not None
+        if (problem := removal_problem(root, base_ref, before[key], version)) is not None
     ]
 
 

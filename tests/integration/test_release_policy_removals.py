@@ -85,6 +85,24 @@ def _released_catalog(root: Path, tag: str, entries: str | None) -> Path:
     ("entry", "base", "version", "problem"),
     [
         (
+            'Deprecation("old-flag", "flag", "new", "use new", since="0.41.0")',
+            "v0.41.0",
+            "0.42.0",
+            "earliest removal: 0.43.0",
+        ),
+        (
+            'Deprecation(key="old-flag", removal="0.43.0")',
+            "v0.42.0",
+            "0.43.0",
+            "warning's age is unknown",
+        ),
+        (
+            'Deprecation(key="old-flag", since="0.43.0", removal="1.0")',
+            "v0.43.0",
+            "1.0.0",
+            "must warn for 2 minor releases",
+        ),
+        (
             'Deprecation(key="old-flag", since="0.41.0")',
             "v0.41.0",
             "0.42.0",
@@ -132,6 +150,7 @@ def test_release_refuses_a_removal_without_two_minors_of_warning(
     assert f"[x] {version} removes deprecation 'old-flag'" in out
     assert problem in out
     assert (tmp_path / "changelog.d" / "12.fixed.md").exists()
+    assert (tmp_path / "CHANGELOG.md").read_text(encoding="utf-8") == CHANGELOG
 
 
 @pytest.mark.parametrize(
@@ -141,8 +160,9 @@ def test_release_refuses_a_removal_without_two_minors_of_warning(
         ('Deprecation(key="old-flag", since="0.40.3", removal="0.41.0")', "v0.40.3", "0.41.0"),
         ('Deprecation(key="old-flag", removal="0.41.0")', "v0.40.3", "0.41.0"),
         ('Deprecation(key="old-flag", since="0.12.0", removal="1.0")', "v0.45.0", "1.0.0"),
+        ('Deprecation(key="old-flag", since="0.43.0")', "v0.44.0", "1.0.0"),
     ],
-    ids=["two-minors", "announced-before-policy", "no-since-announced", "major"],
+    ids=["two-minors", "announced-before-policy", "no-since-announced", "major", "two-before-1"],
 )
 def test_release_accepts_a_removal_the_policy_allows(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], entry: str, base: str, version: str
