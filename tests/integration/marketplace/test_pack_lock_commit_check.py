@@ -8,15 +8,18 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import pytest
 from click.testing import CliRunner
 
 from apm_cli.commands.pack import pack_cmd
-from apm_cli.marketplace.builder import MarketplaceBuilder, MetadataEnrichmentOutcome
-from apm_cli.marketplace.ref_resolver import RefResolver, RemoteRef
+from apm_cli.marketplace import builder
+from apm_cli.marketplace.ref_resolver import RemoteRef
+from apm_cli.utils import git_env
 from apm_cli.utils.yaml_io import dump_yaml
 
 pytestmark = [
@@ -40,23 +43,40 @@ class _Remote:
         self.ref_calls: list[str] = []
         self.metadata_calls: list[str] = []
 
+    def ls_remote(self, url: str, *args: Any, **kwargs: Any) -> subprocess.CompletedProcess:
+        path = urlparse(url).path.strip("/").removesuffix(".git")
+        self.ref_calls.append(path)
+        lines = []
+        for ref in self.refs.get(path, []):
+            lines.append(f"{ref.sha}\t{ref.name}")
+            if ref.peeled_sha:
+                lines.append(f"{ref.peeled_sha}\t{ref.name}^{{}}")
+        return subprocess.CompletedProcess(["git", "ls-remote"], 0, "\n".join(lines) + "\n", "")
+
+
+class _Manifest:
+    """A remote ``apm.yml`` response body."""
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def iter_content(self, chunk_size: int = 0):
+        yield b"name: demo\nversion: 1.0.0\ndescription: Remote\n"
+
+    def close(self) -> None:
+        return None
+
 
 @pytest.fixture
 def remote(monkeypatch: pytest.MonkeyPatch) -> _Remote:
     state = _Remote()
 
-    def list_remote_refs(self, owner_repo: str, *, remote_url: str | None = None):
-        state.ref_calls.append(owner_repo)
-        return list(state.refs.get(owner_repo, []))
+    def request(session, method, url, **kwargs):
+        state.metadata_calls.append(urlparse(url).path)
+        return _Manifest()
 
-    def fetch_metadata(self, pkg):
-        state.metadata_calls.append(pkg.name)
-        return MetadataEnrichmentOutcome(
-            pkg.name, "fetched", values=(("description", "Remote"), ("version", "1.0.0"))
-        )
-
-    monkeypatch.setattr(RefResolver, "list_remote_refs", list_remote_refs)
-    monkeypatch.setattr(MarketplaceBuilder, "_fetch_remote_metadata_outcome", fetch_metadata)
+    monkeypatch.setattr(git_env, "git_remote_refs", state.ls_remote)
+    monkeypatch.setattr(builder, "origin_bounded_request", request)
     return state
 
 
@@ -313,6 +333,8 @@ def test_check_uses_no_extra_fetches(project: Path, remote: _Remote):
     assert baseline.exit_code == 0, baseline.output
     baseline_bytes = (project / CATALOG).read_bytes()
     baseline_calls = (sorted(remote.ref_calls), sorted(remote.metadata_calls))
+    assert baseline_calls[0] == ["acme/demo", "acme/other"]
+    assert len(baseline_calls[1]) >= 2
 
     _lock(project, [{"repo_url": "acme/demo", "resolved_commit": COMMIT_A}])
     remote.ref_calls.clear()
