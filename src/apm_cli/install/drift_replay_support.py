@@ -289,7 +289,7 @@ def replay_skill_winners(prepared, converged_targets):
     """The one same-name skill decision for a replay, before its first scratch write (#5832).
 
     *prepared* are ``(lock_dep, install_path, package_info, selection)`` for every package
-    the replay deploys or serves. Each claims the skill names it would deploy
+    the replay deploys or serves; the root's own entry takes no part. Each claims the skill names it would deploy
     with the targets its recorded layout selects, at its locked depth, and
     ``select_skill_winners`` decides once, as install does.
     """
@@ -303,13 +303,15 @@ def replay_skill_winners(prepared, converged_targets):
 
     claims = []
     for lock_dep, _install_path, package_info, selection in prepared:
+        if not lock_dep.depth:
+            continue  # the root's own skills deploy outside the selector, as install does
         dependency_ref = getattr(package_info, "dependency_ref", None)
         targets = replay_targets(converged_targets, recorded_paths=lock_dep.deployed_files)
         claims.append(
             SkillClaim(
                 dep_key=lock_dep.get_unique_key(),
                 depth=lock_dep.depth,
-                node_id=node_id(dependency_ref) if lock_dep.depth else "",
+                node_id=node_id(dependency_ref),
                 names=effective_skill_names(
                     package_info,
                     selected=selection.skill_subset,
