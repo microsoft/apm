@@ -573,7 +573,7 @@ def _owner_check(
     from apm_cli.install.mcp.ownership import require_removable_mcp_connections
     from apm_cli.install.mcp.removal_proof import keep_unrecorded_mcp_claims
 
-    def verify(text: str, path: str | None = None) -> builtins.set:
+    def verify(text: str, path: str | None = None, *, remove: bool = True) -> builtins.set:
         configs = stored_configs or {}
         hashes = (native_hashes or {}).get(runtime)
         unrecorded = keep_unrecorded_mcp_claims(
@@ -581,6 +581,9 @@ def _owner_check(
         )
         if kept is not None:
             kept.update(unrecorded)
+        if not remove:
+            # A file nothing is removed from: only its kept entries are named.
+            return builtins.set()
         return require_removable_mcp_connections(
             client, stale_names - unrecorded, configs, hashes, text=text, path=path
         )
