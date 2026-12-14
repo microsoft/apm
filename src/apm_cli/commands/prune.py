@@ -945,7 +945,7 @@ def _apply_ledger_and_rekey(
         sys.exit(1)
 
     moved = _move_reanchored_dirs(
-        SimpleNamespace(reanchor=rekey[0]), apm_modules_dir, logger, on_failure=move_failed
+        SimpleNamespace(reanchor=rekey[0]), apm_modules_dir, logger  # MUTANT i7
     )
     return (*rekey, moved)
 
