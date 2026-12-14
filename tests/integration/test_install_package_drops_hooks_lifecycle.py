@@ -21,11 +21,13 @@ from pathlib import Path
 
 import pytest
 
+from apm_cli.install.fast_entry import DECIDE_EXIT
 from apm_cli.integration.cleanup_verdict import KEPT_FILE_NEXT_STEP
 from apm_cli.integration.hook_integrator import _MERGE_HOOK_TARGETS
 from apm_cli.integration.targets import KNOWN_TARGETS
 from apm_cli.utils.yaml_io import dump_yaml, load_yaml
 from tests.integration._install_audit_replay_kit import ReplayWorld, lock_bytes, write
+from tests.utils.lifecycle_evidence import expect_output_violation
 
 pytestmark = [
     pytest.mark.integration,
@@ -1590,9 +1592,11 @@ def test_the_fast_path_declines_an_unaccounted_entry_once_and_then_hits_again(
     assert (world.project / ".claude" / "apm-hooks.json").is_file()
 
     def decide() -> str:
-        result = world.runner.run(
-            ("install",), cwd=world.project, env=dict(world.env, APM_INSTALL_FAST_PATH="decide")
-        )
+        with expect_output_violation("I8", reason="the decide seam exits DECIDE_EXIT by design"):
+            result = world.runner.run(
+                ("install",), cwd=world.project, env=dict(world.env, APM_INSTALL_FAST_PATH="decide")
+            )
+        assert result.returncode == DECIDE_EXIT, result.stdout + result.stderr
         return result.stderr
 
     assert "install fast path: no-op" in decide()  # (a) the sidecar alone never declines
