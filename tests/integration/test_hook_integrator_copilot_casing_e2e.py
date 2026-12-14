@@ -157,7 +157,7 @@ def test_copilot_install_merges_duplicate_event_aliases(tmp_path: Path) -> None:
     config = _read_copilot_hooks_config(project_root, package_info.package.name)
     hooks = config["hooks"]
     assert set(hooks) == {"preToolUse"}
-    commands = [entry["hooks"][0]["command"] for entry in hooks["preToolUse"]]
+    commands = [entry["command"] for entry in hooks["preToolUse"]]
     assert commands == ["echo pascal", "echo camel"]
 
 
@@ -191,7 +191,7 @@ def test_copilot_install_scope_controls_script_paths(
         project_root / target.root_dir / "hooks" / f"{package_info.package.name}-hooks.json"
     )
     config = json.loads(config_path.read_text(encoding="utf-8"))
-    command = config["hooks"]["sessionStart"][0]["hooks"][0]["command"]
+    command = config["hooks"]["sessionStart"][0]["command"]
     installed_script = (
         project_root / target.root_dir / "hooks" / "scripts" / package_info.package.name / "run.sh"
     ).resolve()
