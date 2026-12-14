@@ -159,8 +159,8 @@ def test_a_changed_deployed_file_is_never_replayed(twin: Twin, world_kind: str, 
     for world in twin.worlds:
         data = _deployed(world, "p-skill")[0].read_bytes()
         assert (b"Subdirectory skill." in data) is restored, f"{doubt}: {data!r}"
-    # The edit is never replayed as the locked state: the next install decides again.
-    _assert_decision(twin.ok("install"), *kinds)
+    # A kept edit is never replayed as the locked state: the next install decides again.
+    _assert_decision(twin.ok("install"), *((NOOP,) if restored else kinds))
 
 
 SELECTION_DOUBTS: dict[str, Callable[[World], None]] = {
