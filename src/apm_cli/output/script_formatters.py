@@ -53,7 +53,7 @@ class ScriptExecutionFormatter:
         # Parameters tree if any exist
         if params:
             for param_name in params:
-                param_line = f"  - {param_name}"  # never its value (#5990)
+                param_line = f"  - {param_name}: {params[param_name]}"
                 if self.use_color:
                     lines.append(self._styled(param_line, "dim"))
                 else:
