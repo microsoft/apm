@@ -1853,8 +1853,8 @@ def _install_apm_packages(ctx, outcome):
     ) | {"frozen": frozen_disposition.replay}
 
     if ctx.dry_run:
-        preview, own = None, _project_has_root_primitives(ctx.project_root)
-        if should_install_apm and (has_any_apm_deps or own) and APM_DEPS_AVAILABLE:
+        preview = None
+        if should_install_apm and has_any_apm_deps and APM_DEPS_AVAILABLE:
             preview = pipeline_preview(
                 lambda: _install_apm_dependencies(
                     apm_package,

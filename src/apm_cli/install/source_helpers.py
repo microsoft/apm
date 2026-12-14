@@ -326,22 +326,6 @@ def carried_licenses_for(ctx: Any, dep_key: str, locked_dep: Any) -> tuple:
     return tuple(getattr(locked_dep, "carried_licenses", ()) or ())
 
 
-def locked_copy_verifies(ctx: Any, dep_key: str, locked_dep: Any, install_path: Path) -> bool:
-    """Whether *install_path* still holds the bytes the lock records (#5541 dry-run preview).
-
-    The integrate phase's lock-hash check, with the same owner and inputs: a
-    copy that fails it is downloaded again, so the preview never reads it.
-    """
-    from apm_cli.deps.carried_license import verify_locked_package
-
-    return verify_locked_package(
-        install_path,
-        locked_dep.content_hash,
-        locked_dep.carried_licenses or carried_licenses_for(ctx, dep_key, locked_dep),
-        framed=locked_dep.content_hash_framed,
-    )
-
-
 def package_digests(ctx: Any, package_path: Path, exclude: Any = ()) -> Any:
     """Digests to record: the legacy stream only while the existing lock uses it."""
     from apm_cli.deps.lockfile import records_framed_content_hashes
