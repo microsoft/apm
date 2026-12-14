@@ -602,6 +602,19 @@ Same-pin native cache drift fails without replacing the recorded source identity
 From the APM user directory, `apm audit --ci --format json` reports this as a failed
 drift check without starting Codex or changing native state.
 
+## Personal profiles (pilot)
+
+Skills only, one checkout. Never changes `apm.yml`, `apm.lock.yaml` or ignore rules; `apm install`, `apm audit`, `apm pack` and CI never read profile state.
+
+| Command | Purpose | Key flags |
+|---------|---------|-----------|
+| `apm profile save NAME SOURCE...` | Save (or replace) a private selection in `~/.apm/profiles/NAME.yml`; changes no project. `SOURCE` is a local path or a Git package pinned with `#ref` | -- |
+| `apm profile apply NAME` | Copy the selection's skills into this checkout's team skill folders. Needs a current `apm install`; refuses before any write on unpinned Git sources, policy denial anywhere in the tree, duplicate names or refs, a team skill of the same name, links, or a destination Git does not ignore or that holds tracked files | `--dry-run` (preview, writes nothing), `-v` |
+| `apm profile reset [NAME]` | Offline: remove unchanged copies this checkout's record owns (all profiles without `NAME`); keeps and names edits. Works after the saved selection is deleted | -- |
+| `apm profile delete NAME` | Delete the saved selection; applied copies stay until `reset` | -- |
+
+`apm list` shows personal copies as `personal:NAME`. The per-checkout record is `<git-dir>/apm/personal-skills.json`.
+
 ## Cache management
 
 | Command | Purpose | Key flags |
