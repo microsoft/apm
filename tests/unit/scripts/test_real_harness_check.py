@@ -1,4 +1,5 @@
-"""The real-harness verdict gate (expected.json is a red-first oracle) and token scan."""
+"""The real-harness verdict gate (expected.json is a red-first oracle and the
+expected cell set), its launcher, and the token scan."""
 
 from __future__ import annotations
 
@@ -30,11 +31,52 @@ def _expected(tmp_path: Path) -> Path:
     return path
 
 
+def _counts(out: Path) -> dict:
+    return json.loads((out / "cells.json").read_text(encoding="utf-8"))
+
+
 def test_matching_and_blocked_cells_pass(tmp_path: Path) -> None:
     out = tmp_path / "out"
     _cell(out, "claude-headless-user", "LOADS")
     _cell(out, "claude-headless-project", "BLOCKED")
     assert probe.check(out, _expected(tmp_path)) == []
+    counts = _counts(out)
+    assert (counts["executed"], counts["passed"], counts["blocked"]) == (2, 1, 1)
+    assert probe.cells_line(out) == (
+        "[i] cells: expected 2, executed 2, passed 1, known-red 0, blocked 1"
+    )
+
+
+def test_missing_expected_cell_fails_and_never_counts_as_passed(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    _cell(out, "claude-headless-user", "LOADS")
+    assert probe.check(out, _expected(tmp_path)) == [
+        "claude-headless-project: expected PARTIAL, but the run has no cell.json for it"
+    ]
+    counts = _counts(out)
+    assert counts["missing"] == ["claude-headless-project"]
+    assert (counts["expected"], counts["executed"], counts["passed"]) == (2, 1, 1)
+    assert counts["ok"] is False
+
+
+def test_run_that_produced_no_cells_fails(tmp_path: Path) -> None:
+    out = tmp_path / "never-written"
+    problems = probe.check(out, _expected(tmp_path))
+    assert problems[0] == "no expected cell ran (2 expected)"
+    assert len(problems) == 3
+    assert _counts(out)["executed"] == 0
+
+
+def test_expected_cell_set_is_scoped_to_the_checked_harness(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    expected = tmp_path / "expected.json"
+    cells = {"claude-headless-user": {"verdict": "LOADS"}, "pi-normal-user": {"verdict": "LOADS"}}
+    expected.write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    _cell(out, "pi-normal-user", "LOADS")
+    assert probe.check(out, expected, harnesses=("pi",)) == []
+    assert _counts(out)["expected"] == 1
+    (problem,) = probe.check(out, expected)
+    assert problem.startswith("claude-headless-user: expected LOADS, but the run has no")
 
 
 def test_blocked_cell_fails_when_a_token_was_provided(tmp_path: Path) -> None:
@@ -73,6 +115,7 @@ def test_startup_only_copilot_session_fails_when_a_token_was_provided(tmp_path: 
 
 def test_known_bug_cell_that_starts_loading_fails_until_flipped(tmp_path: Path) -> None:
     out = tmp_path / "out"
+    _cell(out, "claude-headless-user", "LOADS")
     _cell(out, "claude-headless-project", "LOADS")
     (problem,) = probe.check(out, _expected(tmp_path))
     assert problem.startswith("claude-headless-project: expected PARTIAL (tracked in #5176)")
@@ -109,6 +152,39 @@ def test_committed_expectations_name_only_known_cells() -> None:
         "DOES NOT LOAD",
         "REFUSED",
     }
+
+
+def test_cells_start_apm_through_the_launcher_not_apm_bin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    binary = tmp_path / "apm"
+    binary.write_text("#!/bin/sh\n", encoding="utf-8")
+    binary.chmod(0o755)
+    monkeypatch.delenv("APM_TEST_VENV", raising=False)
+    monkeypatch.setenv("APM_BIN", str(tmp_path / "ignored"))
+    monkeypatch.setenv("APM_BINARY_PATH", str(binary))
+    probe.apm_argv.cache_clear()
+    try:
+        assert probe.apm_argv() == (str(binary.resolve()),)
+    finally:
+        probe.apm_argv.cache_clear()
+
+
+def test_run_fails_closed_before_any_cell_without_a_shipped_apm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "out"
+    monkeypatch.delenv("APM_TEST_VENV", raising=False)
+    monkeypatch.setenv("APM_BINARY_PATH", str(tmp_path / "missing-apm"))
+    argv = ["probe.py", "run", "--harness", "pi", "--out", str(out)]
+    monkeypatch.setattr("sys.argv", argv)
+    probe.apm_argv.cache_clear()
+    try:
+        assert probe.main() == 1
+    finally:
+        probe.apm_argv.cache_clear()
+    assert "[x] cannot start the shipped apm command" in capsys.readouterr().out
+    assert not out.exists()
 
 
 TOKEN = "github_pat_" + "A1b2C3d4E5" * 8 + "xyz"

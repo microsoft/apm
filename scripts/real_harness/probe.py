@@ -18,16 +18,20 @@ token (``COPILOT_GITHUB_TOKEN``) to start a session; without one, the
 session cells report BLOCKED.
 
 Each cell runs under its own throwaway ``HOME`` so cells cannot see each
-other's state. Usage::
+other's state. APM starts only through the shipped ``apm`` command that
+``tests/utils/apm_launcher.py`` resolves (``APM_TEST_VENV``, then
+``APM_BINARY_PATH``; never ``PATH``, #6295). Usage::
 
     probe.py run --harness claude --out OUT [--env normal --scope project]
     probe.py summarize OUT
+    probe.py check OUT --harness claude
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+import functools
 import json
 import os
 import re
@@ -36,6 +40,10 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from tests.utils.apm_launcher import LauncherError, apm_command
 
 PLUGIN = "rh-probe"
 SKILL = "rh-probe-skill"
@@ -128,6 +136,13 @@ process.stdin.on('data', (chunk) => {
   }
 });
 """
+
+
+@functools.cache
+def apm_argv() -> tuple[str, ...]:
+    """The shipped ``apm`` command every cell runs, resolved once and fail closed."""
+    return apm_command()
+
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\x1b[()][A-Z0-9]|\r")
 
@@ -350,7 +365,7 @@ class Cell:
     # -- apm ----------------------------------------------------------------
 
     def apm_install(self, plugin: Path) -> bool:
-        apm = os.environ.get("APM_BIN", "apm")
+        apm = list(apm_argv())
         flags = ["-g"] if self.scope == "user" else []
         if self.scope == "project":
             _write(
@@ -358,16 +373,16 @@ class Cell:
                 f"name: consumer\nversion: 1.0.0\ntargets: [{self.harness}]\n"
                 f"dependencies:\n  apm:\n    - {plugin}\n",
             )
-            argv = [apm, "install", "--no-policy"]
+            argv = [*apm, "install", "--no-policy"]
         elif self.agent_plugin:
             # Agent Plugins refuse the imperative local-bundle route; declare them.
             _write(
                 self.home / ".apm" / "apm.yml",
                 f"name: user\nversion: 1.0.0\ndependencies:\n  apm:\n    - {plugin}\n",
             )
-            argv = [apm, "install", "-g", "--no-policy", "--target", self.harness]
+            argv = [*apm, "install", "-g", "--no-policy", "--target", self.harness]
         else:
-            argv = [apm, "install", "-g", "--no-policy", "--target", self.harness, str(plugin)]
+            argv = [*apm, "install", "-g", "--no-policy", "--target", self.harness, str(plugin)]
         proc = self.run("apm-install", argv, self.install_root)
         output = proc.stdout + proc.stderr
         if "Parked" in output:
@@ -375,8 +390,8 @@ class Cell:
             if not match:
                 self.evidence["apm_error"] = "parked without an approve hint"
                 return False
-            self.run("apm-approve", [apm, *match.group(1).split()[1:]], self.install_root)
-            again = [apm, "install", *flags, "--no-policy", "--target", self.harness]
+            self.run("apm-approve", [*apm, *match.group(1).split()[1:]], self.install_root)
+            again = [*apm, "install", *flags, "--no-policy", "--target", self.harness]
             proc = self.run("apm-install-approved", again, self.install_root)
             output = proc.stdout + proc.stderr
             if "Parked" in output:
@@ -829,9 +844,8 @@ class CollisionCell(Cell):
         return path
 
     def apm(self, label: str, *argv: str) -> subprocess.CompletedProcess:
-        apm = os.environ.get("APM_BIN", "apm")
         flags = ["-g"] if self.scope == "user" else []
-        return self.run(label, [apm, *argv[:1], *flags, *argv[1:]], self.project)
+        return self.run(label, [*apm_argv(), *argv[:1], *flags, *argv[1:]], self.project)
 
     def plugins_root(self) -> Path:
         base = self.home if self.scope == "user" else self.project
@@ -1225,23 +1239,41 @@ def unauthenticated_session(row: dict) -> str | None:
     return None
 
 
-def check(out: Path, expected_path: Path, *, fail_blocked: bool = False) -> list[str]:
+def check(
+    out: Path,
+    expected_path: Path,
+    *,
+    fail_blocked: bool = False,
+    harnesses: tuple[str, ...] = HARNESSES,
+) -> list[str]:
     """Compare every cell verdict with the committed expectation (red-first oracle).
 
-    BLOCKED (no credential, rate limit) is reported but does not fail, unless
-    ``fail_blocked`` is set: a run that holds a Copilot token must authenticate
-    every Copilot session, so BLOCKED and any session cell without proof of an
-    authenticated session fail. Any other divergence fails, including a known
-    bug cell that now LOADS: flip its expectation and close the linked issue
-    in the fixing PR.
+    The expected cell set comes from ``expected_path`` (the cells of the
+    checked *harnesses*), never from what ran. Every expected cell without a
+    ``cell.json`` fails, so a run that produced no cells, or skipped some,
+    cannot pass. BLOCKED (no credential, rate limit) is reported and counted
+    as blocked, never as passed; it fails only with ``fail_blocked``: a run
+    that holds a Copilot token must authenticate every Copilot session, so
+    BLOCKED and any session cell without proof of an authenticated session
+    fail. Any other divergence fails, including a known bug cell that now
+    LOADS: flip its expectation and close the linked issue in the fixing PR.
+    The counts and the missing cells are written to ``OUT/cells.json``.
     """
     expected = json.loads(expected_path.read_text(encoding="utf-8"))["cells"]
+    wanted = sorted(cell for cell in expected if cell.split("-", 1)[0] in harnesses)
+    counts = dict.fromkeys(("expected", "executed", "passed", "known_red", "blocked"), 0)
+    counts["expected"] = len(wanted)
     problems = []
+    seen = set()
     for path in sorted(out.rglob("cell.json")):
         row = json.loads(path.read_text(encoding="utf-8"))
         cell, verdict = row["cell"], row["verdict"]
-        want = expected.get(cell)
+        seen.add(cell)
+        want = expected.get(cell) if cell in wanted else None
+        if want is not None:
+            counts["executed"] += 1
         if verdict == "BLOCKED":
+            counts["blocked"] += 1
             if fail_blocked:
                 problems.append(f"{cell}: BLOCKED although a token was provided: {row['reason']}")
             else:
@@ -1253,13 +1285,38 @@ def check(out: Path, expected_path: Path, *, fail_blocked: bool = False) -> list
         if want is None:
             problems.append(
                 f"{cell}: {verdict}, but the cell has no expectation in {expected_path}"
+                f" for harness {', '.join(harnesses)}"
             )
         elif verdict != want["verdict"]:
             issue = f" (tracked in #{want['issue']})" if want.get("issue") else ""
             problems.append(
                 f"{cell}: expected {want['verdict']}{issue}, got {verdict}: {row['reason']}"
             )
+        elif not unproven:
+            counts["known_red" if want.get("issue") else "passed"] += 1
+    missing = [cell for cell in wanted if cell not in seen]
+    if not counts["executed"]:
+        problems.append(f"no expected cell ran ({counts['expected']} expected)")
+    problems.extend(
+        f"{cell}: expected {expected[cell]['verdict']}, but the run has no cell.json for it"
+        for cell in missing
+    )
+    out.mkdir(parents=True, exist_ok=True)
+    _json(
+        out / "cells.json",
+        {"harnesses": list(harnesses), **counts, "missing": missing, "ok": not problems},
+    )
     return problems
+
+
+def cells_line(out: Path) -> str:
+    """The lane summary line from ``OUT/cells.json`` (the same in every lane)."""
+    counts = json.loads((out / "cells.json").read_text(encoding="utf-8"))
+    return (
+        f"[i] cells: expected {counts['expected']}, executed {counts['executed']}, "
+        f"passed {counts['passed']}, known-red {counts['known_red']}, "
+        f"blocked {counts['blocked']}"
+    )
 
 
 def main() -> int:
@@ -1278,6 +1335,12 @@ def main() -> int:
     chk.add_argument(
         "--fail-blocked", action="store_true", help="fail on BLOCKED cells (a token was provided)"
     )
+    chk.add_argument(
+        "--harness",
+        choices=HARNESSES,
+        action="append",
+        help="harness whose expected cells this run must hold (default: all)",
+    )
     ctr = sub.add_parser("pi-contract", help="Pi lists hand-placed files (no apm)")
     ctr.add_argument("--out", type=Path, required=True)
     scn = sub.add_parser("scan", help="fail if $COPILOT_TOKEN appears in the files")
@@ -1289,9 +1352,13 @@ def main() -> int:
             print(f"[x] the Copilot token appears in {hit}")
         return 1 if hits else 0
     if args.command == "check":
-        problems = check(args.out, args.expected, fail_blocked=args.fail_blocked)
+        harnesses = tuple(args.harness or HARNESSES)
+        problems = check(
+            args.out, args.expected, fail_blocked=args.fail_blocked, harnesses=harnesses
+        )
         for problem in problems:
             print(f"[x] {problem}")
+        print(cells_line(args.out))
         return 1 if problems else 0
     if args.command == "pi-contract":
         verdicts = [PiCell(args.out, "pi", "contract", scope).contract() for scope in SCOPES]
@@ -1303,6 +1370,12 @@ def main() -> int:
         return 0
     if args.harness == "pi" and set(args.env or ()) - set(PI_ENVS):
         parser.error(f"--harness pi supports --env {', '.join(PI_ENVS)}")
+    try:
+        apm = apm_argv()
+    except LauncherError as exc:
+        print(f"[x] cannot start the shipped apm command: {exc}")
+        return 1
+    print(f"[i] apm: {' '.join(apm)}", flush=True)
     for env in args.env or (PI_ENVS if args.harness == "pi" else ENVS):
         for scope in args.scope or SCOPES:
             if args.harness == "pi":

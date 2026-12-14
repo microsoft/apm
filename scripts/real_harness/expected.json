@@ -1,5 +1,5 @@
 {
-  "_doc": "Expected verdict per real-harness cell, for every pinned harness version in .github/workflows/real-harness.yml. `probe.py check` fails on any divergence except BLOCKED. A known bug cell that starts to LOAD fails too: flip it here and close the issue in the fixing PR.",
+  "_doc": "Expected verdict per real-harness cell, for every pinned harness version in .github/workflows/real-harness.yml. This is the expected cell set: `probe.py check --harness H` fails on any divergence except BLOCKED, and on any cell of H the run did not produce. A known bug cell that starts to LOAD fails too: flip it here and close the issue in the fixing PR.",
   "cells": {
     "claude-normal-user": {"verdict": "LOADS"},
     "claude-worktree-user": {"verdict": "LOADS"},

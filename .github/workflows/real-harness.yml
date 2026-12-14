@@ -7,9 +7,15 @@
 # standard dirs, with PI_CODING_AGENT_DIR as the user-scope sandbox, #2908).
 # See scripts/real_harness/probe.py.
 #
+# APM starts only through tests/utils/apm_launcher.py (apm_command): the probe
+# runs the checked `apm` console script of the venv named by APM_TEST_VENV,
+# never `apm` on PATH (#6295).
+#
 # Red-first oracle: scripts/real_harness/expected.json holds the expected
-# verdict per cell, including known bugs. Any divergence fails the job; a fix
-# flips its cells there. BLOCKED (no credential, rate limit) fails only on a
+# verdict per cell, including known bugs, and is the expected cell set: an
+# expected cell the run did not produce fails, as does a run that produced
+# none (`probe.py check` writes the counts to cells.json). Any divergence
+# fails the job; a fix flips its cells there. BLOCKED (no credential, rate limit) fails only on a
 # Copilot session run, which holds a token and must start every session.
 #
 # Not a required check. Trust model (#5197, #5202): the Copilot token is this
@@ -106,7 +112,7 @@ jobs:
       - name: Build apm from this SHA
         run: |
           uv sync --frozen
-          echo "APM_BIN=$PWD/.venv/bin/apm" >> "$GITHUB_ENV"
+          echo "APM_TEST_VENV=$PWD/.venv" >> "$GITHUB_ENV"
           .venv/bin/apm --version
 
       - name: Install the pinned ${{ matrix.harness }} ${{ matrix.version }}
@@ -183,6 +189,18 @@ jobs:
             --harness pi --out "$RUNNER_TEMP/rh-pi-next"
           python3 scripts/real_harness/probe.py summarize "$RUNNER_TEMP/rh-pi-next"
 
+      # Runs even when a probe step failed, so missing cells are named. A
+      # missing or BLOCKED cell never counts as passed.
+      - name: Check verdicts and the cell set against expected.json
+        if: ${{ !cancelled() }}
+        env:
+          HARNESS: ${{ matrix.harness }}
+          SESSION: ${{ matrix.harness == 'copilot' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+        run: |
+          # A session run holds the token, so a BLOCKED cell fails instead of passing.
+          if [ "$SESSION" = true ]; then set -- --fail-blocked; fi
+          python3 scripts/real_harness/probe.py check "$RUNNER_TEMP/rh" --harness "$HARNESS" "$@"
+
       - name: Summary
         if: always()
         env:
@@ -213,6 +231,7 @@ jobs:
               */work/*/apm.yml */work/*/apm.lock.yaml; do
             cp -r --parents "$path" "$RUNNER_TEMP/evidence/"
           done
+          if [ -f cells.json ]; then cp cells.json "$RUNNER_TEMP/evidence/"; fi
           if ! python3 "$GITHUB_WORKSPACE/scripts/real_harness/probe.py" scan "$RUNNER_TEMP/evidence"; then
             rm -rf "$RUNNER_TEMP/evidence"
             echo "::error::The Copilot token appears in the evidence; nothing is uploaded."
@@ -228,13 +247,6 @@ jobs:
           include-hidden-files: true
           retention-days: 14
 
-      - name: Check verdicts against expected.json
-        env:
-          SESSION: ${{ matrix.harness == 'copilot' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
-        run: |
-          # A session run holds the token, so a BLOCKED cell fails instead of passing.
-          if [ "$SESSION" = true ]; then set -- --fail-blocked; fi
-          python3 scripts/real_harness/probe.py check "$RUNNER_TEMP/rh" "$@"
 
   # Copilot pins without a token (pull requests, other branches): listing cells
   # only, read-only token, session cells report BLOCKED. Same steps as `probe`.
