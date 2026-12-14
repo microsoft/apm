@@ -446,6 +446,42 @@ def test_workers_that_ask_about_one_link_together_judge_it_once(home: Path) -> N
     assert len(calls) == 1
 
 
+def test_a_linked_home_pays_the_verdict_re_read_once_per_link_never_per_file(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5838 v5 cost (AUD): ~/.claude and ~/.config are links and a -g command judges
+    each 50 times. A link's verdicts (with their compare-and-store re-reads) are paid
+    on its first judgement; every later one costs only its key's readlink of the link,
+    so the re-read is O(links), never O(files)."""
+    from apm_cli.core.invocation_memo import invocation_scope
+    from apm_cli.utils.path_security import followed_user_link
+
+    (tmp_path / "dotfiles" / "config").mkdir(parents=True)
+    config = home / ".config"
+    config.symlink_to(tmp_path / "dotfiles" / "config", target_is_directory=True)
+    links = [home / ".claude", config]
+    readlinks = {str(link): 0 for link in links}
+    real_readlink = os.readlink
+
+    def readlink(path, *args, **kwargs):
+        if os.fspath(path) in readlinks:
+            readlinks[os.fspath(path)] += 1
+        return real_readlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "readlink", readlink)
+    with invocation_scope(), following_user_links(links):
+        for link in links:
+            assert followed_user_link(link)
+        first = dict(readlinks)
+        for _ in range(49):
+            for link in links:
+                assert followed_user_link(link)
+    later = {path: readlinks[path] - first[path] for path in readlinks}
+
+    assert later == {str(link): 49 for link in links}
+    assert all(1 < count <= 10 for count in first.values())
+
+
 def _count_link_syscalls(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
     calls = {"stat": 0, "lstat": 0, "scandir": 0}
     for name in calls:
