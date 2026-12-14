@@ -13,6 +13,8 @@ tests/quality/test_oracle_compile_record.py holds the stamp oracle's own control
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from tests.lifecycle import driver
@@ -51,3 +53,36 @@ def test_a_converged_install_touches_no_file(lifecycle_world: World, scope: str)
     assert result.returncode == 0, output
     rewritten = touched(before, capture_stamps(world.project, patterns))
     assert not rewritten, "a converged install wrote:\n" + "\n".join(rewritten) + f"\n{output}"
+
+
+def _tree(root: Path) -> dict[str, bytes | None]:
+    """Every entry under *root*: file bytes, or None for a directory."""
+    return {
+        path.relative_to(root).as_posix(): None if path.is_dir() else path.read_bytes()
+        for path in sorted(root.rglob("*"))
+    }
+
+
+def test_a_converged_install_through_the_console_script_creates_nothing(
+    lifecycle_world: World,
+) -> None:
+    """#6366: the verified-state record (entrypoint.py) names MCP config paths
+    without creating them, so a repeat install adds no empty ``.vscode/``."""
+    world = lifecycle_world
+    # A CA directory turns the record off (verdict_record._NO_HIT_ENV); this cell needs it on.
+    world.env.pop("SSL_CERT_DIR", None)
+    console_script = driver.driver_command("binary")
+    assert not (world.project / ".vscode").exists(), "precondition: no VS Code project"
+
+    def install(*argv: str) -> None:
+        result = driver.run(world, ("install", *argv), entry_point=console_script)
+        assert result.returncode == 0, f"{argv}: {result.stdout}{result.stderr}"
+
+    install(world.packages["p-skill:git"].spec)
+    before = _tree(world.project)
+
+    install()  # a verified no-op: it writes the record
+
+    assert list((world.apm_home / "verdicts").glob("*.json")), "precondition: no record written"
+    assert not (world.project / ".vscode").exists(), "a converged install created .vscode/"
+    assert _tree(world.project) == before
