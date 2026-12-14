@@ -1134,10 +1134,10 @@ LIST_PROMISES: tuple[Promise, ...] = (
     Promise(
         "HC-LIST-12",
         "list",
-        "Items a personal profile deployed are listed as personal:<name> from the per-checkout receipts, and profiles.yml is never opened by list.",
-        has_primitive("skills"),
-        f"{_LIST_DOC}; {_LIST_REPORT} 3.2; #5745 promises 7-12",
-        "json_equal source profile; audit hook records no open of profiles.yml",
+        "Items a personal profile deployed in this checkout are listed as personal:<name> from the checkout's record, and list never opens a saved profile definition under <APM_HOME>/profiles/<NAME>.yml.",
+        project_only(has_primitive("skills")),
+        f"{_LIST_DOC}; {_LIST_REPORT} 3.2; #5745 promises 7-12; #6389",
+        "json_equal @items with source personal:<name>; open probe records no open under <APM_HOME>/profiles with the definition present, deleted or unreadable",
         status=PENDING_WITNESS,
     ),
     Promise(
