@@ -307,12 +307,20 @@ def test_rekey_rebinds_a_claude_plugin_s_mcp_omission_from_its_legacy_slot(
     """#5505: a lock-only re-key leaves the plugin's synthesized manifest in its legacy
     apm_modules slot; the omission is rebound from it, so audit --ci is clean and the
     same selection records nothing new."""
-    world, app, legacy, _slots_before = _legacy_plugin_mcp_lock(tmp_path, apm_binary_path)
+    world, app, legacy, slots = _legacy_plugin_mcp_lock(tmp_path, apm_binary_path)
+    legacy_slots = {
+        path: data
+        for path, data in _modules_state(app).items()
+        if path.startswith("_local/") and path.split("/")[1] in slots
+    }
 
     world.apm("lock", cwd=app)
 
     text = (app / "apm.lock.yaml").read_text(encoding="utf-8")
     assert "anchored_local_path: ../../packages/lib-b" in text
+    after = _modules_state(app)
+    # apm lock re-keys the lock only: every legacy slot stays byte for byte (none is moved).
+    assert {path: after.get(path, "<gone>") for path in legacy_slots} == legacy_slots
     evidence = load_yaml(app / "apm.lock.yaml")["mcp_omissions"]["echo-srv"]
     assert evidence["reason"] == "only-apm"
     assert evidence["declaration"] != legacy["declaration"]
