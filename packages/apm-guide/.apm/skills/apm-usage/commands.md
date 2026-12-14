@@ -621,7 +621,7 @@ execution time.
 
 For OpenCode user scope, first create or open an OpenCode config directory.
 Then run `apm install -g --target opencode` to deploy skills to
-`~/.config/opencode/skills/`, followed by `apm compile -g` to update
+`~/.agents/skills/` (OpenCode reads it), followed by `apm compile -g` to update
 `~/.config/opencode/AGENTS.md` with scoped instruction sections. An absolute
 `XDG_CONFIG_HOME` moves OpenCode's user root to `$XDG_CONFIG_HOME/opencode`.
 

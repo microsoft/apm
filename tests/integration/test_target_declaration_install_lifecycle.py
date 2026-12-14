@@ -199,7 +199,9 @@ def test_user_scope_singular_all_expands_without_claiming_it_was_omitted(
         result = tw.run(isolated.work_root, "install", "-g", step="1-install-g")
         assert TREATED_AS_OMITTED not in " ".join(output(result).split()), output(result)
         assert (isolated.home / ".claude/skills/pkg-a-skill/SKILL.md").is_file()
-        assert (isolated.home / ".config/opencode/skills/pkg-a-skill/SKILL.md").is_file()
+        # OpenCode reads ~/.agents/skills, so no separate opencode copy (#5831).
+        assert (isolated.home / ".agents/skills/pkg-a-skill/SKILL.md").is_file()
+        assert not (isolated.home / ".config/opencode/skills/pkg-a-skill").exists()
         # compile -g reads the same declaration through the owner (#3791 F10).
         result = tw.run(isolated.work_root, "compile", "-g", step="2-compile-g")
         assert TREATED_AS_OMITTED not in " ".join(output(result).split()), output(result)
