@@ -82,7 +82,9 @@ def _hook(command: str) -> dict[str, object]:
     return {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}}
 
 
-def _bundle(world: World, name: str, *, version: str = "1.0.0", kit: bool = False) -> str:
+def _bundle(
+    world: World, name: str, *, version: str = "1.0.0", kit: bool = False, agent: bool = False
+) -> str:
     """Pack *name*: a session hook, plus (*kit*) an instruction and a stdio MCP server."""
     factory = LocalPackageFactory(world.root / f"authored-{name}-{version}")
     mcp = [{"name": f"{name}-mcp", "registry": False, "transport": "stdio"}]
@@ -91,6 +93,8 @@ def _bundle(world: World, name: str, *, version: str = "1.0.0", kit: bool = Fals
     factory.add_hook(package, "session", _hook(f"echo {name} {version}"))
     if kit:
         factory.add_instruction(package, name, '---\napplyTo: "**/*.py"\n---\n\nKit rules.\n')
+    if agent:
+        factory.add_agent(package, name, f"---\nname: {name}\ndescription: d\n---\n\nReview.\n")
     # A hook-only package packs once its manifest has a dependencies block (#5488).
     manifest = package.root / "apm.yml"
     data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
@@ -263,3 +267,37 @@ def test_user_scope_bundle_dry_run_plans_hook_configs_through_a_linked_root(
     assert ".cursor/apm-hooks.json" in text, text
     assert _tree(world.home) == before
     assert _tree(dotfiles) == linked
+
+
+def test_user_scope_bundle_dry_run_plans_hook_configs_of_a_created_root_outside_home(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    """A configured CODEX_HOME outside HOME that the bundle's agent creates is planned (S95).
+
+    The dry-run names the hook configs there and writes nothing; a real install
+    in another HOME, with its own outside root, writes exactly those files.
+    """
+    codex_home = lifecycle_world.root / "elsewhere" / "codex"
+    world = replace(lifecycle_world, env={**lifecycle_world.env, "CODEX_HOME": str(codex_home)})
+    bundle = _bundle(world, "p-codex-hooks", agent=True)
+    _approve_parked(world, bundle, "codex", scope="user")
+    shutil.rmtree(codex_home)
+    other_home = world.root / "other-home"
+    shutil.copytree(world.home, other_home, symlinks=True)
+    before = _tree(world.home)
+
+    preview = _apm(world, "install", "--dry-run", "--target", "codex", bundle, scope="user")
+
+    text = _text(preview)
+    assert preview.returncode == 0, _evidence(preview)
+    assert "elsewhere/codex/hooks.json" in text, text
+    assert "elsewhere/codex/apm-hooks.json" in text, text
+    assert _tree(world.home) == before
+    assert not codex_home.exists()
+    other_codex = world.root / "elsewhere-other" / "codex"
+    env = {key: value.replace(str(world.home), str(other_home)) for key, value in world.env.items()}
+    other = replace(world, home=other_home, env={**env, "CODEX_HOME": str(other_codex)})
+    installed = _apm(other, "install", "--target", "codex", bundle, scope="user")
+    assert installed.returncode == 0, _evidence(installed)
+    assert (other_codex / "hooks.json").is_file()
+    assert (other_codex / "apm-hooks.json").is_file()
