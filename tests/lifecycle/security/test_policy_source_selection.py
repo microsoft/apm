@@ -37,12 +37,14 @@ from tests.lifecycle.world.services import (
 from tests.utils.apm_lifecycle_runner import CommandResult
 
 pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.integration,
     pytest.mark.promise(
         "P-OWN-trust-policy-outcome",
         "P-OWN-policy-outcome-routing",
         "P-OWN-policy-content-hash",
         "P-OWN-credential-origin-scope",
-    )
+    ),
 ]
 
 SSH_HOST = "ssh.lifecycle.test"
