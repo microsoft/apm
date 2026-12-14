@@ -519,3 +519,24 @@ def test_frozen_admission_reads_a_lock_that_recorded_only_the_literal_tag(
 
     assert f"apm.lock.yaml selects {tag}, which does not satisfy ^2.0.0" in str(raised.value)
     assert sorted(path.name for path in tmp_path.iterdir()) == []
+
+
+def test_frozen_locked_chain_masks_an_access_shaped_locked_ref(tmp_path: Path) -> None:
+    """#5950: the locked chain in a frozen conflict never prints a credential-shaped ref."""
+    _project(tmp_path, OLD, NEW)
+    _manifest(tmp_path, "consumer", ["org/parent"])
+    lock = LockFile()
+    lock.add_dependency(LockedDependency(repo_url="org/parent", resolved_commit="c" * 40))
+    lock.add_dependency(
+        LockedDependency(
+            repo_url="org/shared", resolved_ref="token=S3CRETVALUE0123", resolved_commit=OLD
+        )
+    )
+
+    graph = APMDependencyResolver(existing_lockfile=lock, frozen=True).resolve_dependencies(
+        tmp_path
+    )
+
+    errors = " ".join(graph.resolution_errors)
+    assert "apm.lock.yaml -> org/shared@token=********" in errors
+    assert "S3CRET" not in errors

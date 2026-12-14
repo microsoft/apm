@@ -45,6 +45,7 @@ _OWNER_DEFINITIONS: tuple[tuple[str, str, int, str], ...] = (
     ("sub", "def redact_secrets(", 1, "eq"),
     ("sub", "def mask_known_values(", 1, "eq"),
     ("sub", "def redact_url_userinfo(", 1, "eq"),
+    ("sub", "def display_ref(", 1, "eq"),
     ("sub", "def is_credential_key(", 1, "eq"),
     ("sub", "def render_credential_value(", 1, "eq"),
     ("sub", "def render_config_value(", 1, "eq"),
@@ -238,6 +239,33 @@ _DELEGATING_CONSUMERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("src/apm_cli/deps/registry/auth.py", ("{redact_url_userinfo(target_url)}",)),
     ("src/apm_cli/deps/registry/resolver.py", ("redact_url_userinfo(exc.url)",)),
     ("src/apm_cli/deps/registry/url_scheme.py", ("redact_url_userinfo(url)!r",)),
+    # Catalog URLs print without userinfo or query; lock-only refs print masked (#5950).
+    (
+        "src/apm_cli/marketplace/models.py",
+        (
+            "return redact_url_userinfo(self.url, drop_query=True)",
+            "url = redact_url_userinfo(self.url, drop_query=True)",
+        ),
+    ),
+    (
+        "src/apm_cli/marketplace/errors.py",
+        (
+            "printable_ascii_text(redact_url_userinfo(locked, drop_query=True))",
+            "printable_ascii_text(redact_url_userinfo(current, drop_query=True))",
+        ),
+    ),
+    ("src/apm_cli/marketplace/catalog_binding.py", ("redact_url_userinfo(url, drop_query=True)",)),
+    ("src/apm_cli/commands/export_patch.py", ("return redact_url_userinfo(url, drop_query=True)",)),
+    ("src/apm_cli/commands/view.py", ("{display_ref(locked_ref)}",)),
+    ("src/apm_cli/commands/deps/why.py", ("display_ref(target.resolved_ref)",)),
+    (
+        "src/apm_cli/core/command_logger.py",
+        (
+            'msg += f" #{display_ref(ref)} @{sha}"',
+            'msg += f" #{display_ref(ref)}"',
+            '_rich_echo(f"    {key}: pinned to {display_ref(ref)}", color="dim")',
+        ),
+    ),
 )
 
 
@@ -468,6 +496,102 @@ def _check_hook_command_display(provider: FactsProvider) -> tuple[Violation, ...
     return tuple(findings)
 
 
+_REF_RULE_ID = "transport-platform-resolved-ref-display"
+
+# Functions that read a dependency's resolved_ref for lock I/O, resolution or
+# comparison. Any other read must be the direct argument of display_ref, so a
+# credential-shaped lock-only ref never reaches output raw (#5950). Closed world:
+# a new reader is reviewed and added here.
+_RAW_REF_READERS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("src/apm_cli/commands/outdated.py", "_check_marketplace_ref"),
+        ("src/apm_cli/commands/outdated.py", "_check_selected_dep"),
+        ("src/apm_cli/commands/view.py", "_lookup_lockfile_ref"),
+        ("src/apm_cli/deps/immutable_requirements.py", "_locked_ref_matches"),
+        ("src/apm_cli/deps/immutable_requirements.py", "ImmutableRequirements._resolve_commit"),
+        ("src/apm_cli/deps/immutable_requirements.py", "_locked_release"),
+        ("src/apm_cli/deps/immutable_requirements.py", "_replays_locked_proxy_archive"),
+        ("src/apm_cli/deps/lockfile.py", "LockedDependency.from_dict"),
+        ("src/apm_cli/deps/lockfile.py", "LockedDependency.to_dependency_ref"),
+        ("src/apm_cli/deps/lockfile.py", "LockedDependency.to_dict"),
+        ("src/apm_cli/deps/same_repo_pin.py", "same_repo_child_reference"),
+        ("src/apm_cli/drift.py", "build_download_ref"),
+        ("src/apm_cli/drift.py", "detect_ref_change"),
+        ("src/apm_cli/drift.py", "marketplace_ref_mismatch"),
+        ("src/apm_cli/install/diff_apply.py", "_plan_packages"),
+        ("src/apm_cli/install/drift.py", "_build_package_info"),
+        ("src/apm_cli/install/heals/branch_ref_drift.py", "BranchRefDriftHeal.applies"),
+        ("src/apm_cli/install/heals/branch_ref_drift.py", "BranchRefDriftHeal.execute"),
+        (
+            "src/apm_cli/install/heals/buggy_lockfile_recovery.py",
+            "BuggyLockfileRecoveryHeal.applies",
+        ),
+        ("src/apm_cli/install/locked_skill_set.py", "_rows_at_locked_commit"),
+        (
+            "src/apm_cli/install/phases/lockfile.py",
+            "LockfileBuilder._attach_marketplace_provenance",
+        ),
+        (
+            "src/apm_cli/install/phases/lockfile.py",
+            "LockfileBuilder._preserve_existing_revision_pin_tags",
+        ),
+        ("src/apm_cli/install/phases/resolve.py", "_load_lockfile"),
+        ("src/apm_cli/install/plan.py", "_recorded_ref"),
+        ("src/apm_cli/install/plan.py", "build_update_plan"),
+        ("src/apm_cli/install/sources.py", "CachedDependencySource._materialized_resolved_ref"),
+        ("src/apm_cli/install/sources.py", "CachedDependencySource.acquire"),
+        ("src/apm_cli/policy/policy_checks.py", "_check_required_package_version"),
+    }
+)
+
+
+def _raw_ref_reads(tree: ast.AST) -> list[tuple[str, int]]:
+    """``(enclosing qualname, line)`` of each resolved_ref read not wrapped in display_ref."""
+    found: list[tuple[str, int]] = []
+
+    def visit(node: ast.AST, scope: tuple[str, ...], wrapped: bool) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            scope = (*scope, node.name)
+        if (
+            isinstance(node, ast.Attribute)
+            and node.attr == "resolved_ref"
+            and isinstance(node.ctx, ast.Load)
+            and not wrapped
+        ):
+            found.append((".".join(scope) or "<module>", node.lineno))
+        is_display = isinstance(node, ast.Call) and (
+            (isinstance(node.func, ast.Name) and node.func.id == "display_ref")
+            or (isinstance(node.func, ast.Attribute) and node.func.attr == "display_ref")
+        )
+        for child in ast.iter_child_nodes(node):
+            visit(child, scope, wrapped or (is_display and child in node.args))
+
+    visit(tree, (), False)
+    return found
+
+
+def _check_resolved_ref_display(provider: FactsProvider) -> tuple[Violation, ...]:
+    findings: list[Violation] = []
+    for path in _src_python(provider, exclude={_OWNER}):
+        try:
+            tree = ast.parse(source_text(provider.file_facts(path)))
+        except SyntaxError as exc:
+            findings.append(violation(_REF_RULE_ID, path, f"unparsable source: {exc.msg}"))
+            continue
+        for qualname, line in _raw_ref_reads(tree):
+            if (path, qualname) not in _RAW_REF_READERS:
+                findings.append(
+                    violation(
+                        _REF_RULE_ID,
+                        path,
+                        f"{qualname} reads resolved_ref outside display_ref; render it through "
+                        "utils/credential_rendering.display_ref, or register a non-display reader",
+                        line=line,
+                    )
+                )
+    return tuple(findings)
+
+
 RULES: tuple[Rule, ...] = (
     Rule(
         id=_HOOK_DISPLAY_RULE_ID,
@@ -488,6 +612,16 @@ RULES: tuple[Rule, ...] = (
             "utils/credential_rendering.py; no module regrows its own redaction."
         ),
         check=_check_credential_value_rendering,
+    ),
+    Rule(
+        id=_REF_RULE_ID,
+        group=GROUP,
+        guard_ids=(_REF_RULE_ID,),
+        description=(
+            "A dependency's resolved_ref reaches output only through display_ref; other "
+            "readers are a closed list of lock, resolution and comparison functions."
+        ),
+        check=_check_resolved_ref_display,
     ),
 )
 

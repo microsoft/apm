@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from apm_cli.core.scope import manifest_file
+from apm_cli.utils.credential_rendering import display_ref
 
 from ..core.remediation import (
     BUNDLE_PACKAGES_UNRECORDED,
@@ -569,7 +570,7 @@ def _check_required_package_version(
             if actual_ref != expected_ref:
                 detail = PolicySubject(
                     pkg_name,
-                    f"expected ref '{expected_ref}', got '{actual_ref}'",
+                    f"expected ref '{expected_ref}', got '{display_ref(actual_ref)}'",
                     remedy=None,
                 )
                 if resolution == "block" or resolution == "policy-wins":  # noqa: PLR1714

@@ -129,6 +129,7 @@ class MarketplaceOriginConflictError(MarketplaceError):
     ):
         import shlex
 
+        from ..utils.credential_rendering import redact_url_userinfo
         from ..utils.diagnostics import printable_ascii_text
         from .source_identity import parse_marketplace_source
 
@@ -139,16 +140,21 @@ class MarketplaceOriginConflictError(MarketplaceError):
         self.user_scope = user_scope
         self.manifest_entry = manifest_entry
         # The locked origin is lock-file data: render it as printable ASCII and
-        # advise restoring the lock before re-registering what it names.
-        shown_locked = printable_ascii_text(locked)
-        shown_current = printable_ascii_text(current)
+        # advise restoring the lock before re-registering what it names. Both
+        # origins print without userinfo or query, which can carry a credential.
+        masked = redact_url_userinfo(locked, drop_query=True) != locked
+        shown_locked = printable_ascii_text(redact_url_userinfo(locked, drop_query=True))
+        shown_current = printable_ascii_text(redact_url_userinfo(current, drop_query=True))
         try:
             if shown_locked != locked:
                 raise ValueError(locked)
             parse_marketplace_source(locked)
         except ValueError:
+            # A shortened URL is never offered as a command to run: it names
+            # another catalog than the one the lock recorded.
+            original = " (the original URL, query included)" if masked else ""
             keep = (
-                "Otherwise, verify the locked source, then register it again with "
+                f"Otherwise, verify the locked source, then register it again{original} with "
                 f"'apm marketplace add' under the name {marketplace_name!r}."
             )
         else:

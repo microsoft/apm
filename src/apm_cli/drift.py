@@ -57,6 +57,7 @@ from typing import TYPE_CHECKING, Any
 from apm_cli.core.host_providers import effective_host_provider_identity
 from apm_cli.core.remediation import FROZEN_MARKETPLACE_UNLOCKED, MARKETPLACE_CATALOG_REPINNED
 from apm_cli.install.phases._skip_logic import _should_use_locked_ref
+from apm_cli.utils.credential_rendering import display_ref
 from apm_cli.utils.github_host import InvalidGitHubHostError, default_host
 
 if TYPE_CHECKING:
@@ -219,7 +220,8 @@ def marketplace_ref_mismatch(
         if version is None or not satisfies_range(version, spec):
             return f"manifest version '{spec}' != lockfile selected version '{locked_dep.version}'"
     elif spec != locked_dep.resolved_ref:
-        return f"manifest ref '{spec}' != lockfile ref '{locked_dep.resolved_ref or '(missing)'}'"
+        shown = display_ref(locked_dep.resolved_ref) or "(missing)"
+        return f"manifest ref '{spec}' != lockfile ref '{shown}'"
     return None
 
 
@@ -417,7 +419,8 @@ def catalog_metadata_refusal(
     ):
         return None
     locked = (
-        f"{locked_dep.get_unique_key()}#{locked_dep.resolved_ref or locked_dep.resolved_commit}"
+        f"{locked_dep.get_unique_key()}#"
+        f"{display_ref(locked_dep.resolved_ref) or locked_dep.resolved_commit}"
         if locked_dep is not None
         else "another selection"
     )

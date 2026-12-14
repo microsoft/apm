@@ -15,6 +15,7 @@ from ..constants import APM_LOCK_FILENAME
 from ..deps.lockfile import LockedDependency, LockFile
 from ..deps.why_walker import compute_why
 from ..utils.console import _rich_error
+from ..utils.credential_rendering import display_ref
 
 # The on-disk lockfile is always the YAML variant.
 _APM_LOCK_YAML = APM_LOCK_FILENAME + ".yaml"
@@ -81,8 +82,8 @@ def _format_origin(dep: LockedDependency) -> str:
         return dep.resolved_url
     if dep.source == "local" and dep.local_path:
         return dep.local_path
-    if dep.resolved_ref:
-        ref_part = dep.resolved_ref
+    ref_part = display_ref(dep.resolved_ref)
+    if ref_part:
         if dep.repo_url:
             return f"{dep.repo_url}@{ref_part}"
         return ref_part

@@ -917,6 +917,7 @@ transport-platform-private-not-found-owner
 transport-platform-proxy-http-token
 transport-platform-ref-freshness
 transport-platform-release-metadata-discovery
+transport-platform-resolved-ref-display
 transport-platform-revision-pin-lock-consistency
 transport-platform-revision-pin-outcome
 transport-platform-rmtree-callback-no-follow-chmod
