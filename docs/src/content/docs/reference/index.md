@@ -24,7 +24,7 @@ Per-command pages live under [`reference/cli/`](./cli/install/). Grouped by life
 
 ## Deprecations
 
-Deprecated surfaces still work. Each row names the replacement, the release that deprecated it, and the removal version its warning announces. "Not scheduled" means no removal version is set. A removal version older than your APM still works: that horizon passed without a removal.
+Deprecated surfaces still work. Each row names the replacement, the release that deprecated it, and the removal version its warning announces. "Not scheduled" means no removal version is set. A removal version older than your APM still works: that horizon passed without a removal. From 0.41.0, removals follow the [deprecation policy](./compatibility/#versions-and-deprecations).
 
 <!-- BEGIN GENERATED: deprecations (scripts/render_deprecations_table.py) -->
 | Deprecated | Use instead | Deprecated since | Removal | How APM tells you |
@@ -75,6 +75,7 @@ Deprecated without a warning today:
 |--------------------------------------------------------------|------------------------------------------------------------------|
 | [Manifest schema](./manifest-schema/)                        | Every field in `apm.yml`                                         |
 | [Lockfile spec](./lockfile-spec/)                            | `apm.lock.yaml` schema, semantics, and integrity contract        |
+| [Compatibility guarantees](./compatibility-guarantees/)      | What stays stable across releases, per surface, and what enforces it |
 | [Policy schema](./policy-schema/)                            | `apm-policy.yml` rules, merge semantics, severity                |
 | [Registry HTTP API](./registry-http-api/)                    | Wire contract for APM registry servers: endpoints, auth, errors  |
 | [Targets matrix](./targets-matrix/)                          | Which primitive types each target (Copilot, Claude, ...) supports |
