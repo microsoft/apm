@@ -145,12 +145,14 @@ def _resolve_apm_binary() -> Path | None:
     Resolution order (prefers the build under test over a system install):
       1. ``APM_BINARY_PATH`` env var (CI sets this after the build step). When
          set, this path is authoritative and invalid values fail closed.
-      2. ``./dist/<platform>/apm`` (local build convention).
-      3. ``shutil.which("apm")`` lookup on ``PATH``.
+      2. ``./dist/<platform>/apm`` (local build convention; CI jobs that
+         build or download the binary into ``dist/`` rely on it).
+      3. The verified ``apm`` console script of this interpreter's
+         environment (``tests/utils/apm_launcher.py``), i.e. the build
+         under test.
 
-    The order intentionally pushes ``PATH`` last so that a globally
-    installed ``apm`` does not silently shadow the local build a
-    contributor is trying to validate.
+    ``PATH`` is never consulted: a globally installed ``apm`` is another
+    build and must not stand in for the one under test.
     """
     env_path = os.environ.get("APM_BINARY_PATH")
     if env_path is not None:
@@ -176,11 +178,12 @@ def _resolve_apm_binary() -> Path | None:
     if local is not None:
         return local.resolve()
 
-    on_path = shutil.which("apm")
-    if on_path:
-        return Path(on_path).resolve()
+    from tests.utils.apm_launcher import LauncherError, console_script
 
-    return None
+    try:
+        return console_script().resolve()
+    except LauncherError:
+        return None
 
 
 def _is_e2e_mode() -> bool:

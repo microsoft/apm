@@ -62,6 +62,22 @@ def test_explicit_binary_path_is_authoritative(
     assert integration_conftest._resolve_apm_binary() == configured.resolve()
 
 
+def test_unpinned_selection_never_takes_a_path_apm(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without APM_BINARY_PATH or dist/, the build under test wins over PATH."""
+    decoy = tmp_path / "apm"
+    decoy.write_text("#!/bin/sh\n", encoding="utf-8")
+    decoy.chmod(0o755)
+    monkeypatch.delenv("APM_BINARY_PATH", raising=False)
+    monkeypatch.setattr(integration_conftest, "_local_dist_apm_binary", lambda: None)
+    monkeypatch.setattr(integration_conftest.shutil, "which", lambda _name: str(decoy))
+    script = Path(sysconfig.get_path("scripts")) / ("apm.exe" if os.name == "nt" else "apm")
+
+    assert integration_conftest._resolve_apm_binary() == script.resolve()
+
+
 def test_missing_explicit_binary_path_fails_without_fallback(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

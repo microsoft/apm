@@ -68,8 +68,7 @@ NOT_LAUNCHES = {
     "dedented-non-cli-child": 'S = textwrap.dedent("""\n    from apm_cli.utils '
     + 'import realpath\n    """)\nrun([sys.executable, "-c", S])\n',
 }
-# Allowlisted probes and how many launches each holds: the entry exempts them,
-# the rule still sees them.
+# Allowlisted probes and how many launches each holds: only the entry exempts them.
 ALLOWED_PROBES = {"tests/unit/test_auth_command.py": 1, "tests/unit/test_cli_sigterm.py": 2}
 
 
@@ -97,10 +96,14 @@ def test_prose_and_written_console_scripts_are_not_launches(shape: str) -> None:
 
 
 @pytest.mark.parametrize("path", sorted(ALLOWED_PROBES))
-def test_allowlisted_probe_is_refused_anywhere_else(path: str) -> None:
-    assert ALLOWED[path]
+def test_removing_an_allowlist_entry_makes_its_suite_a_finding(
+    path: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     source = (ROOT / path).read_text(encoding="utf-8")
-    assert len(_lines(_TARGET, source)) == ALLOWED_PROBES[path]
+    assert ALLOWED[path]
+    assert _lines(path, source) == []
+    monkeypatch.delitem(ALLOWED, path)
+    assert len(_lines(path, source)) == ALLOWED_PROBES[path]
 
 
 def test_perf_harness_cannot_start_apm_through_uv_run() -> None:

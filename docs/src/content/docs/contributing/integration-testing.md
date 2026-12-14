@@ -153,7 +153,7 @@ what the test family you want actually requires.
 | `requires_github_token` | A token usable against `github.com` / GitHub Models | `export GITHUB_APM_PAT=...` (or `GITHUB_TOKEN`) |
 | `requires_ado_pat` | Azure DevOps PAT for ADO host tests | `export ADO_APM_PAT=...` |
 | `requires_ado_bearer` | Azure CLI signed in + opt-in flag | `az login` and `export APM_TEST_ADO_BEARER=1` |
-| `requires_apm_binary` | A built `apm` binary on disk or `PATH` | `scripts/build-binary.sh` (or set `APM_BINARY_PATH`) |
+| `requires_apm_binary` | A built `apm` binary or this environment's `apm` console script | `scripts/build-binary.sh` (or set `APM_BINARY_PATH`) |
 | `requires_runtime_codex` | The `codex` runtime on `PATH` or under `~/.apm/runtimes/`; optional `min_version="0.163.0"` requires a stable release at or above that version on `PATH` | `apm runtime setup codex` |
 | `requires_runtime_copilot` | The GitHub Copilot CLI runtime installed under `~/.apm/runtimes/` | `apm runtime setup copilot` |
 | `requires_runtime_llm` | The `llm` runtime installed under `~/.apm/runtimes/` | `apm runtime setup llm` |
@@ -459,12 +459,12 @@ the `hermetic_packaged_sample` fixture (which sets `GIT_CONFIG_COUNT` and
 
 Tests that need to shell out to a real `apm` binary use the
 `apm_binary_path` fixture and the `requires_apm_binary` marker. The
-binary is resolved in this order, so a local build is preferred over a
-system install:
+binary is resolved in this order; `PATH` is never consulted, so a system
+install cannot stand in for the build under test:
 
 1. `APM_BINARY_PATH` env var
 2. `./dist/apm-<os>-<arch>/apm` (the layout produced by `scripts/build-binary.sh`)
-3. `shutil.which("apm")`
+3. this environment's `apm` console script (`tests/utils/apm_launcher.py`)
 
 `apm_engine_command` is the canonical fixture for narrowly scoped Python
 filesystem-boundary fault injection: it returns this environment's `apm`
