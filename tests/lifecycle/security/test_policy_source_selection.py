@@ -107,24 +107,36 @@ def _output(result: CommandResult) -> str:
     return result.stdout + result.stderr
 
 
-@pytest.mark.parametrize("op", ["install", "update", "audit", "status"])
-def test_selected_source_replaces_discovery(lifecycle_world: World, op: str) -> None:
-    world = lifecycle_world
+OPS = ["install", "update", "audit", "status"]
+MUTATING = ("install", "update")
+
+
+def _prepare(world: World, op: str) -> None:
+    """Split-host checkout; update and audit start from an installed package."""
     _split_host(world)
     if op in ("update", "audit"):
         _installed_without_policy(world)
-    url = _serve(world, "deny.yml", _document("deny-pkg"))
-    _select(world, url)
-    replay = _replay(world)
-    before = replay.observe()
 
-    argv = {
+
+def _argv(world: World, op: str) -> list[str]:
+    return {
         "install": ["install", world.packages[DENIED_PACKAGE].spec],
         "update": ["update"],
         "audit": ["audit", "--ci"],
         "status": ["policy", "status"],
     }[op]
-    result = _run(world, argv)
+
+
+@pytest.mark.parametrize("op", OPS)
+def test_selected_source_replaces_discovery(lifecycle_world: World, op: str) -> None:
+    world = lifecycle_world
+    _prepare(world, op)
+    url = _serve(world, "deny.yml", _document("deny-pkg"))
+    _select(world, url)
+    replay = _replay(world)
+    before = replay.observe()
+
+    result = _run(world, _argv(world, op))
 
     assert _git_host_policy_requests(world) == [], world.services.egress_log()
     assert _source_requests(world), "the selected source was never fetched"
@@ -133,7 +145,7 @@ def test_selected_source_replaces_discovery(lifecycle_world: World, op: str) -> 
         assert result.returncode == 0, _output(result)
         return
     assert result.returncode == 1, _output(result)
-    if op in ("install", "update"):
+    if op in MUTATING:
         assert not oracles.durable_changes(before, replay.observe())
 
 
@@ -164,18 +176,19 @@ def test_unset_source_keeps_discovery(lifecycle_world: World) -> None:
     assert any(entry["host"] == SSH_HOST for entry in world.services.egress_log())
 
 
-def test_warm_cache_sends_no_request_to_the_git_host(lifecycle_world: World) -> None:
+@pytest.mark.parametrize("op", OPS)
+def test_warm_cache_sends_no_request_to_the_git_host(lifecycle_world: World, op: str) -> None:
     world = lifecycle_world
-    _split_host(world)
+    _prepare(world, op)
     warn = {**_ALLOW, "enforcement": "warn", "dependencies": {"deny": ["nobody/*"]}}
     _select(world, _serve(world, "warn.yml", yaml.safe_dump(warn).encode()))
     assert _run(world, ["policy", "status"]).returncode == 0
     world.services.proxy.clear()
 
-    result = _install_exec(world)
+    result = _run(world, _argv(world, op))
 
     assert result.returncode == 0, _output(result)
-    assert SOURCE_HOST in _output(result), "install did not name the active source"
+    assert SOURCE_HOST in _output(result), "the command did not name the active source"
     assert _git_host_policy_requests(world) == [], world.services.egress_log()
     assert _source_requests(world) == [], "a fresh cached copy was fetched again"
 
@@ -221,10 +234,13 @@ def _age_policy_cache(world: World) -> None:
         meta_file.write_text(json.dumps(meta), encoding="utf-8")
 
 
+@pytest.mark.parametrize("op", ["install", "update", "audit"])
 @pytest.mark.parametrize("failure", ["missing", "malformed", "unreachable", "stale-cache"])
-def test_unusable_selected_source_stops_install(lifecycle_world: World, failure: str) -> None:
+def test_unusable_selected_source_stops_the_command(
+    lifecycle_world: World, failure: str, op: str
+) -> None:
     world = lifecycle_world
-    _split_host(world)
+    _prepare(world, op)
     if failure == "missing":
         _select(world, str(world.root / "no-such-policy.yml"))
     elif failure == "malformed":
@@ -241,12 +257,13 @@ def test_unusable_selected_source_stops_install(lifecycle_world: World, failure:
     replay = _replay(world)
     before = replay.observe()
 
-    result = _install_exec(world)
+    result = _run(world, _argv(world, op))
 
     assert result.returncode == 1, _output(result)
     assert "APM_POLICY_SOURCE" in _output(result), _output(result)
     assert _git_host_policy_requests(world) == [], world.services.egress_log()
-    assert not oracles.durable_changes(before, replay.observe())
+    if op in MUTATING:
+        assert not oracles.durable_changes(before, replay.observe())
 
 
 def test_audit_policy_replaces_the_selected_source(lifecycle_world: World) -> None:
@@ -294,16 +311,17 @@ def test_disable_wins_over_a_selected_source(lifecycle_world: World) -> None:
     assert _git_host_policy_requests(world) == [] and _source_requests(world) == []
 
 
-def test_extends_parent_on_the_source_host(lifecycle_world: World) -> None:
+@pytest.mark.parametrize("op", OPS)
+def test_extends_parent_on_the_source_host(lifecycle_world: World, op: str) -> None:
     world = lifecycle_world
-    _split_host(world)
+    _prepare(world, op)
     parent = _serve(world, "base.yml", _document("deny-pkg"))
     leaf = {**_ALLOW, "name": "selected-leaf", "extends": parent}
     _select(world, _serve(world, "leaf.yml", yaml.safe_dump(leaf).encode()))
 
-    result = _install_exec(world)
+    result = _run(world, _argv(world, op))
 
-    assert result.returncode == 1, _output(result)
+    assert result.returncode == (0 if op == "status" else 1), _output(result)
     paths = {entry["path"] for entry in _source_requests(world)}
     assert {"/policies/leaf.yml", "/policies/base.yml"} <= paths, paths
     assert _git_host_policy_requests(world) == [], world.services.egress_log()

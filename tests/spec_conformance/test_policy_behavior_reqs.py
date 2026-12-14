@@ -8,6 +8,7 @@ and what it returns.
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -121,14 +122,15 @@ def test_operator_selected_source_replaces_every_provider(
     monkeypatch.setenv("APM_POLICY_SOURCE", str(selected))
     monkeypatch.chdir(project)
 
-    result = CliRunner().invoke(policy, ["status", "--no-cache"])
+    result = CliRunner().invoke(policy, ["status", "--no-cache", "--json"])
 
     assert fetches.calls == []
     assert result.exit_code == 0, result.output
+    source = json.loads(result.stdout)["source"]
     if usable:
-        assert "selected.yml" in result.output, result.output
+        assert source.endswith("selected.yml"), source
     else:
-        assert "APM_POLICY_SOURCE" in result.output and "missing.yml" in result.output
+        assert source.startswith("APM_POLICY_SOURCE ") and source.endswith("missing.yml")
 
 
 # --- req-pl-004: extends pinned to the leaf host -------------------------------
