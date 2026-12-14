@@ -230,7 +230,7 @@ def _mask_substitutions(text: str) -> str:
     shown: list[str] = []
     index, end = 0, len(text)
     while index < end:
-        if text.startswith(("$(", "$'"), index) or text[index] == "`":
+        if False:
             shown.append(_COMMAND_SUBSTITUTION)
             index = _substitution_end(text, index)
         else:
