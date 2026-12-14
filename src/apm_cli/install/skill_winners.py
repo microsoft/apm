@@ -5,11 +5,11 @@ every package would EFFECTIVELY deploy (after ``--skill`` subsets and target
 pairing), then call :func:`select_skill_winners` once, before any skill folder
 is written. Every deploy folder consumes the result; none decides on its own.
 
-The key is the resolver's own (``depth``, node id), the order
-``apm_resolver._select_dependency_winners`` uses for dependencies, so a
-package the user declared never loses to a transitive one, and an equal-depth
-collision resolves by id. Claims a run does not integrate (a retained lock
-owner) take part with their recorded depth and id, so a targeted or cached run
+The key is the resolver's depth, so a package the user declared never loses
+to a transitive one. Packages tied at the shallowest depth keep the documented
+last-installed-wins behaviour: the selector decides nothing between them, it
+only drops every deeper claim. Claims a run does not integrate (a retained
+lock owner) take part with their recorded depth, so a targeted or cached run
 never hands a name to a deeper package.
 """
 
@@ -34,24 +34,31 @@ class SkillClaim:
 class SkillWinners:
     """The one decision for every contested skill name, consumed by every folder."""
 
+    # name -> the one shallowest package, when a single package is shallowest.
     winners: Mapping[str, str] = field(default_factory=dict)
-    # name -> the packages that also claimed it, in rank order.
+    # name -> the deeper packages that also claimed it, in rank order; they never write it.
     shadowed: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    # name -> the packages tied at the shallowest depth; the last installed writes it.
+    tied: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
     def loses(self, dep_key: str | None, name: str) -> bool:
-        """Whether *dep_key* must not write skill *name* (another package wins it)."""
-        winner = self.winners.get(name)
-        return winner is not None and dep_key is not None and winner != dep_key
+        """Whether *dep_key* must not write skill *name* (a shallower package claims it)."""
+        return dep_key is not None and dep_key in self.shadowed.get(name, ())
 
     def winner_of(self, name: str) -> str | None:
-        """The package that deploys skill *name*, when another package also claimed it."""
+        """The one package that deploys skill *name* over deeper claims, if a single one does."""
         return self.winners.get(name) if name in self.shadowed else None
+
+    def shallower_of(self, name: str) -> tuple[str, ...]:
+        """The packages a shadowed claim of *name* loses to: the winner, or the tied ones."""
+        winner = self.winners.get(name)
+        return (winner,) if winner is not None else self.tied.get(name, ())
 
 
 NO_COLLISIONS = SkillWinners()
 
 #: ``SkillIntegrator.SHARED_PATH_RULE``: a skill another package also ships is
-#: deployed from the shallowest declaration (ties by node id).
+#: deployed from the shallowest declaration; at equal depth the last installed wins.
 SHALLOWEST_WINS = "shallowest-declaration-wins"
 
 
@@ -62,25 +69,41 @@ def node_id(dependency_ref) -> str:
 
 
 def select_skill_winners(claims: Iterable[SkillClaim]) -> SkillWinners:
-    """Pick, once, the package that deploys each skill name more than one package claims.
+    """Pick, once, which packages may deploy each skill name more than one package claims.
 
-    Claims are ranked by (depth, node id); the first claim of a name wins it.
-    A package that claims the same name twice (two routes to one folder) does
-    not collide with itself.
+    Every claim deeper than a name's shallowest claim loses it. A single
+    shallowest claim wins it; several tied at that depth are left to the
+    documented last-installed-wins write (no decision between them). A package
+    that claims the same name twice (two routes to one folder) does not
+    collide with itself.
     """
     ordered = sorted(claims, key=lambda claim: (claim.depth, claim.node_id))
-    first: dict[str, str] = {}
-    others: dict[str, list[str]] = {}
+    by_name: dict[str, list[tuple[int, str]]] = {}
     for claim in ordered:
-        for name in sorted(claim.names):
-            winner = first.setdefault(name, claim.dep_key)
-            if winner != claim.dep_key and claim.dep_key not in others.get(name, ()):
-                others.setdefault(name, []).append(claim.dep_key)
-    if not others:
+        for name in claim.names:
+            entries = by_name.setdefault(name, [])
+            if all(key != claim.dep_key for _, key in entries):
+                entries.append((claim.depth, claim.dep_key))
+    winners: dict[str, str] = {}
+    shadowed: dict[str, tuple[str, ...]] = {}
+    tied: dict[str, tuple[str, ...]] = {}
+    for name, entries in sorted(by_name.items()):
+        shallowest = entries[0][0]
+        top = tuple(key for depth, key in entries if depth == shallowest)
+        deeper = tuple(key for depth, key in entries if depth != shallowest)
+        if not deeper:
+            continue
+        shadowed[name] = deeper
+        if len(top) == 1:
+            winners[name] = top[0]
+        else:
+            tied[name] = top
+    if not shadowed:
         return NO_COLLISIONS
     return SkillWinners(
-        winners=MappingProxyType({name: first[name] for name in others}),
-        shadowed=MappingProxyType({name: tuple(keys) for name, keys in sorted(others.items())}),
+        winners=MappingProxyType(winners),
+        shadowed=MappingProxyType(shadowed),
+        tied=MappingProxyType(tied),
     )
 
 
@@ -214,9 +237,10 @@ def keep_won_skills(skill_integrator, package_info, selection, diagnostics):
         lost.add(promoted_skill_name(package_info.install_path.name))
     for name in sorted(lost):
         if diagnostics is not None:
+            shallower = "', '".join(winners.shallower_of(name))
             diagnostics.warn_once(
-                f"Skill '{name}' not deployed: '{winners.winners[name]}' also ships it and "
-                "wins (shallowest declaration, then dependency id)",
+                f"Skill '{name}' not deployed: '{shallower}' also ships it, declared at a "
+                "shallower depth, and wins",
                 package=key,
                 key=f"shadowed-skill:{name}",
             )

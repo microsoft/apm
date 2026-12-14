@@ -1,12 +1,13 @@
 """APMLifecycle: the shallowest declaration wins a same-name skill in every folder (#5832).
 
 PROMISE: P-OWN-skill-layout, P-INV-I1, P-INV-I2 -- when two packages ship a skill with
-the same name, the one declared shallowest (ties by dependency id, the resolver's key)
-is deployed in every skill folder, the lockfile never records the other package as
-deploying those files, one warning names both packages and the winner, and a
-re-install writes nothing (source: issue #5832 record 7679517735).
+the same name at different depths, the one declared shallower is deployed in every
+skill folder, the lockfile never records the other package as deploying those files,
+one warning names both packages and the winner, and a re-install writes nothing; at
+equal depth the documented last-writer behaviour is unchanged (source: issue #5832
+record 7692520500; reference/cli/install.md, shared skill assets).
 CELL: OP=install,install SRC=git PRIM=skills SCOPE=project TGT=claude+copilot
-DEPTH=declared-vs-transitive|equal-depth
+DEPTH=declared-vs-transitive|equal-depth|equal-depth+deeper ORDER=declared-first|declared-last
 """
 
 from __future__ import annotations
@@ -59,20 +60,21 @@ def _review_copies(consumer: Path) -> dict[str, str]:
     }
 
 
+@pytest.mark.parametrize("declared_first", [True, False], ids=["tools-first", "suite-first"])
 def test_a_declared_skill_wins_over_a_transitive_one_in_every_folder(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, declared_first: bool
 ) -> None:
+    """The #5832 report: tools (declared) and suite -> extras (depth 2) both ship review."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
     extras = _publish(world, "extras", skill=True)
     suite = _publish(world, "suite", skill=False, deps=(("extras", extras),))
     tools = _publish(world, "tools", skill=True)
+    deps = (
+        {"git": remote_url("tools"), "ref": tools},
+        {"git": remote_url("suite"), "ref": suite},
+    )
     consumer = world.consumer(
-        "consumer",
-        targets=_TARGETS,
-        deps=(
-            {"git": remote_url("tools"), "ref": tools},
-            {"git": remote_url("suite"), "ref": suite},
-        ),
+        "consumer", targets=_TARGETS, deps=deps if declared_first else deps[::-1]
     )
 
     installed = world.apm(consumer, "install", "--no-policy")
@@ -96,26 +98,76 @@ def test_a_declared_skill_wins_over_a_transitive_one_in_every_folder(
     assert tree_bytes(consumer) == settled, output(again)
 
 
-def test_equal_depth_resolves_by_dependency_id_and_warns(
-    tmp_path: Path, apm_binary_path: Path
-) -> None:
+def _equal_depth_world(tmp_path: Path, apm_binary_path: Path, *, deeper: bool, order: str):
+    """alpha and beta (both declared) ship review; with *deeper*, suite -> extras ships it too."""
     world = MarketplacePackWorld.create(tmp_path, apm_binary_path)
-    beta = _publish(world, "beta", skill=True)
     alpha = _publish(world, "alpha", skill=True)
-    consumer = world.consumer(
-        "consumer",
-        targets=_TARGETS,
-        deps=(
-            {"git": remote_url("beta"), "ref": beta},
-            {"git": remote_url("alpha"), "ref": alpha},
-        ),
-    )
+    beta = _publish(world, "beta", skill=True)
+    deps = [
+        {"git": remote_url("alpha"), "ref": alpha},
+        {"git": remote_url("beta"), "ref": beta},
+    ]
+    if deeper:
+        extras = _publish(world, "extras", skill=True)
+        suite = _publish(world, "suite", skill=False, deps=(("extras", extras),))
+        deps.insert(
+            0 if order == "deeper-first" else len(deps), {"git": remote_url("suite"), "ref": suite}
+        )
+    if order == "beta-first":
+        deps.reverse()
+    return world, world.consumer("consumer", targets=_TARGETS, deps=tuple(deps))
+
+
+@pytest.mark.parametrize("order", ["alpha-first", "beta-first"])
+def test_an_equal_depth_collision_keeps_the_last_writer_as_before(
+    tmp_path: Path, apm_binary_path: Path, order: str
+) -> None:
+    """Equal depth is unchanged from 0.40.2: the package installed last writes the skill.
+
+    Install integrates equal-depth packages in dependency-id order, so beta is
+    written last and its copy is deployed; the documented summary line names the
+    replacement (reference/cli/install.md, shared skill assets).
+    """
+    world, consumer = _equal_depth_world(tmp_path, apm_binary_path, deeper=False, order=order)
 
     installed = world.apm(consumer, "install", "--no-policy")
 
+    text = output(installed)
     copies = _review_copies(consumer)
-    assert copies, output(installed)
-    assert all("from alpha" in body for body in copies.values()), (copies, output(installed))
-    warning = [line for line in installed.stdout.splitlines() if "review" in line and "[!]" in line]
-    assert len(warning) == 1, output(installed)
-    assert "acme/alpha" in warning[0] and "acme/beta" in warning[0], warning
+    assert copies, text
+    assert all("from beta" in body for body in copies.values()), (copies, text)
+    assert "1 skill replaced by a different package (last installed wins)" in text, text
+    assert "not deployed" not in text, text
+    lock = world.lock(consumer)
+    beta_files = set(lock_dep(lock, "acme/beta")["deployed_files"])
+    alpha_files = set(lock_dep(lock, "acme/alpha").get("deployed_files") or ())
+    for folder in copies:
+        assert folder in beta_files, (folder, beta_files)
+        assert not any(path.startswith(folder) for path in alpha_files), (folder, alpha_files)
+
+
+@pytest.mark.parametrize("order", ["deeper-first", "deeper-last"])
+def test_a_deeper_skill_loses_to_an_equal_depth_tie_in_every_order(
+    tmp_path: Path, apm_binary_path: Path, order: str
+) -> None:
+    """A transitive copy never wins, even against a tie; the tie still follows last-writer."""
+    world, consumer = _equal_depth_world(tmp_path, apm_binary_path, deeper=True, order=order)
+
+    installed = world.apm(consumer, "install", "--no-policy")
+
+    text = output(installed)
+    copies = _review_copies(consumer)
+    assert copies, text
+    assert all("from beta" in body for body in copies.values()), (copies, text)
+    lock = world.lock(consumer)
+    extras_files = set(lock_dep(lock, "acme/extras").get("deployed_files") or ())
+    beta_files = set(lock_dep(lock, "acme/beta")["deployed_files"])
+    for folder in copies:
+        assert folder in beta_files, (folder, beta_files)
+        assert not any(path.startswith(folder) for path in extras_files), (folder, extras_files)
+    shadowed = [line for line in installed.stdout.splitlines() if "not deployed" in line]
+    assert len(shadowed) == 1, text
+    assert all(name in shadowed[0] for name in ("acme/extras", "acme/alpha", "acme/beta")), shadowed
+    settled = tree_bytes(consumer)
+    again = world.apm(consumer, "install", "--no-policy")
+    assert tree_bytes(consumer) == settled, output(again)

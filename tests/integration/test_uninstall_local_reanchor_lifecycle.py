@@ -1117,25 +1117,29 @@ def _shared_skill_world(
     e_first: bool = True,
     target: str = "claude",
     install: tuple[str, ...] = (),
+    peer: str = "z",
 ) -> ReplayWorld:
-    """e and z both ship skill ``shared``; z declares ``../e`` (#5048).
+    """e and *peer* both ship skill ``shared``; *peer* declares ``../e`` (#5048).
 
-    A shared skill goes to the shallowest declaration, ties by id (#5832): e
-    wins today, and after the re-anchor pushes e to depth 2, z wins.
+    Both are direct, so the last installed of the two writes ``shared``. The
+    re-anchor pushes e to depth 2, where the shallower *peer* wins it (#5832):
+    with the default peer z, installed after e, the writer stays z; with a
+    peer that sorts before e (``c``), e writes today and the re-anchor would
+    change the writer to the peer.
     """
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     vendor = world.project / "vendor"
     _skill_package(vendor / "e", "e")
-    _skill_package(vendor / "z", "z", ("../e",))
-    for name, body in (("e", "E"), ("z", "E" if same else "Z")):
+    _skill_package(vendor / peer, peer, ("../e",))
+    for name, body in (("e", "E"), (peer, "E" if same else "Z")):
         write(
             vendor / name / ".apm/skills/shared/SKILL.md",
             f"---\nname: shared\ndescription: Shared skill\n---\n# {body}\n",
         )
     if e_first:
-        _manifest(world, ["./vendor/e"], ["./vendor/z"])
+        _manifest(world, ["./vendor/e"], [f"./vendor/{peer}"])
     else:
-        _manifest(world, ["./vendor/z", "./vendor/e"], [])
+        _manifest(world, [f"./vendor/{peer}", "./vendor/e"], [])
     manifest = load_yaml(world.project / "apm.yml")
     manifest["targets"] = [target]
     dump_yaml(manifest, world.project / "apm.yml")
@@ -1194,8 +1198,12 @@ def test_a_reanchor_records_the_shared_skill_writer_a_fresh_install_records(
 def test_a_reanchor_that_changes_a_shared_skill_writer_refuses(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """#5048 cell 2: the next install would write e's different bytes; refuse first."""
-    world = _shared_skill_world(tmp_path, apm_binary_path, same=False)
+    """#5048 cell 2: the next install would write c's different bytes; refuse first.
+
+    e writes ``shared`` today (installed after c at depth 1); after the re-anchor
+    c is the shallower declaration and wins it (#5832).
+    """
+    world = _shared_skill_world(tmp_path, apm_binary_path, same=False, peer="c")
 
     _assert_refused_before_any_write(world, ".claude/skills/shared", "would change its writer")
 
@@ -1204,7 +1212,7 @@ def test_a_reanchor_without_a_receipt_for_a_carried_shared_skill_refuses(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """#5048 cell 3: ownership moves only with a receipt APM can verify."""
-    world = _shared_skill_world(tmp_path, apm_binary_path, same=True)
+    world = _shared_skill_world(tmp_path, apm_binary_path, same=True, peer="c")
     (receipt,) = (world.isolated.home / ".apm" / "deployment-receipts").glob("*.json")
     data = json.loads(receipt.read_text(encoding="utf-8"))
     data["records"] = [row for row in data["records"] if row["value"] != _SHARED_SKILL]
@@ -1222,7 +1230,7 @@ def test_a_reanchor_ranks_shared_skill_writers_as_install_orders_them(
     """#5048: install orders by lock key, which here disagrees with repo_url order.
 
     After the re-anchor ``local:vendor/e`` and ``local:vendor/a/x`` share depth
-    2; by key x sorts first and wins ``shared`` (#5832), by repo_url e would.
+    2; by key e installs last and writes ``shared``, by repo_url x would.
     """
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     vendor = world.project / "vendor"
@@ -1250,9 +1258,9 @@ def test_a_reanchor_weighs_every_provider_of_a_shared_skill(
 ) -> None:
     """#5048 R2: e, z and y ship ``shared``; the prediction weighs every provider.
 
-    e and z are direct (depth 1) and e wins by id (#5832). After the re-anchor
-    e and y share depth 2, so z, which neither held nor gained a rank, is the
-    shallowest and a fresh install records it: not the re-anchored package.
+    e and z are direct (depth 1) and z, installed after e, writes ``shared``; y
+    is transitive and never wins it (#5832). After the re-anchor e and y share
+    depth 2, so z stays the shallowest writer: not the re-anchored package.
     """
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     vendor = world.project / "vendor"
@@ -1271,7 +1279,7 @@ def test_a_reanchor_weighs_every_provider_of_a_shared_skill(
         row["value"]: row["active_owner"]
         for row in load_yaml(world.project / "apm.lock.yaml")["deployments"]
     }
-    assert owners[_SHARED_SKILL] == "local:vendor/e", owners
+    assert owners[_SHARED_SKILL] == "./vendor/z", owners
 
     world.apm("uninstall", "./vendor/e")
 
@@ -1279,7 +1287,7 @@ def test_a_reanchor_weighs_every_provider_of_a_shared_skill(
         row["value"]: row["active_owner"]
         for row in load_yaml(world.project / "apm.lock.yaml")["deployments"]
     }
-    assert owners[_SHARED_SKILL] == "local:vendor/z", owners
+    assert owners[_SHARED_SKILL] == "./vendor/z", owners
     _assert_reanchored_like_a_full_install(world)
 
 
@@ -1299,7 +1307,7 @@ def test_a_reanchor_carries_a_shared_skill_directory_claim_spelled_with_a_slash(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """#5048 review: ``.claude/skills/shared/`` is the same claim as without the "/"."""
-    world = _shared_skill_world(tmp_path, apm_binary_path, same=True)
+    world = _shared_skill_world(tmp_path, apm_binary_path, same=True, peer="c")
     directory = ".claude/skills/shared"
     lock = load_yaml(world.project / "apm.lock.yaml")
     for row in lock["deployments"]:
@@ -1318,14 +1326,14 @@ def test_a_reanchor_carries_a_shared_skill_directory_claim_spelled_with_a_slash(
         row["value"].rstrip("/"): row["active_owner"]
         for row in load_yaml(world.project / "apm.lock.yaml")["deployments"]
     }
-    assert owners[directory] == owners[_SHARED_SKILL] == "local:vendor/z", owners
+    assert owners[directory] == owners[_SHARED_SKILL] == "./vendor/c", owners
 
 
 def test_a_reanchor_refuses_a_directory_only_shared_skill_claim(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """#5048 review: a directory claim alone cannot prove its files' bytes; refuse."""
-    world = _shared_skill_world(tmp_path, apm_binary_path, same=False)
+    world = _shared_skill_world(tmp_path, apm_binary_path, same=False, peer="c")
     lock = load_yaml(world.project / "apm.lock.yaml")
     lock["deployments"] = [row for row in lock["deployments"] if row["value"] != _SHARED_SKILL]
     for row in lock["dependencies"]:
@@ -1340,24 +1348,25 @@ def test_a_reanchor_refuses_a_directory_only_shared_skill_claim(
 def test_a_reanchor_refuses_an_unclaimed_shared_member_whose_bytes_would_change(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """#5048 review: under a directory-only claim, a member e' would rewrite refuses.
+    """#5048 review: under a directory-only claim, a member c would rewrite refuses.
 
-    e wins ``shared`` today and deploys its ``asset.txt``; after the re-anchor
-    z is the shallowest and would write its own over it (#5832).
+    e, installed after c at depth 1, writes ``shared`` and its ``asset.txt``
+    today; after the re-anchor c is the shallowest and would write its own
+    ``asset.txt`` over it (#5832).
     """
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     vendor = world.project / "vendor"
     _skill_package(vendor / "e", "e")
     _skill_package(vendor / "y", "y")
-    _skill_package(vendor / "z", "z", ("../e", "../y"))
-    for name in ("e", "y", "z"):
+    _skill_package(vendor / "c", "c", ("../e", "../y"))
+    for name in ("e", "y", "c"):
         write(
             vendor / name / ".apm/skills/shared/SKILL.md",
             "---\nname: shared\ndescription: Shared skill\n---\n# S\n",
         )
     write(vendor / "e" / ".apm/skills/shared/asset.txt", "E\n")
-    write(vendor / "z" / ".apm/skills/shared/asset.txt", "Z\n")
-    _manifest(world, ["./vendor/e"], ["./vendor/z"])
+    write(vendor / "c" / ".apm/skills/shared/asset.txt", "C\n")
+    _manifest(world, ["./vendor/e"], ["./vendor/c"])
     (world.project / ".claude").mkdir()
     world.apm("install")
     members = ".claude/skills/shared/"
@@ -1384,7 +1393,7 @@ def test_a_reanchor_refuses_a_shared_skill_on_a_root_several_targets_deploy(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
     """#5048 review: on .agents/skills the new writer's target is not provable; refuse."""
-    world = _shared_skill_world(tmp_path, apm_binary_path, same=True, target="copilot")
+    world = _shared_skill_world(tmp_path, apm_binary_path, same=True, target="copilot", peer="c")
     assert (world.project / ".agents/skills/shared/SKILL.md").is_file()
 
     _assert_refused_before_any_write(world, ".agents/skills/shared", "would change its writer")

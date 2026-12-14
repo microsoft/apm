@@ -2,7 +2,8 @@
 
 Re-anchoring moves a kept local package deeper in the graph, so it ranks
 later. A skill that another package also ships goes to the shallowest
-declaration (``install/skill_winners.py``, #5832), so a fresh install can
+declaration, the last installed among equal depths (``install/skill_winners.py``,
+#5832), so a fresh install can
 record a different final writer than the lock holds. Before any write, the
 post-rename lock is replayed offline through audit replay (the install
 integrators), every package's own output is attributed, and each re-ranked
@@ -109,14 +110,13 @@ def _candidates(path: str, rendered: dict, providers: dict, skill_roots: dict) -
     }
 
 
-def _ranked_writer(candidates: Any, rank: dict[str, int], *, skill: bool) -> str:
+def _ranked_writer(candidates: Any, rank: dict[str, tuple[int, int]], *, skill: bool) -> str:
     """The writer a fresh install records among *candidates*.
 
-    A skill goes to the skill-winner selector's pick: *rank* is install's
-    (depth, id) order, so ranking each provider by its position asks the one
-    owner (``select_skill_winners``) for the winner install deploys, the
-    shallowest declaration, ties by id (#5832). Any other primitive is still
-    written by the package install integrates last.
+    *rank* is each key's (depth, position in install's order). A skill asks the
+    one owner (``select_skill_winners``, #5832): every candidate deeper than the
+    shallowest loses; among those tied at the shallowest depth, as for any other
+    primitive, the package install integrates last writes it.
     """
     from ...install.skill_winners import SkillClaim, select_skill_winners
 
@@ -124,10 +124,11 @@ def _ranked_writer(candidates: Any, rank: dict[str, int], *, skill: bool) -> str
         return max(candidates, key=rank.__getitem__)
     name = "skill"
     winners = select_skill_winners(
-        SkillClaim(dep_key=key, depth=rank[key], node_id=key, names=frozenset({name}))
+        SkillClaim(dep_key=key, depth=rank[key][0], node_id=key, names=frozenset({name}))
         for key in candidates
     )
-    return winners.winners[name]
+    deeper = set(winners.shadowed.get(name, ()))
+    return max((key for key in candidates if key not in deeper), key=rank.__getitem__)
 
 
 def _carriable(claims: list, path: str, skill_roots: dict[str, set[str]]) -> bool:
@@ -246,8 +247,8 @@ def _render_providers(post: Any, project_root: Path) -> dict[str, dict[str, str]
     return None if scratch is None else providers
 
 
-def _install_rank(post: Any) -> dict[str, int]:
-    """Each lock key's position in install's integration order (depth, unique key)."""
+def _install_rank(post: Any) -> dict[str, tuple[int, int]]:
+    """Each lock key's (depth, position in install's integration order)."""
     from ...deps.apm_resolver import _select_dependency_winners
     from ...deps.dependency_graph import DependencyNode
 
@@ -257,7 +258,10 @@ def _install_rank(post: Any) -> dict[str, int]:
         if key != "."
     ]
     ordered, _winners = _select_dependency_winners(nodes)
-    return {node.dependency_ref.get_unique_key(): index for index, node in enumerate(ordered)}
+    return {
+        node.dependency_ref.get_unique_key(): (node.depth, index)
+        for index, node in enumerate(ordered)
+    }
 
 
 def _file_records(post: Any) -> dict[str, list]:
