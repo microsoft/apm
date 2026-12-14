@@ -515,7 +515,8 @@ def _in_retired_shape(
     from apm_cli.mcp_env_reference import retired_placeholders
 
     if fingerprint is True and isinstance(native, dict) and current is not None:
-        if retired_placeholders(client.managed_server_config(native), current):
+        managed = client.managed_server_config
+        if retired_placeholders(managed(native), managed(current), info):
             return True  # an earlier release wrote a placeholder as text (#5881)
     if fingerprint is False:
         return False

@@ -10,6 +10,7 @@ from apm_cli.mcp_env_reference import (
     EnvKind,
     EnvReference,
     env_reference,
+    retired_placeholders,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-mcp-env-reference")]
@@ -196,3 +197,36 @@ def test_an_env_value_left_as_a_reference_is_not_a_value(tmp_path, monkeypatch):
         "${TOKEN}", {"TOKEN": "${TOKEN}"}, adapter, host_environment=True
     )
     assert resolved == "host-value"
+
+
+def _heals(template: str, old: str, new: str) -> bool:
+    """*old* written for a declaration spelling *template*, against the render *new*."""
+    info = {"_raw_stdio": {"args": [template]}}
+    return retired_placeholders({"args": [old]}, {"args": [new]}, info)
+
+
+@pytest.mark.parametrize(
+    ("template", "old", "new", "heals"),
+    [
+        ("--t=${T}", "--t=${T}", "--t=sek", True),
+        ("${T}", "${T}-x", "sek", False),  # an append beside the placeholder
+        ("--k=aXb:${T}", "--k=a.b:${T}", "--k=aXb:sek", False),  # a metacharacter is literal
+        ("--o1={o1}", "--o1={o1}", "--o1=", True),  # an unset template renders empty
+        ("${T}", "literal-{o2}", "literal-new", False),  # braces the declaration never spelled
+        ("${A}${B}", "${A}${B}", "xy", True),  # adjacent placeholders
+        ("ab${T}ba", "ab${T}ba", "aba", False),  # prefix and suffix would overlap
+        ("${A}-${B}", "${A}-${B}", "x-y-z", True),
+        ("${A}-${B}-${C}", "${A}-${B}-${C}", "x-y-z", True),  # middles found in order
+    ],
+)
+def test_a_retired_placeholder_heals_only_its_exact_render(
+    template: str, old: str, new: str, heals: bool
+) -> None:
+    assert _heals(template, old, new) is heals
+
+
+def test_another_field_edit_is_not_a_retired_placeholder() -> None:
+    info = {"_raw_stdio": {"args": ["${T}"]}}
+    native = {"command": "edited", "args": ["${T}"]}
+
+    assert retired_placeholders(native, {"command": "npx", "args": ["sek"]}, info) is False

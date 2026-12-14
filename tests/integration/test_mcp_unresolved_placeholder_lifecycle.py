@@ -16,7 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -343,7 +343,11 @@ def test_a_local_bundle_reads_only_the_variables_its_server_declares(
 # -- An entry an earlier release wrote with the placeholder text heals on the next
 # plain install, proven by its recorded fingerprint; an edited entry is left alone.
 def _as_an_earlier_release_wrote_it(
-    scene: HarnessScene, target: str, user: bool, old_args: list[str], edit: bool
+    scene: HarnessScene,
+    target: str,
+    user: bool,
+    old_args: list[str],
+    edit: str | Callable[[dict], None],
 ) -> bytes:
     """Rewrite the entry and its lock fingerprint to an earlier release's output."""
     from apm_cli.factory import ClientFactory
@@ -355,8 +359,14 @@ def _as_an_earlier_release_wrote_it(
     entry["args"] = old_args
     client = ClientFactory.create_client(target, project_root=scene.project, user_scope=user)
     fingerprint = client.managed_fingerprint(entry)
-    if edit:
+    if callable(edit):
+        edit(entry)
+    elif edit == "user-edited":
         entry["hcHand"] = "kept"
+    elif edit == "value-edited":
+        # A value-only edit beside the old placeholder: a masked fingerprint
+        # still proves the entry, but it is no longer what that release wrote.
+        entry["args"] = [*old_args[:1], f"{old_args[1]}-edited", *old_args[2:]]
     document["mcpServers"][name] = entry
     ending = "\n" if original.endswith("\n") else ""
     path.write_text(json.dumps(document, indent=2) + ending, encoding="utf-8")
@@ -393,10 +403,10 @@ _EARLIER = {
 }
 
 
-@pytest.mark.parametrize("edit", [False, True], ids=["as-written", "user-edited"])
+@pytest.mark.parametrize("edit", ["as-written", "user-edited", "value-edited"])
 @pytest.mark.parametrize("case", list(_EARLIER))
 def test_an_entry_written_with_a_placeholder_heals_on_the_next_install(
-    scene: HarnessScene, case: str, edit: bool
+    scene: HarnessScene, case: str, edit: str
 ) -> None:
     target, user, old_args = _EARLIER[case]
     scene.env["CI"] = "true"
@@ -417,8 +427,8 @@ def test_an_entry_written_with_a_placeholder_heals_on_the_next_install(
     result = scene.install(target, user=user)
 
     assert _HOST_SECRET not in result.stdout + result.stderr, describe(result)
-    if edit:
-        # Not proven APM's as it stands: left exactly as the user has it.
+    if edit != "as-written":
+        # Edited after that release wrote it: left exactly as the user has it.
         assert path.read_bytes() == earlier, describe(result)
         return
     assert result.returncode == 0, describe(result)
@@ -426,6 +436,68 @@ def test_an_entry_written_with_a_placeholder_heals_on_the_next_install(
     # I2: a converged repeat rewrites nothing.
     assert scene.install(target, user=user).returncode == 0
     assert path.read_bytes() == healed
+
+
+_SECRET_REF = "${HOST_ONLY_SECRET}"
+# An edit beside a placeholder an earlier release wrote as text: the masked
+# fingerprint still proves the entry, but only that release's exact render heals.
+_EDITS_BESIDE = {
+    "same-arg-append": (
+        ["-y", "helper-srv", "--token", _SECRET_REF],
+        lambda entry: entry["args"].__setitem__(3, f"{_SECRET_REF}-x"),
+    ),
+    "other-field": (
+        ["-y", "helper-srv", "--token", _SECRET_REF],
+        lambda entry: entry.__setitem__("command", "npx-edited"),
+    ),
+    "metachar-literal": (
+        ["-y", "helper-srv", f"--k=aXb:{_SECRET_REF}"],
+        lambda entry: entry["args"].__setitem__(2, f"--k=a.b:{_SECRET_REF}"),
+    ),
+}
+
+
+@pytest.mark.parametrize("edit", list(_EDITS_BESIDE))
+def test_an_edit_beside_an_old_placeholder_is_kept(scene: HarnessScene, edit: str) -> None:
+    old_args, change = _EDITS_BESIDE[edit]
+    scene.env["CI"] = "true"
+    scene.env["HOST_ONLY_SECRET"] = _HOST_SECRET
+    scene.write_manifest([{**_helper(), "args": old_args}], user=True)
+    first = scene.install("antigravity", user=True)
+    assert first.returncode == 0, describe(first)
+    path = scene.config_path("antigravity", user=True)
+    earlier = _as_an_earlier_release_wrote_it(scene, "antigravity", True, old_args, change)
+
+    result = scene.install("antigravity", user=True)
+
+    # Not that release's exact render: kept as the user has it, silently, as a
+    # proven value edit always is (#5911).
+    assert result.returncode == 0, describe(result)
+    assert path.read_bytes() == earlier, path.read_text(encoding="utf-8")
+    output = (result.stdout + result.stderr).splitlines()
+    assert not [line for line in output if "helper-srv" in line and "[!]" in line], output
+    assert _HOST_SECRET not in result.stdout + result.stderr, describe(result)
+
+
+def test_braces_inside_a_resolved_value_are_not_a_retired_placeholder(
+    scene: HarnessScene,
+) -> None:
+    scene.env["CI"] = "true"
+    scene.env["HOST_ONLY_SECRET"] = "literal-{o2}"
+    scene.write_manifest([_helper()], user=True)
+    first = scene.install("antigravity", user=True)
+    assert first.returncode == 0, describe(first)
+    path = scene.config_path("antigravity", user=True)
+    written = path.read_bytes()
+    assert b"literal-{o2}" in written, written
+
+    # The value changed in the environment; the entry APM wrote is kept as
+    # written, never rewritten as if "{o2}" were a placeholder (#5881).
+    scene.env["HOST_ONLY_SECRET"] = "literal-new"
+    result = scene.install("antigravity", user=True)
+
+    assert result.returncode == 0, describe(result)
+    assert path.read_bytes() == written, path.read_text(encoding="utf-8")
 
 
 def test_a_declared_env_reference_left_unset_is_refused_not_written(scene: HarnessScene) -> None:

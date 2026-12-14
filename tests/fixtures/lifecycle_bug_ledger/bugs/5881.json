@@ -25,6 +25,11 @@
     "tests/integration/test_mcp_unexpanded_argument_lifecycle.py::test_codex_project_scope_skips_and_writes_no_value",
     "tests/integration/test_mcp_unexpanded_argument_lifecycle.py::test_an_input_reference_is_skipped_with_one_warning",
     "tests/integration/test_mcp_unexpanded_argument_lifecycle.py::test_an_input_server_never_breaks_the_other_servers_or_targets",
-    "tests/integration/test_mcp_unexpanded_argument_lifecycle.py::test_an_unexpanded_argument_reference_warns_once"
+    "tests/integration/test_mcp_unexpanded_argument_lifecycle.py::test_an_unexpanded_argument_reference_warns_once",
+    "tests/integration/test_mcp_unresolved_placeholder_lifecycle.py::test_an_entry_written_with_a_placeholder_heals_on_the_next_install",
+    "tests/integration/test_mcp_unresolved_placeholder_lifecycle.py::test_an_edit_beside_an_old_placeholder_is_kept",
+    "tests/integration/test_mcp_unresolved_placeholder_lifecycle.py::test_braces_inside_a_resolved_value_are_not_a_retired_placeholder",
+    "tests/lifecycle/scenarios/test_mcp_entry_fingerprint.py::test_an_unedited_entry_with_a_host_argument_reference_is_removed",
+    "tests/lifecycle/scenarios/test_mcp_entry_fingerprint.py::test_a_literal_reference_entry_with_no_fingerprint_survives_removal"
   ]
 }

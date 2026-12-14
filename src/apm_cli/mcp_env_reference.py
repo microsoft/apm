@@ -288,17 +288,94 @@ _PLACEHOLDER_RE = re.compile(
 )
 
 
-def retired_placeholders(native: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
-    """Whether *native*'s args or env carry a placeholder *current* no longer writes.
+def retired_placeholders(
+    native: Mapping[str, Any], current: Mapping[str, Any], info: Mapping[str, Any] | None
+) -> bool:
+    """Whether *native* is *current* as an earlier release wrote it, placeholders as text.
 
     An earlier release wrote an unset ``{name}`` or an unexpanded reference as
-    text (#5881); the current render writes a value or a native reference instead.
+    text (#5881). *native* qualifies only when its other fields equal *current*'s
+    and each differing ``args`` or ``env`` value is its current value with the
+    placeholders the declaration (*info*) spells still in place: an unrelated
+    edit, or braces inside a resolved value, never qualify.
     """
+    declared = _declared_spellings(info)
+    fields = ("args", "env")
+    if not declared or {k: v for k, v in native.items() if k not in fields} != {
+        k: v for k, v in current.items() if k not in fields
+    }:
+        return False
+    old_args, new_args = native.get("args") or [], current.get("args") or []
+    old_env, new_env = native.get("env") or {}, current.get("env") or {}
+    if len(old_args) != len(new_args) or set(old_env) != set(new_env):
+        return False
+    pairs = [*zip(old_args, new_args, strict=True), *((old_env[k], new_env[k]) for k in old_env)]
+    changed = [(old, new) for old, new in pairs if old != new]
+    return bool(changed) and all(
+        isinstance(old, str) and isinstance(new, str) and _as_written(old, declared, new)
+        for old, new in changed
+    )
 
-    def found(entry: Mapping[str, Any]) -> set[str]:
-        return set(_PLACEHOLDER_RE.findall(json.dumps([entry.get("args"), entry.get("env")])))
 
-    return bool(found(native) - found(current))
+def _declared_spellings(info: Mapping[str, Any] | None) -> set[str]:
+    """The placeholders the declaration spells; a variable counts in any reference form."""
+    sources = [(info or {}).get(key) for key in ("_raw_stdio", "packages", "_apm_env_overlay")]
+    spelled = set(_PLACEHOLDER_RE.findall(json.dumps(sources, default=str)))
+    names = {
+        match.group(1) or match.group(2) for match in map(_SAME_NAME_RE.match, spelled) if match
+    }
+    return spelled | {
+        form.format(name) for name in names for form in ("${{{}}}", "${{env:{}}}", "<{}>")
+    }
+
+
+def _as_written(old: str, spellings: set[str], new: str) -> bool:
+    """Whether *old* is *new* with declared placeholders written as text in its place.
+
+    Each placeholder in *old* stands for any text, matched in linear time with no
+    pattern built from *old* (a config file's content): the first and last
+    literals anchor *new*, and each middle literal is found leftmost, in order,
+    between them.
+    """
+    literals = _split_on(old, spellings)
+    if len(literals) == 1:
+        return False
+    head, *middle, tail = literals
+    if len(new) < len(head) + len(tail) or not new.startswith(head) or not new.endswith(tail):
+        return False
+    cursor, end = len(head), len(new) - len(tail)
+    for literal in middle:
+        found = new.find(literal, cursor, end)
+        if found < 0:
+            return False
+        cursor = found + len(literal)
+    return True
+
+
+_CLOSERS = {"{": "}", "$": "}", "<": ">"}
+
+
+def _split_on(value: str, spellings: set[str]) -> list[str]:
+    """*value*'s literals around each declared spelling, in one pass.
+
+    A spelling ends at its only closer (``}`` or ``>``), so the one candidate at
+    each opener is the text up to the next closer, at most the longest spelling
+    long: one bounded find and one set lookup per opener.
+    """
+    longest = max(map(len, spellings), default=0)
+    literals: list[str] = []
+    start = index = 0
+    while index < len(value):
+        closer = _CLOSERS.get(value[index])
+        end = value.find(closer, index, index + longest) if closer else -1
+        if end < 0 or value[index : end + 1] not in spellings:
+            index += 1
+            continue
+        literals.append(value[start:index])
+        index = end + 1
+        start = index
+    literals.append(value[start:])
+    return literals
 
 
 class RuntimeEnvSubstitution:
