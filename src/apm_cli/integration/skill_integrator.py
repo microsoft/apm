@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from apm_cli.core import remediation as _remediation
 from apm_cli.install.deployed_paths import deployed_path_entry
 from apm_cli.install.services import enforce_agent_plugin_deployment_boundary
-from apm_cli.install.skill_winners import SHALLOWEST_WINS, keep_won_skills
+from apm_cli.install.skill_winners import SHALLOWEST_WINS, keep_won_skills, source_memo_key
 from apm_cli.integration import write_seam
 from apm_cli.integration.base_integrator import BaseIntegrator
 from apm_cli.integration.skill_adoption import (
@@ -382,6 +382,8 @@ class SkillIntegrator(BaseIntegrator):
             dict[Path, tuple[Mapping[str, str], Mapping[str, str]]] | None
         ) = None
         self._skill_files: list[Path] = []
+        # Skill sources the run's same-name decision listed, reused by the write (#5832).
+        self.skill_source_memo: dict = {}
         self._skill_changed_dirs: set[Path] = set()  # destinations whose bytes changed
         # Promoted skills whose pre-existing unowned copy already matched, per skills root.
         self._skill_adopted: dict[Path, set[str]] = {}
@@ -1663,10 +1665,12 @@ class SkillIntegrator(BaseIntegrator):
             )
         self._skill_recorded_hashes = snapshots[lockfile_root]
 
+        # The selection the same-name decision read, when this run made one (#5832).
+        decided = self.skill_source_memo.get(source_memo_key(package_info))
         # Canonicalize only the root; preserve descendant links and caller metadata.
         package_info = copy(package_info)
         package_info.install_path = package_info.install_path.resolve()
-        selection = self.selected_skill_sources(package_info)
+        selection = decided if decided is not None else self.selected_skill_sources(package_info)
         selection = keep_won_skills(self, package_info, selection, diagnostics)
 
         if selection.route == "subskills":

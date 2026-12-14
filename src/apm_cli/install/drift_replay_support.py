@@ -285,7 +285,9 @@ def owned_hook_entry_drift(deploy_root: Path, targets) -> list[tuple[str, list[s
     return edited
 
 
-def replay_skill_winners(prepared, converged_targets, *, attributing: bool = False):
+def replay_skill_winners(
+    prepared, converged_targets, *, attributing: bool = False, skill_integrator=None
+):
     """The one same-name skill decision for a replay, before its first scratch write (#5832).
 
     *prepared* are ``(lock_dep, install_path, package_info, selection)`` for every package
@@ -293,6 +295,8 @@ def replay_skill_winners(prepared, converged_targets, *, attributing: bool = Fal
     with the targets its recorded layout selects, at its locked depth, and
     ``select_skill_winners`` decides once, as install does.
     """
+    if skill_integrator is not None:
+        skill_integrator.skill_source_memo = {}  # this replay's listings only, never a prior one
     if attributing:
         # A per-package attribution (an uninstall re-anchor) needs every provider's
         # own render; its caller picks the writer with the selector itself.
@@ -302,6 +306,7 @@ def replay_skill_winners(prepared, converged_targets, *, attributing: bool = Fal
     from apm_cli.install.audit_target_roots import replay_targets
     from apm_cli.install.skill_winners import (
         SkillClaim,
+        decided_skill_sources,
         effective_skill_names,
         node_id,
         select_skill_winners,
@@ -323,6 +328,11 @@ def replay_skill_winners(prepared, converged_targets, *, attributing: bool = Fal
                     selected=selection.skill_subset,
                     skill_pairing=selection.skill_pairing,
                     target_names=tuple(target.name for target in targets),
+                    source_selection=(
+                        decided_skill_sources(skill_integrator, package_info)
+                        if skill_integrator is not None
+                        else None
+                    ),
                 ),
             )
         )

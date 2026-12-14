@@ -63,3 +63,30 @@ def test_an_ineligible_name_does_not_compete() -> None:
 
     assert not winners.shadowed
     assert not winners.loses("acme/extras", "review")
+
+
+def test_the_decision_and_the_write_read_one_skill_source_listing(tmp_path) -> None:
+    """The write reuses the listing the decision read, even if a source appears in between."""
+    from types import SimpleNamespace
+
+    from apm_cli.install.skill_winners import decided_skill_sources, effective_skill_names
+    from apm_cli.models.apm_package import APMPackage, DependencyReference, PackageInfo, PackageType
+
+    root = tmp_path / "tools"
+    (root / ".apm" / "skills" / "review").mkdir(parents=True)
+    (root / ".apm" / "skills" / "review" / "SKILL.md").write_text("---\nname: review\n---\n")
+    (root / "apm.yml").write_text("name: tools\nversion: 1.0.0\n")
+    info = PackageInfo(
+        package=APMPackage.from_apm_yml(root / "apm.yml"),
+        install_path=root,
+        dependency_ref=DependencyReference.parse("acme/tools"),
+        package_type=PackageType.APM_PACKAGE,
+    )
+    integrator = SimpleNamespace(skill_source_memo={})
+
+    decided = decided_skill_sources(integrator, info)
+    (root / ".apm" / "skills" / "late").mkdir()
+    (root / ".apm" / "skills" / "late" / "SKILL.md").write_text("---\nname: late\n---\n")
+
+    assert decided_skill_sources(integrator, info) is decided
+    assert effective_skill_names(info, source_selection=decided) == frozenset({"review"})

@@ -113,6 +113,7 @@ def effective_skill_names(
     selected: Iterable[str] | None = None,
     skill_pairing=None,
     target_names: tuple[str, ...] = (),
+    source_selection=None,
 ) -> frozenset[str]:
     """The skill folder names *package_info* would deploy, as its write sites name them.
 
@@ -125,7 +126,9 @@ def effective_skill_names(
     from apm_cli.integration.skill_integrator import SkillIntegrator
     from apm_cli.integration.skill_preflight import selected_skill_sources
 
-    selection = selected_skill_sources(package_info)
+    selection = (
+        source_selection if source_selection is not None else selected_skill_sources(package_info)
+    )
     if selection.route == "none":
         return frozenset()
     names: set[str] = set()
@@ -180,6 +183,38 @@ def _retained_claims(lockfile, integrated: set[str], ranks) -> list[SkillClaim]:
     return claims
 
 
+def source_memo_key(package_info) -> tuple[str, str] | None:
+    """The per-run memo key of *package_info*'s skill sources: its dependency and install path.
+
+    The install path is taken as materialized (no realpath), so keying costs no I/O.
+    """
+    dep_ref = getattr(package_info, "dependency_ref", None)
+    path = getattr(package_info, "install_path", None)
+    if dep_ref is None or path is None:
+        return None
+    return dep_ref.get_unique_key(), str(path)
+
+
+def decided_skill_sources(skill_integrator, package_info):
+    """List *package_info*'s skill sources once per run and keep them for the write.
+
+    The decision and the integrator read the same ``SkillSourceSelection``
+    (one listing per package per run), so a source that changes between the
+    decision and the write cannot split them. The memo lives on one
+    integrator instance and is reset with each decision.
+    """
+    from apm_cli.integration.skill_preflight import selected_skill_sources
+
+    key = source_memo_key(package_info)
+    memo = skill_integrator.skill_source_memo
+    if key is not None and key in memo:
+        return memo[key]
+    selection = selected_skill_sources(package_info)
+    if key is not None:
+        memo[key] = selection
+    return selection
+
+
 def install_skill_winners(ctx, materialized, deployment_plans) -> SkillWinners:
     """Decide every contested skill name of an install run, once, before its first write.
 
@@ -188,6 +223,8 @@ def install_skill_winners(ctx, materialized, deployment_plans) -> SkillWinners:
     """
     ranks = _graph_ranks(getattr(ctx, "dependency_graph", None))
     target_names = tuple(target.name for target in ctx.targets or ())
+    skill_integrator = ctx.integrators["skill"]
+    skill_integrator.skill_source_memo = {}
     claims: list[SkillClaim] = []
     integrated: set[str] = set()
     for source, materialization in materialized:
@@ -200,11 +237,16 @@ def install_skill_winners(ctx, materialized, deployment_plans) -> SkillWinners:
         depth, nid = ranks.get(key, (1, node_id(dep_ref)))
         plan = deployment_plans.get(key)
         selected = getattr(getattr(plan, "source_plan", None), "selected_skill_names", None)
-        names = effective_skill_names(info, selected=selected, target_names=target_names)
+        names = effective_skill_names(
+            info,
+            selected=selected,
+            target_names=target_names,
+            source_selection=decided_skill_sources(skill_integrator, info),
+        )
         claims.append(SkillClaim(key, depth, nid, names))
     claims += _retained_claims(getattr(ctx, "existing_lockfile", None), integrated, ranks)
     winners = select_skill_winners(claims)
-    ctx.integrators["skill"].skill_winners = winners
+    skill_integrator.skill_winners = winners
     return winners
 
 
