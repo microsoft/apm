@@ -19,7 +19,9 @@ MODULES = (
 )
 
 
-@pytest.mark.parametrize("mutant", ["none", "M1", "M2", "M3", "M4", "M5", "M6", "M7", "M6,M7"])
+@pytest.mark.parametrize(
+    "mutant", ["none", "M1", "M2", "M3", "M4", "M5", "M6", "M7", "M6,M7", "M8", "M4,M8"]
+)
 def test_mutant_kills(mutant: str, apm_binary_path: Path) -> None:
     env = {**os.environ, "MUTANT_6079": "" if mutant == "none" else mutant}
     env["APM_BINARY_PATH"] = str(apm_binary_path)

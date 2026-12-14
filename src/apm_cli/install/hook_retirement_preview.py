@@ -274,7 +274,7 @@ def _retired_by_plan(
             user_scope=ctx.scope is InstallScope.USER,
             dep_targets_active=selection.consumer_restriction_active,
             allowed_targets=set(selection.consumer_allowed_targets),
-            source_plan=plan.source_plan,
+            source_plan=None if "M8" in _M else plan.source_plan,
             retiring_targets=frozenset(t.name for t in selection.excluded_targets),
         )
         entries.extend(getattr(result, "retired_hook_entries", ()) or ())
