@@ -188,7 +188,7 @@ def test_a_forward_law_outside_the_list_family_fails() -> None:
 
 # -- fault credits (#6315) ---------------------------------------------------------
 
-_CREDITED_LAW = "list.reflects_lifecycle_state"
+_CREDITED_LAW = "list.target_is_filter"
 
 
 def _credited_row() -> dict:

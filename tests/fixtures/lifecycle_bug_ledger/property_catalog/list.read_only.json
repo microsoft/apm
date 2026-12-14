@@ -3,8 +3,6 @@
   "phase": 0,
   "oracle_tier": "open-world",
   "law": "apm list, with any flag combination, changes no file, starts no process, opens no socket, runs no update check and never creates the APM home.",
-  "credit": {
-    "test": "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home",
-    "fault": "law-read-only-update-check"
-  }
+  "forward": "#6315",
+  "forward_reason": "QL review PX18 c01987ee on #6349: the law test observes files and the APM home only; no process or socket observation backs 'starts no process, opens no socket'; missing proof listed on #6315 (comment 7717074119)."
 }
