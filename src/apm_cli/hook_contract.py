@@ -352,7 +352,7 @@ def display_hook_document(document: object) -> str:
                 return argument_words(value)
             return [shown(item, masked) for item in value]
         if not isinstance(value, str):
-            return REDACTED if masked and value is not None else value
+            return value
         if masked:  # a pure reference names another value; it is shown as written
             return value.strip() if _PURE_REFERENCE_RE.match(value.strip()) else REDACTED
         return display_hook_command(value)
