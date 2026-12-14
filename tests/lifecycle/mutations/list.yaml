@@ -146,21 +146,21 @@ mutations:
     status: planned
   - id: law-read-only-update-check
     promise: P-LAW-list.read_only
-    owner: src/apm_cli/commands/list_cmd.py::list_cmd
+    owner: src/apm_cli/cli.py::cli
     breaks: the list path runs the update check or creates the APM home
     red: a write, mkdir or socket event; the durable tree differs
     red_cells: canary-pair
     status: planned
   - id: law-exit-on-drift
     promise: P-LAW-list.exit_contract
-    owner: src/apm_cli/commands/list_cmd.py::list_cmd
+    owner: src/apm_cli/commands/list_cmd.py::_run
     breaks: list returns 1 on drift
     red: exit != 0 for the modified fixture
     red_cells: canary-pair
     status: planned
   - id: law-audit-ignores-drift
     promise: P-LAW-list.audit_is_the_gate
-    owner: src/apm_cli/commands/list_cmd.py::list_cmd
+    owner: src/apm_cli/commands/list_cmd.py::_run
     breaks: list exits nonzero on drift
     red: list exit != 0 while audit --ci exits 1
     red_cells: canary-pair
@@ -202,7 +202,7 @@ mutations:
     status: planned
   - id: law-ci-marker-ignored
     promise: P-LAW-list.ci_isolation
-    owner: src/apm_cli/commands/list_cmd.py::list_cmd
+    owner: src/apm_cli/lens/ci_scope.py::is_ci
     breaks: is_ci() ignores GITHUB_ACTIONS when CI=false
     red: a profile-path read event
     red_cells: canary-pair
