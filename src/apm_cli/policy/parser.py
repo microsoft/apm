@@ -296,7 +296,7 @@ def _validate_executables(data: dict, warnings: list[str]) -> None:
 def _build_policy(data: dict) -> ApmPolicy:
     """Build an ApmPolicy from a validated dict."""
     if not data:
-        return ApmPolicy(authored=frozenset())
+        return _with_authorship(ApmPolicy(), {})
 
     from ..core.target_detection import (
         canonical_policy_target_name,
@@ -431,7 +431,7 @@ def _build_policy(data: dict) -> ApmPolicy:
         enforce=_parse_tuple(ex_data.get("enforce")) if ex_data.get("enforce") is not None else (),
     )
 
-    return ApmPolicy(
+    policy = ApmPolicy(
         name=data.get("name", "") or "",
         version=data.get("version", "") or "",
         extends=data.get("extends"),
@@ -448,8 +448,34 @@ def _build_policy(data: dict) -> ApmPolicy:
         security=security,
         bin_deploy=bin_deploy,
         executables=executables,
-        authored=_authored_paths(data),
     )
+    return _with_authorship(policy, data)
+
+
+# Private, parser-owned record of the fields one document authored (#6000).
+# Deliberately not a dataclass field: merge, cache serialization and equality
+# never see it, and any rebuilt policy (merge, ``dataclasses.replace``) drops it.
+_AUTHORED_ATTR = "_apm_authored_paths"
+
+
+def _with_authorship(policy: ApmPolicy, data: dict) -> ApmPolicy:
+    object.__setattr__(policy, _AUTHORED_ATTR, _authored_paths(data))
+    return policy
+
+
+def authored_paths(policy: ApmPolicy | None) -> frozenset[str] | None:
+    """Dotted field paths *policy*'s own document set; ``None`` when unproven.
+
+    Only a policy this parser built from a document carries them; a merged,
+    rebuilt or :func:`forget_authorship` policy does not.
+    """
+    return getattr(policy, _AUTHORED_ATTR, None)
+
+
+def forget_authorship(policy: ApmPolicy) -> ApmPolicy:
+    """Drop the record for a policy parsed from canonical (fully spelled-out) YAML."""
+    object.__setattr__(policy, _AUTHORED_ATTR, None)
+    return policy
 
 
 def _authored_paths(data: dict, prefix: str = "") -> frozenset[str]:

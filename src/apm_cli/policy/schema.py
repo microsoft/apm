@@ -314,6 +314,3 @@ class ApmPolicy:
     # ``executables:`` instead.
     bin_deploy: BinDeployPolicy = field(default_factory=BinDeployPolicy)
     executables: ExecutablesPolicy = field(default_factory=ExecutablesPolicy)
-    # Dotted field paths the parsed document authored (#6000). Set only by the
-    # parser; a merged or cache-parsed policy carries ``None`` (unproven).
-    authored: frozenset[str] | None = field(default=None, compare=False, repr=False)

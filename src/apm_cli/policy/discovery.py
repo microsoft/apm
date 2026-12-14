@@ -9,7 +9,6 @@ import logging
 import os
 import threading
 import time
-from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlparse, urlsplit
 
@@ -67,7 +66,7 @@ from .discovery_support import (
 )
 from .explicit_source import compose_explicit_policy
 from .outcome_routing import keep_policy_answer
-from .parser import PolicyValidationError, load_policy
+from .parser import PolicyValidationError, forget_authorship, load_policy
 from .project_config import (
     _DEFAULT_HASH_ALGORITHM,
     ProjectPolicyConfigError,
@@ -1737,7 +1736,7 @@ def _read_cache_entry(
         # warnings from canonical cache YAML are intentionally not user-facing.
         policy, _warnings = load_policy(serialized)
         # Canonical cache YAML spells out every field: it proves no authorship.
-        policy = replace(policy, authored=None)
+        forget_authorship(policy)
         effective_ttl = capped_ttl(policy.cache.ttl) if ttl is None else ttl
         cached_warnings = meta.get("warnings", [])
         if not isinstance(cached_warnings, list):

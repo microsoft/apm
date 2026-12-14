@@ -163,9 +163,12 @@ def single_origins(policy: ApmPolicy | None) -> RuleOrigins | None:
     """Evidence for one freshly parsed policy; ``None`` when its authorship is unproven.
 
     Only the parser records which fields a document authored
-    (``ApmPolicy.authored``); a merged or cache-parsed policy carries none.
+    (:func:`~apm_cli.policy.parser.authored_paths`); a merged or
+    cache-parsed policy carries none.
     """
-    authored = getattr(policy, "authored", None)
+    from .parser import authored_paths
+
+    authored = authored_paths(policy)
     if policy is None or authored is None:
         return None
     return RuleOrigins(
@@ -285,7 +288,8 @@ def _attribute(hit: RuleHit, origins: RuleOrigins | None) -> dict:
         sources = [pos for pos, value in authored if value == hit.entry]
         if sources:
             return _row(hit, "direct", sources)
-        if hit.entry == _RULES[hit.rule][1] and not authored:
+        # No policy authored the winning value: a silent policy's built-in won.
+        if hit.entry == _RULES[hit.rule][1]:
             return _row(hit, "default")
     return _row(hit, "unknown")
 
