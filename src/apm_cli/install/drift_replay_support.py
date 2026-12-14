@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from shutil import rmtree
+from shutil import copytree, rmtree
 
 
 def _owned_entries_by_source(canonical: bytes) -> dict[str | None, list[str]]:
@@ -59,6 +59,13 @@ def _clear_path(path: Path) -> None:
         rmtree(path)
         return
     path.unlink()
+
+
+def _copy_install_tree(source: Path, target: Path) -> None:
+    """Clone one materialized package tree into the scratch modules root."""
+    _clear_path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    copytree(source, target, symlinks=True)
 
 
 def _make_integrators():

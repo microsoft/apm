@@ -34,7 +34,7 @@ import tempfile
 import tracemalloc
 from dataclasses import dataclass, replace
 from pathlib import Path
-from shutil import copytree, rmtree
+from shutil import rmtree
 from typing import TYPE_CHECKING, Any
 
 import click
@@ -80,6 +80,7 @@ from apm_cli.install.drift_render import (
 )
 from apm_cli.install.drift_replay_support import (  # noqa: F401 -- re-exported for callers
     _clear_path,
+    _copy_install_tree,
     _make_integrators,
     _only_retired_sources_differ,
     _owned_entries_by_source,
@@ -209,13 +210,6 @@ def _make_scratch_root(project_root: Path) -> Path:
 
     atexit.register(_cleanup)
     return scratch
-
-
-def _copy_install_tree(source: Path, target: Path) -> None:
-    """Clone one materialized package tree into the scratch modules root."""
-    _clear_path(target)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    copytree(source, target, symlinks=True)
 
 
 # ---------------------------------------------------------------------------
