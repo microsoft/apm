@@ -490,14 +490,10 @@ def annotate_update_plan_refs(
     already chose for its key (*semver_resolutions*), so a package-scoped tag
     never reaches the plain resolver's range branch (#6271).
     """
-    from apm_cli.drift import in_update_scope
-
     if not update_refs:
         return deps_to_install
     for dep_ref in deps_to_install:
         if (
-            not in_update_scope(dep_ref, update_keys) and _locked_commit(existing_lockfile, dep_ref)
-        ) or (
             dep_ref.get_unique_key() in failed_keys
             or getattr(dep_ref, "resolved_reference", None) is not None
             or dep_ref.is_local
