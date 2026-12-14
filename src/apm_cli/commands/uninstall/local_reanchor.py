@@ -589,13 +589,14 @@ def _materialization_moves(lockfile, nodes, modules_dir: Path, label):
             # case-insensitive filesystem honors (#5091).
             # A short name: the package name may already be near the length limit.
             step = current.with_name(f".apm-case-{secrets.token_hex(4)}")
-            if step.exists():
+            if os.path.lexists(step):
                 raise LocalReanchorRefused(
                     f"{label(key)} stays, but {modules_path(step, modules_dir)} is in the way"
                 )
             moves += [(current, step), (step, target)]
             continue
-        if target.exists():
+        # lexists: a dangling link at the destination is occupied too, refused before any move.
+        if os.path.lexists(target):
             raise LocalReanchorRefused(
                 f"{label(key)} stays, but its re-anchored directory "
                 f"{target.relative_to(modules_dir).as_posix()} in apm_modules already exists"
