@@ -62,10 +62,12 @@ def _mutate(monkeypatch: pytest.MonkeyPatch, old: str, new: str) -> None:
 
 
 def _fails(cell: str) -> bool:
+    from tests.unit.policy import test_unmanaged_projection_roots as roots
     from tests.unit.policy.test_policy_checks_io import TestUnmanagedFiles
 
+    function = getattr(roots, cell, None) or getattr(TestUnmanagedFiles(), cell)
     try:
-        getattr(TestUnmanagedFiles(), cell)(pathlib.Path(tempfile.mkdtemp()))
+        function(pathlib.Path(tempfile.mkdtemp()))
     except pytest.skip.Exception:
         pytest.skip("symlinks unavailable")
     except AssertionError:
