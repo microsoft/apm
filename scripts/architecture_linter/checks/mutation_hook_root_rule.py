@@ -36,7 +36,7 @@ def _may_name_the_rule(text: str) -> bool:
     Python NFKC-normalizes identifiers, so a non-ASCII spelling such as a
     fullwidth letter still names them: such a file is always parsed.
     """
-    return not text.isascii() or "require_dir" in text or _OPT_IN in text
+    return "require_dir" in text or _OPT_IN in text
 
 
 def _rule_reads(tree: ast.AST) -> list[int]:
