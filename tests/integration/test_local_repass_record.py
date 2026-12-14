@@ -208,10 +208,11 @@ def _untargeted_copilot_root(w: _World) -> None:
 
 
 def _named_component_swapped_for_a_link(w: _World) -> None:
-    # A named component above the user-link roots (~/.config) becomes a link to a
-    # byte-identical copy: the full path judges it as a user link (R-5720).
-    shutil.move(str(w.home / ".config"), str(w.root / "dotfiles-config"))
-    (w.home / ".config").symlink_to(w.root / "dotfiles-config", target_is_directory=True)
+    # A named component above the skills root (~/.agents; OpenCode user skills
+    # deploy to ~/.agents/skills, #5831) becomes a link to a byte-identical copy:
+    # the full path judges it as a user link (R-5720).
+    shutil.move(str(w.home / ".agents"), str(w.root / "dotfiles-agents"))
+    (w.home / ".agents").symlink_to(w.root / "dotfiles-agents", target_is_directory=True)
 
 
 def _home_recreated(w: _World) -> None:
