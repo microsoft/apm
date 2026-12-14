@@ -271,11 +271,18 @@ def retired_placeholders(
     placeholders the declaration (*info*) spells still in place: an unrelated
     edit, or braces inside a resolved value, never qualify.
     """
-    declared = _declared_spellings(info)
+    m = __import__("os").environ.get("APM_6065_MUTANT")  # mutant draft only
+    declared = (
+        set(_PLACEHOLDER_RE.findall(json.dumps([native.get("args"), native.get("env")])))
+        if m == "M-a"
+        else _declared_spellings(info)
+    )
     fields = ("args", "env")
-    if not declared or {k: v for k, v in native.items() if k not in fields} != {
-        k: v for k, v in current.items() if k not in fields
-    }:
+    if not declared or (
+        m != "M-c"
+        and {k: v for k, v in native.items() if k not in fields}
+        != {k: v for k, v in current.items() if k not in fields}
+    ):
         return False
     old_args, new_args = native.get("args") or [], current.get("args") or []
     old_env, new_env = native.get("env") or {}, current.get("env") or {}
@@ -285,7 +292,9 @@ def retired_placeholders(
     changed = [(old, new) for old, new in pairs if old != new]
     spellings = sorted(declared, key=len, reverse=True)
     return bool(changed) and all(
-        isinstance(old, str) and isinstance(new, str) and _as_written(old, spellings, new)
+        isinstance(old, str)
+        and isinstance(new, str)
+        and (len(_split_on(old, spellings)) > 1 if m == "M-b" else _as_written(old, spellings, new))
         for old, new in changed
     )
 
@@ -313,12 +322,19 @@ def _as_written(old: str, spellings: list[str], new: str) -> bool:
     literals = _split_on(old, spellings)
     if len(literals) == 1:
         return False
+    mutant = __import__("os").environ.get("APM_6065_MUTANT")
+    if mutant == "M-e":  # the regex matcher restored
+        pattern = "".join(
+            ".*?" if i % 2 else re.escape(p)
+            for i, p in enumerate(re.split("(" + "|".join(map(re.escape, spellings)) + ")", old))
+        )
+        return re.fullmatch(pattern, new, flags=re.S) is not None
     head, *middle, tail = literals
     if len(new) < len(head) + len(tail) or not new.startswith(head) or not new.endswith(tail):
         return False
     cursor, end = len(head), len(new) - len(tail)
     for literal in middle:
-        found = new.find(literal, cursor, end)
+        found = (new.rfind if mutant == "M-f" else new.find)(literal, cursor, end)
         if found < 0:
             return False
         cursor = found + len(literal)
