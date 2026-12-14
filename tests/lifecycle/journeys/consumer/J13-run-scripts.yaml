@@ -51,3 +51,10 @@ steps:
       # "to see each script and its command": the step names only the scripts.
       promises: [cat review.prompt.md]
 known_cells:
+  # #6280: #5990 masks the Original and the Compiled command panels to the
+  # same line, so `apm preview` prints it twice.
+  - id: preview-masked-command-repeats
+    law: O4
+    tracking: "#6280"
+    step: 2
+    match: "stdout repeats '\\| cat \\[REDACTED\\]"
