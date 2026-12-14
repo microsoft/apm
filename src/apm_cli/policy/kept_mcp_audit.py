@@ -38,9 +38,11 @@ def audit_claims(
         return ClaimVerdict()
     modules_root = prepared_replay.modules_root if prepared_replay is not None else None
     view, _ = audit_mcp_view(manifest, lock, modules_root=modules_root, no_policy=no_policy)
+    from ..install.frozen_mcp_drift import manifest_selected
+
     return claim_verdict(
         lock,
-        view.configs,
+        manifest_selected(view.configs, manifest, user_scope=user_scope),
         project_root=project_root,
         user_scope=user_scope,
         undecided=undecided_servers(view, lock),
