@@ -565,6 +565,7 @@ _RAW_REF_READERS: frozenset[tuple[str, str]] = frozenset(
             "src/apm_cli/install/heals/buggy_lockfile_recovery.py",
             "BuggyLockfileRecoveryHeal.applies",
         ),
+        ("src/apm_cli/install/hook_retirement_preview.py", "_same_release"),
         ("src/apm_cli/install/locked_skill_set.py", "_rows_at_locked_commit"),
         (
             "src/apm_cli/install/phases/lockfile.py",

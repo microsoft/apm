@@ -159,7 +159,7 @@ def _on_disk_source(ctx: Any, dep: Any, locked: Any) -> Path | str:
         source = source.resolve()
         return source if source.is_dir() else UNREADABLE
     install_path = dep.get_install_path(ctx.apm_modules_dir)
-    same_release = (dep.reference or None) == (locked.resolved_ref or None)
+    same_release = _same_release(dep, locked)
     if not same_release or not install_path.is_dir():
         return NOT_ON_DISK
     if locked.content_hash and not locked_copy_verifies(
@@ -167,6 +167,11 @@ def _on_disk_source(ctx: Any, dep: Any, locked: Any) -> Path | str:
     ):
         return CACHE_MISMATCH
     return install_path
+
+
+def _same_release(dep: Any, locked: Any) -> bool:
+    """Whether the declared ref is the locked one; a comparison, never printed."""
+    return (dep.reference or None) == (locked.resolved_ref or None)
 
 
 def _preview_package(ctx: Any, key: str, dep: Any, source: Path) -> RetiredEntries | None:
