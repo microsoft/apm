@@ -38,6 +38,7 @@ from apm_cli.install.template import (
     prepare_integration_materialization,
     run_integration_template,
 )
+from apm_cli.primitives.context_deprecation import note_planned_context_files
 
 if TYPE_CHECKING:
     from apm_cli.install.context import InstallContext
@@ -706,7 +707,7 @@ def _write_plan(ctx: InstallContext, materialized, deployment_plans, local_plan)
         )
         local = build_project_local_package_info(ctx.source_root or ctx.project_root)
         plan.append((local, local_plan, managed))
-    return plan
+    return note_planned_context_files(plan)  # one deprecation warning per run (#6035)
 
 
 def _kept_skill_values(ctx: InstallContext) -> frozenset[str]:

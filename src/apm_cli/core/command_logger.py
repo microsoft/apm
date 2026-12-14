@@ -29,6 +29,7 @@ from apm_cli.utils.console import (
     _rich_success,
     _rich_warning,
 )
+from apm_cli.utils.credential_rendering import display_ref
 
 if TYPE_CHECKING:
     from apm_cli.deps.revision_pins import RevisionPinSkip
@@ -222,6 +223,34 @@ class CommandLogger:
             paths, lambda noun: f"emptied hook config {noun} for {_dependency_label(dep_key)}"
         )
 
+    def receipt_orphan_cleanup(self, cleanup: CleanupResult) -> int:
+        """Name receipted files no lock entry claims any more that cleanup removed (#3188)."""
+        return self._removed_paths(
+            cleanup.announced_paths,
+            lambda noun: f"deployed {noun} no package in apm.lock.yaml claims",
+        )
+
+    def hook_entries_retired(self, dep_key: str, entries: Sequence[tuple[str, str, str]]) -> int:
+        """Name each merged hook entry retired because the package stopped shipping it (#5541).
+
+        *entries* are ``(config file, event, matcher)``; the command is never shown.
+        """
+        from apm_cli.utils.diagnostics import printable_ascii_text as shown
+
+        entries = list(dict.fromkeys(entries))  # one line per entry, never repeated (I9)
+        if not entries:
+            return 0
+        noun = "entry" if len(entries) == 1 else "entries"
+        lead = "Would retire" if self.dry_run else "Retired"
+        _rich_info(
+            f"{lead} {len(entries)} hook {noun} that {_dependency_label(dep_key)} no longer ships:",
+            symbol="info",
+        )
+        for config, event, matcher in entries:
+            scope = f"matcher {shown(matcher)}" if matcher else "no matcher"
+            _rich_info(f"  - {shown(config)}: {shown(event)} ({scope})", soft_wrap=True)
+        return len(entries)
+
     @staticmethod
     def _removed_paths(paths: Sequence[str], describe: Callable[[str], str]) -> int:
         """Render one cleanup header whose count matches the paths listed under it.
@@ -383,6 +412,8 @@ class InstallLogger(CommandLogger):
         self._mcp_removed: set[str] = set()
         # The project's own .apm/ content changed on disk; never an APM dependency.
         self._local_content_updated = False
+        # Merged hook entries this run retired; a config change on their own (#5541).
+        self._hook_entries_retired = 0
         self._failed_install_residue_note = ""
         # Identities `apm install <pkg>` is adding; a refused add never reaches apm.yml.
         self._adding: frozenset[str] = frozenset()
@@ -658,9 +689,9 @@ class InstallLogger(CommandLogger):
             msg += f" ({ref_suffix})"
         else:
             if ref and sha:
-                msg += f" #{ref} @{sha}"
+                msg += f" #{display_ref(ref)} @{sha}"
             elif ref:
-                msg += f" #{ref}"
+                msg += f" #{display_ref(ref)}"
             elif sha:
                 msg += f" @{sha}"
             if cached:
@@ -704,7 +735,7 @@ class InstallLogger(CommandLogger):
         if sha:
             _rich_echo(f"    {key}: locked at {sha}", color="dim")
         elif ref:
-            _rich_echo(f"    {key}: pinned to {ref}", color="dim")
+            _rich_echo(f"    {key}: pinned to {display_ref(ref)}", color="dim")
         # Unpinned → omit entirely (nothing useful to show)
 
     def package_auth(self, source: str, token_type: str = ""):
@@ -806,6 +837,18 @@ class InstallLogger(CommandLogger):
         """
         count = super().stale_cleanup(dep_key, cleanup)
         self._stale_cleaned_total += count
+        return count
+
+    def receipt_orphan_cleanup(self, cleanup: CleanupResult) -> int:
+        """Name receipt-bound orphan cleanup at default verbosity and count it (#3188)."""
+        count = super().receipt_orphan_cleanup(cleanup)
+        self._stale_cleaned_total += count
+        return count
+
+    def hook_entries_retired(self, dep_key: str, entries: Sequence[tuple[str, str, str]]) -> int:
+        """Announce retired hook entries and count them, so the summary never says unchanged."""
+        count = super().hook_entries_retired(dep_key, entries)
+        self._hook_entries_retired += count
         return count
 
     def frozen_orphans_kept(self, dep_keys: list[str]) -> None:
@@ -1346,6 +1389,10 @@ class InstallLogger(CommandLogger):
                 f"Cleaned {stale_cleaned} stale {file_noun}{timing_suffix}.",
                 symbol="sparkles",
             )
+        elif self._hook_entries_retired:
+            count = self._hook_entries_retired
+            noun = "entry" if count == 1 else "entries"
+            _rich_success(f"Retired {count} stale hook {noun}{timing_suffix}.", symbol="sparkles")
         elif self._mcp_removed:
             count = len(self._mcp_removed)
             noun = "server" if count == 1 else "servers"

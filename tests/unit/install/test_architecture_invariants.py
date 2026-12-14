@@ -55,9 +55,14 @@ KNOWN_LARGE_MODULES = {
     # Local plugin bundle hooks route through HookIntegrator (#3700).
     # Bundle Codex agents render through AgentIntegrator (#3714).
     "services.py": 1210,
+    # read_set.py: car D's Windows read set (#6086) composed with the record-validity
+    # checks of #6092/#6181 (each under budget alone). Splitting the Windows probes
+    # into their own module is tracked as follow-up.
+    "read_set.py": 1126,
     # #5455: the manifest refusal (one local dependency directory spelled twice)
     # runs in InstallService.run before pre-install scripts can write.
-    "service.py": 1002,
+    # #3188: the frozen leftover refusal raises here, after every preflight.
+    "service.py": 1008,
     # drift.py crossed 1000 when replay target-root claim scoping (#2655)
     # merged atop main's replay growth. Decomposition tracked as follow-up.
     # Replay builds the project's own package through the install builder (#3151).

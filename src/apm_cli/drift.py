@@ -57,6 +57,7 @@ from typing import TYPE_CHECKING, Any
 from apm_cli.core.host_providers import effective_host_provider_identity
 from apm_cli.core.remediation import FROZEN_MARKETPLACE_UNLOCKED, MARKETPLACE_CATALOG_REPINNED
 from apm_cli.install.phases._skip_logic import _should_use_locked_ref
+from apm_cli.utils.credential_rendering import display_ref
 from apm_cli.utils.github_host import InvalidGitHubHostError, default_host
 
 if TYPE_CHECKING:
@@ -219,7 +220,8 @@ def marketplace_ref_mismatch(
         if version is None or not satisfies_range(version, spec):
             return f"manifest version '{spec}' != lockfile selected version '{locked_dep.version}'"
     elif spec != locked_dep.resolved_ref:
-        return f"manifest ref '{spec}' != lockfile ref '{locked_dep.resolved_ref or '(missing)'}'"
+        shown = display_ref(locked_dep.resolved_ref) or "(missing)"
+        return f"manifest ref '{spec}' != lockfile ref '{shown}'"
     return None
 
 
@@ -417,7 +419,8 @@ def catalog_metadata_refusal(
     ):
         return None
     locked = (
-        f"{locked_dep.get_unique_key()}#{locked_dep.resolved_ref or locked_dep.resolved_commit}"
+        f"{locked_dep.get_unique_key()}#"
+        f"{display_ref(locked_dep.resolved_ref) or locked_dep.resolved_commit}"
         if locked_dep is not None
         else "another selection"
     )
@@ -639,7 +642,9 @@ def should_force_ref_recheck(
             # commit. The download phase skips packages the callback already
             # fetched, so this moves the update fetch earlier rather than adding
             # one.
-            return not is_full_revision_pin(dep_ref.reference)
+            return not is_full_revision_pin(dep_ref.reference) or (
+                dep_ref.is_virtual and _pin_moved_past_lock(dep_ref.reference, locked_dep)
+            )
         return False
     if detect_ref_change(dep_ref, locked_dep, update_refs=False):
         return True
@@ -651,6 +656,19 @@ def should_force_ref_recheck(
 LOCKED_COPY_GIT_HEAD = "git-head"
 LOCKED_COPY_PIN = "pin"
 LOCKED_COPY_CONTENT_HASH = "content-hash"
+
+
+def _pin_moved_past_lock(reference: str, locked_dep: Any) -> bool:
+    """Whether the full-SHA *reference* differs from the commit its lock row records.
+
+    The pinned commit itself never changes, but the pin can: a same-repository
+    child (a virtual package) takes its parent's new commit, while its lock row
+    still names the old one. Rechecking it then reads the manifest at the new
+    commit (#5895). Only virtual packages are rechecked this way; a whole
+    repository keeps its existing update path.
+    """
+    recorded = _locked_commit(locked_dep)
+    return recorded is not None and recorded.lower() != reference.strip().lower()
 
 
 def _locked_commit(locked_dep: Any) -> str | None:
@@ -731,16 +749,19 @@ def locked_copy_is_stale(locked_dep: Any, package_path: Path) -> bool:
 def _refetches_mutable_ref_during_resolution(dep_ref: DependencyReference) -> bool:
     """Return whether an update fetches *dep_ref*'s mutable ref while resolving.
 
-    Only whole-repository Git packages qualify. Registry, marketplace and
-    virtual (subdirectory or file) packages are re-resolved later in the update
-    pipeline; fetching them here would pin the stale selection. Callers have
-    already excluded local and Artifactory-proxied dependencies.
+    Any Git package whose commit carries an ``apm.yml`` qualifies: a whole
+    repository, or a virtual subdirectory, whose manifest at the new commit may
+    add, re-pin or drop children (#5895). Registry and marketplace packages are
+    re-resolved later in the update pipeline, so fetching them here would pin the
+    old selection; a single-file virtual package has no manifest to read. Callers
+    have already excluded local and Artifactory-proxied dependencies.
     """
+    if getattr(dep_ref, "is_virtual", False) and dep_ref.is_virtual_file():
+        return False
     return not (
         dep_ref.source == "registry"
         or getattr(dep_ref, "is_marketplace", False)
         or getattr(dep_ref, "marketplace_name", None)
-        or getattr(dep_ref, "is_virtual", False)
     )
 
 

@@ -150,7 +150,7 @@ apm deps why PACKAGE [OPTIONS]
 | Option | Description |
 |---|---|
 | `-g, --global` | Read `$APM_HOME/apm.lock.yaml` (default `~/.apm/apm.lock.yaml`) instead of the project lockfile. |
-| `--json` | Emit a machine-readable JSON document to stdout. All logs and error payloads are routed to stderr so `apm deps why pkg --json \| jq` is safe. |
+| `--json` | Emit a machine-readable JSON document to stdout. All logs and error payloads are routed to stderr so `apm deps why pkg --json \| jq` is safe. `version` is the package version, else the lockfile ref (a credential-shaped `key=value` ref prints as `key=********`; read `apm.lock.yaml` for the exact ref), else the commit. |
 
 Exit codes: `0` on success, `1` when the package is not installed or the query matches multiple packages, `2` when no lockfile exists.
 

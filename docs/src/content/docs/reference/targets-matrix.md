@@ -132,7 +132,12 @@ mode no longer gets MCP servers; use the Copilot harness.
   - agents: `.github/agents/<name>.agent.md`
   - skills: `.agents/skills/<name>/SKILL.md` at project scope and
     `~/.agents/skills/<name>/SKILL.md` at user scope
-  - hooks: `.github/hooks/<name>.json`
+  - hooks: `.github/hooks/<name>.json`, as flat entries Copilot CLI runs: one entry per
+    handler under its event (`timeout` becomes `timeoutSec`). A hook group whose matcher is
+    empty, `*` or `.*` is flattened; a group with any other matcher has no Copilot
+    equivalent, so APM skips it for Copilot only and, when it writes the hook file, prints
+    one warning naming the package, hook file, event and matcher. Claude and the other
+    targets keep it.
   - mcp: root `.mcp.json` (project, shared with Claude Code, which ignores
     Copilot `tools` allow-lists) or `~/.copilot/mcp-config.json` (user)
   - generated: `.github/copilot-instructions.md` (compile output, project scope only)
@@ -259,7 +264,7 @@ Google Antigravity CLI (`agy`), successor to Gemini CLI.
 OpenCode.
 
 - **Detection.** `.opencode/` directory.
-- **Deploy directory.** `.opencode/` at project scope; `~/.config/opencode/` at user scope.
+- **Deploy directory.** `.opencode/` at project scope; `~/.config/opencode/` at user scope, or `$XDG_CONFIG_HOME/opencode/` when `XDG_CONFIG_HOME` is an absolute path.
 - **Supported primitives.** agents, commands, skills, mcp.
 - **File conventions.**
   - agents: `.opencode/agents/<name>.md`. An agent from a Claude-style plugin
@@ -267,7 +272,8 @@ OpenCode.
     subagent; an authored `mode:` and APM-package agents are copied as written.
   - commands: `.opencode/commands/<name>.md`
   - skills: `.agents/skills/<name>/SKILL.md` (project) or
-    `~/.config/opencode/skills/<name>/SKILL.md` (user)
+    `~/.agents/skills/<name>/SKILL.md` (user; OpenCode reads it, so no separate
+    `~/.config/opencode/skills/` copy is written)
 - **Caveat.** OpenCode has no hooks concept; the `hooks` primitive is silently skipped for this target.
 - **Global compile.** `apm compile -g` writes
   `~/.config/opencode/AGENTS.md`. OpenCode also retains `applyTo` sections
@@ -374,6 +380,13 @@ GitHub Copilot for JetBrains IDEs.
   [JetBrains integration guide](../../consumer/choose-harnesses/)
   for OS-specific paths. macOS and Linux use `$XDG_CONFIG_HOME` (default
   `~/.config`), while Windows uses `%LOCALAPPDATA%`.
+- **Older config path.** Install moves an entry APM wrote from the path older
+  releases used (`~/Library/Application Support` on macOS, `$XDG_DATA_HOME` on
+  Linux) into this file. An entry you edited there is never moved or deleted:
+  install, `install --frozen` and `audit --ci` name it, and they refuse while
+  the new file lacks that server. Delete the old entry, or keep your edits by
+  copying it into the new file under a server name `apm.yml` does not declare,
+  then deleting the old entry.
 - **Supported primitives.** The IntelliJ-specific adapter supports MCP.
   Instructions, prompts, agents, and hooks deploy through the Copilot profile
   under `.github/`; skills deploy under `.agents/skills/`.
@@ -489,6 +502,24 @@ Most targets with a `skills` primitive deploy to
 Grok Cloud keep target-native skill directories; Hermes and Pi do at user scope.
 
 To restore the pre-convergence per-target layout (skills land under each target's own root), use the `--legacy-skill-paths` flag on `apm install` or set `APM_LEGACY_SKILL_PATHS=1`. `apm audit --ci` and `apm uninstall` reuse the layout recorded in `apm.lock.yaml`, so they do not need the flag. Without the flag, `apm install` retires skill copies an earlier layout left under a per-target root (`.github/skills/`, `~/.copilot/skills/`, ...), at project and user scope, even when `apm.lock.yaml` no longer records them. It removes a copy only when every file matches what the package renders; edited files, renamed folders and symlinks stay and are reported.
+
+### User-scope skill folders
+
+`apm install -g` writes each skill once per deploy folder of the selected
+targets. Some harnesses read more than one of those folders (from each
+harness's own docs):
+
+| Harness | User skill folders it reads |
+|---|---|
+| Claude Code | `~/.claude/skills` |
+| Codex | `~/.agents/skills` |
+| Copilot | `~/.copilot/skills`, `~/.agents/skills` |
+| Cursor | `~/.agents/skills`, `~/.cursor/skills`, `~/.claude/skills`, `~/.codex/skills` |
+| OpenCode | `~/.config/opencode/skills`, `~/.claude/skills`, `~/.agents/skills` |
+
+When a selected harness reads the same skill from two folders install wrote
+(for example Cursor with `claude` and `copilot` selected), install prints one
+`[i]` line per run naming each such harness and its folders.
 
 ## MCP servers
 

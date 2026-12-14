@@ -1839,7 +1839,7 @@ def test_trust_and_integrity_owners_reject_bypasses(
         ),
         pytest.param(
             "src/apm_cli/install/template.py",
-            "            allow_executables=authorized_exec_map(AUTHORIZED_FIRST_PARTY),\n",
+            "        allow_executables=authorized_exec_map(AUTHORIZED_FIRST_PARTY),\n",
             "",
             id="omitted-first-party-map",
         ),
@@ -2857,6 +2857,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Hook bundle copies re-decide their containment root instead of asking the owner.",
     ),
     MutationCase(
+        guard_id="hooks-integrations-hook-root-rule",
+        rule_id="mutation_writes.hook_root_rule_owner",
+        path="src/apm_cli/install/local_bundle_hooks.py",
+        old="        reached = root_key(root) in created or hook_writer_reaches(\n",
+        new="        reached = not (merge and merge.require_dir) or hook_writer_reaches(\n",
+        intent="The user-scope hook plan re-derives the root rule instead of asking the owner.",
+    ),
+    MutationCase(
         guard_id="hooks-integrations-jetbrains-mcp-path",
         rule_id="mutation_writes.jetbrains_mcp_path",
         path="src/apm_cli/adapters/client/intellij.py",
@@ -3332,6 +3340,15 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="A CLI command lands without a lifecycle serialization classification.",
     ),
     MutationCase(
+        guard_id="install-deployment-link-creation-sites",
+        rule_id="install-deployment-link-creation-sites",
+        path="src/apm_cli/utils/atomic_io.py",
+        old="            os.link(tmp_name, path)",
+        new="            os.symlink(tmp_name, path)",
+        intent="A module outside the closed list creates a link, so no held proof or named "
+        "probe is dropped before it.",
+    ),
+    MutationCase(
         guard_id="install-deployment-local-bundle-hook-retirement",
         rule_id="install-deployment-local-bundle-hook-retirement",
         path="src/apm_cli/install/local_bundle_hooks.py",
@@ -3472,6 +3489,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Self-defined MCP comparison falls back to a per-runtime name gate.",
     ),
     MutationCase(
+        guard_id="install-deployment-mcp-native-comparison-closed",
+        rule_id="install-deployment-mcp-native-comparison",
+        path="src/apm_cli/adapters/client/intellij.py",
+        old='    target_name: str = "intellij"\n',
+        new='    target_name: str = "intellij"\n    compares_native_connections: bool = False\n',
+        intent="JetBrains opts out of comparing an entry with APM's last write (#4792 v3).",
+    ),
+    MutationCase(
         guard_id="install-deployment-mcp-ownership-migration",
         rule_id="install-deployment-mcp-ownership-migration",
         path="src/apm_cli/install/mcp/ownership.py",
@@ -3486,6 +3511,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="def resolve_mcp_registry_url(",
         new="def resolve_mcp_registry_url_disabled(",
         intent="The registry client loses the canonical MCP registry precedence resolver.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-mcp-removal-ownership",
+        rule_id="install-deployment-mcp-removal-ownership",
+        path="src/apm_cli/integration/mcp_integrator.py",
+        old='                verify=owner("cursor", cursor_client),\n',
+        new="",
+        intent="A stale-removal cleaner deletes Cursor entries without the ownership proof.",
     ),
     MutationCase(
         guard_id="install-deployment-orphan-selection",
@@ -4055,12 +4088,105 @@ MUTATIONS: tuple[MutationCase, ...] = (
         "refusal owner (#5664).",
     ),
     MutationCase(
+        guard_id="install-deployment-user-link-roots-from-catalog",
+        rule_id="install-deployment-user-link-roots-from-catalog",
+        path="src/apm_cli/integration/user_scope_links.py",
+        old="    for profile in KNOWN_TARGETS.values():",
+        new='    for profile in (KNOWN_TARGETS["claude"],):',
+        intent="The user-link roots come from a hand list, so a catalog harness root is "
+        "neither listed nor probed.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-user-scope-source-root",
+        rule_id="install-deployment-user-scope-source-root",
+        path="src/apm_cli/integration/agent_integrator.py",
+        old='for candidate in self.find_files_by_glob(package_path, "*.agent.md"):',
+        new='for candidate in self.find_files_by_glob(Path.home(), "*.agent.md"):',
+        intent="A scanner lists a HOME the caller derived itself, not the user scope's source "
+        "root from get_source_root (#6054).",
+    ),
+    MutationCase(
         guard_id="install-deployment-verdict-core-owner",
         rule_id="install-deployment-verdict-core-owner",
         path="src/apm_cli/install/verdict_record.py",
         old="_read_nofollow = _core.read_nofollow\n",
         new="def _read_nofollow(path):\n    return open(path, 'rb').read()\n",
         intent="The record re-implements the no-follow read instead of aliasing its owner.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-verdict-core-owner-annotated-rebinding",
+        rule_id="install-deployment-verdict-core-owner",
+        path="src/apm_cli/install/verdict_record.py",
+        old="_read_nofollow = _core.read_nofollow\n",
+        new="_read_nofollow = _core.read_nofollow\n_read_nofollow: object = _core.Tee\n",
+        intent="The shim rebinds a private name, annotated, to another owner primitive "
+        "(Gate D T2).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-verdict-core-owner-module-control-flow",
+        rule_id="install-deployment-verdict-core-owner",
+        path="src/apm_cli/install/verdict_record.py",
+        old="_read_nofollow = _core.read_nofollow\n",
+        new=(
+            "_read_nofollow = _core.read_nofollow\n"
+            "if True:\n"
+            "    _read_nofollow = lambda path: open(path, 'rb').read()  # noqa: E731\n"
+        ),
+        intent="The shim re-implements a primitive inside a module-level if block (Gate D T1).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-verdict-core-owner-module-match",
+        rule_id="install-deployment-verdict-core-owner",
+        path="src/apm_cli/install/verdict_record.py",
+        old="_read_nofollow = _core.read_nofollow\n",
+        new=(
+            "_read_nofollow = _core.read_nofollow\n"
+            "match 0:\n"
+            "    case _:\n"
+            "        _read_nofollow = lambda path: open(path, 'rb').read()  # noqa: E731\n"
+        ),
+        intent="The shim re-implements a primitive inside a module-level match block (Gate D V2).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-verdict-core-owner-module-walrus",
+        rule_id="install-deployment-verdict-core-owner",
+        path="src/apm_cli/install/verdict_record.py",
+        old="_read_nofollow = _core.read_nofollow\n",
+        new=(
+            "_read_nofollow = _core.read_nofollow\n"
+            "(_read_nofollow := lambda path: open(path, 'rb').read())\n"
+        ),
+        intent="The shim rebinds a primitive with a module-level assignment expression "
+        "(Gate D V3).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-verdict-output-judge",
+        rule_id="install-deployment-verdict-output-judge",
+        path="src/apm_cli/install/verdict_write.py",
+        old="        if vr._WARNING_LINE.match(line) and",
+        new="        if vr._WARNING_LINE.match(raw) and",
+        intent="The record judges a warning on the raw line, so terminal styling hides it.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-verdict-output-judge-definer-only-defines",
+        rule_id="install-deployment-verdict-output-judge",
+        path="src/apm_cli/install/verdict_record.py",
+        old="def _settle(argv: list[str], entry: Any, out: _Tee, err: _Tee, code: object) -> None:\n",
+        new=(
+            "def _settle(argv: list[str], entry: Any, out: _Tee, err: _Tee, code: object) -> None:\n"
+            "    if _WARNING_LINE.match(''.join(out.parts)):\n"
+            "        return\n"
+        ),
+        intent="The patterns' definer judges output lines itself, beside the owner (Gate D T4).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-verdict-output-judge-reaching-strip",
+        rule_id="install-deployment-verdict-output-judge",
+        path="src/apm_cli/install/verdict_write.py",
+        old="        if vr._WARNING_LINE.match(line) and not allowed(line):\n",
+        new="        line = raw\n        if vr._WARNING_LINE.match(line) and not allowed(line):\n",
+        intent="The stripped line is rebound to the raw one before the match, so styling "
+        "hides a warning (Gate D T3).",
     ),
     MutationCase(
         guard_id="marketplace-catalog-origin-fetch-pin",
@@ -4237,8 +4363,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="marketplace-integrations-pack-plugin-manifests",
         rule_id="marketplace-integrations-pack-plugin-manifests",
         path="src/apm_cli/core/build_orchestrator.py",
-        old='path = PLUGIN_ECOSYSTEM_PATHS.get(target, "")',
-        new='path = {"codex": ".codex-plugin/plugin.json"}.get(target, "")',
+        old='rel_path = PLUGIN_ECOSYSTEM_PATHS.get(ecosystem, "")',
+        new='rel_path = {"codex": ".codex-plugin/plugin.json"}.get(ecosystem, "")',
         intent="The pack producer re-declares a host manifest path outside the owner.",
     ),
     MutationCase(
@@ -5096,6 +5222,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Host classification keeps a trailing dot, so a throttled 'github.com.' escalates.",
     ),
     MutationCase(
+        guard_id="transport-platform-hook-command-display",
+        rule_id="transport-platform-hook-command-display",
+        path="src/apm_cli/integration/hook_ownership.py",
+        old="display_hook_command('; '.join(commands))",
+        new="'; '.join(commands)",
+        intent="The kept-entry notice prints a hook command without the display owner.",
+    ),
+    MutationCase(
         guard_id="transport-platform-host-credential-resolution",
         rule_id="transport-platform-host-credential-resolution",
         path="src/apm_cli/deps/download_strategies.py",
@@ -5194,6 +5328,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="and effective_repo == _DEFAULT_REPO",
         new="and True",
         intent="Release metadata recovery drops the exact public repository boundary.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-resolved-ref-display",
+        rule_id="transport-platform-resolved-ref-display",
+        path="src/apm_cli/commands/find.py",
+        old="    ref_part = display_ref(dep.resolved_ref)\n",
+        new="    ref_part = dep.resolved_ref\n",
+        intent="apm find --source prints a lock-only resolved_ref without display_ref.",
     ),
     MutationCase(
         guard_id="transport-platform-revision-pin-lock-consistency",
@@ -6151,6 +6293,22 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         new="        write_canvas_record(\n            project_root, targets",
         intent="A local-bundle install records its canvas through another call than the owner.",
     ),
+    MutationCase(
+        guard_id="install-deployment-mcp-removal-ownership",
+        rule_id="install-deployment-mcp-removal-ownership",
+        path="src/apm_cli/integration/mcp_install_support.py",
+        old="            verify=migration_owner_check(\n",
+        new="            _unproven=migration_owner_check(\n",
+        intent="The IntelliJ legacy migration moves obsolete copies without the ownership proof (#4792).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-mcp-removal-ownership",
+        rule_id="install-deployment-mcp-removal-ownership",
+        path="src/apm_cli/integration/mcp_integrator_install.py",
+        old="        migrated = client.migrate_legacy_managed_servers(verified_names)\n",
+        new="        migrated = client.migrate_legacy_managed_servers(owned_names)\n",
+        intent="The Codex legacy migration drops its verified-names gate (#4792).",
+    ),
 )
 
 EXECUTABLE_MUTATIONS = MUTATIONS + USER_ROOT_ROUTING_MUTATIONS
@@ -6817,8 +6975,8 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         ),
         (
             "src/apm_cli/integration/mcp_integrator.py",
-            "verified_keys = require_removable_mcp_connections(\n                codex_client,",
-            "verified_keys = bypass_removal_owner(\n                codex_client,",
+            "        return require_removable_mcp_connections(\n            client,",
+            "        return bypass_removal_owner(\n            client,",
         ),
         (
             "src/apm_cli/commands/uninstall/engine.py",
@@ -6857,8 +7015,9 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         ),
         (
             "src/apm_cli/integration/mcp_integrator.py",
-            "                codex_cfg,\n                verified_keys,",
-            "                codex_cfg,\n                expanded_stale,",
+            "                    require_removable_mcp_connections(\n"
+            "                        project_client,",
+            "                    bypass_removal_owner(\n                        project_client,",
         ),
         (
             "src/apm_cli/adapters/client/claude.py",
@@ -6899,8 +7058,8 @@ def test_global_mcp_consumer_guards(path: str, rule_id: str, old: str, new: str)
         ),
         (
             "src/apm_cli/install/mcp/integration.py",
-            "            record_refused_retirement(\n",
-            "            skipped_refusal_record(\n",
+            "            dropped = record_refused_retirement(\n",
+            "            dropped = skipped_refusal_record(\n",
         ),
         (
             "src/apm_cli/install/mcp/retirement.py",
@@ -9153,3 +9312,140 @@ def test_gemini_npm_launcher_argv_routes_through_the_shared_owner() -> None:
     assert any(
         violation.rule_id == rule_id and violation.path == path for violation in report.violations
     )
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        pytest.param(
+            "src/apm_cli/install/verdict_record.py",
+            "_read_nofollow = _core.read_nofollow\n",
+            "_read_nofollow = _core.read_nofollow\n"
+            "read_nofollow = lambda path: open(path, 'rb').read()  # noqa: E731\n",
+            id="shim-binds-a-lambda",
+        ),
+        pytest.param(
+            "src/apm_cli/core/scope.py",
+            '_USER_SCOPE_SOURCE_ROOTS = "user-scope-source-roots"\n',
+            '_USER_SCOPE_SOURCE_ROOTS = "user-scope-source-roots"\n'
+            "installed_record: object = dict\n",
+            id="annotated-binding-elsewhere",
+        ),
+        pytest.param(
+            "src/apm_cli/core/scope.py",
+            '_USER_SCOPE_SOURCE_ROOTS = "user-scope-source-roots"\n',
+            '_USER_SCOPE_SOURCE_ROOTS = "user-scope-source-roots"\n'
+            'FROZEN_MANIFEST = "apm-build-manifest.json"\n',
+            id="second-build-manifest-name",
+        ),
+        pytest.param(
+            "src/apm_cli/core/scope.py",
+            "def get_deploy_root(scope: InstallScope) -> Path:\n",
+            "def _frozen_manifest() -> bytes:\n"
+            '    return b"{}"\n\n\n'
+            "def get_deploy_root(scope: InstallScope) -> Path:\n",
+            id="second-build-manifest-reader",
+        ),
+        pytest.param(
+            "src/apm_cli/install/verdict_record.py",
+            "FROZEN_MANIFEST = _core.FROZEN_MANIFEST\n",
+            'FROZEN_MANIFEST = "apm-build-manifest.json"\n',
+            id="shim-redefines-the-manifest-name",
+        ),
+        pytest.param(
+            "src/apm_cli/core/scope.py",
+            '_USER_SCOPE_SOURCE_ROOTS = "user-scope-source-roots"\n',
+            '_USER_SCOPE_SOURCE_ROOTS = "user-scope-source-roots"\n'
+            "try:\n"
+            '    FROZEN_MANIFEST = "apm-build-manifest.json"\n'
+            "except ImportError:\n"
+            "    pass\n",
+            id="try-block-manifest-name",
+        ),
+    ],
+)
+def test_verdict_core_guard_sees_module_level_bindings(path: str, old: str, new: str) -> None:
+    """A record primitive bound at module level (lambda, alias of another callable) is a
+    second implementation too, not only a def or class (#6050 G4)."""
+    rule = "install-deployment-verdict-core-owner"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(old) == 1
+    mutated = source.replace(old, new, 1)
+    ast.parse(mutated, filename=path)
+    report = run_selected_rules(ROOT, (rule,), source_overrides={path: mutated})
+    assert report.failures == ()
+    assert any(violation.rule_id == rule for violation in report.violations)
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        pytest.param(
+            "src/apm_cli/core/scope.py",
+            "        _record_user_scope_source_root(home)\n",
+            "",
+            id="source-root-unrecorded",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/base_integrator.py",
+            "dirs = [] if is_user_scope_source_root(package_path) else [package_path]",
+            "dirs = [package_path]",
+            id="glob-scanner-skips-the-predicate",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/hook_integrator.py",
+            "if not is_user_scope_source_root(package_path) and hooks_dir.exists():",
+            "if hooks_dir.exists():",
+            id="hook-scanner-skips-the-predicate",
+        ),
+        pytest.param(
+            "src/apm_cli/install/deployable_source_plan.py",
+            "if is_user_scope_source_root(root) or not source_directory(root, on_symlink):",
+            "if not source_directory(root, on_symlink):",
+            id="direct-match-scanner-skips-the-predicate",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/hook_integrator.py",
+            '        hooks_dir = package_path / "hooks"\n',
+            '        hooks_dir = package_path / "hooks"\n'
+            "        is_user_home = lambda p: p == Path.home()  # noqa: E731\n",
+            id="a-second-home-predicate",
+        ),
+        pytest.param(
+            "src/apm_cli/integration/hook_integrator.py",
+            "        known = integrator.find_hook_files(package_path)\n",
+            '        known = integrator.find_hook_files(Path(os.path.expanduser("~")))\n',
+            id="expanduser-root",
+        ),
+    ],
+)
+def test_user_scope_source_root_guard_is_closed_world(path: str, old: str, new: str) -> None:
+    """HOME's top level is excluded only for the user scope, through one owner predicate that
+    every scanner asks and only get_source_root feeds (#6054, #6055)."""
+    rule = "install-deployment-user-scope-source-root"
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(old) == 1
+    mutated = source.replace(old, new, 1)
+    ast.parse(mutated, filename=path)
+    report = run_selected_rules(ROOT, (rule,), source_overrides={path: mutated})
+    assert report.failures == ()
+    assert any(violation.rule_id == rule for violation in report.violations)
+
+
+def test_verdict_output_judge_has_no_second_matcher() -> None:
+    """A record site that matches warning lines itself, outside the owner, is refused (#4977)."""
+    rule = "install-deployment-verdict-output-judge"
+    path = "src/apm_cli/install/verdict_attest.py"
+    old = "def note_run_targets(line: str) -> None:\n"
+    new = (
+        "def note_run_targets(line: str) -> None:\n"
+        "    if vr._WARNING_LINE.match(line):\n"
+        "        return\n"
+    )
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert source.count(old) == 1
+    mutated = source.replace(old, new, 1)
+    ast.parse(mutated, filename=path)
+    report = run_selected_rules(ROOT, (rule,), source_overrides={path: mutated})
+    assert report.failures == ()
+    assert any(violation.rule_id == rule for violation in report.violations)

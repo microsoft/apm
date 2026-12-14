@@ -246,7 +246,7 @@ _MCP_NATIVE_COMPARISON_CONTRACTS: tuple[tuple[str, str, tuple[str, ...]], ...] =
     (
         _MCP_OWNERSHIP,
         "native_comparison_clients",
-        ("if client.compares_native_connections:\n    clients[runtime] = client",),
+        ("clients[runtime] = client",),
     ),
 )
 _MCP_RUNTIME_NAME_GATE = r"""\{\s*["']claude["']\s*,\s*["']codex["']\s*\}"""
@@ -731,6 +731,39 @@ def _check_mcp_native_comparison(provider: FactsProvider) -> Iterable[Violation]
             exempt_marker=EXEMPT_MARKER,
         )
     )
+    findings.extend(_native_comparison_opt_outs(provider, rule_id))
+    return findings
+
+
+_MCP_NATIVE_OPT_OUT = "compares_native_connections"
+
+
+def _native_comparison_opt_outs(provider: FactsProvider, rule_id: str) -> list[Violation]:
+    """No MCP writer may skip the comparison with what APM last wrote (#4792 v3).
+
+    Closed world: no module names an opt-out capability, and
+    native_comparison_clients selects every adapter it can create, with no
+    condition besides an unsupported runtime.
+    """
+    findings = [
+        violation(
+            rule_id,
+            path,
+            f"an MCP adapter may not opt out of native comparison ({_MCP_NATIVE_OPT_OUT})",
+        )
+        for path in _python_paths(provider, under=_SRC)
+        if _MCP_NATIVE_OPT_OUT in source_text(provider.file_facts(path))
+    ]
+    index = provider.tree_index(_MCP_OWNERSHIP)
+    selector = None if index is None else index.function("native_comparison_clients")
+    if selector is not None and any(isinstance(node, ast.If) for node in index.walk(selector)):
+        findings.append(
+            violation(
+                rule_id,
+                _MCP_OWNERSHIP,
+                "native_comparison_clients may not filter the adapters it compares",
+            )
+        )
     return findings
 
 
@@ -1158,7 +1191,10 @@ RULES: tuple[Rule, ...] = (
     Rule(
         id="install-deployment-mcp-native-comparison",
         group=GROUP,
-        guard_ids=("install-deployment-mcp-native-comparison",),
+        guard_ids=(
+            "install-deployment-mcp-native-comparison",
+            "install-deployment-mcp-native-comparison-closed",
+        ),
         description="Same-name MCP connections must be compared through native_comparison_clients.",
         check=_check_mcp_native_comparison,
     ),

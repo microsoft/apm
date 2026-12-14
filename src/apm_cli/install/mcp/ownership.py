@@ -84,6 +84,8 @@ def native_comparison_clients(
 
     Single owner of which runtimes preserve and report a differing same-name
     connection (#3239) rather than treating a name match as configured (#3681).
+    Every MCP writer is compared: none may overwrite an entry the user edited
+    after APM wrote it (#4792).
     """
     from apm_cli.factory import ClientFactory
 
@@ -95,8 +97,7 @@ def native_comparison_clients(
             )
         except ValueError:
             continue  # unsupported runtimes are reported by the install itself
-        if client.compares_native_connections:
-            clients[runtime] = client
+        clients[runtime] = client
     return clients
 
 
@@ -178,13 +179,6 @@ def written_native_hash(
     return client.managed_fingerprint(native) if isinstance(native, dict) else None
 
 
-def _requested_plugin_root(requested_info: dict | None) -> str | None:
-    """Bind a stored declaration's ``${CLAUDE_PLUGIN_ROOT}`` to the current package root."""
-    from apm_cli.deps.plugin_root_render import PLUGIN_ROOT_INFO_KEY
-
-    return (requested_info or {}).get(PLUGIN_ROOT_INFO_KEY)
-
-
 def retain_native_receipt(
     native_hashes: dict[str, dict[str, str]] | None,
     runtime: str,
@@ -237,6 +231,7 @@ def compare_native_mcp_connection(
         RECORDED_RENDER_INFO_KEY,
         portable_rewrite_equivalent,
     )
+    from apm_cli.install.mcp.removal_proof import render_lock_baseline
     from apm_cli.integration.mcp_integrator import MCPIntegrator
     from apm_cli.models.dependency.mcp import MCPDependency
 
@@ -308,10 +303,12 @@ def compare_native_mcp_connection(
             )
             if dependency.is_self_defined:
                 baseline_info = MCPIntegrator._build_self_defined_info(
-                    dependency, plugin_root=_requested_plugin_root(requested_info)
+                    dependency, requested_info=requested_info
                 )
                 render_env = {}
-                expected = client.render_server_config(baseline_info)
+                expected = render_lock_baseline(
+                    client, baseline_info, native, native_hash, lock_only=requested_info is None
+                )
                 legacy_baseline = expected
                 if requested is not None:
                     comparison = client.project_managed_server_config(
@@ -481,7 +478,7 @@ def managed_unsupported_connection(
             dependency = MCPDependency.from_dict(stored_config)
             if dependency.is_self_defined:
                 info = MCPIntegrator._build_self_defined_info(
-                    dependency, plugin_root=_requested_plugin_root(requested_info)
+                    dependency, requested_info=requested_info
                 )
         legacy = client.legacy_managed_renders(info) if info is not None else ()
     except (TypeError, ValueError):
@@ -516,6 +513,12 @@ def _in_retired_shape(
     Other differences (for example an env value) never count, so a fingerprinted
     entry that differs only through the environment is not churned.
     """
+    from apm_cli.mcp_env_reference import retired_placeholders
+
+    if fingerprint is True and isinstance(native, dict) and current is not None:
+        managed = client.managed_server_config
+        if retired_placeholders(managed(native), managed(current), info):
+            return True  # an earlier release wrote a placeholder as text (#5881)
     if fingerprint is False:
         return False
     if info is None or current is None or not isinstance(native, dict):
@@ -604,31 +607,21 @@ def require_removable_mcp_connections(
     names: set[str],
     stored_configs: dict[str, dict],
     native_hashes: dict[str, str] | None = None,
+    *,
+    text: str | None = None,
+    path: str | None = None,
 ) -> set[str]:
     """Refuse removal when recorded names do not prove unchanged native content."""
-    from apm_cli.core.conflict_detector import MCPConflictDetector
     from apm_cli.install.errors import RequiredIntegrationError
+    from apm_cli.install.mcp.removal_proof import mcp_removal_conflicts
+    from apm_cli.utils.diagnostics import printable_ascii_text
 
-    existing = MCPConflictDetector(client).get_existing_server_configs() if names else {}
-    conflicts = [
-        name
-        for name in sorted(names)
-        if compare_native_mcp_connection(
-            client,
-            name,
-            requested_info=None,
-            stored_config=stored_configs.get(name),
-            managed=True,
-            existing_configs=existing,
-            native_hash=(native_hashes or {}).get(name),
-            removal=True,
-        )
-        is NativeMcpConnectionState.CONFLICT
-    ]
+    conflicts = mcp_removal_conflicts(client, names, stored_configs, native_hashes, text=text)
     if conflicts:
+        shown = printable_ascii_text(path or str(client.get_config_path()))
         raise RequiredIntegrationError(
             f"Preserved MCP connection(s) {', '.join(conflicts)} in "
-            f"{client.target_name} config ({client.get_config_path()}): "
+            f"{client.target_name} config ({shown}): "
             "the native connection differs from its managed baseline or the baseline "
             "cannot be verified. Reconcile these connections manually (rename or remove "
             "only the entries you intend to retire), then retry the same command. "
@@ -966,6 +959,7 @@ def reconcile_legacy_truncated_key(
         if dep_name in previously_owned.get(rt, set()):
             legacy_hash = previous_native_hashes.get(rt, {}).get(dep_name)
             try:
+                kept: set[str] = set()
                 MCPIntegrator.remove_stale(
                     {legacy_key},
                     runtime=rt,
@@ -976,6 +970,7 @@ def reconcile_legacy_truncated_key(
                     fail_on_write_error=fail_on_write_error,
                     stored_configs={legacy_key: stored_config} if stored_config else {},
                     native_hashes={rt: {legacy_key: legacy_hash}} if legacy_hash else None,
+                    kept=kept,
                 )
             except RequiredIntegrationError:
                 if str(config_path) in warned_paths:
@@ -986,6 +981,8 @@ def reconcile_legacy_truncated_key(
                     f"since APM wrote it for '{dep_name}'. Remove it manually if it is "
                     f"an outdated copy of '{dep_name}'."
                 )
+                continue
+            if kept:
                 continue
             logger.progress(f"Renamed MCP server '{legacy_key}' to '{dep_name}' in {config_path}")
         elif str(config_path) not in warned_paths:

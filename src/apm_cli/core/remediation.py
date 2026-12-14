@@ -278,6 +278,11 @@ RESYNC_AFTER_UNMANAGED_CONFLICT = _entry(
     "re-sync the other findings",
     before="resolve the ownership conflicts",
 )
+HOOK_RETIREMENTS_NOT_PREVIEWED = _entry(
+    "dry-run-hook-retirements-not-previewed",
+    "apm install",
+    "apply it and see the hook entries it retires",
+)
 
 # -- W2 (integration/, marketplace/, bundle/) --------------------------------
 # -- W2 integration --
@@ -444,6 +449,11 @@ SKILL_NAME_CONFLICT = _entry(
     "skill-name-conflict",
     "apm install {package} --skill {path}",
     "install that one skill",
+)
+SKILL_ADD_TO_INSTALLED = _entry(
+    "skill-add-to-installed",
+    "apm install {package} {selection}",
+    "install that skill and keep the others",
 )
 SKILL_FRONTMATTER_MISSING = _entry(
     "skill-frontmatter-missing",
@@ -1864,6 +1874,12 @@ AGENT_SOURCE_UNREADABLE = _entry(
     "apm install",
     "deploy the agent",
     before="fix the file permissions",
+)
+AGENT_SOURCE_NOT_UTF8 = _entry(
+    "agent-source-not-utf8",
+    "apm install",
+    "deploy the agent",
+    before="re-save it as UTF-8",
 )
 AGENT_SOURCE_ASSET_SKIPPED = _entry(
     "agent-source-asset-skipped",
