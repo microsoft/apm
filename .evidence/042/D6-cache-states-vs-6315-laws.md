@@ -51,14 +51,14 @@ forward).
 
 | Harness | Reader source | Format | Cite |
 |---|---|---|---|
-| Claude | user `${CLAUDE_CONFIG_DIR:-~/.claude}/plugins/installed_plugins.json` | `plugin-json` (keys of the `plugins` object only) | lens/readers/records.py:316-324 |
-| Codex | user `~/.codex/plugins/cache` | `record-dirs`, depth 2 (each `<market>/<plugin>` dir is one item) | lens/readers/records.py:395-403 |
-| Copilot | user `${COPILOT_HOME:-~/.copilot}/installed-plugins` | `record-dirs`, depth 2 | lens/readers/records.py:499-507 |
+| Claude | user `${CLAUDE_CONFIG_DIR:-~/.claude}/plugins/installed_plugins.json` | `plugin-json` (keys of the `plugins` object only) | lens/readers/records.py:317-324 |
+| Codex | user `~/.codex/plugins/cache` | `record-dirs`, depth 2 (each `<market>/<plugin>` dir is one item) | lens/readers/records.py:396-404 |
+| Copilot | user `${COPILOT_HOME:-~/.copilot}/installed-plugins` | `record-dirs`, depth 2 | lens/readers/records.py:500-508 |
 | Claude, Copilot | `enabledPlugins` key in each harness `settings.json` (project + user) | settings key; activation evidence, not an item | lens/readers/records.py:28-29,58-66; lens/readers/sources.py:405-420 |
 
 - `plugin-json` parsing: `lens/readers/sources.py:425-450`. Only the key
   name is kept; `path` is the JSON file itself, `entry` is
-  `plugins.<id>`, `present` defaults to `"yes"` (`sources.py:91-117`, field
+  `plugins.<id>`, `present` defaults to `"yes"` (`sources.py:95-117`, field
   default at :116). `installPath` is never read; the unit test
   `tests/unit/lens/readers/test_reader_sources.py:235-250` asserts an
   `installPath` canary never appears in the observations.
@@ -72,7 +72,7 @@ forward).
   observation stays as its own plugin item with `present: "no"`
   (`sources.py:415-416`, `__init__.py:256-257,273-275`). Pinned by
   `tests/unit/lens/readers/test_reader_scan.py:246-271`.
-- Item construction: `lens/readers/__init__.py:280-315`. Every harness
+- Item construction: `lens/readers/__init__.py:282-315`. Every harness
   plugin item gets `declared="n/a"`, `content="not-checked"`
   (`__init__.py:298-305`), layer `harness-plugin`, owner `you`
   (`__init__.py:52,284-287`), tier `reads` (`__init__.py:44-50`).
@@ -116,13 +116,13 @@ forward).
   (`render.py:147-148`).
 - JSON item: `render.py:1221-1246` (`_source_json`), `render.py:1249-1279`
   (`_location_json`: `present`, `configured`, `content`,
-  `evidence_source`), `render.py:1282-1291` (`_copy_json`: `status`,
+  `evidence_source`), `render.py:1284-1293` (`_copy_json`: `status`,
   `package` null, `files`, `origin: "unknown"`), coverage cells
   `render.py:1354-1366`.
 - Text unreadable notice: only `unreadable` (and recorded `unsupported`)
   coverage cells print `[!] Could not read <source> (<reason>); its items
   are not listed` (`render.py:328-347`); `absent` prints nothing.
-- Copy compare: `lens/inventory.py:803-830` groups locations with
+- Copy compare: `lens/inventory.py:788-818` (`compare_copies`) groups locations with
   `entry is None` by `(kind, name)`; `record-dirs` plugin rows qualify,
   `plugin-json` rows (entry `plugins.<id>`) do not. Labels in `-v`:
   `render.py:581-622` (`same as <path>` / `different from <path>` / `not
@@ -175,7 +175,7 @@ in-place root `.agents/plugins/<name>`; section 1.2).
 - Whole root absent: JSON coverage `{status: "absent"}`, no text line
   (`render.py:328-334`). Root unreadable: JSON coverage `unreadable` and
   text `[!] Could not read ...; its items are not listed`
-  (`render.py:342-346`; walk statuses `lens/readers/walk.py:106,113,169-191`).
+  (`render.py:342-346`; walk statuses `lens/readers/walk.py:101-115,167-192`).
 - APM-deployed plugin (`.agents/plugins/<name>`) evicted: nothing; list
   does not read that root or the `native_plugin` record (section 1.2).
   Predicted side effect: the settings `enabledPlugins` entry APM wrote
@@ -191,12 +191,12 @@ in-place root `.agents/plugins/<name>`; section 1.2).
   `folder_tables` :722-749). `-v` adds `files: only copy`, or, for two
   same-name `record-dirs` rows (e.g. Copilot and Codex caches),
   `same as <path>` / `different from <path>` from a raw-byte cache-to-cache
-  compare (`inventory.py:803-878`, `render.py:608-622`).
+  compare (`inventory.py:776-856`, `render.py:608-622`).
 - JSON: `state: "found"`, `source.layer: "harness-plugin"`,
   `source.owner: "you"`, `source.tier: "reads"`, `source.plugin_id`,
   `source.record_kind`, evidence `{declared: "n/a", present: "yes",
   content: "not-checked"}`, per-copy `status: "untracked"`,
-  `package: null`, `origin: "unknown"` (`render.py:1221-1291`). Counted in
+  `package: null`, `origin: "unknown"` (`render.py:1221-1293`). Counted in
   `summary.not_apm` (`render.py:170-188`).
 
 ### (c) MATCHES and (d) DIFFERS
@@ -226,17 +226,20 @@ Legend:
 | (c) MATCHES | W | C | C | C | C | W | C | W* | W | S | S | C | C | W | C | W |
 | (d) DIFFERS | W | W | W | C | C | W | W | C* | C | W* | S | W | C | W | C | C |
 
-Column counts: L11 is silent for all four states. L1, L7, L8, L10 are
-silent for (a); L1, L7, L8, L10 are silent for (b).
+Silent counts: L11 is silent for all four states; L10 for (a), (b), (c);
+L1, L7, L8 for (a) and (b); L4 and L9 for (a). Totals: (a) 7 S, (b) 5 S,
+(c) 2 S, (d) 1 S.
 
 ## 5. Cell notes (why each W and each notable S)
 
 - L1 (a)(b) S: the law covers "every APM copy"; harness plugin rows are
-  never APM copies (`model.py:61`, `inventory.py:189-191`). `present: yes`
+  never APM copies (`lens/model.py:61`; `lens/inventory.py:204-219` keeps native rows non-APM: only the ledger makes an APM claim). `present: yes`
   for an evicted Claude cache (section 3a) is outside L1's text.
   L1 (c)(d) W: rendering a harness cache with an APM status word
   (`locked`/`modified`) or an `apm-*` layer claims a copy no lock row
   records; L1 says "an untracked copy is never claimed".
+- L4 (a) S: an evicted cache is not "a copy in the scanned roots", so
+  L4 does not require a row for it (see G2).
 - L2 (a) W: a new `present`/`content` word such as `unavailable` fails the
   schema enum (`list.schema.json:135-137`); `present: "no"|"unknown"` is
   schema-valid. (b) W: #5767's word `unknown` is not in the `content`
@@ -244,7 +247,7 @@ silent for (a); L1, L7, L8, L10 are silent for (b).
   the enum. (d) W: #5767's word `differs` is not in the enum (enum has
   `modified`).
 - L3 (a)(d) W: exiting nonzero because a cache is missing or differs
-  violates "never on item state" (`list_cmd.py` returns 0 on render; law
+  violates "never on item state" (`commands/list_cmd.py:237-245,274-278` derive the exit only from NAME/FOLDER match; law
   test `test_list_laws.py:167-187`).
 - L5 all C: today text status and JSON per-copy status agree (both
   `untracked`); JSON-only `present: "no"` (section 3a) is not a status
@@ -292,7 +295,7 @@ silent for (a); L1, L7, L8, L10 are silent for (b).
   "recorded path" is not stated (open question for Intake).
 - L16 (c) W: a cache with a symlink loop, FIFO or a huge tree rendered as
   matches. Other states C: the walk already reports `unreadable` /
-  `truncated` (`walk.py:169-191`).
+  `truncated` (`walk.py:167-192`).
 
 ## 6. Gaps (state x law combinations with no covering law, or a law with no test reaching the state)
 
