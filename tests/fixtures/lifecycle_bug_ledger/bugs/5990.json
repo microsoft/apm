@@ -13,14 +13,6 @@
     "filesystem.regular_files_only"
   ],
   "regression_tests": [
-    "tests/integration/test_shadowed_declared_skills_lifecycle.py::test_every_real_integration_names_the_declared_skill_the_root_set_keeps_out",
-    "tests/integration/test_shadowed_declared_skills_lifecycle.py::test_no_line_when_no_declared_skill_is_kept_out",
-    "tests/integration/test_shadowed_declared_skills_lifecycle.py::test_a_linked_root_that_deploys_still_names_the_declared_skill",
-    "tests/integration/test_shadowed_declared_skills_lifecycle.py::test_a_projects_own_apm_skills_print_no_line",
-    "tests/integration/test_shadowed_declared_skills_lifecycle.py::test_skill_declared_is_refused_without_a_hint",
-    "tests/integration/test_shadowed_declared_skills_lifecycle.py::test_no_line_when_the_root_set_deploys_nothing_for_the_consumers_targets",
-    "tests/unit/integration/test_shadowed_declared_skills.py::test_a_root_set_that_deployed_nothing_names_nothing",
-    "tests/unit/integration/test_shadowed_declared_skills.py::test_an_unreadable_declared_folder_names_nothing_and_does_not_raise",
     "tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py::test_agent_folder_skills_install_and_nothing_else_from_the_folder",
     "tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py::test_nested_layout_installs_through_the_fallback",
     "tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py::test_no_valid_skill_fails_and_writes_nothing",
@@ -59,6 +51,19 @@
     "tests/integration/test_mcp_setting_errors_e2e.py::test_an_apm_credential_env_value_never_prints",
     "tests/integration/test_mcp_setting_errors_e2e.py::test_a_credential_value_under_eight_characters_is_not_masked",
     "tests/unit/test_mcp_command.py::TestMcpShow::test_show_displays_registry_urls_without_user_information_or_query",
-    "tests/unit/utils/test_credential_rendering.py::test_a_policy_ref_is_shown_without_user_information_or_query"
+    "tests/unit/utils/test_credential_rendering.py::test_a_policy_ref_is_shown_without_user_information_or_query",
+    "tests/integration/test_shadowed_declared_skills_lifecycle.py::test_every_real_integration_names_the_declared_skill_the_root_set_keeps_out",
+    "tests/integration/test_shadowed_declared_skills_lifecycle.py::test_no_line_when_no_declared_skill_is_kept_out",
+    "tests/integration/test_shadowed_declared_skills_lifecycle.py::test_a_linked_root_that_deploys_still_names_the_declared_skill",
+    "tests/integration/test_shadowed_declared_skills_lifecycle.py::test_a_projects_own_apm_skills_print_no_line",
+    "tests/integration/test_shadowed_declared_skills_lifecycle.py::test_skill_declared_is_refused_without_a_hint",
+    "tests/integration/test_shadowed_declared_skills_lifecycle.py::test_no_line_when_the_root_set_deploys_nothing_for_the_consumers_targets",
+    "tests/unit/integration/test_shadowed_declared_skills.py::test_a_root_set_that_deployed_nothing_names_nothing",
+    "tests/unit/integration/test_shadowed_declared_skills.py::test_an_unreadable_declared_folder_names_nothing_and_does_not_raise",
+    "tests/unit/test_diagnostics.py::test_every_rendered_field_shows_a_control_byte_as_an_escape",
+    "tests/unit/test_diagnostics.py::test_distinct_non_ascii_packages_stay_distinct_and_are_counted_apart",
+    "tests/unit/test_diagnostics.py::test_a_verbose_multi_line_detail_keeps_its_line_breaks_and_indent",
+    "tests/unit/test_diagnostics.py::test_a_package_name_with_a_line_break_renders_on_one_line",
+    "tests/unit/test_diagnostics.py::test_a_drift_detail_shows_a_line_splitting_control_as_an_escape"
   ]
 }
