@@ -672,7 +672,7 @@ class APMDependencyResolver:
             dep_ref,
             self._existing_lockfile,
             # A targeted update replays an unselected sibling's lock row (#6271).
-            update_refs=self._update_refs and in_update_scope(dep_ref, self._update_keys),
+            update_refs=self._update_refs,
             modules_dir=self._apm_modules_dir,
         )
         if decision.reference is not None:
