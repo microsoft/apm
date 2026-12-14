@@ -1805,10 +1805,12 @@ def uninstall(ctx, packages, dry_run, verbose, global_, trust_lockfile):
                     " The package was already removed from apm.yml."
                 )
             elif isinstance(cleanup_error, MCPUninstallCleanupError):
+                # A kept entry's refusal already names its one remedy (#4864 R-U).
                 recovery = (
-                    f" {MCP_ENTRY_STALE.bind(fix='fix the reported target configs').sentence()}"
-                    " Lock ownership was retained."
-                )
+                    ""
+                    if cleanup_error.remedied
+                    else f" {MCP_ENTRY_STALE.bind(fix='fix the reported target configs').sentence()}"
+                ) + " Lock ownership was retained."
             logger.error(
                 "Uninstall incomplete: package removal completed, but MCP cleanup failed: "
                 f"{cleanup_error}{recovery}"

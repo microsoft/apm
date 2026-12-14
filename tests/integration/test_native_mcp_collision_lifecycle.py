@@ -409,7 +409,7 @@ def test_package_uninstall_preserves_user_modified_connection(
     target: str,
 ) -> None:
     """Package removal cannot delete a user's edited connection under an old claim; it
-    keeps the #4792 "reconcile manually" step (not install's kept remedy, #4864 R)."""
+    names the one kept-entry remedy install prints, never a retry (#4864 R-U)."""
     scenario = scenario_factory(ApmLifecycleRunner((str(apm_binary_path),)))
     package = LocalPackageFactory(scenario.isolated.work_root / "packages").create(
         "notes-package", mcp_dependencies=(_http(),)
@@ -420,8 +420,8 @@ def test_package_uninstall_preserves_user_modified_connection(
     result = scenario.run("uninstall", str(package.root))
     output = " ".join((result.stdout + result.stderr).split())
     assert result.returncode != 0, output
-    assert "Reconcile these connections manually" in output, output
-    assert "confirm no kept MCP entry remains" not in output, output
+    assert "retry the same command" not in output, output
+    assert "confirm no kept MCP entry remains" in output, output
     assert scenario.path(target).read_bytes() == before
     assert scenario.lock().mcp_target_servers == {target: ["notes"]}
 
