@@ -208,7 +208,9 @@ line per finding, then `Blocked by org policy at <source> (<check>)`. `apm audit
 shows the same check as an `[x]` row followed by its details. Then:
 
 1. **Which policy ruled?** Run `apm policy status`. `Outcome`, `Source`, `Enforcement`
-   and `Extends chain` answer it. Add `--no-cache` if an admin changed the policy in the
+   and `Extends chain` answer it. In `apm audit --ci --format json`, each violating check's
+   `policy_attribution` names the rule and its authors' positions in `policy.chain`
+   (see [`apm audit`](../../reference/cli/audit/)). Add `--no-cache` if an admin changed the policy in the
    last hour (the default cache TTL is 3600 seconds).
 2. **Wrong policy or none?** Check `git remote -v`: discovery follows the owner of
    `origin` (or of the only remote). Test another source with `--policy-source <owner>/.github`.

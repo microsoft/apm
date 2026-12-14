@@ -425,6 +425,14 @@ With `--format json`, an unexpected error exits 1 and prints one JSON document o
 
 CI JSON includes a top-level `policy` object (`enforced`, `source`, `enforcement`); SARIF has it under `runs[0].invocations[0].properties.policy`. `enforced: false` means no policy checks ran.
 
+A CI JSON check with failed or warned policy violations (including a warning a check passes with, such as `mcp.self_defined: warn`) carries `policy_attribution`: one row per violation and triggering rule, in detail order. Each row has:
+
+- `detail_index`: index into the check's `details`, or `null` for a check-level violation.
+- `rule`: the policy field, such as `dependencies.deny`.
+- `basis` and `sources`: `sources` are positions in `policy.chain` (root first), or `[0]` for a single `policy.source`. `direct` names the policies that authored the exact `deny`/`require` entry, the winning value of a limit or switch (every tie), or each allow list that rejects the subject on its own. `joint` names every allow list when only their intersection rejects it. `default` means a built-in default decided it; `unknown` means APM cannot prove the author, for example a composition reported without `policy.chain` or a policy cached by an older APM. Both have empty `sources`.
+
+Clean, skipped and non-policy checks have no `policy_attribution`. Text and SARIF output are unchanged.
+
 A failing CI JSON check can carry `remediation`: the structured advice that clears it, with `id`, `command` (the exact `apm` command line), `fixes` (the state it clears) and optional `before` (a manual step first, such as deleting edited files) and `then` (a step after it succeeds). `remediations` lists every applicable remediation; `remediation` is the first. The text message renders the same advice.
 
 ```json

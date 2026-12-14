@@ -151,6 +151,7 @@ def test_single_policy_attributes_each_check_family_to_source_zero(
         "  deny: [evil-org/*]\n"
         "  require: [acme/must-have]\n"
         "manifest:\n  scripts: deny\n"
+        "compilation:\n  target:\n    allow: [claude]\n"
     )
 
     result, report = project.audit_with_policy(policy)
@@ -164,12 +165,14 @@ def test_single_policy_attributes_each_check_family_to_source_zero(
     assert _check(report, "dependency-allowlist")["details"][0].startswith("github.com/outside/pkg")
     assert rows["required-packages"] == [_row(0, "dependencies.require", "direct", [0])]
     assert rows["scripts-policy"] == [_row(0, "manifest.scripts", "direct", [0])]
+    assert rows["compilation-target"] == [_row(0, "compilation.target.allow", "direct", [0])]
     # Clean and non-policy checks carry no attribution.
     assert set(rows) == {
         "dependency-denylist",
         "dependency-allowlist",
         "required-packages",
         "scripts-policy",
+        "compilation-target",
     }
 
 
@@ -277,6 +280,7 @@ def test_composed_chain_attributes_owners_cold_warm_and_offline(
     with local_gitlab_policy_fixture(tmp_path / "certs") as fixture:
         fixture.publish(projects)
         cold_result, cold = project.audit_discovered(fixture)
+        cold_requests = [request.project for request in fixture.requests]
         warm_result, warm = project.audit_discovered(fixture)
         fixture.publish({})
         offline_result, offline = project.audit_discovered(fixture)
@@ -302,6 +306,8 @@ def test_composed_chain_attributes_owners_cold_warm_and_offline(
     assert _attribution(warm) == rows
     assert _attribution(offline) == rows
     assert offline_requests == []
+    # Attribution reads the one discovery walk: each namespace is fetched once.
+    assert sorted(cold_requests) == sorted([_TEAM, _DEPT, _COMPANY])
 
 
 @_composed
