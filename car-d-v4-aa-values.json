@@ -1,0 +1,373 @@
+{
+ "aa_1_linux": {
+  "R": {
+   "count_keys": {
+    "copy-14-plugins": {
+     "files_written": {
+      "R": 0,
+      "missing": 0
+     },
+     "hash_objects": {
+      "R": null,
+      "absent": true
+     },
+     "lockfile_reads": {
+      "R": null,
+      "absent": true
+     },
+     "lstat_calls": {
+      "R": null,
+      "absent": true
+     },
+     "open_reads": {
+      "R": 0,
+      "missing": 0
+     },
+     "realpath_calls": {
+      "R": null,
+      "absent": true
+     },
+     "scandir_calls": {
+      "R": 0,
+      "missing": 0
+     },
+     "spawns": {
+      "R": 0,
+      "missing": 0
+     },
+     "stat_calls": {
+      "R": 0,
+      "missing": 0
+     }
+    },
+    "install-g-14-plugins": {
+     "files_written": {
+      "R": 0,
+      "missing": 0
+     },
+     "hash_objects": {
+      "R": 0,
+      "missing": 0
+     },
+     "lockfile_reads": {
+      "R": 0,
+      "missing": 0
+     },
+     "lstat_calls": {
+      "R": 0,
+      "missing": 0
+     },
+     "open_reads": {
+      "R": 0,
+      "missing": 0
+     },
+     "realpath_calls": {
+      "R": 0,
+      "missing": 0
+     },
+     "scandir_calls": {
+      "R": 0,
+      "missing": 0
+     },
+     "spawns": {
+      "R": 0,
+      "missing": 0
+     },
+     "stat_calls": {
+      "R": 0,
+      "missing": 0
+     }
+    },
+    "install-g-23-plugins-replay": {
+     "files_written": {
+      "R": 0,
+      "missing": 0
+     },
+     "hash_objects": {
+      "R": 0,
+      "missing": 0
+     },
+     "lockfile_reads": {
+      "R": null,
+      "absent": true
+     },
+     "lstat_calls": {
+      "R": 0,
+      "missing": 0
+     },
+     "open_reads": {
+      "R": 0,
+      "missing": 0
+     },
+     "realpath_calls": {
+      "R": 0,
+      "missing": 0
+     },
+     "scandir_calls": {
+      "R": 0,
+      "missing": 0
+     },
+     "spawns": {
+      "R": 0,
+      "missing": 0
+     },
+     "stat_calls": {
+      "R": 0,
+      "missing": 0
+     }
+    }
+   },
+   "rows": {
+    "copy-14-plugins": {
+     "R": 0.0208,
+     "band": [
+      0.9883,
+      1.0208
+     ],
+     "missing": 0,
+     "new_over_base_p50": 1.0129,
+     "pairs": 15,
+     "x_base_over_new_p50": 0.9873
+    },
+    "install-g-14-plugins": {
+     "R": 0.0053,
+     "band": [
+      0.9947,
+      1.0028
+     ],
+     "missing": 0,
+     "new_over_base_p50": 1.0,
+     "pairs": 15,
+     "x_base_over_new_p50": 1.0
+    },
+    "install-g-23-plugins-replay": {
+     "R": 0.0224,
+     "band": [
+      0.9832,
+      1.0224
+     ],
+     "missing": 0,
+     "new_over_base_p50": 0.9988,
+     "pairs": 15,
+     "x_base_over_new_p50": 1.0012
+    }
+   }
+  },
+  "run": 49291972494,
+  "status": "VALID"
+ },
+ "aa_1_macos": {
+  "run": 49292090042,
+  "status": "A/A FAILURE (QL R-CARD-AA-MACOS-MISSING, C4): shard-1 counts-new lacks scandir_calls; one harness repair pending QL sign; macOS values wait"
+ },
+ "aa_2_windows": {
+  "R": {
+   "count_keys": {
+    "copy-14-plugins": {
+     "files_written": {
+      "R": 0,
+      "missing": 0
+     },
+     "hash_objects": {
+      "R": null,
+      "absent": true
+     },
+     "lockfile_reads": {
+      "R": null,
+      "absent": true
+     },
+     "lstat_calls": {
+      "R": null,
+      "absent": true
+     },
+     "open_reads": {
+      "R": null,
+      "absent": true
+     },
+     "realpath_calls": {
+      "R": null,
+      "absent": true
+     },
+     "scandir_calls": {
+      "R": 0,
+      "missing": 0
+     },
+     "spawns": {
+      "R": 0,
+      "missing": 0
+     },
+     "stat_calls": {
+      "R": 0,
+      "missing": 0
+     }
+    },
+    "install-g-14-plugins": {
+     "files_written": {
+      "R": 0,
+      "missing": 0
+     },
+     "hash_objects": {
+      "R": 0,
+      "missing": 0
+     },
+     "lockfile_reads": {
+      "R": 0,
+      "missing": 0
+     },
+     "lstat_calls": {
+      "R": 0,
+      "missing": 0
+     },
+     "open_reads": {
+      "R": 0,
+      "missing": 0
+     },
+     "realpath_calls": {
+      "R": 0,
+      "missing": 0
+     },
+     "scandir_calls": {
+      "R": 0,
+      "missing": 0
+     },
+     "spawns": {
+      "R": 0,
+      "missing": 0
+     },
+     "stat_calls": {
+      "R": 0,
+      "missing": 0
+     }
+    },
+    "install-g-23-plugins-repass": {
+     "files_written": {
+      "R": 0,
+      "missing": 0
+     },
+     "hash_objects": {
+      "R": 0,
+      "missing": 0
+     },
+     "lockfile_reads": {
+      "R": 0,
+      "missing": 0
+     },
+     "lstat_calls": {
+      "R": 0,
+      "missing": 0
+     },
+     "open_reads": {
+      "R": 0,
+      "missing": 0
+     },
+     "realpath_calls": {
+      "R": 0,
+      "missing": 0
+     },
+     "scandir_calls": {
+      "R": 0,
+      "missing": 0
+     },
+     "spawns": {
+      "R": 0,
+      "missing": 0
+     },
+     "stat_calls": {
+      "R": 0,
+      "missing": 0
+     }
+    },
+    "install-g-23-plugins-replay": {
+     "files_written": {
+      "R": 0,
+      "missing": 0
+     },
+     "hash_objects": {
+      "R": 0,
+      "missing": 0
+     },
+     "lockfile_reads": {
+      "R": 0,
+      "missing": 0
+     },
+     "lstat_calls": {
+      "R": 0,
+      "missing": 0
+     },
+     "open_reads": {
+      "R": 0,
+      "missing": 0
+     },
+     "realpath_calls": {
+      "R": 0,
+      "missing": 0
+     },
+     "scandir_calls": {
+      "R": 0,
+      "missing": 0
+     },
+     "spawns": {
+      "R": 0,
+      "missing": 0
+     },
+     "stat_calls": {
+      "R": 0,
+      "missing": 0
+     }
+    }
+   },
+   "rows": {
+    "copy-14-plugins": {
+     "R": 0.1663,
+     "band": [
+      0.8574,
+      1.1663
+     ],
+     "missing": 0,
+     "new_over_base_p50": 1.0,
+     "pairs": 27,
+     "x_base_over_new_p50": 1.0
+    },
+    "install-g-14-plugins": {
+     "R": 0.0196,
+     "band": [
+      0.9804,
+      1.0136
+     ],
+     "missing": 0,
+     "new_over_base_p50": 1.0,
+     "pairs": 27,
+     "x_base_over_new_p50": 1.0
+    },
+    "install-g-23-plugins-repass": {
+     "R": 0.0314,
+     "band": [
+      0.9686,
+      1.0156
+     ],
+     "missing": 0,
+     "new_over_base_p50": 0.9841,
+     "pairs": 27,
+     "x_base_over_new_p50": 1.0161
+    },
+    "install-g-23-plugins-replay": {
+     "R": 0.0263,
+     "band": [
+      0.9841,
+      1.0263
+     ],
+     "missing": 0,
+     "new_over_base_p50": 1.0,
+     "pairs": 27,
+     "x_base_over_new_p50": 1.0
+    }
+   }
+  },
+  "run": 49292202250,
+  "status": "VALID"
+ },
+ "base": "00aef224faf689b8da2a34a99bc0d43bc734b666",
+ "harness": "compose/t5-bench-oracle @ bb366150b70f6f4f1ab8101270c0f52067e47fa5",
+ "prereg": "car-d-preregistration-v4.md @ 1286f3cc (v4.2, QL-signed)",
+ "runner_window": "PGM Lead (session 5fb9f9cf), 2026-12-14 11:46 CET: CI runner window CONFIRMED for car D: A/A 14:00-14:30 CET; values run starting by 14:45 CET (~30 min)."
+}
