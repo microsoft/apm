@@ -1974,7 +1974,6 @@ class MCPClientAdapter(FinalFingerprint, ABC):
         env_overrides: dict,
         default_github_env: dict,
         sources: set | None = None,
-        server: str = "",
     ) -> dict:
         """Resolve *env_vars* from overrides, environment, or interactive prompts.
 
@@ -2019,12 +2018,11 @@ class MCPClientAdapter(FinalFingerprint, ABC):
         ]
         if empty_value_vars and skip_prompting:
             var_names = [printable_ascii_text(str(ev.get("name"))) for ev in empty_value_vars]
-            # Each render of one install meets the same variables; name them once per server.
+            # Each render of one install meets the same variables; name them once.
             library_logger().warning_once(
                 f"Required environment variables have no default value and cannot be "
                 f"prompted in non-interactive mode: {var_names}. "
-                + MCP_ENV_VARS_UNRESOLVED.bind(names="them").sentence(),
-                key=server,
+                + MCP_ENV_VARS_UNRESOLVED.bind(names="them").sentence()
             )
 
         for env_var in env_vars:

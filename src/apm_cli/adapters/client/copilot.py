@@ -443,7 +443,6 @@ class CopilotClientAdapter(MCPClientAdapter):
         """
         if runtime_vars is None:
             runtime_vars = {}
-        self._env_warning_server = str(server_info.get("name") or "")
 
         # Default configuration structure with registry ID for conflict detection
         config = {
@@ -809,10 +808,7 @@ class CopilotClientAdapter(MCPClientAdapter):
                 if name and value is not None
             }
 
-        server = getattr(self, "_env_warning_server", "")
-        return self._resolve_env_vars_with_prompting(
-            env_vars, env_overrides, default_github_env, server=server
-        )
+        return self._resolve_env_vars_with_prompting(env_vars, env_overrides, default_github_env)
 
     def _resolve_env_variable(self, name, value, env_overrides=None):
         """Resolve (or translate) a single environment variable value.

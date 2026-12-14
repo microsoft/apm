@@ -951,18 +951,18 @@ if __name__ == "__main__":
     unittest.main()
 
 
-def test_unset_required_variable_warning_prints_once_per_server(capsys, monkeypatch) -> None:
-    """Repeated renders warn once per server; two servers needing one variable each warn."""
+def test_unset_required_variable_warning_prints_once_per_install(capsys, monkeypatch) -> None:
+    """Repeated renders, and two servers needing one variable, print one warning line."""
     from apm_cli.adapters.client.base import MCPClientAdapter
     from apm_cli.core.command_logger import CommandLogger, library_output
 
     monkeypatch.delenv("SHARED_FIXTURE_KEY", raising=False)
     env_vars = [{"name": "SHARED_FIXTURE_KEY", "required": True}]
     with library_output(CommandLogger("install")):
-        for server in ("server-a", "server-b", "server-a", "server-b"):
+        for _render in range(4):
             MCPClientAdapter._resolve_env_vars_with_prompting(
-                env_vars, {"UNRELATED_FIXTURE": "x"}, {}, server=server
+                env_vars, {"UNRELATED_FIXTURE": "x"}, {}
             )
 
     output = " ".join(capsys.readouterr().out.split())
-    assert output.count("Required environment variables have no default value") == 2
+    assert output.count("Required environment variables have no default value") == 1

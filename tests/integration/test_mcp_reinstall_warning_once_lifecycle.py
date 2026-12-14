@@ -6,7 +6,8 @@ first writes the entry with the variable set, then installs twice with it unset,
 so each install re-renders the existing entry. A target that writes the
 resolved value (seen in its config) must name the variable exactly once in every
 unset install and never while it is set; any other target never names it more
-than once. The lifecycle runner also refuses any repeated stdout line.
+than once. Two servers that need the same unset variable print one warning
+line in one install. The lifecycle runner also refuses any repeated stdout line.
 
 PROMISE: P-INV-I7 -- a required variable APM does not fill is named once per
 install (source: .agents/skills/apm-lifecycle-tests, I7).
@@ -54,9 +55,9 @@ def scene(tmp_path: Path, apm_binary_path: Path) -> Iterator[HarnessScene]:
         result.close()
 
 
-def _registry_document() -> dict:
+def _registry_document(name: str = _SERVER) -> dict:
     return {
-        "name": _SERVER,
+        "name": name,
         "description": "once fixture",
         "version": "1.0.0",
         "packages": [
@@ -106,3 +107,30 @@ def test_each_install_names_an_unfilled_required_variable_once(
         assert counts == [1] * len(unset), (target, path, scenario, counts)
     else:
         assert max(counts) <= 1, (target, path, scenario, counts)
+
+
+@pytest.mark.parametrize("target", _TARGETS)
+def test_two_servers_needing_one_unset_variable_print_one_warning_line(
+    scene: HarnessScene, target: str
+) -> None:
+    servers = (_SERVER, f"{_SERVER}-second")
+    manifest = [
+        {"name": name, "registry": scene.start_registry(_registry_document(name))}
+        for name in servers
+    ]
+    scene.write_manifest(manifest, user=False)
+    scene.env.pop(_VARIABLE, None)
+    unset = scene.install(target, user=False)
+    assert unset.returncode == 0, describe(unset)
+    scene.env[_VARIABLE] = _VALUE
+    with_value = scene.install(target, user=False)
+    assert with_value.returncode == 0, describe(with_value)
+    config = scene.config_path(target, user=False)
+    written = config.read_text(encoding="utf-8") if config.exists() else ""
+
+    count = flat(unset.stdout + " " + unset.stderr).count(_WARNING)
+
+    if _VALUE in written:
+        assert count == 1, (target, count)
+    else:
+        assert count <= 1, (target, count)
