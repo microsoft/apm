@@ -261,6 +261,20 @@ if _LOG:
         _counted(os, "stat", "stat_calls")
         _counted(os, "lstat", "lstat_calls")
         _counted(os, "scandir", "scandir_calls")  # os.walk lists through it
+        # A counter that never fired is a 0 in the record, never an absent key: the
+        # count oracles treat an absent key as a missing counter (car D C4).
+        for _key in (
+            "files_written",
+            "open_reads",
+            "lockfile_reads",
+            "realpath_calls",
+            "stat_calls",
+            "lstat_calls",
+            "scandir_calls",
+            "hash_objects",
+            "hashed_bytes",
+        ):
+            _fs.setdefault(_key, 0)
 
         class _Hash:
             __slots__ = ("_h",)

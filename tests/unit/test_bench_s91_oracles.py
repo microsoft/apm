@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -236,3 +237,17 @@ def test_setup_and_counted_runs_share_one_env_under_serial_resolve(tmp_path) -> 
 
     assert setup.returncode == 0
     assert setup.stdout.split()[0] == timed.split()[0] == "1"
+
+
+def test_a_counter_that_never_fired_is_recorded_as_zero(tmp_path) -> None:
+    """Car D C4 repair: a counted process that lists no directory still reports
+    scandir_calls (0), so an absent key always means a counter that was lost."""
+    log = tmp_path / "spawns.jsonl"
+    hook = Path(__file__).resolve().parents[1] / "benchmarks" / "spawn_counter"
+    env = {**os.environ, "PYTHONPATH": str(hook), "APM_PERF_SPAWN_LOG": str(log)}
+    env["APM_PERF_COUNT_FS"] = "1"
+    subprocess.run([sys.executable, "-c", "pass"], env=env, check=True)
+
+    records = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert records[-1]["fs"]["scandir_calls"] == 0
+    assert records[-1]["fs"]["lockfile_reads"] == 0
