@@ -333,22 +333,38 @@ def test_apply_needs_a_current_team_install_and_pinned_sources(lifecycle_world: 
     assert stale.returncode != 0
     assert "apm install" in stale.stdout + stale.stderr
     assert _tree(a.project) == before and _personal_state(a, a.project) == {}
+    # The printed hint: install the team dependencies, then apply.
     _run(a, "install")
+    _run(a, "profile", "apply", "mine-a")
+    # Re-saved without my-a: the printed hint resets first, then the apply succeeds.
+    other = _package(personal, "pc", {"my-c": "MINE-C"})
+    _run(a, "profile", "save", "mine-a", str(other))
+    applied = _tree(a.project)
+    dropped = _run(a, "profile", "apply", "mine-a", ok=False)
+    assert "apm profile reset mine-a" in dropped.stdout + dropped.stderr
+    assert _tree(a.project) == applied
+    _run(a, "profile", "reset", "mine-a")
+    _run(a, "profile", "apply", "mine-a")
+    assert (a.project / ".claude/skills/my-c/SKILL.md").is_file()
+    assert not (a.project / ".claude/skills/my-a").exists()
 
     pinned = world.packages["p-skill:git"].spec
     _run(a, "profile", "save", "remote", pinned.split("#")[0])
-    before = _tree(a.project)
+    before, state = _tree(a.project), _personal_state(a, a.project)
     refused = _run(a, "profile", "apply", "remote", ok=False)
     assert refused.returncode != 0
     assert "not pinned" in refused.stdout + refused.stderr
-    assert _tree(a.project) == before and _personal_state(a, a.project) == {}
+    assert _tree(a.project) == before and _personal_state(a, a.project) == state
 
     # The same package pinned is fetched outside the project and applied.
     _run(a, "profile", "save", "remote", pinned)
     _run(a, "profile", "apply", "remote")
     assert (a.project / ".claude/skills/p-skill/SKILL.md").is_file()
     assert not (a.project / "apm_modules" / "lifecycle" / "p-skill").exists()
-    assert _personal_items(_offline(a)) == {"p-skill": "personal:remote"}
+    assert _personal_items(_offline(a)) == {
+        "my-c": "personal:mine-a",
+        "p-skill": "personal:remote",
+    }
     _assert_nothing_staged(a, a.project)
 
 

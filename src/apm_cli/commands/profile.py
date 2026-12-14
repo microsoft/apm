@@ -41,11 +41,12 @@ def _checkout():
 
 
 @click.group(
+    short_help="Personal skill selections for one checkout (pilot)",
     help=(
         "Personal skill selections for one checkout. Save a private set of "
         "skill packages, preview and apply it to this checkout, reset it. "
         "Never changes apm.yml, apm.lock.yaml or ignore rules."
-    )
+    ),
 )
 def profile() -> None:
     """Personal skill selections for one checkout."""
