@@ -449,3 +449,13 @@ def test_a_huge_command_is_read_only_up_to_its_bound(command: str) -> None:
     assert S not in shown, shown[:200]
     assert len(shown) < 200, shown[:200]
     assert shown.endswith("(truncated)"), shown[-200:]
+
+
+def test_the_word_the_bound_splits_never_shows() -> None:
+    """A token straddling the read bound is dropped, not shaped as a whole word (AUD)."""
+    bound = 2 * COMMAND_DISPLAY_CAP
+
+    shown = display_hook_command(" " * (bound - 10) + "ABCDEFGHIJ" + "K" * 40)
+
+    assert "ABCDEFGHIJ" not in shown, shown
+    assert shown.endswith("(truncated)"), shown
