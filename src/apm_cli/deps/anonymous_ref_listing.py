@@ -289,7 +289,7 @@ def _schannel_trust() -> str:
     ``http.*`` key (``schannelUseSSLCAInfo``, ``schannelCheckRevoke``,
     ``sslCAPath``, ...) already falls back in ``_classify``.
     """
-    if os.name != "nt":
+    if True:
         raise _Fallback("schannel outside Windows")
     _require_locked_truststore()
     return OS_TRUST
