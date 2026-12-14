@@ -347,8 +347,59 @@ def test_the_plugin_setup_and_oracle_follow_opencodes_user_root(tmp_path, xdg, r
 
     journeys._setup_plugins(ctx)
 
-    assert (tmp_path / root).is_dir()  # the setup made the root APM deploys under
-    assert journeys._skills_dir(ctx) == tmp_path / root / "skills"  # the oracle reads it
+    assert (tmp_path / root).is_dir()  # the setup made OpenCode's user root
+    # Skills deploy to the shared ~/.agents/skills whatever XDG says (#5831).
+    assert journeys._skills_dir(ctx) == tmp_path / "home" / ".agents" / "skills"
+
+
+def _stub_build(root: Path, deploy_root: str | None) -> tuple[list[str], Path]:
+    """A stand-in apm build whose own code maps OpenCode skills under *deploy_root*."""
+    integration = root / "stub" / "apm_cli" / "integration"
+    integration.mkdir(parents=True)
+    (root / "stub" / "apm_cli" / "__init__.py").write_text("", encoding="utf-8")
+    (integration / "__init__.py").write_text("", encoding="utf-8")
+    (integration / "targets.py").write_text(
+        "from types import SimpleNamespace as N\n"
+        f"KNOWN_TARGETS = {{'opencode': N(primitives={{'skills': N("
+        f"deploy_root={deploy_root!r}, subdir='skills')}})}}\n",
+        encoding="utf-8",
+    )
+    return [sys.executable, "-m", "apm_cli.cli"], root / "stub"
+
+
+@pytest.mark.parametrize(
+    ("deploy_root", "deployed_under", "fails"),
+    [
+        (".agents", ".agents", False),
+        (".agents", ".config/opencode", True),
+        (None, ".config/opencode", False),
+        (None, ".agents", True),
+    ],
+    ids=[
+        "shared-build-own-root",
+        "shared-build-wrong-root",
+        "pre-5831-own-root",
+        "pre-5831-wrong-root",
+    ],
+)
+def test_each_build_is_judged_by_the_skills_root_its_own_code_resolves(
+    tmp_path, monkeypatch, deploy_root, deployed_under, fails
+) -> None:
+    """#5831 moved user-scope OpenCode skills, so base and new may deploy to different
+    roots: each side's oracle counts the root ITS code resolves, and all 66 must be there."""
+    apm, stub = _stub_build(tmp_path, deploy_root)
+    monkeypatch.setenv("PYTHONPATH", str(stub))
+    ctx = _ctx(tmp_path)
+    ctx.apm = apm
+    skills = tmp_path / "home" / deployed_under / "skills"
+    for index in range(journeys._SKILLS_AFTER):
+        (skills / f"s{index:02d}").mkdir(parents=True)
+        (skills / f"s{index:02d}" / "SKILL.md").write_text("# s\n", encoding="utf-8")
+
+    oracle = journeys._plugin_oracle(ctx)
+
+    assert ("mismatch" in oracle) is fails
+    assert oracle["skills"] == (0 if fails else journeys._SKILLS_AFTER)
 
 
 def test_a_failed_recording_run_fails_the_replay_setup(tmp_path) -> None:

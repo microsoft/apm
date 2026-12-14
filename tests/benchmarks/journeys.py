@@ -874,8 +874,60 @@ def _opencode_root(ctx: Context) -> Path:
     return base / "opencode"
 
 
+# Prints OpenCode's skills mapping (deploy_root, subdir) as the build under test sees it.
+_SKILLS_MAPPING_PROBE = (
+    "from apm_cli.integration.targets import KNOWN_TARGETS as T; "
+    "m = T['opencode'].primitives['skills']; print(m.deploy_root or ''); print(m.subdir)"
+)
+_SKILLS_MAPPINGS: dict[tuple, tuple[str, str]] = {}
+
+
+def _build_python(apm: list[str]) -> str | None:
+    """The interpreter of the apm build *apm* runs: its venv's python, or ``python -m``."""
+    if not apm:
+        return None
+    first = Path(apm[0])
+    if len(apm) > 1 and apm[1] == "-m":
+        return str(first)
+    sibling = first.with_name("python.exe" if first.suffix == ".exe" else "python")
+    return str(sibling) if sibling.is_file() else None
+
+
+def _skills_mapping(ctx: Context) -> tuple[str, str]:
+    """OpenCode's skills (deploy_root, subdir) in the build under test, not the harness's.
+
+    A bench compares two builds and the skills folder moved between versions
+    (#5831: the shared ~/.agents/skills; before it, OpenCode's own user root), so
+    each side is judged by where its OWN code deploys. Asked once per build.
+    """
+    apm = list(getattr(ctx, "apm", None) or [])
+    key = (tuple(apm), os.environ.get("PYTHONPATH", ""))
+    if key not in _SKILLS_MAPPINGS:
+        python = _build_python(apm)
+        if python is None:
+            from apm_cli.integration.targets import KNOWN_TARGETS
+
+            mapping = KNOWN_TARGETS["opencode"].primitives["skills"]
+            _SKILLS_MAPPINGS[key] = (mapping.deploy_root or "", mapping.subdir)
+        else:
+            out = subprocess.run(
+                [python, "-c", _SKILLS_MAPPING_PROBE],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=120,
+            ).stdout.splitlines()
+            _SKILLS_MAPPINGS[key] = (out[0].strip(), out[1].strip())
+    return _SKILLS_MAPPINGS[key]
+
+
 def _skills_dir(ctx: Context) -> Path:
-    return _opencode_root(ctx) / "skills"
+    """Where this side's ``apm install -g --target opencode`` deploys skills: the oracle
+    counts exactly this root, so a build deploying anywhere else fails its samples."""
+    deploy_root, subdir = _skills_mapping(ctx)
+    if deploy_root:
+        return _home(ctx) / deploy_root / subdir  # shared at user scope (#5831)
+    return _opencode_root(ctx) / subdir
 
 
 def _copy_dest(ctx: Context) -> Path:
