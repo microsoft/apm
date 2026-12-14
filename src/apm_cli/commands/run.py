@@ -294,7 +294,7 @@ def preview(ctx, script_name, param, verbose):
             _rich_blank_line()
             # Repeat the params, or 'apm run' leaves ${input:...} unresolved (#3994).
             # Values are masked (#5990): the user re-supplies them.
-            shown_params = [f"{name}={REDACTED}" for name in params]
+            shown_params = list(param)
             run_cmd = shlex.join(
                 ["apm", "run", script_name, *(f for p in shown_params for f in ("--param", p))]
             )
