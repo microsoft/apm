@@ -1120,8 +1120,8 @@ def _shared_skill_world(
 ) -> ReplayWorld:
     """e and z both ship skill ``shared``; z declares ``../e`` (#5048).
 
-    Skills are last-installed-wins, so the re-anchor's new install order can
-    change the final writer of ``shared``.
+    A shared skill goes to the shallowest declaration, ties by id (#5832): e
+    wins today, and after the re-anchor pushes e to depth 2, z wins.
     """
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     vendor = world.project / "vendor"
@@ -1222,7 +1222,7 @@ def test_a_reanchor_ranks_shared_skill_writers_as_install_orders_them(
     """#5048: install orders by lock key, which here disagrees with repo_url order.
 
     After the re-anchor ``local:vendor/e`` and ``local:vendor/a/x`` share depth
-    2; by key e installs last and writes ``shared``, by repo_url x would.
+    2; by key x sorts first and wins ``shared`` (#5832), by repo_url e would.
     """
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     vendor = world.project / "vendor"
@@ -1245,14 +1245,14 @@ def test_a_reanchor_ranks_shared_skill_writers_as_install_orders_them(
     _assert_reanchored_like_a_full_install(world)
 
 
-def test_a_reanchor_keeps_a_third_provider_that_still_writes_last(
+def test_a_reanchor_weighs_every_provider_of_a_shared_skill(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """#5048 R2: e, z and y ship ``shared``; y, never re-ranked, still installs last.
+    """#5048 R2: e, z and y ship ``shared``; the prediction weighs every provider.
 
-    After the re-anchor ``local:vendor/e`` and ``local:vendor/y`` share depth 2
-    and y sorts after e, so a fresh install keeps y as the writer: the
-    prediction must weigh every provider, not prefer the re-anchored one.
+    e and z are direct (depth 1) and e wins by id (#5832). After the re-anchor
+    e and y share depth 2, so z, which neither held nor gained a rank, is the
+    shallowest and a fresh install records it: not the re-anchored package.
     """
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     vendor = world.project / "vendor"
@@ -1271,7 +1271,7 @@ def test_a_reanchor_keeps_a_third_provider_that_still_writes_last(
         row["value"]: row["active_owner"]
         for row in load_yaml(world.project / "apm.lock.yaml")["deployments"]
     }
-    assert owners[_SHARED_SKILL] == "local:vendor/y", owners
+    assert owners[_SHARED_SKILL] == "local:vendor/e", owners
 
     world.apm("uninstall", "./vendor/e")
 
@@ -1279,7 +1279,7 @@ def test_a_reanchor_keeps_a_third_provider_that_still_writes_last(
         row["value"]: row["active_owner"]
         for row in load_yaml(world.project / "apm.lock.yaml")["deployments"]
     }
-    assert owners[_SHARED_SKILL] == "local:vendor/y", owners
+    assert owners[_SHARED_SKILL] == "local:vendor/z", owners
     _assert_reanchored_like_a_full_install(world)
 
 
@@ -1318,7 +1318,7 @@ def test_a_reanchor_carries_a_shared_skill_directory_claim_spelled_with_a_slash(
         row["value"].rstrip("/"): row["active_owner"]
         for row in load_yaml(world.project / "apm.lock.yaml")["deployments"]
     }
-    assert owners[directory] == owners[_SHARED_SKILL] == "local:vendor/e", owners
+    assert owners[directory] == owners[_SHARED_SKILL] == "local:vendor/z", owners
 
 
 def test_a_reanchor_refuses_a_directory_only_shared_skill_claim(
@@ -1342,8 +1342,8 @@ def test_a_reanchor_refuses_an_unclaimed_shared_member_whose_bytes_would_change(
 ) -> None:
     """#5048 review: under a directory-only claim, a member e' would rewrite refuses.
 
-    y still writes ``shared`` last, but skill members merge: z's ``asset.txt``
-    stays, and after the re-anchor e' writes its own over it.
+    e wins ``shared`` today and deploys its ``asset.txt``; after the re-anchor
+    z is the shallowest and would write its own over it (#5832).
     """
     world = ReplayWorld.create(tmp_path, apm_binary_path)
     vendor = world.project / "vendor"
@@ -1373,7 +1373,7 @@ def test_a_reanchor_refuses_an_unclaimed_shared_member_whose_bytes_would_change(
         for path in [path for path in hashes if path.startswith(members)]:
             del hashes[path]
     dump_yaml(lock, world.project / "apm.lock.yaml")
-    assert (world.project / members / "asset.txt").read_text(encoding="utf-8") == "Z\n"
+    assert (world.project / members / "asset.txt").read_text(encoding="utf-8") == "E\n"
 
     _assert_refused_before_any_write(
         world, ".claude/skills/shared/asset.txt", "has no claim that proves its writer"

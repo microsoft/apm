@@ -285,7 +285,7 @@ def owned_hook_entry_drift(deploy_root: Path, targets) -> list[tuple[str, list[s
     return edited
 
 
-def replay_skill_winners(prepared, converged_targets):
+def replay_skill_winners(prepared, converged_targets, *, attributing: bool = False):
     """The one same-name skill decision for a replay, before its first scratch write (#5832).
 
     *prepared* are ``(lock_dep, install_path, package_info, selection)`` for every package
@@ -293,6 +293,12 @@ def replay_skill_winners(prepared, converged_targets):
     with the targets its recorded layout selects, at its locked depth, and
     ``select_skill_winners`` decides once, as install does.
     """
+    if attributing:
+        # A per-package attribution (an uninstall re-anchor) needs every provider's
+        # own render; its caller picks the writer with the selector itself.
+        from apm_cli.install.skill_winners import NO_COLLISIONS
+
+        return NO_COLLISIONS
     from apm_cli.install.audit_target_roots import replay_targets
     from apm_cli.install.skill_winners import (
         SkillClaim,

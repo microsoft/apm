@@ -65,9 +65,13 @@ def carried_writers(
     for path, rendered in sorted(providers.items()):
         if not reranked.intersection(rendered):
             continue
-        if any(key not in rank for key in rendered):
+        candidates = _candidates(path, rendered, providers, skill_roots)
+        if any(key not in rank for key in candidates):
             raise refuse(path, "has a writer APM cannot order")
-        writer = _ranked_writer(rendered, rank)
+        writer = _ranked_writer(candidates, rank, skill=candidates is not rendered)
+        if writer not in rendered:
+            # The skill's winner does not ship this member: install would not write it.
+            raise refuse(path, "would change its writer")
         claims = records.get(path, ())
         if not claims:
             # A member only a directory claim covers: its bytes must not change.
@@ -86,23 +90,44 @@ def carried_writers(
     return writers
 
 
-def _ranked_writer(rendered: dict[str, str], rank: dict[str, int]) -> str:
-    """The writer of a path several packages render: the skill-winner selector's pick.
+def _candidates(path: str, rendered: dict, providers: dict, skill_roots: dict) -> Any:
+    """Who competes to write *path*: a skill's every provider, else *rendered* itself.
 
-    *rank* is install's (depth, id) order, so ranking each writer by its
-    position asks the one owner (``select_skill_winners``) for the same winner
-    install deploys: the shallowest declaration, ties by id.
+    Install picks one winner per skill name and only it deploys the directory
+    (#5832), so a member's writer is the winner over everyone shipping the skill,
+    not over the packages that happen to ship that member.
+    """
+    root = next((root for root in skill_roots if path.startswith(root)), None)
+    if root is None:
+        return rendered
+    skill_dir = root + path[len(root) :].split("/", 1)[0]
+    return {
+        key
+        for other, keys in providers.items()
+        if other == skill_dir or other.startswith(skill_dir + "/")
+        for key in keys
+    }
+
+
+def _ranked_writer(candidates: Any, rank: dict[str, int], *, skill: bool) -> str:
+    """The writer a fresh install records among *candidates*.
+
+    A skill goes to the skill-winner selector's pick: *rank* is install's
+    (depth, id) order, so ranking each provider by its position asks the one
+    owner (``select_skill_winners``) for the winner install deploys, the
+    shallowest declaration, ties by id (#5832). Any other primitive is still
+    written by the package install integrates last.
     """
     from ...install.skill_winners import SkillClaim, select_skill_winners
 
-    if len(rendered) == 1:
-        return next(iter(rendered))
-    path_name = "path"
+    if not skill or len(candidates) == 1:
+        return max(candidates, key=rank.__getitem__)
+    name = "skill"
     winners = select_skill_winners(
-        SkillClaim(dep_key=key, depth=rank[key], node_id=key, names=frozenset({path_name}))
-        for key in rendered
+        SkillClaim(dep_key=key, depth=rank[key], node_id=key, names=frozenset({name}))
+        for key in candidates
     )
-    return winners.winners[path_name]
+    return winners.winners[name]
 
 
 def _carriable(claims: list, path: str, skill_roots: dict[str, set[str]]) -> bool:
