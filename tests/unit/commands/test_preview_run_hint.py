@@ -27,7 +27,8 @@ def test_preview_run_hint_repeats_params(tmp_path, monkeypatch):
         in flat
     ), flat
     assert "Alice Smith" not in result.output
-    assert "REDACTED" not in flat
+    hint = flat.split("Execute with: ", 1)[1]
+    assert "REDACTED" not in hint, hint  # the panels stay masked; the hint is runnable
 
 
 def test_the_printed_run_hint_runs_once_its_placeholder_is_replaced(tmp_path, monkeypatch):
