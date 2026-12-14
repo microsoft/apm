@@ -801,7 +801,7 @@ def prune(ctx, dry_run):
             _reparent_survivors(lockfile, decision)
             lockfile.retire_local_staging([*removed_packages, *absent_staging])
             rekey = _apply_ledger_and_rekey(
-                reconciled.ledger, lockfile, rekey, apm_modules_dir, logger
+                reconciled.ledger, lockfile, rekey, apm_modules_dir, logger, removed_packages
             )
             lsp_cleanup_error = _cleanup_stale_server_configs(
                 apm_package,
@@ -915,7 +915,9 @@ def _refuse_graph_then_plan_rekey(lockfile, keys, logger, planning):
     return plan_prune_rekey_or_exit(lockfile, decision, declared_deps, project_root, logger)
 
 
-def _apply_ledger_and_rekey(ledger, lockfile, rekey, apm_modules_dir: Path, logger):
+def _apply_ledger_and_rekey(
+    ledger, lockfile, rekey, apm_modules_dir: Path, logger, removed_packages: list[str]
+):
     """Apply the reconciled ledger, re-key survivors so the renamed owners stand, and move
     their apm_modules copies before the lock commits. Returns ``(plan, promoted, moved)``."""
     from types import SimpleNamespace
@@ -926,7 +928,25 @@ def _apply_ledger_and_rekey(ledger, lockfile, rekey, apm_modules_dir: Path, logg
     if rekey is None:
         return None
     apply_prune_rekey(lockfile, rekey)
-    moved = _move_reanchored_dirs(SimpleNamespace(reanchor=rekey[0]), apm_modules_dir, logger)
+
+    def move_failed(cause: str) -> None:
+        # The moves were undone and the lock never written, but the orphan
+        # directories are already gone: say so, never "every file is kept" (I7).
+        logger.render_summary()
+        logger.error(
+            f"The re-keyed package's apm_modules directory could not be moved {cause}; "
+            "apm.lock.yaml was not changed."
+        )
+        if removed_packages:
+            logger.error_detail(
+                f"Package directories already removed: {', '.join(removed_packages)}."
+            )
+        logger.error_detail(f"Filesystem cleanup may be partial. {PRUNE_PARTIAL.sentence()}")
+        sys.exit(1)
+
+    moved = _move_reanchored_dirs(
+        SimpleNamespace(reanchor=rekey[0]), apm_modules_dir, logger, on_failure=move_failed
+    )
     return (*rekey, moved)
 
 

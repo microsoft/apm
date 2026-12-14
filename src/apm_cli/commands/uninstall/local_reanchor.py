@@ -1512,11 +1512,12 @@ def _rename_reanchored_receipts(repair, lockfile_path, deploy_root, scope, logge
         )
 
 
-def _move_reanchored_dirs(repair, modules_dir, logger) -> tuple:
+def _move_reanchored_dirs(repair, modules_dir, logger, on_failure=None) -> tuple:
     """Move re-anchored roots' apm_modules directories before the lock commits (#4999).
 
     A copy with stale hash-excluded files is swapped for a verified fresh copy;
-    the old one waits aside until the lock commits (#5102).
+    the old one waits aside until the lock commits (#5102). *on_failure*, given
+    the failure's cause, reports a caller's own outcome and exits (prune, #5435).
     """
     plan = repair.reanchor
     if not plan or not plan.moves:
@@ -1528,6 +1529,8 @@ def _move_reanchored_dirs(repair, modules_dir, logger) -> tuple:
     except (OSError, ValueError) as exc:
         left = _discard_dirs(staged, modules_dir)
         note = f"; the staged copy {', '.join(left)} could not be removed" if left else ""
+        if on_failure is not None:
+            on_failure(f"({exc}){note}")
         _roll_back_and_exit(
             plan,
             logger,
