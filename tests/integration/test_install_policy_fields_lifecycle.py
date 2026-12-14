@@ -372,7 +372,14 @@ def test_unmanaged_files_deny_judges_an_mcp_write_through_a_linked_governed_entr
         pytest.skip("symlinks unavailable")
 
     text = _assert_refused(
-        world, _UNMANAGED, "--mcp", "srv", "--url", "https://mcp.example.com/mcp"
+        world,
+        _UNMANAGED,
+        "--mcp",
+        "srv",
+        "--url",
+        "https://mcp.example.com/mcp",
+        "--target",
+        "kiro",
     )
     assert "tools/kiro-settings/mcp.json" in text, text
     assert not (target / "mcp.json").exists()
