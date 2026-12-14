@@ -100,7 +100,8 @@ dropping a required package; otherwise the line says to ask your org admin. SARI
 results carry the same sentence.
 
 Under `enforcement: warn` the same row reads `[!] ... (enforcement: warn)` and the job
-passes. Until you switch to block, a green check does not mean the policy holds.
+passes; in `-f json` output the check carries `"warned": true` and `summary.warned`
+counts it. Until you switch to block, a green check does not mean the policy holds.
 
 **A policy that cannot be loaded.** An explicit source that fails to load fails closed:
 
