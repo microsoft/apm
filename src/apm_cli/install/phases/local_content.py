@@ -430,7 +430,7 @@ def _copy_tree_dereferencing_validated(
         dst_entry = dst / entry.name
 
         # One lstat: a symlink or a Windows directory junction, which is_symlink() misses.
-        if is_link_stat(entry.lstat()):
+        if entry.is_symlink():  # MUTANT: name check only
             try:
                 resolved = entry.resolve(strict=True)
             except OSError as exc:
