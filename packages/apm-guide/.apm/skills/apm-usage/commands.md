@@ -472,6 +472,8 @@ When replacing a declaration with `--mcp NAME`, `--force` permits changing
 For registry MCP runtime variables, `apm install` prompts once for a required
 non-secret default and accepts an override; secret defaults remain hidden.
 Non-secret values resolve every matching `{variable}` launcher reference.
+An optional variable left unset is written as an empty value, never as its
+`{variable}` template.
 A missing required value declines that target configuration. With no terminal
 on stdin, or when `CI`, `GITHUB_ACTIONS`, `TRAVIS`, `JENKINS_URL`, `BUILDKITE`
 or `APM_E2E_TESTS` is set, `apm install` never prompts for registry variables;

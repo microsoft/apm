@@ -51,6 +51,31 @@ def mcp_removal_conflicts(
     ]
 
 
+def render_lock_baseline(
+    client: Any, info: dict, native: object, native_hash: str | None, *, lock_only: bool
+) -> dict:
+    """Render *info* as the baseline of *native*, proving an unrenderable one by fingerprint.
+
+    A locked declaration carries no root grant to read the host environment, so
+    a root server's launcher-argument reference cannot render from it (#5881).
+    On a lock-only comparison (no requested render) the entry is then APM's only
+    when the recorded fingerprint proves it; otherwise the refusal stands, and
+    the entry is kept and reported.
+    """
+    from apm_cli.mcp_env_reference import UnresolvedArgumentReference
+
+    try:
+        return client.render_server_config(info)
+    except UnresolvedArgumentReference:
+        if (
+            lock_only
+            and isinstance(native, dict)
+            and client.proves_managed_fingerprint(native, native_hash)
+        ):
+            return client.managed_server_config(native)
+        raise
+
+
 def _existing_servers(client: Any, text: str | None) -> dict:
     """The server table of *client*'s config: *text* when a cleaner read it, else the file."""
     from apm_cli.core.conflict_detector import MCPConflictDetector

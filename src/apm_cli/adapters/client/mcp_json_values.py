@@ -45,7 +45,8 @@ def _refusal(spec: McpJsonSpec, row: EnvReference, name: str, entry: Mapping) ->
     for key, value in entry.items():
         written = not spec.allowed_keys or key in spec.allowed_keys
         if written and row.fields and key not in row.fields and _PLACEHOLDER.search(str(value)):
-            return f"'{key}' holds a ${{VAR}} placeholder {spec.label} does not expand"
+            found = ", ".join(dict.fromkeys(_PLACEHOLDER.findall(str(value))))
+            return f"'{key}' holds a ${{VAR}} placeholder ({found}) {spec.label} does not expand"
     return None
 
 
