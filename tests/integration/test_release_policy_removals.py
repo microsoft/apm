@@ -75,10 +75,15 @@ def _released_catalog(root: Path, tag: str, entries: str | None) -> Path:
     _git(root, "init", "-q", "-b", "main")
     _git(root, "config", "user.email", "fixture@example.invalid")
     _git(root, "config", "user.name", "Fixture")
-    _git(root, "add", "-A")
-    _git(root, "commit", "-q", "-m", "release")
-    _git(root, "tag", tag)
+    _tag_release(root, tag)
     return catalog
+
+
+def _tag_release(root: Path, tag: str) -> None:
+    """Record another release even if its catalog is unchanged."""
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "--allow-empty", "-m", tag)
+    _git(root, "tag", tag)
 
 
 @pytest.mark.parametrize(
@@ -100,6 +105,12 @@ def _released_catalog(root: Path, tag: str, entries: str | None) -> Path:
             'Deprecation(key="old-flag", since="0.43.0", removal="1.0")',
             "v0.43.0",
             "1.0.0",
+            "must warn for 2 minor releases",
+        ),
+        (
+            'Deprecation(key="old-flag", since="0.40.3", removal="0.43.0")',
+            "v0.42.0",
+            "0.43.0",
             "must warn for 2 minor releases",
         ),
         (
@@ -153,21 +164,61 @@ def test_release_refuses_a_removal_without_two_minors_of_warning(
     assert (tmp_path / "CHANGELOG.md").read_text(encoding="utf-8") == CHANGELOG
 
 
+@pytest.mark.parametrize("command", ["render", "assemble"])
+@pytest.mark.parametrize("base", ["v0.44.0", "v0.44.1"])
+def test_claimed_since_is_not_a_shipped_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], command: str, base: str
+) -> None:
+    catalog = _released_catalog(tmp_path, "v0.43.0", "")
+    catalog.write_text('_CATALOG = (Deprecation(key="trial", since="0.43.0"),)\n', encoding="utf-8")
+    _tag_release(tmp_path, "v0.44.0")
+    if base != "v0.44.0":
+        _tag_release(tmp_path, base)
+    catalog.write_text("_CATALOG = ()\n", encoding="utf-8")
+
+    def snapshot() -> dict[Path, bytes]:
+        return {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+
+    before = snapshot()
+    code = fragments.main(
+        [
+            *("--root", str(tmp_path), command, "--version", "1.0.0"),
+            *("--date", "2026-02-02", "--base-ref", base),
+        ]
+    )
+
+    assert code == 1
+    out = capsys.readouterr().out
+    assert "[x] 1.0.0 removes deprecation 'trial'" in out
+    assert "must warn for 2 minor releases" in out
+    assert snapshot() == before
+
+
 @pytest.mark.parametrize(
-    ("entry", "base", "version"),
+    ("entry", "tags", "version"),
     [
-        ('Deprecation(key="old-flag", since="0.41.0")', "v0.42.0", "0.43.0"),
-        ('Deprecation(key="old-flag", since="0.40.3", removal="0.41.0")', "v0.40.3", "0.41.0"),
-        ('Deprecation(key="old-flag", removal="0.41.0")', "v0.40.3", "0.41.0"),
-        ('Deprecation(key="old-flag", since="0.12.0", removal="1.0")', "v0.45.0", "1.0.0"),
-        ('Deprecation(key="old-flag", since="0.43.0")', "v0.44.0", "1.0.0"),
+        ('Deprecation(key="old-flag", since="0.41.0")', ("v0.41.0", "v0.42.0"), "0.43.0"),
+        ('Deprecation(key="old-flag", since="0.40.3", removal="0.41.0")', ("v0.40.3",), "0.41.0"),
+        ('Deprecation(key="old-flag", removal="0.41.0")', ("v0.40.3",), "0.41.0"),
+        (
+            'Deprecation(key="old-flag", since="0.12.0", removal="1.0")',
+            ("v0.40.3", "v0.45.0"),
+            "1.0.0",
+        ),
+        ('Deprecation(key="trial", since="0.43.0")', ("v0.43.0", "v0.44.0"), "1.0.0"),
     ],
     ids=["two-minors", "announced-before-policy", "no-since-announced", "major", "two-before-1"],
 )
 def test_release_accepts_a_removal_the_policy_allows(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], entry: str, base: str, version: str
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    entry: str,
+    tags: tuple[str, ...],
+    version: str,
 ) -> None:
-    catalog = _released_catalog(tmp_path, base, f"    {entry},\n")
+    catalog = _released_catalog(tmp_path, tags[0], f"    {entry},\n")
+    for tag in tags[1:]:
+        _tag_release(tmp_path, tag)
     catalog.write_text("_CATALOG = ()\n", encoding="utf-8")
 
     out = _render(tmp_path, capsys, version)

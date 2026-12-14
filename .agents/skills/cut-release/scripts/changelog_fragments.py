@@ -339,19 +339,26 @@ def catalog_entries(source: str) -> dict[str, CatalogEntry]:
     return entries
 
 
-def _tagged_warning(
+def _warning_minors(
     root: Path, base_ref: str, entry: CatalogEntry, start: tuple[int, int], stop: tuple[int, int]
-) -> bool:
-    """Look for the same announcement in a reachable release in [start, stop)."""
+) -> set[tuple[int, int]]:
+    """Collect distinct reachable minors with the same notice, up to the policy threshold."""
     tags = _git(root, "tag", "--merged", base_ref, "--sort=-v:refname", "--list", "v[0-9]*")
     if tags.returncode:
         raise ChangelogError(f"cannot check warning history at {base_ref}: {tags.stderr.strip()}")
+    warned: set[tuple[int, int]] = set()
     for tag in tags.stdout.splitlines():
-        if _PATCH.fullmatch(tag[1:]) and start <= minor_of(tag[1:]) < stop:
-            prior = catalog_entries(base_catalog(root, tag) or "").get(entry.key)
-            if prior is not None and prior.removal == entry.removal:
-                return True
-    return False
+        if not _PATCH.fullmatch(tag[1:]):
+            continue
+        minor = minor_of(tag[1:])
+        if minor in warned or not start <= minor < stop:
+            continue
+        prior = catalog_entries(base_catalog(root, tag) or "").get(entry.key)
+        if prior is not None and prior.removal == entry.removal:
+            warned.add(minor)
+            if len(warned) == WARNING_MINORS or (entry.removal and minor < POLICY_START):
+                break
+    return warned
 
 
 def removal_problem(root: Path, base_ref: str, entry: CatalogEntry, version: str) -> str | None:
@@ -363,26 +370,25 @@ def removal_problem(root: Path, base_ref: str, entry: CatalogEntry, version: str
     if entry.removal is not None and release < minor_of(entry.removal):
         return f"{where} before its announced removal in {entry.removal}"
     if entry.since is None:
-        if entry.removal and _tagged_warning(root, base_ref, entry, (0, 0), POLICY_START):
+        if entry.removal and _warning_minors(root, base_ref, entry, (0, 0), POLICY_START):
             return None
         return f"{where}, but its catalog entry has no 'since'; the warning's age is unknown"
     since = minor_of(entry.since)
-    if entry.removal is not None and since < POLICY_START:
+    # 'since' bounds the search; it is not evidence that the notice shipped.
+    warned = _warning_minors(root, base_ref, entry, since, release)
+    if entry.removal is not None and any(minor < POLICY_START for minor in warned):
         return None
-    # A major bump alone does not establish a second minor after 'since'.
-    if release[0] > since[0] and not _tagged_warning(
-        root, base_ref, entry, (since[0], since[1] + 1), release
-    ):
-        return (
-            f"{where}, but it must warn for {WARNING_MINORS} minor releases; no tagged "
-            f"minor after {entry.since} confirms the warning"
-        )
     earliest = (since[0], since[1] + WARNING_MINORS)
     if release < earliest:
         return (
             f"{where}, but its warning first shipped in {entry.since}; it must warn for "
             f"{WARNING_MINORS} minor releases first (earliest removal: "
             f"{earliest[0]}.{earliest[1]}.0)"
+        )
+    if len(warned) < WARNING_MINORS:
+        return (
+            f"{where}, but it must warn for {WARNING_MINORS} minor releases; "
+            f"distinct earlier minors with matching tagged notices: {len(warned)}"
         )
     return None
 

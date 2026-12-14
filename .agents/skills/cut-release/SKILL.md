@@ -155,9 +155,9 @@ migration. `scripts/changelog_fragments.py` assembles both:
 and write nothing when it fails: a patch release
 refuses `Breaking changes` and, from 0.41.0, `Added`, `Removed` and
 `Upgrade notes` entries. A `src/apm_cli/core/deprecations.py` entry
-must warn for two minor releases before removal, except for removals
-already announced before 0.41.0. A missing `since` needs a pre-policy
-tag confirming that announcement. Fetch tags and history
+must warn in two distinct tagged minors before removal. A patch is
+not another minor, and `since` alone is not evidence. Only a matching
+removal announced in a tag before 0.41.0 is exempt. Fetch tags and history
 (`--base-ref` names the previous release; default:
 the latest `v*` tag). A `--base-ref` that does not resolve fails the
 release. Do not work around a refusal: cut a minor release, or move
