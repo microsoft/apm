@@ -276,6 +276,11 @@ class TestRenderingChangeIsNotALocalEdit:
         assert rendering_change_hint(1) in out
         assert rendering_change_hint(1).isascii()
 
+    def test_rendering_change_hint_names_install_then_commit(self) -> None:
+        hint = rendering_change_hint(1)
+        assert hint.endswith("run 'apm install' to adopt the new rendering, then commit the result")
+        assert "aside" not in hint
+
     def test_rendering_change_alone_gets_no_export_hint(self, tmp_path: Path) -> None:
         lock, findings = self._findings(tmp_path)
         out = render_drift_text(findings[:1], lockfile=lock, project_root=tmp_path)

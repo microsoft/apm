@@ -1537,8 +1537,6 @@ RENDERING_CHANGED = _entry(
     "rendering-changed",
     "apm install",
     "adopt the new rendering",
-    # A lockfile hash does not prove APM wrote the files, so install keeps them (#4360).
-    before="move the files aside",
     then="commit the result",
 )
 CONTENT_HASH_UNVERIFIED = _entry(
