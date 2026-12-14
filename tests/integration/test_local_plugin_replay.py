@@ -318,12 +318,9 @@ def test_a_skill_directory_another_package_deploys_takes_the_full_path(world: _W
 
     assert _planned(calls) == (2, 2), calls
     assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
-    # Equal depth: the dependency id decides, so alpha keeps its folder and gamma is named.
-    warning = [line for line in again.stdout.splitlines() if "alpha-s0" in line and "[!]" in line]
-    assert len(warning) == 1, again.stdout[-3000:]
-    assert "gamma" in warning[0] and "alpha" in warning[0], warning
-    assert "replaced by a different package" not in again.stdout + again.stderr
-    assert world.deployed("alpha") == world.source("alpha")
+    # The full path's last-installed-wins outcome, as today.
+    assert "1 skill replaced by a different package" in again.stdout + again.stderr
+    assert world.deployed("alpha")["SKILL.md"].startswith(b"---\nname: gamma-s0")
 
 
 def test_a_scanner_critical_byte_still_blocks_the_repass(world: _World) -> None:

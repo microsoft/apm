@@ -12,6 +12,7 @@ DEPTH=declared-vs-transitive
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -134,3 +135,34 @@ def test_uninstalling_the_loser_leaves_the_winner_untouched(
     assert _owned_by(consumer, world, "tools") == tools_files
     audit = world.apm(consumer, "audit", "--ci", "--no-policy", expect=None)
     assert audit.returncode == 0, output(audit)
+
+
+def test_a_replay_that_cannot_prepare_a_later_package_writes_nothing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """I7: replay prepares every package before the one skill decision and any write.
+
+    tools sorts after extras and suite; with its cached copy and source both gone,
+    ``audit --ci`` cannot prepare it. The drift check is skipped and named (the
+    contract on main), and the project (deployed skills, lockfile, receipts) is
+    byte-identical: no package was written before the one skill decision.
+    """
+    world, consumer = _collision(tmp_path, apm_binary_path)
+    settled = tree_bytes(consumer, exclude=(".git",))
+    shutil.rmtree(world.isolated.repository_root / "tools.git")
+    # No record-served or cached copy either: replay must materialize tools and cannot.
+    shutil.rmtree(world.isolated.repository_root.parent / "cache", ignore_errors=True)
+    for cached in (consumer / "apm_modules").rglob("tools"):
+        if cached.is_dir() and (cached / "apm.yml").is_file():
+            shutil.rmtree(cached)
+    cached_view = tree_bytes(consumer, exclude=(".git",))
+
+    audit = world.apm(consumer, "audit", "--ci", "--no-policy", expect=None)
+
+    text = " ".join(output(audit).split())
+    # The replay cannot prepare tools: drift is skipped and named, as on main.
+    assert "drift skipped: install cache not" in text, text
+    assert tree_bytes(consumer, exclude=(".git",)) == cached_view
+    assert {k: v for k, v in settled.items() if not k.startswith("apm_modules/")} == {
+        k: v for k, v in cached_view.items() if not k.startswith("apm_modules/")
+    }
