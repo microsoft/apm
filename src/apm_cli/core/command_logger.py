@@ -116,6 +116,7 @@ class CommandLogger:
         self.dry_run = dry_run
         self._diagnostics = None  # Lazy init
         self._targets_announced = False
+        self._warned_once: set[str] = set()
 
     @property
     def diagnostics(self):
@@ -186,6 +187,17 @@ class CommandLogger:
     def warning(self, message: str, symbol: str = "warning"):
         """Log a warning."""
         _rich_warning(message, symbol=symbol)
+
+    def warning_once(self, message: str, symbol: str = "warning") -> None:
+        """Log *message* the first time this command emits it; repeats are dropped.
+
+        One install renders an MCP server entry more than once (the write and
+        the ownership checks); each render must not repeat the same warning.
+        """
+        if message in self._warned_once:
+            return
+        self._warned_once.add(message)
+        self.warning(message, symbol=symbol)
 
     def error(self, message: str, symbol: str = "error"):
         """Log an error."""
