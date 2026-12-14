@@ -168,7 +168,10 @@ def test_cached_single_policy_restores_identical_evidence(cache_root) -> None:
     policy = load_policy("name: a\nmcp:\n  self_defined: warn\n")[0]
 
     discovery._write_cache("acme/apm-policy", policy, cache_root)
+    stored = json.loads(_meta_path(cache_root, "acme/apm-policy").read_text(encoding="utf-8"))
     entry = discovery._read_cache_entry("acme/apm-policy", cache_root)
+
+    assert stored["rule_origins"]["rules"] == {"mcp.self_defined": [[0, "warn"]]}
 
     assert entry is not None
     assert authored_paths(entry.policy) is None

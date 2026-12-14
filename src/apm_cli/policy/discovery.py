@@ -1853,20 +1853,19 @@ def _write_cache(
             return
         store_raw_leaf(policy_file, raw_content, uid)
         persisted_chain_refs = chain_refs if chain_refs is not None else [repo_ref]
-        redacted_chain = [_redact_policy_ref(ref) for ref in persisted_chain_refs]
         meta = {
             "repo_ref": _redact_policy_ref(repo_ref),
             "cached_at": time.time(),
-            "chain_refs": redacted_chain,
+            "chain_refs": [_redact_policy_ref(ref) for ref in persisted_chain_refs],
             "warnings": warnings or [],
             "schema_version": CACHE_SCHEMA_VERSION,
             "fingerprint": fingerprint,
             "raw_bytes_hash": raw_bytes_hash or "",
         }
-        if rule_origins is None and len(redacted_chain) == 1:
+        if rule_origins is None and len(meta["chain_refs"]) == 1:
             rule_origins = _attribution.single_origins(policy)
         evidence = _attribution.origins_to_cache(
-            rule_origins, fingerprint=fingerprint, chain_refs=redacted_chain
+            rule_origins, fingerprint=fingerprint, chain_refs=meta["chain_refs"]
         )
         if evidence is not None:
             meta["rule_origins"] = evidence

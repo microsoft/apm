@@ -266,32 +266,40 @@ def _row(hit: RuleHit, basis: str, sources: Sequence[int] = ()) -> dict:
     }
 
 
-def _attribute(hit: RuleHit, origins: RuleOrigins | None) -> dict:
-    if origins is None or hit.rule not in _RULES:
+def _entry_row(hit: RuleHit, authored: Sequence[tuple[int, Any]]) -> dict:
+    sources = [pos for pos, value in authored if hit.entry in (value or ())]
+    return _row(hit, "direct", sources) if sources else _row(hit, "unknown")
+
+
+def _allow_row(hit: RuleHit, authored: Sequence[tuple[int, Any]]) -> dict:
+    lists = [(pos, value) for pos, value in authored if value is not None]
+    if not lists or hit.excludes is None:
         return _row(hit, "unknown")
-    authored = origins.rules.get(hit.rule, ())
-    if hit.kind == _ENTRY:
-        sources = [pos for pos, value in authored if hit.entry in (value or ())]
-        return _row(hit, "direct", sources) if sources else _row(hit, "unknown")
-    if hit.kind == _ALLOW:
-        lists = [(pos, value) for pos, value in authored if value is not None]
-        if not lists or hit.excludes is None:
-            return _row(hit, "unknown")
-        sources = [pos for pos, value in lists if hit.excludes(value)]
-        if sources:
-            return _row(hit, "direct", sources)
-        # No list alone rejects the subject: only their intersection does.
-        if len(lists) > 1:
-            return _row(hit, "joint", [pos for pos, _ in lists])
-        return _row(hit, "unknown")
-    if hit.kind == _VALUE:
-        sources = [pos for pos, value in authored if value == hit.entry]
-        if sources:
-            return _row(hit, "direct", sources)
-        # No policy authored the winning value: a silent policy's built-in won.
-        if hit.entry == _RULES[hit.rule][1]:
-            return _row(hit, "default")
+    sources = [pos for pos, value in lists if hit.excludes(value)]
+    if sources:
+        return _row(hit, "direct", sources)
+    # No list alone rejects the subject: only their intersection does.
+    return _row(hit, "joint", [pos for pos, _ in lists]) if len(lists) > 1 else _row(hit, "unknown")
+
+
+def _value_row(hit: RuleHit, authored: Sequence[tuple[int, Any]]) -> dict:
+    sources = [pos for pos, value in authored if value == hit.entry]
+    if sources:
+        return _row(hit, "direct", sources)
+    # No policy authored the winning value: a silent policy's built-in won.
+    if hit.rule is not None and hit.entry == _RULES[hit.rule][1]:
+        return _row(hit, "default")
     return _row(hit, "unknown")
+
+
+_ROW_BUILDERS = {_ENTRY: _entry_row, _ALLOW: _allow_row, _VALUE: _value_row}
+
+
+def _attribute(hit: RuleHit, origins: RuleOrigins | None) -> dict:
+    build = _ROW_BUILDERS.get(hit.kind)
+    if origins is None or hit.rule not in _RULES or build is None:
+        return _row(hit, "unknown")
+    return build(hit, origins.rules.get(hit.rule, ()))
 
 
 def attribution_rows(check: CheckResult, origins: RuleOrigins | None) -> list[dict]:
