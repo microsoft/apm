@@ -30,6 +30,7 @@ from ..core.remediation import HIDDEN_CHARACTERS_FOUND, HIDDEN_CHARACTERS_PREVIE
 from ..deps.lockfile import LockFile, get_lockfile_path
 from ..install.locking import serialized_lifecycle_when
 from ..policy._help_text import POLICY_SOURCE_FORMS_HELP
+from ..policy.explicit_source import is_explicit_policy_source
 from ..security.content_scanner import ContentScanner, ScanFinding
 from ..security.file_scanner import CoverageEntry, scan_project_result
 from ..utils.console import (
@@ -72,14 +73,18 @@ def _audit_outcome_cause(outcome: str, source: str | None, err_text: str | None)
     return outcome_cause(outcome, source, err_text)
 
 
-def _is_explicit_policy_source(policy_source: str | None) -> bool:
-    """Return True when ``--policy`` names one concrete policy to enforce.
-
-    ``--policy org`` keeps auto-discovery semantics (#829 / #1159); every
-    other value (path, ``owner/repo``, https URL) is an explicit request
-    that must fail closed when it cannot be loaded (#3195).
-    """
-    return bool(policy_source) and policy_source != "org"
+def _audit_additions(sources: tuple[str, ...], *, ci: bool, no_policy: bool) -> tuple[str, ...]:
+    """Validate the additive option without changing legacy --policy invocations."""
+    if not sources:
+        return ()
+    if not ci:
+        raise click.UsageError("--policy-add requires --ci. Use 'apm audit --ci --policy-add REF'.")
+    if no_policy:
+        raise click.UsageError("--policy-add and --no-policy are mutually exclusive.")
+    refs = tuple(source.strip() for source in sources)
+    if not all(refs):
+        raise click.UsageError("--policy-add must not be blank. Provide a policy source.")
+    return tuple(ref for ref in refs if is_explicit_policy_source(ref))
 
 
 def _explicit_policy_load_reason(policy_source: str, fetch_result) -> str:
@@ -107,6 +112,9 @@ def _policy_enforcement_report(fetch_result) -> dict:
     if chain:
         # Ordered (root first), credential-redacted composed chain (#2753).
         report["chain"] = [_redact_policy_ref(ref) for ref in chain]
+        if fetch_result.explicit:
+            # A joined string is not a URL: redact each layer independently.
+            report["source"] = " + ".join(report["chain"])
     return report
 
 
@@ -773,6 +781,19 @@ def _route_ci_policy_outcome(cfg: _AuditConfig, fetch_result, *, auto_discovered
         fetch_result,
         fetch_failure_default=read_project_fetch_failure_default(cfg.project_root),
     )
+    for missing in getattr(fetch_result, "unavailable_sources", ()):
+        reason = missing.error or missing.fetch_error or missing.outcome
+        if missing.explicit and route.blocks:
+            cfg.logger.refusal(
+                f"--policy-add {missing.source} could not be loaded: {reason}. "
+                "Fix the policy source and re-run."
+            )
+            sys.exit(1)
+        if not route.blocks:
+            cfg.logger.diagnostic_warning(
+                f"Discovered policy {missing.source} could not be loaded: {reason}. "
+                "Check the source or set policy.fetch_failure_default=block."
+            )
     cause = _policy_outcome_cause(fetch_result)
 
     if route.disabled:
@@ -845,6 +866,7 @@ def _audit_ci_gate(
     no_policy: bool,
     no_fail_fast: bool,
     no_drift: bool = False,
+    additive_sources: tuple[str, ...] = (),
 ) -> None:
     """Handle ``apm audit --ci`` -- lockfile consistency gate.
 
@@ -867,7 +889,10 @@ def _audit_ci_gate(
     fetch_policy = functools.cache(
         lambda: _routable_discovery(
             lambda: discover_policy_with_chain(
-                cfg.project_root, policy_override=policy_source or None, no_cache=no_cache
+                cfg.project_root,
+                policy_override=policy_source or None,
+                no_cache=no_cache,
+                **({"additive_sources": additive_sources} if additive_sources else {}),
             )
         )
     )
@@ -915,28 +940,32 @@ def _audit_ci_gate(
     # install's auto-discovery (closes #827) so CI catches sideloaded
     # files via unmanaged-files checks. --no-policy skips discovery.
     fetch_result = None
-    auto_discovered = not policy_source
+    auto_discovered = not policy_source and not additive_sources
     # Explicit --policy and auto-discovery (mirror install path) share one
     # discovery call so --no-cache forces a fresh fetch for both (#3659).
-    if (policy_source or not no_policy) and (not fail_fast or ci_result.passed):
+    run_checks = not fail_fast or ci_result.passed
+    if additive_sources or ((policy_source or not no_policy) and run_checks):
         fetch_result = fetch_policy()
 
     # An explicit --policy <source> names the exact policy the caller wants
     # enforced, so failing to load it fails closed regardless of
     # policy.fetch_failure_default (#3195). A stale-but-valid cached policy
     # still resolves to a policy object and is enforced as usual.
-    if fetch_result is not None and _is_explicit_policy_source(policy_source):
+    if fetch_result is not None and (is_explicit_policy_source(policy_source) or additive_sources):
         from ..policy.discovery import _redact_policy_ref
 
-        display_source = _redact_policy_ref(policy_source)
         if fetch_result.outcome == "disabled":
+            ignored = f"--policy {_redact_policy_ref(policy_source)}" if policy_source else ""
+            if additive_sources:
+                ignored = f"{ignored} --policy-add".strip()
             click.echo(
-                f"{STATUS_SYMBOLS['warning']} --policy {display_source} ignored: "
+                f"{STATUS_SYMBOLS['warning']} {ignored} ignored: "
                 "APM_POLICY_DISABLE=1 disables policy enforcement; no policy checks ran",
                 err=True,
             )
             fetch_result = None
-        elif not fetch_result.found:
+        elif policy_source and is_explicit_policy_source(policy_source) and not fetch_result.found:
+            display_source = _redact_policy_ref(policy_source)
             reason = _explicit_policy_load_reason(policy_source, fetch_result)
             click.echo(
                 f"{STATUS_SYMBOLS['error']} Policy '{display_source}' could not be loaded: "
@@ -953,6 +982,10 @@ def _audit_ci_gate(
     if fetch_result is not None:
         fetch_result = _route_ci_policy_outcome(cfg, fetch_result, auto_discovered=auto_discovered)
 
+    if not run_checks:
+        # An additive source can still require a diagnostic after an earlier
+        # failure. Do not report its policy as evaluated when checks were skipped.
+        fetch_result = None
     if fetch_result is not None and fetch_result.found:
         policy_obj = fetch_result.policy
 
@@ -1064,7 +1097,9 @@ def _audit_ci_gate(
         if policy_report["source"]:
             # Name the effective policy sources in text mode too (#1925).
             chain = policy_report.get("chain") or []
-            chain_text = f" (chain: {' -> '.join(chain)})" if len(chain) > 1 else ""
+            chain_text = (
+                f" (chain: {' -> '.join(chain)})" if len(chain) > 1 and not additive_sources else ""
+            )
             click.echo(
                 f"{STATUS_SYMBOLS['info']} Policy: {policy_report['source']}{chain_text} "
                 f"-- enforcement={policy_report['enforcement']}",
@@ -1622,6 +1657,16 @@ def _audit_content_scan(
     help=f"Policy source. {POLICY_SOURCE_FORMS_HELP} Used with --ci for policy checks.",
 )
 @click.option(
+    "--policy-add",
+    "policy_add",
+    multiple=True,
+    metavar="REF",
+    help=(
+        "With --ci, tighten the discovered or --policy base with a local file, https:// URL, "
+        "or owner/repo. Repeat in order. A source that cannot load fails the audit."
+    ),
+)
+@click.option(
     "--no-cache",
     "no_cache",
     is_flag=True,
@@ -1703,6 +1748,7 @@ def audit(  # noqa: PLR0913 -- Click handler
     output_path,
     ci,
     policy_source,
+    policy_add,
     no_cache,
     no_policy,
     no_fail_fast,
@@ -1747,6 +1793,7 @@ def audit(  # noqa: PLR0913 -- Click handler
         apm audit --ci                 # CI gate (lockfile + drift)
         apm audit --ci --no-drift      # CI gate without drift (rare)
         apm audit --ci --policy org    # CI gate with org policy checks
+        apm audit --ci --policy-add ./release.yml  # Tighten the org policy
         apm audit --ci -f json         # JSON CI report
         apm audit --ci -f sarif        # SARIF for GitHub Code Scanning
         apm audit -o report.sarif      # Write SARIF to file
@@ -1766,6 +1813,7 @@ def audit(  # noqa: PLR0913 -- Click handler
 
         require_current_cli(project_root, command="apm audit", readable=False)
     logger = CommandLogger("audit", verbose=verbose)
+    additions = _audit_additions(policy_add, ci=ci, no_policy=no_policy)
 
     cfg = _AuditConfig(
         project_root=project_root,
@@ -1802,7 +1850,9 @@ def audit(  # noqa: PLR0913 -- Click handler
             )
 
         with _json_error_envelope(output_format):
-            _audit_ci_gate(cfg, policy_source, no_cache, no_policy, no_fail_fast, no_drift)
+            _audit_ci_gate(
+                cfg, policy_source, no_cache, no_policy, no_fail_fast, no_drift, additions
+            )
         return  # _audit_ci_gate calls sys.exit; return guards against fall-through
 
     # -- External scanners are an additive, opt-in content-scan source.

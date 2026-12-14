@@ -2,9 +2,8 @@
 
 `apm compile` and `apm install` print ONE warning per run for every context file
 they find, naming the dependencies that contribute some. Context files and their
-link rewriting keep working unchanged. The documented migration (the text moves
-into a skill's references/ folder, linked from that skill's SKILL.md) keeps its
-links valid in every deployed copy.
+link rewriting keep working unchanged. A skill can link to its own references/
+folder in every deployed copy; this does not migrate links from instructions.
 """
 
 from __future__ import annotations
@@ -27,14 +26,9 @@ pytestmark = [
 ]
 
 _DOCS = "See https://microsoft.github.io/apm/reference/primitive-types/#migrate-context-files."
-_MIGRATION = (
-    "They work unchanged in this version; to migrate now, move their text into a skill's "
-    f"references/ folder. {_DOCS}"
-)
-_MIGRATION_ONE = (
-    "It works unchanged in this version; to migrate now, move its text into a skill's "
-    f"references/ folder. {_DOCS}"
-)
+_POSTPONED = "Removal is postponed until a migration preserves relative links."
+_MIGRATION = f"They still work. {_POSTPONED} {_DOCS}"
+_MIGRATION_ONE = f"It still works. {_POSTPONED} {_DOCS}"
 
 
 def _warnings(result: CommandResult) -> list[str]:
@@ -94,11 +88,12 @@ def test_compile_warns_once_for_every_context_file(
     assert len(warnings) == 1, output
     if shape == "same-name-pair":
         assert warnings == [
-            "[!] 2 context files (*.context.md, *.memory.md) are deprecated and will stop "
-            f"working in v0.41.0 (first: .apm/context/api.context.md). {_MIGRATION}"
+            "[!] 2 context files (*.context.md, *.memory.md) are deprecated "
+            f"(first: .apm/context/api.context.md). {_MIGRATION}"
         ], output
     else:
         assert warnings[0].startswith("[!] 2 context files"), warnings
+        assert _MIGRATION in warnings[0], warnings
         assert re.search(r"\(1 from dependencies: [^)]*shared[^)]*\)$", warnings[0]), warnings
         return
     # Compile output is unchanged apart from the warning: the context link resolves.
@@ -138,8 +133,7 @@ def test_install_warns_once_naming_the_dependencies(
     (warning,) = warnings
     # One file reads in the singular (QL).
     assert warning.startswith(
-        "[!] 1 context file (*.context.md, *.memory.md) is deprecated and will stop working "
-        "in v0.41.0 (first: "
+        "[!] 1 context file (*.context.md, *.memory.md) is deprecated (first: "
     ), warning
     assert _MIGRATION_ONE in warning, warning
     if shape == "dependency-only-context":

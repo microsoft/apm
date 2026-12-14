@@ -26,13 +26,11 @@ These three rules apply to every surface below:
   ([#6302](https://github.com/microsoft/apm/issues/6302)).
 
 Earlier deprecations keep their [announced removal targets](../#deprecations),
-subject to their release conditions. For example, the 0.40.3 warning names
-0.41.0 for context files (`*.context.md`, `*.memory.md`).
-[Removal in 0.41.0](https://github.com/microsoft/apm/issues/6035#issuecomment-7698490841)
-requires `apm compile` to rewrite plain relative links, a decision on
-reclassifying context files, a reviewed scope that supersedes the original
-and migration notes (see [#6272](https://github.com/microsoft/apm/issues/6272)).
-Otherwise, context files keep working and APM must revise the warning.
+subject to their release conditions. [Context files](../primitive-types/#migrate-context-files)
+still work. Their [removal](https://github.com/microsoft/apm/issues/6035#issuecomment-7698490841)
+is postponed until a migration preserves relative links, and is not scheduled.
+Removal also requires a decision on reclassifying context files, a reviewed
+scope that supersedes the original and [migration notes](https://github.com/microsoft/apm/issues/6272).
 
 Current and planned checks:
 
