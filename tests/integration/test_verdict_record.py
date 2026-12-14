@@ -526,7 +526,13 @@ def test_include_syntax_the_reader_does_not_parse_is_never_recorded(
 
 
 @pytest.mark.parametrize(
-    "row", ["  source: local\n", "  virtual_path: prompts/x.prompt.md\n  is_virtual: true\n"]
+    "row",
+    [
+        "  source: local\n",
+        "  virtual_path: prompts/x.prompt.md\n  is_virtual: true\n",
+        # The install places an aliased copy at apm_modules/<alias> (#6360 review).
+        "  alias: tool-copy\n",
+    ],
 )
 def test_a_package_copy_a_hit_cannot_prove_is_never_recorded(project: Path, row: str) -> None:
     with (project / "apm.lock.yaml").open("a", encoding="utf-8") as handle:
@@ -552,6 +558,8 @@ def test_a_subdirectory_row_hits_only_on_its_selected_copy(project: Path, capsys
     row = LockFile.read(project / "apm.lock.yaml").dependencies["o/p/skills/x"]
     owner = row.to_dependency_ref().get_install_path(modules)
     assert owner == modules / "o" / "p" / "skills" / "x"
+    cased = {"repo_url": "o/p", "materialization_repo_url": "O/P", "virtual_path": "skills/x"}
+    assert verdict_record._package_parts(cased.get) == ["O", "P", "skills", "x"]
     _record()
     capsys.readouterr()
 

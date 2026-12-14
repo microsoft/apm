@@ -566,9 +566,12 @@ def _provable_row(field: Any) -> bool:
 
 def _package_parts(field: Any) -> list[str] | None:
     """The row's copy below ``apm_modules`` (models/dependency/materialization.py):
-    the repository path, plus the selected subdirectory of a virtual row. A
-    virtual file row (another layout) or an unsafe segment is ``None``."""
-    parts = str(field("repo_url") or "").split("/")
+    the source-cased repository path, plus the selected subdirectory of a virtual
+    row. An aliased row or a virtual file row (other layouts) or an unsafe segment
+    is ``None``: a hit must hash the copy the install placed, never a leftover."""
+    if field("alias"):
+        return None
+    parts = str(field("materialization_repo_url") or field("repo_url") or "").split("/")
     virtual = str(field("virtual_path") or "")
     if virtual:
         if virtual.endswith(_VIRTUAL_FILE_SUFFIXES):
