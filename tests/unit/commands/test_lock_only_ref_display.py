@@ -233,3 +233,65 @@ def test_colliding_patch_names_stay_distinct_and_apply_with_masked_refs(
             check=False,
         )
         assert check.returncode == 0, check.stderr
+
+
+def test_find_source_masks_a_lock_only_access_shaped_ref(project: Path):
+    deployed = ".github/instructions/std.instructions.md"
+    (project / "apm.yml").write_text("name: proj\nversion: 1.0.0\n", encoding="utf-8")
+    (project / "apm.lock.yaml").write_text(
+        "lockfile_version: '2'\ndependencies:\n- repo_url: acme/kit\n"
+        f"  resolved_commit: '{_COMMIT}'\n  resolved_ref: 'token={_SECRET}'\n  depth: 1\n"
+        f"  deployed_files:\n  - {deployed}\ndeployments: []\n",
+        encoding="utf-8",
+    )
+    (project / deployed).parent.mkdir(parents=True)
+    (project / deployed).write_text("# Std\n", encoding="utf-8")
+
+    result = CliRunner().invoke(cli, ["find", deployed, "--source"])
+
+    assert result.exit_code == 0, result.output
+    assert _SECRET not in result.output
+    assert "acme/kit@token=********" in result.output
+
+
+@pytest.mark.parametrize("argv", [["deps", "tree"], ["deps", "why", "acme/kit"]])
+def test_version_less_dependency_labels_mask_a_lock_only_access_shaped_ref(project: Path, argv):
+    _project(project, {"repo_url": "acme/kit", "resolved_ref": f"token={_SECRET}"})
+
+    result = CliRunner().invoke(cli, argv)
+
+    assert _SECRET not in result.output
+    assert "token=********" in result.output
+
+
+def test_deps_update_list_masks_a_lock_only_access_shaped_ref(project: Path, monkeypatch):
+    from types import SimpleNamespace
+
+    (project / "apm.yml").write_text(
+        "name: proj\nversion: 1.0.0\ndependencies:\n  apm:\n  - acme/kit\n", encoding="utf-8"
+    )
+    _project(project, {"repo_url": "acme/kit", "resolved_commit": "a" * 40})
+    (project / "apm.yml").write_text(
+        "name: proj\nversion: 1.0.0\ndependencies:\n  apm:\n  - acme/kit\n", encoding="utf-8"
+    )
+
+    def _update(*args, **kwargs):
+        _project(
+            project,
+            {
+                "repo_url": "acme/kit",
+                "resolved_commit": "b" * 40,
+                "resolved_ref": f"token={_SECRET}",
+            },
+        )
+        (project / "apm.yml").write_text(
+            "name: proj\nversion: 1.0.0\ndependencies:\n  apm:\n  - acme/kit\n", encoding="utf-8"
+        )
+        return SimpleNamespace(diagnostics=None)
+
+    monkeypatch.setattr("apm_cli.commands.install._install_apm_dependencies", _update)
+
+    result = CliRunner().invoke(cli, ["deps", "update"])
+
+    assert _SECRET not in result.output
+    assert "acme/kit (token=********): aaaaaaaa -> bbbbbbbb" in result.output
