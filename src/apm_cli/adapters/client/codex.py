@@ -677,7 +677,9 @@ class CodexClientAdapter(MCPClientAdapter):
                 env_vars = package.get("environment_variables", [])
 
                 # Resolve environment variables first
-                resolved_env = self._process_environment_variables(env_vars, env_overrides)
+                resolved_env = self._process_environment_variables(
+                    env_vars, env_overrides, server=str(server_info.get("name") or "")
+                )
 
                 # Process arguments to extract simple string values
                 processed_runtime_args = self._process_arguments(
@@ -847,7 +849,7 @@ class CodexClientAdapter(MCPClientAdapter):
             literal_env[name] = raw_value
         return literal_env, forwarded_env
 
-    def _process_environment_variables(self, env_vars, env_overrides=None):
+    def _process_environment_variables(self, env_vars, env_overrides=None, server=""):
         """Process environment variable definitions and resolve actual values.
 
         Args:
@@ -860,7 +862,11 @@ class CodexClientAdapter(MCPClientAdapter):
         default_github_env = {"GITHUB_TOOLSETS": "context", "GITHUB_DYNAMIC_TOOLSETS": "1"}
         sources: set[str] = set()
         resolved = self._resolve_env_vars_with_prompting(
-            env_vars, env_overrides, default_github_env, sources
+            env_vars,
+            env_overrides,
+            default_github_env,
+            sources,
+            server=server,
         )
         from .config_journal import note_resolved_value
 

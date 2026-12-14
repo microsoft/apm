@@ -1,14 +1,18 @@
-"""A reinstall names an unfilled required MCP variable once per install.
+"""Each install names an unfilled required MCP variable exactly once.
 
-The first install writes the server with the variable set; the variable is
-then unset, so each later install re-renders the existing entry and names the
-variable. Each install prints that warning once (the runner also refuses any
-repeated stdout line).
+Two scenarios per target and install path (manifest, direct ``--mcp NAME``):
+``fresh`` installs into an empty project with the variable unset; ``reinstall``
+first writes the entry with the variable set, then installs twice with it unset,
+so each install re-renders the existing entry. A target that writes the
+resolved value (seen in its config) must name the variable exactly once in every
+unset install and never while it is set; any other target never names it more
+than once. The lifecycle runner also refuses any repeated stdout line.
 
 PROMISE: P-INV-I7 -- a required variable APM does not fill is named once per
 install (source: .agents/skills/apm-lifecycle-tests, I7).
-CELL: OP=install then reinstall SRC=registry PRIM=mcp SCOPE=project GATE=non-interactive
-NET=loopback-registry; TGT parametrized over every MCP-capable shipped target.
+CELL: OP=install (fresh, reinstall, later) SRC=registry PRIM=mcp SCOPE=project
+GATE=non-interactive NET=loopback-registry PATH in {manifest, direct --mcp};
+TGT parametrized over every MCP-capable shipped target.
 """
 
 from __future__ import annotations
@@ -22,8 +26,9 @@ from tests.integration._harness_output_kit import (
     _PROJECT_CONFIGS,
     HarnessScene,
     describe,
-    warning_segments,
+    flat,
 )
+from tests.utils.apm_lifecycle_runner import CommandResult
 
 pytestmark = [
     pytest.mark.integration,
@@ -35,6 +40,7 @@ pytestmark = [
 _SERVER = "io.github.apm-fixture/once"
 _VARIABLE = "ONCE_FIXTURE_KEY"
 _WARNING = "Required environment variables have no default value"
+_VALUE = "fixture-value-6368"
 # ``vscode`` is an alias of ``copilot`` and writes the same file.
 _TARGETS = sorted(name for name in _PROJECT_CONFIGS if name != "vscode")
 
@@ -66,22 +72,37 @@ def _registry_document() -> dict:
     }
 
 
+def _install(scene: HarnessScene, target: str, registry: str, path: str) -> CommandResult:
+    extra = ("--mcp", _SERVER, "--registry", registry) if path == "direct" else ()
+    result = scene.install(target, user=False, extra=extra)
+    assert result.returncode == 0, describe(result)
+    return result
+
+
+@pytest.mark.parametrize("scenario", ("fresh", "reinstall"))
+@pytest.mark.parametrize("path", ("manifest", "direct"))
 @pytest.mark.parametrize("target", _TARGETS)
-def test_reinstall_names_an_unfilled_required_variable_once(
-    scene: HarnessScene, target: str
+def test_each_install_names_an_unfilled_required_variable_once(
+    scene: HarnessScene, target: str, path: str, scenario: str
 ) -> None:
     registry = scene.start_registry(_registry_document())
-    scene.write_manifest([{"name": _SERVER, "registry": registry}], user=False)
-    scene.env[_VARIABLE] = "fixture-value"
-    first = scene.install(target, user=False)
-    assert first.returncode == 0, describe(first)
+    manifest = [{"name": _SERVER, "registry": registry}] if path == "manifest" else []
+    scene.write_manifest(manifest, user=False)
+    scene.env.pop(_VARIABLE, None)
+    unset = [_install(scene, target, registry, path)] if scenario == "fresh" else []
+    scene.env[_VARIABLE] = _VALUE
+    with_value = _install(scene, target, registry, path)
+    config = scene.config_path(target, user=False)
+    written = config.read_text(encoding="utf-8") if config.exists() else ""
     scene.env.pop(_VARIABLE)
+    if scenario == "reinstall":
+        unset += [_install(scene, target, registry, path) for _attempt in range(2)]
 
-    counts = []
-    for _attempt in ("reinstall", "later"):
-        result = scene.install(target, user=False)
-        assert result.returncode == 0, describe(result)
-        counts.append(sum(_WARNING in segment for segment in warning_segments(result)))
+    counts = [flat(result.stdout + " " + result.stderr).count(_WARNING) for result in unset]
+    set_count = flat(with_value.stdout + " " + with_value.stderr).count(_WARNING)
 
-    assert max(counts) <= 1, (target, counts)
-    assert len(set(counts)) == 1, (target, counts)
+    assert set_count == 0, (target, path, scenario, set_count)
+    if _VALUE in written:
+        assert counts == [1] * len(unset), (target, path, scenario, counts)
+    else:
+        assert max(counts) <= 1, (target, path, scenario, counts)

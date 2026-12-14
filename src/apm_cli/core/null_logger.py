@@ -48,7 +48,7 @@ class NullCommandLogger:
     def __init__(self, targets_owner: object | None = None) -> None:
         # A command logger here owns the once-per-command Targets line.
         self._targets_owner = targets_owner
-        self._warned_once: set[str] = set()
+        self._warned_once: set[tuple[str, str]] = set()
 
     def start(self, message: str, symbol: str = "running"):
         _rich_info(message, symbol=symbol)
@@ -88,10 +88,10 @@ class NullCommandLogger:
     def warning(self, message: str, symbol: str = "warning"):
         _rich_warning(message, symbol=symbol)
 
-    def warning_once(self, message: str, symbol: str = "warning") -> None:
-        if message in self._warned_once:
+    def warning_once(self, message: str, symbol: str = "warning", *, key: str = "") -> None:
+        if (key, message) in self._warned_once:
             return
-        self._warned_once.add(message)
+        self._warned_once.add((key, message))
         _rich_warning(message, symbol=symbol)
 
     def error(self, message: str, symbol: str = "error"):
