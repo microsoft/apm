@@ -167,18 +167,24 @@ def _retained_claims(lockfile, integrated: set[str], ranks) -> list[SkillClaim]:
     A row the resolved graph no longer holds is leaving (an orphan, a replaced
     source); it claims nothing.
     """
+    from apm_cli.integration.targets import skills_root_prefixes
+
     claims = []
+    roots = None
     for key, row in (getattr(lockfile, "dependencies", None) or {}).items():
         if key == "." or key in integrated or key not in ranks:
             continue
-        names = frozenset(
-            parts[-1]
-            for value in row.deployed_files or ()
-            if len(parts := value.rstrip("/").split("/")) >= 2 and parts[-2] == "skills"
-        )
+        if roots is None:
+            roots = skills_root_prefixes()
+        names: set[str] = set()
+        for value in row.deployed_files or ():
+            parent, _, name = value.rstrip("/").rpartition("/")
+            # Keep legacy and dynamic .../skills/<name> claims alongside registered roots.
+            if parent in roots or parent.rsplit("/", 1)[-1] == "skills":
+                names.add(name)
         if names:
             depth, nid = ranks[key]
-            claims.append(SkillClaim(key, depth, nid, names))
+            claims.append(SkillClaim(key, depth, nid, frozenset(names)))
     return claims
 
 
