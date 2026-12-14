@@ -904,20 +904,22 @@
     {
       "behavioral_tests": [
         "tests/spec_conformance/test_manifest_behavior_reqs.py::test_vendor_extension_target_identifier_is_accepted",
-        "tests/spec_conformance/test_target_list_alignment_reqs.py::test_section_421_block_excludes_aliases_mcp_only_and_gated_targets",
-        "tests/spec_conformance/test_target_list_alignment_reqs.py::test_section_421_block_names_exactly_the_stable_targets"
+        "tests/spec_conformance/test_manifest_reqs.py::test_proposed_canonical_targets_are_accepted_under_target[grok-build]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_proposed_canonical_targets_are_accepted_under_target[kiro]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_proposed_canonical_targets_are_accepted_under_target[pi]"
       ],
       "conformance_class": "producer",
       "id": "req-mf-005",
       "keyword": "MUST",
       "section": "4.2.1",
       "status": "active",
-      "test_count": 4,
+      "test_count": 5,
       "tests": [
         "tests/spec_conformance/test_manifest_behavior_reqs.py::test_vendor_extension_target_identifier_is_accepted",
         "tests/spec_conformance/test_manifest_reqs.py::test_manifest_target_enum_is_pinned",
-        "tests/spec_conformance/test_target_list_alignment_reqs.py::test_section_421_block_excludes_aliases_mcp_only_and_gated_targets",
-        "tests/spec_conformance/test_target_list_alignment_reqs.py::test_section_421_block_names_exactly_the_stable_targets"
+        "tests/spec_conformance/test_manifest_reqs.py::test_proposed_canonical_targets_are_accepted_under_target[grok-build]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_proposed_canonical_targets_are_accepted_under_target[kiro]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_proposed_canonical_targets_are_accepted_under_target[pi]"
       ]
     },
     {
@@ -3162,8 +3164,6 @@
     },
     {
       "behavioral_tests": [
-        "tests/spec_conformance/test_target_list_alignment_reqs.py::test_explicit_only_enumerations_match_the_catalog",
-        "tests/spec_conformance/test_target_list_alignment_reqs.py::test_matrix_detection_signals_match_the_catalog_per_target",
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_explicit_only_targets_are_never_auto_detected_or_in_all",
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[claude]",
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[codex]",
@@ -3181,11 +3181,9 @@
       "keyword": "MUST",
       "section": "8.4",
       "status": "active",
-      "test_count": 14,
+      "test_count": 12,
       "tests": [
         "tests/spec_conformance/test_manifest_reqs.py::test_consumer_target_detection_predicate_binding",
-        "tests/spec_conformance/test_target_list_alignment_reqs.py::test_explicit_only_enumerations_match_the_catalog",
-        "tests/spec_conformance/test_target_list_alignment_reqs.py::test_matrix_detection_signals_match_the_catalog_per_target",
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_explicit_only_targets_are_never_auto_detected_or_in_all",
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[claude]",
         "tests/spec_conformance/test_targets_behavior_reqs.py::test_target_is_detected_only_by_its_own_root[codex]",
@@ -3343,6 +3341,9 @@
       "behavioral_tests": [
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_package_targets_are_restriction_only",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_vscode_narrows_like_copilot_without_warning",
+        "tests/spec_conformance/test_manifest_reqs.py::test_proposed_canonical_targets_are_accepted_and_restrict[grok-build]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_proposed_canonical_targets_are_accepted_and_restrict[kiro]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_proposed_canonical_targets_are_accepted_and_restrict[pi]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields0-expected0]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields1-expected1]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields2-expected2]",
@@ -3355,10 +3356,13 @@
       "keyword": "MUST",
       "section": "8.5.3",
       "status": "active",
-      "test_count": 8,
+      "test_count": 11,
       "tests": [
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_package_targets_are_restriction_only",
         "tests/spec_conformance/test_manifest_reqs.py::test_dependency_vscode_narrows_like_copilot_without_warning",
+        "tests/spec_conformance/test_manifest_reqs.py::test_proposed_canonical_targets_are_accepted_and_restrict[grok-build]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_proposed_canonical_targets_are_accepted_and_restrict[kiro]",
+        "tests/spec_conformance/test_manifest_reqs.py::test_proposed_canonical_targets_are_accepted_and_restrict[pi]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields0-expected0]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields1-expected1]",
         "tests/spec_conformance/test_manifest_reqs.py::test_rewrite_normalises_vscode_to_copilot_keeping_first[fields2-expected2]",

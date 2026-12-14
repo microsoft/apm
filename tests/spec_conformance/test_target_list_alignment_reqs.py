@@ -1,12 +1,14 @@
 """Guard: the published target lists agree with the target catalog (#5772).
 
-The OpenAPM Section 4.2.1 canonical-set block, the explicit-only
-enumerations in Section 4.2.1 and Section 8.4 (req-tg-001), the targets
-matrix (the OpenAPM Target Registry companion) and the manifest schema page
-must name exactly the stable targets the catalog registers. Each comparison
-runs in both directions, so a name missing on either side fails, and the
-auto-detection signals are compared per target, so two rows that swap their
-paths fail even when every count still matches.
+The OpenAPM Section 4.2.1 canonical set is normative. The target catalog,
+the targets matrix (the OpenAPM Target Registry companion) and the manifest
+schema page must agree with it, and with the explicit-only enumerations in
+Section 4.2.1 and Section 8.4, in both directions, so a name missing on
+either side fails. The auto-detection signals are compared per target, so
+two rows that swap their paths fail even when every count still matches.
+
+These are documentation guards, not producer or consumer behavioral
+evidence, so they carry no requirement marker.
 
 `all`, aliases, the MCP-only `intellij` target and the experimental-flag
 gated targets are not stable targets; each is checked on its own.
@@ -143,7 +145,6 @@ def _check_catalog_census() -> None:
         assert detection is None or not detection.detection_signals, name
 
 
-@pytest.mark.req("req-mf-005")
 def test_section_421_block_names_exactly_the_stable_targets() -> None:
     """The 4.2.1 block minus one `all` equals the stable catalog and the matrix rows."""
     _check_catalog_census()
@@ -160,7 +161,6 @@ def test_section_421_block_names_exactly_the_stable_targets() -> None:
     assert len(names) == len(matrix_rows) == _STABLE_COUNT
 
 
-@pytest.mark.req("req-mf-005")
 def test_section_421_block_excludes_aliases_mcp_only_and_gated_targets() -> None:
     """Aliases, `intellij` and the experimental targets are not canonical names."""
     tokens = set(_canonical_block(SPEC_PATH.read_text(encoding="utf-8")))
@@ -170,7 +170,6 @@ def test_section_421_block_excludes_aliases_mcp_only_and_gated_targets() -> None
     assert "minimal" not in tokens
 
 
-@pytest.mark.req("req-tg-001")
 def test_explicit_only_enumerations_match_the_catalog() -> None:
     """Section 4.2.1, Section 8.4 and the matrix name the same explicit-only set."""
     spec = SPEC_PATH.read_text(encoding="utf-8")
@@ -183,7 +182,6 @@ def test_explicit_only_enumerations_match_the_catalog() -> None:
     _assert_same("targets matrix explicit-only list", explicit_matrix, _EXPLICIT_ONLY)
 
 
-@pytest.mark.req("req-tg-001")
 def test_matrix_detection_signals_match_the_catalog_per_target() -> None:
     """Every auto-detected target's signal kinds and paths match its matrix row."""
     matrix = _MATRIX_PATH.read_text(encoding="utf-8")

@@ -1196,6 +1196,57 @@ def test_dependency_vscode_narrows_like_copilot_without_warning(
     assert tuple(target.name for target in effective.targets) == ("copilot",)
 
 
+_PROPOSED_0185_TARGETS = ("kiro", "grok-build", "pi")
+
+
+@pytest.mark.req("req-tg-008")
+@pytest.mark.parametrize("name", _PROPOSED_0185_TARGETS)
+def test_proposed_canonical_targets_are_accepted_and_restrict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Proposed 0.1.85: `targets: [<name>]` loads and narrows a dependency to exactly it."""
+    project = tmp_path / "project"
+    dependency = project / "apm_modules" / "owner" / f"{name}-pkg"
+    dependency.mkdir(parents=True)
+    monkeypatch.chdir(project)
+    root = APMPackage.from_mapping(
+        {"name": "app", "version": "1.0.0", "targets": [name]},
+        package_path=project,
+        manifest_path=project / "apm.yml",
+        create_config=False,
+    )
+    assert tuple(root.target_declaration.canonical) == (name,)
+
+    package = APMPackage.from_mapping(
+        {"name": f"{name}-pkg", "version": "1.0.0", "targets": [name]},
+        package_path=dependency,
+        manifest_path=dependency / "apm.yml",
+        create_config=False,
+    )
+    effective = resolve_effective_package_targets(
+        [KNOWN_TARGETS[name], KNOWN_TARGETS["claude"]],
+        None,
+        package,
+        DiagnosticCollector(),
+        f"owner/{name}-pkg",
+    )
+    assert tuple(target.name for target in effective.targets) == (name,)
+    assert_spec_contains(f", {name}, ")
+
+
+@pytest.mark.req("req-mf-005")
+@pytest.mark.parametrize("name", _PROPOSED_0185_TARGETS)
+def test_proposed_canonical_targets_are_accepted_under_target(name: str) -> None:
+    """Proposed 0.1.85: `target: [<name>]` is accepted; an unregistered token is named."""
+    from apm_cli.core.target_detection import UnknownTargetValueError
+
+    declaration = ManifestTargetDeclaration.from_mapping({"target": [name]})
+    assert tuple(declaration.canonical) == (name,)
+    with pytest.raises(UnknownTargetValueError, match=rf"'{name}-unregistered'"):
+        _ = ManifestTargetDeclaration.from_mapping({"target": [f"{name}-unregistered"]}).canonical
+    assert_spec_contains(f", {name}, ")
+
+
 @pytest.mark.req("req-tg-008")
 @pytest.mark.parametrize(
     ("fields", "expected"),
