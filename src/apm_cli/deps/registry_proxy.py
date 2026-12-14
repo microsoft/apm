@@ -298,7 +298,14 @@ def proxy_origin(scheme: str, authority: str) -> tuple[str, str, int] | None:
     """
     if not authority or any(mark in authority for mark in "@/?#"):
         return None
-    return origin_key(f"{scheme}://{authority}")
+    from urllib.parse import urlsplit
+    try:
+        p = urlsplit(f"{scheme}://{authority}"); port = p.port
+    except ValueError:
+        return None
+    if not p.hostname or (scheme or "").lower() not in ("http", "https"):
+        return None
+    return (scheme or "").lower(), p.hostname.lower(), port or {"https": 443, "http": 80}[(scheme or "").lower()]
 
 
 # ---------------------------------------------------------------------------
