@@ -75,6 +75,7 @@ Deprecated without a warning today:
 |--------------------------------------------------------------|------------------------------------------------------------------|
 | [Manifest schema](./manifest-schema/)                        | Every field in `apm.yml`                                         |
 | [Lockfile spec](./lockfile-spec/)                            | `apm.lock.yaml` schema, semantics, and integrity contract        |
+| [Compatibility guarantees](./compatibility-guarantees/)      | What stays stable across releases, per surface, and what enforces it |
 | [Policy schema](./policy-schema/)                            | `apm-policy.yml` rules, merge semantics, severity                |
 | [Registry HTTP API](./registry-http-api/)                    | Wire contract for APM registry servers: endpoints, auth, errors  |
 | [Targets matrix](./targets-matrix/)                          | Which primitive types each target (Copilot, Claude, ...) supports |
