@@ -43,6 +43,7 @@ _REVIEW_KEY = "git.example.test/acme/skills/packages/review"
 _REVIEW = {"git": _SKILLS_REMOTE, "path": _REVIEW_PATH, "ref": "^1.0.0"}
 _LINT = {"git": _TOOLS_REMOTE, "path": _LINT_PATH, "ref": "^1.0.0"}
 _GUIDE = {"git": _DOCS_REMOTE, "path": _GUIDE_PATH, "ref": "^1.0.0"}
+_QUIET = {"APM_NO_UPDATE_CHECK": "1", "NO_COLOR": "1"}
 
 
 @dataclass
@@ -51,6 +52,7 @@ class _World:
     runner: ApmLifecycleRunner
     repositories: LocalGitRepositoryFactory
     skills: LocalGitRepository
+    rewrites: tuple[tuple[LocalGitRepository, str], ...]
     review_v1: GitCommit
     lint_v1: GitCommit
     guide_v1: GitCommit
@@ -85,19 +87,18 @@ def _world(tmp_path: Path, apm_binary_path: Path) -> _World:
         created[repo] = repositories.create(repo, source_tree=source)
         commits[repo] = repositories.commit(created[repo], message=f"{package} 1.0.0")
         repositories.tag(created[repo], f"{package}-v1.0.0", commits[repo], annotated=True)
-    env = repositories.url_rewrite_subprocess_env_many(
-        (
-            (created["skills"], _SKILLS_REMOTE),
-            (created["tools"], _TOOLS_REMOTE),
-            (created["docs"], _DOCS_REMOTE),
-        )
+    rewrites = (
+        (created["skills"], _SKILLS_REMOTE),
+        (created["tools"], _TOOLS_REMOTE),
+        (created["docs"], _DOCS_REMOTE),
     )
-    env.update({"APM_NO_UPDATE_CHECK": "1", "NO_COLOR": "1"})
+    env = {**repositories.url_rewrite_subprocess_env_many(rewrites), **_QUIET}
     return _World(
         env=env,
         runner=ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=180),
         repositories=repositories,
         skills=created["skills"],
+        rewrites=rewrites,
         review_v1=commits["skills"],
         lint_v1=commits["tools"],
         guide_v1=commits["docs"],
@@ -105,23 +106,21 @@ def _world(tmp_path: Path, apm_binary_path: Path) -> _World:
     )
 
 
-def _publish_review(world: _World, release: str) -> GitCommit:
-    _write_package(world.skills.worktree, "skills", "review", release)
-    commit = world.repositories.commit(world.skills, message=f"review {release}")
-    world.repositories.tag(world.skills, f"review-v{release}", commit, annotated=True)
+def _publish(world: _World, package: str, release: str) -> GitCommit:
+    repo = {"review": "skills", "lint": "tools", "guide": "docs"}[package]
+    repository = next(r for r, remote in world.rewrites if remote.endswith(f"/{repo}.git"))
+    _write_package(repository.worktree, repo, package, release)
+    commit = world.repositories.commit(repository, message=f"{package} {release}")
+    world.repositories.tag(repository, f"{package}-v{release}", commit, annotated=True)
     return commit
 
 
-def _manifest(project: Path, *dependencies: dict) -> None:
-    dump_yaml(
-        {
-            "name": "project",
-            "version": "0.1.0",
-            "targets": ["claude"],
-            "dependencies": {"apm": list(dependencies)},
-        },
-        project / "apm.yml",
-    )
+def _manifest(project: Path, *dependencies: dict, marketplaces: list | None = None) -> None:
+    manifest = {"name": "project", "version": "0.1.0", "targets": ["claude"]}
+    if marketplaces:
+        manifest["marketplaces"] = marketplaces
+    manifest["dependencies"] = {"apm": list(dependencies)}
+    dump_yaml(manifest, project / "apm.yml")
 
 
 def _rows(project: Path) -> dict[str, dict]:
@@ -166,7 +165,7 @@ def test_a_targeted_update_leaves_a_declared_unlocked_sibling_unlocked(
     lint_row = _rows(targeted)[_LINT_PATH]
 
     _manifest(targeted, _REVIEW, _LINT, _GUIDE)
-    review_v11 = _publish_review(world, "1.1.0")
+    review_v11 = _publish(world, "review", "1.1.0")
     plain = world.work_root / "plain"
     shutil.copytree(targeted, plain, symlinks=True)
 
@@ -209,3 +208,125 @@ def test_a_targeted_update_leaves_a_declared_unlocked_sibling_unlocked(
     assert again.returncode == 0, again.stdout + again.stderr
     assert (targeted / "apm.lock.yaml").read_bytes() == lock_bytes
     assert _tree(targeted, ".claude") == deployed
+
+
+_MARKETPLACE_REMOTE = "https://git.example.test/acme/marketplace.git"
+_MARKETPLACES = [{"name": "acme", "source": _MARKETPLACE_REMOTE, "ref": "v1.0.0"}]
+
+
+def _publish_marketplace(world: _World) -> None:
+    """Publish a catalog listing review with ``tag_pattern: review-v{version}``."""
+    source = world.work_root / "marketplace-source"
+    source.mkdir()
+    dump_yaml(
+        {
+            "name": "acme-marketplace",
+            "version": "1.0.0",
+            "license": "MIT",
+            "marketplace": {
+                "owner": {"name": "acme"},
+                "outputs": {"claude": {}},
+                "packages": [
+                    {
+                        "name": "review",
+                        "source": _SKILLS_REMOTE,
+                        "subdir": _REVIEW_PATH,
+                        "version": "^1.0.0",
+                        "tag_pattern": "review-v{version}",
+                    }
+                ],
+            },
+        },
+        source / "apm.yml",
+    )
+    marketplace = world.repositories.create("marketplace", source_tree=source)
+    pack = world.runner.run(("pack",), cwd=marketplace.worktree, env=world.env)
+    assert pack.returncode == 0, pack.stdout + pack.stderr
+    commit = world.repositories.commit(marketplace, message="catalog")
+    world.repositories.tag(marketplace, "v1.0.0", commit, annotated=True)
+    world.env = {
+        **world.repositories.url_rewrite_subprocess_env_many(
+            (*world.rewrites, (marketplace, _MARKETPLACE_REMOTE))
+        ),
+        **_QUIET,
+    }
+
+
+_KEYS = {
+    "review": "review",
+    "lint": "git.example.test/acme/tools/packages/lint",
+}
+_REPOS = {"review": "skills.git", "lint": "tools.git"}
+
+
+@pytest.mark.parametrize("target", ["review", "lint"])
+def test_a_targeted_update_beside_a_marketplace_tag_pattern_package_advances_only_the_target(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """E2: review comes from a catalog with ``tag_pattern``; lint is a git + path range.
+
+    With either package as the target, the target advances to its 1.1.0
+    package-scoped tag (commit and deployed files), the other keeps its lock
+    row byte-identical without its tags being listed, and a second run
+    converges.
+    """
+    world = _world(tmp_path, apm_binary_path)
+    _publish_marketplace(world)
+    project = world.work_root / "e2"
+    project.mkdir()
+    review = {"name": "review", "marketplace": "acme", "version": "^1.0.0"}
+    _manifest(project, review, _LINT, marketplaces=_MARKETPLACES)
+    install = world.runner.run(("install", "--only", "apm"), cwd=project, env=world.env)
+    assert install.returncode == 0, install.stdout + install.stderr
+    before = _rows(project)
+    assert {row["resolved_ref"] for row in before.values()} == {"review-v1.0.0", "lint-v1.0.0"}
+    other = "lint" if target == "review" else "review"
+    released = _publish(world, target, "1.1.0")
+
+    trace = tmp_path / "e2.trace"
+    update = world.runner.run(
+        ("update", _KEYS[target], "--yes"),
+        cwd=project,
+        env={**world.env, "GIT_TRACE": str(trace)},
+    )
+    output = update.stdout + update.stderr
+    assert "Available semver tags: []" not in output
+    assert update.returncode == 0, output
+
+    rows = _rows(project)
+    assert rows[f"packages/{target}"]["resolved_ref"] == f"{target}-v1.1.0"
+    assert rows[f"packages/{target}"]["resolved_commit"] == released.sha
+    assert rows[f"packages/{other}"] == before[f"packages/{other}"]
+    assert _ls_remotes(trace, _REPOS[other]) == 0
+    for name, release in ((target, "1.1.0"), (other, "1.0.0")):
+        for relative in rows[f"packages/{name}"]["deployed_files"]:
+            assert (project / relative).exists(), relative
+        skill = project / ".claude" / "skills" / name / "SKILL.md"
+        assert f"RELEASE={release}" in skill.read_text(encoding="utf-8")
+
+    lock_bytes = (project / "apm.lock.yaml").read_bytes()
+    deployed = _tree(project, ".claude")
+    again = world.runner.run(("update", _KEYS[target], "--yes"), cwd=project, env=world.env)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert (project / "apm.lock.yaml").read_bytes() == lock_bytes
+    assert _tree(project, ".claude") == deployed
+
+
+def test_a_targeted_update_of_a_single_package_scoped_dependency_advances_it(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """E0 control: one git + path range on package-scoped tags updates as on main."""
+    world = _world(tmp_path, apm_binary_path)
+    project = world.work_root / "e0"
+    project.mkdir()
+    _manifest(project, _REVIEW)
+    install = world.runner.run(("install", "--only", "apm"), cwd=project, env=world.env)
+    assert install.returncode == 0, install.stdout + install.stderr
+    released = _publish(world, "review", "1.1.0")
+
+    update = world.runner.run(("update", _REVIEW_KEY, "--yes"), cwd=project, env=world.env)
+    assert update.returncode == 0, update.stdout + update.stderr
+    row = _rows(project)[_REVIEW_PATH]
+    assert (row["resolved_ref"], row["resolved_commit"]) == ("review-v1.1.0", released.sha)
+    skill = project / ".claude" / "skills" / "review" / "SKILL.md"
+    assert "RELEASE=1.1.0" in skill.read_text(encoding="utf-8")
