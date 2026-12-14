@@ -37,9 +37,10 @@ def _value(text: str | None) -> str | None:
 
 def _locked(dep) -> dict:
     """The exact lockfile pin: a version is never conflated with a ref or SHA."""
+    ref = display_ref(dep.resolved_ref)
     return {
         "version": safe_text(dep.version) if dep.version else None,
-        "ref": safe_text(display_ref(dep.resolved_ref)) if dep.resolved_ref else None,
+        "ref": safe_text(ref) if ref else None,
         "commit": dep.resolved_commit or None,
     }
 
