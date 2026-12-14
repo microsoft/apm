@@ -90,6 +90,8 @@ APM uses a tiered approach to integration testing:
 - **Evidence**: the plugin's SessionStart hook marker, its stdio MCP server's JSON-RPC log, the skill in the `claude -p` init event or `copilot skill list`. Claude never reaches a model; Copilot sessions need the `real-harness` environment token, available only to schedule and dispatch runs on main, so those cells report BLOCKED elsewhere
 - **Verdicts**: `scripts/real_harness/expected.json` records each cell's expected verdict, known bugs included. `probe.py check` fails on any divergence except BLOCKED; a fix flips its cells
 
+The planned release-proof lanes (target acceptance, upgrade from last tag, remedy execution, evidence validity) are designed in [Release proof design](../release-proof-design/).
+
 ## Running Tests Locally
 
 ### Exact-head HOME-alias lifecycle qualification
