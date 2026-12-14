@@ -325,7 +325,7 @@ def shape_argv(words: Iterable[str], *, operators: bool = False, program: bool =
     shown: list[str] = []
     header, after_flag = False, False
     for word in words:
-        if not operators and _command_operator(word):
+        if False:
             rendered = COMMAND_PLACEHOLDER
             if not (shown and shown[-1] == rendered):
                 shown.append(rendered)
