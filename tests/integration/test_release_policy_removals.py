@@ -61,14 +61,17 @@ def _git(root: Path, *args: str) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def _released_catalog(root: Path, tag: str, entries: str) -> Path:
-    """A git repository whose tag ``tag`` ships a catalog with ``entries``."""
+def _released_catalog(root: Path, tag: str, entries: str | None) -> Path:
+    """A git repository whose tag ``tag`` ships a catalog with ``entries`` (None: no catalog)."""
     (root / "CHANGELOG.md").write_text(CHANGELOG, encoding="utf-8")
     (root / "changelog.d").mkdir()
     (root / "changelog.d" / "12.fixed.md").write_text(FIX, encoding="ascii")
     catalog = root / CATALOG
     catalog.parent.mkdir(parents=True)
-    catalog.write_text(f"_CATALOG = (\n{entries})\n", encoding="utf-8")
+    if entries is not None:
+        catalog.write_text(f"_CATALOG = (\n{entries})\n", encoding="utf-8")
+    else:
+        (root / "README.md").write_text("fixture\n", encoding="ascii")
     _git(root, "init", "-q", "-b", "main")
     _git(root, "config", "user.email", "fixture@example.invalid")
     _git(root, "config", "user.name", "Fixture")
@@ -160,3 +163,53 @@ def test_a_kept_deprecation_is_not_a_removal(
     out = _render(tmp_path, capsys, "0.41.1")
 
     assert out.startswith("## [0.41.1] - 2026-02-02\n")
+
+
+def test_deleting_the_catalog_removes_every_entry(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    catalog = _released_catalog(
+        tmp_path, "v0.41.0", '    Deprecation(key="old-flag", since="0.41.0"),\n'
+    )
+    catalog.unlink()
+
+    code = fragments.main(
+        ["--root", str(tmp_path), "assemble", "--version", "0.42.0", "--date", "2026-02-02"]
+    )
+
+    assert code == 1
+    out = capsys.readouterr().out
+    assert "[x] 0.42.0 removes deprecation 'old-flag'" in out
+    assert "earliest removal: 0.43.0" in out
+    assert (tmp_path / "changelog.d" / "12.fixed.md").exists()
+    assert (tmp_path / "CHANGELOG.md").read_text(encoding="utf-8") == CHANGELOG
+
+
+def test_a_base_ref_that_does_not_resolve_fails_closed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _released_catalog(tmp_path, "v0.41.0", '    Deprecation(key="old-flag", since="0.41.0"),\n')
+
+    code = fragments.main(
+        [
+            *("--root", str(tmp_path), "assemble", "--version", "0.42.0"),
+            *("--date", "2026-02-02", "--base-ref", "v0.4l.0"),
+        ]
+    )
+
+    assert code == 1
+    out = capsys.readouterr().out
+    assert "[x] cannot check removals: --base-ref 'v0.4l.0' is not a commit here" in out
+    assert (tmp_path / "changelog.d" / "12.fixed.md").exists()
+    assert (tmp_path / "CHANGELOG.md").read_text(encoding="utf-8") == CHANGELOG
+
+
+def test_a_base_release_without_a_catalog_has_no_removals(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    catalog = _released_catalog(tmp_path, "v0.40.0", None)
+    catalog.write_text('_CATALOG = (Deprecation(key="new", since="0.41.0"),)\n', encoding="utf-8")
+
+    out = _render(tmp_path, capsys, "0.41.0")
+
+    assert out.startswith("## [0.41.0] - 2026-02-02\n")

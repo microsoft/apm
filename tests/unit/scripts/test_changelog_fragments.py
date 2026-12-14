@@ -7,6 +7,7 @@ as a Windows editor would save them.
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -29,6 +30,18 @@ def _load() -> ModuleType:
 
 
 fragments = _load()
+
+
+@pytest.fixture(autouse=True)
+def _previous_release_without_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Answer the removal check's git calls: release v0.1.0 has no catalog."""
+    answers = {"describe": "v0.1.0\n", "rev-parse": "0" * 40 + "\n", "ls-tree": ""}
+
+    def git(_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 0, answers[args[0]], "")
+
+    monkeypatch.setattr(fragments, "_git", git)
+
 
 PREAMBLE = "# Changelog\n\nIntro.\n\n"
 PREVIOUS = "## [0.1.0] - 2026-01-01\n\n### Fixed\n\n- Old fix. (#1)\n"
@@ -196,9 +209,9 @@ def test_patch_release_with_fixes_only_renders(
 ) -> None:
     root = _project(tmp_path, files=FIXES_ONLY)
 
-    out = _render(root, capsys, "--version", "0.1.1", "--date", "2026-02-02")
+    out = _render(root, capsys, "--version", "0.41.1", "--date", "2026-02-02")
 
-    assert out.startswith("## [0.1.1] - 2026-02-02\n\n### Changed\n")
+    assert out.startswith("## [0.41.1] - 2026-02-02\n\n### Changed\n")
     assert "### Security" in out
 
 
@@ -206,7 +219,6 @@ def test_patch_release_with_fixes_only_renders(
     ("name", "line", "section"),
     [
         ("12.added.md", "- `apm new` scaffolds a package. (#12)", "Added"),
-        ("12.removed.md", "- `apm old` is gone. (#12)", "Removed"),
         ("12.upgrade-notes.md", "- Set `transport:` in `apm.yml`. (#12)", "Upgrade notes"),
         ("12.breaking-changes.md", "- **BREAKING:** Drop `--x`; use `--y`. (#12)", "Breaking"),
     ],
@@ -218,18 +230,42 @@ def test_patch_release_refuses_anything_but_fixes(
     before = (root / "CHANGELOG.md").read_text(encoding="utf-8")
 
     code = fragments.main(
-        ["--root", str(root), "assemble", "--version", "0.1.1", "--date", "2026-02-02"]
+        ["--root", str(root), "assemble", "--version", "0.41.1", "--date", "2026-02-02"]
     )
 
     assert code == 1
     out = capsys.readouterr().out
-    assert f"[x] 0.1.1 is a patch release but has {section}" in out
+    assert f"[x] 0.41.1 is a patch release but has {section}" in out
     assert "a patch carries fixes only" in out
     assert (root / "CHANGELOG.md").read_text(encoding="utf-8") == before
     assert (root / "changelog.d" / name).exists()
-    assert _render(root, capsys, "--version", "0.2.0", "--date", "2026-02-02").startswith(
-        "## [0.2.0]"
+    assert _render(root, capsys, "--version", "0.42.0", "--date", "2026-02-02").startswith(
+        "## [0.42.0]"
     )
+
+
+@pytest.mark.parametrize(
+    ("version", "name", "line"),
+    [
+        ("0.40.3", "6158.upgrade-notes.md", "- Run `apm install` once to refresh pins. (#6158)"),
+        (
+            "0.40.4",
+            "6303.added.md",
+            "- The compatibility page states the release policy: patch releases carry fixes "
+            "only, and a breaking change needs two minor releases of deprecation warning "
+            "first. (#6303)",
+        ),
+    ],
+)
+def test_patches_before_the_policy_starts_still_render(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], version: str, name: str, line: str
+) -> None:
+    root = _project(tmp_path, files={**FIXES_ONLY, name: f"{line}\n"})
+
+    out = _render(root, capsys, "--version", version, "--date", "2026-02-02")
+
+    assert out.startswith(f"## [{version}] - 2026-02-02\n")
+    assert line in out
 
 
 def test_assemble_writes_the_version_block_and_deletes_fragments(tmp_path: Path) -> None:
@@ -255,6 +291,7 @@ def test_assemble_writes_the_version_block_and_deletes_fragments(tmp_path: Path)
         ("v0.2.0", "2026-02-02", {}, "X.Y.Z"),
         ("0.2.0", "02/02/2026", {}, "YYYY-MM-DD"),
         ("0.1.1", "2026-02-02", {}, "patch release but has Breaking changes"),
+        ("0.41.1", "2026-02-02", {}, "patch release but has Breaking changes"),
         ("1.0.1-rc1", "2026-02-02", {}, "patch release but has Breaking changes"),
         ("0.2.0", "2026-02-02", {"9.fixed.md": "- Two\n- lines (#9)\n"}, "9.fixed.md"),
     ],

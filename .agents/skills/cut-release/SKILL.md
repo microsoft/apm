@@ -153,12 +153,13 @@ migration. `scripts/changelog_fragments.py` assembles both:
 `render --version` and `assemble` enforce the release policy
 (`docs/src/content/docs/reference/compatibility.md`, "Versions and
 deprecations") and write nothing when it fails: a patch release
-refuses `Added`, `Removed`, `Breaking changes` and `Upgrade notes`
-entries, and any release refuses to remove a
+refuses `Breaking changes` and, from 0.41.0, `Added` and `Upgrade
+notes` entries; any release refuses to remove a
 `src/apm_cli/core/deprecations.py` entry that has not warned for two
 minor releases (`--base-ref` names the previous release; default:
-the latest `v*` tag). Do not work around a refusal: cut a minor
-release, or move the change out of the release.
+the latest `v*` tag). A `--base-ref` that does not resolve fails the
+release. Do not work around a refusal: cut a minor release, or move
+the change out of the release.
 
 Then load `assets/entry-sanitizer.md` and the format contract it
 points at (`.github/instructions/changelog.instructions.md`).

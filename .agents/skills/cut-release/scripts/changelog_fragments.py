@@ -25,13 +25,16 @@ changes that break nothing go under ``Upgrade notes`` in a minor release.
 ``render --version`` and ``assemble`` also enforce the release policy
 (docs/src/content/docs/reference/compatibility.md, "Versions and deprecations"):
 
-- a patch release (X.Y.Z with Z > 0) carries fixes only, so it refuses
-  ``Added``, ``Removed``, ``Breaking changes`` and ``Upgrade notes`` entries;
+- a patch release (X.Y.Z with Z > 0) refuses ``Breaking changes``; from
+  0.41.0 it carries fixes only, so it also refuses ``Added`` and ``Upgrade
+  notes`` entries;
 - a deprecation leaves ``src/apm_cli/core/deprecations.py`` only in a minor
   release at least two minors after the one that first shipped its warning.
   Entries first shipped before 0.41.0 keep the removal they already announce.
   Removals are the catalog keys present at ``--base-ref`` (default: the latest
-  ``v*`` tag) and gone from the working tree.
+  ``v*`` tag) and gone from the working tree; deleting the catalog removes
+  every entry. A base ref that does not resolve, or a catalog that cannot be
+  read there, fails the release instead of skipping the check.
 """
 
 from __future__ import annotations
@@ -80,10 +83,11 @@ _VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+.]?[0-9A-Za-z.]+)?")
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _PATCH = re.compile(r"[0-9]+\.[0-9]+\.(?P<patch>[0-9]+)")
 _MINOR = re.compile(r"(?P<major>[0-9]+)\.(?P<minor>[0-9]+)")
-# A patch release carries fixes only.
-PATCH_FORBIDDEN = (BREAKING, UPGRADE_NOTES, "Added", "Removed")
+# A patch never breaks; from POLICY_START it also carries fixes only.
+PATCH_FORBIDDEN = (BREAKING, UPGRADE_NOTES, "Added")
 DEPRECATIONS = "src/apm_cli/core/deprecations.py"
-# Deprecations first shipped before this minor keep the removal they announce.
+# The release policy starts here; deprecations first shipped before this minor
+# keep the removal they announce.
 POLICY_START = (0, 41)
 WARNING_MINORS = 2
 
@@ -277,7 +281,8 @@ def release_block(
         f"{version} is a patch release but has {section}; a patch carries fixes only: "
         f"cut a minor release, or move a fix to Fixed or Changed"
         for section in PATCH_FORBIDDEN
-        if section in sections and is_patch(version)
+        if section in sections
+        and (is_policy_patch(version) or (section == BREAKING and is_patch(version)))
     ]
     problems += removal_problems(root, version, base_ref)
     if problems:
@@ -289,6 +294,11 @@ def is_patch(version: str) -> bool:
     """Return True for X.Y.Z with Z > 0."""
     match = _PATCH.match(version)
     return match is not None and int(match["patch"]) > 0
+
+
+def is_policy_patch(version: str) -> bool:
+    """Return True for a patch release the release policy governs (0.41.0 on)."""
+    return is_patch(version) and minor_of(version) >= POLICY_START
 
 
 def minor_of(version: str) -> tuple[int, int]:
@@ -329,7 +339,7 @@ def catalog_entries(source: str) -> dict[str, CatalogEntry]:
 def removal_problem(entry: CatalogEntry, version: str) -> str | None:
     """Return why ``version`` may not remove ``entry``, or None."""
     where = f"{version} removes deprecation '{entry.key}'"
-    if is_patch(version):
+    if is_policy_patch(version):
         return f"{where}, but removals ship only in minor releases"
     release = minor_of(version)
     if entry.removal is not None and release < minor_of(entry.removal):
@@ -351,28 +361,57 @@ def removal_problem(entry: CatalogEntry, version: str) -> str | None:
     return None
 
 
+def _previous_release(root: Path) -> str:
+    described = _git(root, "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", "HEAD")
+    if described.returncode != 0:
+        raise ChangelogError(
+            f"cannot find the previous release tag to check removals; pass --base-ref "
+            f"({described.stderr.strip()})"
+        )
+    return described.stdout.strip()
+
+
+def base_catalog(root: Path, base_ref: str) -> str | None:
+    """Return the catalog source at ``base_ref``, or None when it has no catalog.
+
+    Anything else -- a ref that does not resolve, an unreadable tree -- raises,
+    so a typo or a shallow clone cannot skip the removal check.
+    """
+    resolved = _git(root, "rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}")
+    if resolved.returncode != 0:
+        raise ChangelogError(
+            f"cannot check removals: --base-ref '{base_ref}' is not a commit here "
+            f"(fetch it, or pass an existing ref)"
+        )
+    commit = resolved.stdout.strip()
+    listed = _git(root, "ls-tree", "--name-only", commit, "--", DEPRECATIONS)
+    if listed.returncode != 0:
+        raise ChangelogError(
+            f"cannot check removals: cannot list {DEPRECATIONS} at {base_ref}: "
+            f"{listed.stderr.strip()}"
+        )
+    if not listed.stdout.strip():
+        return None
+    shown = _git(root, "show", f"{commit}:{DEPRECATIONS}")
+    if shown.returncode != 0:
+        raise ChangelogError(
+            f"cannot check removals: cannot read {DEPRECATIONS} at {base_ref}: "
+            f"{shown.stderr.strip()}"
+        )
+    return shown.stdout
+
+
 def removal_problems(root: Path, version: str, base_ref: str | None) -> list[str]:
     """Check every catalog key removed since ``base_ref`` against the policy.
 
-    A tree without the catalog (a fixture, or a release before it existed) has
-    nothing to check.
+    A deleted catalog removes every entry the base release shipped.
     """
+    source = base_catalog(root, base_ref or _previous_release(root))
+    if source is None:
+        return []
+    before = catalog_entries(source)
     current = root / DEPRECATIONS
-    if not current.is_file():
-        return []
-    if base_ref is None:
-        described = _git(root, "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", "HEAD")
-        if described.returncode != 0:
-            raise ChangelogError(
-                f"cannot find the previous release tag to check removals; pass --base-ref "
-                f"({described.stderr.strip()})"
-            )
-        base_ref = described.stdout.strip()
-    shown = _git(root, "show", f"{base_ref}:{DEPRECATIONS}")
-    if shown.returncode != 0:
-        return []
-    before = catalog_entries(shown.stdout)
-    after = catalog_entries(current.read_text(encoding="utf-8"))
+    after = catalog_entries(current.read_text(encoding="utf-8")) if current.is_file() else {}
     return [
         problem
         for key in sorted(before.keys() - after.keys())
