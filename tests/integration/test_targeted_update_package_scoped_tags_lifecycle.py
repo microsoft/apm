@@ -161,7 +161,9 @@ def test_a_targeted_update_beside_a_package_scoped_range_updates_only_its_target
     trace = tmp_path / "git-trace.log"
 
     args = ("update", *((selector,) if selector else ()), "--yes", "--parallel-downloads", "0")
-    _ok(world.apm(*args, trace=trace))
+    updated = world.apm(*args, trace=trace)
+    assert updated.returncode == 0, updated.stdout + updated.stderr
+    assert "Available semver tags" not in updated.stdout + updated.stderr
 
     after = world.locked()
     assert {name: ref for name, (ref, _) in after.items()} == expected
@@ -213,7 +215,10 @@ def test_an_unlocked_sibling_beside_a_targeted_update_never_gets_a_commitless_ro
     dump_yaml(manifest, world.project / "apm.yml")
     world.publish_review("1.1.0")
 
-    _ok(world.apm("update", _REVIEW, "--yes", "--parallel-downloads", "0"))
+    updated = world.apm("update", _REVIEW, "--yes", "--parallel-downloads", "0")
+    assert updated.returncode == 0, updated.stdout + updated.stderr
+    assert "Available semver tags" not in updated.stdout + updated.stderr
+    assert "RELEASE=1.1.0" in (world.project / ".claude/skills/review/SKILL.md").read_text("utf-8")
 
     rows = load_yaml(world.project / "apm.lock.yaml")["dependencies"]
     assert rows and all(row.get("resolved_commit") for row in rows), rows
