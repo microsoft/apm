@@ -180,6 +180,7 @@ _LONG_TOKEN_UNITS = {
     "pipes": "|a:",
     "stars": "*a:",
     "no-at": "u:p!",
+    "keyed-punctuation": "k=u:a!b:",
 }
 
 
@@ -204,3 +205,33 @@ def test_diagnostic_redacts_wrapped_scp_userinfo(wrapped: str) -> None:
 
     assert "hunter2" not in message
     assert "***@h.example:o/r" in message
+
+
+@pytest.mark.parametrize(
+    ("text", "secrets", "kept"),
+    (
+        (
+            "fatal: https://user:s3cr3t@more w0rd@example.com/o/r failed",
+            ("s3cr3t", "more", "w0rd"),
+            "https://***@example.com/o/r failed",
+        ),
+        (
+            "fatal: user:abc!def:ghi@host.example:o/r.git",
+            ("abc", "def", "ghi"),
+            "fatal: ***@host.example:o/r.git",
+        ),
+        (
+            "fatal: remote.url=user:hunter2!@h.example:o/r",
+            ("hunter2",),
+            "remote.url=***@h.example:o/r",
+        ),
+    ),
+    ids=("https-password-with-at-and-space", "scp-password-with-punctuation", "keyed-scp"),
+)
+def test_diagnostic_redacts_the_whole_userinfo(
+    text: str, secrets: tuple[str, ...], kept: str
+) -> None:
+    message = redact_git_diagnostic(text)
+
+    assert not [secret for secret in secrets if secret in message]
+    assert kept in message
