@@ -1266,3 +1266,198 @@ def test_a_retired_matcher_is_printed_as_one_escaped_ascii_line(
     assert not [
         line for line in result.stdout.splitlines() if "FAKE-OK" in line and "matcher" not in line
     ]
+
+
+def _pull_without(lock_dir: Path, manifest: dict, name: str) -> None:
+    """A teammate's commit: apm.yml and apm.lock.yaml no longer name package *name* (#6260)."""
+    dump_yaml(manifest, lock_dir / "apm.yml")
+    lock = load_yaml(lock_dir / "apm.lock.yaml")
+    lock["dependencies"] = [row for row in lock["dependencies"] if name not in json.dumps(row)]
+    lock["deployments"] = [
+        row for row in lock.get("deployments", []) if not any(name in o for o in row["owners"])
+    ]
+    dump_yaml(lock, lock_dir / "apm.lock.yaml")
+
+
+def _config_texts(root: Path) -> str:
+    return "".join(
+        (root / rel).read_text(encoding="utf-8") for rel in _CLAUDE_FILES if (root / rel).exists()
+    )
+
+
+def test_a_pull_that_drops_a_hook_package_retires_its_entry(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6260: the pulled lock no longer names p, so one install retires p's merged entry
+    and audit --ci, then its printed remedy, converge (Step 9, I3, I4)."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    p, k = world.project / "vendor" / "p", world.project / "vendor" / "k"
+    _hook_package(p, "p")
+    _hook_package(k, "k")
+    _hook_package(world.project, "own", matcher="Bash")  # the project's root-local hook
+    write(
+        world.project / ".claude" / "settings.json", json.dumps({"hooks": {"Stop": [_USER_ENTRY]}})
+    )
+    _manifest(world, ["./vendor/p", "./vendor/k"], ["./vendor/p", "./vendor/k"])
+    world.apm("install")
+    assert "p.sh" in _config_texts(world.project)
+    _drop_p_by_pull(world, ["./vendor/k"])
+
+    audit = world.apm("audit", "--ci", "--no-policy", expect=None)
+    remedy = "Run 'apm install' to re-sync deployed files with the lockfile."
+    assert audit.returncode == 1 and remedy in audit.stdout + audit.stderr, audit.stdout
+    world.apm("install")  # the printed remedy
+
+    assert _matchers(world) == {"Stop": ["Mine"], "PreToolUse": ["Bash", "k-PreToolUse"]}
+    texts = _config_texts(world.project)
+    assert "p.sh" not in texts and '_local/p"' not in texts, texts
+    assert "k.sh" in texts and "own.sh" in texts
+    world.audit_clean()
+    _assert_converged(world)
+
+
+def test_a_pulled_drop_keeps_an_entry_the_user_edited_and_names_it(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6260: an edited entry stays, keeps its claim and is named on every run; audit's
+    manual remedy, once followed, converges."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    p, k = world.project / "vendor" / "p", world.project / "vendor" / "k"
+    _hook_package(p, "p")
+    _hook_package(k, "k")
+    _manifest(world, ["./vendor/p", "./vendor/k"], ["./vendor/p", "./vendor/k"])
+    world.apm("install")
+    settings = world.project / ".claude" / "settings.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    for entry in data["hooks"]["PreToolUse"]:
+        if entry["matcher"] == "p-PreToolUse":
+            entry["hooks"][0]["timeout"] = 30  # the user's own tweak
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    _drop_p_by_pull(world, ["./vendor/k"])
+
+    for _ in range(2):
+        result = world.apm("install")
+        output = " ".join((result.stdout + result.stderr).split())
+        assert "Kept a hook entry in .claude/settings.json" in output, output
+        assert "(command: bash" in output and "p.sh" in output, output
+        assert "Remove it yourself" in output, output
+    assert _matchers(world) == {"PreToolUse": ["k-PreToolUse", "p-PreToolUse"]}
+    sidecar = world.project / ".claude" / "apm-hooks.json"
+    assert '_local/p"' in sidecar.read_text(encoding="utf-8")  # the claim stays (R134)
+
+    audit = world.apm("audit", "--ci", "--no-policy", expect=1)
+    text = " ".join((audit.stdout + audit.stderr).split())
+    assert "the PreToolUse hook entry (command: bash" in text, text
+    assert (
+        "Remove that hook entry from .claude/settings.json by hand, then run 'apm install'" in text
+    ), text
+    # Follow the printed remedy.
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    data["hooks"]["PreToolUse"] = [
+        e for e in data["hooks"]["PreToolUse"] if e["matcher"] != "p-PreToolUse"
+    ]
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    world.apm("install")
+    world.audit_clean()
+    assert _matchers(world) == {"PreToolUse": ["k-PreToolUse"]}
+
+
+def test_an_unreadable_sidecar_refuses_the_retirement_and_changes_nothing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6260: without readable ownership evidence nothing is retired, and that is named."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    _hook_package(world.project / "vendor" / "p", "p")
+    _manifest(world, ["./vendor/p"], ["./vendor/p"])
+    world.apm("install")
+    _drop_p_by_pull(world, [])
+    sidecar = world.project / ".claude" / "apm-hooks.json"
+    sidecar.write_text("{not json", encoding="utf-8")
+    settings = world.project / ".claude" / "settings.json"
+    before = settings.read_bytes()
+
+    result = world.apm("install", "--no-frozen", expect=None)
+
+    assert settings.read_bytes() == before
+    assert sidecar.read_text(encoding="utf-8") == "{not json"
+    assert ".claude/apm-hooks.json" in result.stdout + result.stderr, result.stdout
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_a_linked_project_hook_config_is_left_untouched(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    _hook_package(world.project / "vendor" / "p", "p")
+    _manifest(world, ["./vendor/p"], ["./vendor/p"])
+    world.apm("install")
+    settings = world.project / ".claude" / "settings.json"
+    elsewhere = world.project.parent / "elsewhere-settings.json"
+    elsewhere.write_bytes(settings.read_bytes())
+    settings.unlink()
+    settings.symlink_to(elsewhere)
+    _drop_p_by_pull(world, [])
+    before = elsewhere.read_bytes()
+
+    world.apm("install", expect=None)
+
+    assert settings.is_symlink() and elsewhere.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [("install", "--frozen"), ("install", "--dry-run"), ("install", "./vendor/k")],
+    ids=["frozen", "dry-run", "narrowed"],
+)
+def test_frozen_dry_run_and_narrowed_installs_retire_nothing(
+    tmp_path: Path, apm_binary_path: Path, argv: tuple[str, ...]
+) -> None:
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    _hook_package(world.project / "vendor" / "p", "p")
+    _hook_package(world.project / "vendor" / "k", "k")
+    _manifest(world, ["./vendor/p", "./vendor/k"], ["./vendor/p", "./vendor/k"])
+    world.apm("install")
+    _drop_p_by_pull(world, ["./vendor/k"])
+    settings = world.project / ".claude" / "settings.json"
+    sidecar = world.project / ".claude" / "apm-hooks.json"
+    before = (settings.read_bytes(), sidecar.read_bytes())
+
+    result = world.apm(*argv, expect=None)
+
+    assert "p.sh" in settings.read_text(encoding="utf-8")
+    assert (settings.read_bytes(), sidecar.read_bytes()) == before
+    assert "Retired" not in result.stdout, result.stdout
+
+
+def _drop_p_by_pull(world: ReplayWorld, keep: list[str]) -> None:
+    manifest = load_yaml(world.project / "apm.yml")
+    manifest["dependencies"]["apm"] = keep
+    manifest["executables"]["allow"] = {key: {"hooks": True} for key in keep}
+    _pull_without(world.project, manifest, "vendor/p")
+
+
+def test_a_pull_that_drops_the_last_hook_package_retires_its_entry(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6260: no dependency remains; --frozen leaves the entry, a full install retires it."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    _hook_package(world.project / "vendor" / "p", "p")
+    _manifest(world, ["./vendor/p"], ["./vendor/p"])
+    world.apm("install")
+    assert "p.sh" in _config_texts(world.project)
+    _drop_p_by_pull(world, [])
+    before = _settled(world)
+
+    world.apm("install", "--frozen", expect=None)
+    assert _settled(world) == before  # frozen never retires
+
+    result = world.apm("install", "--no-frozen")
+
+    texts = _config_texts(world.project)
+    assert "p.sh" not in texts and '_local/p"' not in texts, texts
+    output = result.stdout + result.stderr
+    assert "Retired 1 hook entry" in output and "PreToolUse (matcher p-PreToolUse)" in output
+    assert "Kept .claude/hooks/p/" in output, output  # no lock row proves its bytes
+    assert (world.project / ".claude/hooks/p/scripts/p.sh").is_file()
+    world.audit_clean()
+    _assert_converged(world)
