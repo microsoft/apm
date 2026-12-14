@@ -23,7 +23,7 @@ faults:
     old: "        for loc in item.locations:\n            folder_abs, name = _split(item, loc)\n"
     new: "        for loc in item.locations[:1]:\n            folder_abs, name = _split(item, loc)\n"
     test: tests/lifecycle/scenarios/test_list_engine.py::test_every_copy_is_one_row_under_its_folder
-    step: assert len(rows) == len(locations)
+    step: doc = list_oracle.document(_listed(run, "list -f json").stdout)
   - law: list.target_is_filter
     mutation: list-law-target-widens
     file: apm_cli/lens/render.py
@@ -79,4 +79,4 @@ faults:
     old: "        ctx.invoked_subcommand in _OFFLINE_VERBS\n"
     new: "        ctx.invoked_subcommand in (\"discover\",)\n"
     test: tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home
-    step: assert not (scene.world.root / "no-apm-home").exists()
+    step: assert _tree(scene.snapshot()) == before

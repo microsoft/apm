@@ -3,5 +3,8 @@
   "phase": 0,
   "oracle_tier": "open-world",
   "law": "apm list, with any flag combination, changes no file, starts no process, opens no socket, runs no update check and never creates the APM home.",
-  "forward": "#6315"
+  "credit": {
+    "test": "tests/lifecycle/scenarios/test_list_laws.py::test_list_writes_nothing_and_never_creates_the_apm_home",
+    "fault": "law-read-only-update-check"
+  }
 }

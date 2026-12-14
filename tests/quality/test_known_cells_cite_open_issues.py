@@ -312,3 +312,29 @@ def test_check_live_fails_naming_a_forward_law_whose_issue_closed(capsys) -> Non
     out = capsys.readouterr().out
     assert code == 1, out
     assert out.splitlines()[0].startswith("[x] law:list.read_only cites #5745 (CLOSED)"), out
+
+
+def test_a_credited_law_leaves_the_known_cells() -> None:
+    """A law retired on fault evidence (#6315) cites no issue; the others stay forward."""
+    from scripts.lifecycle_ledger import read_ledger
+    from tests.quality.known_cell_issues import ROOT, forward_law_cells
+
+    rows = read_ledger(ROOT)["property_catalog"]
+    credited = {f"law:{row['id']}" for row in rows if "credit" in row}
+    lists = {f"law:{row['id']}" for row in rows if row["id"].startswith("list.")}
+    assert credited, "precondition: the ledger credits a law"
+    assert set(forward_law_cells()) == lists - credited
+    assert not credited & set(known_cells())
+
+
+def test_check_live_still_fails_a_forward_law_next_to_a_credited_one(capsys) -> None:
+    """Mutation: crediting one law does not exempt a forward law whose issue closed."""
+    from tests.quality.known_cell_issues import check_live, forward_law_cells
+
+    cells = forward_law_cells()
+    label = sorted(cells)[0]
+    code = check_live(cells, transport=_stub({int(cells[label][1:]): "CLOSED"}, []))
+
+    out = capsys.readouterr().out
+    assert code == 1, out
+    assert out.splitlines()[0].startswith(f"[x] {label} cites {cells[label]} (CLOSED)"), out
