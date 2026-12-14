@@ -167,7 +167,23 @@ def test_diagnostic_keeps_remotes_without_secrets_readable(text: str, expected: 
     assert redact_git_diagnostic(text) == (expected or text)
 
 
-@pytest.mark.parametrize("unit", (".a:", "a:,", "a:="), ids=("dots", "commas", "assignments"))
+_LONG_TOKEN_UNITS = {
+    "dots": ".a:",
+    "commas": "a:,",
+    "assignments": "a:=",
+    "single-quotes": "'a:",
+    "double-quotes": '"a:',
+    "open-angles": "<a:",
+    "close-angles": ">a:",
+    "backticks": "`a:",
+    "braces": "{a:",
+    "pipes": "|a:",
+    "stars": "*a:",
+    "no-at": "u:p!",
+}
+
+
+@pytest.mark.parametrize("unit", tuple(_LONG_TOKEN_UNITS.values()), ids=tuple(_LONG_TOKEN_UNITS))
 def test_diagnostic_redaction_stays_linear_on_one_long_token(unit: str) -> None:
     text = "fatal: " + unit * 70000
 
@@ -176,3 +192,15 @@ def test_diagnostic_redaction_stays_linear_on_one_long_token(unit: str) -> None:
 
     assert time.monotonic() - started < 0.5
     assert message == text
+
+
+@pytest.mark.parametrize(
+    "wrapped", ("`{}`", "{{{}}}", "|{}|", "*{}*"), ids=("backticks", "braces", "pipes", "stars")
+)
+def test_diagnostic_redacts_wrapped_scp_userinfo(wrapped: str) -> None:
+    message = redact_git_diagnostic(
+        "remote " + wrapped.format("user:hunter2@h.example:o/r") + " failed"
+    )
+
+    assert "hunter2" not in message
+    assert "***@h.example:o/r" in message

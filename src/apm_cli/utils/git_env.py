@@ -116,7 +116,8 @@ _DIAGNOSTIC_GIT_URL_RE = re.compile(  # userinfo may hold a space: user:pass wor
     r"(?i)\b(?:https?|ssh|git)://(?:[^/@\s:]*:[^/@\n'\"]*@)?[^\s'\"<>]+"
 )
 _URL_USERINFO_RE = re.compile(  # scp-like user:pass@host: once per token, after an optional key=
-    r"(https?://)[^/@\s]+@|(?<![^\s'\"<>])((?>[^\s'\"<>@]*[=(\[,;])?)[\w.-]+:(?!//)\S+@(?=[\w.-]+:)"
+    r"(https?://)[^/@\s]+@|(?<![^\s'\"<>])((?>[^\s'\"<>@]*[^\w\s'\"<>@.:-])?)"
+    r"[\w.-]+:(?!//)[^\s'\"<>]+@(?=[\w.-]+:)"
 )
 _URL_SECRET_QUERY_RE = re.compile(
     r"(?i)([?&](?:access_token|auth|key|password|secret|token)=)[^&#\s]+"
@@ -126,8 +127,7 @@ _SECRET_ENV_ASSIGNMENT_RE = re.compile(
     r"GITLAB_APM_PAT|GITLAB_TOKEN)=[^\s]+"
 )
 _BARE_PLATFORM_TOKEN_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(?:"
-    r"github_pat_[A-Za-z0-9_]{20,}|"
+    r"(?<![A-Za-z0-9_])(?:github_pat_[A-Za-z0-9_]{20,}|"
     r"gh[oprsu]_[A-Za-z0-9_]{6,}|"
     r"gl(?:agent|cbt|ft|pat|ptt|rt|soat)[-_][A-Za-z0-9_-]{6,}|"
     r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}|"
