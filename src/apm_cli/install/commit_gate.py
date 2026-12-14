@@ -889,12 +889,13 @@ def refuse_unmanaged_files(
     dry_run: bool,
     source: str | None = None,
     projected_writes: Sequence[str] = (),
-) -> None:
+) -> Any:
     """Refuse a governed file no row of *lockfile* claims under ``unmanaged_files: deny``.
 
     Under ``warn`` the same check reports the files without blocking.
     *projected_writes* are the config files the install is about to write through
     server ownership; they are judged with the files already on disk (#4956).
+    Returns the check, or ``None`` when the policy does not judge them.
     """
     if not judges_unmanaged_files(policy):
         return
@@ -908,6 +909,7 @@ def refuse_unmanaged_files(
     )
     _report_install_policy_checks(logger, policy, [check], dry_run=dry_run, source=source)
     _warn_unmanaged_files(logger, policy, check, source=source)
+    return check
 
 
 def judges_unmanaged_files(policy: Any) -> bool:

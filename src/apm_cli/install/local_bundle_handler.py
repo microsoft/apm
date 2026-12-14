@@ -273,7 +273,7 @@ def install_local_bundle(  # noqa: PLR0913
             user_scope=global_,
             logger=logger,
             dry_run=dry_run,
-            mcp_writes=(bundle_mcp_deps, [t.name for t in targets]),
+            service_writes=(bundle_mcp_deps, bundle_lsp_deps, [t.name for t in targets]),
         )
         before_deploy()  # validated and admitted: only now may the scope re-check write
         result = deploy(dry_run=dry_run, logger=logger, create_config=create_config)

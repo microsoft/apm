@@ -146,6 +146,10 @@ def preview_declared_policy(ctx: Any, plan: Any, logger: Any) -> None:
         logger=logger,
         dry_run=True,
     )
+    from apm_cli.install.config_writes import preview_unmanaged_service_writes
+
+    # The services stage then writes without a pipeline gate (#4956).
+    preview_unmanaged_service_writes(ctx, list(plan.selected_mcp_dependencies))
 
 
 def enforce_declared_policy(
