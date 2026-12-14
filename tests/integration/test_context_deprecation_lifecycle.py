@@ -26,9 +26,14 @@ pytestmark = [
     pytest.mark.promise("P-INV-I9"),
 ]
 
+_DOCS = "See https://microsoft.github.io/apm/reference/primitive-types/#migrate-context-files."
 _MIGRATION = (
     "They work unchanged in this version; to migrate now, move their text into a skill's "
-    "references/ folder."
+    f"references/ folder. {_DOCS}"
+)
+_MIGRATION_ONE = (
+    "It works unchanged in this version; to migrate now, move its text into a skill's "
+    f"references/ folder. {_DOCS}"
 )
 
 
@@ -36,7 +41,7 @@ def _warnings(result: CommandResult) -> list[str]:
     return [
         line.strip()
         for line in (result.stdout + result.stderr).splitlines()
-        if "context files (*.context.md, *.memory.md) are deprecated" in line
+        if "(*.context.md, *.memory.md)" in line and "deprecated" in line
     ]
 
 
@@ -131,13 +136,17 @@ def test_install_warns_once_naming_the_dependencies(
         return
     assert len(warnings) == 1, output
     (warning,) = warnings
-    assert warning.startswith("[!] 1 context files (*.context.md, *.memory.md)"), warning
-    assert _MIGRATION in warning, warning
+    # One file reads in the singular (QL).
+    assert warning.startswith(
+        "[!] 1 context file (*.context.md, *.memory.md) is deprecated and will stop working "
+        "in v0.41.0 (first: "
+    ), warning
+    assert _MIGRATION_ONE in warning, warning
     if shape == "dependency-only-context":
         assert "shared.context.md)." in warning, warning
         assert re.search(r"\(1 from dependencies: [^)]*shared[^)]*\)$", warning), warning
     else:
-        assert warning.endswith(_MIGRATION), warning
+        assert warning.endswith(_MIGRATION_ONE), warning
 
 
 def test_the_documented_migration_keeps_skill_links_working(

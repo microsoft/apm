@@ -21,6 +21,9 @@ _SCHEDULED = "apm.context-deprecation-scheduled"
 # The commands that warn. Neither writes JSON to stdout. Every other command
 # (``audit`` replays an install in scratch space) records nothing.
 _WARNING_COMMANDS = frozenset({"compile", "install"})
+# The warning's words for one file and for several.
+_ONE = {"files": "file", "are": "is", "they": "It", "work": "works", "their": "its"}
+_MANY = {"files": "files", "are": "are", "they": "They", "work": "work", "their": "their"}
 
 
 def note_context_files(paths: Iterable[Path], *, dependency: str | None = None) -> None:
@@ -101,6 +104,7 @@ def warn_context_files() -> None:
         deprecation_message(
             "primitive-context",
             count=len(noted),
+            **(_ONE if len(noted) == 1 else _MANY),
             first=printable_ascii_text(Path(first).as_posix()),
             dependencies=printable_ascii_text(suffix),
         )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import click
@@ -12,7 +13,7 @@ from apm_cli.primitives import context_deprecation
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-INV-I9")]
 
-_WARNING = "context files (*.context.md, *.memory.md) are deprecated"
+_WARNING = "(*.context.md, *.memory.md)"
 
 
 def _cli(tmp_path: Path) -> click.Group:
@@ -48,7 +49,7 @@ def test_one_run_warns_once_and_the_next_run_starts_empty(tmp_path: Path) -> Non
     noted = runner.invoke(cli, ["install"])
     assert noted.exit_code == 0, noted.output
     assert noted.output.count(_WARNING) == 1, noted.output
-    assert "1 context files" in noted.output, noted.output
+    assert "1 context file (*.context.md, *.memory.md) is deprecated" in noted.output, noted.output
     assert context_deprecation._NOTED == {}
 
     quiet = runner.invoke(cli, ["compile"])
@@ -72,3 +73,19 @@ def test_another_command_records_nothing(tmp_path: Path) -> None:
     assert result.exit_code == 0, result.output
     assert _WARNING not in result.output, result.output
     assert context_deprecation._NOTED == {}
+
+
+def test_the_warning_links_to_the_migration_heading_in_the_docs() -> None:
+    """The docs URL in the warning names a page and a heading that exist (#6035 record v3)."""
+    from apm_cli.core.deprecations import DEPRECATIONS
+
+    template = DEPRECATIONS["primitive-context"].template
+    link = re.search(r"https://microsoft\.github\.io/apm/(\S+?)/#([a-z0-9-]+)\.", template)
+    assert link is not None, template
+    page = Path(__file__).resolve().parents[3] / "docs/src/content/docs" / f"{link.group(1)}.md"
+    slugs = {
+        re.sub(r"[^a-z0-9 -]", "", line[3:].strip().lower()).replace(" ", "-")
+        for line in page.read_text(encoding="utf-8").splitlines()
+        if line.startswith("## ")
+    }
+    assert link.group(2) in slugs, sorted(slugs)
