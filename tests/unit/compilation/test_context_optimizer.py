@@ -900,6 +900,49 @@ class TestGlobCacheReuse:
             assert id(optimizer._glob_set_cache["**/*.ts"]) == cached_set_id
 
 
+class TestSingleStarStaysInOneDirectory:
+    """A ``*`` in an applyTo glob matches within one path segment, as ``**`` globs do."""
+
+    @pytest.fixture
+    def nested_project(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for rel in ("src/a.py", "src/api/b.py", "lib/l.py"):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).touch()
+            yield root
+
+    @pytest.mark.parametrize(
+        ("pattern", "rel_path", "expected"),
+        [
+            ("src/*.py", "src/a.py", True),
+            ("src/*.py", "src/api/b.py", False),
+            ("*/*.py", "src/a.py", True),
+            ("*/*.py", "src/api/b.py", False),
+            ("src/*/*.py", "src/api/b.py", True),
+            ("*.py", "src/api/b.py", True),
+        ],
+    )
+    def test_single_star_does_not_cross_a_slash(self, nested_project, pattern, rel_path, expected):
+        optimizer = ContextOptimizer(base_dir=str(nested_project))
+        optimizer._analyze_project_structure()
+        assert optimizer._file_matches_pattern(nested_project / rel_path, pattern) is expected
+
+    def test_instruction_is_not_placed_in_a_subdirectory_it_does_not_match(self, nested_project):
+        (nested_project / "src" / "a.py").unlink()
+        optimizer = ContextOptimizer(base_dir=str(nested_project))
+        instruction = Instruction(
+            name="py",
+            file_path=nested_project / "py.instructions.md",
+            description="Python rules",
+            apply_to="src/*.py",
+            content="Use type hints.",
+        )
+        placement = optimizer.optimize_instruction_placement([instruction])
+        placed = {path.relative_to(nested_project).as_posix() for path in placement}
+        assert "src/api" not in placed
+
+
 # ==================================================================
 # Comma-separated applyTo handling in the optimizer (issue #1366)
 # ==================================================================
