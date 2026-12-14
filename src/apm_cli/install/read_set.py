@@ -858,29 +858,23 @@ def _key_chain(
 
 
 def _key_climbed(hop: str, target: str, paths: dict[str, Any]) -> None:
-    """AUD R2: every directory a '..' in *target* climbs out of, of those the target
-    itself names, is keyed by its identity; a link (or no directory) there makes no
-    snapshot, as a later relink would move where the kernel resolves the target."""
+    """AUD R2: every directory a '..' in *target* climbs out of (the link's own
+    directory included, item 4b) is keyed by its identity; a link (or no directory)
+    there makes no snapshot, as a later relink would move where the kernel resolves
+    the target."""
     drive, rest = os.path.splitdrive(target)
     here = drive + os.sep if os.path.isabs(target) else os.path.dirname(hop)
-    depth = 0
     for part in rest.replace("\\", "/").split("/"):
         if part in ("", os.curdir):
             continue
         if part != os.pardir:
-            here, depth = os.path.join(here, part), depth + 1
+            here = os.path.join(here, part)
             continue
-        if depth:
-            info = _lstat(here)
-            if info is None or not stat.S_ISDIR(info.st_mode):
-                raise ValueError(f"{hop}: a link target climbs with '..' through a link")
-            if here not in paths:
-                paths[here] = {
-                    "kind": "dir",
-                    "mode": stat.S_IMODE(info.st_mode),
-                    "id": _ident(info),
-                }
-            depth -= 1
+        info = _lstat(here)
+        if info is None or not stat.S_ISDIR(info.st_mode):
+            raise ValueError(f"{hop}: a link target climbs with '..' through a link")
+        if here not in paths:
+            paths[here] = {"kind": "dir", "mode": stat.S_IMODE(info.st_mode), "id": _ident(info)}
         here = os.path.dirname(here)
 
 

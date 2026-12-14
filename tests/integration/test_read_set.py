@@ -995,3 +995,32 @@ def test_relinking_a_hop_a_dotdot_climbs_out_of_never_hits(tmp_path, jump_is_lin
 
     assert not os.path.isfile(d / "L")
     assert read_set.unchanged(shot, issued) != ""
+
+
+@pytest.mark.parametrize("levels", [1, 2], ids=["parent", "grandparent"])
+def test_relinking_a_base_directory_a_dotdot_climbs_out_of_never_hits(tmp_path, levels) -> None:
+    """C1 (AUD item 4b): P/../D/L -> ../Cellar/x out of real directories. A climbed
+    directory moved under Z/Y and replaced by a link to it keeps L's own inode and
+    text, yet the kernel now climbs out of Z/Y: every climbed directory is keyed."""
+    base = Path(os.path.realpath(tmp_path))
+    p = base / "P"
+    hop_dir = p.joinpath(*["A"] * (levels - 1), "D")
+    hop_dir.mkdir(parents=True)
+    (p / "Cellar").mkdir()
+    (p / "Cellar" / "x").write_text("real", encoding="utf-8")
+    link = hop_dir / "L"
+    link.symlink_to("/".join([".."] * levels) + "/Cellar/x")
+    _settled(p / "Cellar" / "x")
+    reads = _captured(lambda: os.path.isfile(link))
+    issued = time.time_ns() + 10 * read_set.RACY_GRAIN_NS
+    shot = read_set.snapshot(reads, issued, (), _fine_device(base), reads.started_ns)
+    assert read_set.unchanged(shot, issued) == ""
+    inode, text = os.lstat(link).st_ino, os.readlink(link)
+    moved = p / ("A" if levels > 1 else "D")
+    (base / "Z" / "Y").mkdir(parents=True)
+    os.rename(moved, base / "Z" / "Y" / moved.name)
+    moved.symlink_to(base / "Z" / "Y" / moved.name, target_is_directory=True)
+
+    assert os.lstat(link).st_ino == inode and os.readlink(link) == text
+    assert not os.path.exists(link)
+    assert read_set.unchanged(shot, issued) != ""
