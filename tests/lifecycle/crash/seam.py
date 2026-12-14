@@ -1,0 +1,316 @@
+"""The kill-point seam and one crash cell (#5515 O18).
+
+A cell builds a hermetic world for its kill point's scenario, runs the
+scenario's command through the shipped ``apm`` command with a ``sitecustomize``
+that SIGKILLs the process right before or right after the first call of the
+phase, snapshots durable state, then reruns the command once without faults.
+A control world, built the same way, runs the command uninterrupted: its
+result is the converged state.
+
+Faults enter only as named phases (``module:Class.method``), never as timers:
+``APM_TEST_KILL_PHASE`` (``<phase>:<side>``) kills, ``APM_TEST_RAISE_PHASE``
+raises ``OSError`` after the first call (so a scenario reaches rollback), and
+``APM_TEST_DROP_PHASE`` turns a phase into a no-op (the seeded "dropped
+journal phase"). Every hit is appended to ``APM_TEST_KILL_LOG``.
+"""
+
+from __future__ import annotations
+
+import os
+import signal
+import sysconfig
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+
+from tests.lifecycle.crash.kill_points import KillPoint
+from tests.utils.apm_lifecycle_runner import ApmLifecycleRunner, CommandResult
+from tests.utils.lifecycle_evidence import expect_output_violation
+from tests.utils.skill_selection_world import SkillSelectionWorld
+
+_SIGKILL = getattr(signal, "SIGKILL", 9)
+KILLED = (-_SIGKILL, 128 + _SIGKILL)
+
+_PREAMBLE = r"""
+import importlib
+import os
+import signal
+
+
+def _apm_test_phase(spec):
+    module, qualname = spec.rsplit(":", 1)
+    owner_name, method = qualname.split(".")
+    owner = getattr(importlib.import_module(module), owner_name)
+    return owner, method, getattr(owner, method)
+
+
+def _apm_test_log(spec):
+    with open(os.environ["APM_TEST_KILL_LOG"], "a", encoding="ascii") as log:
+        log.write(spec + "\n")
+
+
+def _apm_test_arm():
+    # Drop and raise first, so a kill on the same phase wraps the faulted phase.
+    drop = os.environ.get("APM_TEST_DROP_PHASE", "")
+    if drop:
+        owner, method, _original = _apm_test_phase(drop)
+
+        def dropped(*args, **kwargs):
+            _apm_test_log("drop " + drop)
+
+        setattr(owner, method, dropped)
+    fail = os.environ.get("APM_TEST_RAISE_PHASE", "")
+    if fail:
+        owner, method, original = _apm_test_phase(fail)
+
+        def failing(*args, **kwargs):
+            original(*args, **kwargs)
+            _apm_test_log("raise " + fail)
+            raise OSError(5, "injected failure after " + fail)
+
+        setattr(owner, method, failing)
+    kill = os.environ.get("APM_TEST_KILL_PHASE", "")
+    if kill:
+        phase, side = kill.rsplit(":", 1)
+        owner, method, original = _apm_test_phase(phase)
+        calls = [0]
+
+        def killing(*args, **kwargs):
+            calls[0] += 1
+            if calls[0] == 1:
+                _apm_test_log(kill)
+                if side == "before":
+                    os.kill(os.getpid(), signal.SIGKILL)
+            result = original(*args, **kwargs)
+            if calls[0] == 1 and side == "after":
+                os.kill(os.getpid(), signal.SIGKILL)
+            return result
+
+        setattr(owner, method, killing)
+
+
+_apm_test_arm()
+
+
+def _apm_test_chain():
+    import importlib.machinery
+    import importlib.util
+    import sys
+
+    here = os.path.dirname(os.path.realpath(__file__))
+    rest = [p for p in sys.path if os.path.realpath(p or os.curdir) != here]
+    spec = importlib.machinery.PathFinder.find_spec("sitecustomize", rest)
+    if spec is not None and spec.loader is not None:
+        spec.loader.exec_module(importlib.util.module_from_spec(spec))
+
+
+_apm_test_chain()
+"""
+
+# APM's own bookkeeping and the journal residue a kill leaves for replay: records,
+# not durable project or user state (QL ruling on #5515 O18).
+_RECORDS = (
+    "deployment-receipts",
+    ".apm-local",
+    "install-snapshots",
+    ".apm-lifecycle.lock",
+)
+_NOISE = frozenset({".git", "apm_modules", "cache", "logs", "__pycache__"})
+# Fail once every file is deployed, so the rollback has real work to undo.
+_FAILURE = "apm_cli.install.deploy_snapshot:DeployJournal.mark_commit"
+# Variables a real runner may set that would send user-scope writes outside the world.
+_PROFILE_SUFFIXES = ("_HOME", "_CONFIG_DIR", "_AGENT_DIR")
+
+
+def candidate_command() -> tuple[str, ...]:
+    """The candidate's shipped ``apm`` console script: a Python child the seam can load into."""
+    try:
+        from tests.utils import apm_launcher
+    except ImportError:  # #6346 (the shipped-entry launcher) not merged yet
+        script = Path(sysconfig.get_path("scripts")) / ("apm.exe" if os.name == "nt" else "apm")
+        assert script.is_file(), f"no apm console script at {script}; run 'uv sync'"
+        return (str(script),)
+    return apm_launcher.apm_command(instrumented=True)
+
+
+def snapshot(roots: Mapping[str, Path]) -> dict[str, bytes]:
+    files: dict[str, bytes] = {}
+    for name, root in roots.items():
+        for path in sorted(root.rglob("*")):
+            rel = path.relative_to(root)
+            if _NOISE.intersection(rel.parts) or not path.is_file() or path.is_symlink():
+                continue
+            key = f"{name}/{rel.as_posix()}"
+            if not any(record in key for record in _RECORDS):
+                files[key] = path.read_bytes()
+    return files
+
+
+def _comparable(state: Mapping[str, bytes], root: str) -> dict[str, object]:
+    out: dict[str, object] = {}
+    for key, raw in state.items():
+        raw = raw.replace(root.encode(), b"<ROOT>")
+        out[key] = yaml.safe_load(raw) if key.endswith("apm.lock.yaml") else raw
+    return out
+
+
+def differences(
+    a: Mapping[str, bytes], a_root: str, b: Mapping[str, bytes], b_root: str
+) -> list[str]:
+    left, right = _comparable(a, a_root), _comparable(b, b_root)
+    return sorted(
+        f"{'missing' if key not in right else 'extra' if key not in left else 'differs'}: {key}"
+        for key in set(left) | set(right)
+        if left.get(key) != right.get(key)
+    )
+
+
+@dataclass
+class World:
+    sel: SkillSelectionWorld
+    project: Path
+    command: tuple[str, ...]
+    setup: tuple[tuple[str, ...], ...] = ()
+    faults: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def roots(self) -> dict[str, Path]:
+        return {"project": self.project, "home": self.sel.isolated.home}
+
+    @property
+    def root(self) -> str:
+        return str(self.sel.isolated.root)
+
+
+def build(root: Path, scenario: str) -> World:
+    """The world and command that reach every phase registered for *scenario*."""
+    sel = SkillSelectionWorld.create(root, ("apm",))
+    published = sel.publish("pkg", skills=["alpha", "beta"], instructions=["rules"])
+    sel.publish("pkg2", skills=["gamma"])
+    dependency: object = published.slug
+    if scenario == "update-revision-pin":
+        old = published.commit
+        sel.repositories.tag(published.repository, "v1.0.0", old, annotated=True)
+        new = sel.republish(published, skills=["alpha", "beta"], revision="2")
+        sel.repositories.tag(published.repository, "v2.0.0", new, annotated=True)
+        dependency = {"git": published.slug, "ref": old.sha}
+    project = sel.project("app", dependencies=[dependency], targets=("claude", "copilot"))
+    if scenario == "install":
+        return World(sel, project, ("install",))
+    if scenario == "install-package":
+        return World(sel, project, ("install", "fixture-org/pkg2"), setup=(("install",),))
+    if scenario == "update-revision-pin":
+        return World(sel, project, ("update", "--yes"), setup=(("install",),))
+    if scenario == "install-fails-after-deploy":
+        return World(sel, project, ("install",), faults={"APM_TEST_RAISE_PHASE": _FAILURE})
+    raise ValueError(f"unknown kill-point scenario {scenario!r}")
+
+
+@dataclass
+class Cell:
+    point: KillPoint
+    side: str
+    pre: dict[str, bytes]
+    killed: CommandResult
+    after: dict[str, bytes]
+    reached: bool
+    rerun: CommandResult
+    converged_after_rerun: dict[str, bytes]
+    control: CommandResult
+    converged: dict[str, bytes]
+    roots: tuple[str, str]
+
+
+def _env(world: World, env: Mapping[str, str]) -> dict[str, str]:
+    root = Path(world.root).resolve()
+    kept = {}
+    for name, value in env.items():
+        upper = name.upper()
+        if upper.endswith(_PROFILE_SUFFIXES) and upper != "HOME":
+            if not value or not Path(value).resolve().is_relative_to(root):
+                continue
+        kept[name] = value
+    return kept
+
+
+def _run(command: tuple[str, ...], world: World, args, env, *, why: str | None = None):
+    runner = ApmLifecycleRunner(command, timeout_seconds=180, scenario_timeout_seconds=900)
+    if why is None:
+        return runner.run(args, cwd=world.project, env=env, scenario_id="kill-point")
+    with expect_output_violation("I8", reason=why):
+        return runner.run(args, cwd=world.project, env=env, scenario_id="kill-point")
+
+
+def run_cell(
+    tmp: Path, point: KillPoint, side: str, *, extra_faults: Mapping[str, str] | None = None
+) -> Cell:
+    """Kill *point* on *side*, snapshot, rerun once; and the uninterrupted control."""
+    command = candidate_command()
+    hook = tmp / "hook"
+    hook.mkdir(parents=True)
+    (hook / "sitecustomize.py").write_text(_PREAMBLE, encoding="utf-8")
+    log = tmp / "hits.log"
+    world = build(tmp / "killed", point.scenario)
+    with world.sel.serve() as served:
+        env = _env(world, served)
+        for args in world.setup:
+            _run(command, world, args, env)
+        pre = snapshot(world.roots)
+        faulted = {
+            **env,
+            **world.faults,
+            **(extra_faults or {}),
+            "PYTHONPATH": os.pathsep.join([str(hook), env.get("PYTHONPATH", "")]),
+            "APM_TEST_KILL_PHASE": f"{point.phase}:{side}",
+            "APM_TEST_KILL_LOG": str(log),
+        }
+        why = "the kill-point seam SIGKILLs the process by design; the cell asserts the kill"
+        killed = _run(command, world, world.command, faulted, why=why)
+        after = snapshot(world.roots)
+        rerun = _run(command, world, world.command, env)
+        converged_after_rerun = snapshot(world.roots)
+    reached = log.is_file() and f"{point.phase}:{side}" in log.read_text(encoding="ascii")
+    control = build(tmp / "control", point.scenario)
+    with control.sel.serve() as served:
+        env = _env(control, served)
+        for args in (*control.setup, control.command):
+            finished = _run(command, control, args, env)
+        converged = snapshot(control.roots)
+    return Cell(
+        point,
+        side,
+        pre,
+        killed,
+        after,
+        reached,
+        rerun,
+        converged_after_rerun,
+        finished,
+        converged,
+        (world.root, control.root),
+    )
+
+
+def law_problems(cell: Cell) -> list[str]:
+    """The strict law: pre or converged after the kill, converged after one rerun."""
+    problems: list[str] = []
+    if not cell.reached or cell.killed.returncode not in KILLED:
+        problems.append(
+            f"kill point not reached (exit {cell.killed.returncode}): {cell.killed.stderr[-600:]}"
+        )
+    own, control = cell.roots
+    to_pre = differences(cell.pre, own, cell.after, own)
+    to_converged = differences(cell.converged, control, cell.after, own)
+    if to_pre and to_converged:
+        problems.append(
+            "after the kill the state is neither the pre-state nor the converged state: "
+            f"vs pre {to_pre[:6]}, vs converged {to_converged[:6]}"
+        )
+    if cell.rerun.returncode != 0:
+        problems.append(f"the rerun exits {cell.rerun.returncode}: {cell.rerun.stderr[-600:]}")
+    after_rerun = differences(cell.converged, control, cell.converged_after_rerun, own)
+    if after_rerun:
+        problems.append(f"one rerun does not converge: {after_rerun[:6]}")
+    return problems
