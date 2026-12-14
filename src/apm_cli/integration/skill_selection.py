@@ -15,6 +15,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from apm_cli.integration.skill_bundle_routes import promoted_skill_name
 from apm_cli.integration.skill_discovery import (
     DiscoveredSkill,
     SkillDiscoveryError,
@@ -76,15 +77,26 @@ class SkillSelectorIndex:
             default = self.default_folders.get(selector)
             if default is not None:
                 # Same-name copies lose to the default skill; other skills still compete.
-                key = selector.lower()
-                others = [s.subpath for s in self._named(selector) if s.name.lower() != key]
+                key = promoted_skill_name(selector).lower()
+                others = [
+                    s.subpath
+                    for s in self._named(selector)
+                    if s.subpath != default and s.name.lower() != key
+                ]
                 if others:
-                    found[selector] = (default, *others)
-            elif selector in self.shared_folders:
-                found[selector] = self.shared_folders[selector]
+                    found[selector] = (default, *dict.fromkeys(others))
+            elif shared := self._shared(selector):
+                found[selector] = shared
             elif len(skills := self._named(selector)) > 1:
                 found[selector] = tuple(skill.subpath for skill in skills)
         return found
+
+    def _shared(self, selector: str) -> tuple[str, ...]:
+        """The paths of a same-name group *selector* names by folder, in any ASCII case."""
+        if selector in self.shared_folders:
+            return self.shared_folders[selector]
+        key = selector.lower()
+        return next((v for k, v in self.shared_folders.items() if k.lower() == key), ())
 
     def _named(self, selector: str) -> tuple[DiscoveredSkill, ...]:
         """Every skill a selector names: by its exact folder or by its frontmatter name.

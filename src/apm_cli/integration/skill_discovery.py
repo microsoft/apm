@@ -253,7 +253,7 @@ class SkillDiscovery:
         wanted = set(tokens)
         chosen: dict[str, DiscoveredSkill] = {}
         for skill in self.path_selectable():
-            if skill.subpath in wanted:
+            if _path_selected(skill.subpath, wanted):
                 chosen.setdefault(skill.name.lower(), skill)
         for skill in (*(self.default or ()), *self.skills, *self.internal):
             if {skill.folder_name, skill.name} & wanted:
@@ -266,7 +266,7 @@ class SkillDiscovery:
             return []
         by_name: dict[str, list[str]] = {}
         for skill in self.path_selectable():
-            if skill.subpath in tokens:
+            if _path_selected(skill.subpath, tokens):
                 paths = by_name.setdefault(skill.name.lower(), [])
                 if skill.subpath not in paths:
                     paths.append(skill.subpath)
@@ -397,6 +397,19 @@ class SkillDiscovery:
         return SKILL_ADD_TO_INSTALLED.bind(
             package=install_spec or "<package>", selection=selection
         ).sentence()
+
+
+def _path_selected(subpath: str, tokens: Collection[str]) -> bool:
+    """Whether *tokens* name *subpath* exactly.
+
+    Selection tokens also carry each path's leaf (``skills/foo`` adds
+    ``foo``); that leaf never selects a top-level folder of the same name.
+    """
+    if subpath not in tokens:
+        return False
+    return "/" in subpath or not any(
+        "/" in token and token.rsplit("/", 1)[-1] == subpath for token in tokens
+    )
 
 
 def _shown(values: Iterable[str]) -> str:
@@ -624,8 +637,8 @@ def skill_paths_to_record(
     """
     found = {skill.name: skill.subpath for skill in discovery.resolve(tokens or None)}
     legacy = legacy_subpaths(root)
-    if found == legacy or (tokens and found.items() <= legacy.items()):
-        return {}
+    if not found or found == legacy or (tokens and found.items() <= legacy.items()):
+        return {}  # nothing selected is refused before any write; nothing to record
     try:
         return check_recorded_skill_paths(found)
     except SkillReplayError as exc:
@@ -764,11 +777,10 @@ def _with_default(root: Path, found: SkillDiscovery) -> SkillDiscovery:
     walked = {
         skill.subpath: skill for skill in found.path_selectable() if id(skill) not in internal
     }
-    default = tuple(
-        walked[subpath] for subpath in legacy_subpaths(Path(root)).values() if subpath in walked
-    )
-    if default:
-        return replace(found, default=default)
+    legacy = set(legacy_subpaths(Path(root)).values())
+    default = tuple(walked[subpath] for subpath in sorted(legacy) if subpath in walked)
+    if default or {skill.subpath for skill in found.internal} & legacy:
+        return replace(found, default=default)  # never widened past skills/
     return found if INSTALL_ALL_FOUND_WITHOUT_SKILLS_FOLDER else replace(found, default=())
 
 
@@ -778,11 +790,13 @@ def default_skill_folders(root: Path, found: SkillDiscovery) -> dict[str, str]:
     Folders that differ only in case stay out: such a name never picks one silently.
     """
     chosen = _with_default(root, found).default or ()
-    keys = [skill.folder_name.lower() for skill in chosen]
+    children = [
+        s.folder_name.lower() for s in found.path_selectable() if _is_legacy_child(s.subpath)
+    ]
     return {
         skill.folder_name: skill.subpath
         for skill in chosen
-        if keys.count(skill.folder_name.lower()) == 1
+        if children.count(skill.folder_name.lower()) <= 1
     }
 
 
@@ -898,6 +912,9 @@ def _selection_refusal(
         return f"--skill selects more than one skill that installs under one name: {_shown(paths)}. {hint}"
     if found.resolve(tokens):
         return None
+    if tokens is None and found.default == () and found.internal:
+        hint = _one_skill_hint(spec, found.internal[0].subpath)
+        return f"No skill installed without --skill: every skill in skills/ is internal. {hint}"
     if tokens is None and found.default == () and found.left_out():
         return "No skill installed without --skill. " + found.left_out_messages(install_spec)[0]
     if found.conflicts:
