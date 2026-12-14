@@ -346,6 +346,7 @@
         "src/apm_cli/integration/command_integrator.py",
         "src/apm_cli/install/services.py",
         "src/apm_cli/install/phases/cleanup.py",
+        "src/apm_cli/install/unlocked_hook_entries.py",
         "src/apm_cli/commands/uninstall/hook_absence.py"
       ],
       "guards": [

@@ -66,7 +66,8 @@ def local_rows_need_reconciling(
     (none detected, or several), the install stays a no-op instead of
     failing target resolution (#3179). Targets recalled from apm.lock.yaml
     itself (#5549) never authorize that cleanup: the no-op stays byte-identical.
-    A receipted leftover waiting for cleanup is work too (#3188).
+    A receipted leftover waiting for cleanup is work too (#3188), and so is a
+    merged hook entry no lock row accounts for (#6260).
     """
     from apm_cli.core.errors import TargetResolutionError
     from apm_cli.core.receipt_orphans import receipt_cleanup_pending
@@ -80,6 +81,16 @@ def local_rows_need_reconciling(
     ):
         # A receipted file no lock entry claims after the last dependency left (#3188);
         # with any dependency row the pipeline runs anyway and cleans up last.
+        return True
+    if (
+        not is_user_scope(scope)
+        and _lists_no_dependency(lockfile)
+        and unlocked_hook_work(
+            project_root, lockfile, getattr(target_decision, "canonical_targets", None)
+        )
+    ):
+        # A merged entry no lock row accounts for after the last dependency left
+        # (#6260); with any dependency row the pipeline runs anyway and retires it.
         return True
     if not _has_authored_rows(lockfile):
         return False
@@ -104,6 +115,15 @@ def _lists_no_dependency(lockfile: LockFile | None) -> bool:
     return lockfile is not None and all(key == _SELF_KEY for key in lockfile.dependencies)
 
 
+def unlocked_hook_work(
+    project_root: Path, lockfile: LockFile | None, target_names: Collection[str] | None = None
+) -> bool:
+    """Whether a merged hook entry here waits for retirement by a full install (#6260)."""
+    from apm_cli.install import unlocked_hook_entries
+
+    return unlocked_hook_entries.pending(project_root, lockfile, target_names)
+
+
 def _decides_targets(decision: EffectiveTargetDecision) -> bool:
     """Whether *decision* names targets from intent, not from the lockfile's own record."""
     from apm_cli.core.target_detection import RECORDED_TARGETS_SOURCE
@@ -119,6 +139,7 @@ def retained_local_work(
     A receipted leftover is work too (#3188). ``apm lock`` never cleans up.
     """
     from apm_cli.core.receipt_orphans import receipt_cleanup_pending
+    from apm_cli.core.scope import is_user_scope
 
     decision = ctx.target_decision
     return not lockfile_only and (
@@ -126,6 +147,14 @@ def retained_local_work(
         # A receipted file no lock entry claims, e.g. after a pull dropped the last dependency.
         or receipt_cleanup_pending(
             ctx.project_root, lockfile, target=getattr(ctx, "target_override", None)
+        )
+        or (
+            getattr(ctx, "project_root", None) is not None
+            and not is_user_scope(getattr(ctx, "scope", None))
+            and _lists_no_dependency(lockfile)
+            and unlocked_hook_work(
+                ctx.project_root, lockfile, getattr(decision, "canonical_targets", None)
+            )
         )
     )
 
