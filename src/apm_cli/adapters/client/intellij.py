@@ -188,6 +188,7 @@ class IntelliJClientAdapter(CopilotClientAdapter):
     _client_label: str = "JetBrains Copilot"
     target_name: str = "intellij"
     mcp_servers_key: str = "servers"
+    reads_jsonc: bool = True  # _parse_config strips comments and trailing commas
 
     def _format_runtime_env_placeholder(self, name: str) -> str:
         """Return JetBrains Copilot's native env-var placeholder syntax."""

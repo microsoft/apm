@@ -16,6 +16,7 @@ from apm_cli.install.mcp.unowned_writes import (
 )
 from apm_cli.install.mcp.write_receipts import (
     McpWriteReceipts,
+    _parses,
     forget_removed_mcp_writes,
     journal_mcp_writes,
     kept_mcp_writes,
@@ -560,15 +561,28 @@ def test_an_excluded_runtime_is_never_retired(project: Path, exclude: str) -> No
     assert _config(project).read_bytes() == before
 
 
-def test_an_unreadable_config_keeps_its_evidence_and_reports_it(project: Path) -> None:
+# The entry is still there, but Claude's strict JSON reader cannot parse a comment.
+_COMMENTED = '{ // note\n "mcpServers": ' + json.dumps({SERVER: ENTRY}) + "}"
+
+
+@pytest.mark.parametrize(
+    "document",
+    ["{not json", "[]", "3", _COMMENTED],
+    ids=["truncated", "list-root", "scalar", "commented-strict-json"],
+)
+def test_an_unreadable_config_keeps_its_evidence_and_reports_it(
+    project: Path, document: str
+) -> None:
+    """A config that is not a JSON object can hold no entry APM wrote: pruning keeps the
+    receipt (never deletes evidence on it) and the retirement names the kept server."""
     _install_write(project, _Logger())
-    _config(project).write_text("{not json")
+    _config(project).write_text(document)
     logger = _Logger()
 
     _retire(project, logger)
     forget_removed_mcp_writes(project, user_scope=False)
 
-    assert _config(project).read_text() == "{not json"
+    assert _config(project).read_text() == document
     assert [w for w in logger.warnings if f"Kept MCP server '{SERVER}'" in w]
     kept = kept_mcp_writes(project, user_scope=False, managed=())
     assert [write.name for write, _ in kept] == [SERVER]
@@ -1506,3 +1520,74 @@ def test_a_refusal_in_one_profile_never_marks_another_profile_s_record(
 
     assert first.read_bytes() == before
     assert not logger.removed and not logger.warnings
+
+
+_JSONC = '// JetBrains keeps comments\n{\n  "servers": {},\n}\n'
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "jsonc", "parses"),
+    [
+        ("mcp.json", "[]", False, False),
+        ("mcp.json", "3", False, False),
+        ("mcp.json", '{"servers": {', False, False),
+        ("mcp.json", _JSONC, True, True),
+        ("mcp.json", _JSONC, False, False),
+        ("mcp.json", "", False, True),
+        ("config.yaml", "- a\n", False, False),
+        ("config.toml", "[mcp_servers]\n", False, True),
+        ("mcp.json", None, False, False),
+    ],
+    ids=[
+        "list-root",
+        "scalar",
+        "truncated",
+        "empty-jsonc",
+        "jsonc-for-a-strict-reader",
+        "blank",
+        "yaml-list-root",
+        "toml",
+        "directory",
+    ],
+)
+def test_an_empty_server_table_proves_absence_only_for_an_object_document(
+    tmp_path: Path, name: str, text: str | None, jsonc: bool, parses: bool
+) -> None:
+    """Gate C (d): a ``[]`` root holds no entry APM wrote, so an empty table read from it
+    is not evidence of absence. A commented file is valid only in its reader's dialect:
+    JSONC for IntelliJ, never for a strict JSON reader."""
+    config = tmp_path / name
+    if text is None:
+        config.mkdir()  # a directory at the config path holds no entry APM wrote
+    else:
+        config.write_text(text, encoding="utf-8")
+    before = config.read_bytes() if text is not None else None
+
+    assert _parses(str(config), jsonc=jsonc) is parses
+    assert config.exists(), "judging a config never removes it"
+    if before is not None:
+        assert config.read_bytes() == before, "judging a config never rewrites it"
+
+
+@pytest.mark.parametrize("user_scope", [False, True], ids=["project", "user"])
+def test_the_audit_path_never_builds_the_client_that_creates_vscode(
+    project: Path, user_scope: bool
+) -> None:
+    """Gate C (c) reachability trap: audit builds native comparison clients only for
+    KNOWN_TARGETS profiles, and none is VS Code's adapter, whose get_config_path creates
+    .vscode. A "vscode" profile would make the native-entry probe reach it."""
+    from apm_cli.adapters.client.vscode import VSCodeClientAdapter
+    from apm_cli.install.mcp.ownership import native_comparison_clients
+    from apm_cli.integration.targets import KNOWN_TARGETS
+
+    clients = native_comparison_clients(
+        sorted(profile.name for profile in KNOWN_TARGETS.values()),
+        project_root=project,
+        user_scope=user_scope,
+    )
+    for client in clients.values():
+        client.peek_config_path()
+
+    vscode = [name for name, client in clients.items() if isinstance(client, VSCodeClientAdapter)]
+    assert vscode == [], vscode
+    assert not (project / ".vscode").exists()
