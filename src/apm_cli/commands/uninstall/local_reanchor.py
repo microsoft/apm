@@ -1091,11 +1091,30 @@ def apply_prune_rekey(lockfile, rekey) -> None:
     if rekey is None:
         return
     plan, promoted = rekey
+    spelled = {
+        key: _declaring_identity(lockfile.dependencies[key])
+        for key in promoted
+        if key in lockfile.dependencies
+    }
     apply_local_reanchor(lockfile, plan)
     for key in promoted:
         row = lockfile.dependencies.get(plan.renames.get(key, key))
         if row is not None:
             row.resolved_by, row.declaring_parent, row.depth = None, None, 1
+    # A promoted parent is now spelled as apm.yml declares it; its children say so.
+    respell = {}
+    for key, before in spelled.items():
+        row = lockfile.dependencies.get(plan.renames.get(key, key))
+        if row is not None and (after := _declaring_identity(row)) != before:
+            respell[before] = after
+    for row in lockfile.dependencies.values():
+        if row.declaring_parent in respell:
+            row.declaring_parent = respell[row.declaring_parent]
+
+
+def _declaring_identity(row) -> str | None:
+    """How a child's ``declaring_parent`` names a local *row* (models/dependency/identity.py)."""
+    return f"local:{row.anchored_local_path}" if row.anchored_local_path else row.local_path
 
 
 def commit_prune_rekey_receipts(rekey, lockfile_path, project_root: Path, moved, logger) -> None:

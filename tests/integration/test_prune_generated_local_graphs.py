@@ -204,23 +204,21 @@ _IDENTITY_FIELDS = (
 )
 
 
-def _masked(row: dict | None) -> dict | None:
-    return None if row is None else {k: v for k, v in row.items() if k not in _IDENTITY_FIELDS}
+def _masked(row: dict | None, fields) -> dict | None:
+    return None if row is None else {k: v for k, v in row.items() if k not in fields}
 
 
-def _drift(before: dict, after: dict, names, masked=frozenset()) -> list[str]:
+def _drift(before: dict, after: dict, names, masked=None) -> list[str]:
     """Each named package whose graph metadata a fresh resolve changed.
 
-    For *masked* names only the fields outside the lock identity are compared.
+    *masked* maps a name to the fields left out of its comparison.
     """
+    masked = masked or {}
     return [
         f"{name}: {before.get(name)} -> {after.get(name)}"
         for name in sorted(names)
-        if (
-            _masked(before.get(name)) != _masked(after.get(name))
-            if name in masked
-            else before.get(name) != after.get(name)
-        )
+        if _masked(before.get(name), masked.get(name, ()))
+        != _masked(after.get(name), masked.get(name, ()))
     ]
 
 
@@ -328,15 +326,28 @@ def _converges(seed: int, project: Path, exempt: _Exempt, *, rekeyed: bool, tall
     tally["lock_after"] = load_yaml(project / "apm.lock.yaml")
     if resolved.exit_code != 0:
         return f"seed {seed}: install --no-frozen after prune failed: {resolved.output[:500]}"
-    in_trigger = set(exempt.rekeyed - exempt.parent_kept) | set(exempt.parent_lost & exempt.rekeyed)
+    kept_urls = {settled[name]["repo_url"] for name in exempt.parent_kept if name in settled}
+    # A row re-parented under a survivor install re-records moves only with it.
+    follows_kept = {
+        name
+        for name in exempt.parent_lost
+        if (settled.get(name) or {}).get("resolved_by") in kept_urls
+    }
+    in_trigger = (
+        set(exempt.rekeyed - exempt.parent_kept) | set(exempt.parent_lost & exempt.rekeyed)
+    ) - follows_kept
     if rekeyed:
         tally["compared"] = tally.get("compared", 0) + len(in_trigger)
         return _rekey_verdict(seed, settled, after, in_trigger)
     skipped = exempt.rows | exempt.beneath | _recorded_under(settled, exempt)
     names = (set(settled) | set(after)) - skipped
     tally["compared"] = tally.get("compared", 0) + len(names)
-    masked = _recorded_under(settled, _Exempt(exempt.parent_kept, frozenset(), frozenset()))
-    drift = _drift(settled, after, names, frozenset(masked - exempt.parent_lost))
+    under_kept = _recorded_under(settled, _Exempt(exempt.parent_kept, frozenset(), frozenset()))
+    masked = {name: _IDENTITY_FIELDS for name in under_kept - exempt.parent_lost}
+    # A row whose own parent prune removed is re-parented under a survivor install
+    # re-records: only that parent's spelling of it moves (declaring_parent).
+    masked.update({name: ("declaring_parent",) for name in follows_kept})
+    drift = _drift(settled, after, names, masked)
     if drift:
         return f"seed {seed}: install --no-frozen after prune changed {drift}"
     return "converged" if names else "vacuous"
@@ -398,6 +409,9 @@ def _check_seed(
     pruned = _run(project, "prune")
 
     output = " ".join(pruned.output.split())
+    if tally is not None:
+        tally["prune_output"], tally["prune_exit"] = output, pruned.exit_code
+        tally["prune_lock"] = (lock_before, (project / "apm.lock.yaml").read_bytes())
     rows = _rows(project)
     named = frozenset(row.get("name") for row in rows if f"Retained {row['repo_url']}:" in output)
     needed = _needed(graph, named)
@@ -520,23 +534,16 @@ def test_prune_converges_on_graphs_install_rekeys(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
-@pytest.mark.parametrize(
-    "seed",
-    [
-        # A child of a re-keyed parent: install re-ranks its equally-near parents.
-        pytest.param(13, id="13-child-of-rekeyed-parent"),
-        pytest.param(73, id="73-child-of-rekeyed-parent"),
-        pytest.param(99, id="99-child-of-rekeyed-parent"),
-        # A child re-parented under a promoted parent takes its direct spelling.
-        pytest.param(22, id="22-child-of-promoted-parent"),
-    ],
-)
-def test_prune_converges_where_it_removed_the_recorded_parent(
+@pytest.mark.parametrize("seed", [13, 73, 99])
+def test_prune_fails_closed_where_tied_parents_would_respell_a_child(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seed: int
 ) -> None:
-    """Fixed seeds whose drifting survivor lost its recorded parent to prune (#5435 v4).
+    """Fixed seeds where prune removes a re-keyed survivor's old parent (#5435 v4).
 
-    Inside the #5435 trigger, so no exemption: a fresh resolve keeps prune's record.
+    The survivor's child is declared by several equally-near parents, one of
+    which spells it through a link, so install would re-spell the child too.
+    Prune cannot prove that re-key (#4989's ambiguity rule), so it fails closed:
+    it keeps the removed parent, names it and why, and writes no lock bytes.
     """
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
@@ -545,7 +552,13 @@ def test_prune_converges_where_it_removed_the_recorded_parent(
     verdict, _ = _check_seed(seed, tmp_path, tally=tally)
 
     monkeypatch.chdir(tmp_path)
-    assert verdict == "converged", verdict
+    output = tally["prune_output"]
+    before, after = tally["prune_lock"]
+    assert verdict == "unchanged", verdict
+    assert before == after
+    assert tally["prune_exit"] == 0, output
+    assert "Retained _local/p0:" in output, output
+    assert "several packages at the same depth now declare" in output, output
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")

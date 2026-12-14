@@ -1227,30 +1227,86 @@ def _alias_anchors(lockfile, removed_keys, walk, rekeys=None) -> dict[str, str]:
     }
     anchors: dict[str, str] = {}
     identity_counts = parent_identity_counts(lockfile)
-    for key in sorted(lockfile.dependencies):
-        # Every survivor, retained or declared, whose recorded parent goes.
-        row = lockfile.dependencies.get(key)
-        if key in removed_keys or row.source != "local" or row.replacement is not None:
-            continue
-        if row.resolved_by not in gone or key not in walk.depths:
-            continue
-        depth = walk.depths[key]
-        nearest = [
-            parent
-            for parent in walk.declaring_edges.get(key, {})
-            if walk.depths.get(parent) == depth - 1
-        ]
-        reason = _anchor_reason(lockfile, walk, key, row.repo_url, nearest, identity_counts)
-        if reason is None:
-            continue
-        kind = (
-            None if rekeys is None else _rekey_kind(lockfile, walk, key, nearest, identity_counts)
-        )
-        if kind is not None:
-            rekeys[key] = kind
-            continue
-        parent = gone.get(row.resolved_by)
-        while parent is not None and parent not in anchors:
-            anchors[parent] = reason
-            parent = gone.get(lockfile.dependencies[parent].resolved_by)
-    return anchors
+    # A re-keyed survivor's old identity goes too: its children are ranked again,
+    # as install ranks them, until no new re-key appears (#5435, a fixpoint). Any
+    # child that cannot follow its re-keyed parent exactly abandons every re-key of
+    # this prune: the chains stay fail-closed, never partly withdrawn.
+    rekeyed_gone: dict[str, str] = {}
+    seen: set[str] = set()
+    while True:
+        fresh = False
+        for key in sorted(lockfile.dependencies):
+            # Every survivor, retained or declared, whose recorded parent goes.
+            row = lockfile.dependencies.get(key)
+            if (
+                key in seen
+                or key in removed_keys
+                or row.source != "local"
+                or row.replacement is not None
+            ):
+                continue
+            under_rekey = row.resolved_by in rekeyed_gone
+            if (row.resolved_by not in gone and not under_rekey) or key not in walk.depths:
+                continue
+            seen.add(key)
+            kind, reason = _survivor_rekey(lockfile, walk, key, identity_counts, rekeys)
+            if under_rekey and not _follows_rekey(
+                walk, key, kind, reason, rekeyed_gone[row.resolved_by]
+            ):
+                rekeys.clear()
+                return _alias_anchors(lockfile, removed_keys, walk, None)
+            if reason is None:
+                continue
+            if kind is not None:
+                identity = lockfile_parent_identity(row, lockfile.replacements)
+                if identity in gone or identity in rekeyed_gone:
+                    # Another row shares this parent identity: which one a child names is unknown.
+                    rekeys.clear()
+                    return _alias_anchors(lockfile, removed_keys, walk, None)
+                rekeys[key] = kind
+                rekeyed_gone[identity] = key
+                fresh = True
+                continue
+            parent = gone.get(row.resolved_by)
+            while parent is not None and parent not in anchors:
+                anchors[parent] = reason
+                parent = gone.get(lockfile.dependencies[parent].resolved_by)
+        if not fresh:
+            return anchors
+
+
+def _follows_rekey(walk, key, kind, reason, holder) -> bool:
+    """Whether a child of the re-keyed *holder* converges with it (#5435).
+
+    It does when it is re-keyed itself, or when it needs nothing and *holder* is
+    its only nearest parent; a tie install would rank by new keys is unproven.
+    """
+    if kind is not None:
+        return True
+    if reason is not None:
+        return False
+    return _nearest_parent_keys(walk, key) == [holder]
+
+
+def _nearest_parent_keys(walk, key) -> list[str]:
+    depth = walk.depths.get(key)
+    return [
+        parent
+        for parent in walk.declaring_edges.get(key, {})
+        if depth is not None and walk.depths.get(parent) == depth - 1
+    ]
+
+
+def _survivor_rekey(lockfile, walk, key, identity_counts, rekeys):
+    """``(re-key kind or None, anchor reason or None)`` for a survivor losing its parent."""
+    row = lockfile.dependencies[key]
+    depth = walk.depths[key]
+    nearest = [
+        parent
+        for parent in walk.declaring_edges.get(key, {})
+        if walk.depths.get(parent) == depth - 1
+    ]
+    reason = _anchor_reason(lockfile, walk, key, row.repo_url, nearest, identity_counts)
+    if reason is None or rekeys is None:
+        return None, reason
+    return _rekey_kind(lockfile, walk, key, nearest, identity_counts), reason
