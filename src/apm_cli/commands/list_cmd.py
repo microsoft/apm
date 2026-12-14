@@ -167,16 +167,41 @@ def scripts_moved_notice(count: int) -> str:
     return f"[i] Scripts moved: 'apm run --list' shows the {count} {noun} in apm.yml."
 
 
-def _collect(ctx: dict):
-    """Run the producer with every cache and lockfile write suppressed."""
+def _read_only(produce):
+    """Run *produce* with every cache and lockfile write suppressed."""
     from ..cache.paths import read_only_caches
     from ..deps.lockfile import suppress_lockfile_writes
-    from ..lens import inventory
 
     with ExitStack() as stack:
         stack.enter_context(read_only_caches())
         stack.enter_context(suppress_lockfile_writes())
-        return inventory.build(ctx)
+        return produce()
+
+
+def _collect(ctx: dict):
+    """Run the producer with every cache and lockfile write suppressed."""
+    from ..lens import inventory
+
+    return _read_only(lambda: inventory.build(ctx))
+
+
+def _plugin_roots(inv, opts, targets: list[str]) -> tuple:
+    """NAME / FOLDER text only: the native plugin roots note (never changes the exit)."""
+    from ..lens import plugin_roots, render
+
+    try:
+        if opts.folder:
+            _, shown, _ = render.folder_copies(inv, opts)
+            if not shown:
+                return ()
+            return _read_only(
+                lambda: plugin_roots.for_folder(inv, shown, opts.folder, harnesses=targets)
+            )
+        if opts.name and render.match_name(inv, opts.name).found:
+            return _read_only(lambda: plugin_roots.for_name(inv, opts.name, harnesses=targets))
+    except Exception:
+        return ()  # the note is detail; it never turns a rendered list into an error
+    return ()
 
 
 def _with_defaults(inv, ctx: dict, cwd: Path, targets: list[str]):
@@ -274,6 +299,7 @@ def _run(name: str | None, targets: list[str], global_: bool, as_json: bool, ver
     if folder:
         _, shown, _ = render.folder_copies(inv, opts)
         status = EXIT_RENDERED if shown else EXIT_NO_MATCH
+    opts = replace(opts, plugin_roots=_plugin_roots(inv, opts, targets))
     _emit_text(render.lines(inv, opts))
     return status
 

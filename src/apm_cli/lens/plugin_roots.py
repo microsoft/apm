@@ -1,0 +1,480 @@
+"""In-place native plugin roots compared with their lock fingerprint (``apm list`` text detail).
+
+For each ``native_plugin`` lock record of a scope ``apm list NAME`` or
+``apm list FOLDER`` shows, every harness the record is declared to is asked
+where its documented settings (and, for Claude Code at project scope, its
+marketplace record) put the plugin. Only when exactly one entry binds the
+record's plugin name, marketplace name and marketplace path is that in-place
+root read and compared with the record's fingerprint, by the digest rule the
+record documents (:mod:`apm_cli.native_plugins.record`): path, bytes and exec
+bit at user scope; path and bytes at project scope.
+
+Every outcome is a content word: ``matches``, ``modified`` or
+``unverifiable`` with a reason. A copy in a harness's plugin cache is always
+``unverifiable`` and never read. Nothing here writes, spawns or opens a
+socket; it reads only the scope's lockfile, the settings files each harness
+documents for that scope, Claude Code's marketplace record when user scope is
+read, and the bound roots. The note is text only: no JSON field, row or total
+changes.
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .model import Inventory, Item
+
+MAX_ROOT_ENTRIES = 2000
+MAX_ROOT_DEPTH = 16
+MAX_ROOT_BYTES = 64 * 1024 * 1024
+_LOCK_CAP = 8 * 1024 * 1024
+_RECORD_CAP = 1 << 20
+_HARNESSES = ("claude", "copilot")
+_SCOPES = ("project", "user")
+
+NOT_BOUND = "no settings entry binds it"
+AMBIGUOUS = "more than one settings entry binds it"
+OTHER_NAME = "its settings entry names it under another marketplace"
+ELSEWHERE = "its settings entry resolves to another folder, not read"
+CLAUDE_ELSEWHERE = "Claude Code's marketplace record resolves to another folder, not read"
+SETTINGS_UNREADABLE = "a settings file could not be read"
+ABSENT = "the root is not on disk"
+NOT_DIRECTORY = "the root is not a directory"
+LINK = "the root holds a link"
+ROOT_LINK = "the root is a link"
+SPECIAL = "the root holds a file that is not a regular file"
+UNREADABLE = "a file could not be read"
+BUDGET = "the root is over the read budget"
+NO_FINGERPRINT = "apm.lock.yaml records no fingerprint for it"
+LOCK_UNREADABLE = "apm.lock.yaml could not be read"
+CACHE = "a cached copy, not compared"
+
+
+@dataclass(frozen=True)
+class RootCheck:
+    """One plugin root (or harness cache copy) and its content word."""
+
+    plugin: str
+    harness: str
+    scope: str
+    content: str
+    reason: str = ""
+    path: str | None = None
+    cache: bool = False
+
+
+@dataclass(frozen=True)
+class _Row:
+    """One ``native_plugin`` lock record, or what an unreadable lock still names."""
+
+    key: str
+    name: str
+    marketplace: str
+    marketplace_path: str
+    fingerprint: str | None
+    harnesses: tuple[str, ...]
+    reason: str = ""
+
+
+# -- lock records ------------------------------------------------------------------
+
+
+def _harnesses_of(declared: Any, package_type: Any, marketplace_path: str) -> tuple[str, ...]:
+    from ..native_plugins.scopes import record_harnesses
+
+    if isinstance(declared, list):
+        names = {name for name in declared if isinstance(name, str)}
+    else:
+        names = set(record_harnesses(package_type, marketplace_path))
+    return tuple(name for name in _HARNESSES if name in names)
+
+
+def _lock_rows(scope: str, cwd: str | None) -> list[_Row]:
+    """The scope's native plugin records; an unreadable lock yields bare names."""
+    from .apm_layers import _read_lock, scope_context
+
+    try:
+        state, path, lockfile, _reason = _read_lock(scope_context(scope, cwd=cwd))
+    except Exception:
+        return []
+    if state == "unreadable":
+        return _raw_rows(path)
+    if lockfile is None:
+        return []
+    rows = []
+    for key, dep in lockfile.dependencies.items():
+        record = dep.native_plugin
+        if record is None:
+            continue
+        rows.append(
+            _Row(
+                key=key,
+                name=record.name,
+                marketplace=record.marketplace,
+                marketplace_path=record.marketplace_path,
+                fingerprint=record.fingerprint,
+                harnesses=_harnesses_of(
+                    dep.native_declared, dep.package_type, record.marketplace_path
+                ),
+            )
+        )
+    return rows
+
+
+def _raw_rows(path: Path) -> list[_Row]:
+    """Native plugin names a lock the parser refused still records (no comparison)."""
+    import re
+
+    import yaml
+
+    from ..native_plugins.record import is_safe_plugin_name
+    from .readers.walk import read_file
+
+    result = read_file(str(path), _LOCK_CAP)
+    if result.status != "read" or result.data is None:
+        return []
+    try:
+        data = yaml.safe_load(result.data.decode("utf-8"))
+    except Exception:
+        return []
+    deps = data.get("dependencies") if isinstance(data, dict) else None
+    rows = []
+    for dep in deps if isinstance(deps, list) else ():
+        native = dep.get("native_plugin") if isinstance(dep, dict) else None
+        if not isinstance(native, dict) or not is_safe_plugin_name(native.get("name")):
+            continue
+        binding = native.get("marketplace") if isinstance(native.get("marketplace"), dict) else {}
+        market = binding.get("name") if isinstance(binding.get("name"), str) else ""
+        market_path = binding.get("path") if isinstance(binding.get("path"), str) else ""
+        fingerprint = native.get("fingerprint")
+        valid = isinstance(fingerprint, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", fingerprint)
+        rows.append(
+            _Row(
+                key=str(dep.get("repo_url") or native["name"]),
+                name=native["name"],
+                marketplace=market,
+                marketplace_path=market_path,
+                fingerprint=None,
+                harnesses=_harnesses_of(
+                    dep.get("native_declared"), dep.get("package_type"), market_path
+                ),
+                reason=LOCK_UNREADABLE if valid else NO_FINGERPRINT,
+            )
+        )
+    return rows
+
+
+# -- harness settings and records ------------------------------------------------
+
+
+def _norm(path: str) -> str:
+    return os.path.normcase(os.path.normpath(path))
+
+
+class _Context:
+    """The documented files each harness reads at one scope, each read at most once."""
+
+    def __init__(self, inv_ctx: Mapping[str, Any]) -> None:
+        from .readers.sources import ScanContext, repo_root
+
+        roots = inv_ctx.get("roots") or {}
+        scopes = list(inv_ctx.get("scopes") or ())
+        self.project = roots.get("project") if "project" in scopes else None
+        self.home = roots.get("user") or os.path.expanduser("~")
+        self.scopes = scopes
+        self.scan = ScanContext.from_ctx(
+            {"cwd": self.project, "home": self.home, "scopes": scopes, "harnesses": _HARNESSES}
+        )
+        self.repo = repo_root(self.project) if self.project else None
+        self._documents: dict[str, Any] = {}
+
+    def document(self, path: str, fmt: str, max_bytes: int, *, follow: bool) -> Any:
+        """The parsed document at *path*: ``None`` when absent, ``False`` when unreadable."""
+        if path not in self._documents:
+            from .readers.sources import parse_document
+            from .readers.walk import read_file
+
+            result = read_file(path, max_bytes, follow_user_link=follow)
+            if result.status == "absent":
+                parsed: Any = None
+            elif result.status != "read" or result.data is None:
+                parsed = False
+            else:
+                try:
+                    parsed = parse_document(result.data, fmt)
+                except ValueError:
+                    parsed = False
+            self._documents[path] = parsed
+        return self._documents[path]
+
+    def settings(self, harness: str, scope: str) -> list[Any]:
+        from .readers.records import READERS
+        from .readers.sources import resolve
+
+        documents = []
+        for source in READERS[harness].sources:
+            if source.kind != "settings" or source.scope != scope:
+                continue
+            for root in resolve(source, self.scan, repo=self.repo) or ():
+                documents.append(
+                    self.document(
+                        root.path, source.format, source.max_bytes, follow=scope == "user"
+                    )
+                )
+        return documents
+
+    def claude_marketplaces(self) -> Any:
+        """Claude Code's marketplace record, read only when user scope is read."""
+        if "user" not in self.scopes:
+            return None
+        from .readers.records import READERS
+        from .readers.sources import resolve
+
+        for source in READERS["claude"].sources:
+            if source.scope == "user" and source.format == "plugin-json":
+                for root in resolve(source, self.scan) or ():
+                    path = os.path.join(os.path.dirname(root.path), "known_marketplaces.json")
+                    return self.document(path, "json", _RECORD_CAP, follow=True)
+        return None
+
+
+def _directory_path(value: Any) -> str | None:
+    source = value.get("source") if isinstance(value, dict) else None
+    if not isinstance(source, dict) or source.get("source") != "directory":
+        return None
+    path = source.get("path")
+    return path if isinstance(path, str) and path else None
+
+
+def _bindings(row: _Row, documents: list[Any], base: str, expected: str) -> set[tuple[str, str]]:
+    """``(marketplace, absolute path)`` of every entry naming the plugin there or by name."""
+    from ..native_plugins.settings import ENABLED_KEY, MARKETPLACES_KEY
+
+    enabled: set[str] = set()
+    for document in documents:
+        table = document.get(ENABLED_KEY) if isinstance(document, dict) else None
+        if isinstance(table, dict):
+            enabled.update(key for key in table if isinstance(key, str))
+    found: set[tuple[str, str]] = set()
+    for document in documents:
+        table = document.get(MARKETPLACES_KEY) if isinstance(document, dict) else None
+        if not isinstance(table, dict):
+            continue
+        for market, value in table.items():
+            path = _directory_path(value)
+            if path is None or f"{row.name}@{market}" not in enabled:
+                continue
+            resolved = os.path.normpath(os.path.join(base, os.path.expanduser(path)))
+            if market == row.marketplace or _norm(resolved) == _norm(expected):
+                found.add((market, resolved))
+    return found
+
+
+def _resolve(row: _Row, harness: str, scope: str, ctx: _Context) -> tuple[str | None, str, str]:
+    """``(root or None, reason, shown path)`` for one record and harness."""
+    from ..native_plugins.record import PLUGINS_RELATIVE
+
+    base = ctx.project if scope == "project" else ctx.home
+    if base is None:
+        return None, NOT_BOUND, ""
+    if scope == "project":
+        expected = os.path.normpath(os.path.join(base, *PLUGINS_RELATIVE.split("/")))
+    else:
+        expected = os.path.normpath(row.marketplace_path)
+    documents = ctx.settings(harness, scope)
+    if False in documents:
+        return None, SETTINGS_UNREADABLE, ""
+    bindings = _bindings(row, documents, base, expected)
+    if not bindings:
+        return None, NOT_BOUND, ""
+    if len(bindings) > 1:
+        return None, AMBIGUOUS, ""
+    ((market, path),) = bindings
+    if market != row.marketplace:
+        return None, OTHER_NAME, ""
+    if _norm(path) != _norm(expected):
+        return None, ELSEWHERE, os.path.join(path, row.name)
+    if harness == "claude" and scope == "project":
+        known = ctx.claude_marketplaces()
+        entry = known.get(market) if isinstance(known, dict) else None
+        if isinstance(entry, dict):
+            location = entry.get("installLocation") or _directory_path(entry)
+            if isinstance(location, str) and location and _norm(location) != _norm(expected):
+                return None, CLAUDE_ELSEWHERE, os.path.join(location, row.name)
+    return os.path.join(expected, row.name), "", ""
+
+
+# -- the root itself -------------------------------------------------------------
+
+
+def _shape_problem(root: str) -> str | None:
+    """Why the bound root cannot be compared within budget, from lstat and one walk."""
+    from .readers.walk import walk
+
+    try:
+        st = os.lstat(root)
+    except FileNotFoundError:
+        return ABSENT
+    except OSError:
+        return UNREADABLE
+    if stat.S_ISLNK(st.st_mode):
+        return ROOT_LINK
+    if not stat.S_ISDIR(st.st_mode):
+        return NOT_DIRECTORY
+    listing = walk(root, MAX_ROOT_DEPTH, max_entries=MAX_ROOT_ENTRIES)
+    if listing.status == "truncated":
+        return BUDGET
+    if listing.status != "read":
+        return UNREADABLE
+    total = 0
+    for entry in listing.entries:
+        if entry.is_link:
+            return LINK
+        if entry.is_dir:
+            if entry.rel.count("/") + 1 >= MAX_ROOT_DEPTH:
+                return BUDGET
+            continue
+        if not entry.is_file:
+            return SPECIAL
+        try:
+            total += os.lstat(os.path.join(root, *entry.rel.split("/"))).st_size
+        except OSError:
+            return UNREADABLE
+        if total > MAX_ROOT_BYTES:
+            return BUDGET
+    return None
+
+
+def _compare(root: str, fingerprint: str, scope: str) -> tuple[str, str]:
+    problem = _shape_problem(root)
+    if problem is not None:
+        return "unverifiable", problem
+    from ..claude_plugins.admission import (
+        ClaudeNativePluginError,
+        fingerprint_native_claude_source,
+    )
+
+    try:
+        observed = fingerprint_native_claude_source(Path(root), portable=scope == "project")
+    except ClaudeNativePluginError:
+        return "unverifiable", UNREADABLE
+    return ("matches", "") if observed == fingerprint else ("modified", "")
+
+
+# -- selection ---------------------------------------------------------------------
+
+
+def _cache_checks(row: _Row, items: Iterable[Item]) -> list[RootCheck]:
+    plugin_id = f"{row.name}@{row.marketplace}"
+    found = []
+    for item in items:
+        source = item.source
+        if item.kind != "plugin" or source.layer != "harness-plugin":
+            continue
+        if source.plugin_id != plugin_id or not source.record_kind:
+            continue
+        for loc in item.locations:
+            if loc.evidence.present == "no":
+                continue  # a settings entry, not a cache record
+            harness = source.record_kind.split(" ", 1)[0]
+            path = loc.path + (f"#{loc.entry}" if loc.entry else "")
+            found.append(
+                RootCheck(row.name, harness, item.scope, "unverifiable", CACHE, path, cache=True)
+            )
+    return found
+
+
+def check(
+    inv: Inventory,
+    wanted: Callable[[_Row, str], bool],
+    *,
+    harnesses: Iterable[str] = (),
+) -> tuple[RootCheck, ...]:
+    """Every record *wanted* selects, per declared harness, plus its cache copies."""
+    ctx = _Context(inv.context or {})
+    only = frozenset(harnesses)
+    out: list[RootCheck] = []
+    for scope in _SCOPES:
+        if scope not in ctx.scopes or (scope == "project" and ctx.project is None):
+            continue
+        for row in _lock_rows(scope, ctx.project):
+            if not wanted(row, scope):
+                continue
+            for harness in row.harnesses:
+                if only and harness not in only:
+                    continue
+                out.append(_check_one(row, harness, scope, ctx))
+            out.extend(
+                cache
+                for cache in _cache_checks(row, inv.items)
+                if not only or cache.harness in only
+            )
+    unique = {(c.plugin, c.harness, c.scope, c.cache, c.path): c for c in out}
+    return tuple(
+        sorted(
+            unique.values(),
+            key=lambda c: (c.plugin, c.cache, c.scope != "project", c.harness, c.path or ""),
+        )
+    )
+
+
+def _check_one(row: _Row, harness: str, scope: str, ctx: _Context) -> RootCheck:
+    if row.fingerprint is None:
+        return RootCheck(row.name, harness, scope, "unverifiable", row.reason)
+    root, reason, shown = _resolve(row, harness, scope, ctx)
+    if root is None:
+        return RootCheck(row.name, harness, scope, "unverifiable", reason, shown or None)
+    content, why = _compare(root, row.fingerprint, scope)
+    return RootCheck(row.name, harness, scope, content, why, root)
+
+
+def _names(row: _Row) -> set[str]:
+    short = row.key.rstrip("/").rsplit("/", 1)[-1]
+    return {
+        value.casefold()
+        for value in (row.name, f"{row.name}@{row.marketplace}", row.key, short)
+        if value
+    }
+
+
+def for_name(inv: Inventory, name: str, *, harnesses: Iterable[str] = ()) -> tuple[RootCheck, ...]:
+    """Records ``apm list NAME`` names: plugin name, ``plugin@marketplace`` or package."""
+    wanted = name.casefold()
+    return check(inv, lambda row, _scope: wanted in _names(row), harnesses=harnesses)
+
+
+def for_folder(
+    inv: Inventory, shown: Iterable[Any], folder: str, *, harnesses: Iterable[str] = ()
+) -> tuple[RootCheck, ...]:
+    """Records behind the plugin rows ``apm list FOLDER`` shows, or whose root is under it."""
+    ids = {
+        cp.item.source.plugin_id.casefold()
+        for cp in shown
+        if cp.item.kind == "plugin" and cp.item.source.plugin_id
+    }
+    from ..native_plugins.record import PLUGINS_RELATIVE
+
+    project = ((inv.context or {}).get("roots") or {}).get("project")
+    target = _norm(os.path.realpath(folder))
+
+    def wanted(row: _Row, scope: str) -> bool:
+        if f"{row.name}@{row.marketplace}".casefold() in ids:
+            return True
+        if scope == "project":
+            plugins = os.path.join(project or "", *PLUGINS_RELATIVE.split("/"))
+        else:
+            plugins = row.marketplace_path
+        if not plugins or not os.path.isabs(plugins):
+            return False
+        root = _norm(os.path.join(plugins, row.name))
+        return root == target or root.startswith(target.rstrip(os.sep) + os.sep)
+
+    return check(inv, wanted, harnesses=harnesses)
+
+
+__all__ = ["RootCheck", "check", "for_folder", "for_name"]

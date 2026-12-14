@@ -151,6 +151,9 @@ class World:
         _write(target, json.dumps(document, indent=2) + "\n")
 
     def install(self, harness: str, scope: str) -> Path:
+        if harness == "copilot":
+            # A Copilot project signal, so apm list reads Copilot's documented files.
+            _write(self.proj / ".github" / "copilot-instructions.md", "Be brief.\n")
         root = self.root(scope)
         _plugin(root)
         self.lock(harness, scope)
@@ -184,13 +187,19 @@ def _list(*args: str):
 
 
 def _note(output: str) -> list[str]:
+    """The note's lines, with each wrapped continuation joined back to its line."""
     lines = output.splitlines()
     assert HEADER in lines, output
-    start = lines.index(HEADER) + 1
-    end = start
-    while end < len(lines) and lines[end].startswith("  "):
-        end += 1
-    return lines[start:end]
+    assert all(len(line) <= 80 for line in lines if " scope): " in line), output
+    note: list[str] = []
+    for line in lines[lines.index(HEADER) + 1 :]:
+        if not line.startswith("  "):
+            break
+        if line.startswith("      "):
+            note[-1] += " " + line.strip()
+        else:
+            note.append(line)
+    return note
 
 
 def _label(harness: str, scope: str) -> str:
@@ -364,8 +373,7 @@ def test_a_copied_cache_entry_is_unverifiable_and_never_read(world: World) -> No
     assert note == [
         f"{_label('copilot', 'user')} matches",
         f"    ~/.agents/plugins/{PLUGIN}",
-        f"  {PLUGIN} (copilot cache, user scope): unverifiable: a copy in the harness's plugin"
-        " cache, not compared",
+        f"  {PLUGIN} (copilot cache, user scope): unverifiable: a cached copy, not compared",
         f"    ~/.copilot/installed-plugins/{USER_MARKET}/{PLUGIN}",
     ]
     assert not [path for path in opened if path.startswith(str(cache) + os.sep)]
@@ -406,7 +414,10 @@ def test_ci_reads_no_personal_profile_cache_or_apm_home(world: World, monkeypatc
     token = _record()
     result = _list(PLUGIN)
     opened = _stop(token)
-    assert _note(result.output) == [f"{_label('copilot', 'project')} matches"]
+    assert _note(result.output) == [
+        f"{_label('copilot', 'project')} matches",
+        f"    ./.agents/plugins/{PLUGIN}",
+    ]
     home = str(world.home)
     assert not [p for p in opened if p == home or p.startswith(home + os.sep)]
 
