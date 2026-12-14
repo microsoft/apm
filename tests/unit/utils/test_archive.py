@@ -642,7 +642,10 @@ def test_a_failed_restore_keeps_the_only_copy_and_names_it(tmp_path: Path) -> No
             raise OSError(errno.EXDEV, "cross-device link", str(dst))
         real_replace(src, dst)
 
-    with patch("os.replace", side_effect=refuse_into_target), pytest.raises(Exception) as failed:
+    with (
+        patch("os.replace", side_effect=refuse_into_target),
+        pytest.raises((RuntimeError, OSError)) as failed,
+    ):
         with staged_directory(target) as payload:
             (payload / "apm.yml").write_bytes(b"name: new\n")
 

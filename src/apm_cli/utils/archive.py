@@ -520,35 +520,49 @@ def safe_extract_zip(
     return _write_planned(plan, max_uncompressed, error_type=error_type)
 
 
+# Name prefix of the private container ``staged_directory`` promotes from; a
+# package scan skips everything below one (``commands/deps/_utils``).
+STAGE_PREFIX = ".apm-stage-"
+
+
 @contextlib.contextmanager
 def staged_directory(target: Path) -> Iterator[Path]:
     """Yield an empty directory that replaces *target* only if the block completes.
 
     The payload lives in a private (0700) container beside *target*, on the
-    same filesystem, so promotion is two renames: the old *target* moves into
-    the container, then the payload moves in. A failure anywhere leaves
-    *target* as it was, and the container is always removed.
+    same filesystem, so promotion is two renames through ``robust_replace``
+    (which releases Windows directory holds first): the old *target* moves
+    into the container, then the payload moves in. A failure leaves *target*
+    as it was. If even the restoring rename fails, the container is kept,
+    since it then holds the only copy, and the error names where it is.
     """
-    from apm_cli.utils.file_ops import robust_rmtree
+    from apm_cli.utils.file_ops import robust_replace, robust_rmtree
 
     target.parent.mkdir(parents=True, exist_ok=True)
-    container = Path(tempfile.mkdtemp(prefix=".apm-stage-", dir=target.parent))
+    container = Path(tempfile.mkdtemp(prefix=STAGE_PREFIX, dir=target.parent))
+    previous = container / ".previous"
     try:
-        # Dot names keep a container a hard kill leaves behind out of package scans.
         payload = container / ".payload"
         payload.mkdir()
         yield payload
-        previous = container / ".previous"
         try:
             if os.path.lexists(target):
-                os.replace(target, previous)
-            os.replace(payload, target)
-        except BaseException:
+                robust_replace(target, previous)
+            robust_replace(payload, target)
+        except BaseException as exc:
             if os.path.lexists(previous) and not os.path.lexists(target):
-                os.replace(previous, target)
+                try:
+                    robust_replace(previous, target)
+                except BaseException:
+                    raise RuntimeError(
+                        f"Could not restore {target}: the previous copy is kept at "
+                        f"{previous}; move it back to {target}"
+                    ) from exc
             raise
     finally:
-        robust_rmtree(container, ignore_errors=True)
+        # Remove the container only while it holds no unique copy (#3110).
+        if os.path.lexists(target) or not os.path.lexists(previous):
+            robust_rmtree(container, ignore_errors=True)
 
 
 def read_zip_member(
