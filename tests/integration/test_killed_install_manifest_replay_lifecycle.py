@@ -64,7 +64,12 @@ def _kill_on_engine(world: FaultWorld, fault: str, *args: str, **extra: str) -> 
     )
     command = (*driver.driver_command("engine"), "install", "--no-policy", *args)
     result = subprocess.run(
-        command, cwd=world.project, env=env, capture_output=True, text=True, timeout=300
+        command,
+        cwd=world.project,
+        env=driver.driver_env(env, "engine"),
+        capture_output=True,
+        text=True,
+        timeout=300,
     )
     assert result.returncode == _KILLED_EXIT, (command, result.stdout, result.stderr)
 
