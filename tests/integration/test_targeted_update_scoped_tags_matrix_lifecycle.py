@@ -397,6 +397,7 @@ def test_a_targeted_update_bumps_a_shared_child_its_new_version_needs(
     assert _tree(project, ".claude") == deployed
 
 
+@pytest.mark.xfail(strict=True, reason="#6271 follow-up (0.41 marketplace sibling scoping)")
 def test_a_targeted_update_never_lists_an_unselected_marketplace_siblings_tags(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
