@@ -425,6 +425,7 @@ def _emit_receipt(
     }
     if result is not None:
         params["exit"] = result.returncode
+    params.update(observed_dimensions(op.scope, before, result))
     receipts.emit(
         receipts.Receipt(
             node=receipts.current_node(),
@@ -438,6 +439,66 @@ def _emit_receipt(
             lane=receipts.current_lane(),
         )
     )
+
+
+_USER_SCOPE_FLAGS = frozenset({"--global", "-g", "--user"})
+# Commands whose scope a flag selects (tests/lifecycle/driver.py); others run at the
+# scope their caller chose (the working directory), so the declared scope stands.
+_SCOPED_COMMANDS = frozenset(
+    {"install", "update", "uninstall", "deps", "lock", "compile", "list", "outdated"}
+    | {"approve", "deny"}
+)
+_FAST_PATH_TRACE = re.compile(r"^\[i\] install fast path: (.+)$", re.M)
+
+
+def observed_dimensions(
+    declared_scope: str,
+    before: Observation | ArtifactSnapshotSet | None,
+    result: CommandResult | None,
+) -> dict[str, str]:
+    """The receipt dimensions (``receipts.DIMENSIONS``) the step actually exercised."""
+    return {
+        "world": _observed_world(before),
+        "scope": _observed_scope(declared_scope, result),
+        "served": _observed_served(result),
+    }
+
+
+def _observed_world(before: Observation | ArtifactSnapshotSet | None) -> str:
+    """The project state the step started from: empty, manifest, locked or lock-only."""
+    if isinstance(before, Observation):
+        manifest = before.state.manifest_bytes is not None
+        lock = before.state.lockfile_bytes is not None
+    elif isinstance(before, ArtifactSnapshotSet) and "project" in dict(before.snapshots):
+        paths = before.snapshot("project").paths
+        manifest, lock = "apm.yml" in paths, "apm.lock.yaml" in paths
+    else:
+        return "unobserved"
+    return {
+        (False, False): "empty",
+        (True, False): "manifest",
+        (True, True): "locked",
+        (False, True): "lock-only",
+    }[(manifest, lock)]
+
+
+def _observed_scope(declared: str, result: CommandResult | None) -> str:
+    if result is None:
+        return "unobserved"
+    argv = set(result.command)
+    if argv & _USER_SCOPE_FLAGS:
+        return "user"
+    return "project" if argv & _SCOPED_COMMANDS else declared
+
+
+def _observed_served(result: CommandResult | None) -> str:
+    """``fast`` or ``full`` from the fast path's trace line; ``unobserved`` without one."""
+    if result is None:
+        return "unobserved"
+    decisions = _FAST_PATH_TRACE.findall(result.stdout + "\n" + result.stderr)
+    if not decisions:
+        return "unobserved"
+    return "full" if decisions[-1].startswith("full run") else "fast"
 
 
 def _durable_digest(observation: Observation | None) -> str:
@@ -1292,12 +1353,15 @@ def check_obligation(
     problems = _strength_problems(strength, before, after, result, evidence)
     problems += _evidence_problems(_artifacts(before), _artifacts(after), result, evidence)
     problems += dimension_problems(cell_id, after, result)
+    params: dict[str, object] = {"obligation": cell_id, "strength": strength}
+    params.update(observed_dimensions(scope, before, result))
+    problems += receipts.unexercised_dimensions(cell_id, params)
     assert not problems, f"{cell_id}:\n" + "\n".join(problems) + _evidence(result)
     pre, post = _artifacts(before), _artifacts(after)
     receipts.emit(
         receipts.Receipt(
             node=receipts.current_node(),
-            params={"obligation": cell_id, "strength": strength},
+            params=params,
             pre_digest=_artifact_digest(pre),
             argv=tuple(result.command) if result is not None else (),
             scope=scope,
