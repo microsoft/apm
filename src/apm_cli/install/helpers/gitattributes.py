@@ -402,7 +402,8 @@ def _exit_refused(error: GeneratedMarkingRefused) -> None:
     sys.exit(1)
 
 
-# Set by the frozen disposition's single reader (InstallService.frozen_disposition).
+# Set by verdict_record.note_frozen, which the frozen disposition's single reader
+# (InstallService.frozen_disposition) calls.
 _FROZEN_RUN: list[bool] = []
 
 

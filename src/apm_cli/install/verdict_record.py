@@ -739,6 +739,9 @@ def run_disposition() -> str:
 
 def note_frozen(replay: bool) -> bool:
     """Note the run's effective frozen disposition (its single reader); returns it."""
+    from apm_cli.install.helpers.gitattributes import note_frozen_run
+
+    note_frozen_run(replay)  # a frozen run never writes .gitattributes (#3207)
     if _ACTIVE:
         _RUN_FROZEN[:] = [bool(replay)]
     return replay
