@@ -101,7 +101,9 @@ Checks that enforce these rules for every release:
   [`test_list_conformance.py`](https://github.com/microsoft/apm/blob/main/tests/lifecycle/scenarios/test_list_conformance.py),
   [`test_list_command.py`](https://github.com/microsoft/apm/blob/main/tests/unit/commands/test_list_command.py).
   The other JSON outputs carry no `schema_version` yet, and no test checks
-  their shape. Planned: new JSON reports carry a `schema_version`
+  their shape. Planned: a shape test for each JSON output
+  ([#6310](https://github.com/microsoft/apm/issues/6310)), and a
+  `schema_version` in new JSON reports
   ([#3622](https://github.com/microsoft/apm/issues/3622)).
 
 ### Primitive file formats
