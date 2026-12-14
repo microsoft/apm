@@ -253,7 +253,13 @@ def _declare(world: _World) -> None:
     dump_yaml(manifest, world.project / "apm.yml")
 
 
-@pytest.mark.parametrize("command", ["install-package", "install"])
+_LOCKLESS = {
+    "install-package": ("install", _PACKAGE),
+    "install": ("install",),
+}
+
+
+@pytest.mark.parametrize("command", sorted(_LOCKLESS))
 def test_a_project_without_a_lockfile_refuses_a_moved_ref_as_a_locked_one_does(
     tmp_path: Path, apm_binary_path: Path, command: str
 ) -> None:
@@ -261,7 +267,7 @@ def test_a_project_without_a_lockfile_refuses_a_moved_ref_as_a_locked_one_does(
     world = _World(tmp_path, apm_binary_path, catalog_sha="swapped", locked=False)
     if command == "install":
         _declare(world)
-    args = ("install", *_FLAGS) if command == "install" else ("install", _PACKAGE, *_FLAGS)
+    args = (*_LOCKLESS[command], *_FLAGS)
     before = world.snapshot()
 
     refused = world.apm(*args, expected=1)
@@ -269,10 +275,25 @@ def test_a_project_without_a_lockfile_refuses_a_moved_ref_as_a_locked_one_does(
     text = _text(refused)
     assert f"ref changed: was '{_TAG}', now '{world.swapped}'" in text, _evidence(refused)
     assert "refusing to install" in text, _evidence(refused)
+    assert "--accept-ref-change" in text, _evidence(refused)
     assert not (world.project / "apm.lock.yaml").exists()
     assert not world.deployed_skill().exists()
     assert world.pinned() == _LEGACY_PIN
     assert world.snapshot() == before, "I7: a refused install changed durable state"
+
+
+@pytest.mark.parametrize("locked", [True, False], ids=["locked", "lockless"])
+def test_refresh_still_accepts_a_moved_ref_with_or_without_a_lockfile(
+    tmp_path: Path, apm_binary_path: Path, locked: bool
+) -> None:
+    """--refresh is an explicit request: it behaves as before, with or without a lockfile."""
+    world = _World(tmp_path, apm_binary_path, catalog_sha="swapped", locked=locked)
+
+    refreshed = world.apm("install", _PACKAGE, "--refresh", *_FLAGS)
+
+    assert "refusing to install" not in _text(refreshed), _evidence(refreshed)
+    assert world.locked_commit() == world.swapped
+    assert "Swapped" in world.deployed_skill().read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("command", [("update", "--yes"), ("install", "--update")])
