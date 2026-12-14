@@ -1,7 +1,7 @@
 {
   "issue": 6061,
   "fixed_in": "Unreleased",
-  "summary": "APM wrote Copilot hook files in Claude's nested shape (event -> groups -> hooks), which Copilot CLI does not run. Copilot hook files now hold flat entries, one per handler; a group with a specific matcher has no Copilot equivalent and is skipped for Copilot only, with one warning, while Claude and the other targets keep it.",
+  "summary": "APM wrote Copilot hook files in Claude's nested shape (event -> groups -> hooks), which Copilot CLI does not run. Copilot hook files now hold flat entries, one per handler; a group with a specific matcher has no Copilot equivalent and is skipped for Copilot only, with one warning per matcher, while Claude and the other targets keep it.",
   "failure_modes": [
     "outcome"
   ],

@@ -786,38 +786,49 @@ def representable_hooks(
     return result, dropped
 
 
-def _warn_skipped_copilot_group(package: str, hook_file: str, event: str, matcher: object) -> None:
+def warn_skipped_copilot_groups(
+    package: str, hook_file: str, skipped: list[tuple[str, str, int]]
+) -> None:
+    """One warning per (event, matcher) that :func:`to_copilot_hook_entries` skipped.
+
+    The integrator calls this only when it (re)writes the Copilot hook file, so a
+    no-op install prints nothing and settles (#6061).
+    """
     from apm_cli.utils.console import _rich_warning
 
-    _rich_warning(
-        f"Hook group skipped for Copilot only: package '{printable_ascii_text(package)}' "
-        f"({printable_ascii_text(hook_file)}) {printable_ascii_text(event)} matcher "
-        f"'{printable_ascii_text(str(matcher))}' has no Copilot equivalent, because Copilot "
-        "hook entries take no matcher. Claude and other targets keep it.",
-        symbol="warning",
-    )
+    for event, matcher, groups in skipped:
+        counted = f" ({groups} groups)" if groups > 1 else ""
+        _rich_warning(
+            f"Hook group skipped for Copilot only: package '{printable_ascii_text(package)}' "
+            f"({printable_ascii_text(hook_file)}) {printable_ascii_text(event)} matcher "
+            f"'{printable_ascii_text(matcher)}'{counted} has no Copilot equivalent, because "
+            "Copilot hook entries take no matcher. Claude and other targets keep it.",
+            symbol="warning",
+        )
 
 
 def to_copilot_hook_entries(
-    entries: list, event: str, warn_for: tuple[str, str] | None = None
+    entries: list, event: str, skipped: list[tuple[str, str, int]] | None = None
 ) -> list:
     """Render one event's entries in Copilot's flat per-entry shape (#6061).
 
     Copilot CLI skips an entry that wraps its handlers in a ``hooks`` group.
     A group with no matcher or a match-all matcher becomes one flat entry per
     handler (``timeout`` -> ``timeoutSec``); a group with any other matcher
-    is skipped for Copilot only, with one warning per group. An entry that
-    is already flat is kept as written.
+    is skipped for Copilot only and recorded in *skipped* as one
+    ``(event, matcher, groups)`` row per distinct matcher, for
+    :func:`warn_skipped_copilot_groups`. An entry that is already flat is
+    kept as written.
     """
     flat: list = []
+    counts: dict[str, int] = {}
     for entry in entries:
         if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
             flat.append(copy.deepcopy(entry))
             continue
         matcher = entry.get("matcher")
         if matcher not in MATCH_ALL_MATCHERS:
-            if warn_for is not None:
-                _warn_skipped_copilot_group(*warn_for, event, matcher)
+            counts[str(matcher)] = counts.get(str(matcher), 0) + 1
             continue
         for handler in entry["hooks"]:
             rendered = copy.deepcopy(handler)
@@ -827,6 +838,8 @@ def to_copilot_hook_entries(
                 if "_apm_source" in entry:
                     rendered.setdefault("_apm_source", entry["_apm_source"])
             flat.append(rendered)
+    if skipped is not None:
+        skipped.extend((event, matcher, groups) for matcher, groups in counts.items())
     return flat
 
 

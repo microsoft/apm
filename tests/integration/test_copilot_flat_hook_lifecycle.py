@@ -4,9 +4,9 @@ GitHub Copilot CLI reads ``.github/hooks/*.json`` as flat entries per event
 (``{"type": "command", "command": ..., "timeoutSec": ...}``) and silently
 skips Claude's nested ``{"hooks": [...]}`` groups. A package hook group is
 flattened for Copilot when it has no matcher or a match-all matcher; a group
-with a specific matcher is skipped for Copilot only, with one warning, and
-Claude keeps it. A nested file an earlier APM wrote is rewritten to the flat
-shape on the next install; an edited one is kept.
+with a specific matcher is skipped for Copilot only, with one warning per
+matcher, and Claude keeps it. A nested file an earlier APM wrote is rewritten
+to the flat shape on the next install; an edited one is kept.
 """
 
 from __future__ import annotations
@@ -52,6 +52,7 @@ _DOCUMENT = {
         "PreToolUse": [
             _group("echo any-tool", matcher="*"),
             _group("echo bash-only", matcher="Bash"),
+            _group("echo bash-too", matcher="Bash"),
         ],
     }
 }
@@ -88,6 +89,7 @@ _EARLIER_NESTED = {
         "preToolUse": [
             _group("echo any-tool", matcher="*"),
             _group("echo bash-only", matcher="Bash"),
+            _group("echo bash-too", matcher="Bash"),
         ],
     },
     "version": 1,
@@ -119,15 +121,18 @@ def test_copilot_hooks_are_flat_entries_and_claude_keeps_its_groups(
     assert [e["command"] for e in hooks["preToolUse"]] == ["echo any-tool"]
 
     output = " ".join((result.stdout + result.stderr).split())
+    # I9: two 'Bash' groups under one event give one line, not two identical ones.
     assert output.count("matcher 'Bash'") == 1, output
+    assert "matcher 'Bash' (2 groups) has no Copilot equivalent" in output, output
     assert "skipped for Copilot only" in output
     assert "Claude and other targets keep it" in output
 
     claude = json.loads((root / _CLAUDE).read_text(encoding="utf-8"))["hooks"]
-    assert [group.get("matcher") for group in claude["PreToolUse"]] == ["*", "Bash"]
+    assert [group.get("matcher") for group in claude["PreToolUse"]] == ["*", "Bash", "Bash"]
     assert [group["hooks"][0]["command"] for group in claude["PreToolUse"]] == [
         "echo any-tool",
         "echo bash-only",
+        "echo bash-too",
     ]
     assert claude["SessionStart"][0]["hooks"][0]["command"] == "echo start"
 

@@ -435,3 +435,55 @@ def test_an_attested_hit_whose_output_fails_never_runs_the_full_pipeline(
     assert code != 0, stdout + stderr
     assert "attested hit" in _traces(stderr), stderr
     assert "Installing dependencies" not in stdout, stdout + stderr
+
+
+_SKIPPED = "Hook group skipped for Copilot only"
+
+
+def _copilot_hook_files(project: Path) -> dict[str, bytes]:
+    hooks = project / ".github" / "hooks"
+    return {path.name: path.read_bytes() for path in sorted(hooks.glob("*.json"))}
+
+
+def _skipped_sources(stdout: str) -> list[str]:
+    """The hook source each skip warning names; it deploys to ``<package>-<source>``."""
+    lines = [" ".join(line.split()) for line in stdout.splitlines() if _SKIPPED in line]
+    assert all("matcher 'Write'" in line for line in lines), lines
+    return [re.search(r"\((\S+\.json)\)", line).group(1) for line in lines]
+
+
+@pytest.mark.parametrize("world_install", ["tree-10-matcher"], indirect=True)
+def test_a_copilot_skipped_matcher_warns_on_rewrite_then_settles(world_install) -> None:
+    """#6061: a hook group Copilot cannot hold is named when its file is (re)written;
+    a no-op install does not repeat it, settles, and the next one is an attested hit."""
+    install, project, world = world_install
+
+    first = install()
+    assert first[0] == 0, first[1] + first[2]
+    written = _copilot_hook_files(project)
+    sources = _skipped_sources(first[1])
+    assert written and len(sources) == len(set(sources)) == len(written), first[1]
+    for name in written:
+        assert sum(name.endswith(f"-{source}") for source in sources) == 1, (name, sources)
+
+    second = install()
+    assert second[0] == 0, second[1] + second[2]
+    assert _copilot_hook_files(project) == written
+    # Only the live "Parked MCP server" notice may print; it never unsettles a run.
+    assert not _skipped_sources(second[1]), second[1]
+    assert "attested" in _traces(second[2]), second[2]
+    assert not any(t.startswith("no attestation") for t in _traces(second[2])), second[2]
+    assert _records(world), "the settled no-op recorded its attestation"
+
+    third = install()
+    _assert_attested_hit(third)
+    assert not _skipped_sources(third[1]), third[1]
+
+    # A deleted hook file is rewritten: named again, and the record does not answer.
+    victim = project / ".github" / "hooks" / sorted(written)[0]
+    victim.unlink()
+    fourth = install()
+    _assert_not_attested_hit(fourth)
+    assert victim.read_bytes() == written[victim.name]
+    (source,) = _skipped_sources(fourth[1])
+    assert victim.name.endswith(f"-{source}"), (victim.name, source)
