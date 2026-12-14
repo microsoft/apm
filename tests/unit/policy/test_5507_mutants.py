@@ -59,6 +59,9 @@ def _mutate(monkeypatch: pytest.MonkeyPatch, old: str, new: str) -> None:
     checks = importlib.import_module("apm_cli.policy.policy_checks")
     if hasattr(checks, "unmanaged_scan"):
         monkeypatch.setattr(checks, "unmanaged_scan", mutant)
+    # The boundary cell's module binds unmanaged_scan at import; swap that binding too.
+    roots = importlib.import_module("tests.unit.policy.test_unmanaged_projection_roots")
+    monkeypatch.setattr(roots, "unmanaged_scan", mutant)
 
 
 def _fails(cell: str) -> bool:
