@@ -131,9 +131,14 @@ ENV_ALLOWLIST = (
     "XDG_DATA_HOME",
     "XDG_STATE_HOME",
 )
-# Read by the CLI, but never part of a verdict or its output: test seams and the
-# fast-path trace switch (its line goes to stderr and is not recorded).
+# Shell bookkeeping (#6339): the shell rewrites these on every nesting level,
+# command or `cd`, and no install verdict or output depends on them. A run copies
+# them with the whole environment (a child process env), so they are never keyed.
+SHELL_BOOKKEEPING_ENV = ("_", "OLDPWD", "PS1", "SHLVL", "TERM_SESSION_ID")
+# Read by the CLI, but never part of a verdict or its output: test seams, shell
+# bookkeeping and the fast-path trace switch (its line goes to stderr and is not recorded).
 ENV_NOT_VERDICT = (
+    *SHELL_BOOKKEEPING_ENV,
     "APM_INSTALL_FAST_PATH",
     "APM_TEST_FAIL_LOCK_REPLACE",
     "APM_TEST_FOREIGN_OWNED",

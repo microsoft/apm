@@ -469,6 +469,43 @@ def test_a_variable_the_run_read_by_name_misses_and_never_leaves_its_value(
     assert capsys.readouterr().out == ""
 
 
+def _record_copying_the_environment() -> None:
+    """A run that hands a copy of its whole environment to a child (subprocess env)."""
+    with verdict_record.recording(["install"]):
+        assert os.environ.copy()
+        sys.stdout.write(_OUTPUT)
+        verdict_record.note_verified_noop()
+
+
+def test_the_same_install_through_a_nested_shell_still_hits(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """#6339: `bash -c 'apm install'` only moves shell bookkeeping (SHLVL, _)."""
+    for name, value in (("SHLVL", "1"), ("_", "/usr/local/bin/apm"), ("OLDPWD", "/tmp")):
+        monkeypatch.setenv(name, value)
+    _record_copying_the_environment()
+    for name, value in (("SHLVL", "2"), ("_", "/bin/bash"), ("OLDPWD", "/")):
+        monkeypatch.setenv(name, value)
+    capsys.readouterr()
+
+    assert verdict_record.replay(["install"]) is True
+    assert "up to date in " in capsys.readouterr().out
+
+
+def test_a_copied_variable_that_can_change_the_result_still_misses(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setenv("SHLVL", "1")
+    monkeypatch.setenv("MY_MCP_TOKEN", "one")
+    _record_copying_the_environment()
+    monkeypatch.setenv("SHLVL", "2")
+    monkeypatch.setenv("MY_MCP_TOKEN", "two")
+    capsys.readouterr()
+
+    assert verdict_record.replay(["install"]) is False
+    assert capsys.readouterr().out == ""
+
+
 def test_git_config_a_child_git_reads_is_a_verdict_input(project: Path, capsys) -> None:
     """The no-op's `git remote` honors url.insteadOf: a hit keys every git config scope."""
     _record()
