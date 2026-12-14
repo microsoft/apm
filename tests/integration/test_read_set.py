@@ -1191,19 +1191,3 @@ def test_a_same_size_edit_that_restores_mtime_is_never_hashed_as_the_read(tmp_pa
     with pytest.raises(ValueError, match=r"changed while read"):
         read_set._digest(str(racy), info)
     assert racy.read_text(encoding="utf-8") == "bbbb"
-
-
-@pytest.mark.parametrize(
-    ("field", "point"),
-    [
-        ("/mnt/a\\040b", "/mnt/a b"),
-        ("/mnt/a\\011b", "/mnt/a\tb"),
-        ("/mnt/a\\012b", "/mnt/a\nb"),
-        ("/mnt/a\\134b", "/mnt/a\\b"),
-    ],
-    ids=["space", "tab", "newline", "backslash"],
-)
-def test_a_mount_point_decodes_every_kernel_escape(field, point) -> None:
-    """AUD T5: an undecoded mount point never matches, so the parent mount's type
-    would be trusted for a FUSE or NFS listing under it."""
-    assert listing_capability._unescape_mount(field) == point

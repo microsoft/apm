@@ -7,7 +7,7 @@ import os
 
 import pytest
 
-from apm_cli.install import local_repass_record, read_set
+from apm_cli.install import listing_capability, local_repass_record, read_set
 
 pytestmark = [pytest.mark.unit, pytest.mark.promise("P-PERF-count-budgets")]
 
@@ -80,3 +80,19 @@ def test_a_styled_allowlisted_notice_still_records() -> None:
         assert local_repass_record._output_refusal(_NOOP + styled, "") == ""
     finally:
         static_notices.reset()
+
+
+@pytest.mark.parametrize(
+    ("field", "point"),
+    [
+        ("/mnt/a\\040b", "/mnt/a b"),
+        ("/mnt/a\\011b", "/mnt/a\tb"),
+        ("/mnt/a\\012b", "/mnt/a\nb"),
+        ("/mnt/a\\134b", "/mnt/a\\b"),
+    ],
+    ids=["space", "tab", "newline", "backslash"],
+)
+def test_a_mount_point_decodes_every_kernel_escape(field, point) -> None:
+    """AUD T5: an undecoded mount point never matches, so the parent mount's type
+    would be trusted for a FUSE or NFS listing under it."""
+    assert listing_capability._unescape_mount(field) == point
