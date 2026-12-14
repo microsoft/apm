@@ -386,6 +386,8 @@ def shape_command_line(text: str) -> str:
     """
     import shlex
 
+    if any(mark in text for mark in _LITERAL_OPERATORS.values()):
+        return COMMAND_PLACEHOLDER  # a stand-in in the input could pass as an operator: fail closed
     truncated = len(text) > COMMAND_DISPLAY_CAP
     text = _literal_operators(_mask_substitutions(text[:COMMAND_DISPLAY_CAP]))
     windows = _COMMAND_WINDOWS_PATH_RE.search(_COMMAND_QUOTED_RE.sub("", text))

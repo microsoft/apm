@@ -388,3 +388,40 @@ def test_a_quoted_or_escaped_operator_is_a_value_not_an_operator(operator: str) 
 
     assert S not in shown, shown
     assert shown == f"srv --payload {R}", shown
+
+
+_STAND_INS = frozenset(chr(0xE000 + index) for index in range(7))
+
+
+def test_a_command_holding_a_stand_in_is_masked_whole() -> None:
+    """Input that already holds a private stand-in could pass for an operator: fail closed."""
+    shown = display_hook_command(f"srv --payload {chr(0xE000)} {S}")
+
+    assert shown == R, shown
+
+
+@pytest.mark.parametrize(
+    "caller",
+    ["display_hook_command", "summarize_hook_command", "display_hook_document", "_hook_lines"],
+)
+def test_no_display_caller_emits_a_stand_in(caller: str, tmp_path) -> None:
+    import json
+
+    from apm_cli.hook_contract import display_hook_document
+    from apm_cli.security.trust import _hook_lines
+
+    command = "./run.sh --sep ';' --pipe '|' --amp \\& \"(x)\""
+    if caller == "display_hook_command":
+        shown = display_hook_command(command)
+    elif caller == "summarize_hook_command":
+        shown = summarize_hook_command({"command": command})
+    elif caller == "display_hook_document":
+        shown = display_hook_document({"command": command})
+    else:
+        hook = tmp_path / "h.json"
+        document = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": command}]}]}}
+        hook.write_text(json.dumps(document), encoding="utf-8")
+        shown = "\n".join(_hook_lines(hook))
+
+    assert shown.isascii(), shown
+    assert not _STAND_INS & set(shown), shown
