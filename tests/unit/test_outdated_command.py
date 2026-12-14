@@ -117,6 +117,29 @@ class TestOutdatedCommand:
             assert result.exit_code == 1
             assert "No lockfile" in result.output
 
+    @patch(_PATCH_MIGRATE)
+    @patch(_PATCH_GET_LOCKFILE_PATH)
+    @patch(_PATCH_GET_APM_DIR)
+    @patch(_PATCH_LOCKFILE)
+    def test_unreadable_lockfile_json_is_one_error_document(
+        self, mock_lf_cls, mock_get_apm_dir, mock_get_path, mock_migrate
+    ):
+        """#2070: a lockfile that raises still prints one sanitized JSON document."""
+        import json
+
+        with self._chdir_tmp() as tmp:
+            mock_get_apm_dir.return_value = tmp
+            mock_get_path.return_value = tmp / "apm.lock.yaml"
+            mock_lf_cls.read.side_effect = ValueError("bad lockfile /home/alice/p/apm.lock.yaml")
+
+            result = self.runner.invoke(cli, ["outdated", "--format", "json"])
+
+            assert result.exit_code == 1
+            doc = json.loads(result.stdout)
+            assert doc["ok"] is False
+            assert doc["errors"][0]["code"] == "outdated-failed"
+            assert "/home/alice" not in result.stdout
+
     # --- Empty lockfile (no deps) ---
 
     @patch(_PATCH_MIGRATE)

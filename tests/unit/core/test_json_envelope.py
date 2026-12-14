@@ -33,6 +33,7 @@ def test_report_puts_payload_under_data_and_omits_empty_errors() -> None:
     [
         ("fetch https://user:s3cret@host.example/org/repo.git failed", "s3cret"),
         ("https://host.example/org/repo?token=abc123", "abc123"),
+        ("https://reader:password@host.example/repo?auth=private", "private"),
         ("Failed to parse /home/alice/proj/apm.yml: bad", "/home/alice"),
         (r"Failed to parse C:\Users\alice\apm.yml", "alice"),
         ("~/secret/dir/file", "secret"),

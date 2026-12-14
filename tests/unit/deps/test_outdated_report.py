@@ -64,3 +64,14 @@ def test_all_compared_is_complete_and_versions_stay_apart_from_refs() -> None:
     row = doc["data"]["packages"][0]
     assert doc["data"]["coverage"]["complete"] is True
     assert row["locked"] == {"version": None, "ref": "v1.0.0", "commit": "a" * 40}
+
+
+def test_locked_commit_is_sanitized_like_other_pin_fields() -> None:
+    dep = LockedDependency(repo_url="acme/a", resolved_commit="https://u:tok@h.example/x")
+    doc, _ = build_outdated_report(
+        scope="project",
+        locked=[dep],
+        skipped=[],
+        checked=[(dep, OutdatedRow("acme/a", "main", "-", "unknown"))],
+    )
+    assert "tok" not in doc["data"]["packages"][0]["locked"]["commit"]

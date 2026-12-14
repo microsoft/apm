@@ -715,6 +715,15 @@ def _outdated_json(global_, verbose, parallel_checks, cmd_logger) -> None:
                 schema_version=SCHEMA_VERSION,
             )
             exit_code = 1
+        except Exception as exc:
+            # An unreadable lockfile or registry context still yields one document.
+            doc = report(
+                COMMAND,
+                ok=False,
+                errors=[error_entry("outdated-failed", f"apm outdated failed: {exc}")],
+                schema_version=SCHEMA_VERSION,
+            )
+            exit_code = 1
         else:
             doc, exit_code = build_outdated_report(
                 scope=run.scope,
