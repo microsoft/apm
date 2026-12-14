@@ -170,7 +170,7 @@ def _proxy_probe_headers(
         return headers
     port = dep_ref.port if isinstance(dep_ref.port, int) else None
     own = proxy_origin("https", proxy_authority(dep_ref.host or "", port))
-    if is_mode_1 and own is not None and proxy_origin(scheme, host) == own:
+    if is_mode_1:
         ctx = auth_resolver.resolve_for_dep(dep_ref)
         if ctx and getattr(ctx, "token", None):
             headers.update(AuthResolver.bearer_headers(ctx.token))
