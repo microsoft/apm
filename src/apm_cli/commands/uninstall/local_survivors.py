@@ -130,8 +130,10 @@ def survivor_skill_winners(survivors, lockfile, default_targets) -> object:
         locked_depth,
         node_id,
         select_skill_winners,
+        selected_route_sources,
         skill_target_names,
     )
+    from ...integration.skill_preflight import selected_skill_sources
 
     claims = []
     for dep_ref, package_info, targets in survivors:
@@ -150,6 +152,9 @@ def survivor_skill_winners(survivors, lockfile, default_targets) -> object:
                     selected=selection.skill_subset,
                     skill_pairing=selection.skill_pairing,
                     target_names=target_names,
+                    source_selection=selected_route_sources(
+                        selected_skill_sources(package_info), package_info, selection.skill_subset
+                    ),
                 ),
             )
         )

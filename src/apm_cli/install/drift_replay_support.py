@@ -356,7 +356,9 @@ def replay_skill_winners(
                     skill_pairing=selection.skill_pairing,
                     target_names=target_names,
                     source_selection=(
-                        decided_skill_sources(skill_integrator, package_info)
+                        decided_skill_sources(
+                            skill_integrator, package_info, selection.skill_subset
+                        )
                         if skill_integrator is not None
                         else None
                     ),

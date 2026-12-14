@@ -110,6 +110,57 @@ def test_a_package_the_graph_does_not_rank_is_never_treated_as_declared(
     assert winners.winner_of("review") == "acme/tools"
 
 
+@pytest.mark.parametrize(
+    "selected", [["*"], ["nested/review"], ["review"]], ids=["all", "path", "name"]
+)
+def test_a_persisted_selection_claims_the_skill_it_deploys(tmp_path, selected) -> None:
+    """Replay and survivors pass the persisted ``skills:`` value: it matches as deployment does."""
+    from apm_cli.install.skill_winners import effective_skill_names
+    from apm_cli.models.apm_package import APMPackage, DependencyReference, PackageInfo, PackageType
+
+    root = tmp_path / "tools"
+    (root / ".apm" / "skills" / "review").mkdir(parents=True)
+    (root / ".apm" / "skills" / "review" / "SKILL.md").write_text("---\nname: review\n---\n")
+    (root / "apm.yml").write_text("name: tools\nversion: 1.0.0\n")
+    info = PackageInfo(
+        package=APMPackage.from_apm_yml(root / "apm.yml"),
+        install_path=root,
+        dependency_ref=DependencyReference.parse("acme/tools"),
+        package_type=PackageType.APM_PACKAGE,
+    )
+
+    assert effective_skill_names(info, selected=selected, target_names=("claude",)) == {"review"}
+
+
+def test_a_reanchor_decides_one_skill_name_across_every_root(tmp_path, monkeypatch) -> None:
+    """A deeper provider of a skill in one root loses it in every root (#5832): it is never
+    predicted as a root's writer just because the shallower one ships elsewhere."""
+    from apm_cli.commands.uninstall.local_reanchor import LocalReanchorPlan
+    from apm_cli.commands.uninstall.local_reanchor_writers import carried_writers
+    from apm_cli.deps.lockfile import LockedDependency, LockFile
+
+    claude = ".claude/skills/shared/asset.txt"
+    copilot = ".github/skills/shared/asset.txt"
+    for path in (claude, copilot):
+        (tmp_path / path).parent.mkdir(parents=True)
+        (tmp_path / path).write_bytes(b"x")
+    lock = LockFile()
+    lock.add_dependency(LockedDependency(repo_url="acme/e"))
+    lock.add_dependency(LockedDependency(repo_url="acme/z", depth=2))
+    plan = LocalReanchorPlan(renames={"old": "acme/e"})
+
+    def render(*args, on_package, **kwargs):
+        on_package("acme/e", [claude], tmp_path)
+        on_package("acme/z", [copilot], tmp_path)
+        return tmp_path
+
+    monkeypatch.setattr("apm_cli.integration.cleanup._render_locked", render)
+    from apm_cli.commands.uninstall.local_reanchor import LocalReanchorRefused
+
+    with pytest.raises(LocalReanchorRefused, match="would change its writer"):
+        carried_writers(lock, plan, tmp_path, str, {"acme/e": 3})
+
+
 def test_carried_writers_indexes_skill_providers_once(tmp_path, monkeypatch) -> None:
     """Adding members must not rescan the whole render for each member (#5832)."""
     from apm_cli.commands.uninstall.local_reanchor import LocalReanchorPlan

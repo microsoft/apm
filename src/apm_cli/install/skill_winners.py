@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from types import MappingProxyType
 
 
@@ -138,8 +139,12 @@ def effective_skill_names(
     names: set[str] = set()
     if selection.route == "native":
         names.add(promoted_skill_name(package_info.install_path.name))
+    from apm_cli.models.dependency.subsets import skill_subset_filter_tokens
+
+    # Persisted selections (``["*"]``, ``nested/review``) match as deployment does.
+    tokens = None if selected is None else skill_subset_filter_tokens(selected)
     name_filter = SkillIntegrator._paired_name_filter(
-        None if selected is None else frozenset(selected), skill_pairing, target_names
+        None if tokens is None else frozenset(tokens), skill_pairing, target_names
     )
     # Every listed source holds a SKILL.md (each listing route checks it), so no second stat.
     for source in selection.children.values():
@@ -211,7 +216,26 @@ def source_memo_key(package_info) -> tuple[str, str, str] | None:
     return dep_ref.get_unique_key(), str(getattr(package_info, "package_type", None)), str(path)
 
 
-def decided_skill_sources(skill_integrator, package_info):
+def selected_route_sources(selection, package_info, skill_subset):
+    """*selection* as the skill write deploys it: a walked bundle lists the selected paths.
+
+    A walked bundle's implicit listing leaves out skills a ``skills:`` path
+    selects explicitly; the decision and the write both use this narrowed one.
+    """
+    from copy import copy
+    from dataclasses import replace
+
+    from apm_cli.integration.skill_discovery import resolved_skill_paths, walks_bundle
+
+    if selection.route != "bundle" or not skill_subset or not walks_bundle(package_info):
+        return selection
+    resolved = copy(package_info)
+    resolved.install_path = Path(package_info.install_path).resolve()
+    paths = resolved_skill_paths(resolved.install_path, skill_subset, resolved)
+    return replace(selection, children=paths)
+
+
+def decided_skill_sources(skill_integrator, package_info, skill_subset=None):
     """List *package_info*'s skill sources once per run and keep them for the write.
 
     The decision and the integrator read the same ``SkillSourceSelection``
@@ -225,7 +249,9 @@ def decided_skill_sources(skill_integrator, package_info):
     memo = skill_integrator.skill_source_memo
     if key is not None and key in memo:
         return memo[key]
-    selection = selected_skill_sources(package_info)
+    selection = selected_route_sources(
+        selected_skill_sources(package_info), package_info, skill_subset
+    )
     if key is not None:
         memo[key] = selection
     return selection
@@ -257,7 +283,9 @@ def plan_skill_target_names(plan) -> tuple[str, ...]:
     return () if plan is None else skill_target_names(plan.projection_targets)
 
 
-def install_skill_winners(ctx, materialized, deployment_plans, skill_pairings=None) -> SkillWinners:
+def install_skill_winners(
+    ctx, materialized, deployment_plans, skill_pairings=None, skill_subsets=None
+) -> SkillWinners:
     """Decide every contested skill name of an install run, once, before its first write.
 
     The decision is handed to the run's skill integrator; every skill write
@@ -268,6 +296,7 @@ def install_skill_winners(ctx, materialized, deployment_plans, skill_pairings=No
     ranks = _graph_ranks(getattr(ctx, "dependency_graph", None))
     lockfile = getattr(ctx, "existing_lockfile", None)
     skill_pairings = skill_pairings or {}
+    skill_subsets = skill_subsets or {}
     skill_integrator = ctx.integrators["skill"]
     skill_integrator.skill_source_memo = {}
     claims: list[SkillClaim] = []
@@ -290,7 +319,7 @@ def install_skill_winners(ctx, materialized, deployment_plans, skill_pairings=No
             selected=selected,
             skill_pairing=skill_pairings.get(key),
             target_names=target_names,
-            source_selection=decided_skill_sources(skill_integrator, info),
+            source_selection=decided_skill_sources(skill_integrator, info, skill_subsets.get(key)),
         )
         claims.append(SkillClaim(key, depth, nid, names))
     claims += _retained_claims(lockfile, set(integrated), ranks)

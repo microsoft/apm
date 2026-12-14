@@ -68,13 +68,13 @@ def carried_writers(
     for path, rendered in sorted(providers.items()):
         if not reranked.intersection(rendered):
             continue
-        skill_dir = _skill_dir(path, skill_roots)
-        candidates = rendered if skill_dir is None else skill_providers[skill_dir]
+        skill = _skill_name(path, skill_roots)
+        candidates = rendered if skill is None else skill_providers[skill]
         if any(key not in rank for key in candidates):
             raise refuse(path, "has a writer APM cannot order")
-        if skill_dir is not None and skill_dir not in eligible_by_skill:
-            eligible_by_skill[skill_dir] = _shallowest(candidates, rank)
-        eligible = candidates if skill_dir is None else eligible_by_skill[skill_dir]
+        if skill is not None and skill not in eligible_by_skill:
+            eligible_by_skill[skill] = _shallowest(candidates, rank)
+        eligible = candidates if skill is None else eligible_by_skill[skill]
         writer = _ranked_writer(rendered, eligible, rank)
         if writer is None:
             # Only a deeper provider of the skill ships this member: install would not write it.
@@ -97,27 +97,27 @@ def carried_writers(
     return writers
 
 
-def _skill_dir(path: str, skill_roots: dict) -> str | None:
-    """The skill directory *path* belongs to (``<skills root><name>``), if any."""
+def _skill_name(path: str, skill_roots: dict) -> str | None:
+    """The deployed skill name *path* belongs to (``<skills root><name>/...``), if any."""
     root = next((root for root in skill_roots if path.startswith(root)), None)
     if root is None:
         return None
-    return root + path[len(root) :].split("/", 1)[0]
+    return path[len(root) :].split("/", 1)[0]
 
 
 def _skill_providers(providers: dict, skill_roots: dict) -> dict[str, frozenset[str]]:
-    """Every package that renders anything of each skill directory, in one pass.
+    """Every package that renders anything of each skill name, in any root, in one pass.
 
-    Install picks one winner per skill name and only it deploys the directory
-    (#5832), so a member's writer is chosen over everyone shipping the skill,
-    not over the packages that happen to ship that member.
+    Install picks one winner per skill name across every root (#5832), so a
+    member's writer is chosen over everyone shipping the skill anywhere, not
+    over the packages that happen to ship that member or that root.
     """
     index: dict[str, set[str]] = {}
     for path, keys in providers.items():
-        skill_dir = _skill_dir(path, skill_roots)
-        if skill_dir is not None:
-            index.setdefault(skill_dir, set()).update(keys)
-    return {skill_dir: frozenset(keys) for skill_dir, keys in index.items()}
+        skill = _skill_name(path, skill_roots)
+        if skill is not None:
+            index.setdefault(skill, set()).update(keys)
+    return {skill: frozenset(keys) for skill, keys in index.items()}
 
 
 def _shallowest(candidates: Any, rank: dict[str, tuple[int, int]]) -> frozenset[str]:

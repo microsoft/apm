@@ -1609,7 +1609,8 @@ def _sync_integrations_after_uninstall(
     }
     # This run's integrators are fresh, so the decision needs no restoring.
     _integrators["skills"].skill_winners = survivor_skill_winners(
-        [(ref, info, planned.get(ref.get_unique_key())) for ref, info in validated_survivors],
+        # A gate-excluded survivor is not rebuilt and keeps no skill: it claims nothing.
+        [(ref, info, planned.get(ref.get_unique_key(), [])) for ref, info in validated_survivors],
         lockfile,
         _resolved_targets,
     )

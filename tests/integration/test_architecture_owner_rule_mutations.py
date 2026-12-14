@@ -448,7 +448,7 @@ def test_manifest_rewrite_cannot_drop_the_atomic_publish(replacement: str) -> No
         ),
         pytest.param(
             "src/apm_cli/install/template.py",
-            "install_skill_winners(ctx, prepared, plans, pairings)",
+            "install_skill_winners(ctx, prepared, plans, pairings, subsets)",
             "None",
             id="skip-skill-decision",
         ),
