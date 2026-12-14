@@ -103,6 +103,7 @@ WRITE_SET = {
         "project:apm.lock.yaml",
         "project:apm_modules",
         "project:.gitignore",
+        "project:.gitattributes",
         "project:.apm-local",
         "home:.apm/deployment-receipts",
         "home:.apm-local",

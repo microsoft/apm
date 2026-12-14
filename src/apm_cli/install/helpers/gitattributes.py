@@ -266,7 +266,7 @@ def _info(logger: Any, message: str) -> None:
     if logger is not None and hasattr(logger, "progress"):
         logger.progress(message)
     else:
-        _rich_info(message)
+        _rich_info(message, symbol="info")
 
 
 class _Target:
@@ -341,10 +341,15 @@ def _sync(target: _Target, *, logger: Any = None) -> None:
     verdict_record.unknown("gitattributes generated-marking write")
     if outcome.text is None:
         write_seam.unlink(target.path, missing_ok=True)
+        _info(
+            logger, f"Removed {GITATTRIBUTES_FILENAME}: it held only APM's generated-file marking"
+        )
         return
     write_seam.atomic_write_text(target.path, outcome.text, normalize_line_endings=False)
     if outcome.created_block:
         _info(logger, OPT_OUT_HINT)
+    else:
+        _info(logger, f"Updated generated-file marking in {GITATTRIBUTES_FILENAME}")
 
 
 def _lock_stamp(project_root: Path) -> tuple[int, int, int] | None:
@@ -365,6 +370,17 @@ def _exit_refused(error: GeneratedMarkingRefused) -> None:
     sys.exit(1)
 
 
+# Set by the frozen disposition's single reader (InstallService.frozen_disposition).
+_FROZEN_RUN: list[bool] = []
+
+
+def note_frozen_run(frozen: bool) -> None:
+    """A --frozen install (explicit or CI-implied) reproduces the lock: it never
+    writes ``.gitattributes``, so a CI checkout or a bot branch stays clean."""
+    if frozen:
+        _FROZEN_RUN.append(True)
+
+
 def keeps_generated_marking(run: Callable[..., _T]) -> Callable[..., _T]:
     """Wrap a project-scope lifecycle command so the block follows its lockfile.
 
@@ -377,7 +393,7 @@ def keeps_generated_marking(run: Callable[..., _T]) -> Callable[..., _T]:
     @wraps(run)
     def wrapped(*args: Any, **kwargs: Any) -> _T:
         arguments = signature.bind_partial(*args, **kwargs).arguments
-        if any(arguments.get(name) for name in ("dry_run", "global_", "check_only")):
+        if any(arguments.get(name) for name in ("dry_run", "global_", "check_only", "frozen")):
             return run(*args, **kwargs)
         root = arguments.get("root")
         target = _Target(Path(root) if root else Path.cwd())
@@ -388,6 +404,7 @@ def keeps_generated_marking(run: Callable[..., _T]) -> Callable[..., _T]:
         except GeneratedMarkingRefused as error:
             _exit_refused(error)
         lock_before = _lock_stamp(target.project_root)
+        _FROZEN_RUN.clear()
         succeeded = False
         try:
             result = run(*args, **kwargs)
@@ -400,7 +417,7 @@ def keeps_generated_marking(run: Callable[..., _T]) -> Callable[..., _T]:
             succeeded = exit_.exit_code == 0
             raise
         finally:
-            if succeeded or _lock_stamp(target.project_root) != lock_before:
+            if not _FROZEN_RUN and (succeeded or _lock_stamp(target.project_root) != lock_before):
                 _sync_after(target, strict=succeeded)
 
     return wrapped

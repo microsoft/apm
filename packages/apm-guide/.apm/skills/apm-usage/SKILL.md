@@ -28,7 +28,7 @@ agents, skills, and MCP server configurations across projects.
 
 - **Commit these files:** apm.yml, apm.lock.yaml and .gitignore (plus .apm/ if you author primitives). Deployed harness files (.github/, .claude/, .agents/, .mcp.json, AGENTS.md) are optional: any clone rebuilds them from the lockfile; commit them only when something reads the repo without running APM, such as a cloud coding agent
 - **Never commit:** apm_modules/ (add to .gitignore)
-- **Generated marking:** in a git repo, install/update/uninstall/prune keep an APM-owned block at the top of the root .gitattributes marking each deployed file `linguist-generated` (user lines below it win); opt out with the committed line `# apm: generated-marking off`
+- **Generated marking:** in a git repo, install/update/uninstall/prune keep an APM-owned block at the top of the root .gitattributes marking each deployed file `linguist-generated` (user lines below it win; `--frozen`/CI installs never write it); opt out with the committed line `# apm: generated-marking off`
 - **Team sync:** after `git clone`, run `apm install` to restore dependencies
 - **Update deps:** `apm update` refreshes to latest refs (`apm install --update` is deprecated)
 - **Pin versions:** use tags (`#v1.0.0`) in production, branches for development

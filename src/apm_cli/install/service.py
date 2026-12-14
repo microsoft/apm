@@ -155,7 +155,11 @@ class InstallService:
     @staticmethod
     def frozen_disposition(source: Any) -> FrozenDisposition:
         """The single reader of an install context's ``frozen`` flag."""
-        return FrozenDisposition(replay=verdict_record.note_frozen(source.frozen is True))
+        from apm_cli.install.helpers.gitattributes import note_frozen_run
+
+        replay = verdict_record.note_frozen(source.frozen is True)
+        note_frozen_run(replay)
+        return FrozenDisposition(replay=replay)
 
     @staticmethod
     def frozen_replay_lockfile(source: Any) -> LockFile | None:

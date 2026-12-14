@@ -187,7 +187,9 @@ replace `apm install`.
   `/.claude/rules/style.md -linguist-generated` below the block keeps that
   file in review.
 - A project in a subdirectory writes to the repository-root file, with paths
-  from the root (`/packages/app/.claude/...`). `apm install -g` never writes it.
+  from the root (`/packages/app/.claude/...`). `apm install -g` and
+  `apm install --frozen` (the default in CI) never write it, so a CI checkout
+  stays clean; commit the block from a normal install.
 - If a block marker is damaged or the file has merge conflict markers, APM
   stops and changes nothing. Resolve `apm.lock.yaml`, keep either block and
   run `apm install` to regenerate it.

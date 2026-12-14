@@ -77,7 +77,8 @@ def _check_attr(repo: Path, path: str) -> str:
 class _World:
     def __init__(self, tmp_path: Path, apm_binary_path: Path, *, repo_at_project: bool = True):
         isolated = IsolatedApmEnvironment.create(tmp_path / "world", base_env=dict(os.environ))
-        self.env = isolated.subprocess_env()
+        # Outside CI: a CI marker makes install --frozen, which never writes the block.
+        self.env = {k: v for k, v in isolated.subprocess_env().items() if k not in _NO_HIT}
         self.runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=120)
         self.packages = LocalPackageFactory(isolated.work_root)
         self.alpha = self._package("alpha")
@@ -124,7 +125,10 @@ def test_install_writes_only_the_block_and_a_repeat_is_byte_and_mtime_stable(
     # GA1/GA3/GA13: a repository without .gitattributes gets only the block,
     # with exact anchored file paths (no skill directory, no lockfile line).
     assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode()
-    assert _OPT_OUT in first.stdout, _evidence(first)
+    # GA15b: the first write prints one [i] line naming the marker and the docs.
+    hint = [line for line in first.stdout.splitlines() if _OPT_OUT in line]
+    assert len(hint) == 1 and hint[0].startswith("[i] "), _evidence(first)
+    assert "install-packages/#mark-deployed-files-as-generated" in hint[0], _evidence(first)
     assert _check_attr(world.repo, ".claude/skills/alpha-skill/SKILL.md") == "set"
     assert _check_attr(world.repo, "apm.yml") == "unspecified"
 
@@ -136,6 +140,13 @@ def test_install_writes_only_the_block_and_a_repeat_is_byte_and_mtime_stable(
     assert world.attributes.stat().st_mtime_ns == stat_before
     assert _tree(world.root) == tree_before
     assert _OPT_OUT not in again.stdout, _evidence(again)
+
+    # A --frozen install (CI's default) reproduces the lock and never writes the block.
+    world.attributes.write_bytes(b"*.md text\n")
+    world.ok("install", "--frozen")
+    assert world.attributes.read_bytes() == b"*.md text\n"
+    world.ok("install")
+    assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode() + b"*.md text\n"
 
     # GA17/C16: audit is unchanged by the block.
     audit = world.apm("audit", "--ci")
@@ -190,8 +201,11 @@ def test_block_follows_the_lock_through_uninstall_delete_edit_and_prune(
     both = tuple(sorted(_ALPHA_LINES + _BETA_LINES))
     assert world.attributes.read_bytes() == _block("/", both).encode()
 
-    # GA5: uninstall removes exactly the departed package's lines.
-    world.ok("uninstall", "../beta")
+    # GA5: uninstall removes exactly the departed package's lines, and says so.
+    removed = world.ok("uninstall", "../beta")
+    assert "[i] Updated generated-file marking in .gitattributes" in removed.stdout, _evidence(
+        removed
+    )
     assert world.attributes.read_bytes() == _block("/", _ALPHA_LINES).encode()
 
     # GA10: a deleted block is re-created by the next install.
