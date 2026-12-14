@@ -64,7 +64,8 @@ Checks that enforce these rules for every release:
 - **Covers:** the lockfile format.
 - **Rule:** the [lockfile compatibility rules](../compatibility/) apply and
   stay authoritative: the `lockfile_version` decides which APM can read the
-  file, a newer writer only warns, and unknown fields survive a rewrite.
+  file, a newer writer only warns, and unknown fields survive a rewrite
+  unless they may describe content, dependencies or ownership that changed.
 - **Enforced by:**
   [`test_lockfile_field_registry.py`](https://github.com/microsoft/apm/blob/main/tests/unit/deps/test_lockfile_field_registry.py),
   [`test_lockfile_unknown_fields.py`](https://github.com/microsoft/apm/blob/main/tests/unit/deps/test_lockfile_unknown_fields.py),
@@ -99,14 +100,15 @@ Checks that enforce these rules for every release:
 - **Enforced by:**
   [`test_list_conformance.py`](https://github.com/microsoft/apm/blob/main/tests/lifecycle/scenarios/test_list_conformance.py),
   [`test_list_command.py`](https://github.com/microsoft/apm/blob/main/tests/unit/commands/test_list_command.py).
-  Planned: a `schema_version` in the other JSON reports
+  The other JSON outputs carry no `schema_version` yet, and no test checks
+  their shape. Planned: new JSON reports carry a `schema_version`
   ([#3622](https://github.com/microsoft/apm/issues/3622)).
 
 ### Primitive file formats
 
 - **Covers:** the files package authors write and APM reads, as listed in
-  [primitive types](../primitive-types/): skills, agents, instructions,
-  prompts, hooks and MCP server config.
+  [Write primitives](../../producer/write-primitives/): skills, agents,
+  instructions, prompts, hooks and MCP server config.
 - **Rule:** a file that installs today keeps installing. New optional fields
   and formats arrive in minor releases. Dropping a field or format follows the
   minor rule.
@@ -114,7 +116,9 @@ Checks that enforce these rules for every release:
   [`test_discovery_parser.py`](https://github.com/microsoft/apm/blob/main/tests/unit/primitives/test_discovery_parser.py)
   and
   [`test_primitives.py`](https://github.com/microsoft/apm/blob/main/tests/unit/primitives/test_primitives.py)
-  (skills, agents, instructions, prompts),
+  (skills, agents, instructions),
+  [`test_prompt_integrator.py`](https://github.com/microsoft/apm/blob/main/tests/unit/integration/test_prompt_integrator.py)
+  (prompts),
   [`test_hook_integrator.py`](https://github.com/microsoft/apm/blob/main/tests/unit/integration/test_hook_integrator.py)
   (hooks),
   [`test_mcp_overlays.py`](https://github.com/microsoft/apm/blob/main/tests/unit/test_mcp_overlays.py)
@@ -146,9 +150,9 @@ Checks that enforce these rules for every release:
   rule.
 - **Enforced by:**
   [`test_policy_reqs.py`](https://github.com/microsoft/apm/blob/main/tests/spec_conformance/test_policy_reqs.py)
-  (a sample policy validates against the published v0.1 schema, whose shape
-  is pinned). Planned: an
-  upgrade test over existing policies
+  (a sample policy validates against the published v0.1 schema, and selected
+  schema properties and defaults are pinned; removing a field or changing its
+  type is not caught yet). Planned: an upgrade test over existing policies
   ([#6277](https://github.com/microsoft/apm/issues/6277)).
 
 ## Related
