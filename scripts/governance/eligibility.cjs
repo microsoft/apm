@@ -130,8 +130,11 @@ async function trustedPolicy(client, repository, trustedSha) {
     const repo = await client.get(`/repos/${repository}`);
     requireValue(typeof repo.default_branch === 'string' && repo.default_branch.length > 0,
       'Default branch unavailable');
-    const commit = await client.get(`/repos/${repository}/commits/${encodeURIComponent(repo.default_branch)}`);
-    sha = commit.sha;
+    // Read the ref, not the tip commit: a train merge commit body exceeds 1 MiB.
+    const branch = repo.default_branch.split('/').map(encodeURIComponent).join('/');
+    const ref = await client.get(`/repos/${repository}/git/ref/heads/${branch}`);
+    requireValue(ref?.object?.type === 'commit', 'Default branch ref unavailable');
+    sha = ref.object.sha;
   }
   requireValue(/^[a-f0-9]{40}$/.test(sha || ''), 'Trusted default-branch SHA unavailable');
   const file = await client.get(`/repos/${repository}/contents/GOVERNANCE.md?ref=${sha}`);
@@ -240,7 +243,7 @@ function ghClient({ cwd = process.cwd(), env = process.env, execute = execFileSy
     async get(route) {
       try {
         return JSON.parse(execute(executable, ['api', '--hostname', 'github.com', '--method', 'GET', route],
-          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000, cwd, env }));
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000, maxBuffer: LIMITS.bytes, cwd, env }));
       } catch (cause) {
         const error = new Error('GitHub metadata request failed');
         const match = /\(HTTP (\d{3})\)/.exec(String(cause.stderr || ''));
