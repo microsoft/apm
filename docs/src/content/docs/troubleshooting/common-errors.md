@@ -140,6 +140,12 @@ overwrite, or delete the local file.
 
 See also: [Install failures](../install-failures/)
 
+### `<path> could not be read` or `<path> could not be listed`
+
+APM could not read a file or list a directory while verifying a package. It stops rather than skipping the path. This does not mean the bytes differ from the commit.
+
+Check the operating system error next to the path, restore access and retry the install. On Windows, verification uses extended-length paths even when staging takes the path past 260 characters.
+
 ### `Content hash mismatch for <pkg>: expected <a>, got <b>`
 
 ```
