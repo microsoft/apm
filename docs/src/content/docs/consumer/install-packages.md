@@ -190,6 +190,8 @@ replace `apm install`.
   from the root (`/packages/app/.claude/...`). `apm install -g` and
   `apm install --frozen` (the default in CI) never write it, so a CI checkout
   stays clean; commit the block from a normal install.
+- `apm audit` reports a missing or stale block as one `generated-marking`
+  warning; it never changes the exit code.
 - If a block marker is damaged or the file has merge conflict markers, APM
   stops and changes nothing. Resolve `apm.lock.yaml`, keep either block and
   run `apm install` to regenerate it.

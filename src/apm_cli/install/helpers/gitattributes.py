@@ -31,6 +31,8 @@ OPT_OUT_LINE = "# apm: generated-marking off"
 BEGIN_PREFIX = "# BEGIN apm generated files"
 END_PREFIX = "# END apm generated files"
 ATTRIBUTE = "linguist-generated"
+# The audit check that reports block drift at WARN level (GA14).
+GENERATED_MARKING_CHECK = "generated-marking"
 DOCS_URL = (
     "https://microsoft.github.io/apm/consumer/install-packages/#mark-deployed-files-as-generated"
 )
@@ -302,6 +304,36 @@ class _Target:
             plan(text, key=self.key, prefix=self.prefix, paths=[], path=self.path)
 
 
+def marking_drift(project_root: Path) -> str | None:
+    """Why the block does not match the recorded lock, or None (audit, GA14)."""
+    from ...deps.lockfile import LockFile, get_lockfile_path
+
+    target = _Target(project_root)
+    text = target.read()
+    if target.path is None or text is None:
+        return None
+    lockfile = LockFile.read(get_lockfile_path(target.project_root))
+    try:
+        outcome = plan(
+            text,
+            key=target.key,
+            prefix=target.prefix,
+            paths=deployed_paths(lockfile),
+            path=target.path,
+        )
+    except GeneratedMarkingRefused as error:
+        return str(error)
+    if outcome is None or outcome.text == text:
+        return None
+    from ...core.remediation import RESYNC_DEPLOYED
+
+    state = "has no APM block" if outcome.created_block else "has a stale APM block"
+    return (
+        f"{GITATTRIBUTES_FILENAME} {state} for the files apm.lock.yaml records as deployed; "
+        f"{RESYNC_DEPLOYED.clause()}"
+    )
+
+
 def sync_generated_marking(project_root: Path, *, logger: Any = None) -> None:
     """Bring the managed block in line with the recorded ``apm.lock.yaml``."""
     _sync(_Target(project_root), logger=logger)
@@ -374,10 +406,10 @@ def _exit_refused(error: GeneratedMarkingRefused) -> None:
 _FROZEN_RUN: list[bool] = []
 
 
-def note_frozen_run(frozen: bool) -> None:
-    """A --frozen install (explicit or CI-implied) reproduces the lock: it never
-    writes ``.gitattributes``, so a CI checkout or a bot branch stays clean."""
-    if frozen:
+def note_frozen_run(replay: bool) -> None:
+    """A frozen replay (explicit or CI-implied --frozen) reproduces the lock: it
+    never writes ``.gitattributes``, so a CI checkout or a bot branch stays clean."""
+    if replay:
         _FROZEN_RUN.append(True)
 
 

@@ -12,6 +12,7 @@ CELL: OP=install|uninstall|prune SRC=local PRIM=skill+instruction SCOPE=project 
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -39,6 +40,12 @@ _ALPHA_LINES = (
 )
 _BETA_LINES = ("/.claude/skills/beta-skill/SKILL.md linguist-generated",)
 _OPT_OUT = "# apm: generated-marking off"
+_CHECK = "generated-marking"
+_AUDITS = {
+    "text": ("audit",),
+    "json": ("audit", "--ci", "-f", "json"),
+    "sarif": ("audit", "--ci", "-f", "sarif"),
+}
 # CI markers disable the verdict replay; the fast-path cell needs it.
 _NO_HIT = ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILD_ID", "GITLAB_CI", "BUILDKITE")
 
@@ -256,6 +263,63 @@ def test_fast_paths_restore_a_deleted_block(tmp_path: Path, apm_binary_path: Pat
         assert "verified-state record" not in restored.stderr, _evidence(restored)
         assert "install fast path: no-op" in restored.stderr, _evidence(restored)
         assert attributes.read_bytes() == block + b"*.md text\n"
+
+
+def _git(cwd: Path, *args: str) -> str:
+    identity = ("-c", "user.name=apm", "-c", "user.email=apm@example.invalid")
+    return subprocess.run(
+        ["git", *identity, *args], cwd=cwd, capture_output=True, text=True, check=True
+    ).stdout
+
+
+def test_frozen_clone_stays_clean_and_audit_only_warns_on_drift(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _World(tmp_path, apm_binary_path)
+    world.depend(world.alpha)
+    world.ok("install")
+    _git(world.root, "add", "-A")
+    _git(world.root, "commit", "-qm", "deps")
+    block = world.attributes.read_bytes()
+
+    # GA14: a fresh clone's install --frozen leaves .gitattributes and git status alone.
+    clone = world.root.parent / "clone"
+    subprocess.run(["git", "clone", "-q", str(world.root), str(clone)], check=True)
+    frozen = world.runner.run(("install", "--frozen"), cwd=clone, env=world.env)
+    assert frozen.returncode == 0, _evidence(frozen)
+    assert (clone / ".gitattributes").read_bytes() == block
+    assert _git(clone, "status", "--porcelain") == ""
+    assert _OPT_OUT not in frozen.stdout, _evidence(frozen)
+
+    # GA14: audit names block drift as one WARN-level check and keeps its exit code,
+    # in text (one stderr line), JSON (one warned check) and SARIF (one warning).
+    baseline = {fmt: world.apm(*args) for fmt, args in _AUDITS.items()}
+    for result in baseline.values():
+        assert "generated-marking" not in result.stdout + result.stderr, _evidence(result)
+    for drifted, state in (
+        (b"*.md text\n", "has no APM block"),
+        (_block("/", ("/stale.md linguist-generated",)).encode(), "has a stale APM block"),
+    ):
+        world.attributes.write_bytes(drifted)
+        runs = {fmt: world.apm(*args) for fmt, args in _AUDITS.items()}
+        for fmt, result in runs.items():
+            assert result.returncode == baseline[fmt].returncode, _evidence(result)
+        text = [line for line in runs["text"].stderr.splitlines() if "generated-marking" in line]
+        assert len(text) == 1 and text[0].startswith("[!] generated-marking: "), text
+        assert state in text[0], text
+        checks = [c for c in json.loads(runs["json"].stdout)["checks"] if c["name"] == _CHECK]
+        assert len(checks) == 1 and checks[0]["passed"] and checks[0]["warned"], checks
+        assert state in checks[0]["message"], checks
+        sarif = json.loads(runs["sarif"].stdout)["runs"][0]["results"]
+        flagged = [r for r in sarif if r["ruleId"] == _CHECK]
+        assert [r["level"] for r in flagged] == ["warning"], sarif
+        assert world.attributes.read_bytes() == drifted
+
+    # GA15: an opted-out repository gets no finding.
+    world.attributes.write_bytes(f"{_OPT_OUT}\n".encode())
+    for args in _AUDITS.values():
+        result = world.apm(*args)
+        assert "generated-marking" not in result.stdout + result.stderr, _evidence(result)
 
 
 def test_prune_matches_a_fresh_install_and_full_cleanup_deletes_an_apm_created_file(
