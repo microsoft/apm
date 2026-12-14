@@ -289,6 +289,39 @@ def unedited_apm_output(
     )
 
 
+def frozen_leftover_refusal(ctx):
+    """The frozen refusal for receipted leftovers no lock entry claims, or ``None`` (#3188).
+
+    InstallService raises it after every collision and overwrite preflight, so
+    the most specific refusal wins, and before any write. It never deletes;
+    ``apm audit --ci`` reports the same paths through the same predicate, with
+    the same remedy (I3).
+    """
+    from apm_cli.install.service import InstallService
+
+    if ctx.dry_run or getattr(ctx, "existing_lockfile", None) is None:
+        return None
+    if not InstallService.frozen_disposition(ctx).replay:
+        return None
+    from apm_cli.core import remediation
+    from apm_cli.core.receipt_orphans import held_orphan_paths
+    from apm_cli.install.errors import FrozenInstallError
+    from apm_cli.policy.ci_checks import resolve_audit_scope, resolve_claim_targets
+    from apm_cli.utils.diagnostics import printable_ascii_text
+
+    committed, project_root = ctx.existing_lockfile, ctx.lockfile_path.parent
+    deploy_root, user_scope, targets = resolve_audit_scope(project_root, committed)
+    targets = resolve_claim_targets(project_root, committed, user_scope=user_scope, targets=targets)
+    leftovers = held_orphan_paths(deploy_root, user_scope, committed, targets)
+    if not leftovers:
+        return None
+    return FrozenInstallError(
+        "--frozen: deployed files no package in apm.lock.yaml claims; nothing was removed.",
+        reasons=[f"  - orphaned: {printable_ascii_text(path)}" for path in leftovers],
+        tip=f"Tip: nothing was deployed. {remediation.RESYNC_DEPLOYED.sentence()}",
+    )
+
+
 def edited_hook_refusal(deploy_root: Path, targets, user_scope: bool):
     """The frozen refusal for an edited APM-managed hook entry, or ``None`` (#5688).
 

@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from apm_cli.utils.console import STATUS_SYMBOLS
+from apm_cli.utils.credential_rendering import display_ref
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -442,15 +443,15 @@ def _format_ref_change(entry: PlanEntry) -> str:
             f"local content ({(entry.old_content_hash or '-')[:8]} -> {entry.new_content_hash[:8]})"
         )
     if entry.action == _ACTION_ADD:
-        ref = entry.new_resolved_ref or "-"
+        ref = display_ref(entry.new_resolved_ref) or "-"
         commit = entry.short_new_commit
         return f"{ref} ({commit}, new)"
     if entry.action == _ACTION_REMOVE:
-        ref = entry.old_resolved_ref or "-"
+        ref = display_ref(entry.old_resolved_ref) or "-"
         commit = entry.short_old_commit
         return f"{ref} ({commit}, removed)"
-    old_ref = entry.old_resolved_ref or "-"
-    new_ref = entry.new_resolved_ref or old_ref
+    old_ref = display_ref(entry.old_resolved_ref) or "-"
+    new_ref = display_ref(entry.new_resolved_ref) or old_ref
     ref_part = old_ref if old_ref == new_ref else f"{old_ref} -> {new_ref}"
     old_c = entry.short_old_commit
     new_c = entry.short_new_commit

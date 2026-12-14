@@ -1839,7 +1839,7 @@ def test_trust_and_integrity_owners_reject_bypasses(
         ),
         pytest.param(
             "src/apm_cli/install/template.py",
-            "            allow_executables=authorized_exec_map(AUTHORIZED_FIRST_PARTY),\n",
+            "        allow_executables=authorized_exec_map(AUTHORIZED_FIRST_PARTY),\n",
             "",
             id="omitted-first-party-map",
         ),
@@ -2857,6 +2857,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Hook bundle copies re-decide their containment root instead of asking the owner.",
     ),
     MutationCase(
+        guard_id="hooks-integrations-hook-root-rule",
+        rule_id="mutation_writes.hook_root_rule_owner",
+        path="src/apm_cli/install/local_bundle_hooks.py",
+        old="        reached = root_key(root) in created or hook_writer_reaches(\n",
+        new="        reached = not (merge and merge.require_dir) or hook_writer_reaches(\n",
+        intent="The user-scope hook plan re-derives the root rule instead of asking the owner.",
+    ),
+    MutationCase(
         guard_id="hooks-integrations-jetbrains-mcp-path",
         rule_id="mutation_writes.jetbrains_mcp_path",
         path="src/apm_cli/adapters/client/intellij.py",
@@ -3479,6 +3487,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         new='    if {"claude", "codex"}.intersection(target_runtimes):\n'
         "        # Native content must be checked",
         intent="Self-defined MCP comparison falls back to a per-runtime name gate.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-mcp-native-comparison-closed",
+        rule_id="install-deployment-mcp-native-comparison",
+        path="src/apm_cli/adapters/client/intellij.py",
+        old='    target_name: str = "intellij"\n',
+        new='    target_name: str = "intellij"\n    compares_native_connections: bool = False\n',
+        intent="JetBrains opts out of comparing an entry with APM's last write (#4792 v3).",
     ),
     MutationCase(
         guard_id="install-deployment-mcp-ownership-migration",
@@ -4347,8 +4363,8 @@ MUTATIONS: tuple[MutationCase, ...] = (
         guard_id="marketplace-integrations-pack-plugin-manifests",
         rule_id="marketplace-integrations-pack-plugin-manifests",
         path="src/apm_cli/core/build_orchestrator.py",
-        old='path = PLUGIN_ECOSYSTEM_PATHS.get(target, "")',
-        new='path = {"codex": ".codex-plugin/plugin.json"}.get(target, "")',
+        old='rel_path = PLUGIN_ECOSYSTEM_PATHS.get(ecosystem, "")',
+        new='rel_path = {"codex": ".codex-plugin/plugin.json"}.get(ecosystem, "")',
         intent="The pack producer re-declares a host manifest path outside the owner.",
     ),
     MutationCase(
@@ -5206,6 +5222,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Host classification keeps a trailing dot, so a throttled 'github.com.' escalates.",
     ),
     MutationCase(
+        guard_id="transport-platform-hook-command-display",
+        rule_id="transport-platform-hook-command-display",
+        path="src/apm_cli/integration/hook_ownership.py",
+        old="display_hook_command('; '.join(commands))",
+        new="'; '.join(commands)",
+        intent="The kept-entry notice prints a hook command without the display owner.",
+    ),
+    MutationCase(
         guard_id="transport-platform-host-credential-resolution",
         rule_id="transport-platform-host-credential-resolution",
         path="src/apm_cli/deps/download_strategies.py",
@@ -5304,6 +5328,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         old="and effective_repo == _DEFAULT_REPO",
         new="and True",
         intent="Release metadata recovery drops the exact public repository boundary.",
+    ),
+    MutationCase(
+        guard_id="transport-platform-resolved-ref-display",
+        rule_id="transport-platform-resolved-ref-display",
+        path="src/apm_cli/commands/find.py",
+        old="    ref_part = display_ref(dep.resolved_ref)\n",
+        new="    ref_part = dep.resolved_ref\n",
+        intent="apm find --source prints a lock-only resolved_ref without display_ref.",
     ),
     MutationCase(
         guard_id="transport-platform-revision-pin-lock-consistency",
@@ -6260,6 +6292,22 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         old="        record_bundle_canvas(\n            project_root, targets",
         new="        write_canvas_record(\n            project_root, targets",
         intent="A local-bundle install records its canvas through another call than the owner.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-mcp-removal-ownership",
+        rule_id="install-deployment-mcp-removal-ownership",
+        path="src/apm_cli/integration/mcp_install_support.py",
+        old="            verify=migration_owner_check(\n",
+        new="            _unproven=migration_owner_check(\n",
+        intent="The IntelliJ legacy migration moves obsolete copies without the ownership proof (#4792).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-mcp-removal-ownership",
+        rule_id="install-deployment-mcp-removal-ownership",
+        path="src/apm_cli/integration/mcp_integrator_install.py",
+        old="        migrated = client.migrate_legacy_managed_servers(verified_names)\n",
+        new="        migrated = client.migrate_legacy_managed_servers(owned_names)\n",
+        intent="The Codex legacy migration drops its verified-names gate (#4792).",
     ),
 )
 

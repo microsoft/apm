@@ -1298,6 +1298,31 @@ def test_an_adapter_reads_a_list_server_table_as_no_entries(project: Path, runti
     assert config.read_bytes() == before
 
 
+def test_a_jetbrains_list_server_table_never_retires_its_write_record(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#5653: a JetBrains config whose server table is a list is not confirmed absence.
+
+    Its read-only view keeps the parsed document, so the one object-table rule
+    reads it as proving nothing and a lockless install keeps the record.
+    """
+    from apm_cli.install.mcp.write_receipts import McpWrite, _ident
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(project.parent / "xdg-config"))
+    monkeypatch.setenv("LOCALAPPDATA", str(project.parent / "localappdata"))
+    store = McpWriteReceipts.open(project, user_scope=True)
+    config = store._config("intellij")
+    assert config is not None
+    Path(config).parent.mkdir(parents=True, exist_ok=True)
+    Path(config).write_text(json.dumps({"servers": [[SERVER, ENTRY]]}) + "\n")
+    write = McpWrite("intellij", SERVER, config, SERVER, mcp_native_hash(ENTRY))
+    store.writes[_ident(write)] = write
+
+    store.forget_absent()
+
+    assert _ident(write) in store.writes
+
+
 # -- #4864: a refused deselection's leftover retires on its write receipt --
 
 

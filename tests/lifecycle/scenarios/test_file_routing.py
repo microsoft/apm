@@ -471,6 +471,8 @@ def _hook_package(world, name: str, hooks: dict) -> Path:
 
 _ENTRY_NOTICE = "Hook entry not supported by"
 _GUARD = {"matcher": "Bash", "hooks": [{"type": "command", "command": "./scripts/check.sh"}]}
+# A match-all sibling deploys on every hook target; Copilot entries take no matcher (#6061).
+_ANY_GUARD = {**_GUARD, "matcher": "*"}
 
 
 def _approved_scenario(world, name: str, root: Path, targets: tuple[str, ...]) -> Scenario:
@@ -492,7 +494,7 @@ def test_bare_string_hook_entry_is_never_written_to_any_target(lifecycle_world, 
     ${CLAUDE_PLUGIN_ROOT}; the rerun is byte-identical (I2)."""
     use_policy(lifecycle_world, "allow")
     bare = "${CLAUDE_PLUGIN_ROOT}/scripts/check.sh"
-    root = _hook_package(lifecycle_world, "f-bare", {"PreToolUse": [bare, _GUARD]})
+    root = _hook_package(lifecycle_world, "f-bare", {"PreToolUse": [bare, _ANY_GUARD]})
     project = lifecycle_world.project
     tree = project / KNOWN_TARGETS[target].root_dir
     tree.mkdir(parents=True, exist_ok=True)

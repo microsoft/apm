@@ -32,7 +32,7 @@ def rekey_legacy_local_identities(
     evidence follow the rename map. With *modules_dir* and *journal*, its
     ``apm_modules/_local/<slot>`` copy moves to the new slot and *journal*
     receives the moves (the install transaction puts them back on rollback
-    or a declined update). The owner stays the same row; nothing is deleted.
+    or a declined update); *modules_dir* without *journal* is only read. The owner stays the same row; nothing is deleted.
     A new key another row already holds refuses before any change.
     *before_rename* sees the lock, still under its legacy keys, and the
     rename map once nothing can refuse any more (the install proves the
@@ -87,7 +87,7 @@ def rekey_legacy_local_identities(
     if moves and journal is not None:
         journal(move_materializations(tuple(moves), modules_dir))
     rename_ledger_owners(lockfile, renames)
-    rebind_rekeyed_omissions(lockfile, rekeyed)
+    rebind_rekeyed_omissions(lockfile, rekeyed, modules_root=modules_dir, project_root=project_root)
     rekey_rows(lockfile, renames)
     for row in lockfile.dependencies.values():
         rekey_requests(row.replacement, renames)

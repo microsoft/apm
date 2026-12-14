@@ -1,0 +1,15 @@
+{
+  "issue": 5505,
+  "fixed_in": "Unreleased",
+  "summary": "After the #5418 lock-only re-key (apm lock), a transitive local Claude plugin without an authored apm.yml kept its MCP omission bound to the old absolute key, so apm audit --ci reported stale omission evidence and asked for the selection again. The rebind now reads the plugin's canonical synthesized manifest, new slot first and then the legacy one, and still rebinds only evidence that equals the legacy fingerprint.",
+  "failure_modes": [
+    "outcome"
+  ],
+  "properties": [
+    "portability.byte_deterministic"
+  ],
+  "regression_tests": [
+    "tests/integration/test_portable_lock_identity_lifecycle.py::test_rekey_rebinds_a_claude_plugin_s_mcp_omission_from_its_legacy_slot",
+    "tests/integration/test_portable_lock_identity_lifecycle.py::test_rekey_leaves_a_claude_plugin_s_mismatched_omission_unbound"
+  ]
+}

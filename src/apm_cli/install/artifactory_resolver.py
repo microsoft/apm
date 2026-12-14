@@ -146,28 +146,34 @@ def _proxy_probe_headers(
     dep_ref: DependencyReference,
     auth_resolver,
     is_mode_1: bool,
+    *,
+    scheme: str,
+    host: str,
 ) -> dict[str, str]:
-    """Build the HEAD-probe headers for the right authentication audience.
+    """Build the HEAD-probe headers for the probed origin ``scheme://host``.
 
-    * Mode 1 (explicit FQDN): the dep's host *is* the proxy host, so the
-      per-host auth resolver already returns the right token.
-    * Mode 2 (bare shorthand under the proxy): the dep's logical host is
-      typically ``github.com`` and the auth resolver would hand back a
-      GitHub token -- wrong audience.  Use the proxy's own bearer token
-      from :class:`RegistryConfig` instead.
+    A credential goes only to the origin it was resolved for:
+
+    * the configured proxy origin gets the proxy's own token
+      (:meth:`RegistryConfig.headers_for`), including an explicit or locked
+      dependency routed there (never that dependency's own credential);
+    * an explicit (Mode 1) dependency probed on its own https origin gets
+      the per-host token the auth resolver returns for it;
+    * any other origin gets none.
     """
+    from ..deps.registry_proxy import RegistryConfig, proxy_authority, proxy_origin
+
     headers: dict[str, str] = {"User-Agent": "apm-cli"}
-    if is_mode_1:
+    cfg = RegistryConfig.from_env()
+    if cfg is not None and cfg.serves(scheme, host):
+        headers.update(cfg.headers_for(scheme, host))
+        return headers
+    port = dep_ref.port if isinstance(dep_ref.port, int) else None
+    own = proxy_origin("https", proxy_authority(dep_ref.host or "", port))
+    if is_mode_1 and own is not None and proxy_origin(scheme, host) == own:
         ctx = auth_resolver.resolve_for_dep(dep_ref)
         if ctx and getattr(ctx, "token", None):
             headers.update(AuthResolver.bearer_headers(ctx.token))
-        return headers
-    # Mode 2: proxy-scoped token only.
-    from ..deps.registry_proxy import RegistryConfig
-
-    cfg = RegistryConfig.from_env()
-    if cfg is not None:
-        headers.update(cfg.get_headers())
     return headers
 
 
@@ -221,7 +227,7 @@ def _resolve_artifactory_boundary(
         # Single candidate -- the parse-time dep_ref is already definitive.
         return dep_ref
 
-    headers = _proxy_probe_headers(dep_ref, auth_resolver, is_mode_1)
+    headers = _proxy_probe_headers(dep_ref, auth_resolver, is_mode_1, scheme=scheme, host=host)
     verify = True
 
     ref = dep_ref.reference or "main"
@@ -310,9 +316,11 @@ def _rebuild_dep_ref(
     embedded host/prefix.
     """
     if is_mode_1:
-        return DependencyReference.from_artifactory_boundary_probe(
-            host, prefix, owner, repo, virtual_path, dep_ref.reference
+        # The ref keeps its own host and port; *host* is the request authority.
+        rebuilt = DependencyReference.from_artifactory_boundary_probe(
+            dep_ref.host or host, prefix, owner, repo, virtual_path, dep_ref.reference
         )
+        return dataclasses.replace(rebuilt, port=dep_ref.port)
     return dataclasses.replace(
         dep_ref,
         repo_url=f"{owner}/{repo}",

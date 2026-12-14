@@ -465,7 +465,15 @@ def run_skill_path_migration(ctx: Any) -> None:
     unrecorded = [p for p in unrecorded if _legacy_folder(p.src_path, roots) not in linked]
     # A recorded legacy directory still on disk is stale for the cleanup phase,
     # which already removed or kept it member by member: never decide it twice.
-    recorded_plans = [p for p in detected if not (ctx.project_root / p.src_path).is_dir()]
+    # A recorded file the cleanup phase kept (edited, or not proven APM's) was
+    # already named there, so it is not a migration collision either (#5831).
+    retained = getattr(ctx, "package_cleanup_retained", None) or {}
+    recorded_plans = [
+        p
+        for p in detected
+        if not (ctx.project_root / p.src_path).is_dir()
+        and p.src_path not in retained.get(p.dep_name, {})
+    ]
     plans = recorded_plans + unrecorded
     if not plans:
         return

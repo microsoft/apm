@@ -79,7 +79,8 @@ class _World:
 
     @property
     def skills(self) -> Path:
-        return self.home / ".config" / "opencode" / "skills"
+        # #5831: user-scope OpenCode skills deploy to the shared ~/.agents/skills.
+        return self.home / ".agents" / "skills"
 
     def install(self, *, kill: bool = False, umask: int = 0o022) -> subprocess.CompletedProcess:
         env = {**self.env, "APM_INSTALL_FAST_PATH": "0"} if kill else self.env
@@ -207,10 +208,11 @@ def _untargeted_copilot_root(w: _World) -> None:
 
 
 def _named_component_swapped_for_a_link(w: _World) -> None:
-    # A named component above the user-link roots (~/.config) becomes a link to a
-    # byte-identical copy: the full path judges it as a user link (R-5720).
-    shutil.move(str(w.home / ".config"), str(w.root / "dotfiles-config"))
-    (w.home / ".config").symlink_to(w.root / "dotfiles-config", target_is_directory=True)
+    # A named component above the skills root (~/.agents; OpenCode user skills
+    # deploy to ~/.agents/skills, #5831) becomes a link to a byte-identical copy:
+    # the full path judges it as a user link (R-5720).
+    shutil.move(str(w.home / ".agents"), str(w.root / "dotfiles-agents"))
+    (w.home / ".agents").symlink_to(w.root / "dotfiles-agents", target_is_directory=True)
 
 
 def _home_recreated(w: _World) -> None:
@@ -649,3 +651,44 @@ def test_a_plugin_under_the_runs_temp_dir_records_and_hits(tmp_path) -> None:
     third = world.install()
     assert third.returncode == 0, third.stderr[-1500:]
     assert "hit" in _trace(third), _trace(third)
+
+
+def test_a_records_directory_others_can_write_makes_no_record_and_no_probe(tmp_path) -> None:
+    """#5838 record v3 Ta-1, cell (2): the record's own directories are judged before
+    the listing probe creates anything inside them; a records directory others can
+    write makes no record, and the probe never runs there."""
+    world = _World(tmp_path / "w")
+    first = world.install()
+    assert first.returncode == 0, first.stderr[-1500:]
+    records = world.isolated.config_root / "verdicts"
+    records.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(records, 0o720)  # group may write: not private
+
+    second = world.install()
+
+    assert second.returncode == 0, second.stderr[-1500:]
+    assert any("records directory not private" in t for t in _trace(second)), _trace(second)
+    assert not (records / ".listing-probe").exists()
+    assert not list(records.glob("repass-*.rec"))
+
+
+def test_a_dangling_link_at_the_records_directory_makes_no_record_and_the_install_passes(
+    tmp_path,
+) -> None:
+    """Ta-1 (AUD): a link left where the records directory belongs refuses the record;
+    the install's own result stands."""
+    world = _World(tmp_path / "w")
+    first = world.install()
+    assert first.returncode == 0, first.stderr[-1500:]
+    records = world.isolated.config_root / "verdicts"
+    if records.is_dir():
+        for entry in records.iterdir():
+            entry.unlink()
+        records.rmdir()
+    records.symlink_to(tmp_path / "nowhere")
+
+    second = world.install()
+
+    assert second.returncode == 0, second.stderr[-1500:]
+    assert any(t.startswith("no record") for t in _trace(second)), _trace(second)
+    assert records.is_symlink() and not (tmp_path / "nowhere").exists()
