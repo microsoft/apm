@@ -667,9 +667,19 @@ def test_prune_rekeys_a_legacy_keyed_survivor_apm_yml_now_declares(
     assert names == {"a", "z", "f"}, sorted(names)
     f_row = _row_named(world, "f")[1]
     assert (f_row["local_path"], f_row.get("resolved_by")) == ("../packages/f", None), f_row
+    # f's legacy (absolute) identity is re-keyed, not only re-parented: frozen
+    # replay alone would accept the old key. A root-declared row carries no
+    # anchored_local_path or declaring_parent, as install records it.
+    identity = ("repo_url", "local_path", "anchored_local_path", "resolved_by", "declaring_parent")
+    assert (f_row.get("anchored_local_path"), f_row.get("declaring_parent")) == (None, None), f_row
     assert (world.project / _F_SKILL / "SKILL.md").is_file()
     assert not (world.project / _E_SKILL).exists()
     _assert_prune_converged(world, no_frozen=False)
+    # The resolving install records f exactly as prune left it (only z, re-parented
+    # under its legacy key, migrates there, per record v3).
+    world.apm("install", "--no-frozen")
+    installed = _row_named(world, "f")[1]
+    assert {k: installed.get(k) for k in identity} == {k: f_row.get(k) for k in identity}
 
 
 def test_prune_reparents_a_legacy_local_row_with_its_path(
