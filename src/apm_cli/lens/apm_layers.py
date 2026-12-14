@@ -663,8 +663,13 @@ def _locked(lockfile, owner: str) -> dict[str, str | None] | None:
     def clean(value) -> str | None:
         return printable_ascii_text(str(value)) if value else None
 
+    # Imported here: apm list keeps its import budget (tests/lifecycle list laws).
+    from apm_cli.utils.credential_rendering import display_ref
+
     return {
-        "ref": clean(dependency.resolved_ref or getattr(dependency, "resolved_tag", None)),
+        "ref": clean(
+            display_ref(dependency.resolved_ref) or getattr(dependency, "resolved_tag", None)
+        ),
         "commit": clean(dependency.resolved_commit),
         "version": clean(dependency.version),
     }

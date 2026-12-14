@@ -34,7 +34,7 @@ from apm_cli.marketplace.subdir_migration import note_stale_roots
 from apm_cli.models.apm_package import GitReferenceType, ResolvedReference
 from apm_cli.models.dependency import materialization as _materialization
 from apm_cli.models.dependency.replacement import project_manifest_dependencies
-from apm_cli.utils import console
+from apm_cli.utils import console, credential_rendering
 from apm_cli.utils.short_sha import format_short_sha
 
 if TYPE_CHECKING:
@@ -665,7 +665,7 @@ def _resolve_dependencies(
                     ctx.expected_hash_change_deps.add(dep_ref.get_unique_key())
                 if logger:
                     _old = (
-                        _locked_dep.resolved_ref
+                        credential_rendering.display_ref(_locked_dep.resolved_ref)
                         or (_locked_dep.resolved_commit or "")[:8]
                         or "unresolved"
                         if _locked_dep

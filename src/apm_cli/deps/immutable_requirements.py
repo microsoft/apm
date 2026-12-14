@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
-from typing import Protocol
+from typing import Any, Protocol
 
 from apm_cli.core.remediation import (
     FROZEN_LOCKFILE_STALE,
@@ -21,6 +21,7 @@ from apm_cli.models.dependency.types import (
     ResolvedReference,
     parse_git_reference,
 )
+from apm_cli.utils.credential_rendering import display_ref
 
 from .dependency_graph import DependencyNode
 from .lockfile import LockFile
@@ -60,6 +61,11 @@ def _replays_locked_proxy_archive(dep: DependencyReference, locked) -> bool:
         and locked.resolved_ref == dep.reference
         and ArtifactoryRouter.routes_to_locked_proxy(dep, locked)
     )
+
+
+def _locked_ref_matches(dep: Any, locked: Any) -> bool:
+    """Whether a requirement names exactly the locked ref (raw compare, never printed)."""
+    return dep.reference == locked.resolved_ref
 
 
 class ImmutableRequirements:
@@ -252,7 +258,8 @@ class ImmutableRequirements:
                 f"{FROZEN_LOCKFILE_STALE.sentence()}"
             )
         ref_type, ref = parse_git_reference(dep.reference)
-        locked_chain = f"apm.lock.yaml -> {dep.get_unique_key()}@{locked.resolved_ref or 'HEAD'}"
+        shown_ref = display_ref(locked.resolved_ref) or "HEAD"
+        locked_chain = f"apm.lock.yaml -> {dep.get_unique_key()}@{shown_ref}"
         if ref_type == GitReferenceType.COMMIT and not locked_commit.lower().startswith(
             ref.lower()
         ):
@@ -263,7 +270,7 @@ class ImmutableRequirements:
                 ref.lower(),
                 dep.get_unique_key(),
             )
-        if dep.reference == locked.resolved_ref:
+        if _locked_ref_matches(dep, locked):
             return
         commit = self._commit(requirement)
         if commit is None:
