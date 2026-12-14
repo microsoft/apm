@@ -655,6 +655,7 @@ class APMDependencyResolver:
             MARKETPLACE_LOCAL_CATALOG,
             catalog_metadata_refusal,
             frozen_marketplace_refusal,
+            in_update_scope,
             local_catalog_refusal,
             locked_marketplace_replay,
         )
@@ -670,7 +671,8 @@ class APMDependencyResolver:
         decision = locked_marketplace_replay(
             dep_ref,
             self._existing_lockfile,
-            update_refs=self._update_refs,
+            # A targeted update replays an unselected sibling's lock row (#6271).
+            update_refs=self._update_refs and in_update_scope(dep_ref, self._update_keys),
             modules_dir=self._apm_modules_dir,
         )
         if decision.reference is not None:
