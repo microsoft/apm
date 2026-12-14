@@ -1,14 +1,11 @@
 ---
 title: Compatibility guarantees
-description: What APM keeps stable across releases from 0.41.0 on, surface by surface, and the check that enforces each rule.
+description: What APM keeps stable from 0.41.0 on, which checks run today and which are planned.
 sidebar:
   order: 4
 ---
 
-Starting with APM 0.41.0, the surfaces on this page are frozen. You can take
-a patch release without reading its notes for surprises, and you get two
-minor releases of warning before anything you committed or scripted stops
-working.
+Starting with APM 0.41.0, the surfaces on this page are frozen.
 
 ## The rules
 
@@ -17,28 +14,32 @@ These three rules apply to every surface below:
 - **Patch release (for example 0.41.2):** fixes only. A frozen surface changes
   only to restore its documented behavior.
 - **Minor release (for example 0.42.0):** additions, such as new commands,
-  flags, optional fields or targets. A breaking change lands only after a
-  deprecation warning that names the replacement has shipped in at least two
-  earlier minor releases.
+  flags, optional fields or targets. For deprecations first shipped in 0.41.0
+  or later, a breaking change can land only after a warning naming the
+  replacement has shipped in at least two earlier minor releases. Longer
+  compatibility windows still apply.
 - **Excluded:** anything documented as experimental, including the features
   behind [`apm experimental`](../experimental/), APM's internal Python modules,
   and changes harness vendors make on their side. Planned: a check that
   experimental commands and flags stay behind the opt-in
   ([#6302](https://github.com/microsoft/apm/issues/6302)).
 
-A deprecation that first shipped before 0.41.0 keeps the removal version it
-announced. For example, context files (`*.context.md`, `*.memory.md`) were
-deprecated in 0.40.3 and stop working in 0.41.0. Every active deprecation, its
-replacement and its removal version are listed in the
-[reference overview](../#deprecations).
+Earlier deprecations keep their [announced removal targets](../#deprecations),
+subject to their release conditions. For example, the 0.40.3 warning names
+0.41.0 for context files (`*.context.md`, `*.memory.md`).
+[Removal in 0.41.0](https://github.com/microsoft/apm/issues/6035#issuecomment-7698490841)
+requires `apm compile` to rewrite plain relative links, a decision on
+reclassifying context files, a reviewed scope that supersedes the original
+and migration notes (see [#6272](https://github.com/microsoft/apm/issues/6272)).
+Otherwise, context files keep working and APM must revise the warning.
 
-Checks that enforce these rules for every release:
+Current and planned checks:
 
 - Most deprecation warnings the installed CLI prints have their text and output
   stream pinned:
   [`test_deprecation_warnings_installed_cli.py`](https://github.com/microsoft/apm/blob/main/tests/integration/test_deprecation_warnings_installed_cli.py).
 - Planned: release prep refuses a patch that adds a feature or a breaking
-  change, and a removal that comes fewer than two minors after its warning
+  change, and a removal that violates the warning period
   ([#6274](https://github.com/microsoft/apm/issues/6274)).
 - Planned: tests install with the previous release, upgrade, and check that
   every frozen surface still works
@@ -101,14 +102,16 @@ Checks that enforce these rules for every release:
   print a JSON array. They keep that shape, as an implicit schema version 1.
   Wrapping either in an object is a breaking change: it follows the minor
   rule, and the new shape is schema version 2.
-- **Enforced by:**
-  [`test_list_conformance.py`](https://github.com/microsoft/apm/blob/main/tests/lifecycle/scenarios/test_list_conformance.py),
-  [`test_list_command.py`](https://github.com/microsoft/apm/blob/main/tests/unit/commands/test_list_command.py).
-  The other JSON outputs carry no `schema_version` yet, and no test checks
-  their shape. Planned: from 0.41.0, every object output carries an explicit
-  `schema_version`, and a shape test covers every `--json` output, so a new
-  object output without one fails it
-  ([#6310](https://github.com/microsoft/apm/issues/6310)).
+- **Partial coverage:** tests check `schema_version` for `apm list` on
+  [success](https://github.com/microsoft/apm/blob/main/tests/lifecycle/scenarios/test_list_conformance.py#L68)
+  and [internal error](https://github.com/microsoft/apm/blob/main/tests/unit/commands/test_list_command.py#L129).
+  Other checks cover [row keys and types for `experimental list`](https://github.com/microsoft/apm/blob/main/tests/unit/commands/test_experimental_command.py#L410-L429),
+  [the `targets` array and selected fields](https://github.com/microsoft/apm/blob/main/tests/unit/commands/test_targets_command.py#L178-L192)
+  and [top-level keys for `pack --dry-run`](https://github.com/microsoft/apm/blob/main/tests/unit/commands/test_pack_cli_surface.py#L181-L188).
+- **Planned for 0.41.0:** [#6310](https://github.com/microsoft/apm/issues/6310#issuecomment-7699490217)
+  covers only today's JSON outputs. It will test the shape of success and
+  error responses and add `schema_version: 1` to objects that lack it,
+  leaving arrays unchanged.
 
 ### Primitive file formats
 
@@ -154,11 +157,11 @@ Checks that enforce these rules for every release:
 - **Rule:** existing fields keep their meaning. New optional fields arrive in
   minor releases. Removing a field or changing its meaning follows the minor
   rule.
-- **Enforced by:**
-  [`test_policy_reqs.py`](https://github.com/microsoft/apm/blob/main/tests/spec_conformance/test_policy_reqs.py)
-  (a sample policy validates against the published v0.1 schema, and selected
-  schema properties and defaults are pinned; removing a field or changing its
-  type is not caught yet). Planned: an upgrade test over existing policies
+- **Partial coverage:**
+  [`test_policy_reqs.py`](https://github.com/microsoft/apm/blob/main/tests/spec_conformance/test_policy_reqs.py#L227-L244)
+  validates a sample against the v0.1 schema and checks selected properties:
+  the schema includes `name` and declares `extends` as a string. It does not
+  check every field and type. Planned: an upgrade test over existing policies
   ([#6277](https://github.com/microsoft/apm/issues/6277)).
 
 ## Related
