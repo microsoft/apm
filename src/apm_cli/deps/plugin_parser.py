@@ -27,7 +27,7 @@ from ..bundle.plugin_layout import plugin_command_prompt_name
 from ..utils.atomic_io import atomic_write_text, write_text_lf
 from ..utils.console import _rich_warning
 from ..utils.file_ops import robust_copytree
-from ..utils.path_security import PathTraversalError, ensure_path_within, is_link_stat
+from ..utils.path_security import PathTraversalError, ensure_path_within
 from ..utils.paths import portable_relpath
 from ..utils.realpath_win import release_held
 
@@ -90,18 +90,15 @@ def _assert_no_symlink_descendants(target: Path) -> None:
     Uses ``lstat``/``os.walk(followlinks=False)`` so the check itself does
     not traverse a hostile symlink. No-op when *target* does not exist.
     """
-    try:
-        info = target.lstat()
-    except FileNotFoundError:
+    if not target.exists() and not target.is_symlink():
         return
-    # A symlink or a Windows directory junction, which is_symlink() misses.
-    if is_link_stat(info):
+    if target.is_symlink():
         raise PluginIntegrityError(f"Refusing to copy into symlinked plugin destination: {target}")
     for root, dirs, files in os.walk(target, followlinks=False):
         root_path = Path(root)
         for name in dirs + files:
             entry = root_path / name
-            if is_link_stat(entry.lstat()):
+            if entry.is_symlink():
                 raise PluginIntegrityError(
                     f"Refusing to copy into plugin destination containing symlinked entry: {entry}"
                 )

@@ -57,7 +57,6 @@ from apm_cli.security.gate import is_vcs_metadata_name
 from apm_cli.utils.path_security import (
     PathTraversalError,
     ensure_path_within,
-    is_link_stat,
     resolve_for_containment,
     safe_rmtree,
 )
@@ -429,8 +428,7 @@ def _copy_tree_dereferencing_validated(
             continue
         dst_entry = dst / entry.name
 
-        # One lstat: a symlink or a Windows directory junction, which is_symlink() misses.
-        if is_link_stat(entry.lstat()):
+        if entry.is_symlink():
             try:
                 resolved = entry.resolve(strict=True)
             except OSError as exc:
