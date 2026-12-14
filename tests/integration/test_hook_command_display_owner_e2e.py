@@ -383,3 +383,24 @@ def test_an_install_prints_no_value_of_a_header_form(tmp_path: Path, apm_binary_
     assert "escaped quote" in result.stdout + result.stderr
     assert _HB not in result.stdout + result.stderr
     assert "-sSLH 'X-Key: [REDACTED]'" in result.stdout, result.stdout
+
+
+def test_a_real_run_prints_parameter_names_and_never_their_values(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#5990 R2/R3: `apm run --param ... --verbose` names each parameter, never its
+    value, and masks any Command/Args line it prints."""
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    dump_yaml(
+        {"name": "proj", "version": "1.0.0", "scripts": {"deploy": "echo hi"}},
+        world.project / "apm.yml",
+    )
+
+    result = world.apm("run", "deploy", "--param", f"token={_HB}", "--verbose", expect=None)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert _HB not in output
+    assert "- token" in output, output
+    shown = [line for line in output.splitlines() if "Command:" in line or "Args:" in line]
+    assert all(_HB not in line for line in shown), shown
