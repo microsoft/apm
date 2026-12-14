@@ -178,10 +178,18 @@ its own variables. `{NAME}` is that name, uppercased, `-`/`.` -> `_`.
 | `APM_MARKETPLACE_TOKEN_{NAME}` | `Authorization: Bearer <token>` |
 | `APM_MARKETPLACE_USER_{NAME}` + `APM_MARKETPLACE_PASS_{NAME}` | `Authorization: Basic <base64(user:pass)>` |
 
+Command output masks APM credential variable values; `*_USER_{NAME}` holds a
+username and is not masked, so put a token used as a username in the
+`*_TOKEN_{NAME}` or `*_PASS_{NAME}` variable.
+
 ```bash
 export APM_MARKETPLACE_TOKEN_CORP=your_token
 apm marketplace add https://catalog.example.com/team/marketplace.json --name corp
 ```
+
+The catalog URL, query included, is recorded in `apm.lock.yaml`: put
+credentials in these variables, never in the URL (APM warns on query keys
+such as `token` or `sig`), and rotate any credential put in a catalog URL.
 
 - Only `--name` binds a name to the URL; re-adding it with another URL fails
   until `apm marketplace remove NAME`. Names mapping to the same variables

@@ -31,6 +31,7 @@ from ..deps.revision_pins import (
 )
 from ..models.dependency.reference import DependencyReference
 from ..models.dependency.types import RemoteRef
+from ..utils.credential_rendering import display_ref
 
 logger = logging.getLogger(__name__)
 
@@ -151,7 +152,9 @@ def _find_remote_tip(ref_name, remote_refs):
 
 
 def _short_ref(ref: str) -> str:
-    return ref[:12] if len(ref) > 12 else ref
+    """*ref* for the Current cell: masked first, so no prefix of a credential shows."""
+    shown = display_ref(ref)
+    return shown[:12] if len(shown) > 12 else shown
 
 
 def _check_marketplace_ref(dep, verbose):
@@ -246,7 +249,7 @@ def _check_marketplace_ref(dep, verbose):
         return None
 
     package_name = f"{dep.marketplace_plugin_name}@{dep.discovered_via}"
-    current_display = installed_ref[:12] if len(installed_ref) > 12 else installed_ref
+    current_display = _short_ref(installed_ref)
     latest_display = mkt_ref[:12] if len(mkt_ref) > 12 else mkt_ref
     if mkt_version:
         latest_display = f"{mkt_version} ({latest_display})"
@@ -441,12 +444,12 @@ def _check_selected_dep(dep, downloader, verbose, registry_ctx=None, *, declared
                 source="git branch",
             )
 
-        display_ref = current_ref or "(default)"
+        branch_ref = current_ref or "(default)"
         if locked_sha and locked_sha != remote_tip_sha:
             latest_display = remote_tip_sha[:8]
             return OutdatedRow(
                 package=package_name,
-                current=display_ref,
+                current=branch_ref,
                 latest=latest_display,
                 status="outdated",
                 source="git branch",
@@ -454,7 +457,7 @@ def _check_selected_dep(dep, downloader, verbose, registry_ctx=None, *, declared
         else:
             return OutdatedRow(
                 package=package_name,
-                current=display_ref,
+                current=branch_ref,
                 latest=remote_tip_sha[:8],
                 status="up-to-date",
                 source="git branch",
@@ -692,7 +695,7 @@ def outdated(global_, verbose, parallel_checks):
             style = status_styles.get(row.status, "white")
             table.add_row(
                 row.package,
-                row.current,
+                display_ref(row.current),
                 *([row.wanted or "-"] if show_wanted else []),
                 row.latest,
                 f"[{style}]{row.status}[/{style}]",
@@ -718,7 +721,7 @@ def outdated(global_, verbose, parallel_checks):
         for row, source in zip(rows, sources, strict=True):
             wanted_cell = f"{row.wanted or '-':<13}" if show_wanted else ""
             click.echo(
-                f"{row.package:<24}{row.current:<13}{wanted_cell}"
+                f"{row.package:<24}{display_ref(row.current):<13}{wanted_cell}"
                 f"{row.latest:<13}{row.status:<15}{source}"
             )
             if verbose and row.extra_tags:

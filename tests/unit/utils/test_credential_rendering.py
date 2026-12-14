@@ -157,6 +157,9 @@ def test_free_text_redaction_covers_colon_passwords_and_username_only_tokens(tex
         ("https://u:p@[::1]:8443/x?q=1#f", False, "https://[::1]:8443/x?q=********#f"),
         (f"https://h.invalid/x?token={_SECRET}#f", True, "https://h.invalid/x#f"),
         (f"https://h.invalid/x?{_SECRET}", False, "https://h.invalid/x?********"),
+        # #6135 T1: a bare component beside pairs is masked; an empty one stays empty.
+        (f"https://h/x?a=1&{_SECRET}", False, "https://h/x?a=********&********"),
+        (f"https://h/x?a=1&&{_SECRET}", False, "https://h/x?a=********&&********"),
         ("https://h.invalid/x", True, "https://h.invalid/x"),
         (
             f"https://h.invalid/cb#access_token={_SECRET}",
@@ -283,3 +286,52 @@ def test_source_echo_masks_every_key_spelling_and_survives_backslash_keys() -> N
     assert "abc12" not in redact_source_echo(f"bad '{source}' near repo?x=abc12", source)
     source = "github.com/acme/repo?x%5Cq=abcdef"
     assert "abcdef" not in redact_source_echo(f"bad '{source}' x\\q=abcdef", source)
+
+
+@pytest.mark.parametrize(
+    ("ref", "shown"),
+    [
+        (f"/p.yml?token={_SECRET}", "/p.yml"),
+        (f"p.yml?sig={_SECRET}", "p.yml"),
+        (f"//evil.invalid/p?token={_SECRET}", "//evil.invalid/p"),
+        (f"//u:{_SECRET}@evil.invalid/p", "//evil.invalid/p"),
+        (f"https://u:{_SECRET}@h.invalid/p.yml?token={_SECRET}", "https://h.invalid/p.yml"),
+        ("org/repo", "org/repo"),
+        # #6135 T3: a mixed-case scheme and every userinfo up to the last '@'.
+        (f"HTTPS://u:{_SECRET}@h.invalid/p.yml", "https://h.invalid/p.yml"),
+        (f"url:HtTp://u:{_SECRET}@h.invalid/p.yml", "url:http://h.invalid/p.yml"),
+        (f"//a@b:{_SECRET}@h.invalid/p", "//h.invalid/p"),
+        # #6135 T11: an http(s) ref without '//' is never shown raw.
+        (f"https:user:{_SECRET}@h.invalid/p", "<redacted-url>"),
+        (f"url:HTTP:u:{_SECRET}@h.invalid/p", "url:<redacted-url>"),
+        ("org:acme/.github", "org:acme/.github"),
+        # #6135 T8: a local policy path keeps its whole filename.
+        ("file:policy#staging.yml", "file:policy#staging.yml"),
+        ("file:/etc/apm/p?1.yml", "file:/etc/apm/p?1.yml"),
+    ],
+)
+def test_a_policy_ref_is_shown_without_user_information_or_query(ref: str, shown: str) -> None:
+    """#5990 R5: relative and scheme-relative refs (a redirect Location) too."""
+    from apm_cli.policy.discovery_support import _redact_policy_ref
+
+    assert _redact_policy_ref(ref) == shown
+
+
+def test_the_credential_collector_reads_apm_credential_vars_only() -> None:
+    from apm_cli.utils.credential_rendering import credential_env_values
+
+    names = (
+        "GITHUB_APM_PAT",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "ADO_APM_PAT",
+        "PROXY_REGISTRY_TOKEN",
+        "APM_MARKETPLACE_TOKEN_CORP",
+        "APM_MARKETPLACE_PASS_CORP",
+        "GITHUB_APM_PAT_ACME",
+        "APM_REGISTRY_TOKEN_CORP",
+    )
+    environ = {name: f"{name}-{_SECRET}" for name in names}
+    environ.update(HOME="/home/someone-long", PATH="/usr/bin:/bin", SHORT_TOKEN="abc1234")
+
+    assert sorted(credential_env_values(environ)) == sorted(environ[name] for name in names)
