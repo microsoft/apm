@@ -338,6 +338,7 @@ def test_rejected_selected_source_never_prints_url_credentials() -> None:
     assert reason is not None and "canary-5547" not in reason
 
 
+@pytest.mark.skipif(os.name == "nt", reason="':' cannot appear in a Windows path segment")
 def test_selected_https_source_is_never_shadowed_by_a_checkout_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
