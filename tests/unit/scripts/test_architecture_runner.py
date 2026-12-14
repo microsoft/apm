@@ -669,6 +669,7 @@ install-deployment-consumer-manifest-rewrite
 install-deployment-dependency-winner-selection
 install-deployment-deployment-frame-projection
 install-deployment-drift-claim-classification
+install-deployment-retired-render-stale
 install-deployment-effective-selection
 install-deployment-executable-item-admission
 install-deployment-executable-trust-context

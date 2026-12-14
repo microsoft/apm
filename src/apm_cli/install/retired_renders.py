@@ -34,7 +34,6 @@ if TYPE_CHECKING:
 
 STALE_KIND = "stale"
 STALE_CHECK = "stale-render"
-STALE_REASON = "rendered by an older apm; run 'apm install'"
 
 
 @dataclass(frozen=True)
@@ -177,13 +176,19 @@ def mark_stale(
     return marked
 
 
+def _refresh() -> Any:
+    from apm_cli.core.remediation import STALE_RENDER_REFRESH
+
+    return STALE_RENDER_REFRESH
+
+
 def split_stale(findings: Iterable[DriftFinding]) -> tuple[list[DriftFinding], list[str]]:
     """Drift findings without stale ones, and one report line per stale file."""
     drift: list[DriftFinding] = []
     stale: list[str] = []
     for finding in findings:
         if finding.kind == STALE_KIND:
-            stale.append(f"{finding.path}: {STALE_REASON}")
+            stale.append(f"{finding.path}: rendered by an older apm; {_refresh().clause()}")
         else:
             drift.append(finding)
     return drift, stale
@@ -201,4 +206,5 @@ def stale_check(lines: list[str]) -> Any:
         warned=True,
         message=f"{len(lines)} file(s) rendered by an older apm",
         details=list(lines),
+        remediations=(_refresh(),),
     )

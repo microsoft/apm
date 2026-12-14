@@ -1,0 +1,93 @@
+"""The retired render table is add-only (#6382).
+
+A released :data:`RETIRED_RENDERS` entry is pinned here by its fields and by
+the digest of what it renders from a fixed input. Editing, removing or
+reordering a pinned entry fails; a new shape is appended to the table and
+pinned here in the same change.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import replace
+
+import pytest
+
+from apm_cli.install.retired_renders import RETIRED_RENDERS, RenderInputs, RetiredRender
+
+pytestmark = [pytest.mark.unit, pytest.mark.promise("P-OWN-retired-render-stale")]
+
+# One fixed input every renderer of a (target, primitive) is pinned against.
+_SAMPLES = {
+    ("copilot", "hooks"): {
+        "payload": {"hooks": {}, "description": "sample"},
+        "hooks": {
+            "PreToolUse": [
+                {
+                    "hooks": [{"type": "command", "command": "a", "timeout": 5}],
+                    "matcher": "Bash",
+                }
+            ],
+            "preToolUse": [{"hooks": [{"type": "command", "command": "b"}]}],
+            "SessionStart": [{"hooks": [{"type": "command", "command": "c"}]}],
+        },
+        "event_map": {"PreToolUse": "preToolUse", "SessionStart": "sessionStart"},
+    },
+}
+
+# Released entries, in table order: (id, target, primitive, retired_in, retired_by, digest).
+_RELEASED = (
+    (
+        "copilot-hooks-nested-groups",
+        "copilot",
+        "hooks",
+        "0.41.0",
+        "#6162",
+        "d671f3b1ddfd4ce3e61bfdce37dac49696b048276307b0f67fe3aefe48608629",
+    ),
+)
+
+
+def _pin(entry: RetiredRender) -> tuple[str, ...]:
+    sample = _SAMPLES[(entry.target, entry.primitive)]
+    rendered = entry.render(RenderInputs(entry.target, entry.primitive, sample).values)
+    digest = hashlib.sha256(rendered.encode("utf-8")).hexdigest()
+    return (entry.id, entry.target, entry.primitive, entry.retired_in, entry.retired_by, digest)
+
+
+def _ratchet(table: tuple[RetiredRender, ...]) -> list[str]:
+    """Why *table* breaks the add-only rule against :data:`_RELEASED`."""
+    problems = [
+        f"released entry {released[0]!r} was edited, removed or moved"
+        for index, released in enumerate(_RELEASED)
+        if index >= len(table) or _pin(table[index]) != released
+    ]
+    problems += [
+        f"new entry {entry.id!r} is not pinned in _RELEASED" for entry in table[len(_RELEASED) :]
+    ]
+    if len({entry.id for entry in table}) != len(table):
+        problems.append("entry ids must be unique")
+    return problems
+
+
+def test_the_table_keeps_every_released_entry_unchanged() -> None:
+    assert _ratchet(RETIRED_RENDERS) == []
+
+
+def _edited_render(table):
+    first = table[0]
+    return (replace(first, render=lambda values: first.render(values) + " "), *table[1:])
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda table: (replace(table[0], retired_in="0.40.0"), *table[1:]),
+        _edited_render,
+        lambda table: table[1:],
+        lambda table: (*table, replace(table[0], id="unpinned-shape")),
+    ],
+    ids=["edited-field", "edited-render", "removed", "unpinned-addition"],
+)
+def test_the_ratchet_rejects_an_edit_removal_or_unpinned_addition(mutate) -> None:
+    assert _ratchet(mutate(RETIRED_RENDERS))

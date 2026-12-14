@@ -128,6 +128,7 @@
     "P-OWN-deterministic-atomic-text-writes": "architecture owner (contracts-tooling.json): Deterministic UTF-8 text writes and atomic replacement",
     "P-OWN-distributed-agents-output-preparation": "architecture owner (core-runtime.json): Agent root-context output eligibility, user-root replacement and redundant-root cleanup, and content preparation",
     "P-OWN-drift-claim-membership": "architecture owner (install-deployment.json): Drift replay claim membership: unclaimed differing files are unmanaged conflicts, never managed local edits",
+    "P-OWN-retired-render-stale": "architecture owner (install-deployment.json): Audit stale-render proof: a drifted file is stale, not drift, only when its lock hash matches and its bytes equal a retired renderer's output for the same locked inputs; the add-only retired render table (#6382)",
     "P-OWN-effective-install-target-selection": "architecture owner (core-runtime.json): Effective target selection and its compilation-target policy projection",
     "P-OWN-effective-marketplace-output-path": "architecture owner (marketplace-plugins.json): Effective marketplace output path",
     "P-OWN-effective-package-target-authorization": "architecture owner (install-deployment.json): Effective package target authorization",

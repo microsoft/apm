@@ -3763,6 +3763,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Resolution staging owner drops a mandatory replacement-activation method.",
     ),
     MutationCase(
+        guard_id="install-deployment-retired-render-stale",
+        rule_id="install-deployment-retired-render-stale",
+        path="src/apm_cli/install/drift.py",
+        old="    begin_capture(scratch_root)",
+        new="    pass",
+        intent="The drift replay keeps no retired renderer inputs, so no stale file is provable.",
+    ),
+    MutationCase(
         guard_id="install-deployment-sealed-registry-probe",
         rule_id="install-deployment-sealed-registry-probe",
         path="src/apm_cli/utils/yaml_io.py",

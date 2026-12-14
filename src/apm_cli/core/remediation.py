@@ -201,6 +201,10 @@ ORPHANED_PACKAGES = _entry(
     "orphaned-packages", "apm install", "remove packages apm.yml no longer declares"
 )
 RESYNC_DEPLOYED = _entry("drift-resync", "apm install", "re-sync deployed files with the lockfile")
+# A file an older apm rendered in a shape this release retired (#6382).
+STALE_RENDER_REFRESH = _entry(
+    "stale-render-refresh", "apm install", "render it in the current shape"
+)
 # A hook entry no locked or declared dependency accounts for, which install keeps (#6260).
 KEPT_HOOK_ENTRY_REMOVE = _entry(
     "kept-hook-entry-remove",

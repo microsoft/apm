@@ -33,7 +33,16 @@ _INSTALL = ("install", "--parallel-downloads", "0")
 _AUDIT = ("audit", "--ci", "--no-policy")
 _PACKAGE = "stale-hook-kit"
 _COPILOT = f".github/hooks/{_PACKAGE}-events.json"
-_STALE_LINE = f"{_COPILOT}: rendered by an older apm; run 'apm install'"
+_STALE_LINE = (
+    f"{_COPILOT}: rendered by an older apm; run 'apm install' to render it in the current shape"
+)
+
+
+_REFRESH = {
+    "id": "stale-render-refresh",
+    "command": "apm install",
+    "fixes": "render it in the current shape",
+}
 
 
 def _group(command: str, *, matcher: str | None = None, timeout: int | None = None) -> dict:
@@ -141,15 +150,18 @@ class _World:
         return snapshot.manifest_bytes, snapshot.lockfile_bytes, snapshot.files
 
 
-@pytest.fixture
-def world(tmp_path: Path, apm_binary_path: Path) -> _World:
-    built = _World(tmp_path, apm_binary_path)
+def _installed(tmp_path: Path, binary: Path) -> _World:
+    """A converged project: installed by this apm, audit clean."""
+    built = _World(tmp_path, binary)
     built.run(*_INSTALL, expected=0)
     built.run(*_AUDIT, expected=0)
     return built
 
 
-def test_a_retired_copilot_hook_render_is_stale_not_drift(world: _World) -> None:
+def test_a_retired_copilot_hook_render_is_stale_not_drift(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _installed(tmp_path, apm_binary_path)
     seeded = world.seed_retired()
     before = world.state()
 
@@ -203,7 +215,10 @@ def _seed_unknown_shape(world: _World) -> None:
     ],
     ids=["same-commit-file-and-lock-edit", "edited-bytes", "missing-lock-entry", "unknown-shape"],
 )
-def test_any_other_mismatch_stays_failing_drift(world: _World, seed) -> None:
+def test_any_other_mismatch_stays_failing_drift(
+    tmp_path: Path, apm_binary_path: Path, seed
+) -> None:
+    world = _installed(tmp_path, apm_binary_path)
     seed(world)
     before = world.state()
 
@@ -214,7 +229,10 @@ def test_any_other_mismatch_stays_failing_drift(world: _World, seed) -> None:
     assert world.state() == before
 
 
-def test_install_rerenders_a_stale_file_and_the_next_audit_is_clean(world: _World) -> None:
+def test_install_rerenders_a_stale_file_and_the_next_audit_is_clean(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _installed(tmp_path, apm_binary_path)
     current = world.hook.read_bytes()
     world.seed_retired()
 
@@ -227,7 +245,10 @@ def test_install_rerenders_a_stale_file_and_the_next_audit_is_clean(world: _Worl
     assert re.search(r"All \d+ check\(s\) passed", output), output
 
 
-def test_text_json_and_sarif_report_the_same_stale_file(world: _World) -> None:
+def test_text_json_and_sarif_report_the_same_stale_file(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = _installed(tmp_path, apm_binary_path)
     world.seed_retired()
 
     text = world.run(*_AUDIT, expected=0)
@@ -244,6 +265,8 @@ def test_text_json_and_sarif_report_the_same_stale_file(world: _World) -> None:
         "message": "1 file(s) rendered by an older apm",
         "details": [_STALE_LINE],
         "warned": True,
+        "remediation": _REFRESH,
+        "remediations": [_REFRESH],
     }
     assert report["passed"] is True
     assert report["summary"]["warned"] == 1
@@ -254,10 +277,10 @@ def test_text_json_and_sarif_report_the_same_stale_file(world: _World) -> None:
     ]
 
 
-def test_retired_renders_run_only_for_a_drifted_file(
-    world: _World, tmp_path: Path, apm_binary_path: Path
-) -> None:
+def test_retired_renders_run_only_for_a_drifted_file(tmp_path: Path, apm_binary_path: Path) -> None:
     from tests.fixtures.perf.counters import run_counted
+
+    world = _installed(tmp_path, apm_binary_path)
 
     def renders() -> int:
         result, counts = run_counted(
