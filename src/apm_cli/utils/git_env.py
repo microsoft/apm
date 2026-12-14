@@ -112,8 +112,10 @@ _GIT_CHILD_TOKEN_ENV_PREFIXES = (
 _MANAGED_GIT_AUTH_INTENT_ENV = "APM_GIT_MANAGED_AUTH_INTENT"
 _NO_REDIRECTS = ("http.followRedirects", "false")  # every HTTP(S) git stays on its origin
 _AUTH_HEADER_RE = re.compile(r"(?im)(authorization:\s*)[^\r\n]+")
-_DIAGNOSTIC_GIT_URL_RE = re.compile(r"(?i)\b(?:https?|ssh|git)://[^\s'\"<>]+")
-_URL_USERINFO_RE = re.compile(r"(https?://)[^/@\s]+@")
+_DIAGNOSTIC_GIT_URL_RE = re.compile(  # userinfo may hold a space: user:pass word@host
+    r"(?i)\b(?:https?|ssh|git)://(?:[^/@\s:]*:[^/@\n'\"]*@)?[^\s'\"<>]+"
+)
+_URL_USERINFO_RE = re.compile(r"(https?://)[^/@\s]+@|(?<![\w:/-])[\w-]+:(?!//)[^\s@]+@(?=[\w.-]+:)")
 _URL_SECRET_QUERY_RE = re.compile(
     r"(?i)([?&](?:access_token|auth|key|password|secret|token)=)[^&#\s]+"
 )
@@ -134,9 +136,7 @@ _BARE_PLATFORM_TOKEN_RE = re.compile(
     r")(?![A-Za-z0-9_])"
 )
 _LABELLED_SECRET_RE = re.compile(
-    r"(?i)\b(token|password|secret|credential)"
-    r"(\s*(?:[:=]\s*|\s+))"
-    r"([A-Za-z0-9_.~+/-]{4,})"
+    r"(?i)\b(token|password|secret|credential)(\s*(?:[:=]\s*|\s+))([A-Za-z0-9_.~+/-]{4,})"
 )
 _SSH_KEY_PATH_RE = re.compile(
     r"(?i)((?:enter passphrase for key|identity file)\s+)(['\"]?)[^'\"\r\n]+(['\"]?)"

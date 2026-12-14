@@ -29,6 +29,7 @@ from apm_cli.utils.git_env import (
     git_subprocess_env,
     git_subprocess_error_text,
     git_url_has_authorization,
+    redact_git_diagnostic,
     reset_git_cache,
     set_git_authorization_header,
 )
@@ -670,6 +671,46 @@ class TestGitSubprocessEnv:
 
         assert secret not in message
         assert "***" in message
+
+    @pytest.mark.parametrize(
+        ("text", "secrets", "kept"),
+        (
+            (
+                "fatal: could not read from user:hunter2@example.com:owner/repo.git",
+                ("hunter2",),
+                "***@example.com:owner/repo.git",
+            ),
+            (
+                "fatal: unable to access 'https://user:s3cr3t w0rd@example.com/owner/repo.git/': 401",
+                ("s3cr3t", "w0rd"),
+                "https://***@example.com/owner/repo.git/",
+            ),
+        ),
+        ids=("scp-like-user-password", "https-userinfo-with-space"),
+    )
+    def test_diagnostic_redacts_scp_and_spaced_userinfo(
+        self, text: str, secrets: tuple[str, ...], kept: str
+    ) -> None:
+        message = redact_git_diagnostic(text)
+
+        assert not [secret for secret in secrets if secret in message]
+        assert kept in message
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        (
+            ("fatal: git@github.com:owner/repo.git not found", None),
+            (
+                "fatal: https://user:pw@example.com:8443/owner/repo.git denied",
+                "fatal: https://***@example.com:8443/owner/repo.git denied",
+            ),
+        ),
+        ids=("scp-like-without-password", "https-with-port"),
+    )
+    def test_diagnostic_keeps_remotes_without_secrets_readable(
+        self, text: str, expected: str | None
+    ) -> None:
+        assert redact_git_diagnostic(text) == (expected or text)
 
     def test_subprocess_error_text_redacts_private_key_path_but_keeps_ssh_cause(self) -> None:
         exc = subprocess.CalledProcessError(
