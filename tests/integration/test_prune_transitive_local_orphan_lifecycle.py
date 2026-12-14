@@ -1303,3 +1303,59 @@ def test_a_failed_rekey_move_names_what_prune_already_removed(
     assert (world.project / _F_SKILL / "SKILL.md").is_file()
     audited = world.apm("audit", expect=None)
     assert audited.returncode == 0, _output(audited)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+def test_a_blocked_rekey_leaves_an_unrelated_promotion_standing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A re-key a child cannot follow blocks only its own chain (#5435 v4, per chain).
+
+    h, s and x are promoted while their parents p, r and y go. c, h's child,
+    is also declared at its new depth by x through c-link, so install would
+    re-spell it: prune cannot prove that re-key and keeps p (fail closed,
+    named). The s and x promotions are unrelated and stand, so r and y go.
+    Before, one blocked chain kept every chain.
+    """
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    vendor = world.project / "vendor"
+    for name, deps in (
+        ("c", ()),
+        ("h", ("../c",)),
+        ("p", ("../h",)),
+        ("x", ("../c-link",)),
+        ("y", ("../x",)),
+        ("s", ()),
+        ("r", ("../s",)),
+    ):
+        _skill_package(vendor / name, name, deps)
+    _link_dir(vendor / "c-link", vendor / "c")
+    _manifest(world, ["./vendor/p", "./vendor/y", "./vendor/r"])
+    (world.project / ".claude").mkdir()
+    world.apm("install")
+    before = _rows(world)
+    _manifest(world, ["./vendor/h", "./vendor/x", "./vendor/s"])
+
+    pruned = _output(world.apm("prune"))
+
+    rows = _rows(world)
+    assert "Retained _local/p: _local/h still resolves through it" in pruned, pruned
+    assert "Retained _local/r" not in pruned and "Retained _local/y" not in pruned, pruned
+    assert set(rows) == {"_local/p", "_local/h", "_local/c", "_local/s", "_local/x"}, sorted(rows)
+    assert rows["_local/h"] == before["_local/h"] and rows["_local/c"] == before["_local/c"]
+    assert (
+        rows["_local/s"].get("resolved_by") is None and rows["_local/x"].get("resolved_by") is None
+    )
+    for gone in ("r", "y"):
+        assert not (world.project / f".claude/skills/{gone}-skill").exists(), pruned
+    for kept in ("p", "h", "c", "s", "x"):
+        assert (world.project / f".claude/skills/{kept}-skill/SKILL.md").is_file(), kept
+    lock_bytes = (world.project / "apm.lock.yaml").read_bytes()
+    world.apm("prune")
+    assert (world.project / "apm.lock.yaml").read_bytes() == lock_bytes
+    # h's fail-closed chain is visible to --frozen; its printed remedy records h.
+    frozen = _output(world.apm("install", "--frozen", expect=1))
+    assert "./vendor/h is declared in apm.yml but missing from apm.lock.yaml" in frozen, frozen
+    assert "Run 'apm install --no-frozen'" in frozen, frozen
+    world.apm("install", "--no-frozen")
+    assert _rows(world)["_local/h"].get("resolved_by") is None

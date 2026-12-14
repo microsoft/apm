@@ -542,8 +542,9 @@ def test_prune_fails_closed_where_tied_parents_would_respell_a_child(
 
     The survivor's child is declared by several equally-near parents, one of
     which spells it through a link, so install would re-spell the child too.
-    Prune cannot prove that re-key (#4989's ambiguity rule), so it fails closed:
-    it keeps the removed parent, names it and why, and writes no lock bytes.
+    Prune cannot prove that re-key (#4989's ambiguity rule), so it blocks the
+    survivor's re-key and fails closed: it keeps the removed parent, names it
+    with the survivor's own reason (its link spelling), and writes no lock bytes.
     """
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
@@ -558,7 +559,49 @@ def test_prune_fails_closed_where_tied_parents_would_respell_a_child(
     assert before == after
     assert tally["prune_exit"] == 0, output
     assert "Retained _local/p0:" in output, output
-    assert "several packages at the same depth now declare" in output, output
+    assert (
+        "_local/p2 still resolves through it, and the package that still needs "
+        "_local/p2 declares it as _local/p2-link"
+    ) in output, output
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
+@pytest.mark.parametrize(
+    ("seed", "removed"),
+    [
+        pytest.param(58, set(), id="58-blocked-chain-keeps-p0"),
+        pytest.param(133, {"_local/p3"}, id="133-tie-keeps-p0"),
+    ],
+)
+def test_prune_never_rekeys_a_survivor_whose_recorded_parent_it_keeps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seed: int, removed: set[str]
+) -> None:
+    """Prune re-keys a survivor only when it removes the parent the row records (#5435 v4).
+
+    In both seeds the dropped root p0 stays, named, for another child: in 58
+    p3's re-key is blocked, in 133 p4 has tied parents. p0's other alias
+    children (p5, p6-link) are re-key candidates, but their recorded parent
+    stays, so every surviving row keeps its bytes and no new identity appears.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    tally: dict = {}
+
+    _check_seed(seed, tmp_path, tally=tally)
+
+    monkeypatch.chdir(tmp_path)
+    output = tally["prune_output"]
+    lock_path = tmp_path / "lock.yaml"
+    rows = []
+    for raw in tally["prune_lock"]:
+        lock_path.write_bytes(raw)
+        rows.append({row["repo_url"]: row for row in load_yaml(lock_path)["dependencies"]})
+    before, after = rows
+    assert tally["prune_exit"] == 0, output
+    assert "Retained _local/p0:" in output, output
+    assert set(before) - set(after) == removed, output
+    assert set(after) <= set(before), sorted(set(after) - set(before))
+    assert {key: before[key] for key in after} == after
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs an unprivileged symlink")
