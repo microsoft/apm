@@ -1,7 +1,7 @@
 """Tests for SHA-256 content integrity hashing."""
 
 import os  # noqa: F401
-from pathlib import Path  # noqa: F401
+from pathlib import Path
 
 import pytest
 
@@ -477,3 +477,27 @@ class TestFramedPackageStream:
 
         assert verify_package_hash(root, legacy, framed=False) is True
         assert verify_package_hash(root, legacy, framed=True) is False
+
+
+@pytest.mark.parametrize("framed", [True, False], ids=["framed", "legacy"])
+def test_whole_tree_verification_matches_the_package_hash(tmp_path: Path, framed: bool) -> None:
+    """The one-walk replay verifier (#6338) accepts exactly the digest the owner records."""
+    from apm_cli.utils.content_hash import compute_package_hash, verify_package_hash
+
+    (tmp_path / "skills" / "x").mkdir(parents=True)
+    (tmp_path / "apm.yml").write_bytes(b"name: p\r\n")
+    (tmp_path / "skills" / "x" / "SKILL.md").write_bytes(b"# x\n")
+    (tmp_path / "skills" / ".apm-pin").write_bytes(b"nested pins are payload\n")
+    (tmp_path / ".apm-pin").write_bytes(b"root pin is not\n")
+    (tmp_path / "LICENSE.upstream").write_bytes(b"carried copy\n")
+    exclude = {"LICENSE.upstream"}
+    expected = compute_package_hash(tmp_path, exclude=exclude, framed=framed)
+
+    assert verify_package_hash(tmp_path, expected, exclude=exclude, framed=framed, whole_tree=True)
+    assert not verify_package_hash(tmp_path, expected, framed=framed, whole_tree=True)
+    (tmp_path / ".apm-pin").write_bytes(b"a new root pin\n")
+    assert verify_package_hash(tmp_path, expected, exclude=exclude, framed=framed, whole_tree=True)
+    (tmp_path / "skills" / ".apm-pin").write_bytes(b"nested pins are payloaD\n")
+    assert not verify_package_hash(
+        tmp_path, expected, exclude=exclude, framed=framed, whole_tree=True
+    )

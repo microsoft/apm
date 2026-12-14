@@ -5,8 +5,7 @@ import os
 import stat
 from collections.abc import Collection
 from dataclasses import dataclass
-from pathlib import Path, PurePath
-from typing import Any
+from pathlib import Path, PurePath, PurePosixPath
 
 from apm_cli.install.cache_pin import MARKER_FILENAME as _APM_PIN_MARKER
 from apm_cli.utils.atomic_io import normalize_crlf_to_lf
@@ -88,20 +87,15 @@ def _hash_package_tree(
         if exclude and rel_path.as_posix() in exclude:
             continue
         payload = (package_path / rel_path).read_bytes()
-        _feed_entry(rel_path.as_posix(), payload, legacy_hasher, framed_hasher)
+        if legacy_hasher is not None:
+            legacy_hasher.update(rel_path.as_posix().encode("utf-8"))
+            legacy_hasher.update(payload)
+        if framed_hasher is not None:
+            framed_hasher.update(_frame_entry(rel_path, payload))
     return (
         f"sha256:{legacy_hasher.hexdigest()}" if legacy_hasher else "",
         f"sha256:{framed_hasher.hexdigest()}" if framed_hasher else "",
     )
-
-
-def _feed_entry(rel: str, payload: bytes, legacy: Any, framed: Any) -> None:
-    """Feed one payload file into the requested package-hash streams."""
-    if legacy is not None:
-        legacy.update(rel.encode("utf-8"))
-        legacy.update(payload)
-    if framed is not None:
-        framed.update(_frame_entry(rel, payload))
 
 
 def _whole_tree_hash(package_path: Path, exclude: Collection[str], *, framed: bool) -> str | None:
@@ -113,8 +107,6 @@ def _whole_tree_hash(package_path: Path, exclude: Collection[str], *, framed: bo
     see. Over any other tree the digest equals :func:`compute_package_hash`,
     from one listing of each directory and one full read of each file (#6338).
     """
-    from apm_cli.install.verdict_core import read_nofollow
-
     files: list[tuple[str, str]] = []
     pending = [("", os.fspath(package_path))]
     while pending:
@@ -135,11 +127,22 @@ def _whole_tree_hash(package_path: Path, exclude: Collection[str], *, framed: bo
     for rel, path in sorted(files):
         if rel in exclude or rel in _EXCLUDED_ROOT_FILES:  # a root file has no "/"
             continue
-        payload = read_nofollow(path)
-        if payload is None:
-            return None
-        _feed_entry(rel, payload, None if framed else hasher, hasher if framed else None)
+        payload = _read_regular_nofollow(path)
+        if framed:
+            hasher.update(_frame_entry(PurePosixPath(rel), payload))
+        else:
+            hasher.update(rel.encode("utf-8"))
+            hasher.update(payload)
     return f"sha256:{hasher.hexdigest()}"
+
+
+def _read_regular_nofollow(path: str) -> bytes:
+    """The bytes of the regular file at *path*, opened without following a link."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags | getattr(os, "O_BINARY", 0)), "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise OSError(f"not a regular file: {path}")
+        return handle.read()
 
 
 def compute_package_hash(
@@ -388,16 +391,14 @@ def unpinned_apm_copy(plugin_root: Path) -> str | None:
     return None
 
 
-def _frame_entry(relative: PurePath | str, payload: bytes, mode: bytes = b"") -> bytes:
+def _frame_entry(relative: PurePath, payload: bytes, mode: bytes = b"") -> bytes:
     """Frame one file: NUL-terminated relative path, optional mode, own digest.
 
     The single framing encoding behind every APM tree fingerprint. The NUL
     terminator and the fixed-length per-file digest keep entry boundaries
     unambiguous, so distinct file layouts cannot share one byte stream.
-    *relative* is a path or its POSIX string.
     """
-    name = relative if isinstance(relative, str) else relative.as_posix()
-    return name.encode("utf-8") + b"\0" + mode + hashlib.sha256(payload).digest()
+    return relative.as_posix().encode("utf-8") + b"\0" + mode + hashlib.sha256(payload).digest()
 
 
 def _hash_native_files(root: Path, files: list[Path], *, include_mode: bool = True) -> str:
