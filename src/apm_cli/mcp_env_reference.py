@@ -345,7 +345,7 @@ def _as_written(old: str, spellings: set[str], new: str) -> bool:
         return False
     cursor, end = len(head), len(new) - len(tail)
     for literal in middle:
-        found = new.find(literal, cursor, end)
+        found = new.rfind(literal, cursor, end)
         if found < 0:
             return False
         cursor = found + len(literal)
