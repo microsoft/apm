@@ -555,7 +555,7 @@ def _note_unread_manifests(
             current = None
         if current != expected:
             rel = PLUGIN_ECOSYSTEM_PATHS[ecosystem]
-            if source is None:
+            if True:  # MUTANT: ignore the authored source the bundle reads
                 _info_msg = (
                     f"{rel} differs from apm.yml; the bundle manifest comes from apm.yml. "
                     "Move custom fields to a root plugin.json to keep them."
