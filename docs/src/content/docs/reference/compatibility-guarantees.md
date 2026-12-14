@@ -106,10 +106,9 @@ Checks that enforce these rules for every release:
   [`test_list_command.py`](https://github.com/microsoft/apm/blob/main/tests/unit/commands/test_list_command.py).
   The other JSON outputs carry no `schema_version` yet, and no test checks
   their shape. Planned: from 0.41.0, every object output carries an explicit
-  `schema_version` and has a shape test
-  ([#6310](https://github.com/microsoft/apm/issues/6310)), and new JSON
-  reports carry one too
-  ([#3622](https://github.com/microsoft/apm/issues/3622)).
+  `schema_version`, and a shape test covers every `--json` output, so a new
+  object output without one fails it
+  ([#6310](https://github.com/microsoft/apm/issues/6310)).
 
 ### Primitive file formats
 
