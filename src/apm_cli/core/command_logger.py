@@ -200,6 +200,10 @@ class CommandLogger:
         self._warned_once.add((key, message))
         self.warning(message, symbol=symbol)
 
+    def diagnostic_warning(self, message: str) -> None:
+        """Keep a warning off stdout when the command writes a structured report."""
+        _rich_warning(message, symbol="warning", err=True)
+
     def error(self, message: str, symbol: str = "error"):
         """Log an error."""
         _rich_error(message, symbol=symbol)
