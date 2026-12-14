@@ -88,3 +88,148 @@ def test_why_version_wins_and_ordinary_refs_print_as_written(project: Path, row,
     why = _why("acme/kit")
     assert why.exit_code == 0, why.output
     assert json.loads(why.output)["package"]["version"] == shown
+
+
+def test_outdated_current_column_masks_a_lock_only_access_shaped_ref(project: Path):
+    from unittest.mock import patch
+
+    from apm_cli.marketplace.models import MarketplaceManifest, MarketplacePlugin, MarketplaceSource
+
+    _project(
+        project,
+        {
+            "repo_url": "acme/kit",
+            "resolved_commit": _COMMIT,
+            "resolved_ref": "token=S3CRET9876",
+            "discovered_via": "tools",
+            "marketplace_plugin_name": "kit",
+        },
+    )
+    plugin = MarketplacePlugin(
+        name="kit", source={"type": "github", "repo": "acme/kit", "ref": "v2.0.0"}, version="2.0.0"
+    )
+    with (
+        patch(
+            "apm_cli.marketplace.registry.get_marketplace_by_name",
+            return_value=MarketplaceSource(name="tools", owner="acme", repo="marketplace"),
+        ),
+        patch(
+            "apm_cli.marketplace.client.fetch_or_cache",
+            return_value=MarketplaceManifest(name="tools", plugins=(plugin,)),
+        ),
+    ):
+        result = CliRunner().invoke(cli, ["outdated"])
+    assert "S3CRET" not in result.output
+    assert "kit@tools" in " ".join(result.output.split())
+
+
+def test_export_patch_names_and_headers_mask_a_lock_only_access_shaped_ref(
+    project: Path, tmp_path: Path, monkeypatch
+):
+    deployed = ".github/instructions/std.instructions.md"
+    source_rel = ".apm/instructions/std.instructions.md"
+    (project / "apm.yml").write_text("name: proj\nversion: 1.0.0\ntarget: copilot\n")
+    (project / "apm.lock.yaml").write_text(
+        "lockfile_version: '2'\ndependencies:\n- repo_url: acme/kit\n"
+        f"  resolved_commit: '{_COMMIT}'\n  resolved_ref: 'token={_SECRET}'\n"
+        f"  deployed_files:\n  - {deployed}\ndeployments: []\n",
+        encoding="utf-8",
+    )
+    original, edited = b"# Std\n\nrule one\n", b"# Std\n\nrule one\nrule two\n"
+    scratch, source = tmp_path / "scratch", tmp_path / "pkg-src"
+    for root, rel, content in (
+        (scratch, deployed, original),
+        (source, source_rel, original),
+        (project, deployed, edited),
+    ):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(content)
+    monkeypatch.setattr("apm_cli.install.drift.run_replay", lambda *a, **k: scratch)
+    monkeypatch.setattr("apm_cli.install.drift._materialize_install_path", lambda *a, **k: source)
+
+    result = CliRunner().invoke(cli, ["export-patch", "-o", "patches"])
+
+    assert result.exit_code == 0, result.output
+    assert _SECRET not in result.output
+    patches = sorted((project / "patches").iterdir())
+    assert [path.name for path in patches] == ["acme__kit@token.patch"]
+    body = patches[0].read_text(encoding="utf-8")
+    assert _SECRET not in body
+    assert f"# base: commit {_COMMIT} (token=********)" in body
+
+
+def test_outdated_git_current_column_masks_a_lock_only_access_shaped_ref(project: Path):
+    from unittest.mock import patch
+
+    _project(
+        project,
+        {"repo_url": "acme/kit", "resolved_commit": _COMMIT, "resolved_ref": f"token={_SECRET}"},
+    )
+    downloader = "apm_cli.deps.github_downloader.GitHubPackageDownloader"
+    with (
+        patch(f"{downloader}.list_remote_refs", side_effect=RuntimeError("offline")),
+        patch(f"{downloader}.list_remote_tag_refs", side_effect=RuntimeError("offline")),
+    ):
+        result = CliRunner().invoke(cli, ["outdated"])
+    assert _SECRET[:6] not in result.output
+    assert "acme/kit" in result.output
+
+
+def test_colliding_patch_names_stay_distinct_and_apply_with_masked_refs(
+    project: Path, tmp_path: Path, monkeypatch
+):
+    import subprocess
+
+    keys = {"a/b__c": "token=S3CRETAAAA1111", "a__b/c": "token=S3CRETBBBB2222"}
+    original = b"# Std\n\nrule one\n"
+    sources: dict[str, Path] = {}
+    rows = []
+    scratch = tmp_path / "scratch"
+    for index, (key, ref) in enumerate(keys.items()):
+        deployed = f".github/instructions/s{index}.instructions.md"
+        source = tmp_path / f"src{index}"
+        (source / ".apm/instructions").mkdir(parents=True)
+        (source / f".apm/instructions/s{index}.instructions.md").write_bytes(original)
+        sources[key] = source
+        for root, content in ((scratch, original), (project, original + b"rule two\n")):
+            (root / deployed).parent.mkdir(parents=True, exist_ok=True)
+            (root / deployed).write_bytes(content)
+        rows.append(
+            f"- repo_url: {key}\n  resolved_commit: '{_COMMIT}'\n  resolved_ref: '{ref}'\n"
+            f"  deployed_files:\n  - {deployed}\n"
+        )
+    (project / "apm.yml").write_text("name: proj\nversion: 1.0.0\ntarget: copilot\n")
+    (project / "apm.lock.yaml").write_text(
+        "lockfile_version: '2'\ndependencies:\n" + "".join(rows) + "deployments: []\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("apm_cli.install.drift.run_replay", lambda *a, **k: scratch)
+    monkeypatch.setattr(
+        "apm_cli.install.drift._materialize_install_path",
+        lambda lock_dep, *a, **k: sources[lock_dep.repo_url],
+    )
+
+    first = CliRunner().invoke(cli, ["export-patch", "-o", "patches"])
+    names = sorted(path.name for path in (project / "patches").iterdir())
+    second = CliRunner().invoke(cli, ["export-patch", "-o", "again"])
+
+    assert (first.exit_code, second.exit_code) == (0, 0), first.output + second.output
+    assert len(names) == 2
+    assert names == sorted(path.name for path in (project / "again").iterdir())
+    assert all("S3CRET" not in name for name in names)
+    for path in (project / "patches").iterdir():
+        assert "S3CRET" not in path.read_text(encoding="utf-8")
+    for key, source in sources.items():
+        patch_file = next(
+            path
+            for path in (project / "patches").iterdir()
+            if f"s{list(keys).index(key)}.instructions.md" in path.read_text(encoding="utf-8")
+        )
+        check = subprocess.run(
+            ["git", "apply", "--check", str(patch_file)],
+            cwd=source,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert check.returncode == 0, check.stderr
