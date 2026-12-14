@@ -82,7 +82,7 @@ def _extra_active_rows(active, rows: list[dict], source_of, *, with_meta: bool) 
             "target": name,
             "status": "active",
             "source": source_of(name),
-            "deploy_dir": _deploy_destination(profile)
+            "deploy_dir": f"{profile.root_dir}/"  # MUTANT: placeholder root
             if profile
             else CANONICAL_DEPLOY_DIRS.get(name, "?"),
             "needs": None,
