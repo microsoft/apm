@@ -595,10 +595,16 @@ def test_staged_directory_restores_the_target_when_promotion_fails(tmp_path: Pat
             raise PermissionError("directory in use")
         real_replace(src, dst)
 
-    with patch("os.replace", side_effect=refuse_payload), pytest.raises(PermissionError):
+    with (
+        patch("os.replace", side_effect=refuse_payload),
+        pytest.raises(PermissionError) as refused,
+    ):
         with staged_directory(target) as payload:
             (payload / "new.md").write_bytes(b"new\n")
 
+    # The original error reaches the caller with no staging or cleanup advice.
+    assert str(refused.value) == "directory in use"
+    assert [p.name for p in target.iterdir()] == ["old.md"]
     assert (target / "old.md").read_bytes() == b"old\n"
     assert [p.name for p in tmp_path.iterdir()] == ["pkg"]
 
@@ -624,6 +630,59 @@ def test_a_staging_container_left_by_a_hard_kill_is_not_an_installed_package(
     # The .previous copy has no root manifest: its skill must not surface either.
     assert installed == ["acme/skills"]
     assert (container / ".previous" / "skills" / "one" / "SKILL.md").exists()
+
+
+def test_a_failed_restore_says_when_its_staging_folder_may_be_deleted(tmp_path: Path) -> None:
+    """The recovery steps name this attempt's paths in order, deletion last (#3110)."""
+    import errno
+    import shutil
+
+    from apm_cli.utils.archive import staged_directory
+
+    target = tmp_path / "pkg"
+    target.mkdir()
+    (target / "apm.yml").write_bytes(b"name: installed\n")
+    neighbor = tmp_path / "other"
+    neighbor.mkdir()
+    (neighbor / "apm.yml").write_bytes(b"name: other\n")
+    real_replace = os.replace
+
+    def refuse_into_target(src: object, dst: object) -> None:
+        if Path(str(dst)) == target:
+            raise OSError(errno.EXDEV, "cross-device link", str(dst))
+        real_replace(src, dst)
+
+    with (
+        patch("os.replace", side_effect=refuse_into_target),
+        pytest.raises(RuntimeError) as failed,
+    ):
+        with staged_directory(target) as payload:
+            (payload / "apm.yml").write_bytes(b"name: new\n")
+
+    (container,) = [p for p in tmp_path.iterdir() if p.name not in ("pkg", "other")]
+    previous = container / ".previous"
+    assert not os.path.lexists(target)
+    assert (previous / "apm.yml").read_bytes() == b"name: installed\n"
+    assert (container / ".payload" / "apm.yml").read_bytes() == b"name: new\n"
+    assert str(failed.value) == (
+        f"Could not restore {target}: the previous copy is kept at {previous}; "
+        f"move it back to {target}. Confirm the previous copy is back at {target}. "
+        f"Only then delete the staging folder {container} and its contents. "
+        "If you cannot confirm the restore, keep the folder."
+    )
+
+    # Follow the printed steps in order: move back, confirm, then delete the named folder.
+    os.replace(previous, target)
+    assert (target / "apm.yml").read_bytes() == b"name: installed\n"
+    shutil.rmtree(container)
+
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")) == [
+        "other",
+        "other/apm.yml",
+        "pkg",
+        "pkg/apm.yml",
+    ]
+    assert (neighbor / "apm.yml").read_bytes() == b"name: other\n"
 
 
 def test_a_failed_restore_keeps_the_only_copy_and_names_it(tmp_path: Path) -> None:
