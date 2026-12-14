@@ -286,7 +286,7 @@ def owned_hook_entry_drift(deploy_root: Path, targets) -> list[tuple[str, list[s
 
 
 def replay_skill_winners(
-    prepared, converged_targets, *, attributing: bool = False, skill_integrator=None
+    prepared, converged_targets, attributing: bool = False, skill_integrator=None
 ):
     """The one same-name skill decision for a replay, before its first scratch write (#5832).
 

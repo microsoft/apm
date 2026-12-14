@@ -717,10 +717,7 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
                     prepared.append((lock_dep, install_path, package_info, selection))
                 # One same-name skill decision before any write; this integrator set is its own.
                 integrators["skill"].skill_winners = replay_skill_winners(
-                    prepared,
-                    converged_targets,
-                    attributing=config.on_package is not None,
-                    skill_integrator=integrators["skill"],
+                    prepared, converged_targets, config.on_package is not None, integrators["skill"]
                 )
                 for lock_dep, install_path, package_info, selection in prepared:
                     dep_key = lock_dep.get_unique_key()

@@ -183,16 +183,17 @@ def _retained_claims(lockfile, integrated: set[str], ranks) -> list[SkillClaim]:
     return claims
 
 
-def source_memo_key(package_info) -> tuple[str, str] | None:
-    """The per-run memo key of *package_info*'s skill sources: its dependency and install path.
+def source_memo_key(package_info) -> tuple[str, str, str] | None:
+    """The per-run memo key of *package_info*'s skill sources: its materialization.
 
-    The install path is taken as materialized (no realpath), so keying costs no I/O.
+    The dependency, package type and install path as materialized (no
+    realpath), so keying costs no I/O.
     """
     dep_ref = getattr(package_info, "dependency_ref", None)
     path = getattr(package_info, "install_path", None)
     if dep_ref is None or path is None:
         return None
-    return dep_ref.get_unique_key(), str(path)
+    return dep_ref.get_unique_key(), str(getattr(package_info, "package_type", None)), str(path)
 
 
 def decided_skill_sources(skill_integrator, package_info):

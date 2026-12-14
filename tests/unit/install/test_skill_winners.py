@@ -90,3 +90,74 @@ def test_the_decision_and_the_write_read_one_skill_source_listing(tmp_path) -> N
 
     assert decided_skill_sources(integrator, info) is decided
     assert effective_skill_names(info, source_selection=decided) == frozenset({"review"})
+
+
+def test_each_decision_lists_skill_sources_afresh(tmp_path) -> None:
+    """The memo lives from one decision to its writes: the next decision re-lists.
+
+    Install and audit replay each reset it before deciding, so a package
+    re-materialized for a later decision (update, reinstall, replay after
+    install) is never served an earlier listing.
+    """
+    from types import SimpleNamespace
+
+    from apm_cli.install.drift_replay_support import replay_skill_winners
+    from apm_cli.install.skill_winners import (
+        decided_skill_sources,
+        effective_skill_names,
+        install_skill_winners,
+    )
+    from apm_cli.models.apm_package import APMPackage, DependencyReference, PackageInfo, PackageType
+
+    root = tmp_path / "tools"
+    (root / ".apm" / "skills" / "review").mkdir(parents=True)
+    (root / ".apm" / "skills" / "review" / "SKILL.md").write_text("---\nname: review\n---\n")
+    (root / "apm.yml").write_text("name: tools\nversion: 1.0.0\n")
+    info = PackageInfo(
+        package=APMPackage.from_apm_yml(root / "apm.yml"),
+        install_path=root,
+        dependency_ref=DependencyReference.parse("acme/tools"),
+        package_type=PackageType.APM_PACKAGE,
+    )
+    integrator = SimpleNamespace(skill_source_memo={}, skill_winners=None)
+    ctx = SimpleNamespace(
+        dependency_graph=None, targets=(), integrators={"skill": integrator}, existing_lockfile=None
+    )
+
+    first = decided_skill_sources(integrator, info)
+    (root / ".apm" / "skills" / "late").mkdir()
+    (root / ".apm" / "skills" / "late" / "SKILL.md").write_text("---\nname: late\n---\n")
+    install_skill_winners(ctx, [], {})
+    after_install = decided_skill_sources(integrator, info)
+    replay_skill_winners([], (), False, integrator)
+
+    assert after_install is not first
+    assert decided_skill_sources(integrator, info) is not after_install
+    assert effective_skill_names(info, source_selection=after_install) == frozenset(
+        {"review", "late"}
+    )
+
+
+@pytest.mark.parametrize(
+    ("module", "materialize", "decide"),
+    [
+        (
+            "install/phases/integrate.py",
+            "prepare_integration_materialization(",
+            "preflight_skill_materializations(",
+        ),
+        ("install/drift.py", "_materialize_install_path(", "replay_skill_winners("),
+    ],
+)
+def test_no_package_is_materialized_after_the_skill_decision(
+    module: str, materialize: str, decide: str
+) -> None:
+    """Between a decision and its writes nothing re-materializes a package (the memo's lifetime)."""
+    from pathlib import Path
+
+    import apm_cli
+
+    source = (Path(apm_cli.__file__).parent / module).read_text(encoding="utf-8")
+    decision = source.index(decide)
+    assert materialize in source[:decision]
+    assert materialize not in source[decision:]
