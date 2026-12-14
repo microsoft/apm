@@ -6,8 +6,8 @@ first writes the entry with the variable set, then installs twice with it unset,
 so each install re-renders the existing entry. A target that writes the
 resolved value (seen in its config) must name the variable exactly once in every
 unset install and never while it is set; any other target never names it more
-than once. Two servers that need the same unset variable print one warning
-line in one install. The lifecycle runner also refuses any repeated stdout line.
+than once. In one install, two servers that need the same unset variable print
+one warning line, and two that need different variables print two. The lifecycle runner also refuses any repeated stdout line.
 
 PROMISE: P-INV-I7 -- a required variable APM does not fill is named once per
 install (source: .agents/skills/apm-lifecycle-tests, I7).
@@ -55,7 +55,7 @@ def scene(tmp_path: Path, apm_binary_path: Path) -> Iterator[HarnessScene]:
         result.close()
 
 
-def _registry_document(name: str = _SERVER) -> dict:
+def _registry_document(name: str = _SERVER, variable: str = _VARIABLE) -> dict:
     return {
         "name": name,
         "description": "once fixture",
@@ -66,7 +66,7 @@ def _registry_document(name: str = _SERVER) -> dict:
                 "identifier": "@fixture/once-mcp",
                 "transport": {"type": "stdio"},
                 "environmentVariables": [
-                    {"name": _VARIABLE, "required": True, "description": "fixture key"}
+                    {"name": variable, "required": True, "description": "fixture key"}
                 ],
             }
         ],
@@ -109,20 +109,24 @@ def test_each_install_names_an_unfilled_required_variable_once(
         assert max(counts) <= 1, (target, path, scenario, counts)
 
 
+@pytest.mark.parametrize(("variables", "lines"), (("same", 1), ("different", 2)))
 @pytest.mark.parametrize("target", _TARGETS)
-def test_two_servers_needing_one_unset_variable_print_one_warning_line(
-    scene: HarnessScene, target: str
+def test_two_servers_print_one_line_per_distinct_warning(
+    scene: HarnessScene, target: str, variables: str, lines: int
 ) -> None:
-    servers = (_SERVER, f"{_SERVER}-second")
+    second_variable = _VARIABLE if variables == "same" else f"{_VARIABLE}_SECOND"
+    servers = ((_SERVER, _VARIABLE), (f"{_SERVER}-second", second_variable))
     manifest = [
-        {"name": name, "registry": scene.start_registry(_registry_document(name))}
-        for name in servers
+        {"name": name, "registry": scene.start_registry(_registry_document(name, variable))}
+        for name, variable in servers
     ]
     scene.write_manifest(manifest, user=False)
-    scene.env.pop(_VARIABLE, None)
+    for _name, variable in servers:
+        scene.env.pop(variable, None)
     unset = scene.install(target, user=False)
     assert unset.returncode == 0, describe(unset)
-    scene.env[_VARIABLE] = _VALUE
+    for _name, variable in servers:
+        scene.env[variable] = _VALUE
     with_value = scene.install(target, user=False)
     assert with_value.returncode == 0, describe(with_value)
     config = scene.config_path(target, user=False)
@@ -131,6 +135,6 @@ def test_two_servers_needing_one_unset_variable_print_one_warning_line(
     count = flat(unset.stdout + " " + unset.stderr).count(_WARNING)
 
     if _VALUE in written:
-        assert count == 1, (target, count)
+        assert count == lines, (target, variables, count)
     else:
-        assert count <= 1, (target, count)
+        assert count <= lines, (target, variables, count)
