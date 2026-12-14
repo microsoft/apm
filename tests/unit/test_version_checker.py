@@ -1,5 +1,6 @@
 """Tests for version checker utility."""
 
+import builtins
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -16,6 +17,9 @@ from apm_cli.utils.version_checker import (
 )
 
 pytestmark = pytest.mark.unit
+
+
+_REAL_IMPORT = builtins.__import__
 
 
 class TestVersionParser(unittest.TestCase):
@@ -171,7 +175,7 @@ class TestGitHubVersionFetch(unittest.TestCase):
         def import_side_effect(name, *args, **kwargs):
             if name == "requests":
                 raise ImportError("No module named 'requests'")
-            return __import__(name, *args, **kwargs)
+            return _REAL_IMPORT(name, *args, **kwargs)
 
         mock_import.side_effect = import_side_effect
 

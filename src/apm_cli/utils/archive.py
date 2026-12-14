@@ -20,10 +20,8 @@ import uuid
 import zipfile
 from collections.abc import Callable, Iterator
 from pathlib import Path, PureWindowsPath
-from typing import IO, TypeVar
+from typing import IO, TYPE_CHECKING, TypeVar
 from urllib.parse import urlparse
-
-import requests
 
 from apm_cli.utils.path_security import (
     PathTraversalError,
@@ -41,8 +39,11 @@ _TAR_HEADER_ALLOWANCE = 16 * 1024 * 1024
 _MAX_ARCHIVE_DOWNLOAD_BYTES = _MAX_UNCOMPRESSED_BYTES
 _COPY_CHUNK_BYTES = 1024 * 1024
 _DOWNLOAD_CHUNK_BYTES = 1024 * 1024
-_ARCHIVE_SESSION = requests.Session()
-_ARCHIVE_SESSION.max_redirects = 5
+# Built on first download: a no-op install reads archive limits, never the network.
+_ARCHIVE_SESSION: requests.Session | None = None
+
+if TYPE_CHECKING:
+    import requests
 
 _ErrorT = TypeVar("_ErrorT", bound=Exception)
 
@@ -672,9 +673,21 @@ def _stream_download_to_file(response: object, output_path: Path, url: str) -> N
         raise ArchiveError(f"Archive download from {url!r} returned an empty body")
 
 
+def _archive_session() -> requests.Session:
+    """The one archive download session, built on first use."""
+    global _ARCHIVE_SESSION
+    if _ARCHIVE_SESSION is None:
+        import requests
+
+        session = requests.Session()
+        session.max_redirects = 5
+        _ARCHIVE_SESSION = session
+    return _ARCHIVE_SESSION
+
+
 def _archive_get(url: str, **kwargs: object):
     """Issue archive HTTP GET through a cookie-cleared session."""
-    _ARCHIVE_SESSION.cookies.clear()
+    _archive_session().cookies.clear()
     response = _ARCHIVE_SESSION.get(url, **kwargs)
     _ARCHIVE_SESSION.cookies.clear()
     return response
@@ -689,6 +702,8 @@ def download_and_extract_archive(
     url: str, dest_dir: str, *, headers: dict[str, str] | None = None
 ) -> list[str]:
     """Download an HTTPS archive URL and extract it safely into *dest_dir*."""
+    import requests
+
     if urlparse(url).scheme.lower() != "https":
         raise ArchiveError(f"Only HTTPS URLs are supported for archive download: {url!r}")
 

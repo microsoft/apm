@@ -28,8 +28,7 @@ _generic_host_ambiguous_subpath_hint
 
 import re
 from pathlib import Path
-
-import requests
+from typing import TYPE_CHECKING
 
 from ..core.auth import AuthResolver
 from ..core.auth_chain import AdoAuthChainExhaustedError, AuthAttemptLog
@@ -52,12 +51,6 @@ from ..utils.github_host import (
     is_github_hostname,
     is_gitlab_hostname,
 )
-from ..utils.http_credentials import (
-    CredentialScopedSession,
-    RedirectRefusedError,
-    origin_bounded_request,
-    origin_root,
-)
 from .errors import AuthenticationError
 from .phases.local_content import LocalPackageError, read_local_package_source
 
@@ -72,6 +65,10 @@ from .phases.local_content import LocalPackageError, read_local_package_source
 _TLS_ERROR_PREFIX = "TLS verification failed"
 
 
+if TYPE_CHECKING:
+    import requests
+
+
 class _GitHubRestStatusError(RuntimeError):
     """Preserve a failed GitHub REST response status across auth fallback."""
 
@@ -83,6 +80,8 @@ class _GitHubRestStatusError(RuntimeError):
 
 def _is_tls_failure(exc: BaseException) -> bool:
     """Return True if exc (or any cause in its chain) is a TLS verification failure."""
+    import requests
+
     cur: BaseException | None = exc
     seen = 0
     while cur is not None and seen < 8:
@@ -98,6 +97,10 @@ def _is_tls_failure(exc: BaseException) -> bool:
 
 def _inconclusive_github_probe_detail(exc: BaseException) -> str | None:
     """Describe failures that leave repository accessibility unproven."""
+    import requests
+
+    from ..utils.http_credentials import RedirectRefusedError
+
     if _is_tls_failure(exc):
         return None
     if isinstance(exc, _GitHubRestStatusError):
@@ -669,8 +672,14 @@ def _validate_ado_git_package(
     return result.returncode == 0
 
 
-def _github_api_get(url: str, *, headers: dict[str, str], timeout: int) -> requests.Response:
+def _github_api_get(url: str, *, headers: dict[str, str], timeout: int) -> "requests.Response":
     """GET one GitHub REST URL; redirects are followed only within its origin."""
+    from ..utils.http_credentials import (
+        CredentialScopedSession,
+        origin_bounded_request,
+        origin_root,
+    )
+
     with CredentialScopedSession() as session:
         return origin_bounded_request(
             session, "GET", url, base_url=origin_root(url), headers=headers, timeout=timeout
@@ -721,6 +730,8 @@ def _validate_github_package(
 
     def _check_repo(token, git_env) -> bool:
         """Check repo accessibility via GitHub API."""
+        import requests
+
         api_base = host_info.api_base
         api_url = f"{api_base}/repos/{dep_ref.repo_url}"
         headers = {
@@ -823,6 +834,8 @@ def _validate_parse_failure_fallback(
         return True
 
     def _check_repo_fallback(token, git_env) -> bool:
+        import requests
+
         host_info = auth_resolver.classify_host(host)
         api_url = f"{host_info.api_base}/repos/{repo_path}"
         headers = {

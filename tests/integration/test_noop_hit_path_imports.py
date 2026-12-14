@@ -1,0 +1,124 @@
+"""The no-op install hit path never loads the HTTP stack (#6338), over the real CLI.
+
+PROMISE: P-OWN-cli-startup-import-budget -- an unchanged ``apm install`` that the
+fast path proves already deployed makes no request, so it must not import
+``requests`` and its transitive stack (about 130 modules). Every deployed file is
+still hashed: a changed byte forces the full install, and the hit writes nothing.
+
+The real CLI over the tree-10 offline world: install once, then a traced
+re-install must take the no-op fast path with the HTTP stack unloaded.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
+import apm_cli
+from tests.fixtures.perf import TREE_RECIPES, build_tree, serve_offline
+
+pytestmark = [
+    pytest.mark.component,
+    pytest.mark.integration,
+    pytest.mark.promise("P-OWN-cli-startup-import-budget"),
+]
+
+_NO_HIT = ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILD_ID", "GITLAB_CI", "BUILDKITE")
+_HEAVY = ("requests", "urllib3", "charset_normalizer", "idna", "certifi", "http.client")
+_NOOP = "install fast path: no-op (desired state already deployed)"
+# The console script's own entry (pyproject: apm = apm_cli.entrypoint:main),
+# reporting which heavy modules the run loaded once it is done.
+_ENTRY = (
+    "import json, sys\n"
+    "from apm_cli.entrypoint import main\n"
+    "try:\n"
+    "    main()\n"
+    "finally:\n"
+    f"    loaded = sorted(m for m in {_HEAVY!r} if m in sys.modules)\n"
+    "    sys.stderr.write('HEAVY=' + json.dumps(loaded) + '\\n')\n"
+)
+
+
+@pytest.fixture
+def world():
+    """``(install, project)`` in a fresh, installed tree-10 project."""
+    work = Path(tempfile.mkdtemp(prefix="apm-hit-imports-"))
+    try:
+        tree = build_tree(TREE_RECIPES["tree-10"], work / "tree")
+        with serve_offline(tree, work / "world") as served:
+            project = work / "project"
+            shutil.copytree(tree.project, project)
+            env = {k: v for k, v in served.env.items() if k not in _NO_HIT}
+            env["PYTHONPATH"] = str(Path(apm_cli.__file__).resolve().parents[1])
+
+            def install() -> subprocess.CompletedProcess:
+                return subprocess.run(
+                    [sys.executable, "-c", _ENTRY, "install"],
+                    cwd=project,
+                    env=dict(env, APM_INSTALL_FAST_PATH="trace"),
+                    capture_output=True,
+                    text=True,
+                    timeout=600,
+                )
+
+            first = install()
+            assert first.returncode == 0, first.stderr[-2000:]
+            yield install, project
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _heavy(result: subprocess.CompletedProcess) -> list[str]:
+    line = next(x for x in result.stderr.splitlines() if x.startswith("HEAVY="))
+    return json.loads(line.removeprefix("HEAVY="))
+
+
+def _tree(project: Path) -> dict[str, str]:
+    return {
+        path.relative_to(project).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(project.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }
+
+
+def _deployed_file(project: Path) -> Path:
+    return next(
+        path
+        for path in sorted((project / ".github").rglob("*.md"))
+        if path.is_file() and not path.is_symlink()
+    )
+
+
+def test_a_noop_hit_does_not_import_the_http_stack(world) -> None:
+    install, project = world
+    before = _tree(project)
+
+    hit = install()
+
+    assert hit.returncode == 0, hit.stderr[-2000:]
+    assert _NOOP in hit.stderr
+    assert _heavy(hit) == []
+    assert _tree(project) == before  # the hit writes nothing: byte-identical to the install
+
+
+def test_a_changed_byte_forces_the_full_install(world) -> None:
+    install, project = world
+    target = _deployed_file(project)
+    original = target.read_bytes()
+    target.write_bytes(original[:-1] + bytes([original[-1] ^ 0x01]))
+
+    rerun = install()
+
+    assert rerun.returncode == 0, rerun.stderr[-2000:]
+    assert _NOOP not in rerun.stderr
+    assert "install fast path: full run (edited deployed file)" in rerun.stderr
+    # The full install reports the edit and keeps it (local-edit preservation).
+    assert f"Kept {target.relative_to(project).as_posix()}: it was modified" in rerun.stdout
+    assert target.read_bytes() != original
