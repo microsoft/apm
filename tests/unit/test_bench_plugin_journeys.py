@@ -61,10 +61,13 @@ def test_the_tree_digest_changes_with_one_deployed_byte(tmp_path) -> None:
     assert before[0] != after[0]
 
 
+_ENGINE = [sys.executable, "-m", "apm_cli.cli"]  # this tree's build, asked like a bench side
+
+
 def _ctx(root: Path) -> SimpleNamespace:
     home = root / "home"
     world = SimpleNamespace(isolated=SimpleNamespace(home=home), apm_home=home / ".apm")
-    return SimpleNamespace(world=world, work=root / "work")
+    return SimpleNamespace(world=world, work=root / "work", apm=_ENGINE)
 
 
 @pytest.mark.parametrize("count", [0, journeys._PRE_SKILLS, journeys._SKILLS_AFTER - 1])
@@ -193,7 +196,7 @@ def _deploying(count: int, body: str) -> journeys.Journey:
 
 def _measured(root: Path, side: str, count: int, body: str) -> dict:
     fixture = journeys.Fixture(name="tree-10", template=root, roots=(".",))
-    ctx = journeys.Context(fixture, _World(root / side), [], root / side / "work")
+    ctx = journeys.Context(fixture, _World(root / side), _ENGINE, root / side / "work")
     ctx.work.mkdir(parents=True)
     args = argparse.Namespace(runs=1, max_load=1e9, load_wait_min=0, profile=False, out=root)
     record = journeys.measure(ctx, _deploying(count, body), args)
@@ -208,7 +211,7 @@ def _measured(root: Path, side: str, count: int, body: str) -> dict:
 )
 def test_measure_marks_only_a_traced_journeys_record(tmp_path, env, traced) -> None:
     fixture = journeys.Fixture(name="tree-10", template=tmp_path, roots=(".",))
-    ctx = journeys.Context(fixture, _World(tmp_path / "side"), [], tmp_path / "side" / "work")
+    ctx = journeys.Context(fixture, _World(tmp_path / "side"), _ENGINE, tmp_path / "side" / "work")
     ctx.work.mkdir(parents=True)
     args = argparse.Namespace(runs=1, max_load=1e9, load_wait_min=0, profile=False, out=tmp_path)
     journey = dataclasses.replace(_deploying(journeys._SKILLS_AFTER, "# good\n"), env=env)
@@ -263,6 +266,7 @@ class _SetupCtx(journeys.Context):
         )
         self.calls: list[tuple[str, int]] = []
         self.timed_code = timed_code
+        self.apm = _ENGINE
 
     def fresh_user_state(self) -> None:
         (self.work / "home").mkdir(parents=True, exist_ok=True)
@@ -347,8 +351,75 @@ def test_the_plugin_setup_and_oracle_follow_opencodes_user_root(tmp_path, xdg, r
 
     journeys._setup_plugins(ctx)
 
-    assert (tmp_path / root).is_dir()  # the setup made the root APM deploys under
-    assert journeys._skills_dir(ctx) == tmp_path / root / "skills"  # the oracle reads it
+    assert (tmp_path / root).is_dir()  # the setup made OpenCode's user root
+    # Skills deploy to the shared ~/.agents/skills whatever XDG says (#5831).
+    assert journeys._skills_dir(ctx) == tmp_path / "home" / ".agents" / "skills"
+
+
+def _stub_build(root: Path, deploy_root: str | None) -> tuple[list[str], Path]:
+    """A stand-in apm build whose own code maps OpenCode skills under *deploy_root*."""
+    integration = root / "stub" / "apm_cli" / "integration"
+    integration.mkdir(parents=True)
+    (root / "stub" / "apm_cli" / "__init__.py").write_text("", encoding="utf-8")
+    (integration / "__init__.py").write_text("", encoding="utf-8")
+    (integration / "targets.py").write_text(
+        "from types import SimpleNamespace as N\n"
+        f"_USER = N(primitives={{'skills': N(deploy_root={deploy_root!r}, subdir='skills')}})\n"
+        "_PROJECT = N(primitives={'skills': N(deploy_root='.agents', subdir='skills')})\n"
+        "KNOWN_TARGETS = {'opencode': N(for_scope=lambda user_scope=False: "
+        "_USER if user_scope else _PROJECT)}\n",
+        encoding="utf-8",
+    )
+    return [sys.executable, "-m", "apm_cli.cli"], root / "stub"
+
+
+@pytest.mark.parametrize(
+    ("deploy_root", "deployed_under", "fails"),
+    [
+        (".agents", ".agents", False),
+        (".agents", ".config/opencode", True),
+        (None, ".config/opencode", False),
+        (None, ".agents", True),
+    ],
+    ids=[
+        "shared-build-own-root",
+        "shared-build-wrong-root",
+        "pre-5831-own-root",
+        "pre-5831-wrong-root",
+    ],
+)
+def test_each_build_is_judged_by_the_skills_root_its_own_code_resolves(
+    tmp_path, monkeypatch, deploy_root, deployed_under, fails
+) -> None:
+    """#5831 moved user-scope OpenCode skills, so base and new may deploy to different
+    roots: each side's oracle counts the root ITS code resolves, and all 66 must be there."""
+    apm, stub = _stub_build(tmp_path, deploy_root)
+    monkeypatch.setenv("PYTHONPATH", str(stub))
+    ctx = _ctx(tmp_path)
+    ctx.apm = apm
+    skills = tmp_path / "home" / deployed_under / "skills"
+    for index in range(journeys._SKILLS_AFTER):
+        (skills / f"s{index:02d}").mkdir(parents=True)
+        (skills / f"s{index:02d}" / "SKILL.md").write_text("# s\n", encoding="utf-8")
+
+    oracle = journeys._plugin_oracle(ctx)
+
+    assert (skills / "s00" / "SKILL.md").is_file()  # the deployment is on disk either way
+    assert ("mismatch" in oracle) is fails
+    assert oracle["skills"] == (0 if fails else journeys._SKILLS_AFTER)
+
+
+def test_a_build_the_harness_cannot_ask_fails_closed(tmp_path) -> None:
+    """No interpreter beside the apm: never judge it by the harness's own code."""
+    binary = tmp_path / "bin" / "apm"
+    binary.parent.mkdir()
+    binary.write_text("", encoding="utf-8")
+    ctx = _ctx(tmp_path)
+    ctx.apm = [str(binary)]
+
+    with pytest.raises(RuntimeError, match="cannot ask the apm build"):
+        journeys._plugin_oracle(ctx)
+    assert not (tmp_path / "home" / ".agents").exists()
 
 
 def test_a_failed_recording_run_fails_the_replay_setup(tmp_path) -> None:
