@@ -109,6 +109,7 @@ POLICY_VARIANTS = (
     "scripts-deny",
     "unmanaged-deny",
     "unmanaged-deny-dirs",
+    "unmanaged-deny-kiro",
     "fields-warn",
     "max-depth-1",
     "max-depth-2",
@@ -204,6 +205,12 @@ def policy_documents() -> dict[str, dict[str, object] | str]:
             "name": "unmanaged-deny-dirs",
             **base,
             "unmanaged_files": {"action": "deny", "directories": ["governed"]},
+        },
+        # A governed entry that may be a directory link (#5507).
+        "unmanaged-deny-kiro": {
+            "name": "unmanaged-deny-kiro",
+            **base,
+            "unmanaged_files": {"action": "deny", "directories": [".kiro/settings"]},
         },
         # scripts-deny and unmanaged-deny under enforcement: warn (#4957).
         "fields-warn": {

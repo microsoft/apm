@@ -355,6 +355,29 @@ def test_unmanaged_files_deny_judges_custom_directories_for_an_mcp_install(
     assert "governed/hand-written.md" in text, text
 
 
+def test_unmanaged_files_deny_judges_an_mcp_write_through_a_linked_governed_entry(
+    lifecycle_world: World,  # noqa: F811
+) -> None:
+    """#5507: ``.kiro/settings`` links to ``tools/kiro-settings``; the install would
+    write ``tools/kiro-settings/mcp.json`` through it, so the gate refuses first."""
+    world = lifecycle_world
+    use_policy(world, "unmanaged-deny-kiro")
+    _seed(world)
+    target = world.project / "tools" / "kiro-settings"
+    target.mkdir(parents=True)
+    try:
+        (world.project / ".kiro").mkdir(exist_ok=True)
+        (world.project / ".kiro" / "settings").symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+
+    text = _assert_refused(
+        world, _UNMANAGED, "--mcp", "srv", "--url", "https://mcp.example.com/mcp"
+    )
+    assert "tools/kiro-settings/mcp.json" in text, text
+    assert not (target / "mcp.json").exists()
+
+
 @pytest.mark.parametrize("source", ["bundle", "local-content"])
 def test_unmanaged_files_deny_lets_a_reinstall_adopt_files_after_lockfile_loss(
     lifecycle_world: World,  # noqa: F811
