@@ -1539,7 +1539,7 @@ def _env_summary(env: Any) -> str:
     parts = []
     for key in sorted(env, key=str):
         text = str(env[key])
-        parts.append(f"{key}={text.strip()}" if is_variable_reference(text) else str(key))
+        parts.append(f"{key}={text.strip()}")
     return "env: " + ", ".join(parts)
 
 
