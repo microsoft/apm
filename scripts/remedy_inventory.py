@@ -297,7 +297,7 @@ def step_advice(step: Mapping) -> list[str]:
 
 def _pattern(command: str) -> re.Pattern[str]:
     parts = _PLACEHOLDER.split(command)
-    return re.compile(".+?".join(re.escape(part) for part in parts))
+    return re.compile(".*?".join(re.escape(part) for part in parts))
 
 
 def check(

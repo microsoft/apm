@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "unmapped_ceiling": 805,
+  "unmapped_ceiling": 800,
   "rows": [
     {
       "id": "catalog:absence-unconfirmed",
@@ -748,7 +748,9 @@
       "sites": [
         "src/apm_cli/core/remediation.py::<module>",
         "src/apm_cli/core/remediation.py::dependency_not_allowed_advice"
-      ]
+      ],
+      "step": "E01:4",
+      "outcome": "the denied dependency leaves apm.yml and the lockfile; apm audit --ci --policy org then exits 0"
     },
     {
       "id": "catalog:dependency-selection-changed",
@@ -2764,7 +2766,9 @@
       "sites": [
         "src/apm_cli/core/remediation.py::<module>",
         "src/apm_cli/install/repository_access.py::not_found_next_step"
-      ]
+      ],
+      "step": "J14:5",
+      "outcome": "the missing package leaves apm.yml; the failing apm install --verbose then exits 0"
     },
     {
       "id": "catalog:required-package-unlocked",
@@ -5882,7 +5886,9 @@
       "placeholders": [],
       "sites": [
         "src/apm_cli/core/script_runner.py::ScriptRunner.run_script"
-      ]
+      ],
+      "step": "J13:4",
+      "outcome": "diagnostic: lists each script with its command (cat [REDACTED]) and writes no durable state"
     },
     {
       "id": "src/apm_cli/core/target_catalog.py::<module> | apm targets",
@@ -5984,7 +5990,9 @@
       ],
       "sites": [
         "src/apm_cli/deps/registry/feature_gate.py::<module>"
-      ]
+      ],
+      "step": "E06:5",
+      "outcome": "the registries feature is enabled in config.json; apm install --frozen then exits 0"
     },
     {
       "id": "src/apm_cli/deps/registry/feature_gate.py::require_package_registry_enabled | apm experimental list",
@@ -6377,7 +6385,9 @@
       ],
       "sites": [
         "src/apm_cli/install/repository_access.py::inaccessible_package_reason"
-      ]
+      ],
+      "step": "E04:4",
+      "outcome": "diagnostic: names the credential source and the git ls-remote host tried, and writes no durable state"
     },
     {
       "id": "src/apm_cli/install/repository_access.py::not_found_next_step | apm uninstall",
