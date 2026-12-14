@@ -206,8 +206,12 @@ def _comparable_host(hostname: str | None) -> str | None:
     return hostname.lower()
 
 
-def _origin_key(url: str) -> tuple[str, str, int] | None:
-    """Return ``(scheme, ascii-host, effective-port)`` or ``None`` if invalid."""
+def origin_key(url: str) -> tuple[str, str, int] | None:
+    """Return ``(scheme, ascii-host, effective-port)`` or ``None`` if invalid.
+
+    The one origin rule for credential scoping: redirects here and the proxy
+    registry token (``deps/registry_proxy.py``) compare origins only through it.
+    """
     parts = urllib.parse.urlsplit(url)
     scheme = parts.scheme.lower()
     if scheme not in _DEFAULT_PORTS:
@@ -220,6 +224,11 @@ def _origin_key(url: str) -> tuple[str, str, int] | None:
     except ValueError:
         return None
     return scheme, host, port if port is not None else _DEFAULT_PORTS[scheme]
+
+
+def default_port(scheme: str) -> int | None:
+    """The effective port of *scheme* when a URL names none (``None`` if unknown)."""
+    return _DEFAULT_PORTS.get((scheme or "").lower())
 
 
 def origin_label(url: str) -> str:
@@ -244,10 +253,10 @@ def origin_bound_refusal(url: str, *, base_url: str, bind_query: bool = False) -
     parts = urllib.parse.urlsplit(url)
     if parts.username is not None or parts.password is not None or "@" in parts.netloc:
         return REFUSED_USERINFO
-    target = _origin_key(url)
+    target = origin_key(url)
     if target is None:
         return REFUSED_UNSUPPORTED_LOCATION
-    base = _origin_key(base_url)
+    base = origin_key(base_url)
     if base is None or target != base:
         if base is not None and base[0] == "https" and target[0] == "http":
             return REFUSED_HTTPS_DOWNGRADE
