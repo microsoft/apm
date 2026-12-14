@@ -95,13 +95,21 @@ def _strip_source_prefix(src: str) -> str:
 
 def _redact_policy_ref(ref: str) -> str:
     """Return a credential-free policy reference for persistence and output."""
+    if ref.startswith("file:"):
+        # A local policy path: '#' and '?' are part of its filename (#6135).
+        return ref
     prefix = "url:" if ref.startswith("url:") else ""
     bare_ref = ref.removeprefix(prefix)
-    if not bare_ref.startswith(("http://", "https://")):
-        return ref
-
     try:
         parts = urlsplit(bare_ref)
+    except (TypeError, ValueError):
+        return f"{prefix}<redacted-url>"
+    if not parts.netloc and not bare_ref.startswith("//"):
+        # A relative ref (a redirect Location) keeps its path only (#5990).
+        return f"{prefix}{bare_ref.split('#', 1)[0].split('?', 1)[0]}"
+    # A URL with an authority: the scheme is case-insensitive (urlsplit lowers
+    # it), and everything up to the last '@' of the netloc is user information.
+    try:
         host = parts.hostname or ""
         port = parts.port
     except (TypeError, ValueError):

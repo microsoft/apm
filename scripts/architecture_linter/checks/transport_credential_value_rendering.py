@@ -45,6 +45,9 @@ _OWNER_DEFINITIONS: tuple[tuple[str, str, int, str], ...] = (
     ("sub", "def redact_secrets(", 1, "eq"),
     ("sub", "def mask_known_values(", 1, "eq"),
     ("sub", "def redact_url_userinfo(", 1, "eq"),
+    ("sub", "def _matches_credential(", 1, "eq"),
+    ("sub", "def credential_env_values(", 1, "eq"),
+    ("sub", "known = tuple(credential_env_values(os.environ))", 1, "eq"),
     ("sub", "def display_ref(", 1, "eq"),
     ("sub", "def is_credential_key(", 1, "eq"),
     ("sub", "def render_credential_value(", 1, "eq"),
@@ -57,6 +60,7 @@ _FORBIDDEN_MECHANISMS = re.compile(
     r"^\s*SECRET_RE\s*=\s*re\.compile\("
     r"|^\s*def redact_secrets\("
     r"|^\s*def _?redact_url_userinfo\("
+    r"|^\s*def _?matches_credential\("
     r"|\.replace\([^)\n]*,\s*[\"']\[REDACTED\][\"']\)"
 )
 
@@ -228,7 +232,7 @@ _DELEGATING_CONSUMERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "src/apm_cli/core/script_executors.py",
         (
-            "return mask_known_values(text, secrets)",
+            "return mask_known_values(text, credential_env_values(os.environ))",
             "_redact_url_credentials = redact_url_userinfo",
         ),
     ),
@@ -239,6 +243,41 @@ _DELEGATING_CONSUMERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("src/apm_cli/deps/registry/auth.py", ("{redact_url_userinfo(target_url)}",)),
     ("src/apm_cli/deps/registry/resolver.py", ("redact_url_userinfo(exc.url)",)),
     ("src/apm_cli/deps/registry/url_scheme.py", ("redact_url_userinfo(url)!r",)),
+    # MCP validation and usage errors name the setting without its value (#5990).
+    (
+        "src/apm_cli/models/dependency/mcp.py",
+        (
+            "redact_url_userinfo(self.url, drop_query=True)",
+            'shown = k_str.encode("unicode_escape").decode("ascii")',
+            "f\"Invalid MCP url for '{self.name}': ",
+            "f\"Invalid MCP command for '{self.name}': must not contain ",
+            "  Got:  'command' with {len(rest_tokens)} additional word(s)",
+        ),
+    ),
+    (
+        "src/apm_cli/install/mcp/args.py",
+        (
+            'f"Invalid {flag_name} value: expected KEY=VALUE"',
+            'f"Invalid {flag_name} value: key cannot be empty in KEY=VALUE"',
+        ),
+    ),
+    (
+        "src/apm_cli/commands/mcp.py",
+        (
+            'click.echo(f"Repository: {redact_url_userinfo(repository)}")',
+            'repo_url = redact_url_userinfo(server_info["repository"].get("url", "Unknown"))',
+            'url = redact_url_userinfo(remote.get("url", "unknown"))',
+        ),
+    ),
+    (
+        "src/apm_cli/policy/discovery_support.py",
+        (
+            "return f\"{prefix}{bare_ref.split('#', 1)[0].split('?', 1)[0]}\"",
+            'safe_url = urlunsplit((parts.scheme, netloc, parts.path, "", ""))',
+        ),
+    ),
+    # Last-line backstop: process output masks APM's own credential env values.
+    ("src/apm_cli/cli.py", ("    mask_process_output()",)),
     # Catalog URLs print without userinfo or query; lock-only refs print masked (#5950).
     (
         "src/apm_cli/marketplace/models.py",

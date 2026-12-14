@@ -48,6 +48,12 @@
     "tests/unit/utils/test_hook_command_shape.py::test_l14_an_env_value_shows_only_as_a_pure_reference",
     "tests/integration/test_script_command_display.py::test_l4_the_script_listing_masks_command_values",
     "tests/integration/test_script_command_display.py::test_l5_preview_masks_the_original_and_compiled_command",
-    "tests/unit/utils/test_hook_command_shape.py::test_r3_the_runtime_lines_mask_command_args_and_env_values"
+    "tests/unit/utils/test_hook_command_shape.py::test_r3_the_runtime_lines_mask_command_args_and_env_values",
+    "tests/integration/test_mcp_setting_errors_e2e.py::test_an_mcp_validation_error_names_the_setting_without_its_value",
+    "tests/integration/test_mcp_setting_errors_e2e.py::test_an_mcp_usage_error_names_the_flag_without_its_operand",
+    "tests/integration/test_mcp_setting_errors_e2e.py::test_an_apm_credential_env_value_never_prints",
+    "tests/integration/test_mcp_setting_errors_e2e.py::test_a_credential_value_under_eight_characters_is_not_masked",
+    "tests/unit/test_mcp_command.py::TestMcpShow::test_show_displays_registry_urls_without_user_information_or_query",
+    "tests/unit/utils/test_credential_rendering.py::test_a_policy_ref_is_shown_without_user_information_or_query"
   ]
 }
