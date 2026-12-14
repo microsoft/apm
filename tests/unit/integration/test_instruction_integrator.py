@@ -699,6 +699,22 @@ class TestConvertToCursorRules:
         result = InstructionIntegrator._convert_to_cursor_rules(content)
         assert "description: Always use descriptive names" in result
 
+    @pytest.mark.parametrize(
+        ("first_line", "description"),
+        [
+            ("# Rules for package.json files", "Rules for package.json files"),
+            ("Target Python 3.12 or later. Use type hints.", "Target Python 3.12 or later"),
+            ("Use v1.2 of the API.", "Use v1.2 of the API"),
+        ],
+    )
+    def test_derived_description_keeps_dots_inside_the_first_sentence(
+        self, first_line, description
+    ):
+        """A dot inside a word or number does not end the sentence."""
+        content = f"---\napplyTo: '**/*.py'\n---\n\n{first_line}\n\nMore text."
+        result = InstructionIntegrator._convert_to_cursor_rules(content)
+        assert f"description: {description}\n" in result
+
     def test_no_frontmatter(self):
         content = "# Simple rules\n\nJust some guidelines."
         result = InstructionIntegrator._convert_to_cursor_rules(content)
