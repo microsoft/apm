@@ -1,0 +1,7 @@
+{
+  "name": "real-harness-codex-0.163.0",
+  "private": true,
+  "dependencies": {
+    "@openai/codex": "0.163.0"
+  }
+}

@@ -75,7 +75,10 @@ TOOL_PROMPT = (
     "Call the MCP tool rh_probe_tool exactly once, then reply with the exact text it returned."
 )
 SCOPES = ("user", "project")
-HARNESSES = ("claude", "copilot", "pi")
+HARNESSES = ("claude", "copilot", "pi", "codex")
+# Lane 1 (#6277): one world per (target, scope) that yields a cell per primitive
+# (scripts/real_harness/deploy.py). Codex runs only these cells.
+DEPLOY_ENV = "deploy"
 # Pi (#2908): the oracle is Pi's own RPC `get_commands` listing; no model, no network.
 PI_ENVS = ("normal", "worktree")
 PI_PROMPT = "rh-pi-prompt"
@@ -543,12 +546,14 @@ class Cell:
         self.run("tmux-kill", [*tmux, "kill-server"], cwd, timeout=30)
         self.evidence["screen_tail"] = _tail(screen.stdout, 3000)
 
-    def claude_session(self, label: str, cwd: Path) -> tuple[str, dict | None]:
+    def claude_session(self, label: str, cwd: Path, ready=None) -> tuple[str, dict | None]:
         """Run ``claude -p`` and stop it once the plugin MCP server lists tools after init.
 
         The model call can never succeed (closed ANTHROPIC_BASE_URL), so waiting
         for the client's retries only burns time; hooks and MCP start by then.
+        *ready* replaces the "MCP server listed its tools" stop condition.
         """
+        ready = ready or (lambda: "tools/list" in self.mcp_methods())
         argv = [
             "claude",
             "-p",
@@ -574,9 +579,7 @@ class Cell:
             while proc.poll() is None and time.monotonic() - started < SESSION_SECONDS + 30:
                 if seen is None and '"subtype":"init"' in _read(log):
                     seen = time.monotonic()
-                if seen is not None and (
-                    "tools/list" in self.mcp_methods() or time.monotonic() - seen > 10
-                ):
+                if seen is not None and (ready() or time.monotonic() - seen > 10):
                     break
                 time.sleep(1)
             if proc.poll() is None:
@@ -1324,7 +1327,9 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run")
     run.add_argument("--harness", choices=HARNESSES, required=True)
-    run.add_argument("--env", choices=ENVS + DIAG_ENVS + COLLISION_ENVS, action="append")
+    run.add_argument(
+        "--env", choices=(*ENVS, *DIAG_ENVS, *COLLISION_ENVS, DEPLOY_ENV), action="append"
+    )
     run.add_argument("--scope", choices=SCOPES, action="append")
     run.add_argument("--out", type=Path, required=True)
     summ = sub.add_parser("summarize")
@@ -1368,16 +1373,25 @@ def main() -> int:
     if args.command == "summarize":
         sys.stdout.write(summarize(args.out))
         return 0
-    if args.harness == "pi" and set(args.env or ()) - set(PI_ENVS):
-        parser.error(f"--harness pi supports --env {', '.join(PI_ENVS)}")
+    if args.harness == "pi" and set(args.env or ()) - {*PI_ENVS, DEPLOY_ENV}:
+        parser.error(f"--harness pi supports --env {', '.join((*PI_ENVS, DEPLOY_ENV))}")
+    if args.harness == "codex" and set(args.env or ()) - {DEPLOY_ENV}:
+        parser.error(f"--harness codex supports --env {DEPLOY_ENV}")
     try:
         apm = apm_argv()
     except LauncherError as exc:
         print(f"[x] cannot start the shipped apm command: {exc}")
         return 1
     print(f"[i] apm: {' '.join(apm)}", flush=True)
-    for env in args.env or (PI_ENVS if args.harness == "pi" else ENVS):
+    defaults = {"pi": PI_ENVS, "codex": (DEPLOY_ENV,)}.get(args.harness, ENVS)
+    for env in args.env or defaults:
         for scope in args.scope or SCOPES:
+            if env == DEPLOY_ENV:
+                from scripts.real_harness.deploy import DeployRun
+
+                for result in DeployRun(args.out, args.harness, scope).execute():
+                    print(f"{result['cell']}: {result['verdict']} ({result['reason']})", flush=True)
+                continue
             if args.harness == "pi":
                 kind = PiCell
             else:
