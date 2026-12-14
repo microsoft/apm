@@ -99,10 +99,11 @@ _CATALOG: tuple[Deprecation, ...] = (
         surface="Singular `target:` in `apm.yml`",
         replacement="`targets:` (the warning prints the exact value)",
         template=(
-            "{label} uses the deprecated 'target:' key; 'target:' will be removed in a "
-            "future release in favor of 'targets:'. {hint}"
+            "{label} uses the deprecated 'target:' key; 'target:' will be removed in "
+            "v0.43.0 in favor of 'targets:'. {hint}"
         ),
         since="0.37.0",
+        removal="0.43.0",
     ),
     Deprecation(
         key="manifest-compilation-target",
