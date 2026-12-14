@@ -51,6 +51,7 @@ from tests.lifecycle.rows import Row, RowReplay
 from tests.lifecycle.world import World, use_policy
 from tests.lifecycle.world.packages import INERT_COMMAND as INERT_SERVER
 from tests.lifecycle.world.services import API_HOST, ORG, REGISTRY_SERVER
+from tests.utils.apm_lifecycle_runner import CommandResult
 
 pytestmark = [
     pytest.mark.e2e,
@@ -1088,6 +1089,155 @@ def _replay(world: World) -> RowReplay:
         when=(),
     )
     return RowReplay(world, row)
+
+
+def _audit_layers(
+    world: World,
+    options: str,
+    expected_exit: int,
+    *,
+    discovered: str = "deny-pkg",
+    ci: bool = True,
+    disabled: bool = False,
+) -> CommandResult:
+    """P-INV-I4/I7: applying or refusing a policy must leave the checkout intact."""
+    replay = _replay(world)
+    _installed_parked_exec(world, replay)
+    use_policy(world, discovered)
+    if disabled:
+        world.env["APM_POLICY_DISABLE"] = "1"
+    (world.project / "context.yml").write_text(
+        "name: context\nversion: '1.0'\nenforcement: block\n"
+        "dependencies:\n  deny: ['**/p-skill']\n",
+        encoding="utf-8",
+    )
+    (world.project / "loose.yml").write_text(
+        "name: loose\nversion: '1.0'\nenforcement: warn\ndependencies:\n  allow: ['**']\n",
+        encoding="utf-8",
+    )
+    before = replay.observe()
+    replay.step({"run": f"apm audit {'--ci' if ci else ''} {options}", "exit": expected_exit})
+    after = replay.observe()
+    assert not oracles.durable_changes(before, after)
+    assert after.state.lockfile_bytes == before.state.lockfile_bytes
+    assert replay.last is not None
+    return replay.last
+
+
+@pytest.mark.parametrize("fmt", ["text", "json", "sarif"])
+def test_audit_policy_add_tightens_discovery(lifecycle_world: World, fmt: str) -> None:
+    result = _audit_layers(lifecycle_world, f"--policy-add ./context.yml -f {fmt}", 1)
+    if fmt == "text":
+        assert "policy-deny-pkg/.github" in result.stderr and "context.yml" in result.stderr
+        assert "enforcement=block" in result.stderr
+        details = result.stdout + result.stderr
+    else:
+        report = json.loads(result.stdout)
+        if fmt == "json":
+            policy = report["policy"]
+            check = next(c for c in report["checks"] if c["name"] == "dependency-denylist")
+            assert not check["passed"]
+            details = "\n".join(check["details"])
+        else:
+            run = report["runs"][0]
+            policy = run["invocations"][0]["properties"]["policy"]
+            details = "\n".join(
+                r["message"]["text"] for r in run["results"] if r["ruleId"] == "dependency-denylist"
+            )
+        assert policy["enforced"] and policy["enforcement"] == "block"
+        base, context = policy["chain"]
+        assert base.endswith("policy-deny-pkg/.github") and context.endswith("context.yml")
+    assert "p-exec: denied by pattern" in details
+    assert "p-skill: denied by pattern" in details
+
+
+def test_audit_policy_add_order_and_no_relaxation(lifecycle_world: World) -> None:
+    result = _audit_layers(
+        lifecycle_world,
+        "--policy-add ./context.yml --policy-add org --policy-add ./loose.yml -f json",
+        1,
+    )
+    report = json.loads(result.stdout)
+    base, first, second = report["policy"]["chain"]
+    assert base.endswith("policy-deny-pkg/.github")
+    assert first.endswith("context.yml") and second.endswith("loose.yml")
+    assert report["policy"]["enforcement"] == "block"
+    check = next(c for c in report["checks"] if c["name"] == "dependency-denylist")
+    assert not check["passed"] and len(check["details"]) == 2
+
+
+def test_audit_policy_add_unreachable_fails_closed(lifecycle_world: World) -> None:
+    result = _audit_layers(
+        lifecycle_world, "--policy-add policy-unreachable/.github --policy-add ./loose.yml", 1
+    )
+    assert "policy-unreachable/.github" in result.stderr and "HTTP 503" in result.stderr
+    assert "--policy-add" in result.stderr
+
+
+def test_audit_policy_add_keeps_warn_discovery_visible(lifecycle_world: World) -> None:
+    result = _audit_layers(
+        lifecycle_world, "--policy-add ./context.yml -f json", 1, discovered="unreachable"
+    )
+    assert "Discovered policy" in result.stderr and "HTTP 503" in result.stderr
+    report = json.loads(result.stdout)
+    assert report["policy"]["enforced"] and report["policy"]["source"].endswith("context.yml")
+    check = next(c for c in report["checks"] if c["name"] == "dependency-denylist")
+    assert not check["passed"] and "p-skill" in check["details"][0]
+
+
+def test_audit_policy_add_allows_compliant_project(lifecycle_world: World) -> None:
+    result = _audit_layers(
+        lifecycle_world, "--policy-add ./loose.yml -f json", 0, discovered="allow"
+    )
+    report = json.loads(result.stdout)
+    assert report["passed"] and report["policy"]["enforcement"] == "block"
+    assert report["policy"]["chain"][-1].endswith("loose.yml")
+
+
+def test_audit_policy_replacement_still_selects_one_source(lifecycle_world: World) -> None:
+    result = _audit_layers(lifecycle_world, "--policy ./loose.yml -f json", 0)
+    policy = json.loads(result.stdout)["policy"]
+    assert policy["source"].endswith("loose.yml") and policy["enforcement"] == "warn"
+    assert "chain" not in policy
+
+
+def test_audit_policy_add_uses_selected_base(lifecycle_world: World) -> None:
+    result = _audit_layers(
+        lifecycle_world,
+        "--policy-add ./context.yml --policy ./loose.yml --policy-add org -f json",
+        1,
+    )
+    report = json.loads(result.stdout)
+    base, context = report["policy"]["chain"]
+    assert base.endswith("loose.yml") and context.endswith("context.yml")
+    check = next(c for c in report["checks"] if c["name"] == "dependency-denylist")
+    assert len(check["details"]) == 1 and "p-skill" in check["details"][0]
+
+
+def test_audit_policy_add_cannot_rescue_missing_base(lifecycle_world: World) -> None:
+    result = _audit_layers(lifecycle_world, "--policy ./missing.yml --policy-add ./loose.yml", 1)
+    assert "missing.yml" in result.stderr and "not found" in result.stderr
+
+
+def test_audit_policy_add_discloses_operator_disable(lifecycle_world: World) -> None:
+    result = _audit_layers(lifecycle_world, "--policy-add ./missing.yml -f json", 0, disabled=True)
+    assert not json.loads(result.stdout)["policy"]["enforced"]
+    assert "APM_POLICY_DISABLE=1" in result.stderr and "--policy-add" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("options", "ci", "reason"),
+    [
+        ("--policy-add ./context.yml", False, "requires --ci"),
+        ("--no-policy --policy-add ./context.yml", True, "mutually exclusive"),
+        ("--policy-add '  '", True, "must not be blank"),
+    ],
+)
+def test_audit_policy_add_refuses_invalid_usage(
+    lifecycle_world: World, options: str, ci: bool, reason: str
+) -> None:
+    result = _audit_layers(lifecycle_world, options, 2, ci=ci)
+    assert "--policy-add" in result.stderr and reason in result.stderr
 
 
 def run_site_row(world: World, cell_id: str) -> None:
