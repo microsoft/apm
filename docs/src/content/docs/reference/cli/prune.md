@@ -76,6 +76,13 @@ are removed, and user-authored entries stay. If an LSP config cannot be
 updated, it is left as is, its lockfile records stay, and prune exits 1; fix
 the config, then run `apm install`.
 
+Prune also removes deployed files that this machine's deployment receipt
+lists but no lock entry claims any more, for example after a `git pull`
+dropped their package from `apm.yml` and `apm.lock.yaml`, when they still hold
+the bytes APM wrote. Only the targets `apm.yml` deploys are cleaned, and a hook
+script a merged hook config still runs stays. An edited file is kept with a
+warning naming it; delete it manually if no longer needed.
+
 `apm prune` also parses and reconciles the lockfile's canonical deployment
 ownership metadata on every run, even when `apm_modules/` does not exist or
 no package is orphaned. It also removes stale direct-dependency records whose
