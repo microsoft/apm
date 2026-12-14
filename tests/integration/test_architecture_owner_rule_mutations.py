@@ -3481,6 +3481,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Self-defined MCP comparison falls back to a per-runtime name gate.",
     ),
     MutationCase(
+        guard_id="install-deployment-mcp-native-comparison-closed",
+        rule_id="install-deployment-mcp-native-comparison",
+        path="src/apm_cli/adapters/client/intellij.py",
+        old='    target_name: str = "intellij"\n',
+        new='    target_name: str = "intellij"\n    compares_native_connections: bool = False\n',
+        intent="JetBrains opts out of comparing an entry with APM's last write (#4792 v3).",
+    ),
+    MutationCase(
         guard_id="install-deployment-mcp-ownership-migration",
         rule_id="install-deployment-mcp-ownership-migration",
         path="src/apm_cli/install/mcp/ownership.py",
@@ -6260,6 +6268,22 @@ USER_ROOT_ROUTING_MUTATIONS: tuple[MutationCase, ...] = (
         old="        record_bundle_canvas(\n            project_root, targets",
         new="        write_canvas_record(\n            project_root, targets",
         intent="A local-bundle install records its canvas through another call than the owner.",
+    ),
+    MutationCase(
+        guard_id="install-deployment-mcp-removal-ownership",
+        rule_id="install-deployment-mcp-removal-ownership",
+        path="src/apm_cli/integration/mcp_install_support.py",
+        old="            verify=migration_owner_check(\n",
+        new="            _unproven=migration_owner_check(\n",
+        intent="The IntelliJ legacy migration moves obsolete copies without the ownership proof (#4792).",
+    ),
+    MutationCase(
+        guard_id="install-deployment-mcp-removal-ownership",
+        rule_id="install-deployment-mcp-removal-ownership",
+        path="src/apm_cli/integration/mcp_integrator_install.py",
+        old="        migrated = client.migrate_legacy_managed_servers(verified_names)\n",
+        new="        migrated = client.migrate_legacy_managed_servers(owned_names)\n",
+        intent="The Codex legacy migration drops its verified-names gate (#4792).",
     ),
 )
 

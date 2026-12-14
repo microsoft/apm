@@ -23,6 +23,7 @@ from ..core import remediation
 from ..core.deployment_ledger import DEPLOYMENT_OWNER_REMEDIATION
 from ..core.remediation import DEPLOYED_FILES_MISSING, LOCKFILE_MISSING, ORPHANED_PACKAGES
 from ..deps.lockfile import _SELF_KEY, LEGACY_LOCKFILE_NAME, LOCKFILE_NAME
+from .mcp_ownership_checks import obsolete_mcp_copy_checks
 from .models import CheckResult, CIAuditResult
 
 if TYPE_CHECKING:
@@ -1965,6 +1966,7 @@ def run_baseline_checks(
         or any(
             _run(check) for check in _kept_mcp_entries(deployment_root, lock, user_scope=user_scope)
         )
+        or any(_run(check) for check in obsolete_mcp_copy_checks(project_root, lock))  # #4792
     ):
         return result
 
