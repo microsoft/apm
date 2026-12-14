@@ -134,8 +134,9 @@ def _rows(project: Path) -> dict[str, dict]:
 
 
 def _ls_remotes(trace: Path, repository: str) -> int:
+    """Count ``git ls-remote`` calls naming ``acme/<repository>``, with or without ``.git``."""
     lines = trace.read_text(encoding="utf-8").splitlines() if trace.exists() else []
-    return sum(1 for line in lines if "ls-remote" in line and repository in line)
+    return sum(1 for line in lines if "ls-remote" in line and f"acme/{repository}" in line)
 
 
 def _tree(project: Path, root: str) -> dict[str, bytes]:
@@ -190,7 +191,7 @@ def test_a_targeted_update_leaves_a_declared_unlocked_sibling_unlocked(
     assert rows[_REVIEW_PATH]["resolved_ref"] == "review-v1.1.0"
     assert rows[_REVIEW_PATH]["resolved_commit"] == review_v11.sha
     assert rows[_LINT_PATH] == lint_row
-    assert _ls_remotes(trace, "tools.git") == 0
+    assert _ls_remotes(trace, "tools") == 0
     assert not (targeted / ".claude" / "skills" / "guide").exists()
     for name, release in (("review", "1.1.0"), ("lint", "1.0.0")):
         for relative in rows[f"packages/{name}"]["deployed_files"]:
@@ -261,7 +262,6 @@ _KEYS = {
     "review": "review",
     "lint": "git.example.test/acme/tools/packages/lint",
 }
-_REPOS = {"review": "skills.git", "lint": "tools.git"}
 
 
 @pytest.mark.parametrize("target", ["review", "lint"])
@@ -302,7 +302,8 @@ def test_a_targeted_update_beside_a_marketplace_tag_pattern_package_advances_onl
     assert rows[f"packages/{target}"]["resolved_ref"] == f"{target}-v1.1.0"
     assert rows[f"packages/{target}"]["resolved_commit"] == released.sha
     assert rows[f"packages/{other}"] == before[f"packages/{other}"]
-    assert _ls_remotes(trace, _REPOS[other]) == 0
+    if other == "lint":
+        assert _ls_remotes(trace, "tools") == 0
     for name, release in ((target, "1.1.0"), (other, "1.0.0")):
         for relative in rows[f"packages/{name}"]["deployed_files"]:
             assert (project / relative).exists(), relative
@@ -381,7 +382,7 @@ def test_a_targeted_update_bumps_a_shared_child_its_new_version_needs(
         guide_v11.sha,
     )
     assert rows[_LINT_PATH] == before[_LINT_PATH]
-    assert _ls_remotes(trace, "tools.git") == 0
+    assert _ls_remotes(trace, "tools") == 0
     for name, release in (("review", "1.1.0"), ("guide", "1.1.0"), ("lint", "1.0.0")):
         for relative in rows[f"packages/{name}"]["deployed_files"]:
             assert (project / relative).exists(), relative
@@ -394,3 +395,35 @@ def test_a_targeted_update_bumps_a_shared_child_its_new_version_needs(
     assert again.returncode == 0, again.stdout + again.stderr
     assert (project / "apm.lock.yaml").read_bytes() == lock_bytes
     assert _tree(project, ".claude") == deployed
+
+
+def test_a_targeted_update_never_lists_an_unselected_marketplace_siblings_tags(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """E2 with lint as the target: review, from a catalog, is not selected.
+
+    ``apm update <lint>`` must not run ``git ls-remote`` against review's
+    repository: review's lock row is reused, so its tags are never listed.
+    """
+    world = _world(tmp_path, apm_binary_path)
+    _publish_marketplace(world)
+    project = world.work_root / "e2-lint"
+    project.mkdir()
+    review = {"name": "review", "marketplace": "acme", "version": "^1.0.0"}
+    _manifest(project, review, _LINT, marketplaces=_MARKETPLACES)
+    install = world.runner.run(("install", "--only", "apm"), cwd=project, env=world.env)
+    assert install.returncode == 0, install.stdout + install.stderr
+    before = _rows(project)
+    released = _publish(world, "lint", "1.1.0")
+
+    trace = tmp_path / "e2-lint.trace"
+    update = world.runner.run(
+        ("update", _KEYS["lint"], "--yes"),
+        cwd=project,
+        env={**world.env, "GIT_TRACE": str(trace)},
+    )
+    assert update.returncode == 0, update.stdout + update.stderr
+    rows = _rows(project)
+    assert rows[_LINT_PATH]["resolved_commit"] == released.sha
+    assert rows[_REVIEW_PATH] == before[_REVIEW_PATH]
+    assert _ls_remotes(trace, "skills") == 0, trace.read_text(encoding="utf-8")
