@@ -3,5 +3,5 @@
   "phase": 0,
   "oracle_tier": "semantic",
   "law": "A file added anywhere inside an APM-installed folder makes the item modified, and a partial walk is unverifiable, never ok.",
-  "forward": "#5745"
+  "forward": "#6315"
 }
