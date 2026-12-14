@@ -52,13 +52,24 @@ def should_compile_instructions(
 SHADOWED_DECLARED_SKILL = "root skills/ takes precedence on install; pack publishes .apm/skills"
 
 
-def shadowed_declared_skills(package_info) -> list[str]:
+def _deployed_skill_names(deployed_files) -> set[str]:
+    """Skill folder names this integration recorded writing (``.../skills/<name>/...``)."""
+    names: set[str] = set()
+    for value in deployed_files or ():
+        parts = str(value).replace("\\", "/").rstrip("/").split("/")
+        names.update(parts[i + 1] for i, part in enumerate(parts[:-1]) if part == "skills")
+    return names
+
+
+def shadowed_declared_skills(package_info, deployed_files) -> list[str]:
     """Declared ``.apm/skills`` skills a dependency's root ``skills/`` set keeps out (#5990).
 
     Install keeps the root ``skills/`` set 0.40.1 deployed while pack publishes
     ``.apm/skills``. A name in both trees deploys the root copy, so only a name
     the root set lacks is returned, whatever form root ``skills/`` takes. A
-    linked declared folder, or one without a regular ``SKILL.md``, is no skill.
+    linked declared folder, or one without a regular ``SKILL.md``, is no skill. Only
+    when *deployed_files* (this integration's writes) hold a root set skill did the
+    root set deploy; otherwise nothing is kept out by it and nothing is named.
     """
     from pathlib import Path
 
@@ -80,6 +91,8 @@ def shadowed_declared_skills(package_info) -> list[str]:
         ):
             return []
         deployed = SkillIntegrator._skill_names_in_directory(bundle)
+        if not deployed & _deployed_skill_names(deployed_files):
+            return []
         return sorted(
             child.name
             for child in declared.iterdir()
@@ -93,13 +106,15 @@ def shadowed_declared_skills(package_info) -> list[str]:
         return []
 
 
-def report_shadowed_declared_skills(package_info, diagnostics, *, package: str) -> None:
-    """Name, once per package, each declared skill the root ``skills/`` set keeps out."""
+def report_shadowed_declared_skills(
+    package_info, diagnostics, *, package: str, deployed_files
+) -> None:
+    """Name, once per package, each declared skill the deployed root ``skills/`` set keeps out."""
     if diagnostics is None:
         return
     from apm_cli.utils.diagnostics import printable_ascii_text
 
-    for skill in shadowed_declared_skills(package_info):
+    for skill in shadowed_declared_skills(package_info, deployed_files):
         diagnostics.warn_once(
             f"{printable_ascii_text(skill)}: {SHADOWED_DECLARED_SKILL}",
             package=package,
