@@ -1511,6 +1511,7 @@ _JSONC = '// JetBrains keeps comments\n{\n  "servers": {},\n}\n'
         ("mcp.json", "", False, True),
         ("config.yaml", "- a\n", False, False),
         ("config.toml", "[mcp_servers]\n", False, True),
+        ("mcp.json", None, False, False),
     ],
     ids=[
         "list-root",
@@ -1521,20 +1522,26 @@ _JSONC = '// JetBrains keeps comments\n{\n  "servers": {},\n}\n'
         "blank",
         "yaml-list-root",
         "toml",
+        "directory",
     ],
 )
 def test_an_empty_server_table_proves_absence_only_for_an_object_document(
-    tmp_path: Path, name: str, text: str, jsonc: bool, parses: bool
+    tmp_path: Path, name: str, text: str | None, jsonc: bool, parses: bool
 ) -> None:
     """Gate C (d): a ``[]`` root holds no entry APM wrote, so an empty table read from it
     is not evidence of absence. A commented file is valid only in its reader's dialect:
     JSONC for IntelliJ, never for a strict JSON reader."""
     config = tmp_path / name
-    config.write_text(text, encoding="utf-8")
-    before = config.read_bytes()
+    if text is None:
+        config.mkdir()  # a directory at the config path holds no entry APM wrote
+    else:
+        config.write_text(text, encoding="utf-8")
+    before = config.read_bytes() if text is not None else None
 
     assert _parses(str(config), jsonc=jsonc) is parses
-    assert config.read_bytes() == before, "judging a config never rewrites it"
+    assert config.exists(), "judging a config never removes it"
+    if before is not None:
+        assert config.read_bytes() == before, "judging a config never rewrites it"
 
 
 @pytest.mark.parametrize("user_scope", [False, True], ids=["project", "user"])
