@@ -363,7 +363,7 @@ def display_hook_document(document: object) -> str:
         from apm_cli.utils.credential_rendering import redact_secrets, shape_argv
         from apm_cli.utils.diagnostics import printable_ascii_text
 
-        line = printable_ascii_text(redact_secrets(shape_argv(words, program=False)))
+        line = display_hook_command(" ".join(words))
         split = line.split(" ")
         whole = len(split) == len(words) and not any(" " in w or not w for w in words)
         return split if whole else [line]
