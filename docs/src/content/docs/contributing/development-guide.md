@@ -532,7 +532,8 @@ python scripts/release_scorecard.py --from v0.40.3 --to v0.41.0 --scorecard
   checked against tag ancestry).
 - R: issues labelled `regression`, each linked on the scorecard. Bug reports
   whose "Last working release" line names a release are listed separately as
-  candidates and never counted.
+  candidates and never counted. R confirmed 0 does not mean no regressions:
+  a regression without a labelled issue shows only as K.
 
 After each release, post the `--scorecard` table on #6272. It marks each
 criterion met, not met, pending or not yet measurable, with an evidence link.

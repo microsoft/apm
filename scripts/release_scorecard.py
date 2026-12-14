@@ -17,15 +17,23 @@ Prints, for every release from --from to --to (tags vX.Y.Z), four counts:
   issue), attributed to the release after their "Last working release".
 * R candidates -- bug issues reported while X was current whose
   bug-template line "Last working release (if this used to work):" names a
-  release (#6276 record 7699363806).
+  release, minus those whose "APM Version" is a release candidate or other
+  pre-release (#6276 record 7699363806).
   ``--text-match`` adds, for issues filed before that field existed,
   regression wording minus "not a regression" and "regression test"
   phrasing. Candidates never count: the script never confirms a regression.
   Triage confirms one (excluding defects caught on a release candidate) by
   labelling it, and the scorecard lists each confirmed issue's link.
 
+Shipping releases and report attribution use the window plus its tagged
+neighbours: the release before --from absorbs older changes, and the release
+after --to supplies the next-patch rollbacks and the reports filed after --to.
+An older --to therefore gets the same K and R as it did when it was current.
+
 ``--scorecard`` prints the #6272 scorecard table for the last release. Only
-criteria 2 and 6 are computed here; the others link their own evidence.
+criteria 2 (patch releases only) and 6 are computed here; the others link
+their own evidence. --offline measures B and F only and prints K and R as not
+measured, never as zero. Every output carries the R caveat (``CAVEAT``).
 
 Needs ``git`` and, unless --offline, an authenticated ``gh``. ASCII output only.
 """
@@ -65,8 +73,17 @@ _BUG_LABELS = {"bug", "type/bug"}
 CONFIRMED_LABEL = "regression"  # applied by triage only, after a human confirms with evidence
 # The bug template's Environment line: " - Last working release (if this used to work): 0.39.2".
 _LAST_WORKING = re.compile(
-    r"^\s*[-*]?\s*Last working release \(if this used to work\):\s*(.*)$", re.I | re.M
+    r"^[ \t]*[-*]?[ \t]*Last working release \(if this used to work\):[ \t]*(.*)$", re.I | re.M
 )
+# The bug template's "APM Version" line; a pre-release there means a release candidate caught it.
+_APM_VERSION = re.compile(r"^[ \t]*[-*]?[ \t]*APM Version:[ \t]*(.*)$", re.I | re.M)
+_PRERELEASE = re.compile(r"\d+\.\d+\.\d+[ \t]*[-.]?[ \t]*(?:rc|alpha|beta|a|b|dev|pre)", re.I)
+CAVEAT = (
+    "R counts only issues labelled `regression`, which triage applies after a human confirms "
+    "them. R confirmed 0 does NOT mean no regressions: a regression without a labelled issue, "
+    "such as one undone by a next-patch rollback, shows only as K."
+)
+OFFLINE = "not measured (offline)"
 _VERSION = re.compile(r"v?(\d+\.\d+\.\d+)")
 _PLACEHOLDER = re.compile(r"\be\.g\.", re.I)
 
@@ -183,6 +200,16 @@ def last_working_release(body: str | None) -> str | None:
     return version.group(1) if version else None
 
 
+def reported_on_prerelease(body: str | None) -> bool:
+    """Whether the bug template's "APM Version" names a release candidate or other pre-release."""
+    match = _APM_VERSION.search(body or "")
+    return (
+        bool(match)
+        and not _PLACEHOLDER.search(match.group(1))
+        and bool(_PRERELEASE.search(match.group(1)))
+    )
+
+
 def _current_release(created_at: str, window: list[tuple[str, str]]) -> str | None:
     current = None
     for version, published in window:
@@ -201,8 +228,8 @@ def regression_candidates(
     """R candidates, by the release current when each bug issue was opened.
 
     A candidate is a ``type/bug`` (or ``bug``) issue, not yet labelled
-    ``regression``, whose "Last working release" line names a release
-    (#6276 record v2). With *text_match*, for issues filed before that line
+    ``regression`` and not reported on a release candidate, whose "Last
+    working release" line names a release (#6276 record v3). With *text_match*, for issues filed before that line
     existed, regression wording counts instead, minus "not a regression" and
     "regression test" phrasing. *window* is ``[(version, published_at_iso),
     ...]`` in release order.
@@ -214,6 +241,7 @@ def regression_candidates(
             CONFIRMED_LABEL in labels
             or not labels & _BUG_LABELS
             or _NOISE_TITLE.match(issue["title"])
+            or reported_on_prerelease(issue.get("body"))
         ):
             continue
         last_working = last_working_release(issue.get("body"))
@@ -231,14 +259,20 @@ def regression_candidates(
     return out
 
 
-def regressions_confirmed(issues: Iterable[dict], window: list[tuple[str, str]]) -> list[dict]:
+def regressions_confirmed(
+    issues: Iterable[dict],
+    window: list[tuple[str, str]],
+    releases: list[str] | None = None,
+) -> list[dict]:
     """R: issues triage labelled ``regression`` after a human confirmed them.
 
-    The release is the one after the issue's "Last working release" when that
-    names a release in *window* (so a backfilled record lands on the release
-    that broke), otherwise the release current when the issue was opened.
+    The release is the one after the issue's "Last working release" in
+    *releases* (every known release, oldest first; defaults to *window*), so a
+    backfilled record lands on the release that broke. Otherwise it is the
+    release current when the issue was opened. Callers filter the result to the
+    releases they display.
     """
-    versions = [version for version, _ in window]
+    versions = releases if releases is not None else [version for version, _ in window]
     out = []
     for issue in issues:
         if CONFIRMED_LABEL not in _labels(issue):
@@ -255,14 +289,18 @@ def regressions_confirmed(issues: Iterable[dict], window: list[tuple[str, str]])
 
 def scorecard(release: str, row: dict, repo: str) -> str:
     """The #6272 comment table for *release*; criteria 2 and 6 computed, others linked."""
-    computed = {
-        2: ("met" if not row["B"] and not row["F"] else "not met", row["evidence_2"]),
-        6: (
-            ("met" if not row["K"] else "not met", row["evidence_6"])
-            if row.get("K_final", True) or row["K"]
-            else ("pending", "next patch not released yet")
-        ),
-    }
+    measured = row.get("measured", True)
+    if row.get("type") == "minor":
+        criterion_2 = ("not applicable", "minor release; criterion 2 covers patch releases")
+    else:
+        criterion_2 = ("met" if not row["B"] and not row["F"] else "not met", row["evidence_2"])
+    if not measured:
+        criterion_6 = (OFFLINE, "rerun without --offline")
+    elif row.get("K_final", True) or row["K"]:
+        criterion_6 = ("met" if not row["K"] else "not met", row["evidence_6"])
+    else:
+        criterion_6 = ("pending", "next patch not released yet")
+    computed = {2: criterion_2, 6: criterion_6}
     lines = [
         f"### APM {release}: 1.0 criteria scorecard",
         "",
@@ -272,12 +310,23 @@ def scorecard(release: str, row: dict, repo: str) -> str:
     for number, text in CRITERIA:
         status, evidence = computed.get(number, ("not yet measurable", "see #6272 tracking"))
         lines.append(f"| {number} | {text} | {status} | {evidence} |")
+    if row["R"] is None:
+        confirmed = f"Regressions (confirmed, label `{CONFIRMED_LABEL}`): {OFFLINE}"
+        candidates = f"Regression candidates: {OFFLINE}"
+    else:
+        confirmed = (
+            f"Regressions (confirmed, label `{CONFIRMED_LABEL}`): {len(row['R'])}"
+            + "".join(f"\n- #{n}: https://github.com/{repo}/issues/{n}" for n in row["R"])
+        )
+        candidates = (
+            "Regression candidates (not counted until triage confirms and labels them): "
+            f"{' '.join(f'#{n}' for n in row['R_candidates']) or 'none'}"
+        )
     lines += [
         "",
-        f"Regressions (confirmed, label `{CONFIRMED_LABEL}`): {len(row['R'])}"
-        + "".join(f"\n- #{n}: https://github.com/{repo}/issues/{n}" for n in row["R"]),
-        f"Regression candidates (not counted until triage confirms and labels them): "
-        f"{' '.join(f'#{n}' for n in row['R_candidates']) or 'none'}",
+        confirmed,
+        candidates,
+        CAVEAT,
         f"Source: `python scripts/release_scorecard.py --to v{release} --scorecard` on {repo}.",
     ]
     return "\n".join(lines)
@@ -290,39 +339,78 @@ def _run(args: list[str]) -> str:
 _SEARCH_CAP = 1000  # GitHub search returns at most 1000 results per query
 
 
+def _gh_list(repo: str, kind: str, selector: list[str], fields: str, span: str) -> list[dict]:
+    """One ``gh <kind> list`` call; reaching the search cap fails instead of truncating."""
+    state = ["--state", "merged"] if kind == "pr" else ["--state", "all"]
+    found = json.loads(
+        _run(
+            [
+                "gh",
+                kind,
+                "list",
+                "--repo",
+                repo,
+                *state,
+                "--limit",
+                str(_SEARCH_CAP),
+                *selector,
+                "--json",
+                fields,
+            ]
+        )
+    )
+    if len(found) >= _SEARCH_CAP:
+        raise SystemExit(
+            f"[x] gh {kind} search {span} hit the {_SEARCH_CAP} cap; narrow --from/--to"
+        )
+    return found
+
+
 def _gh_search(
-    repo: str, kind: str, qualifier: str, dates: list[tuple[str, str]], fields: str
+    repo: str,
+    kind: str,
+    qualifier: str,
+    dates: list[tuple[str, str]],
+    fields: str,
+    *,
+    bounded: bool = False,
 ) -> list[dict]:
-    """Every *kind* row with *qualifier* on or after the first tag, one search per release interval."""
+    """Every *kind* row with *qualifier* from the first tag, one search per release interval.
+
+    With *bounded*, the last date in *dates* closes the range (the release after
+    ``--to``); otherwise the last interval is open-ended.
+    """
     days = [published[:10] for _, published in dates]
-    ranges = [f"{low}..{high}" for low, high in itertools.pairwise(days)] + [f">={days[-1]}"]
+    ranges = [f"{low}..{high}" for low, high in itertools.pairwise(days)]
+    if not bounded or not ranges:
+        ranges.append(f">={days[-1]}")
     rows: dict[int, dict] = {}
     for span in ranges:
-        state = ["--state", "merged"] if kind == "pr" else ["--state", "all"]
-        found = json.loads(
-            _run(
-                [
-                    "gh",
-                    kind,
-                    "list",
-                    "--repo",
-                    repo,
-                    *state,
-                    "--limit",
-                    str(_SEARCH_CAP),
-                    "--search",
-                    f"{qualifier}:{span}",
-                    "--json",
-                    fields,
-                ]
-            )
-        )
-        if len(found) >= _SEARCH_CAP:
-            raise SystemExit(
-                f"[x] gh {kind} search {qualifier}:{span} hit the {_SEARCH_CAP} cap; narrow --from/--to"
-            )
+        query = f"{qualifier}:{span}"
+        found = _gh_list(repo, kind, ["--search", query], fields, query)
         rows.update({row["number"]: row for row in found})
     return list(rows.values())
+
+
+def _has_tag(version: str) -> bool:
+    check = subprocess.run(  # noqa: S603 - fixed git argv, no shell
+        ["git", "rev-parse", "-q", "--verify", f"refs/tags/v{version}"],  # noqa: S607 - git from PATH
+        capture_output=True,
+    )
+    return check.returncode == 0
+
+
+def _timeline(ordered: list[str], window: list[str]) -> tuple[list[str], str | None]:
+    """*window* plus its tagged neighbours, and the tagged release after ``--to`` (or None).
+
+    The release before ``--from`` absorbs older changes, so they never look
+    shipped in the first displayed release; the one after ``--to`` holds the
+    next-patch rollbacks and the reports that belong to it.
+    """
+    first, last = ordered.index(window[0]), ordered.index(window[-1])
+    before = ordered[first - 1] if first > 0 and _has_tag(ordered[first - 1]) else None
+    after = ordered[last + 1] if last + 1 < len(ordered) and _has_tag(ordered[last + 1]) else None
+    return [v for v in (before, *window, after) if v is not None], after
 
 
 def _tag_dates(versions: list[str]) -> list[tuple[str, str]]:
@@ -385,22 +473,28 @@ def main(argv: list[str] | None = None) -> int:
     parsed = parse_changelog(Path(args.changelog).read_text(encoding="utf-8"))
     releases = releases_between(parsed, args.first, args.last)
     window = [r.version for r in releases]
+    measured = not args.offline and bool(window)
     k_rows: list[Rollback] = []
     r_rows: list[dict] = []
     c_rows: list[dict] = []
-    if not args.offline and window:
-        dates = _tag_dates(window)
-        prs = _gh_search(args.repo, "pr", "merged", dates, "number,title")
-        k_rows = rollbacks(window, prs, _shipped_in_git(window, args.repo))
-        issues = _gh_search(
-            args.repo, "issue", "created", dates, "number,title,body,createdAt,labels"
+    after: str | None = None
+    if measured:
+        ordered = sorted(parsed, key=version_key)
+        timeline, after = _timeline(ordered, window)
+        dates = _tag_dates(timeline)
+        searched = dates[timeline.index(window[0]) :]
+        prs = _gh_search(args.repo, "pr", "merged", searched, "number,title", bounded=bool(after))
+        k_rows = rollbacks(timeline, prs, _shipped_in_git(timeline, args.repo))
+        fields = "number,title,body,createdAt,labels"
+        issues = _gh_search(args.repo, "issue", "created", searched, fields, bounded=bool(after))
+        labelled = _gh_list(
+            args.repo, "issue", ["--label", CONFIRMED_LABEL], fields, f"label:{CONFIRMED_LABEL}"
         )
-        r_rows = regressions_confirmed(issues, dates)
+        r_rows = regressions_confirmed(labelled, dates, ordered)
         c_rows = regression_candidates(issues, dates, text_match=args.text_match)
 
     table = []
-    newest = max((version_key(v) for v in parsed), default=())
-    for release in releases:
+    for index, release in enumerate(releases):
         b = release.count(_BREAKING_SECTIONS)
         f = release.count(_NON_FIX_SECTIONS) if release.is_patch else []
         k = [row for row in k_rows if row.release == release.version]
@@ -413,9 +507,10 @@ def main(argv: list[str] | None = None) -> int:
                 "B": len(b),
                 "F": len(f),
                 "K": len(k),
-                "K_final": not args.offline and version_key(release.version) < newest,
-                "R": r,
-                "R_candidates": c,
+                "K_final": measured and (index + 1 < len(releases) or after is not None),
+                "measured": measured,
+                "R": r if measured else None,
+                "R_candidates": c if measured else None,
                 "evidence_2": ", ".join(f"CHANGELOG.md:{line}" for line, _ in b + f)
                 or "CHANGELOG.md",
                 "evidence_6": ", ".join(f"{row.by} reverts {row.reverted}" for row in k) or "none",
@@ -430,10 +525,18 @@ def main(argv: list[str] | None = None) -> int:
         print("release  type   B   F   K   R  R-candidates")
         for row in table:
             k = row["K"] if row["K_final"] or row["K"] else "n/a"
-            print(
-                f"{row['release']:<8} {row['type']:<5} {row['B']:>3} {row['F']:>3} {k:>3} {len(row['R']):>3}  "
-                f"{' '.join(f'#{n}' for n in row['R_candidates']) or '-'}"
+            r = "n/a" if row["R"] is None else len(row["R"])
+            candidates = (
+                "n/a"
+                if row["R_candidates"] is None
+                else " ".join(f"#{n}" for n in row["R_candidates"]) or "-"
             )
+            print(
+                f"{row['release']:<8} {row['type']:<5} {row['B']:>3} {row['F']:>3} {k:>3} {r:>3}  "
+                f"{candidates}"
+            )
+        print()
+        print(CAVEAT if measured else f"R: {OFFLINE}. {CAVEAT}")
     return 0
 
 
