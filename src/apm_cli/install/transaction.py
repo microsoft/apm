@@ -84,8 +84,8 @@ def journaled_apply(contain: Path) -> Iterator[DeployJournal]:
 def journaled_local_bundle(install: Callable[..., Any]) -> Callable[..., Any]:
     """Journal a local-bundle install's deploy writes like a package install's (#5046).
 
-    The journal follows the bundle's lockfile: it names the staged lockfile
-    just before the commit and settles once it is on disk, or settles when
+    The journal follows the bundle's lockfile: it names the lockfile once it
+    is on disk and settles, or settles when
     the command ends without one, so in process nothing is restored. Only a
     process killed mid-deploy leaves it for the next install, which replays
     it under the #4863 rules. Wrap the install inside its lockfile writer,
@@ -105,14 +105,8 @@ def journaled_local_bundle(install: Callable[..., Any]) -> Callable[..., Any]:
 @contextlib.contextmanager
 def _local_bundle_journal(*, user_scope: bool) -> Iterator[None]:
     from apm_cli.core.scope import InstallScope, get_apm_home, get_modules_dir
-    from apm_cli.deps.lockfile import get_lockfile_path
-    from apm_cli.deps.lockfile_write_authority import (
-        after_lockfile_commit,
-        before_lockfile_commit,
-        staged_lockfile_text,
-        unless_lockfile_commits,
-    )
-    from apm_cli.install.deploy_snapshot import DeployJournal, lockfile_identity
+    from apm_cli.deps.lockfile_write_authority import after_lockfile_commit, unless_lockfile_commits
+    from apm_cli.install.deploy_snapshot import DeployJournal
     from apm_cli.integration import write_seam
 
     apm_modules_dir = get_modules_dir(InstallScope.USER if user_scope else InstallScope.PROJECT)
@@ -128,12 +122,7 @@ def _local_bundle_journal(*, user_scope: bool) -> Iterator[None]:
     ) -> None:
         journal.record(path, contents=contents, expected=expected, size=size)
 
-    def mark() -> None:
-        text = staged_lockfile_text(get_lockfile_path(workspace))
-        if text is not None:
-            journal.mark_commit(lockfile_identity(text))
-
-    def settle() -> None:
+    def settle() -> None:  # the lockfile is on disk before the journal names it (#6383)
         committed = _committed_lockfile(workspace)
         if journal.store is not None and committed is not None:
             journal.mark_commit(committed)
@@ -144,7 +133,6 @@ def _local_bundle_journal(*, user_scope: bool) -> Iterator[None]:
         yield
     finally:
         write_seam.stop_listening(seam)
-        before_lockfile_commit(mark)
         unless_lockfile_commits(journal.discard)
         after_lockfile_commit(settle, first=True)
 
@@ -458,32 +446,28 @@ class InstallTransaction:
 
     def _settle_manifest_journal(self) -> None:
         """Drop the manifest record once the lockfile this attempt staged is on disk."""
-        from apm_cli.deps.lockfile import get_lockfile_path
         from apm_cli.deps.lockfile_write_authority import (
             after_lockfile_commit,
-            before_lockfile_commit,
-            staged_lockfile_text,
             unless_lockfile_commits,
         )
-        from apm_cli.install.deploy_snapshot import lockfile_identity
 
         journal = self._manifest_journal
         if journal is None:
             return
 
-        def mark() -> None:
-            text = staged_lockfile_text(get_lockfile_path(journal.workspace))
-            if text is not None:
-                journal.mark_commit(lockfile_identity(text))
+        def settle() -> None:  # the lock is on disk: name it, then drop the record (#6383)
+            committed = _committed_lockfile(journal.workspace)
+            if committed is not None:
+                journal.mark_commit(committed)
+            journal.discard()
 
         def abandoned() -> None:  # the lock this attempt staged never reached disk (#5676)
             self._restore_manifest()
             if self._manifest_restored():
                 journal.discard()
 
-        before_lockfile_commit(mark)
-        unless_lockfile_commits(abandoned)
-        after_lockfile_commit(journal.discard, first=True)
+        staged = unless_lockfile_commits(abandoned)
+        after_lockfile_commit(settle if staged else journal.discard, first=True)
 
     def _manifest_restored(self) -> bool:
         """Whether apm.yml holds its pre-attempt state; otherwise replay keeps trying."""
@@ -647,16 +631,17 @@ class InstallTransaction:
             token = self._deploy_journal.token
             write_seam.listen(self._record_deploy_write, self._seal_deploy_write, journal=token)
 
-    def _mark_deploy_commit(self) -> None:
-        """Seal the journal and name the staged lockfile it is about to commit."""
+    def _keep_replaced_lockfile(self) -> None:
+        """Hold the lockfile the commit is about to replace, in memory only (#6383)."""
         from apm_cli.deps.lockfile import get_lockfile_path
-        from apm_cli.deps.lockfile_write_authority import staged_lockfile_text
-        from apm_cli.install.deploy_snapshot import lockfile_identity
+        from apm_cli.deps.lockfile_regular import read_lockfile_bytes
 
-        journal = self._deploy_journal
-        text = staged_lockfile_text(get_lockfile_path(self.apm_modules_dir.parent))
-        if journal is not None and text is not None:
-            journal.mark_commit(lockfile_identity(text))
+        journal, path = self._deploy_journal, get_lockfile_path(self.apm_modules_dir.parent)
+        if journal is not None:
+            try:
+                journal.lockfile = (path, read_lockfile_bytes(path))
+            except FileNotFoundError:
+                journal.lockfile = (path, None)
 
     def _record_deploy_write(
         self, path: Path, contents: bool, expected: str | None = None, size: int | None = None
@@ -788,8 +773,8 @@ class InstallTransaction:
             self._journal_released = True
             if self._journal_held_until_commit:
                 return
-        # Mark the journal with the lockfile about to commit: a kill then settles (#4863).
-        before_lockfile_commit(self._mark_deploy_commit)
+        # Keep the lockfile the commit replaces; the journal is marked once it is on disk (#6383).
+        before_lockfile_commit(self._keep_replaced_lockfile)
         # Settle at the durable commit, before any fallible post-commit action.
         after_lockfile_commit(self._settle_deploy_journal, first=True)
 
@@ -829,7 +814,8 @@ class InstallTransaction:
         """The lockfile records what was written: drop the pre-write copies.
 
         The journal first names the lockfile on disk, so a kill before the
-        copies are gone settles it too (#4863).
+        copies are gone settles it too (#4863). A mark that fails puts the
+        lockfile and every journaled path back, as a failed commit does (#6383).
         """
         journal = self._take_deploy_journal()
         if journal is None:
@@ -837,7 +823,11 @@ class InstallTransaction:
         if journal.store is not None:
             committed = _committed_lockfile(self.apm_modules_dir.parent)
             if committed is not None:
-                journal.mark_commit(committed)
+                try:
+                    journal.mark_commit(committed)
+                except BaseException:
+                    journal.restore()
+                    raise
         journal.discard()
 
     def _restore_deploy_targets(self) -> None:

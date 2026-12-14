@@ -418,6 +418,15 @@ def restore_lockfile_bytes(path: Path, data: bytes) -> None:
     forget_lockfile_read(path)
 
 
+def put_back_lockfile(path: Path, data: bytes | None) -> None:
+    """Put the lockfile a committed write replaced back: *data*, or no lockfile (#6383)."""
+    if data is not None:
+        restore_lockfile_bytes(path, data)
+        return
+    path.unlink(missing_ok=True)
+    forget_lockfile_read(path)
+
+
 @contextmanager
 def provisional_lockfile_writes() -> Iterator[None]:
     """Stage a lockfile correction that commits only with the command's own result.
@@ -474,9 +483,9 @@ def after_lockfile_commit(action: Callable[[], None], *, first: bool = False) ->
 def before_lockfile_commit(action: Callable[[], None]) -> None:
     """Run *action* just before what this command staged is written (#4863).
 
-    The deploy journal records there which lockfile it is about to commit,
-    so a process killed after the write is not mistaken for an uncommitted
-    install. With nothing staged, nothing is about to be written.
+    The deploy journal keeps, in memory, the lockfile the write replaces, so a
+    failure after the commit can put it back (#6383). With nothing staged,
+    nothing is about to be written.
     """
     scope = _scope()
     if scope is not None and scope.pending:

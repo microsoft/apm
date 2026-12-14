@@ -1,0 +1,155 @@
+"""APMLifecycle: a kill at the deploy journal's commit leaves no half-applied install (#6383).
+
+PROMISE: P-LAW-transaction.failed_command_preserves_state -- after ``apm
+install`` is killed at a journal phase, the project equals its state before
+the command or the state the command converges to, and one rerun converges.
+The deploy journal used to name the lockfile it was about to commit before
+that lockfile reached disk, so a kill around ``DeployJournal.mark_commit``
+(or before the rollback of a failure there) left every deployed file with no
+``apm.lock.yaml``. The lockfile is now written first; the journal is named
+after, and replay settles a journal killed in between when the lockfile on
+disk vouches for what is deployed.
+
+The kills are deterministic: ``tests/integration/_deploy_kill/sitecustomize.py``
+exits right before or after the first call of one journal phase
+(``APM_TEST_KILL_PHASE``) and can fail a phase (``APM_TEST_RAISE_PHASE``).
+``APM_TEST_MARK_BEFORE_LOCK`` restores the old order: the negative control.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tests.integration._fault_injection_kit import FaultWorld, build_world, evidence
+from tests.lifecycle import driver
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.e2e,
+    pytest.mark.requires_apm_binary,
+    pytest.mark.promise("P-LAW-transaction.failed_command_preserves_state"),
+    pytest.mark.skipif(os.name == "nt", reason="POSIX process kill"),
+]
+
+_KILL_HOOK = Path(__file__).with_name("_deploy_kill")
+_KILLED_EXIT = 137
+_DEPLOY = "apm_cli.install.deploy_snapshot:DeployJournal"
+# APM bookkeeping, not durable project state (as the #5515 O18 lane rules).
+_NOISE = frozenset({"apm_modules", ".git", ".apm-local"})
+
+
+def _world(root: Path, apm_binary_path: Path) -> FaultWorld:
+    return build_world(
+        root,
+        apm_binary_path,
+        packages=("alpha",),
+        targets=("claude", "copilot"),
+        skills=2,
+        installed=False,
+    )
+
+
+def _state(world: FaultWorld) -> dict[str, object]:
+    """Durable project state; the lockfile parsed, with this world's root erased."""
+    root = str(world.isolated.root)
+    files: dict[str, object] = {}
+    for path in sorted(world.project.rglob("*")):
+        rel = path.relative_to(world.project)
+        if _NOISE.intersection(rel.parts) or not path.is_file() or path.is_symlink():
+            continue
+        raw = path.read_bytes().replace(root.encode(), b"<ROOT>")
+        key = rel.as_posix()
+        files[key] = yaml.safe_load(raw) if key == "apm.lock.yaml" else raw
+    return files
+
+
+def _install_killed(world: FaultWorld, **faults: str) -> None:
+    """Run ``apm install`` on the engine with the kill seam; it must be killed."""
+    env = {**world.env, **faults}
+    env["PYTHONPATH"] = os.pathsep.join(
+        part for part in (str(_KILL_HOOK), env.get("PYTHONPATH", "")) if part
+    )
+    command = (*driver.driver_command("engine"), "install", "--no-policy")
+    result = subprocess.run(
+        command, cwd=world.project, env=env, capture_output=True, text=True, timeout=300
+    )
+    assert result.returncode == _KILLED_EXIT, (command, result.stdout, result.stderr)
+
+
+def _law(tmp_path: Path, apm_binary_path: Path, **faults: str) -> list[str]:
+    """Problems with the crash law for one kill: empty when it holds."""
+    control = _world(tmp_path / "control", apm_binary_path)
+    finished = control.install()
+    assert finished.returncode == 0, evidence(finished)
+    converged = _state(control)
+
+    world = _world(tmp_path / "killed", apm_binary_path)
+    before = _state(world)
+    _install_killed(world, **faults)
+    after = _state(world)
+    problems = []
+    if after not in (before, converged):
+        problems.append(
+            "after the kill the project is neither its pre-command nor its converged state: "
+            f"{sorted(set(after) ^ set(converged))}"
+        )
+    rerun = world.install()
+    if rerun.returncode != 0:
+        problems.append(f"the rerun failed: {evidence(rerun)}")
+    elif (rerun_state := _state(world)) != converged:
+        differing = sorted(
+            k for k in set(rerun_state) | set(converged) if rerun_state.get(k) != converged.get(k)
+        )
+        problems.append(f"one rerun does not converge: {differing}")
+    return problems
+
+
+@pytest.mark.parametrize("side", ["before", "after"])
+def test_a_kill_at_the_deploy_commit_mark_leaves_the_converged_install(
+    tmp_path: Path, apm_binary_path: Path, side: str
+) -> None:
+    problems = _law(tmp_path, apm_binary_path, APM_TEST_KILL_PHASE=f"{_DEPLOY}.mark_commit:{side}")
+    assert problems == []
+
+
+def test_a_kill_before_the_rollback_of_a_failed_commit_leaves_the_converged_install(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    problems = _law(
+        tmp_path,
+        apm_binary_path,
+        APM_TEST_RAISE_PHASE=f"{_DEPLOY}.mark_commit",
+        APM_TEST_KILL_PHASE=f"{_DEPLOY}.restore:before",
+    )
+    assert problems == []
+
+
+def test_a_failed_commit_mark_rolls_back_the_lockfile_and_the_deploy(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """The rollback of a failure after the lockfile reached disk puts it back too."""
+    problems = _law(
+        tmp_path,
+        apm_binary_path,
+        APM_TEST_RAISE_PHASE=f"{_DEPLOY}.mark_commit",
+        APM_TEST_KILL_PHASE=f"{_DEPLOY}.discard:after",
+    )
+    assert problems == []
+
+
+def test_naming_the_lockfile_before_it_is_on_disk_breaks_the_law(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Negative control: the pre-#6383 order leaves deployed files with no lockfile."""
+    problems = _law(
+        tmp_path,
+        apm_binary_path,
+        APM_TEST_MARK_BEFORE_LOCK="1",
+        APM_TEST_KILL_PHASE=f"{_DEPLOY}.mark_commit:before",
+    )
+    assert any(problem.startswith("after the kill") for problem in problems), problems

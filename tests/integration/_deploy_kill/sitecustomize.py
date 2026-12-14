@@ -30,6 +30,8 @@ and sets ``APM_TEST_DEPLOY_FAULT``:
 before or right after the first call of one journal phase, and
 ``APM_TEST_RAISE_PHASE=<module>:<Class.method>`` raises ``OSError`` after its first
 call, so a scenario reaches rollback; both compose with each other.
+``APM_TEST_MARK_BEFORE_LOCK=1`` brings back the pre-#6383 order, the deploy
+journal named before the lockfile reaches disk: the seeded negative control.
 
 Python runs only the first ``sitecustomize`` on its path, so this one runs
 the next one (the isolated environment's network guard) before anything else.
@@ -176,3 +178,28 @@ if _KILL_PHASE:
         return result
 
     setattr(_kill_owner, _kill_method, _killing)
+
+if os.environ.get("APM_TEST_MARK_BEFORE_LOCK"):
+    from apm_cli.install import transaction as _transaction
+
+    _release = _transaction.InstallTransaction.release_deploy_targets
+
+    def _release_and_mark_early(self):
+        from apm_cli.deps.lockfile import get_lockfile_path
+        from apm_cli.deps.lockfile_write_authority import (
+            before_lockfile_commit,
+            staged_lockfile_text,
+        )
+        from apm_cli.install.deploy_snapshot import lockfile_identity
+
+        _release(self)
+
+        def mark():
+            journal = self._deploy_journal
+            text = staged_lockfile_text(get_lockfile_path(self.apm_modules_dir.parent))
+            if journal is not None and text is not None:
+                journal.mark_commit(lockfile_identity(text))
+
+        before_lockfile_commit(mark)
+
+    _transaction.InstallTransaction.release_deploy_targets = _release_and_mark_early

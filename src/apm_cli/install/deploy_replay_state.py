@@ -339,3 +339,63 @@ def settle_link(path: Path, line: Mapping[str, Any], metadata: bool) -> None:
     """Raise :class:`LinkSettled` when a journaled deploy-root link still reads as recorded."""
     if not metadata and link_unchanged(path, line):
         raise LinkSettled
+
+
+def opening_lock(workspace: Path) -> str | None:
+    """The identity of the lockfile on disk as a deploy journal opens (#6383)."""
+    from apm_cli.deps.lockfile import get_lockfile_path
+    from apm_cli.deps.lockfile_regular import read_lockfile_text
+    from apm_cli.install.deploy_snapshot import lockfile_identity
+
+    try:
+        return lockfile_identity(read_lockfile_text(get_lockfile_path(workspace)))
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def committed_unmarked(
+    header: Mapping[str, Any],
+    units: Sequence[Any],
+    root: Path,
+    ledger: Mapping[str, str | None],
+    committed: Callable[[], str | None],
+) -> bool:
+    """Whether a journal was killed after its lockfile reached disk, before naming it (#6383).
+
+    The lockfile is written before the journal's commit mark. True only when the
+    lockfile on disk is not the one the journal opened with and records, with its
+    hash, the bytes now at every journaled deploy-root file it claims (and at least
+    one): that lockfile then committed this deployment, so replay settles it.
+    """
+    from apm_cli.install.deploy_snapshot import _inside
+    from apm_cli.install.deploy_state import tree_hashes
+    from apm_cli.utils.content_hash import compute_file_hash
+    from apm_cli.utils.path_security import has_symlink_component
+
+    opened, now = header.get("lock", False), committed()
+    if opened is False or now is None or now == opened:
+        return False
+    vouched = False
+    for line in units:
+        rel = line.get("path") if isinstance(line, dict) and line.get("base") == "root" else None
+        claimed = {
+            key: digest
+            for key, digest in ledger.items()
+            if isinstance(rel, str) and (key == rel or key.startswith(f"{rel}/")) and digest
+        }
+        if not claimed:
+            continue
+        try:
+            path = _inside(rel, root)
+        except PathTraversalError:
+            return False
+        if path.is_symlink() or has_symlink_component(root, path.parent):
+            return False
+        if path.is_dir():
+            current = {f"{rel}/{name}": digest for name, digest in tree_hashes(path).items()}
+        else:
+            current = {rel: compute_file_hash(path)} if path.is_file() else {}
+        if any(current.get(key) != digest for key, digest in claimed.items()):
+            return False
+        vouched = True
+    return vouched

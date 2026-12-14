@@ -40,6 +40,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal
 
+from apm_cli.deps.lockfile_write_authority import put_back_lockfile
 from apm_cli.install import deploy_replay_state as _links
 from apm_cli.install import journal_modes as _modes
 from apm_cli.install.deploy_state import ABSENT as _ABSENT
@@ -117,8 +118,7 @@ class DeployJournal:
         self, store_parent: Path, *, root: Path | None = None, workspace: Path | None = None
     ) -> None:
         self.store_parent = Path(os.path.abspath(store_parent))
-        # With a deploy root every unit is also written to the store's
-        # manifest, so the next install can replay a journal a kill abandoned.
+        # With a deploy root every unit also goes to the store manifest, for replay (#4863).
         self.root = Path(os.path.abspath(root)) if root is not None else None
         self.contain = self.root  # rollback-only containment; a fast apply sets its project
         # The metadata workspace (lockfile directory) whose ledger vouches for it.
@@ -129,6 +129,7 @@ class DeployJournal:
         self._units, self._links = [], []  # every unit; the symlink ones (O(1) link lookup)
         self._recorded: dict[Path, int] = {}
         self._lock = threading.Lock()
+        self.lockfile: tuple[Path, bytes | None] | None = None  # replaced lockfile, memory only
 
     @property
     def units(self) -> tuple[_Unit, ...]:
@@ -150,6 +151,7 @@ class DeployJournal:
                     "root": str(self.root),
                     "workspace": str(self.workspace),
                     "token": self.token,
+                    "lock": _links.opening_lock(self.workspace),  # replay's proof (#6383)
                 }
                 self._append_line(header)
         return self.store
@@ -281,20 +283,22 @@ class DeployJournal:
             self._event("sealed", Path(os.path.abspath(path)))
 
     def mark_commit(self, lockfile_identity: str) -> None:
-        """Name the lockfile this install is about to commit, or committed.
-
-        A journal killed after that lockfile reached disk recorded a committed
-        install: replay settles it instead of rolling the deployment back.
-        """
+        """Name the committed lockfile, once on disk (#6383): replay then settles, never rolls back."""
         with self._lock:
             if self.root is not None and self.store is not None:
                 self._append_line({"commit": lockfile_identity})
 
     def restore(self) -> list[tuple[Path, str]]:
-        """Put every recorded path back; return the paths that could not be restored."""
+        """Put every recorded path back, the committed lockfile first; return what could not be."""
         issues: list[tuple[Path, str]] = []
         with self._lock:
             units = list(reversed(self._units))
+            lockfile, self.lockfile = self.lockfile, None
+        if lockfile is not None:
+            try:
+                put_back_lockfile(*lockfile)
+            except OSError as exc:
+                issues.append((lockfile[0], f"could not restore: {exc}"))
         for unit in units:
             kept = _links.repointed(unit) or (self._crosses_link(unit.path) and _CROSSES)
             if kept:  # never written through a link re-pointed since the write (#5648)
@@ -787,13 +791,8 @@ def _keep(store: Path) -> Path:
 
 _KEEP_CHANGED = "it changed after the interrupted install"
 _KEEP_WIDER = "its recorded mode is wider than it has now"
-_KEEP_ACL = (
-    "it carries a Windows ACL"
-    if os.name == "nt"
-    else "it carries a macOS ACL"
-    if sys.platform == "darwin"
-    else "it carries a POSIX ACL"
-)
+_ACL_KIND = "Windows" if os.name == "nt" else "macOS" if sys.platform == "darwin" else "POSIX"
+_KEEP_ACL = f"it carries a {_ACL_KIND} ACL"
 
 
 def _decide(units: list[_Replay]) -> tuple[list[_Replay], list[tuple[str, str]]]:
@@ -841,15 +840,16 @@ def _replay_store(
         raise JournalReplayError(store, issues, applied=False, home=exc.home) from None
     except ValueError as exc:
         raise JournalReplayError(_keep(store), [(str(store), str(exc))], applied=False) from None
-    if commit is not None and commit == committed():
-        # The killed install's lockfile reached disk: its deployment is committed.
+    try:
+        vouched = {} if commit is not None and commit == committed() else ledger()
+    except LedgerUnavailable as exc:
+        raise JournalReplayError(_keep(store), [exc.issue], applied=False) from None
+    if (commit is not None and commit == committed()) or (
+        commit is None and _links.committed_unmarked(header, lines, bases.root, vouched, committed)
+    ):  # The killed install's lockfile reached disk: its deployment is committed.
         release_held(store)
         shutil.rmtree(store, ignore_errors=True)
         return ReplayOutcome()
-    try:
-        vouched = ledger()
-    except LedgerUnavailable as exc:
-        raise JournalReplayError(_keep(store), [exc.issue], applied=False) from None
     token = header.get("token")
     bases = replace(bases, journal=token if isinstance(token, str) else None)
     units, issues = _validated(lines, seals, store, bases, vouched)
