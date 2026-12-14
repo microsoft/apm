@@ -9,17 +9,42 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from apm_cli.deps.lockfile import LockFile
+import yaml
+
+# Exactly what the CLI writes for the kept lock: no MCP, LSP or local-file claim.
+_EMPTY_LOCK_KEYS = frozenset(
+    {
+        "lockfile_version",
+        "generated_at",
+        "apm_version",
+        "manifest_targets",
+        "dependencies",
+        "deployments",
+    }
+)
 
 
 def is_empty_lock_text(text: str | bytes | None) -> bool:
-    """Whether *text* is a lockfile that records no dependency and no deployment."""
+    """Whether *text* is the lock the last uninstall keeps: it claims nothing.
+
+    Its keys are a subset of the empty-lock shape, ``dependencies`` and
+    ``deployments`` are empty lists, and ``manifest_targets`` (a record of the
+    declared targets, not a claim) is a list of target names.
+    """
     if text is None:
         return False
     if isinstance(text, bytes):
         text = text.decode("utf-8")
-    lock = LockFile.from_yaml(text)
-    return not lock.dependencies and not lock.deployment_ledger.records
+    data = yaml.safe_load(text)
+    if not isinstance(data, dict) or not set(data) <= _EMPTY_LOCK_KEYS:
+        return False
+    targets = data.get("manifest_targets", [])
+    return (
+        data.get("dependencies") == []
+        and data.get("deployments", []) == []
+        and isinstance(targets, list)
+        and all(isinstance(target, str) for target in targets)
+    )
 
 
 def is_empty_lock(path: Path) -> bool:
