@@ -223,8 +223,8 @@ def keep_won_skills(skill_integrator, package_info, selection, diagnostics):
     for name in sorted(lost):
         if diagnostics is not None:
             diagnostics.warn_once(
-                f"Skill '{name}' not deployed: '{winners.winners[name]}' also ships it and is "
-                "declared shallower, so its copy is deployed",
+                f"Skill '{name}' not deployed: '{winners.winners[name]}' also ships it and "
+                "wins (shallowest declaration, then dependency id)",
                 package=key,
                 key=f"shadowed-skill:{name}",
             )
