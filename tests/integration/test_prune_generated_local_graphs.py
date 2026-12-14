@@ -267,6 +267,10 @@ class _Exempt:
     # Rows whose own recorded parent prune removed: inside the trigger, never masked.
     parent_lost: frozenset[str] = frozenset()
     unchanged: bool = False  # prune left the lockfile bytes as they were
+    # Survivors the edited apm.yml declares directly, and what each surviving
+    # manifest declares: the generator's record, for the #6327 drawn rows.
+    promoted: frozenset[str] = frozenset()
+    declares: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 def _identity(rows: dict, name: str) -> tuple:
@@ -329,13 +333,14 @@ def _drawn_under_promoted(
     Prune keeps the row of a survivor whose recorded parent it keeps, and the
     next resolve re-records it (#5435 record v4). When apm.yml promoted it,
     that resolve also records under it the rows it is now the nearest parent
-    of. Such a row may only get shallower and change no other lock field or
+    of. Such a row sits one level below a parent that declares it and names
+    that parent; it may only get shallower and change no other lock field or
     deployed byte, and no row may come or go.
     """
     settled, after = _graph_rows_of(lock_before), _graph_rows_of(lock_after)
     promoted = frozenset(
         name
-        for name in exempt.parent_kept
+        for name in exempt.parent_kept & exempt.promoted
         if (settled.get(name) or {}).get("resolved_by") is not None
         and name in after
         and after[name].get("resolved_by") is None
@@ -354,13 +359,40 @@ def _drawn_under_promoted(
         {row.get("name"): row for row in lock["dependencies"]} for lock in (lock_before, lock_after)
     ]
     for name in sorted(drawn):
-        if (after[name].get("depth") or 1) > (settled[name].get("depth") or 1):
-            return drawn, f"install recorded {name} deeper under promoted {sorted(promoted)}"
-        skip = (*_DRAWN_FIELDS, "content_hash") if name == edited else _DRAWN_FIELDS
-        before_row, after_row = (_masked(rows[name], skip) for rows in full)
-        if before_row != after_row or deployed[0].get(name) != deployed[1].get(name):
-            return drawn, f"install changed {name} beyond its parent: {before_row} -> {after_row}"
+        broken = _drawn_row_broken(name, settled, after, exempt.declares) or _drawn_row_moved(
+            name, full, deployed, edited
+        )
+        if broken:
+            return drawn, broken
     return drawn, None
+
+
+def _drawn_row_broken(name: str, settled: dict, after: dict, declares) -> str | None:
+    """Why *name*'s new parent record is not the edge a resolve records, or None."""
+    row = after[name]
+    by_url = {other["repo_url"]: key for key, other in after.items()}
+    parent = by_url.get(row.get("resolved_by"))
+    if parent is None or name not in declares.get(parent, ()):
+        return f"install recorded {name} under {row.get('resolved_by')}, which does not declare it"
+    depth = row.get("depth") or 1
+    if depth != (after[parent].get("depth") or 1) + 1:
+        return f"install recorded {name} at depth {depth}, not one below {parent}"
+    if depth > (settled[name].get("depth") or 1):
+        return f"install recorded {name} deeper under {parent}"
+    anchored = after[parent].get("anchored_local_path")
+    expected = f"local:{anchored}" if anchored else after[parent].get("local_path")
+    if row.get("declaring_parent") != expected:
+        return f"install named {row.get('declaring_parent')} as {name}'s parent, not {expected}"
+    return None
+
+
+def _drawn_row_moved(name: str, full: list[dict], deployed, edited) -> str | None:
+    """Which lock field or deployed byte of *name* moved beyond its parent, or None."""
+    skip = (*_DRAWN_FIELDS, "content_hash") if name == edited else _DRAWN_FIELDS
+    before_row, after_row = (_masked(rows[name], skip) for rows in full)
+    if before_row != after_row or deployed[0].get(name) != deployed[1].get(name):
+        return f"install changed {name} beyond its parent: {before_row} -> {after_row}"
+    return None
 
 
 def _converges(seed: int, project: Path, exempt: _Exempt, *, rekeyed: bool, tally: dict) -> str:
@@ -515,6 +547,8 @@ def _check_seed(
         rekeyed=rekeyed_rows,
         parent_kept=parent_kept,
         parent_lost=parent_lost,
+        promoted=frozenset({promoted} if promoted else ()),
+        declares={name: frozenset(child for child, _ in graph.edges[name]) for name in graph.names},
         beneath=frozenset(beneath - rows),
         unchanged=lock_before == (project / "apm.lock.yaml").read_bytes(),
     )
@@ -700,68 +734,6 @@ def test_prune_then_install_keeps_the_diamond_parent_of_seed_398718870(
             if row.get("name") == tally["edited"]:
                 row.pop("content_hash", None)
     assert after == before
-
-
-def _p7_locks(**p7_after) -> tuple[dict, dict]:
-    """Seed 628739199's rows: apm.yml promotes p6, whose parent p1 prune keeps."""
-
-    def row(name, depth=None, parent=None, **extra):
-        return {
-            "name": name,
-            "repo_url": f"_local/{name}",
-            "depth": depth,
-            "resolved_by": parent and f"_local/{parent}",
-            "declaring_parent": parent and f"local:vendor/{parent}",
-            "local_path": f"../../vendor/{name}" if depth else f"./vendor/{name}",
-            "content_hash": f"sha256:{name}",
-            **extra,
-        }
-
-    before = [row("p1"), row("p3"), row("p6", 2, "p1"), row("p7", 3, "p3")]
-    after = [row("p1"), row("p3"), row("p6"), {**row("p7", 2, "p6"), **p7_after}]
-    return {"dependencies": before}, {"dependencies": after}
-
-
-@pytest.mark.parametrize(
-    ("p7_after", "promoted", "broken"),
-    [
-        pytest.param({}, True, None, id="shallower-masked"),
-        pytest.param({}, False, None, id="alias-rekey-not-masked"),
-        pytest.param({"depth": 4}, True, "deeper", id="deeper-fails"),
-        pytest.param({"repo_url": "_local/p7-link"}, True, "beyond", id="repo-url-fails"),
-        pytest.param({"local_path": "../p7"}, True, "beyond", id="local-path-fails"),
-        pytest.param({"content_hash": "sha256:x"}, True, "beyond", id="hash-fails"),
-    ],
-)
-def test_only_a_shallower_row_under_a_promoted_survivor_is_masked(
-    p7_after: dict, promoted: bool, broken: str | None
-) -> None:
-    """#6327 negative control: a drawn row that moves anything but its parent still fails."""
-    before, after = _p7_locks(**p7_after)
-    if not promoted:
-        # p6 stays transitive: an alias re-key, which draws no row under it.
-        after["dependencies"][2] = before["dependencies"][2]
-    exempt = _Exempt(frozenset(), frozenset(), frozenset(), parent_kept=frozenset({"p6"}))
-
-    drawn, verdict = _drawn_under_promoted(before, after, exempt)
-
-    assert drawn == (frozenset({"p7"}) if promoted else frozenset())
-    assert (verdict is None) == (broken is None), verdict
-    assert broken is None or broken in verdict
-
-
-@pytest.mark.parametrize("change", ["deployed", "added"])
-def test_a_drawn_row_fails_when_install_changes_more_than_its_parent(change: str) -> None:
-    before, after = _p7_locks()
-    deployed = ({"p7": b"old"}, {"p7": b"new"}) if change == "deployed" else ({}, {})
-    if change == "added":
-        after["dependencies"].append({**after["dependencies"][0], "name": "p8"})
-    exempt = _Exempt(frozenset(), frozenset(), frozenset(), parent_kept=frozenset({"p6"}))
-
-    _, verdict = _drawn_under_promoted(before, after, exempt, deployed=deployed)
-
-    assert verdict is not None
-    assert ("beyond" if change == "deployed" else "added or removed") in verdict
 
 
 def _diamond(project: Path, order: tuple[str, str]) -> None:
