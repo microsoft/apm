@@ -42,7 +42,7 @@ flowchart LR
 
 | Lane | Question it answers | Runs on | Fails when |
 |---|---|---|---|
-| 1. Target acceptance | Does each supported harness, at its pinned floor, load what APM deployed? | PR (path filter, listing cells), nightly on main, release | a cell diverges from `expected.json`, a pinned CLI is missing, or a release cell is `BLOCKED` |
+| 1. Target acceptance | Does each supported harness, at its load-tested floor, load what APM deployed? | PR (path filter, listing cells), nightly on main, release | a cell diverges from `expected.json`, a pinned CLI is missing, or a release cell is `BLOCKED` |
 | 2. Upgrade from last tag | Does state written by the previous release survive `apm install`, `apm update` and `apm audit --ci` on the candidate, and match a fresh install? | PR (one world), nightly (all worlds x OS), release | any oracle U1 to U4 fails outside the reviewed allowlist |
 | 3. Remedy execution | Does every remedy the CLI prints run and reach its stated outcome? | PR (journeys), nightly, release | an inventoried remedy has no executing step, or its step fails |
 | 4. Evidence validity | Did the other lanes actually run, and can their oracles go red? | every run of lanes 1 to 3 | executed cells are zero or fewer than expected, or a negative control stays green |
@@ -115,30 +115,35 @@ primitives deployed into target roots, which is where #6061 escaped.
 - A second fixture package, `rh-deploy`, with one skill, one hook, one stdio MCP
   server and one instruction, each carrying a unique nonce. APM installs it the
   ordinary way (`apm install`, no plugin format) into each target's root.
+  Install never writes root context files (`CLAUDE.md`, `AGENTS.md`,
+  `GEMINI.md`; `src/apm_cli/install/phases/finalize.py`,
+  `_hint_project_compile_needed`), so instruction cells run a scope-matched
+  `apm compile` through the launcher first.
 - A new cell family `<target>-deploy-<primitive>-<scope>` in `expected.json`,
   next to today's plugin cells.
 - One owner file, `scripts/real_harness/targets.json`: per target the CLI, the
-  package and lockfile pin directory, the floor version and the latest pin.
-  Today only Codex declares a floor in code (`MINIMUM_CODEX_VERSION = "0.163.0"`,
-  `src/apm_cli/codex_plugins/client.py:22`); for the others the lane's oldest
-  pin becomes the declared floor (claude 2.1.323, copilot 1.0.106, pi 1.6.0),
-  and the targets matrix page states it. Decision for review: publishing a floor
-  per target.
-- Each target runs at its floor (required) and its latest pin (required). A
+  package and lockfile pin directory, the load-tested floor and the latest pin.
+  The load-tested floor is the lane's oldest pin, re-proven on each release
+  (claude 2.1.323, copilot 1.0.106, pi 1.6.0 today); the targets matrix says
+  "tested at" that version. It is not a minimum-supported version and adds no
+  frozen surface. Codex keeps its code-declared minimum
+  (`MINIMUM_CODEX_VERSION = "0.163.0"`, `src/apm_cli/codex_plugins/client.py:22`)
+  as its floor.
+- Each target runs at its load-tested floor (required) and its latest pin (required). A
   log-only "npm latest" leg, as Pi has today, warns before a pin bump.
 
 **Load signals per target.** "Existing" means `probe.py` already asserts it
 for plugins; "new" means this lane adds it; "to confirm" means the lane PR must
-show the signal works at the floor before the cell counts.
+show the signal works at the load-tested floor before the cell counts.
 
 | Target | Pinned CLI | Skills | Hooks | MCP servers | Instructions |
 |---|---|---|---|---|---|
 | claude | `@anthropic-ai/claude-code` (npm lockfile pin) | init event lists the skill (existing) | SessionStart marker (existing) | JSON-RPC handshake log (existing) | new: a local stub at `ANTHROPIC_BASE_URL` captures the request; the `CLAUDE.md` nonce is in the system prompt |
 | copilot | `@github/copilot` (npm lockfile pin) | `copilot skill list` (existing) | new: sessionStart marker from `.github/hooks/<pkg>-<file>.json` (#6061) | JSON-RPC log (existing, session cell) | new: session cell, the model echoes the instruction nonce (token from #6326) |
-| pi | `@earendil-works/pi-coding-agent` (npm lockfile pin) | RPC `get_commands` (existing) | n/a (target has no hooks) | to confirm: `mcp.json` server starts | n/a (target has no instructions) |
+| pi | `@earendil-works/pi-coding-agent` (npm lockfile pin) | RPC `get_commands` (existing) | n/a (target has no hooks) | to confirm: `mcp.json` server starts | to confirm: compiled `AGENTS.md` nonce (`compile_family="agents"`, `src/apm_cli/core/target_catalog.py`) |
 | codex | `@openai/codex` at 0.163.0 | to confirm | to confirm: hook marker | to confirm: JSON-RPC log | to confirm: request capture through a provider `base_url` |
 | gemini | `@google/gemini-cli` | to confirm | to confirm | to confirm | to confirm: request capture |
-| opencode | `opencode-ai` | to confirm | n/a | to confirm | n/a |
+| opencode | `opencode-ai` | to confirm | n/a | to confirm | to confirm: compiled `AGENTS.md` nonce (`compile_family="agents"`) |
 
 **Limits (no pinnable CLI today).** Each is named on the targets matrix as
 "not load-tested":
@@ -196,12 +201,16 @@ variant so receipts and records in `APM_HOME` are written too:
 
 **Run.**
 
-1. The producer runs `apm install` and records the exit codes of `apm install
-   --frozen`, `apm audit --ci` and `apm list --format json` on its own state.
-2. Copy the world. The candidate runs `apm install`, `apm install --frozen`,
-   `apm update` and `apm audit --ci` on it.
+The same command sequence runs everywhere, each command on its own copy of the
+state it starts from, recording exit code, stdout and stderr: `apm install`,
+`apm install --frozen`, `apm update`, `apm audit --ci` and
+`apm list --format json`.
+
+1. The producer runs `apm install`, then the sequence on copies of its own
+   state. This is the baseline.
+2. The candidate runs the sequence on copies of the producer's state.
 3. Control: a fresh copy of the same `apm.yml` and remotes; the candidate runs
-   the same commands.
+   the sequence.
 4. The producer runs `apm install --frozen` and `apm audit --ci` on the
    candidate's state.
 
@@ -209,20 +218,22 @@ variant so receipts and records in `APM_HOME` are written too:
 
 | Id | Asserts |
 |---|---|
-| U1 no churn | after step 2, `apm.yml` bytes are equal; `apm.lock.yaml` is equal except for fields in the allowlist; every deployed file has the same bytes and none is added or removed |
+| U1 no churn | after the candidate's `apm install`, `apm.yml` bytes are equal; `apm.lock.yaml` is equal except for fields in the allowlist; every deployed file has the same bytes and none is added or removed |
 | U2 control equality | the upgraded state equals the fresh control: deployed paths and bytes per target, lockfile semantic content |
-| U3 exit parity | each command in step 2 exits as the producer did on the same state, and `apm audit --ci` exits 0 |
-| U4 downgrade tolerance | step 4 exits 0, or refuses with the documented message when `lockfile_version` advanced (the compatibility page rules) |
+| U3 exit parity | each command in step 2 exits as the same command did in step 1; `apm audit --ci` exits 0; the `apm list --format json` payloads have the same shape and `schema_version` |
+| U4a frozen tolerance | in step 4, the producer's `apm install --frozen` exits 0, or refuses with the documented message when `lockfile_version` advanced (the compatibility page rules) |
+| U4b audit certification | in step 4, the producer's `apm audit --ci` exits 0, or exits 1 with the documented "cannot certify ... records fields this APM does not know" refusal (`certification_refusal`, `src/apm_cli/deps/lockfile_generator.py`) naming only fields the allowlist marks as reviewed additive deltas |
 
 The allowlist, `tests/lifecycle/upgrade/allowed_deltas.yaml`, names each field
-or path, the reason and the release. It cannot grow without review: a ratchet
+or path, the reason, the release and whether it is an additive lock field
+(the only kind U4b tolerates). It cannot grow without review: a ratchet
 like `scripts/check_obligation_status_ratchet.py` compares it to the base ref.
 
 **Red-first evidence: the 0.40.2 skills change.** Producer v0.40.1, candidate
 v0.40.2, world `skills-repo`: U1 fails (the deployed skill set grows with
 `.claude/skills/` and nested skills, and the nested copy removes or blocks
-`skills/foo`), and U4 fails (v0.40.1 cannot pass `audit --ci` on a lock that
-records `skill_paths`). With candidate v0.40.3 (fix in
+`skills/foo`), and U4b fails (v0.40.1 cannot certify a lock that records
+`skill_paths`, which no reviewed allowlist entry covers). With candidate v0.40.3 (fix in
 [#6105](https://github.com/microsoft/apm/pull/6105)) both pass. The pair
 (v0.40.1, v0.40.2) stays in the nightly matrix as an expected-red cell, so the
 oracle keeps proving it can fail.
@@ -238,10 +249,19 @@ unexecuted.
 
 **Inventory, mechanically.**
 
-- `scripts/remedy_inventory.py` walks the AST of `src/apm_cli/` and collects
-  every string constant, f-string and `.format()` template that matches the
-  remedy grammar: a lead (`Run`, `Execute with`, `Try`, `To fix`, `[>]` advice)
-  followed by a command that starts with `apm `. A crude `grep` today finds
+- `scripts/remedy_inventory.py` walks the AST of `src/apm_cli/` from three
+  sources, independent of the words that introduce a command:
+  - the remediation catalog (`src/apm_cli/core/remediation.py`, `catalog()`):
+    each catalog id, and every site that renders it (for example
+    `LOCKFILE_MISSING.clause()`);
+  - the arguments of console and logging helpers (`_rich_info`,
+    `_rich_warning`, `_rich_error`, `_rich_echo`, `CommandLogger` methods,
+    `DiagnosticCollector` entries) and Rich markup, after stripping markup tags;
+  - every other string constant, f-string and `.format()` template.
+
+  A row is any emitted template that contains a command starting with `apm `,
+  whatever its lead (`Run`, `Execute with`, `Review:`, `Approve them:` as in
+  `src/apm_cli/commands/approve.py`, `[>]` advice). A crude `grep` today finds
   about 80 candidate lines in 24 modules; the AST walk replaces it.
 - It writes `tests/quality/remedy_inventory.json`: one row per emit site
   (`file::qualname`, command template, placeholders such as `<value>`), plus
@@ -250,7 +270,8 @@ unexecuted.
 - A quality test regenerates the inventory and fails on drift, and fails when
   a row has neither an executing step nor a `known` entry citing an open issue
   (the `tests/quality/known_cell_issues.py` mechanism). The unmapped count is
-  ratcheted at the base ref.
+  recorded by the inventory's first run and ratcheted from then on at the base
+  ref: it can only fall.
 
 **Execution.** Each journey `advice` is matched to its inventory row and runs
 as printed, with placeholders replaced by journey-declared values. The step
@@ -328,7 +349,7 @@ on #6346 merging.
 | 1 | #6277 | real-harness on the launcher; `cells.json` and the missing-cell check in `probe.py check` | #6346 |
 | 2 | #5510 | `effective_oracles` owner and baseline ceiling | none |
 | 3 | #5511 | negative-control registry and adequacy report | 2 |
-| 4 | #6277 | lane 1: `rh-deploy` fixture, `targets.json` floors, Codex pin, red-first on #6061 | 1 |
+| 4 | #6277 | lane 1: `rh-deploy` fixture, `targets.json` load-tested floors, Codex pin, red-first on #6061 | 1 |
 | 5 | #5515 | lane 2: producers, worlds, U1 to U4, allowlist, red-first on 0.40.2 | 3 |
 | 6 | #6277 | lane 3: remedy inventory and journey mapping, red-first on #6287 | 3 |
 | 7 | #5752 | `release-proof.json` and the `release-proof` job in `build-release.yml` | 4, 5, 6 |
