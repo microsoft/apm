@@ -145,7 +145,13 @@ def version_key(version: str) -> tuple[int, ...]:
 
 
 def releases_between(releases: dict[str, Release], first: str, last: str) -> list[Release]:
+    """Releases from *first* to *last*; both must be released versions, in order."""
+    for flag, version in (("--from", first), ("--to", last)):
+        if version.lstrip("v") not in releases:
+            raise SystemExit(f"[x] {flag} {version} is not a released version in the changelog")
     low, high = version_key(first), version_key(last)
+    if low > high:
+        raise SystemExit(f"[x] --from {first} is after --to {last}")
     chosen = [r for r in releases.values() if low <= version_key(r.version) <= high]
     return sorted(chosen, key=lambda r: version_key(r.version))
 

@@ -497,3 +497,36 @@ def test_offline_json_reports_k_as_unmeasured(tmp_path, capsys) -> None:
     rows = json.loads(capsys.readouterr().out)
 
     assert rows and all(row["K"] is None and row["R"] is None for row in rows)
+
+
+@pytest.mark.parametrize(
+    ("first", "last", "message"),
+    [
+        ("v0.1.1", "v0.2.2", "[x] --to v0.2.2 is not a released version"),
+        ("v0.1.2", "v0.2.1", "[x] --from v0.1.2 is not a released version"),
+        ("v0.2.1", "v0.1.1", "[x] --from v0.2.1 is after --to v0.1.1"),
+    ],
+    ids=["unknown-to", "unknown-from", "reversed"],
+)
+def test_an_unknown_or_reversed_range_fails_instead_of_picking_another_release(
+    tmp_path, capsys, first: str, last: str, message: str
+) -> None:
+    changelog = tmp_path / "CHANGELOG.md"
+    changelog.write_text(CHANGELOG, encoding="utf-8")
+
+    with pytest.raises(SystemExit) as raised:
+        main(
+            [
+                "--from",
+                first,
+                "--to",
+                last,
+                "--changelog",
+                str(changelog),
+                "--offline",
+                "--scorecard",
+            ]
+        )
+
+    assert str(raised.value).startswith(message)
+    assert capsys.readouterr().out == ""
