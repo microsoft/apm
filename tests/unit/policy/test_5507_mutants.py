@@ -29,6 +29,16 @@ MUTANTS = {
             "test_a_governed_subfolder_beneath_a_linked_parent_is_judged_at_its_real_path",
         ],
     ),
+    "drop-the-outside-guard": (
+        "    if _outside(real) or real == os.curdir:",
+        "    if real == os.curdir:",
+        ["test_a_link_resolving_outside_or_to_the_project_root_adds_no_projection_root"],
+    ),
+    "drop-the-project-root-guard": (
+        "    if _outside(real) or real == os.curdir:",
+        "    if _outside(real):",
+        ["test_a_link_resolving_outside_or_to_the_project_root_adds_no_projection_root"],
+    ),
     "govern-the-target-parent": (
         FIXED,
         "    return {label, Path(real).as_posix(), Path(real).parent.as_posix()}",
@@ -58,8 +68,8 @@ def _fails(cell: str) -> bool:
         getattr(TestUnmanagedFiles(), cell)(pathlib.Path(tempfile.mkdtemp()))
     except pytest.skip.Exception:
         pytest.skip("symlinks unavailable")
-    except Exception:
-        return True
+    except AssertionError:
+        return True  # only the cell's own assertion counts as a kill; anything else errors
     return False
 
 
