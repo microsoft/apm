@@ -272,7 +272,7 @@ def _verify(env: Mapping[str, str], config: Mapping[str, str]) -> str:
         return _schannel_trust()
     if backend not in ("", "openssl"):
         raise _Fallback("non-default TLS backend")
-    for path in (env.get("GIT_SSL_CAINFO"), config.get(_CA_KEY), env.get("SSL_CERT_FILE")):
+    for path in (env.get("GIT_SSL_CAINFO"), env.get("SSL_CERT_FILE")):
         if path:
             if not os.path.isfile(path):
                 raise _Fallback("CA file is not a regular file")
