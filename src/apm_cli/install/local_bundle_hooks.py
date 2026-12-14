@@ -462,7 +462,7 @@ def _planned_user_hook_configs(
         opt_in = merge.require_dir if merge is not None else target.name in _PER_FILE_OPT_IN
         creates_root = not opt_in or bool(getattr(target, "auto_create", False))
         # The writer tests ``target_dir.exists()``, which follows a user-owned link.
-        if not (creates_root or root in materialized or (home / root).exists()):
+        if not (creates_root or root in materialized or _is_regular_dir(home / root)):  # MUTANT
             continue
         if merge is not None:
             planned.append(f"{root}/{merge.config_filename}")
