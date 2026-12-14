@@ -282,8 +282,9 @@ def test_header_leaves_urls_without_userinfo_intact():
         version="1.0.0",
         resolved_url="https://registry.example/org/pkg?ref=a@b",
     )
-    # The '@' in the query string is not userinfo and must survive.
-    assert "https://registry.example/org/pkg?ref=a@b" in _base_label(dep)
+    # The '@' in the query string is not userinfo: host and path survive, and
+    # the query is not printed (it can carry a credential, #5950).
+    assert _base_label(dep) == "version 1.0.0 (https://registry.example/org/pkg)"
     # Non-URL sources (plain owner/repo keys) pass through untouched.
     plain = LockedDependency(repo_url="owner/repo", resolved_commit="c" * 40)
     assert "# source: owner/repo" in _patch_header("owner/repo", plain)
