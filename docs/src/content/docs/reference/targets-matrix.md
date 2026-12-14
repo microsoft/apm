@@ -111,8 +111,9 @@ contributors running plain `apm install` pick them up automatically.
 
 `copilot-cowork`, `copilot-app`, `grok-cloud`, and `openclaw` are
 experimental targets that require `apm experimental enable <name>` before use.
-They are selected with `--target` only and cannot be listed in `apm.yml` (the
-canonical targets validator will reject them).
+They are never auto-detected and are excluded from `all`. While a target's
+flag is enabled, select it with `--target` or list it in `apm.yml`
+`targets:`; while the flag is disabled, both reject it as an unknown target.
 
 ## copilot
 
