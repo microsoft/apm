@@ -60,7 +60,7 @@ def _format_dep_label(dep) -> str:
     version = (
         dep.version
         or (dep.resolved_commit[:7] if dep.resolved_commit else None)
-        or display_ref(dep.resolved_ref)
+        or dep.resolved_ref
         or "unknown"
     )
     if dep.replacement is not None:

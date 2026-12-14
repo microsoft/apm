@@ -172,7 +172,7 @@ def _dep_display_name(dep: LockedDependency) -> str:
     version = (
         dep.version
         or (dep.resolved_commit[:7] if dep.resolved_commit else None)
-        or display_ref(dep.resolved_ref)
+        or dep.resolved_ref
         or "latest"
     )
     if dep.replacement is not None:
@@ -1313,7 +1313,7 @@ def update(packages, verbose, force, target, parallel_downloads, global_, legacy
             old_sha = old_shas.get(key)
             new_sha = dep.resolved_commit
             if old_sha and new_sha and old_sha != new_sha:
-                changed.append((key, old_sha[:8], new_sha[:8], display_ref(dep.resolved_ref)))
+                changed.append((key, old_sha[:8], new_sha[:8], dep.resolved_ref or ""))
 
     error_count = 0
     if install_result.diagnostics:

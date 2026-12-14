@@ -82,7 +82,7 @@ def _format_origin(dep: LockedDependency) -> str:
         return dep.resolved_url
     if dep.source == "local" and dep.local_path:
         return dep.local_path
-    ref_part = display_ref(dep.resolved_ref)
+    ref_part = dep.resolved_ref
     if ref_part:
         if dep.repo_url:
             return f"{dep.repo_url}@{ref_part}"
