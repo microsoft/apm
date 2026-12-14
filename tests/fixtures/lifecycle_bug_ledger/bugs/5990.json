@@ -39,8 +39,17 @@
     "tests/lifecycle/scenarios/test_skill_select_by_frontmatter_name.py::test_a_dev_dependency_records_the_folder_a_case_variant_names",
     "tests/lifecycle/scenarios/test_skill_select_by_frontmatter_name.py::test_every_declaration_of_a_dependency_records_its_folders",
     "tests/lifecycle/scenarios/test_skill_select_by_frontmatter_name.py::test_a_manifest_folder_selector_stays_folder_first_across_reinstalls",
+<<<<<<< 2f934167a31d4e045776c6cc5ed12f41f49107ba
     "tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py::test_a_folder_name_with_terminal_escapes_never_reaches_the_terminal",
     "tests/lifecycle/scenarios/test_skill_discovery_npx_layouts.py::test_the_one_skill_hint_quotes_a_folder_name_the_shell_would_run",
     "tests/integration/test_lock_skill_paths_replay.py::test_skill_foo_picks_the_skills_folder_copy_and_reports_no_duplicate"
+=======
+    "tests/integration/test_mcp_setting_errors_e2e.py::test_an_mcp_validation_error_names_the_setting_without_its_value",
+    "tests/integration/test_mcp_setting_errors_e2e.py::test_an_mcp_usage_error_names_the_flag_without_its_operand",
+    "tests/integration/test_mcp_setting_errors_e2e.py::test_an_apm_credential_env_value_never_prints",
+    "tests/integration/test_mcp_setting_errors_e2e.py::test_a_credential_value_under_eight_characters_is_not_masked",
+    "tests/unit/test_mcp_command.py::TestMcpShow::test_show_displays_registry_urls_without_user_information_or_query",
+    "tests/unit/utils/test_credential_rendering.py::test_a_policy_ref_is_shown_without_user_information_or_query"
+>>>>>>> 773affd9dd7db8df2f933542036664d3f57be571
   ]
 }
