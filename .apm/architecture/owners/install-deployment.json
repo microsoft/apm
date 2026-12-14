@@ -518,8 +518,8 @@
     {
       "id": "skill-layout",
       "decision": "Effective skill layout (converged .agents/skills or per-client --legacy-skill-paths roots) for install and for every flagless rebuild of recorded deployments",
-      "owner": "integration/skill_layout.py (resolve_skill_layout; resolve_reintegration_targets recovers the layout from recorded deployed paths for uninstall cleanup and survivor rebuild; integration/targets.py resolve_audit_targets routes audit drift replay through it)",
-      "selectors": ["src/apm_cli/integration/skill_layout.py"],
+      "owner": "integration/skill_layout.py (resolve_skill_layout; resolve_reintegration_targets recovers the layout from recorded deployed paths for uninstall cleanup and survivor rebuild; integration/targets.py resolve_audit_targets routes audit drift replay through it); install/skill_read_overlap.py names a selected harness that reads one deployed skill from two folders, from the lens reader records (#5831)",
+      "selectors": ["src/apm_cli/install/skill_read_overlap.py", "src/apm_cli/integration/skill_layout.py"],
       "guards": ["install-deployment-skill-layout"]
     },
     {
