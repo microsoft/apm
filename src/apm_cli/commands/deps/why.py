@@ -42,6 +42,7 @@ from ...deps.why_walker import (
     compute_why,
     resolve_package_query,
 )
+from ...utils.credential_rendering import display_ref
 
 # Exit codes
 _EXIT_OK = 0
@@ -59,7 +60,7 @@ def _format_dep_label(dep) -> str:
     version = (
         dep.version
         or (dep.resolved_commit[:7] if dep.resolved_commit else None)
-        or dep.resolved_ref
+        or display_ref(dep.resolved_ref)
         or "unknown"
     )
     if dep.replacement is not None:
@@ -123,7 +124,7 @@ def _render_json(result: WhyResult) -> str:
     payload = {
         "package": {
             "repo_url": target.repo_url,
-            "version": target.version or target.resolved_ref or target.resolved_commit,
+            "version": target.version or display_ref(target.resolved_ref) or target.resolved_commit,
             "source": target.source or "git",
             "is_direct": result.is_direct,
         },

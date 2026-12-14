@@ -904,6 +904,7 @@ transport-platform-gitlab-sparse-plan
 transport-platform-held-directory-release
 transport-platform-held-root-registration
 transport-platform-hidden-forbidden-routing
+transport-platform-hook-command-display
 transport-platform-host-credential-resolution
 transport-platform-host-reference-coordinates
 transport-platform-http-session-construction
@@ -916,6 +917,7 @@ transport-platform-private-not-found-owner
 transport-platform-proxy-http-token
 transport-platform-ref-freshness
 transport-platform-release-metadata-discovery
+transport-platform-resolved-ref-display
 transport-platform-revision-pin-lock-consistency
 transport-platform-revision-pin-outcome
 transport-platform-rmtree-callback-no-follow-chmod

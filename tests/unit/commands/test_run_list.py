@@ -19,13 +19,13 @@ pytestmark = [pytest.mark.component, pytest.mark.promise("P-INV-I8")]
 _SCRIPTS_MANIFEST = "name: x\nversion: 0.0.1\nscripts:\n  start: touch RAN\n  review: cat r.md\n"
 
 _TABLE_0_39 = (
-    "         Available Scripts        \n"
-    "+--------------------------------+\n"
-    "|     | Script       | Command   |\n"
-    "|-----+--------------+-----------|\n"
-    "| [>] | start        | touch RAN |\n"
-    "|     | review       | cat r.md  |\n"
-    "+--------------------------------+\n"
+    "            Available Scripts            \n"
+    "+---------------------------------------+\n"
+    "|     | Script       | Command          |\n"
+    "|-----+--------------+------------------|\n"
+    "| [>] | start        | touch [REDACTED] |\n"
+    "|     | review       | cat [REDACTED]   |\n"
+    "+---------------------------------------+\n"
     "\n"
     " [>] = default script (runs when no script name specified)\n"
 )
@@ -149,14 +149,14 @@ def test_no_scripts_panel_gets_the_example_block():
             {"start": "python main.py", "lint": "ruff check ."},
             "[i] Available scripts:\n"
             "  [>] start: python main.py\n"
-            "     lint: ruff check .\n"
+            "     lint: ruff [REDACTED]\n"
             "\n"
             "[i] [>] = default script\n",
             id="start-is-default",
         ),
         pytest.param(
             _SCRIPTS_NO_DEFAULT,
-            "[i] Available scripts:\n     build: echo building\n     test: pytest\n",
+            "[i] Available scripts:\n     build: echo [REDACTED]\n     test: pytest\n",
             id="no-default",
         ),
     ],
