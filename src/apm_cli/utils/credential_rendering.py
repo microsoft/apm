@@ -338,18 +338,43 @@ def note_declared_source(source: str | None, *, structural: frozenset[str] = fro
     )
 
 
+def _access_shaped_ref(ref: str | None) -> tuple[str, str] | None:
+    """``(key, value)`` when *ref* is a ``key=value`` ref whose value is a credential.
+
+    The value counts when its key names a credential or it is at least
+    ``_MIN_BARE_VALUE`` characters long; ``release=2`` does not.
+    """
+    match = _PARAMETER_REF_RE.match(ref or "")
+    if not match:
+        return None
+    key, value = match.groups()
+    if len(value) >= _MIN_BARE_VALUE or redact_secrets(f"{key}={value}") != f"{key}={value}":
+        return key, value
+    return None
+
+
 def note_declared_ref(ref: str | None) -> None:
     """Record a ``key=value`` *ref* whose value must not reach the output.
 
     The value is masked when its key names a credential or it is at least
     ``_MIN_BARE_VALUE`` characters long; ``release=2`` prints as written.
     """
-    match = _PARAMETER_REF_RE.match(ref or "")
-    if not match:
-        return
-    key, value = match.groups()
-    if len(value) >= _MIN_BARE_VALUE or redact_secrets(f"{key}={value}") != f"{key}={value}":
+    shaped = _access_shaped_ref(ref)
+    if shaped is not None:
+        key, value = shaped
         _declare([(f"{key}=", value)])
+
+
+def display_ref(ref: str | None) -> str:
+    """*ref* for display, with the value of a credential-shaped ``key=value`` ref masked.
+
+    Display-only: a branch, tag or commit prints as written, and the
+    lockfile keeps the exact ref.
+    """
+    shaped = _access_shaped_ref(ref)
+    if shaped is None:
+        return ref or ""
+    return f"{shaped[0]}={CREDENTIAL_MASK}"
 
 
 def mask_declared_values(text: str) -> str:

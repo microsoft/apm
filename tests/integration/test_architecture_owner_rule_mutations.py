@@ -5306,6 +5306,14 @@ MUTATIONS: tuple[MutationCase, ...] = (
         intent="Release metadata recovery drops the exact public repository boundary.",
     ),
     MutationCase(
+        guard_id="transport-platform-resolved-ref-display",
+        rule_id="transport-platform-resolved-ref-display",
+        path="src/apm_cli/commands/find.py",
+        old="    ref_part = display_ref(dep.resolved_ref)\n",
+        new="    ref_part = dep.resolved_ref\n",
+        intent="apm find --source prints a lock-only resolved_ref without display_ref.",
+    ),
+    MutationCase(
         guard_id="transport-platform-revision-pin-lock-consistency",
         rule_id="transport-platform-revision-pin-lock-consistency",
         path="src/apm_cli/drift.py",
