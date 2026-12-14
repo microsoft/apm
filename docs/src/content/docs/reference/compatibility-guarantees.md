@@ -97,13 +97,18 @@ Checks that enforce these rules for every release:
 - **Rule:** a JSON document that carries `schema_version` changes that version
   only in a minor release. Adding a field keeps the version. Today
   `apm list --format json` carries `schema_version: 1`.
+- **Array outputs:** `apm targets --json` and `apm experimental list --json`
+  print a JSON array. They keep that shape, as an implicit schema version 1.
+  Wrapping either in an object is a breaking change: it follows the minor
+  rule, and the new shape is schema version 2.
 - **Enforced by:**
   [`test_list_conformance.py`](https://github.com/microsoft/apm/blob/main/tests/lifecycle/scenarios/test_list_conformance.py),
   [`test_list_command.py`](https://github.com/microsoft/apm/blob/main/tests/unit/commands/test_list_command.py).
   The other JSON outputs carry no `schema_version` yet, and no test checks
-  their shape. Planned: a shape test for each JSON output
-  ([#6310](https://github.com/microsoft/apm/issues/6310)), and a
-  `schema_version` in new JSON reports
+  their shape. Planned: from 0.41.0, every object output carries an explicit
+  `schema_version` and has a shape test
+  ([#6310](https://github.com/microsoft/apm/issues/6310)), and new JSON
+  reports carry one too
   ([#3622](https://github.com/microsoft/apm/issues/3622)).
 
 ### Primitive file formats
