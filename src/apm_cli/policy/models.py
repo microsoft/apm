@@ -242,6 +242,25 @@ class CIAuditResult:
 
         results = []
         for check in self.checks:
+            if check.warned:
+                # A warned check passes the gate but is reported, as text and JSON do.
+                results.extend(
+                    {
+                        "ruleId": check.name,
+                        "level": "warning",
+                        "message": {"text": detail},
+                        "locations": [
+                            {
+                                "physicalLocation": {
+                                    "artifactLocation": {
+                                        "uri": _CHECK_ARTIFACT_MAP.get(check.name, "apm.lock.yaml")
+                                    }
+                                }
+                            }
+                        ],
+                    }
+                    for detail in check.details or [check.message]
+                )
             if not check.passed:
                 artifact = _CHECK_ARTIFACT_MAP.get(check.name, "apm.lock.yaml")
                 content_details = {
@@ -296,7 +315,7 @@ class CIAuditResult:
                                     "shortDescription": {"text": check.message},
                                 }
                                 for check in self.checks
-                                if not check.passed
+                                if not check.passed or check.warned
                             ],
                         },
                     },

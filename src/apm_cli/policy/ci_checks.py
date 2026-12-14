@@ -1549,27 +1549,34 @@ def _check_drift(
     from ..install.unlocked_hook_entries import audit_findings
 
     findings.extend(audit_findings(deployment_root, findings, user_scope))
-    findings = _group_vcs_findings(_without_pre037_renders(findings, lockfile, deployment_root))
-    if not findings:
+    from ..install.retired_renders import mark_stale, split_stale
+
+    findings = _group_vcs_findings(
+        mark_stale(
+            _without_pre037_renders(findings, lockfile, deployment_root),
+            scratch,
+            deployment_root,
+            lockfile,
+        )
+    )
+    # Stale files ride along as ``kind="stale"`` for the caller's warning (#6382).
+    drift, _stale = split_stale(findings)
+    if not drift:
         logger.clean()
         return (
-            CheckResult(
-                name="drift",
-                passed=True,
-                message="no drift detected against lockfile",
-            ),
-            [],
+            CheckResult(name="drift", passed=True, message="no drift detected against lockfile"),
+            findings,
         )
 
-    logger.findings(len(findings))
-    preview = ", ".join(f.path for f in findings[:3])
-    suffix = "" if len(findings) <= 3 else f" (+{len(findings) - 3} more)"
+    logger.findings(len(drift))
+    preview = ", ".join(f.path for f in drift[:3])
+    suffix = "" if len(drift) <= 3 else f" (+{len(drift) - 3} more)"
     return (
         CheckResult(
             name="drift",
             passed=False,
-            message=f"drift detected: {len(findings)} file(s): {preview}{suffix}",
-            details=[f"{f.kind}: {f.path}" for f in findings],
+            message=f"drift detected: {len(drift)} file(s): {preview}{suffix}",
+            details=[f"{f.kind}: {f.path}" for f in drift],
         ),
         findings,
     )

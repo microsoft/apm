@@ -39,6 +39,7 @@ from apm_cli.hook_contract import (
     summarize_hook_command,
     walk_hook_commands,
 )
+from apm_cli.install.retired_renders import note_render_inputs
 from apm_cli.integration import config_file_provenance as provenance
 from apm_cli.integration import user_config_reader as user_config
 from apm_cli.integration import write_seam
@@ -1093,6 +1094,15 @@ class HookIntegrator(BaseIntegrator):
 
             hooks, _ = representable_hooks(rewritten, "copilot", {}, (package_name, hook_file))
             event_map = _HOOK_EVENT_MAP.get("copilot", {})
+            # A drift replay keeps a retired renderer's inputs; a no-op elsewhere (#6382).
+            note_render_inputs(
+                "copilot",
+                "hooks",
+                target_path,
+                payload=dict(rewritten),
+                hooks=hooks,
+                event_map=event_map,
+            )
             _emit_hook_event_diagnostics(list(hooks.keys()), "copilot", event_map)
             skipped_groups: list[tuple[str, str, int]] = []
             if isinstance(hooks, dict):

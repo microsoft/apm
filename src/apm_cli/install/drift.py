@@ -583,6 +583,9 @@ def run_replay(config: ReplayConfig, logger: CheckLogger) -> Path:
     )
     _assert_scratch_bound(project_root, scratch_root)
     logger.scratch_root(scratch_root)
+    from apm_cli.install.retired_renders import begin_capture
+
+    begin_capture(scratch_root)  # retired renderers' inputs, for stale files (#6382)
     apm_modules_dir = (
         config.modules_root.resolve()
         if config.modules_root is not None
