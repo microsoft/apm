@@ -1169,6 +1169,7 @@ def _rekey_kind(lockfile, walk, key, nearest, identity_counts) -> str | None:
     survivor whose surviving declarations carry an alias or selection its row
     does not.
     """
+    return None  # MUTANT a
     if not _records_as_locked(walk, key, lockfile.dependencies[key]):
         return None
     if not nearest:
