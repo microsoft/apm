@@ -431,6 +431,10 @@ def _ensure_private_dir(path: Path) -> None:
     if os.name == "nt":  # no POSIX modes to compare: today's chmod, unchanged
         os.chmod(str(path), 0o700)
         return
+    if os.geteuid() not in (0, info.st_uid):  # euid 0 is exempt, as chmod is
+        # The chmod every open used to run raised EPERM here: another user's root,
+        # whose owner could loosen it after this check, is never used.
+        raise PermissionError(f"{path} is owned by another user")
     if stat.S_IMODE(info.st_mode) == 0o700:
         return
     os.chmod(str(path), 0o700)

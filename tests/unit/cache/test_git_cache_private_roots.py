@@ -84,3 +84,26 @@ def test_a_loose_root_whose_chmod_does_not_take_fails_closed(tmp_path: Path) -> 
     os.chmod(get_git_db_path(tmp_path), 0o755)  # noqa: S103  (the loosened mode under test)
     with patch("os.chmod"), pytest.raises(PermissionError):
         GitCache(tmp_path)
+
+
+def test_a_root_owned_by_another_user_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As the unconditional chmod's EPERM did: another user could loosen it after the check."""
+    GitCache(tmp_path)
+    db_root = get_git_db_path(tmp_path)
+    owner = os.lstat(db_root).st_uid
+    monkeypatch.setattr(os, "geteuid", lambda: owner + 1)
+    with pytest.raises(PermissionError, match="owned by another user") as refused:
+        GitCache(tmp_path)
+    assert str(db_root) in str(refused.value)
+
+
+def test_root_may_open_a_root_it_does_not_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """euid 0 is exempt, exactly as chmod's own permission rule is (sudo flows unchanged)."""
+    GitCache(tmp_path)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    GitCache(tmp_path)
+    assert stat.S_IMODE(os.lstat(get_git_db_path(tmp_path)).st_mode) == 0o700
