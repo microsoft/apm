@@ -459,3 +459,18 @@ def test_the_word_the_bound_splits_never_shows() -> None:
 
     assert "ABCDEFGHIJ" not in shown, shown
     assert shown.endswith("(truncated)"), shown
+
+
+def test_a_huge_command_costs_bounded_memory() -> None:
+    """Only the bounded prefix is ever split: memory does not grow with the command."""
+    import tracemalloc
+
+    command = "a " * 10_000_000
+    tracemalloc.start()
+    try:
+        display_hook_command(command)
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert peak < 2 * 1024 * 1024, peak
