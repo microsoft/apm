@@ -58,6 +58,13 @@ The `agent-skills` meta-target is a multi-harness fan-out for shared
 `.agents/skills/` output. It is not a harness and is excluded from the
 default table.
 
+An enabled experimental target declared in `apm.yml` (see
+[`apm experimental`](../experimental/)) is listed as active, with its source,
+in every view. A disabled one is not a valid target. A target that writes to
+native storage shows where it writes: `copilot-app` its `~/.copilot/` store
+(`data.db`) and `copilot-cowork` its Cowork skills folder, or `n/a` when that
+store is not on this machine.
+
 ## Examples
 
 Show the resolved target table:
