@@ -179,7 +179,7 @@ def test_l1_an_mcp_approve_line_masks_args_and_url_values() -> None:
 def test_l2_an_approve_hook_line_masks_its_first_command(tmp_path) -> None:
     import json
 
-    from apm_cli.security.trust import _hook_summary
+    from apm_cli.security.trust import _hook_lines
 
     hook = tmp_path / "h.json"
     command = f'curl --data-raw \'{{"k":"{S}"}}\' https://e/x; mysql -p{S} db'
@@ -190,7 +190,7 @@ def test_l2_an_approve_hook_line_masks_its_first_command(tmp_path) -> None:
         encoding="utf-8",
     )
 
-    line = _hook_summary(hook)
+    (line,) = _hook_lines(hook)
 
     assert S not in line
     assert line.startswith(f"PreToolUse: curl --data-raw {R} https://e/{R} ; mysql -p{R}"), line
@@ -363,3 +363,114 @@ def test_an_argv_operator_word_is_a_literal_argument() -> None:
 
     assert S not in shown
     assert shown == f"srv --payload {R}"
+
+
+def test_a_hook_file_that_does_not_parse_still_names_the_file(tmp_path) -> None:
+    from apm_cli.security.trust import _hook_lines
+
+    hook = tmp_path / "h.json"
+    hook.write_text("{not json", encoding="utf-8")
+
+    (line,) = _hook_lines(hook)
+
+    assert line.startswith("commands could not be listed; full text in "), line
+    assert line.endswith("h.json"), line
+
+
+@pytest.mark.parametrize(
+    "operator",
+    ["';'", '";"', "\\;", "'|'", "'&&'", "'('"],
+    ids=["single-quoted", "double-quoted", "escaped", "pipe", "and", "paren"],
+)
+def test_a_quoted_or_escaped_operator_is_a_value_not_an_operator(operator: str) -> None:
+    """Only an unquoted operator starts a segment; a literal one never unmasks the next word."""
+    shown = display_hook_command(f"srv --payload {operator} {S}")
+
+    assert S not in shown, shown
+    assert shown == f"srv --payload {R}", shown
+
+
+_STAND_INS = frozenset(chr(0xE000 + index) for index in range(7))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"srv --payload {chr(0xE000)} {S}",
+        f"curl https://h{chr(0xE000)}.example/x {S}",
+        f"curl https://h{chr(0xE002)}x.example/",
+        f"tool -{chr(0xE000)} {S}",
+    ],
+    ids=["payload", "url-host", "url-pipe", "short-flag"],
+)
+def test_a_command_holding_a_stand_in_is_masked_whole(command: str) -> None:
+    """Input that already holds a private stand-in could pass for an operator: fail closed."""
+    shown = display_hook_command(command)
+
+    assert shown == R, shown
+
+
+@pytest.mark.parametrize(
+    "caller",
+    ["display_hook_command", "summarize_hook_command", "display_hook_document", "_hook_lines"],
+)
+def test_no_display_caller_emits_a_stand_in(caller: str, tmp_path) -> None:
+    import json
+
+    from apm_cli.hook_contract import display_hook_document
+    from apm_cli.security.trust import _hook_lines
+
+    command = "./run.sh --sep ';' --pipe '|' --amp \\& \"(x)\""
+    if caller == "display_hook_command":
+        shown = display_hook_command(command)
+    elif caller == "summarize_hook_command":
+        shown = summarize_hook_command({"command": command})
+    elif caller == "display_hook_document":
+        shown = display_hook_document({"command": command})
+    else:
+        hook = tmp_path / "h.json"
+        document = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": command}]}]}}
+        hook.write_text(json.dumps(document), encoding="utf-8")
+        shown = "\n".join(_hook_lines(hook))
+
+    assert shown.isascii(), shown
+    assert not _STAND_INS & set(shown), shown
+
+
+@pytest.mark.parametrize(
+    "command",
+    [f"srv --key {S} " + "a" * 5_000_000, "srv " + " " * 20_000 + S],
+    ids=["long-word", "long-whitespace"],
+)
+def test_a_huge_command_is_read_only_up_to_its_bound(command: str) -> None:
+    """Only a bounded prefix is read, and a command cut there still says so."""
+    shown = display_hook_command(command)
+
+    assert S not in shown, shown[:200]
+    assert len(shown) < 200, shown[:200]
+    assert shown.endswith("(truncated)"), shown[-200:]
+
+
+def test_the_word_the_bound_splits_never_shows() -> None:
+    """A token straddling the read bound is dropped, not shaped as a whole word (AUD)."""
+    bound = 2 * COMMAND_DISPLAY_CAP
+
+    shown = display_hook_command(" " * (bound - 10) + "ABCDEFGHIJ" + "K" * 40)
+
+    assert "ABCDEFGHIJ" not in shown, shown
+    assert shown.endswith("(truncated)"), shown
+
+
+def test_a_huge_command_costs_bounded_memory() -> None:
+    """Only the bounded prefix is ever split: memory does not grow with the command."""
+    import tracemalloc
+
+    command = "a " * 10_000_000
+    tracemalloc.start()
+    try:
+        display_hook_command(command)
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert peak < 2 * 1024 * 1024, peak

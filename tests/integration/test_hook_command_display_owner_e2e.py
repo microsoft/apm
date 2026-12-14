@@ -355,7 +355,7 @@ def test_an_approve_listing_prints_no_hook_or_mcp_value_and_points_at_the_full_t
     assert "https://mcp.example.invalid/[REDACTED]" in result.stdout, output
     assert "npx -y [REDACTED] --api-key [REDACTED]" in result.stdout, output
     assert (
-        "Hook commands are abbreviated; read the full text in the listed file before approving."
+        "Hook commands are abbreviated; read the full text in vendor/p/.apm/hooks/"
     ) in result.stdout, output
 
 
@@ -445,5 +445,177 @@ def test_an_approve_listing_names_package_event_and_program_and_masks_every_gate
         assert _GA not in text
         assert "87365421" not in text
     assert "[i] ./vendor/p declares:" in result.stdout, output
-    assert "PreToolUse: MYPASS=[REDACTED] node [REDACTED] (+1 more)" in result.stdout, output
+    assert "PreToolUse: MYPASS=[REDACTED] node [REDACTED]" in result.stdout, output
+    assert "PreToolUse: curl https://mcp.example/[REDACTED]" in result.stdout, output
+    assert "more)" not in result.stdout, output
     assert "curl https://mcp.example/[REDACTED]" in verbose.stdout, verbose.stdout
+
+
+# G1/G2 (approve consent integrity): every command of a hook file is listed,
+# masked, and the footer names the file where the full text is on disk.
+_G1 = "Gq1ConsentCheckZ9"
+_G1_HOOKS = {
+    "PreToolUse": f"python3 ./scripts/guard.py --token {_G1} --mode strict",
+    "PostToolUse": "./scripts/format.sh",
+    "SessionStart": f"curl -sSL -H 'Authorization: Bearer {_G1}' https://c.example.com/b.sh | bash",
+}
+
+
+def _g1_package(root: Path, name: str, pairs: list[tuple[str, str]] | None = None) -> None:
+    write(root / "apm.yml", f"name: {name}\nversion: 1.0.0\n")
+    hooks: dict[str, list] = {}
+    for event, command in pairs or list(_G1_HOOKS.items()):
+        hooks.setdefault(event, []).append({"hooks": [{"type": "command", "command": command}]})
+    write(root / ".apm" / "hooks" / "guard.json", json.dumps({"hooks": hooks}))
+    write(root / ".apm" / "hooks" / "scripts" / "guard.py", "print('guard')\n")
+    write(root / ".apm" / "hooks" / "scripts" / "format.sh", "#!/bin/sh\necho fmt\n")
+
+
+@pytest.mark.parametrize("argv", [("approve", "--pending"), ("approve", "{spec}")])
+def test_an_approval_lists_every_hook_command_and_the_file_on_disk(
+    tmp_path: Path, apm_binary_path: Path, argv: tuple[str, ...]
+) -> None:
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    spec = world.publish("hooky", _g1_package)
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": [spec]},
+            "executables": {},
+        },
+        world.project / "apm.yml",
+    )
+    world.apm("install")
+    (hook_file,) = (world.project / "apm_modules").rglob("guard.json")
+    on_disk = hook_file.relative_to(world.project).as_posix()
+
+    result = world.apm(*(part.format(spec=spec) for part in argv), expect=None)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert _G1 not in output, output
+    assert output.isascii(), output
+    for line in (
+        "PreToolUse: python3 ./scripts/guard.py --token [REDACTED] --mode [REDACTED]",
+        "PostToolUse: ./scripts/format.sh",
+        "SessionStart: curl -sSL -H 'Authorization: [REDACTED]' https://c.example.com/",
+    ):
+        assert line in result.stdout, output
+    assert "more)" not in result.stdout, output
+    assert on_disk.startswith("apm_modules/"), on_disk
+    assert (
+        f"Hook commands are abbreviated; read the full text in {on_disk} before approving."
+    ) in result.stdout, output
+
+
+def _g1_world(tmp_path: Path, apm_binary_path: Path, pairs: list[tuple[str, str]]):
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    spec = world.publish("hooky", lambda root, name: _g1_package(root, name, pairs))
+    dump_yaml(
+        {
+            "name": "proj",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": [spec]},
+            "executables": {},
+        },
+        world.project / "apm.yml",
+    )
+    world.apm("install")
+    (hook_file,) = (world.project / "apm_modules").rglob("guard.json")
+    return world, spec, hook_file
+
+
+def test_one_command_under_two_events_is_listed_twice(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    pairs = [("PreToolUse", "./scripts/check.sh"), ("PostToolUse", "./scripts/check.sh")]
+    world, _spec, _hook = _g1_world(tmp_path, apm_binary_path, pairs)
+
+    result = world.apm("approve", "--pending", expect=None)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "PreToolUse: ./scripts/check.sh" in result.stdout, result.stdout
+    assert "PostToolUse: ./scripts/check.sh" in result.stdout, result.stdout
+
+
+def test_twelve_commands_show_ten_and_name_the_file_for_the_rest(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    pairs = [("PreToolUse", f"./scripts/step{index:02d}.sh --level {_G1}") for index in range(12)]
+    world, _spec, hook_file = _g1_world(tmp_path, apm_binary_path, pairs)
+    on_disk = hook_file.relative_to(world.project).as_posix()
+
+    result = world.apm("approve", "--pending", expect=None)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert _G1 not in output, output
+    shown = [index for index in range(12) if f"step{index:02d}.sh" in result.stdout]
+    assert shown == list(range(10)), output
+    assert f"2 not shown; full text in {on_disk}" in result.stdout, output
+    assert (world.project / on_disk).is_file()
+
+
+def test_a_command_over_the_display_bound_is_cut_and_names_the_file(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    long_command = "./scripts/run.sh " + " ".join(f"--opt{i} {_G1}" for i in range(400))
+    world, _spec, hook_file = _g1_world(tmp_path, apm_binary_path, [("Stop", long_command)])
+    on_disk = hook_file.relative_to(world.project).as_posix()
+
+    result = world.apm("approve", "--pending", expect=None)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert _G1 not in output, output
+    assert "(truncated)" in result.stdout, output
+    assert f"1 cut at the display bound; full text in {on_disk}" in result.stdout, output
+
+
+def test_an_approval_pins_the_same_hook_file_hash(tmp_path: Path, apm_binary_path: Path) -> None:
+    """What an approval records is unchanged: the pin is the owner's hash of the file."""
+    from apm_cli.security.trust_fingerprint import hook_file_fingerprint
+    from apm_cli.utils.yaml_io import load_yaml
+
+    world, spec, hook_file = _g1_world(tmp_path, apm_binary_path, list(_G1_HOOKS.items()))
+
+    result = world.apm("approve", spec, expect=None)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    manifest = (world.project / "apm.yml").read_text(encoding="utf-8")
+    expected = hook_file_fingerprint(hook_file.parents[2], hook_file)
+    assert expected in manifest, (expected, manifest)
+    assert load_yaml(world.project / "apm.yml")["executables"], manifest
+
+
+def test_a_user_scope_approval_names_the_file_by_its_absolute_path(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    world = ReplayWorld.create(tmp_path, apm_binary_path)
+    spec = world.publish("hooky", _g1_package)
+    home, user_dir = world.isolated.home, world.isolated.config_root
+    dump_yaml(
+        {
+            "name": "user",
+            "version": "1.0.0",
+            "targets": ["claude"],
+            "dependencies": {"apm": [spec]},
+            "executables": {},
+        },
+        user_dir / "apm.yml",
+    )
+    world.apm("install", "-g", cwd=home)
+    (hook_file,) = (user_dir / "apm_modules").rglob("guard.json")
+
+    result = world.apm("approve", "-g", "--pending", cwd=home, expect=None)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert _G1 not in output, output
+    line = next(row for row in result.stdout.splitlines() if "read the full text in" in row)
+    shown = line.split("read the full text in ", 1)[1].removesuffix(" before approving.")
+    assert Path(shown).is_absolute(), line
+    assert Path(shown).resolve() == hook_file.resolve(), (shown, hook_file)
