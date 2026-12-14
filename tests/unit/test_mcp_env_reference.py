@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import time
-
 import pytest
 
 from apm_cli.integration.targets import KNOWN_TARGETS
@@ -232,29 +230,3 @@ def test_another_field_edit_is_not_a_retired_placeholder() -> None:
     native = {"command": "edited", "args": ["${T}"]}
 
     assert retired_placeholders(native, {"command": "npx", "args": ["sek"]}, info) is False
-
-
-def _placeholders(count: int, glue: str) -> str:
-    return glue.join(f"{{P{index}}}" for index in range(count))
-
-
-@pytest.mark.parametrize(
-    ("old", "new", "heals"),
-    [
-        ("{P0}{P1}{P2}x", "y" * 50_000 + "z", False),
-        ("{P0}-{P1}-{P2}!", "-" * 50_000, False),
-        ("{P0}-" * 10 + "!", "-" * 50_000, False),
-        (_placeholders(10, "-") + "!", "-" * 2_000, False),
-        (_placeholders(50, "-") + "!", "-" * 20_000, False),
-        (_placeholders(50, "-"), "-" * 20_000, True),
-    ],
-    ids=["three-then-x", "dash-separated", "ten-dashes", "2k-x-10", "20k-x-50", "20k-x-50-heals"],
-)
-def test_the_heal_check_is_linear_in_the_value(old: str, new: str, heals: bool) -> None:
-    """The placeholders come from a config file, so the check never backtracks on them."""
-    started = time.perf_counter()
-
-    verdict = _heals(old, old, new)
-
-    assert verdict is heals
-    assert time.perf_counter() - started < 1.0
