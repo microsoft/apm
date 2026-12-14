@@ -67,6 +67,12 @@ Journey YAML schema (``schema: 1``)
           advice: apm install --verbose <dep>  # must print as '<advice>'; then it runs
           promises: [<line>]     # lines the advice prints that the step did not
         remediate_from: 4        # apply step 4's remediate to its output, in place
+        hint:                    # run advice an earlier step printed, AS PRINTED (#6277)
+          from: 2                # the step that printed it
+          advice: apm run s --param 'x=<value>'  # the printed command; <value> slots
+                                 # take what the CLI printed there, and a printed
+                                 # placeholder takes the journey value below
+          values: {<value>: a}   # run[0] is the advice with these values
     known_cells:                 # STRICT expected failures on main
       - id: <slug>
         law: FORBID              # I1-I9, O1-O13, KEY (key line missing), FORBID
@@ -165,7 +171,7 @@ _STEP_KEYS = {
     "n", "run", "exit", "edit", "cold_cache", "chdir", "converged", "drift", "git_clean",
     "files", "key_lines", "forbidden_lines", "docs", "help_docs", "remediate", "rerun",
     "remediate_from", "note", "scope", "env", "file_lines", "diagnose", "fresh_home",
-    "promises",
+    "promises", "hint",
 }  # fmt: skip
 # O8 is split (#4571): O8a remediation advice, O8b diagnostic advice.
 _O_IDS = frozenset({*(f"O{i}" for i in range(1, 14) if i != 8), "O8a", "O8b"})
@@ -266,6 +272,7 @@ def check_journey_file(path: Path, index: dict) -> list[str]:
             if promise not in catalog
         ]
         problems += [f"{jid} step {step.get('n')}: {p}" for p in _advice_problems(step, oracles)]
+        problems += [f"{jid} step {step.get('n')}: {p}" for p in _hint_problems(step)]
     for cell in data.get("known_cells") or []:
         if not re.fullmatch(r"#\d+", str(cell.get("tracking"))):
             problems.append(f"{jid}: known cell {cell.get('id')} needs tracking '#<n>'")
@@ -274,6 +281,28 @@ def check_journey_file(path: Path, index: dict) -> list[str]:
         if cell.get("step") not in numbers:
             problems.append(f"{jid}: known cell {cell.get('id')} names no step")
     return problems
+
+
+def _hint_problems(step: dict) -> list[str]:
+    """A ``hint`` names an earlier step and an apm command; run[0] is that command filled in."""
+    hint = step.get("hint")
+    if not hint:
+        return []
+    problems = []
+    if not isinstance(hint.get("from"), int) or not 0 < hint["from"] < step.get("n", 0):
+        problems.append("hint.from must name an earlier step")
+    advice = str(hint.get("advice", ""))
+    if not advice.startswith("apm "):
+        problems.append("hint.advice must be an apm command")
+    elif not step.get("run") or step["run"][0] != _hint_filled(advice, hint):
+        problems.append("run[0] must be hint.advice with hint.values filled in")
+    return problems
+
+
+def _hint_filled(advice: str, hint: Mapping) -> str:
+    for name, value in (hint.get("values") or {}).items():
+        advice = advice.replace(str(name), str(value))
+    return advice
 
 
 def _promise_catalog() -> frozenset[str]:
@@ -634,6 +663,11 @@ class JourneyRun:
             start = self._roots(moved)
             commands: list[_Command] = []
             exits: list[tuple[_Command, int]] = []
+            hinted: list[tuple[str, str]] = []
+            if step.get("hint"):
+                printed, missing = self._hint(step["hint"])
+                hinted = [("KEY", missing)] if missing else []
+                step = {**step, "run": [printed or step["run"][0], *step["run"][1:]]}
             for line, code in zip(step["run"], _exits(step), strict=True):
                 if line.split()[0] != "apm":
                     command = self._execute(line)
@@ -665,7 +699,7 @@ class JourneyRun:
                 + "\n",
                 encoding="utf-8",
             )
-        violations = self._step_oracles(facts, oracles)
+        violations = hinted + self._step_oracles(facts, oracles)
         self._pending[n] = self._credits(facts, oracles, violations)
         return violations
 
@@ -1169,6 +1203,23 @@ class JourneyRun:
             if not any(path.is_relative_to(kept) for kept in roots.values()):
                 roots[name] = path
         return ArtifactSnapshotSet.capture(roots)
+
+    def _hint(self, hint: Mapping) -> tuple[str | None, str]:
+        """The command an earlier step printed for *hint*, as printed (#6277 lane 3).
+
+        Each placeholder slot of ``hint.advice`` takes what the CLI printed there; a
+        placeholder the CLI printed (``<value>``) takes the journey's value, and
+        anything else (``[REDACTED]``) runs as printed, as a user would run it.
+        """
+        advice = _sub(hint["advice"])
+        values = {str(k): str(v) for k, v in (hint.get("values") or {}).items()}
+        slots = "|".join(re.escape(name) for name in values)
+        parts = re.split(f"({slots})", advice) if slots else [advice]
+        regex = "".join(r"[^\s']+" if part in values else re.escape(part) for part in parts)
+        found = re.search(regex, self._text(hint["from"]))
+        if found is None:
+            return None, f"step {hint['from']} does not print the advice {advice!r}"
+        return _hint_filled(found.group(0), hint), ""
 
     def _remediate(self, world, actions, text: str) -> list[str]:
         found = []
