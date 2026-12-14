@@ -297,9 +297,19 @@ def discover_policy_with_chain(
         if pin is not None:
             expected_hash = pin.normalized
 
-    fetch_result = _discover_one_with_chain(
-        project_root, expected_hash, policy_override, no_cache=no_cache, cache_only=cache_only
-    )
+    selected = None if policy_override else _selected_project_source(project_root)
+    if selected is not None:
+        # APM_POLICY_SOURCE replaces Git-remote discovery (#5547): the pin
+        # covers its leaf, and an unusable source blocks with no fallback.
+        fetch_result = _discover_selected_source(
+            project_root, selected, expected_hash, no_cache=no_cache, cache_only=cache_only
+        )
+        if fetch_result.policy is None:
+            return fetch_result
+    else:
+        fetch_result = _discover_one_with_chain(
+            project_root, expected_hash, policy_override, no_cache=no_cache, cache_only=cache_only
+        )
     if policy_override:
         return fetch_result
     return compose_explicit_policy(
@@ -308,6 +318,41 @@ def discover_policy_with_chain(
             project_root, None, src, no_cache=no_cache, cache_only=cache_only
         ),
     )
+
+
+def _selected_project_source(project_root: Path) -> str | None:
+    """``APM_POLICY_SOURCE`` for a project command; user scope keeps its own rules."""
+    from apm_cli.core.scope import policy_discovery_uses_git_remote
+
+    from .selected_source import selected_policy_source
+
+    selected = selected_policy_source()
+    if selected is None or not policy_discovery_uses_git_remote(project_root):
+        return None
+    return selected
+
+
+def _discover_selected_source(
+    project_root: Path,
+    ref: str,
+    expected_hash: str | None,
+    *,
+    no_cache: bool,
+    cache_only: bool,
+) -> PolicyFetchResult:
+    """Load the selected source and its chain; anything unusable fails closed."""
+    from .selected_source import is_usable, selected_source_failure, unsupported_selected_source
+
+    reason = unsupported_selected_source(ref)
+    if reason is not None:
+        unsupported = PolicyFetchResult(error=reason, outcome="cache_miss_fetch_fail")
+        return selected_source_failure(unsupported, ref)
+    result = _discover_one_with_chain(
+        project_root, expected_hash, ref, no_cache=no_cache, cache_only=cache_only
+    )
+    if result.outcome == "hash_mismatch" or not is_usable(result):
+        return selected_source_failure(result, ref)
+    return result
 
 
 def _discover_one_with_chain(
@@ -1025,7 +1070,8 @@ def _fetch_from_url(
     content: str | None = None
 
     try:
-        resp = policy_get(url)
+        # A raw URL gets only credentials embedded in it, never ambient ones (#5793).
+        resp = policy_get(url, ambient_credentials=False)
         if resp.status_code == 404:
             return PolicyFetchResult(
                 source=source_label,

@@ -168,6 +168,9 @@ def lock(
     # ``apm lock`` invocation runs the resolve-and-write flow.
     if ctx.invoked_subcommand is not None:
         return
+    from ._helpers import refuse_no_policy_with_selected_source
+
+    refuse_no_policy_with_selected_source(no_policy, user_scope=global_)
     _run_lock(
         verbose=verbose,
         global_=global_,

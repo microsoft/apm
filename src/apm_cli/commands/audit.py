@@ -836,6 +836,21 @@ def _json_error_envelope(output_format: str):
         sys.exit(1)
 
 
+def _announce_replaced_selection(policy_source: str) -> None:
+    """Name both sources when ``audit --ci --policy`` replaces APM_POLICY_SOURCE (#5547)."""
+    from ..policy.discovery import _redact_policy_ref
+    from ..policy.selected_source import selected_policy_source, selected_source_label
+
+    selected = selected_policy_source()
+    if selected is None:
+        return
+    click.echo(
+        f"{STATUS_SYMBOLS['info']} --policy {_redact_policy_ref(policy_source)} replaces "
+        f"{selected_source_label(selected)} for this audit",
+        err=True,
+    )
+
+
 def _audit_ci_gate(
     cfg: _AuditConfig,
     policy_source: str | None,
@@ -947,6 +962,9 @@ def _audit_ci_gate(
                 err=True,
             )
             sys.exit(1)
+
+    if fetch_result is not None and policy_source:
+        _announce_replaced_selection(policy_source)
 
     if fetch_result is not None:
         fetch_result = _route_ci_policy_outcome(cfg, fetch_result, auto_discovered=auto_discovered)
@@ -1784,6 +1802,9 @@ def audit(  # noqa: PLR0913 -- Click handler
 
     # -- CI mode: lockfile consistency gate -------------------------
     if ci:
+        from ._helpers import refuse_no_policy_with_selected_source
+
+        refuse_no_policy_with_selected_source(bool(no_policy) and not policy_source)
         if verbose:
             logger.warning("--verbose has no effect in --ci mode (output is structured)")
         if strip or dry_run or file_path or package:

@@ -725,7 +725,24 @@ def explicit_policy_option(command):
             raise click.UsageError("--policy is not valid with --global (user scope)")
         if policy_source and kwargs.get("no_policy"):
             raise click.UsageError("--policy and --no-policy are mutually exclusive")
+        refuse_no_policy_with_selected_source(
+            bool(kwargs.get("no_policy")), user_scope=bool(kwargs.get("global_"))
+        )
         click.get_current_context().with_resource(explicit_policy_scope(policy_source))
         return command(*args, **kwargs)
 
     return wrapper
+
+
+def refuse_no_policy_with_selected_source(no_policy: bool, *, user_scope: bool = False) -> None:
+    """``--no-policy`` cannot skip a policy the operator selected with APM_POLICY_SOURCE."""
+    from ..policy.discovery import policy_disabled_by_env
+    from ..policy.selected_source import POLICY_SOURCE_ENV, selected_policy_source
+
+    if not no_policy or user_scope or policy_disabled_by_env() or not selected_policy_source():
+        return
+    raise click.UsageError(
+        f"--no-policy cannot skip the policy selected by {POLICY_SOURCE_ENV}. "
+        "Set APM_POLICY_DISABLE=1 to disable policy enforcement, or unset "
+        f"{POLICY_SOURCE_ENV}."
+    )
