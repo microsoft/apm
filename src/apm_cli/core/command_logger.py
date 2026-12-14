@@ -681,9 +681,9 @@ class InstallLogger(CommandLogger):
             msg += f" ({ref_suffix})"
         else:
             if ref and sha:
-                msg += f" #{display_ref(ref)} @{sha}"
+                msg += f" #{ref} @{sha}"
             elif ref:
-                msg += f" #{display_ref(ref)}"
+                msg += f" #{ref}"
             elif sha:
                 msg += f" @{sha}"
             if cached:
@@ -727,7 +727,7 @@ class InstallLogger(CommandLogger):
         if sha:
             _rich_echo(f"    {key}: locked at {sha}", color="dim")
         elif ref:
-            _rich_echo(f"    {key}: pinned to {display_ref(ref)}", color="dim")
+            _rich_echo(f"    {key}: pinned to {ref}", color="dim")
         # Unpinned → omit entirely (nothing useful to show)
 
     def package_auth(self, source: str, token_type: str = ""):
