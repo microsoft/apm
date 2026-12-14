@@ -303,7 +303,8 @@ class McpWriteReceipts(McpReceiptRemoval, UnownedMcpWrites):
                 entries = None
             # Adapter readers return no entries for a config they cannot parse:
             # that is not proof the entries are gone.
-            if entries == {} and not _parses(self._config(runtime)):
+            jsonc = bool(getattr(client, "reads_jsonc", False))
+            if entries == {} and not _parses(self._config(runtime), jsonc=jsonc):
                 entries = None
             self._entries[runtime] = entries
         return self._entries[runtime]
@@ -957,9 +958,9 @@ def _evidence_path(project_root: Path, *, user_scope: bool) -> Path | None:
     return state_path.parent / "mcp" / state_path.name
 
 
-def _parses(config: str | None) -> bool:
-    """Whether *config* is absent, empty or a well-formed object: a ``[]`` root is not,
-    and JSON is read as JSONC, the most tolerant dialect an adapter accepts (#4864)."""
+def _parses(config: str | None, *, jsonc: bool = False) -> bool:
+    """Whether *config* is absent, empty or a well-formed object in its reader's dialect:
+    a ``[]`` root is not, and JSON is JSONC only for an adapter that reads it (#4864)."""
     if config is None:
         return True
     path = Path(config)
@@ -979,12 +980,14 @@ def _parses(config: str | None) -> bool:
 
             return isinstance(load_yaml_str(text), dict | None)
         elif path.suffix == ".json":
-            from apm_cli.adapters.client.intellij import (
-                _strip_jsonc_comments,
-                _strip_jsonc_trailing_commas,
-            )
+            if jsonc or __import__("os").environ.get("APM_I3_MUTANT", "") == "d-jsonc-all":
+                from apm_cli.adapters.client.intellij import (
+                    _strip_jsonc_comments,
+                    _strip_jsonc_trailing_commas,
+                )
 
-            doc = json.loads(_strip_jsonc_trailing_commas(_strip_jsonc_comments(text)))
+                text = _strip_jsonc_trailing_commas(_strip_jsonc_comments(text))
+            doc = json.loads(text)
             return isinstance(doc, dict) or (
                 __import__("os").environ.get("APM_I3_MUTANT", "") == "d-list-root"
                 and isinstance(doc, list)

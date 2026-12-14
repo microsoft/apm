@@ -1983,6 +1983,10 @@ _I3_MUTANTS = {
         "tests/unit/install/test_mcp_write_receipts.py::"
         "test_an_unreadable_config_keeps_its_evidence_and_reports_it[list-root]",
     ],
+    "d-jsonc-all": [
+        "tests/unit/install/test_mcp_write_receipts.py::"
+        "test_an_unreadable_config_keeps_its_evidence_and_reports_it[commented-strict-json]",
+    ],
     "e-direct-remove": [
         "test_removing_the_last_server_names_the_kept_remedy_when_refused[project]",
         "test_removing_the_last_server_names_the_kept_remedy_when_refused[user]",

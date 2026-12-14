@@ -247,7 +247,8 @@ def _judge(
     try:
         entries = MCPConflictDetector(client).server_table()
         problem = None if entries is not None else "its MCP server table is not an object"
-        if problem is None and not entries and not _parses(config.as_posix()):
+        jsonc = bool(getattr(client, "reads_jsonc", False))
+        if problem is None and not entries and not _parses(config.as_posix(), jsonc=jsonc):
             problem = "it is not valid"
     except Exception as exc:
         entries, problem = None, str(exc) or type(exc).__name__
