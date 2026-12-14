@@ -33,8 +33,6 @@ def _scan_installed_packages(apm_modules_dir: Path) -> list:
             continue
         rel_parts = candidate.relative_to(apm_modules_dir).parts
         # A proxy download's stage container is never a package, at any depth (#3110).
-        if any(part.startswith(STAGE_PREFIX) for part in rel_parts):
-            continue
         if not (
             manifest_file(candidate).exists()
             or (candidate / APM_DIR).exists()
