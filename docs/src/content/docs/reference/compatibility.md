@@ -110,5 +110,8 @@ moving down in a bot PR is expected.
 
 ## Related
 
+- [Compatibility guarantees](../compatibility-guarantees/): the release rules
+  for `apm.yml`, the CLI, `--json` output, primitives, harness outputs and
+  `apm-policy.yml`.
 - [Lockfile specification](../lockfile-spec/#versioning)
 - [Install failures](../../troubleshooting/install-failures/#lockfile-written-by-a-newer-apm)
