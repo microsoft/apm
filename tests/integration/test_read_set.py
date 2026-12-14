@@ -1051,3 +1051,91 @@ def test_a_proven_settled_listing_hits_without_listing_again(tmp_path, monkeypat
     assert read_set.unchanged(shot, issued) == ""
     assert listings == []
     assert (keyed / "a.md").is_file()
+
+
+def test_a_followed_type_survives_a_later_presence_only_probe(tmp_path) -> None:
+    """C1 (AUD R1): stat then access of one path: the access (no type) never erases
+    the type the stat saw, so a file retyped to a directory still makes no snapshot."""
+    probed = tmp_path / "plugin.json"
+    probed.write_text("{}", encoding="utf-8")
+    _settled(probed)
+    reads = _captured(lambda: (os.stat(probed), os.access(probed, os.F_OK)))
+    probed.unlink()
+    probed.mkdir()
+    old = time.time() - 3600
+    os.utime(probed, (old, old))  # macOS: pulls st_birthtime back too, as Linux has none
+
+    with pytest.raises(ValueError, match=r"changed during the run \(kind\)"):
+        read_set.snapshot(reads, time.time_ns(), (), _fine_device(tmp_path), reads.started_ns)
+    assert probed.is_dir()
+
+
+def _climbing(base: Path, jump_is_link: bool) -> Path:
+    """D/L -> jump/../T, D/T the file the kernel reads; D/jump a link to D/deep or a
+    real directory. Returns D."""
+    d = base / "D"
+    (d / "deep").mkdir(parents=True)
+    if jump_is_link:
+        (d / "jump").symlink_to(d / "deep")
+    else:
+        (d / "jump").mkdir()
+    (d / "T").write_text("real", encoding="utf-8")
+    (d / "L").symlink_to("jump/../T")
+    (base / "E" / "deep").mkdir(parents=True)  # no E/T
+    _settled(d / "T")
+    return d
+
+
+@pytest.mark.parametrize("jump_is_link", [True, False], ids=["link", "directory"])
+def test_relinking_a_hop_a_dotdot_climbs_out_of_never_hits(tmp_path, jump_is_link) -> None:
+    """C1 (AUD R2): D/L -> jump/../T. A later relink of D/jump to E/deep moves where
+    the kernel reads L; the record keys every directory such a '..' climbs out of, or
+    (a link) makes none, so the relink never leaves a stale hit."""
+    base = Path(os.path.realpath(tmp_path))
+    d = _climbing(base, jump_is_link)
+    reads = _captured(lambda: os.path.isfile(d / "L"))
+    issued = time.time_ns() + 10 * read_set.RACY_GRAIN_NS
+    try:
+        shot = read_set.snapshot(reads, issued, (), _fine_device(base), reads.started_ns)
+    except ValueError as refused:
+        assert jump_is_link
+        assert "climbs with '..' through a link" in str(refused)
+        return
+    assert read_set.unchanged(shot, issued) == ""
+    if jump_is_link:
+        (d / "jump").unlink()
+    else:
+        (d / "jump").rmdir()
+    (d / "jump").symlink_to(base / "E" / "deep")
+
+    assert not os.path.isfile(d / "L")
+    assert read_set.unchanged(shot, issued) != ""
+
+
+@pytest.mark.parametrize("levels", [1, 2], ids=["parent", "grandparent"])
+def test_relinking_a_base_directory_a_dotdot_climbs_out_of_never_hits(tmp_path, levels) -> None:
+    """C1 (AUD item 4b): P/../D/L -> ../Cellar/x out of real directories. A climbed
+    directory moved under Z/Y and replaced by a link to it keeps L's own inode and
+    text, yet the kernel now climbs out of Z/Y: every climbed directory is keyed."""
+    base = Path(os.path.realpath(tmp_path))
+    p = base / "P"
+    hop_dir = p.joinpath(*["A"] * (levels - 1), "D")
+    hop_dir.mkdir(parents=True)
+    (p / "Cellar").mkdir()
+    (p / "Cellar" / "x").write_text("real", encoding="utf-8")
+    link = hop_dir / "L"
+    link.symlink_to("/".join([".."] * levels) + "/Cellar/x")
+    _settled(p / "Cellar" / "x")
+    reads = _captured(lambda: os.path.isfile(link))
+    issued = time.time_ns() + 10 * read_set.RACY_GRAIN_NS
+    shot = read_set.snapshot(reads, issued, (), _fine_device(base), reads.started_ns)
+    assert read_set.unchanged(shot, issued) == ""
+    inode, text = os.lstat(link).st_ino, os.readlink(link)
+    moved = p / ("A" if levels > 1 else "D")
+    (base / "Z" / "Y").mkdir(parents=True)
+    os.rename(moved, base / "Z" / "Y" / moved.name)
+    moved.symlink_to(base / "Z" / "Y" / moved.name, target_is_directory=True)
+
+    assert os.lstat(link).st_ino == inode and os.readlink(link) == text
+    assert not os.path.exists(link)
+    assert read_set.unchanged(shot, issued) != ""
