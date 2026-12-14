@@ -1,0 +1,320 @@
+diff --git a/src/apm_cli/install/verdict_record.py b/src/apm_cli/install/verdict_record.py
+index 9ebe818..2b650ca 100644
+--- a/src/apm_cli/install/verdict_record.py
++++ b/src/apm_cli/install/verdict_record.py
+@@ -580,8 +580,13 @@ def _deployed_rels(lock: dict) -> frozenset[str]:
+     )
+ 
+ 
+-def _deployed_intact(root: Path, lock: dict) -> bool:
+-    """Every deployed file and package copy, re-hashed no-follow (QL D5)."""
++def _deployed_intact(root: Path, lock: dict, cache: Any = None) -> bool:
++    """Every deployed file and package copy, re-hashed no-follow (QL D5).
++
++    PROTOTYPE: *cache* (verdict_stat.StatCache) skips the hash of a file or a
++    package tree whose lstat rows match the rows recorded when its bytes last
++    matched, outside the racy window.
++    """
+     from apm_cli.install.verdict_inputs import has_linked_parent, hash_blind
+     from apm_cli.utils.content_hash import canonical_digest
+ 
+@@ -592,6 +597,8 @@ def _deployed_intact(root: Path, lock: dict) -> bool:
+         for rel, expected in (dep.get("deployed_file_hashes") or {}).items():
+             if has_linked_parent(root, rel, proven):
+                 return False  # the engine never deploys through a link (#5438)
++            if cache is not None and cache.file_trusted(f"d:{rel}", root / rel):
++                continue
+             data = _read_nofollow(root / rel)
+             # The engine's own judgment of a present deployed file (diff_apply._plan_files).
+             if data is None or f"sha256:{canonical_digest(data)}" != expected:
+@@ -606,7 +613,8 @@ def _deployed_intact(root: Path, lock: dict) -> bool:
+         # The lock owner's hash-stream selection: framed only at lockfile version 4.
+         framed = lock.get("lockfile_version") == _FRAMED_LOCKFILE_VERSION
+         records = [_Row(item) for item in dep.get("carried_licenses") or ()]
+-        if not verify_locked_package(package, str(expected), records, framed=framed):
++        trusted = cache is not None and cache.tree_trusted(f"p:{repo}|{expected}", package)
++        if not trusted and not verify_locked_package(package, str(expected), records, framed=framed):
+             return False  # the package bytes and its carried licence copies (W3d R3)
+         from apm_cli.install.cache_pin import marker_is_current
+ 
+@@ -674,9 +682,15 @@ def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) ->
+     lock_tag = hmac.new(key, lock_text, hashlib.sha256).hexdigest()[:16]
+     if dict(record.get("tags") or []).get("lock") != lock_tag:
+         raise _Miss("inputs changed: lock")  # before any other input is read
+-    import yaml
++    from apm_cli.install import verdict_stat
+ 
+-    lock = yaml.load(lock_text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))  # noqa: S506
++    lock = verdict_stat.load_projection(_record_path(root), key, lock_tag)
++    if lock is None:
++        import yaml
++
++        lock = yaml.load(lock_text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))  # noqa: S506
++        if isinstance(lock, dict):
++            verdict_stat.save_projection(_record_path(root), key, lock_tag, lock)
+     if not isinstance(lock, dict):
+         raise _Miss("lock")
+     digest = _Digest(key)
+@@ -694,8 +708,15 @@ def _verified_stdout(argv: list[str], root: Path, *, attested: bool = False) ->
+         old = dict(record.get("tags") or [])
+         changed = sorted(t for t, h in digest.tags if old.get(t) != h)
+         raise _Miss(f"inputs changed: {', '.join(changed[:6])}")
+-    if not _deployed_intact(root, lock):
++    from apm_cli.install import verdict_stat
++
++    cache = verdict_stat.StatCache(
++        _record_path(root).with_suffix(".stat"), key, str(record.get("mac", ""))
++    )
++    if not _deployed_intact(root, lock, cache):
+         raise _Miss("deployed bytes")
++    cache.save()
++    cache.trace()
+     from apm_cli.install import verdict_policy
+ 
+     return record, verdict_policy._render_ages(str(record.get("stdout", "")))
+diff --git a/src/apm_cli/install/verdict_stat.py b/src/apm_cli/install/verdict_stat.py
+new file mode 100644
+index 0000000..a983803
+--- /dev/null
++++ b/src/apm_cli/install/verdict_stat.py
+@@ -0,0 +1,162 @@
++"""PROTOTYPE (scratch only): stat pre-filter for the verified-state replay.
++
++A hit re-hashes a deployed file or a package copy only when its lstat row
++(size, mtime_ns, ctime_ns, ino, dev, mode) differs from the row recorded the
++last time this checkout's bytes were hashed and matched, or when the row is
++"racy" (its mtime or ctime is within RACY_NS of the moment the rows were
++recorded, git's racily-clean rule). The rows live in a sidecar next to the
++record, HMAC'd with the per-user verdict key and bound to the record's MAC.
++"""
++
++from __future__ import annotations
++
++import hashlib
++import hmac
++import json
++import os
++import stat
++import sys
++import time
++from pathlib import Path
++
++RACY_NS = 2_000_000_000
++VERSION = 1
++
++
++def _row(st: os.stat_result) -> list[int]:
++    return [st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_dev, st.st_mode]
++
++
++def supported() -> bool:
++    # Windows st_ctime is not a change time before 3.12; prototype trusts POSIX only.
++    return os.name == "posix"
++
++
++class StatCache:
++    def __init__(self, path: Path, key: bytes, bind: str) -> None:
++        self.path, self._key, self._bind = path, key, bind.encode()
++        self.rows: dict = {}
++        self.t = 0
++        self.new: dict = {}
++        self.dirty = False
++        self.hashed_files = 0
++        self.trusted_files = 0
++        if not supported():
++            return
++        try:
++            raw = path.read_bytes()
++            doc = json.loads(raw)
++            body = json.dumps([doc["t"], doc["rows"]], sort_keys=True).encode()
++            mac = hmac.new(key, b"stat-v%d\x00" % VERSION + self._bind + b"\x00" + body, hashlib.sha256)
++            if hmac.compare_digest(mac.hexdigest(), str(doc.get("mac", ""))):
++                self.rows, self.t = doc["rows"], int(doc["t"])
++        except (OSError, ValueError, KeyError, TypeError):
++            pass
++
++    def _fresh(self, row: list[int]) -> bool:
++        return max(row[1], row[2]) < self.t - RACY_NS
++
++    def file_trusted(self, tag: str, path: Path) -> bool:
++        try:
++            row = _row(os.lstat(path))
++        except OSError:
++            self.dirty = True
++            return False
++        self.new[tag] = row
++        ok = stat.S_ISREG(row[5]) and self.rows.get(tag) == row and self._fresh(row)
++        if ok:
++            self.trusted_files += 1
++        else:
++            self.dirty = True
++            self.hashed_files += 1
++        return ok
++
++    def tree_trusted(self, tag: str, base: Path) -> bool:
++        rows: dict[str, list[int]] = {}
++        stack = [("", str(base))]
++        try:
++            while stack:
++                rel, path = stack.pop()
++                with os.scandir(path) as it:
++                    for entry in it:
++                        name = f"{rel}/{entry.name}" if rel else entry.name
++                        row = _row(entry.stat(follow_symlinks=False))
++                        rows[name] = row
++                        if stat.S_ISDIR(row[5]):
++                            stack.append((name, entry.path))
++            rows["."] = _row(os.lstat(base))
++        except OSError:
++            self.dirty = True
++            return False
++        self.new[tag] = rows
++        old = self.rows.get(tag)
++        ok = old == rows and all(self._fresh(r) for r in rows.values())
++        if ok:
++            self.trusted_files += len(rows)
++        else:
++            self.dirty = True
++            self.hashed_files += len(rows)
++        return ok
++
++    def save(self) -> None:
++        if not supported() or not self.dirty:
++            return
++        t = time.time_ns()
++        body = json.dumps([t, self.new], sort_keys=True).encode()
++        mac = hmac.new(
++            self._key, b"stat-v%d\x00" % VERSION + self._bind + b"\x00" + body, hashlib.sha256
++        ).hexdigest()
++        tmp = self.path.with_suffix(".stat.tmp")
++        try:
++            tmp.write_text(json.dumps({"t": t, "rows": self.new, "mac": mac}))
++            os.replace(tmp, self.path)
++        except OSError:
++            pass
++
++    def trace(self) -> None:
++        if os.environ.get("APM_INSTALL_FAST_PATH", "").strip().lower() == "verdict":
++            sys.stderr.write(
++                f"[i] verdict record: stat trusted={self.trusted_files} hashed={self.hashed_files}\n"
++            )
++
++
++_LOCK_KEYS = ("lockfile_version", "local_deployed_files", "local_staged_files")
++_ROW_KEYS = (
++    "repo_url", "content_hash", "deployed_file_hashes", "virtual_path", "source",
++    "resolved_commit", "carried_licenses",
++)
++
++
++def _proj_mac(key: bytes, lock_tag: str, body: bytes) -> str:
++    return hmac.new(key, b"lockproj-v1\x00" + lock_tag.encode() + b"\x00" + body, hashlib.sha256).hexdigest()
++
++
++def load_projection(record_path: Path, key: bytes, lock_tag: str):
++    """The lock fields a hit reads, as JSON bound (HMAC) to the lock bytes' tag."""
++    try:
++        doc = json.loads(record_path.with_suffix(".lockproj").read_bytes())
++        body = json.dumps(doc["lock"], sort_keys=True).encode()
++        if doc.get("tag") == lock_tag and hmac.compare_digest(_proj_mac(key, lock_tag, body), doc["mac"]):
++            return doc["lock"]
++    except (OSError, ValueError, KeyError, TypeError):
++        pass
++    return None
++
++
++def save_projection(record_path: Path, key: bytes, lock_tag: str, lock: dict) -> None:
++    proj = {k: lock.get(k) for k in _LOCK_KEYS}
++    proj["dependencies"] = [
++        {k: row.get(k) for k in _ROW_KEYS} if isinstance(row, dict) else row
++        for row in lock.get("dependencies") or []
++    ]
++    try:
++        body = json.dumps(proj, sort_keys=True).encode()
++    except (TypeError, ValueError):
++        return
++    doc = {"tag": lock_tag, "lock": proj, "mac": _proj_mac(key, lock_tag, body)}
++    tmp = record_path.with_suffix(".lockproj.tmp")
++    try:
++        tmp.write_text(json.dumps(doc))
++        os.replace(tmp, record_path.with_suffix(".lockproj"))
++    except OSError:
++        pass
+diff --git a/src/apm_cli/utils/__init__.py b/src/apm_cli/utils/__init__.py
+index f88fc38..665ab47 100644
+--- a/src/apm_cli/utils/__init__.py
++++ b/src/apm_cli/utils/__init__.py
+@@ -1,24 +1,28 @@
+ """Utility modules for APM CLI."""
+ 
+-from .console import (
+-    STATUS_SYMBOLS,
+-    _create_files_table,
+-    _get_console,
+-    _rich_echo,
+-    _rich_error,
+-    _rich_info,
+-    _rich_panel,
+-    _rich_success,
+-    _rich_warning,
+-)
+-from .diagnostics import (
+-    CATEGORY_COLLISION,
+-    CATEGORY_ERROR,
+-    CATEGORY_OVERWRITE,
+-    CATEGORY_WARNING,
+-    Diagnostic,
+-    DiagnosticCollector,
+-)
++_LAZY = {
++    **dict.fromkeys(
++        ("STATUS_SYMBOLS", "_create_files_table", "_get_console", "_rich_echo", "_rich_error",
++         "_rich_info", "_rich_panel", "_rich_success", "_rich_warning"),
++        "console",
++    ),
++    **dict.fromkeys(
++        ("CATEGORY_COLLISION", "CATEGORY_ERROR", "CATEGORY_OVERWRITE", "CATEGORY_WARNING",
++         "Diagnostic", "DiagnosticCollector"),
++        "diagnostics",
++    ),
++}
++
++
++def __getattr__(name):  # PROTOTYPE: PEP 562 lazy re-exports keep rich off the replay path
++    module = _LAZY.get(name)
++    if module is None:
++        raise AttributeError(name)
++    import importlib
++
++    return getattr(importlib.import_module(f"{__name__}.{module}"), name)
++
++
+ from .paths import portable_relpath
+ from .sealed_probe import loaded_sealed_files  # loaded with the package: no import on use
+ 
+diff --git a/src/apm_cli/version.py b/src/apm_cli/version.py
+index 8d3fb1d..a3f4d44 100644
+--- a/src/apm_cli/version.py
++++ b/src/apm_cli/version.py
+@@ -3,11 +3,10 @@
+ import sys
+ from pathlib import Path
+ 
+-from apm_cli.utils.git_env import get_git_executable, git_subprocess_env
+ 
+ # Build-time constants (will be injected during build)
+ # This avoids TOML parsing overhead during runtime
+-__BUILD_VERSION__ = None
++__BUILD_VERSION__ = "0.40.4"  # PROTOTYPE: simulates the release build stamp
+ __BUILD_SHA__ = None
+ 
+ _METADATA_VERSIONS: dict = {}
+@@ -91,6 +90,8 @@ def get_build_sha() -> str:
+         import subprocess
+         from importlib.metadata import distributions
+ 
++        from apm_cli.utils.git_env import get_git_executable, git_subprocess_env
++
+         try:
+             module_path = Path(__file__).resolve()
+             repo_root = module_path.parent.parent.parent
