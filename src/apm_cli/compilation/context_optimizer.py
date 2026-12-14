@@ -950,9 +950,15 @@ class ContextOptimizer:
                     if rel_path in self._glob_set_cache[expanded_pattern]:
                         return True
             else:
-                # For non-recursive patterns, use fnmatch as before
+                # Match one path segment at a time so a single ``*`` never
+                # crosses a directory (#6304); only ``**`` does.
                 rel_str = self._project_rel_path(file_path)[0]
-                if fnmatch.fnmatch(rel_str, expanded_pattern):
+                path_parts = rel_str.split("/")
+                pattern_parts = expanded_pattern.split("/")
+                if len(path_parts) == len(pattern_parts) and all(
+                    fnmatch.fnmatch(part, glob)
+                    for part, glob in zip(path_parts, pattern_parts, strict=True)
+                ):
                     return True
 
                 # Only use filename match for patterns without directory structure
