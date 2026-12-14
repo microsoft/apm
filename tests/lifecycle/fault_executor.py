@@ -75,7 +75,9 @@ def entry_point(site: Path, where: Path) -> Path:
     script = where / "apm"
     script.write_text(
         "#!/bin/sh\n"
-        f"PYTHONPATH='{site}' PYTHONDONTWRITEBYTECODE=1 exec '{sys.executable}' "
+        # Prepend: the world's PYTHONPATH carries its network guard (sitecustomize).
+        f"PYTHONPATH='{site}'${{PYTHONPATH:+:$PYTHONPATH}} PYTHONDONTWRITEBYTECODE=1 "
+        f"exec '{sys.executable}' "
         '-m apm_cli.cli "$@"\n',
         encoding="ascii",
     )

@@ -218,6 +218,8 @@ def test_a_credit_with_executed_fault_evidence_is_accepted() -> None:
             ),
             "was skipped",
         ),
+        (lambda law: law["result"]["tests"].update({"x[skipped-case]": "skipped"}), "was skipped"),
+        (lambda law: law["result"].update(tests={}), "recorded no test"),
         (lambda law: law["control"].update(outcome="failed"), "clean control did not pass"),
         (lambda law: law["result"]["red"].append("tests/x.py::test_other"), "unrelated red test"),
         (lambda law: law["result"]["red_at"].update(line="assert True"), "not at the step"),
@@ -227,6 +229,8 @@ def test_a_credit_with_executed_fault_evidence_is_accepted() -> None:
     ids=[
         "mutant-skipped",
         "control-skipped",
+        "mutant-case-skipped",
+        "mutant-no-tests",
         "control-red",
         "unrelated-test",
         "unrelated-step",

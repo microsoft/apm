@@ -117,6 +117,13 @@ def _control_problems(law: str, control: Mapping[str, Any]) -> list[str]:
 def _result_problems(law: str, test: str, step: str, result: Mapping[str, Any]) -> list[str]:
     if result.get("outcome") != "failed":
         return [f"{law}: the mutant run was {result.get('outcome')!r}, not red"]
+    tests = result.get("tests") or {}
+    if not tests:
+        return [f"{law}: the mutant run recorded no test"]
+    # Every case ran: one red parameter next to skipped ones is not evidence.
+    unran = sorted(node for node, outcome in tests.items() if outcome not in ("passed", "failed"))
+    if unran:
+        return [f"{law}: mutant test {node} was {tests[node]}" for node in unran]
     red = result.get("red") or []
     problems = [f"{law}: unrelated red test {node}" for node in red if function_of(node) != test]
     if not red:
