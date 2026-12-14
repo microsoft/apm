@@ -24,6 +24,8 @@ from ..core import remediation
 from ..core.deployment_ledger import DEPLOYMENT_OWNER_REMEDIATION
 from ..core.remediation import DEPLOYED_FILES_MISSING, LOCKFILE_MISSING, ORPHANED_PACKAGES
 from ..deps.lockfile import _SELF_KEY, LEGACY_LOCKFILE_NAME, LOCKFILE_NAME
+from .kept_mcp_audit import audit_claims
+from .kept_mcp_audit import kept_mcp_entries as _kept_mcp_entries
 from .mcp_ownership_checks import obsolete_mcp_copy_checks
 from .models import CheckResult, CIAuditResult
 
@@ -745,8 +747,9 @@ def _check_config_consistency(
     prepared_replay_error: str | None = None,
     replay_error_owner: str | None = None,
     no_policy: bool = False,
+    claims: Any = None,
 ) -> CheckResult:
-    """Verify MCP server configs match lockfile baseline."""
+    """Verify MCP server configs match lockfile baseline; kept claims are not judged here."""
     if prepared_replay_error is not None:
         return replay_failure_check(
             "config-consistency",
@@ -803,17 +806,20 @@ def _check_config_consistency(
 
     # Preserve the established diagnostics while sourcing every partition from
     # the canonical symmetric diff.
-    for name in sorted(diff.changed):
+    kept = claims.kept_names if claims is not None else set()
+    masked = claims.deselection_only(stored_configs, view.configs) if claims is not None else set()
+    for name in sorted(set(diff.changed) - masked):
         details.append(f"{name}: config differs from lockfile baseline")
 
     provenance = lock.mcp_config_provenance or {}
-    for name in sorted(diff.lock_only):
+    for name in sorted(set(diff.lock_only) - kept):
         owner = provenance.get(name)
         suffix = f" (declared by {owner})" if owner else ""
         details.append(f"{name}: in lockfile but not in manifest{suffix}")
 
     for name in sorted(diff.source_only):
         details.append(f"{name}: in manifest but not in lockfile")
+    details.extend(claims.notes() if claims is not None else ())
 
     if not details:
         if changed_notice is not None:
@@ -909,8 +915,9 @@ def _edited_native_mcp_entries(
     *,
     user_scope: bool,
     plugin_roots: Callable[[], Mapping[str, str]] | None = None,
+    claims: Any = None,
 ) -> tuple[CheckResult, ...]:
-    """Report recorded native MCP entries edited since APM wrote them (#4757).
+    """Report recorded native MCP entries edited since APM wrote them (#4757); not kept ones.
 
     Empty when none was edited, so audit output is unchanged for every other project.
     *plugin_roots* is read only when a recorded declaration uses ``${CLAUDE_PLUGIN_ROOT}``.
@@ -930,6 +937,7 @@ def _edited_native_mcp_entries(
         user_scope=user_scope,
         plugin_roots=roots,
     )
+    edited = [e for e in edited if claims is None or not claims.kept_pair(e[0], e[1])]
     if not edited:
         return ()
     fix = remediation.NATIVE_MCP_ENTRY_EDITED
@@ -948,56 +956,6 @@ def _edited_native_mcp_entries(
             "APM recorded writing"
             for name, runtime, config in edited
         ],
-    )
-    return (check,)
-
-
-def _kept_mcp_entries(
-    project_root: Path, lock: LockFile, *, user_scope: bool, lockless: bool = False
-) -> tuple[CheckResult, ...]:
-    """Report MCP entries install kept without a lockfile because it could not prove them (#4737).
-
-    Empty when nothing was kept, so audit output is unchanged for every other project.
-    """
-    from ..install.mcp.unowned_writes import unclaimed_mcp_writes
-    from ..install.mcp.write_receipts import kept_mcp_writes, unusable_mcp_evidence
-
-    kept = kept_mcp_writes(
-        project_root, user_scope=user_scope, managed=lock.mcp_servers, configs=lock.mcp_configs
-    )
-    details = [f"MCP server {write.name!a} in {config} ({write.runtime})" for write, config in kept]
-    if not lockless:
-        # A refused deselection's leftover this machine's evidence proves (#4864).
-        claimed = {runtime: set(names) for runtime, names in lock.mcp_target_servers.items()}
-        details.extend(
-            f"MCP server {write.name!a} in {config} ({write.runtime}): APM no longer deploys "
-            + (
-                "it there and wrote it as it stands; the next install removes it"
-                if retirable
-                else "it there and cannot confirm it is the entry APM wrote"
-            )
-            for write, config, retirable in unclaimed_mcp_writes(
-                project_root, user_scope=user_scope, claimed=claimed, configs=lock.mcp_configs
-            )
-        )
-    # Without a lockfile, unusable evidence keeps every entry it lists, so it is
-    # reported; with one, only evidence an earlier lockless install met (and
-    # kept every entry for) is still reported.
-    unusable = unusable_mcp_evidence(project_root, user_scope=user_scope, noted_only=not lockless)
-    if unusable is not None:
-        details.append(unusable)
-    if not details:
-        return ()
-    check = CheckResult(
-        name="kept-mcp-entries",
-        passed=False,
-        message=(
-            f"{len(details)} MCP finding(s): APM kept entries it wrote and no longer "
-            "deploys -- "
-            f"{remediation.KEPT_MCP_ENTRIES.clause()}"
-        ),
-        remediations=(remediation.KEPT_MCP_ENTRIES,),
-        details=details,
     )
     return (check,)
 
@@ -1983,7 +1941,19 @@ def run_baseline_checks(
         return result
 
     # Check 7: Config consistency (MCP); 7b: a differing same-name native MCP
-    # entry --frozen refuses (#4477)
+    # entry --frozen refuses (#4477). Kept claims get one check id (#4864 I3.1).
+    claims = (
+        None  # without config consistency the install's MCP phase reconciles the claims
+        if prepared_replay_error is not None or not mcp_config_consistency
+        else audit_claims(
+            manifest,
+            lock,
+            deployment_root,
+            user_scope=user_scope,
+            prepared_replay=prepared_replay,
+            no_policy=no_policy,
+        )
+    )
     if (
         (
             mcp_config_consistency
@@ -1995,6 +1965,7 @@ def run_baseline_checks(
                     prepared_replay_error=prepared_replay_error,
                     replay_error_owner=replay_error_owner,
                     no_policy=no_policy,
+                    claims=claims,
                 )
             )
         )
@@ -2019,11 +1990,15 @@ def run_baseline_checks(
                     prepared_replay=prepared_replay,
                     no_policy=no_policy,
                 ),
+                claims=claims,
             )
         )
         # 7d: MCP entries kept without a lockfile because they could not be proven (#4737)
         or any(
-            _run(check) for check in _kept_mcp_entries(deployment_root, lock, user_scope=user_scope)
+            _run(check)
+            for check in _kept_mcp_entries(
+                deployment_root, lock, user_scope=user_scope, claims=claims
+            )
         )
         or any(_run(check) for check in obsolete_mcp_copy_checks(project_root, lock))  # #4792
     ):

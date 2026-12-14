@@ -100,6 +100,7 @@ class UnownedMcpWrites:
         return removed
 
     def warn_unclaimed(self: McpWriteReceipts, write: McpWrite, logger: Any) -> None:
+        from apm_cli.core import remediation
         from apm_cli.core.remediation import kept_note
         from apm_cli.install.mcp.fingerprint import is_masked_fingerprint
 
@@ -109,11 +110,14 @@ class UnownedMcpWrites:
             if is_masked_fingerprint(write.content_hash)
             else f"the entry is not the one APM last wrote for {write.runtime}"
         )
+        fix = remediation.KEPT_MCP_ENTRY_UNPROVEN
+        if self.user_scope:
+            fix = fix.with_command("apm install -g")
         logger.warning(
             kept_note(
                 f"MCP server '{write.name}' in {self.display(write)}",
                 f"APM no longer deploys it there and {reason}",
-                "Remove the entry if you no longer use it.",
+                fix.sentence(),  # the remedy frozen install and audit print (#4864 R)
             )
         )
 
