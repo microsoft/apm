@@ -52,7 +52,6 @@ from apm_cli.install.errors import (
     DirectDependencyError,
     FrozenInstallError,
     InstallFailureAlreadyRendered,
-    NoEnabledTargetRequested,
     install_failure_message,
     log_authentication_error,
     log_frozen_install_error,
@@ -60,7 +59,11 @@ from apm_cli.install.errors import (
     reject_manifest_file_before_write,
     render_apm_dependency_failure,
 )
-from apm_cli.install.finalization import close_install_contexts, restore_apm_verbose
+from apm_cli.install.finalization import (
+    close_install_contexts,
+    owes_elapsed_line,
+    restore_apm_verbose,
+)
 from apm_cli.install.gitlab_resolver import _try_resolve_gitlab_direct_shorthand
 from apm_cli.install.helpers.ref_reuse import is_git_semver_resolution_eligible
 from apm_cli.install.helpers.security_scan import _pre_deploy_security_scan  # noqa: F401
@@ -1720,8 +1723,6 @@ def install(  # noqa: PLR0913
         # Conflict matrix / argv parser raises UsageError -- let Click
         # render with exit code 2 and the standard "Usage: ..." prefix.
         raise
-    except NoEnabledTargetRequested:
-        summary_rendered = True  # the enable hints are the whole output (#6328)
     except Exception as e:
         failure_logger = logger or InstallLogger(verbose=verbose, dry_run=dry_run)
         failure_logger.exception(install_failure_message(e))
@@ -1736,10 +1737,9 @@ def install(  # noqa: PLR0913
         close_install_contexts(_root_redirect, transaction, _created_root, command_result)
         if dry_run_manifest_tmp is not None:
             dry_run_manifest_tmp.cleanup()
-        # F5 (#1116): render minimal elapsed-time line on exit paths that
-        # did not already render the full install summary. Best-effort:
-        # never let a render failure mask the original exception/exit.
-        if not summary_rendered and logger is not None:
+        # F5 (#1116): an exit path without the full summary renders the elapsed
+        # time. Best-effort: a render failure never masks the original exit.
+        if owes_elapsed_line(summary_rendered, logger):
             with contextlib.suppress(Exception):
                 elapsed = time.perf_counter() - install_started_at
                 if (

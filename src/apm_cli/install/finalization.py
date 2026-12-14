@@ -33,6 +33,19 @@ def close_install_contexts(
             created_root.discard()
 
 
+def owes_elapsed_line(summary_rendered: bool, logger: Any) -> bool:
+    """Whether an install exit path still owes the elapsed-time line.
+
+    An install whose every ``--target`` is a disabled experimental target
+    prints only its enable hints (#6328).
+    """
+    from .errors import NoEnabledTargetRequested
+
+    if summary_rendered or logger is None:
+        return False
+    return not isinstance(sys.exc_info()[1], NoEnabledTargetRequested)
+
+
 def restore_apm_verbose(previous: str | None) -> None:
     """Put ``APM_VERBOSE`` back to *previous* (unset when ``None``) on install exit."""
     if previous is None:

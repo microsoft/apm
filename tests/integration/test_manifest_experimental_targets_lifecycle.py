@@ -259,6 +259,14 @@ def _assert_hint(result: CommandResult, target: str) -> None:
     assert f"The '{target}' target requires an experimental flag." in output, _evidence(result)
 
 
+def _assert_only_hint(result: CommandResult, target: str) -> None:
+    """The refused install prints today's hint and no install summary or interruption."""
+    _assert_hint(result, target)
+    output = result.stdout + result.stderr
+    for absent in ("interrupted", "No files were installed", "apm.lock.yaml", "[x]"):
+        assert absent not in output, _evidence(result)
+
+
 @pytest.mark.parametrize(
     ("target", "scope"),
     [
@@ -280,7 +288,7 @@ def test_only_disabled_experimental_targets_requested_writes_nothing(
     result = world.apm("install", "--target", target)
 
     assert result.returncode == 0, _evidence(result)
-    _assert_hint(result, target)
+    _assert_only_hint(result, target)
     assert not (world.manifest.parent / "apm.lock.yaml").exists(), _evidence(result)
     assert not (world.manifest.parent / "apm_modules").exists(), _evidence(result)
     assert _tree(root, ignore) == before, _evidence(result)
@@ -297,6 +305,43 @@ def test_only_disabled_experimental_target_keeps_an_earlier_install(
     before = _tree(world.project)
 
     result = world.apm("install", "--target", "openclaw")
+
+    assert result.returncode == 0, _evidence(result)
+    _assert_hint(result, "openclaw")
+    assert _tree(world.project) == before, _evidence(result)
+
+
+def test_only_disabled_experimental_target_discards_a_root_it_created(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6328: ``--root <new dir>`` with only a disabled target leaves no directory behind."""
+    world = _flag_only_world(tmp_path, apm_binary_path, "openclaw", "project")
+    before = _tree(world.project)
+
+    result = world.apm("install", "--root", "new-root", "--target", "openclaw")
+
+    assert result.returncode == 0, _evidence(result)
+    _assert_only_hint(result, "openclaw")
+    assert _tree(world.project) == before, _evidence(result)
+
+
+def test_local_bundle_with_only_a_disabled_experimental_target_writes_nothing(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """#6328: a local bundle install to a disabled target shows the hint and writes nothing."""
+    world = _flag_only_world(tmp_path, apm_binary_path, "openclaw", "project")
+    producer = world.package
+    data = load_yaml(producer / "apm.yml")
+    data["dependencies"] = {"apm": []}
+    dump_yaml(data, producer / "apm.yml")
+    for argv in (("install", "--no-policy", "--target", "claude"), ("pack", "-o", "out")):
+        built = world.runner.run(argv, cwd=producer, env=world.env)
+        assert built.returncode == 0, _evidence(built)
+    bundles = [path for path in (producer / "out").iterdir() if path.is_dir()]
+    assert len(bundles) == 1, bundles
+    before = _tree(world.project)
+
+    result = world.apm("install", str(bundles[0]), "--target", "openclaw")
 
     assert result.returncode == 0, _evidence(result)
     _assert_hint(result, "openclaw")

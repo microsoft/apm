@@ -48,11 +48,16 @@ class DirectDependencyError(RuntimeError):
     """
 
 
-class NoEnabledTargetRequested(Exception):
+class NoEnabledTargetRequested(SystemExit):
     """Every ``--target`` is a disabled experimental target; hints are printed.
 
-    ``install`` exits 0 without writing anything (#6328).
+    ``install`` exits 0 without writing anything (#6328). A ``SystemExit`` so
+    the install teardown treats it as an early exit and discards a ``--root``
+    it created.
     """
+
+    def __init__(self) -> None:
+        super().__init__(0)
 
 
 def _reject_duplicate_local_refs(refs: list[Any]) -> None:
@@ -96,10 +101,6 @@ def reject_manifest_before_write(
     reject_undeployable_manifest_targets(apm_package, logger)
     reject_duplicate_local_declarations(apm_package)
     if only_disabled_experimental_targets(cli_target, logger, create_config=create_config):
-        if logger:
-            logger.progress(
-                "No files were installed. Enable the experimental flag and retry.", symbol="info"
-            )
         raise NoEnabledTargetRequested
 
 
