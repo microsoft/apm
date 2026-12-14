@@ -52,7 +52,12 @@ from apm_cli.deps.path_anchoring import (
 from apm_cli.models.apm_package import APMPackage
 from apm_cli.models.dependency.materialization import installed_package_path
 from apm_cli.models.dependency.replacement import build_replacement_index, parse_replace_block
-from apm_cli.models.dependency.subsets import EdgeSelection, NodeSelection, merge_edge_selections
+from apm_cli.models.dependency.subsets import (
+    EdgeSelection,
+    NodeSelection,
+    SelectionMergeError,
+    merge_edge_selections,
+)
 
 if TYPE_CHECKING:
     from apm_cli.deps.lockfile import LockFile
@@ -1160,8 +1165,12 @@ def _rekey_kind(lockfile, walk, key, nearest, identity_counts) -> str | None:
 
     Promoted: apm.yml now declares the survivor itself. Alias: its nearest
     parent passes every other re-parent check but spells it through another
-    directory name. Any other blocker is not a re-key.
+    directory name. Any other blocker is not a re-key, and neither is a
+    survivor whose surviving declarations carry an alias or selection its row
+    does not.
     """
+    if not _records_as_locked(walk, key, lockfile.dependencies[key]):
+        return None
     if not nearest:
         return "promoted" if walk.depths.get(key) == 1 else None
     row = lockfile.dependencies[key]
@@ -1169,6 +1178,33 @@ def _rekey_kind(lockfile, walk, key, nearest, identity_counts) -> str | None:
         return None
     edge = walk.local_edge_repos.get((key, min(nearest)), (None, None))
     return "alias" if edge[1] == row.alias else None
+
+
+def _records_as_locked(walk, key, row) -> bool:
+    """Whether install would record *row*'s alias and selection for *key* (#5435).
+
+    A re-key moves the row only to the identity install records; it never
+    rewrites an alias (req-mf-025) or a skill x target selection (req-rs-018).
+    When the surviving edges merge to a different selection, or the project's
+    own declaration names another alias, the survivor is not a re-key.
+    """
+    edges = walk.edge_selections.get(key, ())
+    if not edges:
+        return False
+    try:
+        merged = merge_edge_selections(edges)
+    except SelectionMergeError:
+        return False
+
+    def flat(values) -> tuple[str, ...] | None:
+        return tuple(sorted(values)) if values else None
+
+    if (flat(merged.skill_subset), flat(merged.target_subset)) != (
+        flat(row.skill_subset),
+        flat(row.target_subset),
+    ):
+        return False
+    return all(edge.alias == row.alias for edge in edges if not edge.parent_chain)
 
 
 def _alias_anchors(lockfile, removed_keys, walk, rekeys=None) -> dict[str, str]:
