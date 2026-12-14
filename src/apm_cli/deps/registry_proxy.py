@@ -160,7 +160,7 @@ class RegistryConfig:
         origin = origin_key(url)
         if not host or not prefix or origin is None:
             return None
-        port = None if origin[2] == default_port(parsed.scheme) else origin[2]
+        port = origin[2]
 
         token = os.environ.get("PROXY_REGISTRY_TOKEN") or _read_deprecated_token()
 
